@@ -25,4 +25,4 @@ Your part while they work: read each table's close as it comes, and amend a beat
 
 **Tell.** Brief each later part in the reply's order (`WRITING.md`). Read the whole for how it lands; for a reply that carries much, have the editor read it too. Mend a part, send it back with a direction, or ask a table for another take of a beat. Release.
 
-**Close.** Say to the keeper, the Clerk and the director, without waiting, what the turn owes each (`TURN.md`, part 7). Then do your own close.
+**Close.** Say to the keeper, the Clerk and the director, without waiting (`for: owed`), what the turn owes each (`TURN.md`, part 7). Then do your own close.

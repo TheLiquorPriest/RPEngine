@@ -41,7 +41,7 @@ import {
 } from "../../src/tree/index";
 import { routeKit } from "../../src/tree/route-kit";
 import { yourFiles } from "../../src/tree/service";
-import { detectWholeFiles, recordTurnWholeFiles, turnWholeFiles, WholeFileGate, wholeFilesStartData } from "../../src/turn/whole-files";
+import { detectWholeFiles, recordTurnWholeFiles, turnRunnableWholeFiles, turnWholeFiles, WholeFileGate, wholeFilesStartData } from "../../src/turn/whole-files";
 
 const USER = "user-mariner";
 const CHAT = "chat-bell";
@@ -499,6 +499,7 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     const chips = chipsOf(db, userStore, USER, CHAT);
     const wfChip = chips.find((c) => c.id === `${WHOLE_FILES_CHIP}${CHAT}`);
     expect(wfChip).toBeDefined();
+    expect(chips[0]?.id).toBe(`${WHOLE_FILES_CHIP}${CHAT}`);
     expect(wfChip?.label).toBe("Some agents still run on files from an earlier build: character, ensemble, gm.");
     expect(wfChip?.detail).toContain("Played as they are, this turn is not this build's.");
     expect(wfChip?.actions.map((a) => a.label)).toEqual(["Bring the files up to date", "Play as they are"]);
@@ -524,7 +525,73 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     expect(second.action).toBe("proceed");
     expect(second.items.map((i) => i.name)).toEqual(["character", "ensemble", "gm"]);
 
-    // Listing whole files for an empty tree returns empty.
+    // Unrelated custom or non-turn whole-file definitions appear in `detectWholeFiles` (Files/Agents)
+    // but do NOT block `WholeFileGate` on a chat turn unless configured as `turn.lead` or `tools.reader`.
+    const emptyRunsOn = { connection: null, model: null, effort: null, sent: null, from: { connection: { by: "default" as const }, model: { by: "connection" as const }, effort: { by: "provider" as const } }, profile: null };
+    const mkDef = (name: string, path: string, level: "global" | "chat"): ListedDefinition => ({
+      name,
+      description: name,
+      path,
+      level,
+      replaces: [],
+      off: false,
+      tools: [],
+      outOfReach: [],
+      reads: [],
+      given: [],
+      runsOn: emptyRunsOn,
+    });
+    const nonTurnDefs: ListedDefinition[] = [
+      mkDef("gm-rehearsal", "@global/.agents/gm-rehearsal.md", "global"),
+      mkDef("tide_reader", "@global/.agents/tide_reader.md", "global"),
+      mkDef("assistant", "@global/.agents/assistant.md", "global"),
+      mkDef("build-refine", "@global/.agents/build-refine.md", "global"),
+    ];
+    expect(detectWholeFiles(nonTurnDefs).map((d) => d.name).sort()).toEqual(["assistant", "build-refine", "gm-rehearsal", "tide_reader"]);
+    expect(turnRunnableWholeFiles(nonTurnDefs)).toEqual([]);
+
+    const chat2 = "chat-scoped-wf";
+    let waitedCount = 0;
+    const gate2 = new WholeFileGate({
+      db,
+      writes,
+      now,
+      definitionsOf: async () => currentDefs2,
+      splitClean: async () => {
+        currentDefs2 = nonTurnDefs;
+        return ["agents/gm.md"];
+      },
+    });
+    let currentDefs2: ListedDefinition[] = nonTurnDefs;
+
+    // 1. Only unrelated custom / non-turn files: proceeds immediately with zero wait!
+    const nonBlocking = await gate2.check(USER, chat2, nonTurnDefs, ac.signal, {
+      onWait: () => {
+        waitedCount++;
+      },
+    });
+    expect(nonBlocking).toEqual({ action: "proceed", items: [] });
+    expect(waitedCount).toBe(0);
+
+    // 2. When `turn.lead` or `tools.reader` explicitly names one of those custom definitions, it DOES block!
+    expect(turnRunnableWholeFiles(nonTurnDefs, { lead: "gm-rehearsal", reader: "tide_reader" }).map((d) => d.name).sort()).toEqual(["gm-rehearsal", "tide_reader"]);
+
+    // 3. Adding `@chat/agents/gm.md` alongside `@global/.agents/gm-rehearsal.md` triggers `WholeFileGate`,
+    // calls `onWait`, and names ONLY `gm`; splitting `gm` cleanly unblocks even though `gm-rehearsal` remains!
+    currentDefs2 = [...nonTurnDefs, mkDef("gm", "agents/gm.md", "chat")];
+    const wait2 = gate2.check(USER, chat2, currentDefs2, ac.signal, {
+      onWait: () => {
+        waitedCount++;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(waitedCount).toBe(1);
+    expect(gate2.waiting(USER, chat2)?.names).toEqual(["gm"]);
+    const brought = await gate2.answer(USER, chat2, "bring_up_to_date");
+    expect(brought.openFiles).toBe(false);
+    expect(brought.remaining).toEqual([]);
+    expect(await wait2).toEqual({ action: "proceed", items: [] });
+
     db.close();
   });
 });

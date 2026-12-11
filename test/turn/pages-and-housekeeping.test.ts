@@ -331,11 +331,21 @@ describe("2. Turn page ledger view (§5.2, §6.1, 4.87 cut-short estimate)", () 
     }
 
     // Empty headings are hidden when ledger holds nothing for them
-    const bare = makeLedger({ state: "settled", message: { ...ledger.message, text: null, workflow: null, kind: "new" } });
-    const bareText = textOf(expand(h(LedgerTurnView, { ledger: bare, now, onBack: () => undefined })));
+    const bare = makeLedger({ state: "settled", active: false, message: { ...ledger.message, text: null, workflow: null, kind: "new" } });
+    const bareText = textOf(expand(h(LedgerTurnView, { ledger: bare, now, onBack: () => undefined, onStop: () => undefined })));
     for (const heading of LEDGER_HEADINGS) {
       expect(bareText).not.toContain(heading);
     }
+    expect(bareText).toContain("settled");
+    expect(bareText).not.toContain("Stop");
+
+    // When all owed items closed (`state: "settled"`) yet active pieces/stretches are still running
+    // (`active: true`), the Turn page MUST show Stop and badge "working" rather than "settled".
+    const activePostRelease = makeLedger({ state: "settled", active: true, owed: [] });
+    const activeText = textOf(expand(h(LedgerTurnView, { ledger: activePostRelease, now, onBack: () => undefined, onStop: () => undefined })));
+    expect(activeText).toContain("Stop");
+    expect(activeText).toContain("working");
+    expect(activeText).not.toContain("settled");
   });
 });
 

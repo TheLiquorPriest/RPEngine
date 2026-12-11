@@ -651,7 +651,7 @@ export function TurnPage(props: { chat: string; turn: string }) {
   }, [chat, turn, reads]);
 
   const ledger = ledgerRead.value;
-  const active = liveStatus.value?.running === true || ledger?.state === "open" || (ledger?.pieces.some((p) => p.state === "working" || p.state === "waiting") ?? false);
+  const active = liveStatus.value?.running === true || ledger?.active === true || ledger?.state === "open" || (ledger?.pieces.some((p) => p.state === "working" || p.state === "waiting") ?? false);
   const now = useNow(active);
 
   const togglePiece = (pieceId: string): void => {

@@ -150,13 +150,16 @@ export async function compiledSpot(
   }
 
   const env = deps.store.envOf(scope.user);
-  const state =
-    turn === null
-      ? store.headState(scope.chat).state
-      : trialCandidate !== null
-        ? foldInputsOnto(env, trialCandidate.baseState, trialCandidate.changes, turn)
-        : store.stateFor(turn, null).state;
-  const view = turn === null || trialCandidate !== null ? store.viewIn(state) : store.viewFor(turn, null);
+  const { state, view } = await deps.store.offThread(() => {
+    const st =
+      turn === null
+        ? store.headState(scope.chat).state
+        : trialCandidate !== null
+          ? foldInputsOnto(env, trialCandidate.baseState, trialCandidate.changes, turn)
+          : store.stateFor(turn, null).state;
+    const v = turn === null || trialCandidate !== null ? store.viewIn(st) : store.viewFor(turn, null);
+    return { state: st, view: v };
+  });
 
   const targets: SpotTarget[] =
     rawTargets.length === 0
@@ -175,15 +178,17 @@ export async function compiledSpot(
           }),
         );
 
-  const briefing = turn !== null ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, state) : undefined;
-  return worldSpot(view, {
-    targets,
-    layout: part,
-    map,
-    due: deps.due,
-    settings: settings.worldState,
-    charsPerToken: settings.charsPerToken,
-    ...(briefing?.placeLines !== undefined ? { placeLines: briefing.placeLines } : {}),
+  return await deps.store.offThread(() => {
+    const briefing = turn !== null ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, state) : undefined;
+    return worldSpot(view, {
+      targets,
+      layout: part,
+      map,
+      due: deps.due,
+      settings: settings.worldState,
+      charsPerToken: settings.charsPerToken,
+      ...(briefing?.placeLines !== undefined ? { placeLines: briefing.placeLines } : {}),
+    });
   });
 }
 
@@ -208,12 +213,17 @@ export async function compiledPromises(
     worldStateFolds(store, turn);
   });
   const env = deps.store.envOf(scope.user);
-  const state = store.stateFor(turn, null).state;
-  const doc = env.worlds(state.world.revision);
-  if (doc === undefined) return layout.render({ none: true }).text.trim();
-  const ctx = env.registry.context(doc, state.world);
-  const view = store.viewFor(turn, null);
-  const all = livePromises(state, ctx);
+  const read = await deps.store.offThread(() => {
+    const state = store.stateFor(turn, null).state;
+    const doc = env.worlds(state.world.revision);
+    if (doc === undefined) return null;
+    const ctx = env.registry.context(doc, state.world);
+    const view = store.viewFor(turn, null);
+    const all = livePromises(state, ctx);
+    return { state, ctx, view, all };
+  });
+  if (read === null) return layout.render({ none: true }).text.trim();
+  const { state, ctx, view, all } = read;
 
   let shown = all;
   const cleaned = rawWhere.map((s) => s.trim()).filter((s) => s !== "");

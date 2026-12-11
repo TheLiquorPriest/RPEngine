@@ -56,8 +56,63 @@ export interface WholeFileGateDeps {
   splitClean: (user: string, chat: string) => Promise<string[]>;
   /** Re-reads definitions in force for `chat` after clean splits run. */
   definitionsOf: (user: string, chat: string) => Promise<readonly ListedDefinition[]>;
+  /** Resolves the turn-runnable configuration (`turn.lead`, `tools.reader`, moved-name resolver) for `chat`. */
+  turnRunnableOf?: (user: string, chat: string) => Promise<TurnRunnableOptions>;
   /** Notifies live subscribers when the waiting chip appears or clears. */
   notify?: (chat: string, waiting: boolean) => void;
+}
+
+/**
+ * The 15 shipped play, company, cast, and turn-utility definitions that a chat turn can actually run
+ * (`4.01-tasks.md` §5.1 line 597, `4.01-definitions.md` §8.2 line 349). Unrelated custom definitions
+ * or non-turn definitions (`assistant`, `build-*`) do not block a chat turn unless configured as
+ * `turn.lead` or `tools.reader`.
+ */
+export const TURN_RUNNABLE_DEFINITIONS: ReadonlySet<string> = new Set([
+  "author",
+  "co-writer",
+  "gm",
+  "co-gm",
+  "director",
+  "narrator",
+  "editor",
+  "keeper",
+  "clerk",
+  "character",
+  "ensemble",
+  "reader",
+  "historian",
+  "mapper",
+  "indexer",
+]);
+
+/** Extra definitions a chat's config can name for its turn (`turn.lead`, `tools.reader`), plus an optional moved-name resolver. */
+export interface TurnRunnableOptions {
+  lead?: string | null;
+  reader?: string | null;
+  resolve?: (name: string) => string;
+}
+
+/**
+ * Restricts `detectWholeFiles(definitions)` to definitions a chat turn can actually run: the 15 shipped
+ * turn-runnable definitions plus the chat's configured `turn.lead` and `tools.reader` (resolved through
+ * moved names when `resolve` is supplied).
+ */
+export function turnRunnableWholeFiles(definitions: readonly ListedDefinition[], options?: TurnRunnableOptions): WholeFileInForce[] {
+  const allowed = new Set<string>(TURN_RUNNABLE_DEFINITIONS);
+  const add = (name: string | null | undefined): void => {
+    if (typeof name !== "string") return;
+    const trimmed = name.trim();
+    if (trimmed === "") return;
+    allowed.add(trimmed);
+    if (options?.resolve !== undefined) {
+      const moved = options.resolve(trimmed).trim();
+      if (moved !== "") allowed.add(moved);
+    }
+  };
+  add(options?.lead);
+  add(options?.reader);
+  return detectWholeFiles(definitions).filter((item) => allowed.has(item.name));
 }
 
 /** Human-readable description of what keeping a definition whole holds back in this build. */
@@ -179,6 +234,7 @@ async function deleteKv(writes: Writes, user: string, key: string): Promise<void
 interface PendingWait {
   resolve: (outcome: { action: "proceed" | "open_files"; items: WholeFileInForce[] }) => void;
   signature: string;
+  options?: TurnRunnableOptions;
 }
 
 /**
@@ -218,17 +274,19 @@ export class WholeFileGate {
   }
 
   /**
-   * Checks whether the chat has whole-file definitions that need the user's choice before running the turn.
+   * Checks whether the chat has turn-runnable whole-file definitions that need the user's choice before running the turn.
    * If none exist, or if the user already accepted this exact set for the chat, returns immediately.
-   * Otherwise persists the waiting state (showing the chip) and waits until answered or `signal` aborts.
+   * Otherwise invokes `onWait`, persists the waiting state (showing the chip), and waits until answered or `signal` aborts.
    */
   async check(
     user: string,
     chat: string,
     definitions: readonly ListedDefinition[],
     signal: AbortSignal,
+    options?: TurnRunnableOptions & { onWait?: () => void },
   ): Promise<{ action: "proceed" | "open_files" | "aborted"; items: WholeFileInForce[] }> {
-    const items = detectWholeFiles(definitions);
+    const runnableOptions = options ?? (await this.#d.turnRunnableOf?.(user, chat));
+    const items = turnRunnableWholeFiles(definitions, runnableOptions);
     const waitKey = wholeFilesKvKey("waiting", chat);
     if (items.length === 0) {
       if (this.waiting(user, chat) !== null) {
@@ -243,6 +301,7 @@ export class WholeFileGate {
     }
     if (signal.aborted) return { action: "aborted", items };
 
+    options?.onWait?.();
     const record: WholeFileWaiting = {
       chat,
       signature,
@@ -263,6 +322,7 @@ export class WholeFileGate {
       signal.addEventListener("abort", onAbort, { once: true });
       this.#pending.set(k, {
         signature,
+        ...(runnableOptions !== undefined ? { options: runnableOptions } : {}),
         resolve: (outcome) => {
           signal.removeEventListener("abort", onAbort);
           this.#pending.delete(k);
@@ -279,9 +339,10 @@ export class WholeFileGate {
     const waiting = this.waiting(user, chat);
     const k = this.#key(user, chat);
     const pending = this.#pending.get(k);
+    const runnableOptions = pending?.options ?? (await this.#d.turnRunnableOf?.(user, chat));
 
     if (choice === "play_as_is") {
-      const items = waiting?.items ?? detectWholeFiles(await this.#d.definitionsOf(user, chat));
+      const items = waiting?.items ?? turnRunnableWholeFiles(await this.#d.definitionsOf(user, chat), runnableOptions);
       const signature = waiting?.signature ?? wholeFileSignature(items);
       await writeKvJson(this.#d.writes, user, acceptedKey, { chat, signature, choice: "play_as_is", at: this.#d.now() });
       await deleteKv(this.#d.writes, user, waitKey);
@@ -290,9 +351,9 @@ export class WholeFileGate {
       return { answered: true, choice, applied: [], remaining: items, openFiles: false };
     }
 
-    // "bring_up_to_date": run clean splits for this chat, then re-check what remains.
+    // "bring_up_to_date": run clean splits for this chat, then re-check turn-runnable definitions that remain.
     const applied = await this.#d.splitClean(user, chat);
-    const remaining = detectWholeFiles(await this.#d.definitionsOf(user, chat));
+    const remaining = turnRunnableWholeFiles(await this.#d.definitionsOf(user, chat), runnableOptions);
     await deleteKv(this.#d.writes, user, waitKey);
     this.#d.notify?.(chat, false);
     if (remaining.length === 0) {

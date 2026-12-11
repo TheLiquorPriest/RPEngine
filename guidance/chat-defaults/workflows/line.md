@@ -17,4 +17,4 @@ phases:
 
 **Release.** Read the part for how it lands (`WRITING.md`). Where it is true to the person, release it as they said it. Where it rings false, say to the person what rang false and ask again, or take the turn as a `scene`. Where the person took something on for later, say it to the Co-writer before you release.
 
-**Close.** Say to the keeper, without waiting, that the turn is out (`for: owed`): the beat, and who else was present and heard it. Say to the Clerk only where time or place moved. Then do your own close (`TURN.md`, part 7). Where a session did not carry its line, note it in your notebook, so that you weigh it the next time the moment wants one.
+**Close.** Say to the keeper, without waiting, that the turn is out (`for: owed`): the beat, and who else was present and heard it. Say to the Clerk, without waiting (`for: owed`), only where a place, a thing, money or a span beyond the exchange moved. Then do your own close (`TURN.md`, part 7). Where a session did not carry its line, note it in your notebook, so that you weigh it the next time the moment wants one.

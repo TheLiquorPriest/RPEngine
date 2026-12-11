@@ -63,7 +63,17 @@ export function placeLines(input: PlaceLinesInput): ViewLine[] {
     // Its ways: each with its minutes and distance by each way of travel, and what is adjoining.
     const { ways, adjoining } = waysPart(at, place);
     for (const w of ways) lines.push({ kind: "place_way", depth, fields: { to: w.to.name, id: w.to.id, dir: w.dir, modes: w.modes.map((m) => ({ mode: m.mode, minutes: m.minutes, ...(m.km !== null ? { km: m.km } : {}) })), ...(w.turn !== null ? { laid: true } : {}) } });
-    for (const a of adjoining) lines.push({ kind: "place_adjoining", depth, fields: { name: a.name, id: a.id, how: a.how } });
+    const maxAdjoining = Math.max(settings.features, 12);
+    const shownAdjoining = adjoining.slice(0, maxAdjoining);
+    for (const a of shownAdjoining) lines.push({ kind: "place_adjoining", depth, fields: { name: a.name, id: a.id, how: a.how } });
+    if (adjoining.length > shownAdjoining.length) {
+      const parent = at.ctx.world.places[place]?.parent;
+      lines.push({
+        kind: "place_more",
+        depth,
+        fields: { part: "adjoining places", n: adjoining.length - shownAdjoining.length, ask: parent !== undefined ? `world_query at place:${parent}` : `world_query at place:${place}` },
+      });
+    }
     if (ways.length === 0 && adjoining.length === 0) none("ways");
   }
 

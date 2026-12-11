@@ -23,7 +23,7 @@
 // and `settled` when nothing is owed.
 
 import type { Database } from "bun:sqlite";
-import type { AgentOperation, AgentRef, FilesPort, JobView, LiveApi, Log, Release, ReleasedPart, Scope, SharedWindowView, TraceRecord, Usage, UsageCost, WaitView, WindowsApi } from "rp-harness/contract";
+import type { AgentOperation, AgentRef, FilesPort, JobView, LiveApi, Log, Release, ReleasedPart, RunView, Scope, SharedWindowView, TraceRecord, Usage, UsageCost, WaitView, WindowsApi } from "rp-harness/contract";
 import { portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
 import { CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_UNDERSTUDY, type ObjectionMode, objectionsOf, type UnderstudyMode } from "../cast/kit";
@@ -307,6 +307,8 @@ export interface TurnLedger {
   turn: string;
   chat: string;
   state: LedgerTurnState;
+  /** Whether any piece or standing stretch belonging to this turn is still active (`working` or `waiting`). */
+  active?: boolean;
   releasedAt: number | null;
   wholeFiles: string[];
   engineOff: boolean;
@@ -2829,7 +2831,13 @@ export class TurnLedgerStore {
       else list.push(c);
     }
 
-    // Live waits overlay from `harness.live.waiting`.
+    // Live runs and waits overlay from `harness.live`.
+    let liveRunning: RunView[] = [];
+    try {
+      liveRunning = this.d.live().running(user);
+    } catch {
+      liveRunning = [];
+    }
     let liveWaits: WaitView[] = [];
     try {
       liveWaits = await this.d.live().waiting(user, chat);
@@ -3023,6 +3031,8 @@ export class TurnLedgerStore {
 
     const releasedAt = header?.released_at ?? latest?.released ?? null;
     const anyOpen = owed.some((o) => o.status !== "closed");
+    const hasLiveRun = liveRunning.some((r) => r.scope.chat === chat && r.scope.turn !== undefined && under.includes(r.scope.turn));
+    const active = hasLiveRun || pieces.some((p) => p.state === "working" || p.state === "waiting");
     // Task 4.56 (d): `open` until reply released, `replied` while anything is owed, `settled` when nothing is owed.
     const state: LedgerTurnState = releasedAt === null ? "open" : anyOpen ? "replied" : "settled";
 
@@ -3224,6 +3234,7 @@ export class TurnLedgerStore {
       turn,
       chat,
       state,
+      active,
       releasedAt,
       wholeFiles,
       engineOff,

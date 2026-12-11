@@ -22,7 +22,7 @@
 import type { Database } from "bun:sqlite";
 import { type Fields, type Guidance, type LinesPart, loadGuidance, type TemplatePart } from "../app/guidance";
 import type { AgentRef, Clock, ContextBlock, DefinitionsApi, FilesPort, Harness, HistoryRange, JobState, JsonObject, LimitHit, Log, ModelLimits, PromptMessage, ReleasedPart, ReplyError, ReplySink, ResumableTurn, ResumeOptions, RunScope, Scope, SinceItem, ThinkingPiece, TraceRecord, TurnKind, TurnRequest, Usage } from "rp-harness/contract";
-import { keptLoreFile } from "rp-harness/helpers";
+import { keptLoreFile, movesOf } from "rp-harness/helpers";
 import { reconcile, type ChatChange, type ChatChanges, type ShownSwipe } from "../adapter/lumiverse/events";
 import type { Feedback } from "../adapter/lumiverse/feedback";
 import type { TaggedTurn, TurnPlayer } from "../adapter/lumiverse/provider";
@@ -847,11 +847,22 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       lap("settings");
 
       // First-message whole-file definition gate (`4.01-crossing.md` §2.6): ask before running when any enabled
-      // definition in force is still a whole file from an earlier build (or a split copy keeping `system-prompt.md`).
+      // turn-runnable definition in force is still a whole file from an earlier build (or keeps `system-prompt.md`).
       let wholeFiles: WholeFileInForce[] = [];
       if (resuming === null && this.#d.wholeFiles !== undefined) {
-        const defs = await this.#d.harness().definitions.list(base);
-        const gate = await this.#d.wholeFiles.check(user, chat, defs, signal);
+        const [defs, moved] = await Promise.all([
+          this.#d.harness().definitions.list(base),
+          this.#d.files.moved?.(base) ?? Promise.resolve({}),
+        ]);
+        const moves = movesOf(moved);
+        const gate = await this.#d.wholeFiles.check(user, chat, defs, signal, {
+          lead: settings.lead,
+          reader: settings.reader,
+          resolve: (name) => moves.definition(name),
+          onWait: () => {
+            void introduced.finally(() => out.progress("Waiting for your choice on agent files from an earlier build."));
+          },
+        });
         if (gate.action === "aborted" || gate.action === "open_files" || signal.aborted) return;
         wholeFiles = gate.items;
       }

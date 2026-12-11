@@ -28,4 +28,4 @@ From their answers, write the outline of the span as the skill `outline` says: i
 
 **Tell.** Brief each part in the reply's order (`WRITING.md`), read the whole for how it lands, mend, and release.
 
-**Close.** Say, without waiting: to the Clerk, the span's books and where everyone ended; to the keeper, the span's beats, everyone who lived the span, and those who slept or lived a long stretch, who are asked to dream; to the director, the beats off stage. Then do your own close (`TURN.md`, part 7).
+**Close.** Say, without waiting (`for: owed`): to the Clerk, the span's books and where everyone ended; to the keeper, the span's beats, everyone who lived the span, and those who slept or lived a long stretch, who are asked to dream; to the director, the beats off stage. Then do your own close (`TURN.md`, part 7).

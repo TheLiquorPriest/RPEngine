@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { YAML } from "bun";
 import { createHarness } from "rp-harness";
 import type { Scope } from "rp-harness/contract";
+import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
 import { createFolderHost } from "rp-harness/hosts/folder";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
@@ -24,6 +25,7 @@ import {
   levelFiles,
   markCarryReportSeen,
   OwnFiles,
+  RPE_GUIDANCE,
   runInstallCarry,
   TREE_MIGRATIONS,
   TreeChats,
@@ -470,6 +472,116 @@ describe("per-agent settings carry, comparison report and post-carry detection",
       expect(YAML.parse(await readFile(join(e.files, ".agents/director/config.yml"), "utf8"))).toEqual({ effort: "low" });
     } finally {
       await e.close();
+    }
+  });
+
+  test("filters pure shipped-vs-shipped scenario noise on the real 21 shipped definitions while keeping genuine user-setting discrepancies", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rpe-carry-shipped-"));
+    dirs.push(root);
+    const files = join(root, "files");
+    const scratch = join(root, "scratch");
+    const db = openDatabase(join(root, "rpe.db"), 2_000);
+    const migrations = new Migrations();
+    migrations.add("files", TREE_MIGRATIONS);
+    migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now: () => 1 });
+    const writes = new WriteQueue(db, 50);
+    let clock = Date.now();
+    const now = () => ++clock;
+
+    try {
+      await layDefaults({ files, scratch, sources: { rph: SHIPPED_GUIDANCE, rpe: RPE_GUIDANCE }, writes, user: USER, now });
+      const chats = new TreeChats(db, writes, files);
+      const cleanFolders = await chats.place(USER, "chat-clean", { character: { id: "char-clean", name: "Clean" }, chat: { name: "CleanChat" } });
+      const cleanDir = join(files, "chats", cleanFolders.character, cleanFolders.chat);
+      const diffFolders = await chats.place(USER, "chat-diff", { character: { id: "char-diff", name: "Diff" }, chat: { name: "DiffChat" } });
+      const diffDir = join(files, "chats", diffFolders.character, diffFolders.chat);
+      const versions = new FileVersions({ db, writes, now });
+      const own = new OwnFiles({ files, chats, writes, now, versions });
+      const port = treeFiles({
+        files,
+        user: USER,
+        chats,
+        carried: (user, loc) => carriedKeysFor(db, user, loc),
+        turnFolder: async () => null,
+        writes,
+        now,
+      });
+
+      const hostDir = join(root, "rph-host");
+      await mkdir(join(hostDir, "host"), { recursive: true });
+      await writeFile(join(hostDir, "host", "facts.json"), JSON.stringify({ defs: [], values: {} }));
+      const host = await createFolderHost({ dir: hostDir, user: USER });
+      const models = {
+        ...host.models,
+        loadConnections: async () => ({ v: 1 as const, default: "primary", connections: CONNECTIONS }),
+      };
+      const harness = createHarness({ ...host, files: port, models, tools: { ...host.tools, all: async () => [] } });
+
+      // Chat 1: reproduces live rehearsal `c-heavychat-0001` — only per-agent skill overrides that carry cleanly.
+      await put(
+        cleanDir,
+        "RPE.yml",
+        [
+          "agents:",
+          "  gm:",
+          "    skills:",
+          "      continuity: listed",
+          "  historian:",
+          "    skills:",
+          "      continuity: listed",
+          "  keeper:",
+          "    skills:",
+          "      continuity: listed",
+          "  narrator:",
+          "    skills:",
+          "      scene-craft: brief",
+          "",
+        ].join("\n"),
+      );
+
+      // Chat 2: genuine user discrepancies — invalid nearer effort uncovering farther user effort,
+      // and a user general skill shadowed by a shipped scenario section (`clerk` `for.books` `skills.economy`).
+      await put(
+        join(files, "chats", diffFolders.character),
+        "RPE.yml",
+        [
+          "agents:",
+          "  keeper:",
+          "    effort: high",
+          "",
+        ].join("\n"),
+      );
+      await put(
+        diffDir,
+        "RPE.yml",
+        [
+          "agents:",
+          "  keeper:",
+          "    effort: bogus-level",
+          "  clerk:",
+          "    skills:",
+          "      economy: brief",
+          "",
+        ].join("\n"),
+      );
+
+      await runInstallCarry({ files, db, writes, now, own, harness, chats }, USER);
+
+      // Raw `compareAll` on the real 21 shipped definitions emits many shipped-vs-shipped scenario diffs,
+      // yet `tree_carry_report` for `chat-clean` MUST have 0 rows!
+      const rawClean = await harness.definitions.compareAll({ user: USER, chat: "chat-clean", session: "no-session" });
+      expect(rawClean.differing.length).toBeGreaterThan(0);
+      expect(carryReportOf(db, USER, "chat-clean")).toEqual([]);
+
+      // Genuine user discrepancies in `chat-diff` MUST still be reported cleanly without shipped noise!
+      const diffReport = carryReportOf(db, USER, "chat-diff");
+      expect(diffReport.some((r) => r.agent === "keeper" && r.key === "effort")).toBe(true);
+      expect(diffReport.some((r) => r.agent === "clerk" && r.scenario === "for books" && r.key === "skills.economy" && r.before === "brief" && r.now === "always")).toBe(true);
+      expect(diffReport.every((r) => r.key !== "given" && r.key !== "opening" && r.key !== "reads")).toBe(true);
+      expect(diffReport.every((r) => r.agent === "keeper" || r.agent === "clerk")).toBe(true);
+    } finally {
+      await writes.close();
+      db.close();
     }
   });
 });

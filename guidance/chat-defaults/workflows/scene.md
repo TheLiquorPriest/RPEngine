@@ -23,4 +23,4 @@ A beat that turns out to want playing does not make this another kind of turn: m
 
 **Tell.** Set the answers on your outline. Write the reply yourself where you hold it in one piece; brief the narrator where the telling is long or this chat wants the separate voice (`WRITING.md`). Read it for how it lands, hear what the Co-writer says of anything that was raised, mend or send back, and release.
 
-**Close.** Say to the keeper and to the Clerk, without waiting, that the reply is out and what this turn owes each. Then do your own close (`TURN.md`, part 7).
+**Close.** Say to the keeper and to the Clerk, without waiting (`for: owed`), that the reply is out and what this turn owes each. Then do your own close (`TURN.md`, part 7).

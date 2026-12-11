@@ -2,7 +2,7 @@
 // Keep report, a turn running), what needs the player's answer, and the quick actions. Scene
 // (scene.tsx) assembles the hub from these and its own card and Here list.
 
-import type { Chip, ChipKind, StateView } from "../../shared/state-view";
+import { type Chip, type ChipKind, type StateView, WHOLE_FILES_CHIP } from "../../shared/state-view";
 import { playAt, useApp } from "../app";
 import { chipRole, chipTone } from "../chip-roles";
 import { Badge, Banner, Button, List, ListRow, Section, useBusy } from "../components";
@@ -17,7 +17,11 @@ import { visiblePanels } from "./play";
  * its own place instead.
  */
 export function needsYou(chips: readonly Chip[]): Chip[] {
-  return [...chips.filter((chip) => chip.kind === "keep_report"), ...chips.filter((chip) => chip.kind !== "keep_report" && chip.expires === "next_send" && chipRole(chip) === "decision")];
+  return [
+    ...chips.filter((chip) => chip.id.startsWith(WHOLE_FILES_CHIP)),
+    ...chips.filter((chip) => chip.kind === "keep_report"),
+    ...chips.filter((chip) => !chip.id.startsWith(WHOLE_FILES_CHIP) && chip.kind !== "keep_report" && chip.expires === "next_send" && chipRole(chip) === "decision"),
+  ];
 }
 
 const DECISION_ICON: Partial<Record<ChipKind, IconName>> = {

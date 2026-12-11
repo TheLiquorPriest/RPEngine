@@ -758,6 +758,7 @@ export const turnLedgerReply = shape.named(
     turn: shape.turnId(),
     chat: T,
     state: ledgerTurnState,
+    active: opt(shape.yesNo(), "Whether any piece or standing stretch belonging to this turn is still active (working or waiting)."),
     releasedAt: nullable(N),
     wholeFiles: shape.list(T),
     engineOff: shape.yesNo(),

@@ -366,8 +366,10 @@ export const LEDGER_HEADINGS = [
 export function LedgerTurnView(props: LedgerTurnViewProps) {
   const { ledger, now } = props;
   const waiting = waitingOnSummary(ledger, now);
-  const running = props.liveStatus?.running === true || ledger.pieces.some((p) => p.state === "working" || p.state === "waiting");
+  const running = props.liveStatus?.running === true || ledger.active === true || ledger.pieces.some((p) => p.state === "working" || p.state === "waiting");
   const paused = props.liveStatus?.paused === true;
+  const badgeLabel = running && ledger.state === "settled" ? "working" : ledger.state;
+  const badgeTone = badgeLabel === "settled" ? "pos" : badgeLabel === "replied" || badgeLabel === "working" ? "accent" : "warn";
   const hasOwedActive = ledger.owed.some((o) => o.status === "open" || o.status === "begun") || ledger.pieces.some((p) => p.owed && (p.state === "working" || p.state === "waiting"));
   const hasMessage = ledger.message.text !== null || ledger.message.workflow !== null || ledger.message.feedback !== null || ledger.message.target !== null || ledger.message.kind !== "new";
   const engineOffText = props.notices?.get("engine_off_page") ?? "The engine's side is switched off by your own setting: nothing is staged, promised or delivered.";
@@ -389,7 +391,7 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
         title={`Turn ${ledger.turn}`}
         subtitle={
           <span class="lre-inline">
-            <Badge tone={ledger.state === "settled" ? "pos" : ledger.state === "replied" ? "accent" : "warn"}>{ledger.state}</Badge>
+            <Badge tone={badgeTone}>{badgeLabel}</Badge>
             <span>{when(ledger.message.received)}</span>
             {ledger.message.id !== null ? <span class="lre-id">message {ledger.message.id}</span> : null}
           </span>

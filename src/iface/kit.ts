@@ -185,6 +185,8 @@ export interface Press {
 export interface EngineDeps {
   /** The store's user API, for the scope's user. */
   store: UserStore;
+  /** Runs pure store reads with long historical folds offloaded to a worker thread (`Store.offThread`); absent: runs inline. */
+  offThread?: <T>(read: () => T) => Promise<T>;
   /** What the store folds with: the registry and the world documents by revision. */
   env: FoldEnv;
   /** The write queue: every change goes through it. */
@@ -317,8 +319,10 @@ export class Reply {
 
   constructor(private readonly lines: Lines) {}
 
-  data(value: JsonValue): this {
-    this.parts.push({ type: "text", text: JSON.stringify(value) });
+  data(value: JsonValue, opts?: { pretty?: boolean }): this {
+    const compact = JSON.stringify(value);
+    const text = opts?.pretty === true && compact.length > 200 ? JSON.stringify(value, null, 2) : compact;
+    this.parts.push({ type: "text", text });
     this.kinds.push("data");
     this.values.push(value);
     return this;
