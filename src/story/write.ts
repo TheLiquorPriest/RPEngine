@@ -15,8 +15,9 @@
 // operation's number, its op and the id it wrote under.
 
 import type { AgentRef, JsonObject, JsonValue } from "rp-harness/contract";
-import type { Reply } from "../iface/kit";
-import { MARKS, type Provenance, provenanceData, provenanceLeniently, type Stamp, stampOf } from "../iface/source";
+import { readList } from "rp-harness/helpers";
+import { NUMBER, OBJECT, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { MARKS, PROVENANCE_PROPERTIES, type Provenance, provenanceData, provenanceLeniently, type Stamp, stampOf } from "../iface/source";
 import { type Fields, type Lines, textOf } from "../iface/texts";
 import { DRAFT_TIERS } from "../shared/ledger";
 import { isRecord } from "../shared/json";
@@ -80,15 +81,59 @@ export const STORY_OPERATIONS: readonly string[] = [...OPS.map((o) => o.name), O
 
 const BY_NAME: ReadonlyMap<string, OpDef> = new Map(OPS.map((o) => [o.name, o]));
 
-/** The arguments an operation may carry, in the order the tool's file lists them. */
-const RECORD_ARGUMENTS = ["op", "id", "new", "text", "title", "summary", "who", "place", "quests", "time", "message", "from", "to", "purpose", "tension", "wants", "ends", "kind", "state", "stakes", "payoff", "hot", "began", "stands", "next", "tier", "due", "standing", "source", "precision", "tone", "rules", "role", "of", "intent", "decided", "rulings", "consents", "turn", "entry", "close", "drop", "why"] as const;
+const NAMES: JsonObject = { anyOf: [TEXTS, TEXT] };
+const MESSAGE_REF: JsonObject = { anyOf: [TEXT, { type: "integer", minimum: 0 }] };
+const WORDS_OR_SHAPED: JsonObject = { anyOf: [TEXT, TEXTS, OBJECT] };
 
 /**
- * The arguments an operation may carry, each once, whichever operations read it. None holds back a
- * value: the file says what each is, and this code reads each in whatever shape it comes, so the
- * harness never refuses a call for what it carries.
+ * The arguments an operation may carry, each with its JSON schema so RPH/Pi checks types and fixed
+ * choices before the tool runs; unknown keys stay open so an operation reports what it did not read.
  */
-export const RECORD_PROPERTIES: Record<string, JsonObject> = Object.fromEntries(RECORD_ARGUMENTS.map((name) => [name, {}]));
+export const RECORD_PROPERTIES: Record<string, JsonObject> = {
+  op: oneOf(STORY_OPERATIONS),
+  id: TEXT,
+  new: YES_NO,
+  text: TEXT,
+  title: TEXT,
+  summary: TEXT,
+  who: NAMES,
+  place: TEXT,
+  quests: NAMES,
+  time: TEXT,
+  message: MESSAGE_REF,
+  from: MESSAGE_REF,
+  to: MESSAGE_REF,
+  purpose: TEXT,
+  tension: TEXT,
+  wants: WORDS_OR_SHAPED,
+  ends: WORDS_OR_SHAPED,
+  kind: oneOf([...THREAD_KINDS, ...PLAYER_KINDS]),
+  state: TEXT,
+  stakes: TEXT,
+  payoff: TEXT,
+  hot: YES_NO,
+  began: TEXT,
+  stands: TEXT,
+  next: TEXT,
+  tier: { type: "integer", enum: [...DRAFT_TIERS] },
+  due: { anyOf: [TEXT, NUMBER] },
+  standing: PROVENANCE_PROPERTIES.standing as JsonObject,
+  source: PROVENANCE_PROPERTIES.source as JsonObject,
+  precision: PROVENANCE_PROPERTIES.precision as JsonObject,
+  tone: TEXT,
+  rules: TEXT,
+  role: TEXT,
+  of: TEXT,
+  intent: TEXT,
+  decided: TEXT,
+  rulings: TEXT,
+  consents: TEXT,
+  turn: TEXT,
+  entry: TEXT,
+  close: YES_NO,
+  drop: YES_NO,
+  why: TEXT,
+};
 
 /** Something an operation says that cannot be read: the answers' line that says so, and its fields. */
 export interface Unread {
@@ -191,7 +236,7 @@ function readArg(r: Reading, n: number, op: string, field: string, kind: Kind, s
       return text === "" || text === "[]" || text === "{}" ? undefined : text;
     }
     case "names": {
-      const list = Array.isArray(said) ? said : [said];
+      const list = readList(said) ?? [said];
       if (!list.every((x) => typeof x === "string" || typeof x === "number")) return unreadable([], "names");
       const names = list.map((x) => String(x).trim()).filter((x) => x !== "");
       return names.length === 0 ? undefined : names;
@@ -545,9 +590,8 @@ export const STORY_RECORD: StoryToolSpec = {
   tier: "write",
   lane: STORY_LANE,
   right: "records.story",
-  // Nothing the code reads is held back by the schema: a call it cannot read is answered in the answers' words, with what would work.
-  properties: { operations: { type: "array", items: { type: "object", properties: RECORD_PROPERTIES } } },
-  required: [],
+  properties: { operations: { type: "array", minItems: 1, items: { type: "object", properties: RECORD_PROPERTIES, required: ["op"] } } },
+  required: ["operations"],
   example: {
     operations: [
       { op: "beat", text: "Bram slides the sealed letter across the bar.", who: ["Bram", "Wren"] },

@@ -61,7 +61,9 @@ export const family: AssistantFamily = {
   tools: [
     {
       name: "runs_list",
+      family: "turn-reads",
       tier: "read",
+      replay: "safe",
       right: "sessions.read",
       properties: { chat: TEXT },
       required: [],
@@ -177,6 +179,7 @@ export const family: AssistantFamily = {
     {
       name: "turn_halted",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { turn: TEXT },
       required: [],

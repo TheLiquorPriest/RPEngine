@@ -82,6 +82,7 @@ export const family: AssistantFamily = {
     {
       name: "play_state",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { turn: TEXT, at: TEXT, offset: WHOLE },
       required: [],
@@ -112,6 +113,7 @@ export const family: AssistantFamily = {
     {
       name: "play_chips",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: {},
       required: [],
@@ -270,6 +272,7 @@ export const family: AssistantFamily = {
     {
       name: "play_journal",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -284,6 +287,7 @@ export const family: AssistantFamily = {
     {
       name: "play_due",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { turn: TEXT, at: TEXT, offset: WHOLE },
       required: [],
@@ -299,6 +303,7 @@ export const family: AssistantFamily = {
     {
       name: "play_org",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { org: TEXT, at: TEXT, offset: WHOLE },
       required: ["org"],
@@ -316,6 +321,7 @@ export const family: AssistantFamily = {
     {
       name: "play_thing_use",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { thing: TEXT },
       required: ["thing"],

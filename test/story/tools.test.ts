@@ -5,7 +5,7 @@ import type { ApprovalAnswer, ApprovalAsk, HostTool, JsonObject, LanePermission,
 import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import { type LoreOverlay, type StoryDeps, storyTools, STORY_TOOLS } from "../../src/story/index";
 import { storyClock } from "../../src/story/kit";
-import { CHAT, openTable, type Table, type TableOptions, USER } from "./rig";
+import { asHarnessPasses, CHAT, openTable, type Table, type TableOptions, USER } from "./rig";
 import { settingClock } from "../../src/store/blank";
 import { engine, tick } from "../store/fixtures";
 
@@ -538,9 +538,7 @@ describe("story_query by gist (plan 3.2 §7.1)", () => {
     const answer = await b.call("story_query", { part: "beat" });
     wordsFromFiles(answer);
     expect(texts(answer).at(-1)).toMatch(/^1 more match, \d+ tokens whole\. /);
-    const refused = await b.call("story_query", { part: "beat", how: "part" });
-    expect(refused.error).toBe(true);
-    expect(texts(refused)[0]).toBe('how cannot be read: you sent "part". It is one of: gist, whole.');
+    expect(() => asHarnessPasses(b.tools.get("story_query") as HostTool, { part: "beat", how: "part" })).toThrow("how: expected one of");
   });
 
   test("with no counter given, a gist says no size and still names the call that reads the whole", async () => {

@@ -6,6 +6,7 @@
 // character (`ensemble.ts`): each call of its acts for the one member it names (`who`).
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import type { Reply } from "../iface/kit";
 import { textOf } from "../iface/texts";
 import { groupKey } from "../shared/cast-group";
@@ -104,14 +105,10 @@ export function topLeft(call: CastCall, reply: Reply, args: JsonObject, reads: r
   if (left.length > 0) reply.report("top_not_read", { tool: call.tool, left: textOf(left), reads: textOf(shown) });
 }
 
-/** Arguments that hold nothing back: the file says what each is, and this code reads each in whatever shape it comes. */
-export function unchecked(names: readonly string[]): Record<string, JsonObject> {
-  return Object.fromEntries(names.map((name) => [name, {}]));
-}
-
-/** A list argument as a call sent it; one item sent on its own is read as a list of one. */
+/** A list argument as a call sent it; a JSON string of a list is parsed via RPH's `readList`, and one item sent on its own is read as a list of one. */
 export function listOf(said: JsonValue | undefined): JsonValue[] {
-  return said === undefined || said === null ? [] : Array.isArray(said) ? said : [said];
+  if (said === undefined || said === null) return [];
+  return readList(said) ?? [said];
 }
 
 /** Reads `kinds` of an item into `value`; what cannot be read goes to the item's `unread`. */

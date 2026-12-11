@@ -35,7 +35,9 @@ export const family: AssistantFamily = {
   tools: [
     {
       name: "sessions_list",
+      family: "turn-reads",
       tier: "read",
+      replay: "safe",
       right: "sessions.read",
       at: "chat",
       properties: { after: TEXT, limit: WHOLE },
@@ -55,7 +57,9 @@ export const family: AssistantFamily = {
     },
     {
       name: "session_read",
+      family: "turn-reads",
       tier: "read",
+      replay: "safe",
       right: "sessions.read",
       at: "chat",
       properties: { session: TEXT, carry: oneOf(CARRY) },
@@ -148,6 +152,7 @@ export const family: AssistantFamily = {
     {
       name: "session_measurements",
       tier: "read",
+      replay: "safe",
       properties: { after: TEXT, limit: WHOLE },
       required: [],
       example: { limit: 20 },
@@ -163,6 +168,7 @@ export const family: AssistantFamily = {
     {
       name: "session_measurement",
       tier: "read",
+      replay: "safe",
       properties: { id: TEXT, at: TEXT, offset: WHOLE },
       required: ["id"],
       example: { id: "a-report-id" },

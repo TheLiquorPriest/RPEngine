@@ -287,12 +287,14 @@ async function knownOf(index: LoreIndex, at: LoreAt, plays: string, lines: Lines
 /** An answer being made, in the shape of the engine's tools' answers: data as JSON, then lines of the answers' part. */
 class Answer {
   readonly content: ToolContent[] = [];
+  readonly values: JsonValue[] = [];
   failed = false;
 
   constructor(readonly lines: LinesPart | undefined) {}
 
   data(value: JsonValue): this {
     this.content.push({ type: "text", text: JSON.stringify(value) });
+    this.values.push(value);
     return this;
   }
 
@@ -313,7 +315,8 @@ class Answer {
   }
 
   result(): ToolResult {
-    return { content: this.content, ...(this.failed ? { error: true as const } : {}) };
+    const data: JsonObject = this.values.length === 0 ? {} : this.values.every((v): v is JsonObject => typeof v === "object" && v !== null && !Array.isArray(v)) ? Object.assign({}, ...this.values) : this.values.length === 1 ? { value: this.values[0] as JsonValue } : { items: [...this.values] };
+    return { content: this.content, ...(this.failed ? { error: true as const } : { data }) };
   }
 }
 
@@ -392,9 +395,26 @@ export const LORE_INDEX_WRITE: LoreToolSpec = {
   family: LORE_INDEX_FAMILY,
   tier: "write",
   lane: LORE_LANE,
-  // Nothing is held back by the schema: an entry that cannot be read is answered in the answers' words, and a field the indexer's file adds is carried as it is named.
-  properties: { entries: { type: "array", items: { type: "object", additionalProperties: true, properties: { id: TEXT, revision: TEXT, kind: TEXT, line: TEXT, defines: { type: "array", items: { type: "object", properties: { what: TEXT, aspect: TEXT } } }, related: { type: "array", items: TEXT } } } } },
-  required: [],
+  properties: {
+    entries: {
+      type: "array",
+      minItems: 1,
+      items: {
+        type: "object",
+        additionalProperties: true,
+        required: ["id", "revision", "kind", "line"],
+        properties: {
+          id: TEXT,
+          revision: { anyOf: [TEXT, { type: "number" }] },
+          kind: TEXT,
+          line: TEXT,
+          defines: { type: "array", items: { anyOf: [TEXT, { type: "object", properties: { what: TEXT, aspect: TEXT }, required: ["what"] }] } },
+          related: { type: "array", items: TEXT },
+        },
+      },
+    },
+  },
+  required: ["entries"],
   async run(args, { at, ctx, deps, answer }) {
     const list = args.entries;
     if (!Array.isArray(list) || list.length === 0) return answer.line("no_entries").fail();
@@ -446,6 +466,7 @@ export async function loreTools(deps: LoreToolDeps): Promise<HostTool[]> {
       ...(spec.lane !== undefined ? { lane: spec.lane } : {}),
       description: file.render().text.trim(),
       parameters: described(spec.properties, spec.required, typeof said === "object" && said !== null && !Array.isArray(said) ? said : {}),
+      dataSchema: { type: "object" },
       async run(args: JsonValue, ctx: ToolCtx): Promise<ToolResult> {
         const given = typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
         // A job of no chat has no chat's lore to index: said in the answers' words (`no_chat`), nothing written.

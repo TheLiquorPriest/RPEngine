@@ -27,9 +27,9 @@
 //     the lane offers a talk of a chat and a talk of no chat, and calls a tool there by its name as RPH would; read its answer, its
 //     receipt (`details.receipt`) and what it changed (`test/assistant/chats.test.ts`).
 
-import type { AgentRef, HostTool, JsonObject, JsonValue, LayerLevel, RunScope, ToolResult, ToolTier } from "rp-harness/contract";
+import type { AgentRef, HostTool, JsonObject, JsonSchema, JsonValue, LayerLevel, RunScope, ToolResult, ToolTier } from "rp-harness/contract";
 import type { App, AssistantServices } from "../app";
-import { described, oneOf, Reply, TEXT } from "../iface/kit";
+import { described, OBJECT, oneOf, Reply, TEXT } from "../iface/kit";
 import { type GuidanceFiles, Lines, toolText, type ToolText } from "../iface/texts";
 import type { Turns } from "../turn/lane";
 import type { AssistantSettings } from "./settings";
@@ -90,6 +90,8 @@ export interface AssistantCall {
 /** An Assistant tool as code holds it: everything but its words. */
 export interface AssistantSpec {
   name: string;
+  /** Tool-search family override where the tool sits in a different family than its file's answers part (e.g. `turn-reads`). */
+  family?: string;
   tier: ToolTier;
   /** Where it acts: `chat` (it takes and needs a chat), `level` (it takes a level and a chat; a character's or a chat's level needs the chat); absent, neither. */
   at?: "chat" | "level";
@@ -99,6 +101,10 @@ export interface AssistantSpec {
   right?: string;
   /** Its answer is something it read (`HostTool.reading`). Defaults to true for read-tier tools. */
   reading?: boolean;
+  /** The schema of the structured `data` every non-error answer carries (`HostTool.dataSchema`); defaults to `{ type: "object" }`. */
+  dataSchema?: JsonSchema;
+  /** Set explicitly on tools that only read, so a call interrupted by a restart replays automatically (`HostTool.replay`). */
+  replay?: "safe";
   /** Its own arguments' schemas, with no description: each argument's words are in the tool's file. `chat` and `level` are the kit's. */
   properties: Record<string, JsonObject>;
   required: readonly string[];
@@ -157,13 +163,15 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
   const kitWords = Object.fromEntries((["chat", "level"] as const).flatMap((arg) => (Object.hasOwn(properties, arg) ? [[arg, made.kit.line(`arg_${arg}`) ?? ""]] : [])));
   return {
     name: spec.name,
-    family: made.family,
+    family: spec.family ?? made.family,
     tier: spec.tier,
     ...(spec.reading ?? spec.tier === "read" ? { reading: true as const } : {}),
     ...(spec.asks === true ? { lane: ASSISTANT_LANE } : {}),
     ...(spec.right !== undefined ? { right: spec.right } : {}),
     description: text.description,
     parameters: described(properties, spec.required, { ...text, arguments: { ...kitWords, ...text.arguments } }),
+    dataSchema: spec.dataSchema ?? OBJECT,
+    ...(spec.replay !== undefined ? { replay: spec.replay } : {}),
     async run(args: JsonValue, ctx): Promise<ToolResult> {
       const given = isObject(args) ? args : {};
       const { chat: named, level: asked, ...own } = given;

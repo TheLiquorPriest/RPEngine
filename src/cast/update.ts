@@ -22,15 +22,16 @@
 
 import type { Database } from "bun:sqlite";
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import type { ReadContext } from "../engine/registry";
-import type { Reply } from "../iface/kit";
+import { NUMBER, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { type Fields, type Lines, textOf } from "../iface/texts";
 import { isRecord } from "../shared/json";
 import type { LedgerEvent } from "../shared/ledger";
 import { type FactId, HOLDING_BELIEFS, HOLDING_HOWS, type HoldingBelief, type HoldingHow } from "../shared/minds";
 import type { Lane } from "../store";
 import { nearestOf } from "../iface/reading";
-import { type Provenance, provenanceData } from "../iface/source";
+import { PROVENANCE_PROPERTIES, type Provenance, provenanceData } from "../iface/source";
 import { type Beat, beatsAt, resolveBeats } from "./beats";
 import { baseView, type CastCall, type CastReading, type CastToolSpec, growthOver, itemView, nearIds, nearOf, type NearSettings, readingOr, sourceView, whoView } from "./kit";
 import { LORE_STAMP, PROVENANCE_READS, readSource, shownReads, sourceLines, stampOn } from "./source";
@@ -98,15 +99,56 @@ const ARGS: Readonly<Record<Op, Readonly<Record<string, Kind>>>> = {
   filed: { files: "texts", drop: "flag" },
 };
 
-/** The arguments an operation may carry, in the order the tool's file lists them. */
-const UPDATE_ARGUMENTS = ["op", "who", "id", "as", "line", "person", "group", "parked", "card", "persona", "entry", "memory", "defines", "seed", "soul", "inner_voice", "background", "appearance", "lines", "text", "cause", "beats", "with", ...RELATIONSHIP_DIMENSIONS, "whereabouts", "place", "names", "intention", "until", "played_to", "how", "secret", "told_by", "learned", "belief", "sure", "about", "files", "accept", "drop", "why", ...PROVENANCE_READS];
+const TEXT_OR_TEXTS: JsonObject = { anyOf: [TEXTS, TEXT] };
 
 /**
- * The arguments an operation may carry, each once, whichever operations read it. None holds back a
- * value: the file says what each is, and this code reads each in whatever shape it comes, so the
- * harness never refuses a call for what it carries.
+ * The arguments an operation may carry, each with its JSON schema so RPH/Pi checks types and fixed
+ * choices before the tool runs; unknown keys stay open so an operation reports what it did not read.
  */
-export const UPDATE_PROPERTIES: Record<string, JsonObject> = Object.fromEntries(UPDATE_ARGUMENTS.map((name) => [name, {}]));
+export const UPDATE_PROPERTIES: Record<string, JsonObject> = {
+  op: oneOf(UPDATE_OPERATIONS),
+  who: TEXT,
+  id: TEXT,
+  as: oneOf(CASTINGS),
+  line: TEXT,
+  person: TEXT,
+  group: { anyOf: [TEXT, { type: "null" }] },
+  parked: YES_NO,
+  card: TEXT,
+  persona: TEXT,
+  entry: TEXT,
+  memory: TEXT,
+  defines: TEXT,
+  seed: TEXT,
+  soul: TEXT,
+  inner_voice: TEXT,
+  background: TEXT,
+  appearance: TEXT,
+  lines: TEXT,
+  text: TEXT,
+  cause: TEXT,
+  beats: TEXT_OR_TEXTS,
+  with: TEXT,
+  ...Object.fromEntries(RELATIONSHIP_DIMENSIONS.map((d) => [d, NUMBER])),
+  whereabouts: TEXT,
+  place: TEXT,
+  names: TEXT_OR_TEXTS,
+  intention: TEXT,
+  until: TEXT,
+  played_to: TEXT,
+  how: TEXT,
+  secret: TEXT,
+  told_by: TEXT,
+  learned: oneOf(HOLDING_HOWS),
+  belief: oneOf(HOLDING_BELIEFS),
+  sure: { type: "number", minimum: 0, maximum: 1 },
+  about: TEXT_OR_TEXTS,
+  files: TEXT_OR_TEXTS,
+  accept: YES_NO,
+  drop: YES_NO,
+  why: TEXT,
+  ...PROVENANCE_PROPERTIES,
+};
 
 /** Something a call says that cannot be read: the answers' line that says so, and its fields; `kept` when it is one item left out of a list whose other items were kept, or a value kept as sent (`applied`) though it is past what it should be. */
 export interface Unread {
@@ -276,7 +318,7 @@ export function readArg(lines: Lines, n: number, op: string, field: string, kind
       return name === "" ? undefined : name;
     }
     case "texts": {
-      const list = Array.isArray(said) ? said : [said];
+      const list = readList(said) ?? [said];
       if (!list.every((x) => typeof x === "string" || typeof x === "number")) return unreadable([], "texts");
       const texts = list.map((x) => String(x).trim()).filter((x) => x !== "");
       return texts.length === 0 ? undefined : texts;
@@ -767,9 +809,8 @@ export const CAST_UPDATE: CastToolSpec = {
   tier: "write",
   lane: CAST_LANE,
   right: "records.cast",
-  // Nothing the code reads is held back by the schema: a call it cannot read is answered in the answers' words, with what would work.
-  properties: { operations: { type: "array", items: { type: "object", properties: UPDATE_PROPERTIES } } },
-  required: [],
+  properties: { operations: { type: "array", minItems: 1, items: { type: "object", properties: UPDATE_PROPERTIES, required: ["op", "who"] } } },
+  required: ["operations"],
   example: {
     operations: [
       { op: "cast", who: "Bram", as: "supporting", line: "The innkeeper of the Gilded Hart." },

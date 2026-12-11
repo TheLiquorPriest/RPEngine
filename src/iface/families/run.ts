@@ -50,6 +50,8 @@ export interface WriteDef {
 export interface ReadDef {
   name: string;
   family: string;
+  /** Set explicitly on reads that touch no state, so a call interrupted by a restart replays automatically (`HostTool.replay`). */
+  replay?: "safe";
   properties: Record<string, JsonObject>;
   required: readonly string[];
   example: JsonObject;
@@ -84,13 +86,12 @@ export function readTool(def: ReadDef): ToolSpec {
     name: def.name,
     family: def.family,
     tier: "read",
+    ...(def.replay !== undefined ? { replay: def.replay } : {}),
     properties: def.properties,
     required: def.required,
     example: def.example,
     async run(args, call) {
       const reply = call.reply();
-      const missing = def.required.filter((f) => args[f] === undefined || args[f] === null || args[f] === "");
-      if (missing.length > 0) return reply.line("needs", { n: 1, op: def.name, fields: missing }).fail();
       const r = readingOr(call, reply);
       if (r === null) return reply;
       const unread = def.read(r, args, reply, call);

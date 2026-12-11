@@ -56,7 +56,8 @@ test("a talk of a chat and a talk of no chat each find the five tools in the run
   beds.push(b);
   for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
     const offer = await talkOffer(b, scope);
-    for (const name of ["runs_list", "run_stop", "run_pause", "run_say", "approval_answer"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "runs" });
+    expect({ name: "runs_list", family: offer.family("runs_list") }).toEqual({ name: "runs_list", family: "turn-reads" });
+    for (const name of ["run_stop", "run_pause", "run_say", "approval_answer"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "runs" });
   }
   const none = await talkOffer(b, TALK_OF_NONE);
   expect(linesOf(await none.call("runs_list"))).toEqual(["Nothing is going on, and no question waits for the user's word."]);

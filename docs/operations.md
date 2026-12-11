@@ -2502,8 +2502,8 @@ Reads; changes nothing.
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `world` | text |  | A world, by its id; left out, the world this chat plays. |
-| `collection` | text |  | A collection of the document (entities, places, maps, rules and so on): the members its items carry, how many carry each, and three examples. |
-| `part` | text |  | A part of the document (calendar, realism, ruleset and so on): its members and what each holds. |
+| `collection` | one of kinds, relations, entities, places, routes, grids, maps, rules, actions, checks, schedules, tracks, tables, sections, steps, packs, lore, classifications, routines |  | A collection of the document (entities, places, maps, rules and so on): the members its items carry, how many carry each, and three examples. |
+| `part` | one of calendar, realism, time, meta, tiers, ruleset, loreIndex, minds, lorePins, routineSettings, needs |  | A part of the document (calendar, realism, ruleset and so on): its members and what each holds. |
 
 Worked example:
 
@@ -2573,7 +2573,7 @@ Writes the engine lane. Takes no provenance.
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `world` | text |  | A world, by its id; left out, the world this chat plays. |
-| `collection` | text | yes | The collection: entities, places, maps, rules and the others world_shape lists. |
+| `collection` | one of kinds, relations, entities, places, routes, grids, maps, rules, actions, checks, schedules, tracks, tables, sections, steps, packs, lore, classifications, routines | yes | The collection: entities, places, maps, rules and the others world_shape lists. |
 | `id` | text | yes | The item's id: a new one makes it, one there replaces it whole. |
 | `value` | object | yes | The item, as an object. |
 
@@ -2599,7 +2599,7 @@ Writes the engine lane. Takes no provenance.
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `world` | text |  | A world, by its id; left out, the world this chat plays. |
-| `part` | text | yes | The part: calendar, realism, time, meta, tiers, ruleset, loreIndex, minds, lorePins, routineSettings or needs. |
+| `part` | one of calendar, realism, time, meta, tiers, ruleset, loreIndex, minds, lorePins, routineSettings, needs | yes | The part: calendar, realism, time, meta, tiers, ruleset, loreIndex, minds, lorePins, routineSettings or needs. |
 | `value` | any value | yes | The part's new value, whole. |
 
 Worked example:
@@ -2624,7 +2624,7 @@ Writes the engine lane. Takes no provenance.
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `world` | text |  | A world, by its id; left out, the world this chat plays. |
-| `ops` | list of object | yes | The operations, in order: each an object with op (add, remove, replace, move, copy or test), path (a JSON pointer into the document) and, where it takes one, value or from. |
+| `ops` | list of object: op, path | yes | The operations, in order: each an object with op (add, remove, replace, move, copy or test), path (a JSON pointer into the document) and, where it takes one, value or from. |
 
 Worked example:
 
@@ -2649,7 +2649,7 @@ Writes the engine lane. Takes no provenance.
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `world` | text |  | A world, by its id; left out, the world this chat plays. |
-| `collection` | text | yes | The collection the item is in. |
+| `collection` | one of kinds, relations, entities, places, routes, grids, maps, rules, actions, checks, schedules, tracks, tables, sections, steps, packs, lore, classifications, routines | yes | The collection the item is in. |
 | `id` | text | yes | The item's id. |
 
 Worked example:
@@ -4328,10 +4328,10 @@ Changes what its receipt names.
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `entry` | text | yes | The entry's id, as lore_chat_index gives it. |
-| `kind` | any value |  | What kind of thing it is: any one line of text, not empty; null takes the user's own off. |
-| `line` | any value |  | One line saying what it is, not empty; null takes the user's own off. |
-| `defines` | any value |  | What it defines, as a list of `what` (a record's id, its name or as written) and `aspect` (which side of it; empty where none was said); null takes the user's own off, and the run's show again. |
-| `related` | any value |  | Related entries, by id, each an entry of the chat's lore; null takes the user's own off. |
+| `kind` | text, or any value |  | What kind of thing it is: any one line of text, not empty; null takes the user's own off. |
+| `line` | text, or any value |  | One line saying what it is, not empty; null takes the user's own off. |
+| `defines` | list of object: what, aspect, or any value |  | What it defines, as a list of `what` (a record's id, its name or as written) and `aspect` (which side of it; empty where none was said); null takes the user's own off, and the run's show again. |
+| `related` | list of text, or any value |  | Related entries, by id, each an entry of the chat's lore; null takes the user's own off. |
 | `chat` | text | yes | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
 
 Worked example:
@@ -4545,7 +4545,7 @@ Changes what its receipt names.
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `lumiverse` | text |  | Lumiverse's data folder (the one holding lumiverse.db); left out, the folder the page's summary gives. |
-| `runtime` | any value |  | The previous build's two folders as {configDir, dataDir}, or null where this server runs none; left out, the folders the page's summary gives. |
+| `runtime` | object: configDir, dataDir, or any value |  | The previous build's two folders as {configDir, dataDir}, or null where this server runs none; left out, the folders the page's summary gives. |
 
 Worked example:
 

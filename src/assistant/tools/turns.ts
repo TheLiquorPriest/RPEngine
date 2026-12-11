@@ -57,7 +57,9 @@ export const family: AssistantFamily = {
   tools: [
     {
       name: "turns_list",
+      family: "turn-reads",
       tier: "read",
+      replay: "safe",
       right: "sessions.read",
       at: "chat",
       properties: { limit: WHOLE, before: TEXT },
@@ -76,7 +78,9 @@ export const family: AssistantFamily = {
     },
     {
       name: "turn_read",
+      family: "turn-reads",
       tier: "read",
+      replay: "safe",
       right: "sessions.read",
       at: "chat",
       properties: { turn: TEXT, run: TEXT, from: WHOLE },
@@ -97,6 +101,7 @@ export const family: AssistantFamily = {
     {
       name: "turn_usage",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { turn: TEXT },
       required: ["turn"],
@@ -132,6 +137,7 @@ export const family: AssistantFamily = {
     {
       name: "usage_read",
       tier: "read",
+      replay: "safe",
       properties: { chat: TEXT, turns: WHOLE, from: WHOLE, to: WHOLE, offset: { type: "number" } },
       required: [],
       example: { turns: 20 },
@@ -146,7 +152,9 @@ export const family: AssistantFamily = {
     },
     {
       name: "turn_file_read",
+      family: "turn-reads",
       tier: "read",
+      replay: "safe",
       right: "sessions.read",
       at: "chat",
       properties: { turn: TEXT, path: TEXT, offset: WHOLE },
@@ -174,6 +182,7 @@ export const family: AssistantFamily = {
     {
       name: "turn_request_read",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { turn: TEXT, path: TEXT, at: TEXT, offset: WHOLE },
       required: ["turn", "path"],

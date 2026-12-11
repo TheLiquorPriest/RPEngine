@@ -262,6 +262,8 @@ export interface Wrote {
 export class Reply {
   readonly parts: ToolContent[] = [];
   readonly kinds: PartKind[] = [];
+  readonly values: JsonValue[] = [];
+  readonly trees: string[] = [];
   readonly reports: string[] = [];
   /** Each report as data, in the order they were made. */
   readonly kept: KeptReport[] = [];
@@ -276,6 +278,7 @@ export class Reply {
   data(value: JsonValue): this {
     this.parts.push({ type: "text", text: JSON.stringify(value) });
     this.kinds.push("data");
+    this.values.push(value);
     return this;
   }
 
@@ -284,6 +287,7 @@ export class Reply {
     if (text.trim() === "") return this;
     this.parts.push({ type: "text", text });
     this.kinds.push("tree");
+    this.trees.push(text);
     return this;
   }
 
@@ -348,10 +352,21 @@ export class Reply {
     return this;
   }
 
+  /** The structured data this answer carries beside its words (for `ToolResult.data` and code-mode scripts). */
+  private structured(): JsonObject {
+    let out: JsonObject;
+    if (this.values.length === 0) out = {};
+    else if (this.values.every((v): v is JsonObject => typeof v === "object" && v !== null && !Array.isArray(v))) out = Object.assign({}, ...this.values);
+    else if (this.values.length === 1) out = { value: this.values[0] as JsonValue };
+    else out = { items: [...this.values] };
+    if (this.trees.length > 0 && !Object.hasOwn(out, "text")) out = { ...out, text: this.trees.join("\n") };
+    return out;
+  }
+
   result(): ToolResult {
     return {
       content: this.parts,
-      ...(this.failed ? { error: true as const } : {}),
+      ...(this.failed ? { error: true as const } : { data: this.structured() }),
       ...(this.reports.length > 0 ? { reports: [...this.reports] } : {}),
       ...(this.marks.size > 0 ? { marks: [...this.marks] } : {}),
       details: { ...this.details, parts: this.kinds },
@@ -408,6 +423,10 @@ export interface AreaSpec<C extends AreaCall> {
   right?: string;
   /** Its answer is something it read: RPH adds `whole` and `into` (`HostTool.reading`). Defaults to true for read-tier tools. */
   reading?: boolean;
+  /** The schema of the structured `data` every non-error answer carries (`HostTool.dataSchema`); defaults to `{ type: "object" }`. */
+  dataSchema?: JsonSchema;
+  /** Set explicitly on tools that only read, so a call interrupted by a restart replays automatically (`HostTool.replay`). */
+  replay?: "safe";
   /** For a tool whose one call writes to several lanes: dry-run read of each lane and what of the call he is shown for it. */
   lanes?(args: JsonObject, call: C): Promise<readonly CallLane[]>;
   /**
@@ -571,6 +590,8 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       : {}),
     description: text.description,
     parameters: described(spec.properties, spec.required, text),
+    dataSchema: spec.dataSchema ?? OBJECT,
+    ...(spec.replay !== undefined ? { replay: spec.replay } : {}),
     async run(args: JsonValue, ctx: AreaCtx): Promise<ToolResult> {
       const all = typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
       // A question is the reader's, never the tool's own argument; asked with one and no `how`, the tool answers whole.
@@ -601,7 +622,8 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
           const whole = reply.result();
           if (whole.error === true) return whole;
           if (ctx.reader === undefined) return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
-          return await ctx.reader(asks, [{ name: `${spec.name} ${JSON.stringify(rest)}`, text: answerText(whole) }]);
+          const answered = await ctx.reader(asks, [{ name: `${spec.name} ${JSON.stringify(rest)}`, text: answerText(whole) }]);
+          return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
         }
         if (spec.tier !== "write" || area.receipts === undefined) return reply.result();
         try {

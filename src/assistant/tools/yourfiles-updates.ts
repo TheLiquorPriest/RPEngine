@@ -38,6 +38,7 @@ function movedFields(file: FileUpdate) {
 const fileUpdatesList: AssistantSpec = {
   name: "file_updates_list",
   tier: "read",
+  replay: "safe",
   properties: { chat: TEXT, all: YES_NO, path: TEXT },
   required: [],
   example: { all: true },

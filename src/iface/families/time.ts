@@ -158,14 +158,14 @@ const weatherClear = writeTool({
 const day = readTool({
   name: "time_day",
   family: FAMILY,
+  replay: "safe",
   properties: { person: TEXT, day: WHOLE },
   required: ["person"],
   example: { person: "bram", day: 1 },
   read(r, args, reply) {
     const who = foundIn(r, "person", args.person, "person");
     if (isUnread(who)) return who;
-    const offset = args.day ?? 0;
-    if (typeof offset !== "number" || !Number.isInteger(offset)) return { line: "unreadable", fields: { field: "day", value: JSON.stringify(offset), wants: r.lines.line("wants_day") ?? "" } };
+    const offset = typeof args.day === "number" ? args.day : 0;
     const cal = calendarOf(r.world);
     const index = dateAt(cal, r.state.world.clock).dayIndex + offset;
     const blocks = routineGmView(r.ctx, who.id, index).day.blocks.map((b) => ({ from: b.from, to: b.to, label: b.label, activity: b.activity, place: b.place === null ? null : `${r.nameOf(b.place)} [${b.place}]`, kind: b.kind, reasons: b.reasons, origin: b.origin }) as unknown as JsonObject);

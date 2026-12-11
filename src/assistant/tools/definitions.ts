@@ -47,6 +47,7 @@ export const family: AssistantFamily = {
     {
       name: "agents_list",
       tier: "read",
+      replay: "safe",
       at: "level",
       properties: {},
       required: [],
@@ -64,6 +65,7 @@ export const family: AssistantFamily = {
     {
       name: "agent_read",
       tier: "read",
+      replay: "safe",
       at: "level",
       properties: { agent: TEXT },
       required: ["agent"],
@@ -127,6 +129,7 @@ export const family: AssistantFamily = {
     {
       name: "agent_tools",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { agent: TEXT },
       required: ["agent"],
@@ -144,6 +147,7 @@ export const family: AssistantFamily = {
     {
       name: "agents_given",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],

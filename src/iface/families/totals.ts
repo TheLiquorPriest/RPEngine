@@ -40,6 +40,7 @@ function moneyOf(before: Working["state"], after: Working["state"], world: Worki
 const totals = readTool({
   name: "time_totals",
   family: FAMILY,
+  replay: "safe",
   properties: { at: TEXT, until: TEXT },
   required: ["until"],
   example: { at: "Wren", until: "30 days" },

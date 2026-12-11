@@ -73,6 +73,7 @@ function paramValue(r: Reading, field: string, def: ParamDef | undefined, given:
 const odds: ReadDef = {
   name: "checks_odds",
   family: FAMILY,
+  replay: "safe",
   properties: { action: TEXT, actor: TEXT, params: OBJECT },
   required: ["action"],
   example: { action: "attempt", actor: "bram", params: { stat: "strength", difficulty: "hard" } },
@@ -87,8 +88,7 @@ const odds: ReadDef = {
       actor = who.id;
     }
     if (actor === "") return { line: "needs_field", fields: { field: "actor" } };
-    const given = args.params ?? {};
-    if (!isRecord(given)) return { line: "unreadable", fields: { field: "params", value: JSON.stringify(given), wants: r.lines.line("wants_fields") ?? "" } };
+    const given = isRecord(args.params) ? args.params : {};
     const params: JsonObject = {};
     for (const [name, value] of Object.entries(given)) {
       const v = paramValue(r, name, own(action.params, name), value as JsonValue);
@@ -138,6 +138,7 @@ const odds: ReadDef = {
 const rulesetRead: ReadDef = {
   name: "ruleset_read",
   family: FAMILY,
+  replay: "safe",
   properties: { part: TEXT, id: TEXT },
   required: ["part"],
   example: { part: "bestiary", id: "wolf" },

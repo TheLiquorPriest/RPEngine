@@ -19,8 +19,8 @@
 // user's setting for the story lane is held by the harness's gate before the call runs.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
-import type { Reply } from "../iface/kit";
-import { type Provenance, provenanceData } from "../iface/source";
+import { oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { PROVENANCE_PROPERTIES, type Provenance, provenanceData } from "../iface/source";
 import { textOf } from "../iface/texts";
 import type { LedgerEvent } from "../shared/ledger";
 import { type FactId, HOLDING_BELIEFS, HOLDING_HOWS, type HoldingBelief, type HoldingHow } from "../shared/minds";
@@ -55,8 +55,28 @@ const ARGS: Readonly<Record<string, Kind>> = {
   why: "text",
 };
 
-/** None holds back a value: the file says what each is, and this code reads each in whatever shape it comes. */
-const PROPERTIES: Record<string, JsonObject> = Object.fromEntries([...Object.keys(ARGS), ...PROVENANCE_READS].map((name) => [name, {}]));
+const TEXT_OR_TEXTS: JsonObject = { anyOf: [TEXTS, TEXT] };
+
+/** The arguments a perception carries, with their JSON schema so RPH/Pi checks types and fixed choices before the tool runs. */
+const PROPERTIES: Record<string, JsonObject> = {
+  id: TEXT,
+  who: TEXT,
+  message: { type: "integer", minimum: 0 },
+  moment: TEXT,
+  reach: oneOf(REACHES),
+  content: TEXT,
+  missed: TEXT,
+  knows: TEXT_OR_TEXTS,
+  secrets: TEXT_OR_TEXTS,
+  told_by: TEXT,
+  reliability: TEXT,
+  learned: oneOf(HOLDING_HOWS),
+  belief: oneOf(HOLDING_BELIEFS),
+  sure: { type: "number", minimum: 0, maximum: 1 },
+  drop: YES_NO,
+  why: TEXT,
+  ...PROVENANCE_PROPERTIES,
+};
 
 /** What an answer's lines call one item of the call. */
 const OP = "perception";
@@ -343,9 +363,8 @@ export const PERCEIVE: CastToolSpec = {
   tier: "write",
   lane: CAST_LANE,
   right: "records.cast",
-  // Nothing the code reads is held back by the schema: a call it cannot read is answered in the answers' words, with what would work.
-  properties: { perceptions: { type: "array", items: { type: "object", properties: PROPERTIES } } },
-  required: [],
+  properties: { perceptions: { type: "array", minItems: 1, items: { type: "object", properties: PROPERTIES, required: ["who"] } } },
+  required: ["perceptions"],
   example: {
     perceptions: [
       { who: "Bram", moment: "Wren opens the letter", reach: "part", content: "From behind the bar: Wren breaks a seal and goes pale.", missed: "What the letter says.", knows: ["Wren had a sealed letter."] },

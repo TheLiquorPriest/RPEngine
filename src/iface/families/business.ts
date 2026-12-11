@@ -33,6 +33,7 @@ function effectData(def: { type: string; args: readonly string[] }): JsonObject 
 const effects = readTool({
   name: "gm_effects",
   family: FAMILY,
+  replay: "safe",
   properties: { search: TEXT },
   required: [],
   example: { search: "price" },

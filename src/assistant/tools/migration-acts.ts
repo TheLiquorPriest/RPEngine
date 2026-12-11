@@ -57,6 +57,7 @@ export const family: AssistantFamily = {
     {
       name: "migration_read",
       tier: "read",
+      replay: "safe",
       properties: { what: oneOf(READS), report: oneOf(["run", "rehearsal"]), chat: TEXT, turn: TEXT, row: TEXT, q: TEXT, after: TEXT, limit: WHOLE, from: WHOLE, at: TEXT, offset: WHOLE },
       required: ["what"],
       example: { what: "summary" },
@@ -172,7 +173,7 @@ export const family: AssistantFamily = {
     {
       name: "migration_rehearse",
       tier: "write",
-      properties: { lumiverse: TEXT, runtime: {} },
+      properties: { lumiverse: TEXT, runtime: { anyOf: [{ type: "object", properties: { configDir: TEXT, dataDir: TEXT }, required: ["configDir", "dataDir"] }, { type: "null" }] } },
       required: [],
       example: {},
       async run(args, call) {

@@ -128,6 +128,8 @@ export class ModelJobs {
         reading: true,
         description: text.description,
         parameters: described(spec.properties, spec.required, text),
+        dataSchema: spec.dataSchema ?? { type: "object" },
+        ...(spec.replay !== undefined ? { replay: spec.replay } : {}),
         run: async (args: JsonValue, ctx: ToolCtx): Promise<ToolResult> => {
           const live = await this.liveOf(ctx.scope.user, ctx.agent);
           // A Build job reads the world it was started on; a run the Assistant's families reach (a thread, a job of his) reads the stored world its call names. Any other run of no chat has none.
@@ -165,6 +167,7 @@ export class ModelJobs {
         tier: "read",
         description: text.description,
         parameters: described({ proposals: list, entries: list, map: object, routines: list, schedules: list }, [], text),
+        dataSchema: { type: "object" },
         run: (args: JsonValue, ctx: ToolCtx) => this.propose(args, ctx.scope.user, ctx.agent),
       });
     }
@@ -189,7 +192,7 @@ export class ModelJobs {
     const proposals = live.run.proposals((line, fields) => lines?.line(line, fields));
     live.job.report(1 - 1 / (live.calls + 1), { proposals });
     const said = lines?.line(unusable ? "propose_unusable" : "propose_kept", { standing: proposals.length });
-    return { content: [...(said === undefined ? [] : [{ type: "text" as const, text: said }]), { type: "text", text: JSON.stringify(answer) }], ...(unusable ? { error: true as const } : {}) };
+    return { content: [...(said === undefined ? [] : [{ type: "text" as const, text: said }]), { type: "text", text: JSON.stringify(answer) }], ...(unusable ? { error: true as const } : { data: answer as JsonValue }) };
   }
 
   private async run(kind: ModelKind, job: JobRun): Promise<{ result: JobResult; message?: string }> {

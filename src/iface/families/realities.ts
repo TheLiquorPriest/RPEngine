@@ -69,6 +69,7 @@ function realityRow(r: Reading, listed: RealityListed): JsonObject {
 const realities = readTool({
   name: "realities",
   family: FAMILY,
+  replay: "safe",
   properties: {},
   required: [],
   example: {},

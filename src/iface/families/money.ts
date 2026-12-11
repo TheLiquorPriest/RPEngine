@@ -309,6 +309,7 @@ function sells(r: Reading, place: string | null): JsonObject[] {
 const prices = readTool({
   name: "money_prices",
   family: FAMILY,
+  replay: "safe",
   properties: { item: TEXT, place: TEXT },
   required: [],
   example: { item: "a mug of cider", place: "The Common Room" },

@@ -87,6 +87,7 @@ export const family: AssistantFamily = {
     {
       name: "owner_jobs_list",
       tier: "read",
+      replay: "safe",
       properties: { chat: TEXT, state: TEXT, limit: WHOLE, after: TEXT },
       required: [],
       example: { state: "running,asking", limit: 20 },
@@ -107,6 +108,7 @@ export const family: AssistantFamily = {
     {
       name: "owner_job_read",
       tier: "read",
+      replay: "safe",
       properties: { job: TEXT },
       required: ["job"],
       example: { job: "a-job-id" },
@@ -230,6 +232,7 @@ export const family: AssistantFamily = {
     {
       name: "bootstrap_status",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { jobs: YES_NO, limit: WHOLE, after: TEXT },
       required: [],
@@ -293,6 +296,7 @@ export const family: AssistantFamily = {
     {
       name: "owner_jobs_switches",
       tier: "read",
+      replay: "safe",
       properties: { chat: TEXT },
       required: [],
       example: {},

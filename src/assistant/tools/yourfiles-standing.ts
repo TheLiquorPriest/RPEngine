@@ -57,6 +57,7 @@ const filePin: AssistantSpec = {
 const filePreview: AssistantSpec = {
   name: "file_preview",
   tier: "read",
+  replay: "safe",
   at: "level",
   properties: { path: TEXT, text: TEXT },
   required: ["path"],
@@ -76,6 +77,7 @@ const filePreview: AssistantSpec = {
 const agentStack: AssistantSpec = {
   name: "agent_stack",
   tier: "read",
+  replay: "safe",
   at: "level",
   properties: { agent: TEXT },
   required: ["agent"],
@@ -111,6 +113,7 @@ const filesApply: AssistantSpec = {
 const suggestionsList: AssistantSpec = {
   name: "suggestions_list",
   tier: "read",
+  replay: "safe",
   properties: { chat: TEXT, state: oneOf(["open", "accepted", "dismissed"]) },
   required: [],
   example: { state: "open" },

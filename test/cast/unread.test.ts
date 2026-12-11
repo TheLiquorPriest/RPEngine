@@ -66,7 +66,7 @@ describe("the cast's tools, never refused for what they do not read", () => {
     expect(wordsFromFiles(r)).toBe(true);
     expect(texts(r)).toEqual(["Operation 2 (growth) needs text.", "growth reads who, id, text, cause, accept, drop, why, and needs who, and a new one needs text. It does not read weight.", "Nothing was written. Send the call again with that put right."]);
     expect(b.t.record(turn).items.size).toBe(1);
-    expect(texts(await b.play("cast_update", {}, turn.id))).toEqual(["operations cannot be read: send a list of operations."]);
+    expect(() => b.play("cast_update", {}, turn.id)).toThrow("operations: missing");
   });
 
   test("a character's memory actions write what they read and name what they left out; an id that is none of theirs is left out of what it came from", async () => {

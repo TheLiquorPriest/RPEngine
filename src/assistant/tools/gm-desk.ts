@@ -100,6 +100,7 @@ function pageOf(value: JsonValue, from: number, limit: number | undefined): { va
 const gmRead: AssistantSpec = {
   name: "gm_read",
   tier: "read",
+  replay: "safe",
   at: "chat",
   properties: { part: oneOf([GM_OUTLINE, GM_ROSTER, ...GM_PARTS, ...READS]), id: TEXT, ids: TEXT, kind: TEXT, day: WHOLE, path: TEXT, from: WHOLE, limit: WHOLE },
   required: [],
@@ -145,6 +146,7 @@ const gmRead: AssistantSpec = {
 const gmEditsList: AssistantSpec = {
   name: "gm_edits_list",
   tier: "read",
+  replay: "safe",
   at: "chat",
   properties: {},
   required: [],
