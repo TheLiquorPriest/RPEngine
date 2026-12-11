@@ -21,7 +21,7 @@
 
 import type { Database } from "bun:sqlite";
 import { type Fields, type Guidance, type LinesPart, loadGuidance, type TemplatePart } from "../app/guidance";
-import type { AgentRef, Clock, ContextBlock, DefinitionsApi, FilesPort, Harness, HistoryRange, JobState, JsonObject, LimitHit, Log, ModelLimits, PromptMessage, ReplyError, ReplySink, ResumableTurn, ResumeOptions, RunScope, Scope, SinceItem, ThinkingPiece, TraceRecord, TurnKind, TurnRequest, Usage } from "rp-harness/contract";
+import type { AgentRef, Clock, ContextBlock, DefinitionsApi, FilesPort, Harness, HistoryRange, JobState, JsonObject, LimitHit, Log, ModelLimits, PromptMessage, ReleasedPart, ReplyError, ReplySink, ResumableTurn, ResumeOptions, RunScope, Scope, SinceItem, ThinkingPiece, TraceRecord, TurnKind, TurnRequest, Usage } from "rp-harness/contract";
 import { keptLoreFile } from "rp-harness/helpers";
 import { reconcile, type ChatChange, type ChatChanges, type ShownSwipe } from "../adapter/lumiverse/events";
 import type { Feedback } from "../adapter/lumiverse/feedback";
@@ -82,7 +82,7 @@ import { generationStart, seenOf } from "./start";
 import { guidanceTexts } from "./texts";
 import type { NextMessageGate } from "./next-message";
 import { type EndedWork, isWholeFileDefinition, leftOutMessages, prepareCarriedWindow, promptChars, promptMessageText, type TurnStartSnapshot, TurnStartStore } from "./turn-start";
-import { previousRunWait, recordDurableInterrupted, stopTurnThroughHarness } from "./waits";
+import { previousRunWait, recordDurableInterrupted, type StopTurnOptions, stopTurnThroughHarness } from "./waits";
 
 /**
  * A turn ended before a word of its reply went out, and the empty reply Lumiverse kept for it (for the progress lines in its thinking)
@@ -229,6 +229,7 @@ export const NO_SESSION = "none";
  */
 interface Ending {
   errors: LinesPart | undefined;
+  notices?: LinesPart | undefined;
   lastText: boolean;
   hold: number | null;
   heading: ((agent: AgentRef) => string | undefined) | null;
@@ -636,6 +637,10 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   readonly #deletedTold = new Map<string, Set<string>>();
   /** By user and chat: the generations Lumiverse told as begun and not yet as ended (`#generatingIn`). */
   readonly #generating = new Map<string, Set<string>>();
+  /** Non-final reply parts released on each active `(user, turn)` (`TurnEvents.partReleased`), for `reply.wholeHoldSeconds` / `reply_held`. */
+  readonly #partCounts = new Map<string, number>();
+  /** Finished remainder of a non-streaming reply whose HTTP generation ended at `reply.wholeHoldSeconds` with `reply_held`; delivered on Go on. */
+  readonly #heldWholeRest = new Map<string, { rest: string; full: string; chat: string; session: string; message: string | null }>();
   /**
    * By user and chat: the newest generation whose intake goes on and has not kept its request yet, with the lore Lumiverse said
    * activated for it, heard after the request was taken in; the intake keeps it with the request's own.
@@ -794,6 +799,20 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // A press to go on with a stopped turn of the chat waits for the request Lumiverse sends for it, known by the generation's id: this
       // request goes on with that turn, or it is a turn as ever, which lets the chat's stopped turns go (`#letGoChat`).
       const resuming = await this.#askFor(user, chat, tag.generation);
+      // If Go on is bringing the finished remainder of a non-streaming reply that ended at `reply.wholeHoldSeconds` with `reply_held`,
+      // send the remaining reply cleanly without running the turn again (`4.59 (b)`).
+      if (resuming !== null) {
+        const heldKey = `${user}\0${resuming.turn}`;
+        const ready = this.#heldWholeRest.get(heldKey);
+        if (ready !== undefined) {
+          this.#heldWholeRest.delete(heldKey);
+          await this.#unhalt(user, chat, resuming.turn);
+          const text = resuming.options.shown === "keep" ? ready.rest : ready.full;
+          if (text !== "") out.content(text);
+          out.finish({ reason: "stop" });
+          return;
+        }
+      }
       const introduced = firstLines.then((part) => {
         const reading = part?.line("intake");
         if (reading !== undefined) out.progress(reading);
@@ -1212,7 +1231,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const thinking = { everyMs: settings.thinkingEveryMs, chars: settings.thinkingChars, held: progressLines?.line("thinking_held", {}), still: (fields: { elapsed: string }) => progressLines?.line("still", fields), silenceMs: settings.silenceMs };
       // The intake's own line goes out before anything the harness says.
       await introduced;
-      await this.#run(run, request, out, signal, { errors: lines(errors), lastText: settings.lastText, hold: tagged.whole === true ? (tagged.hold ?? null) : null, heading, thinking, resumes: settings.resumeTurns }, afterFolder, resuming?.options);
+      const wholeHoldMs = tagged.whole === true ? (settings.wholeHoldSet ? settings.wholeHoldSeconds * 1000 : (tagged.hold ?? settings.wholeHoldSeconds * 1000)) : null;
+      await this.#run(run, request, out, signal, { errors: lines(errors), notices: lines(notices), lastText: settings.lastText, hold: wholeHoldMs, heading, thinking, resumes: settings.resumeTurns }, afterFolder, resuming?.options);
       const early = this.#early.get(tag.generation);
       if (early !== undefined) {
         this.#early.delete(tag.generation);
@@ -1445,16 +1465,25 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     return storySoFar({ record: storyRecordParts({ store: this.#d.store, user, chat, turn: null }), keptFrom: kept, settings: settings.storySoFar, tokens: tokenCount(settings.charsPerToken), layout: part });
   }
 
+  /** Records a released reply part (`TurnEvents.partReleased`) so whole-reply hold knows whether partial parts have already gone out (`4.59 (b)`). */
+  onPartReleased(user: string, turn: string, part: ReleasedPart): void {
+    if (part.final) return;
+    const key = `${user}\0${turn}`;
+    this.#partCounts.set(key, (this.#partCounts.get(key) ?? 0) + 1);
+  }
+
   /**
    * Stops a turn's run where it stands (plan §10.10 "Stop"); false when it is not going on. While its
    * reply is not out, Lumiverse is told first: its generation ends as stopped, keeping what it had, and
    * the run stops with the request Lumiverse drops. The run is stopped here in any case.
+   * With `{ only: "owed" }`, stops only post-reply owed work tagged with the turn (`4.59 (d)`).
    */
-  async stop(user: string, turn: string): Promise<boolean> {
+  async stop(user: string, turn: string, options?: StopTurnOptions): Promise<boolean> {
     return stopTurnThroughHarness(
       { runs: this.#d.runs, harness: this.#d.harness(), files: this.#d.files, log: this.#d.log, stopGeneration: this.#d.stopGeneration },
       user,
       turn,
+      options,
     );
   }
 
@@ -2429,8 +2458,13 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    */
   async #cancel(user: string, chat: string, turn: string): Promise<void> {
     if (this.#d.store.user(user).turn(turn)?.chat !== chat) return;
+    this.#heldWholeRest.delete(`${user}\0${turn}`);
     const run = this.#d.runs.running(user, turn);
     if (run !== undefined) run.stop.abort(new Error(await turnErrorWords(this.#d.files, { user, chat }, "left_path")));
+    // Stop every piece tagged with the displaced turn — including post-reply owed work (`4.59 (d)`).
+    await this.#d.harness().live.stopTurn(user, chat, turn).catch((error: unknown) =>
+      this.#d.log.warn("RPH could not stop every piece of a turn that left the path.", { turn, chat, error: words(error) }),
+    );
     // RPH is told in the session the turn played in; a turn a migration carried played in none, and RPH has nothing of it.
     const session = run?.session ?? this.#d.runs.record(user, turn)?.session;
     if (session !== undefined && session !== CARRIED_SESSION) await this.#d.harness().turnLeft({ user, chat, session, turn });
@@ -2456,6 +2490,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       progressLine: progress?.line("waiting_previous"),
       out,
       signal,
+      isReleased: (turn) => this.#d.runs.ofTurn(user, turn).some((r) => r.released !== null || r.status === "released"),
       limitError: async () => new Error(await turnErrorWords(this.#d.files, { user, chat }, "previous_run_limit")),
     });
   }
@@ -3232,9 +3267,12 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const replied = Promise.withResolvers<void>();
     // Lumiverse was given the reply's end, its finish or its line: after it, the hold has nothing left to answer.
     let answered = false;
-    // Lumiverse stopping before the reply is out stops the turn; after it, the run goes on (plan §10.9).
+    // Non-streaming whole reply hit `reply.wholeHoldSeconds` after >=1 part released: `reply_held` went out, and the turn continues in the background.
+    let heldWhole = false;
+    let heldRest = "";
+    // Lumiverse stopping before the reply is out stops the turn; after it (or once heldWhole closed the HTTP generation), the run goes on (plan §10.9, 4.59 (b)).
     const onAbort = (): void => {
-      if (run.finished === null) run.stop.abort(signal.reason);
+      if (!answered && run.finished === null) run.stop.abort(signal.reason);
     };
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
@@ -3270,6 +3308,12 @@ export class TurnLane implements TurnPlayer, ChatChanges {
             thinking: (thought: ThinkingPiece) => thoughts.thinking(thought.text, thought.first ? heading(thought.agent) : undefined),
           }),
       content: (delta) => {
+        if (heldWhole) {
+          heldRest += delta;
+          piece({ from: run.reply.length, text: delta });
+          run.reply += delta;
+          return;
+        }
         if (run.firstWord === null) run.firstWord = clock.now();
         released();
         thoughts?.send();
@@ -3284,6 +3328,22 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         answered = true;
         // What went out is kept before Lumiverse is told the reply ended: should RPE stop before the run does, the next intake ties it.
         void this.#d.runs.save(run, "keeping a released reply").catch((error: unknown) => this.#d.log.error("A released reply could not be kept.", { turn: run.turn, error: words(error) }));
+        if (heldWhole) {
+          this.#heldWholeRest.set(`${run.user}\0${run.turn}`, { rest: heldRest, full: run.reply, chat: run.chat, session: run.session, message: run.target });
+          if (HALTABLE[run.kind] === true && run.held === null) {
+            const at = clock.now();
+            void this.#d.writes
+              .run((db) => {
+                if (this.#d.halted.of(run.user, run.turn) === null) {
+                  this.#d.halted.put(db, { user: run.user, turn: run.turn, chat: run.chat, run: run.id, session: run.session, message: run.target, cause: "stopped", at });
+                }
+              }, "keeping a held-whole reply for Go on")
+              .then(() => TURN_HALTED_KIND.publish(this.#d.live, run.chat, { turn: run.turn, cause: "stopped", message: run.target }))
+              .catch(() => undefined);
+          }
+          replied.resolve();
+          return;
+        }
         thoughts?.end();
         out.finish({ reason: "stop", usage: usageOut(usage) });
         replied.resolve();
@@ -3334,6 +3394,18 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         : clock.setTimeout(
             () => {
               if (answered) return;
+              const releasedParts = this.#partCounts.get(`${run.user}\0${run.turn}`) ?? 0;
+              if (releasedParts > 0) {
+                answered = true;
+                heldWhole = true;
+                run.stoppedBy ??= { hold };
+                const notice = ending.notices?.line("reply_held", {}) ?? "(The turn is still at work on the rest of this reply. Go on brings it.)";
+                thoughts?.end();
+                out.content(`\n\n${notice}`);
+                out.finish({ reason: "stop" });
+                replied.resolve();
+                return;
+              }
               run.stoppedBy ??= { hold };
               run.stop.abort();
             },
@@ -3357,6 +3429,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         },
       )
       .finally(async () => {
+        this.#partCounts.delete(`${run.user}\0${run.turn}`);
         signal.removeEventListener("abort", onAbort);
         if (holding !== undefined) clock.clearTimeout(holding);
         thoughts?.end();
@@ -3501,7 +3574,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     await this.#d.writes.run((db) => {
       store.tieTurn(run.turn, { message: saved.id, hash: textHash(written.text), date: written.date, status: cut ? "cut" : "done" });
       this.#d.runs.put(db, record);
-      if (halt === undefined) this.#d.halted.drop(db, user, run.turn);
+      if (halt === undefined && !this.#heldWholeRest.has(`${user}\0${run.turn}`)) this.#d.halted.drop(db, user, run.turn);
       // Saved otherwise than released, beyond the prefill in front: a mark of its own on the turn (plan §10.8, R-25).
       if (record.saved !== null) this.#d.marks.set(db, user, [run.turn], "saved-otherwise", this.#d.clock.now());
     }, "tying a turn to its saved message");
@@ -3586,8 +3659,10 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * its changes. False where the turn was not kept to go on with.
    */
   async letGo(user: string, chat: string, turn: string): Promise<boolean> {
+    this.#heldWholeRest.delete(`${user}\0${turn}`);
     const row = this.#d.halted.of(user, turn);
     if (row === null || row.chat !== chat) return false;
+    await this.#d.harness().live.stopTurn(user, chat, turn).catch(() => false);
     const store = this.#d.store.user(user);
     const dropped = await this.#d.writes.run((db) => {
       this.#d.halted.drop(db, user, turn);
@@ -3619,8 +3694,29 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     for (const row of rows) {
       if (this.#d.runs.running(user, row.turn) !== undefined) continue;
       const found = await this.#d.resumes.resumable({ user, chat, session: row.session }).catch(() => undefined);
-      if (found?.scope.turn === row.turn) out.push({ row, resumable: found });
-      else await this.letGo(user, chat, row.turn);
+      if (found?.scope.turn === row.turn) {
+        out.push({ row, resumable: found });
+      } else if (this.#heldWholeRest.has(`${user}\0${row.turn}`)) {
+        const rec = this.#d.runs.record(user, row.turn);
+        out.push({
+          row,
+          resumable: {
+            scope: { user, chat, session: row.session, turn: row.turn },
+            cause: row.cause,
+            at: row.at,
+            calls: rec?.usage?.calls ?? 0,
+            usage: rec?.usage ?? { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+            ms: rec !== null && rec.ended !== null && rec.started !== null ? Math.max(0, rec.ended - rec.started) : 0,
+            shown: "",
+            lead: { definition: "author", connection: "", model: "" },
+            points: [],
+            whole: true,
+            parked: false,
+          },
+        });
+      } else {
+        await this.letGo(user, chat, row.turn);
+      }
     }
     return out;
   }
@@ -3642,7 +3738,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     if (options.from !== undefined && !resumable.points.some((p) => p.call === options.from)) return { refused: "point", call: options.from };
     const run = this.#d.runs.record(user, turn);
     const reads = this.#d.reads();
-    const message = row.message === null || reads === null ? undefined : (await reads.messagesById(chat, [row.message]).catch(() => []))[0];
+    const messageId = row.message ?? this.#d.store.user(user).turn(turn)?.message ?? null;
+    const message = messageId === null || reads === null ? undefined : (await reads.messagesById(chat, [messageId]).catch(() => []))[0];
     const tied = this.#d.store.user(user).turn(turn);
     const text = message === undefined ? null : shownText(message);
     // Kept where the message shows, unchanged, what was saved of the reply.

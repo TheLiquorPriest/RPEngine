@@ -16,6 +16,7 @@
 // id answers a turn joined to another (a continue's held turn) as a fact: the turn it joined (`joined`).
 
 import type { AgentRef, Scope, TraceRecord, Usage, UsageCost } from "rp-harness/contract";
+import type { StopTurnOptions } from "./waits";
 import { type Infer, jobRow, rawRoute, route, RouteError, shape } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import { marksOf } from "../quests/record";
@@ -522,10 +523,10 @@ export function turnOps(deps: TurnRoutesDeps) {
       const files: TurnFileEntry[] = listed.map((e) => (e.folder ? { ...e, bytes: listed.filter((f) => !f.folder && f.name.startsWith(`${e.name}/`)).reduce((n, f) => n + f.bytes, 0) } : e));
       return { files, ...(found.status === "found" && found.stopped !== undefined ? { stopped: found.stopped } : {}) };
     },
-    /** Stops a turn going on now; says whether it was running. */
-    async stop(user: string, chat: string, turn: string) {
+    /** Stops a turn going on now (or, with `{ only: "owed" }`, only its post-reply owed pieces); says whether anything was stopped. */
+    async stop(user: string, chat: string, turn: string, options?: StopTurnOptions) {
       turnOf(user, chat, turn);
-      return { stopped: await turns.lane.stop(user, turn) };
+      return { stopped: await turns.lane.stop(user, turn, options) };
     },
     /** Settle now: a run on the chat's newest turn that writes nothing into the chat; the turn and the run begun, or a refusal in the turn-errors part's words (409). */
     async settle(user: string, chat: string) {
@@ -700,10 +701,22 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       path: "/api/v1/chats/:chat/turns/:turn/stop",
       access: "page",
       group: "turns",
-      does: "Stops a turn going on now; says whether it was running.",
+      does: "Stops a turn going on now (or, with only=owed, only its post-reply owed work); says whether anything was stopped.",
+      query: {
+        only: shape.optional(shape.oneOf("owed"), 'When "owed", stops only post-reply owed pieces tagged with this turn.'),
+        atNextRequest: shape.optional(shape.yesNo(), "When true, stops each piece before its next model request, keeping the call in flight."),
+      },
       reply: stopReply,
       joined: true,
-      handle: ({ user, params }) => ops.stop(user, params.chat, params.turn),
+      handle: ({ user, params, query }) =>
+        ops.stop(
+          user,
+          params.chat,
+          params.turn,
+          query.only !== undefined || query.atNextRequest !== undefined
+            ? { ...(query.only !== undefined ? { only: query.only } : {}), ...(query.atNextRequest !== undefined ? { atNextRequest: query.atNextRequest } : {}) }
+            : undefined,
+        ),
     }),
     route({
       method: "POST",

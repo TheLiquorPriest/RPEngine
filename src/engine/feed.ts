@@ -53,6 +53,28 @@ export function viewScope(view: NarratorView): FeedScope {
   return view.knowledge === "scene" ? "gm" : "player";
 }
 
+/** Whether the narrator's view leaves out secrets kept from the player character (`knowledge === "pov"` or `secrets === "omit"`, patch 4.01 task 4.59 (f)). */
+export function leavesOutSecrets(view: NarratorView): boolean {
+  return view.knowledge === "pov" || view.secrets === "omit";
+}
+
+/** Filters and formats feed lines for any writer of the telling under `view` (`4.59 (f)`). */
+export function filterFeedForNarrator(lines: readonly FeedLine[], view: NarratorView, wording: SecretMarkWording, nameOf: (id: EntityId) => string): string[] {
+  const out: string[] = [];
+  for (const line of lines) {
+    if (line.secret !== undefined) {
+      if (leavesOutSecrets(view)) continue;
+      const text = secretLineText(line, view.secrets, wording, nameOf);
+      if (text !== null && text !== "") out.push(text);
+      continue;
+    }
+    if (view.knowledge === "pov" && line.known !== "pov") continue;
+    const text = markedText(line);
+    if (text !== "") out.push(text);
+  }
+  return out;
+}
+
 /**
  * A section's scope in this chat (DESIGN §6.11): the nearest choice, in the order the narrator's
  * knowledge falls back (this chat, its world, the user), the section's own before the narrator's at

@@ -5,6 +5,9 @@
 
 import type { Database } from "bun:sqlite";
 import type { Clock, FilesPort, Harness, JobView, LiveApi, Log } from "rp-harness/contract";
+
+/** Options accepted by `harness.live.stopTurn` (e.g. `{ only: "owed", atNextRequest: true }`). */
+export type StopTurnOptions = Parameters<LiveApi["stopTurn"]>[3];
 import type { Store } from "../store";
 import { storeUsers, type Writes } from "./kv";
 import type { TurnMarks } from "./marks";
@@ -40,7 +43,9 @@ export async function recordDurableInterrupted(deps: DurableInterruptedDeps): Pr
   for (const user of users) {
     const waiting = await deps.harness.live.waiting(user).catch(() => []);
     for (const w of waiting) {
-      if (w.scope.chat === undefined || w.scope.turn === undefined) continue;
+      // Owed and off-stage jobs continue automatically across a restart via RPH's durable job recovery;
+      // never mark an already-replied turn interrupted or halted because of a job wait (`4.59 (c)`).
+      if (w.what === "job" || w.scope.chat === undefined || w.scope.turn === undefined) continue;
       const key = `${user}\0${w.scope.turn}`;
       if (!deps.skipTurns.has(key) && !candidates.has(key)) {
         candidates.set(key, { user, chat: w.scope.chat, turn: w.scope.turn, session: w.scope.session });
@@ -62,11 +67,14 @@ export async function recordDurableInterrupted(deps: DurableInterruptedDeps): Pr
     if (userStore.turn(candidate.turn) === null) continue;
     const halt = await deps.resumes.resumable({ user: candidate.user, chat: candidate.chat, session: candidate.session }).catch(() => undefined);
     if (halt === undefined || halt.parked !== true || halt.scope.turn !== candidate.turn) continue;
+    const latest = deps.runs.ofTurn(candidate.user, candidate.turn).at(-1);
+    // An already-replied turn whose only remaining work is post-release owed work must NOT be marked
+    // interrupted or halted (`4.59 (c)`): its owed work goes on automatically across restart.
+    if (latest !== undefined && (latest.released !== null || latest.status === "released")) continue;
     if (deps.marks.ofTurn(candidate.user, candidate.turn).every((m) => m.kind !== "interrupted")) {
       toMark.push({ user: candidate.user, turn: candidate.turn, at: halt.at });
     }
-    const latest = deps.runs.ofTurn(candidate.user, candidate.turn).at(-1);
-    if (latest !== undefined && deps.haltable[latest.kind] === true && latest.held === null && latest.status !== "released" && deps.halted.of(candidate.user, candidate.turn) === null) {
+    if (latest !== undefined && deps.haltable[latest.kind] === true && latest.held === null && deps.halted.of(candidate.user, candidate.turn) === null) {
       toHalt.push({
         user: candidate.user,
         turn: candidate.turn,
@@ -99,6 +107,8 @@ export interface PreviousRunWaitDeps {
   progressLine: string | undefined;
   out: { progress(line: string): void };
   signal: AbortSignal;
+  /** Whether a turn's reply has already released (post-release stretches belong to NextMessageGate, not previousRunWait). */
+  isReleased?: (turn: string) => boolean;
   limitError(): Promise<Error>;
 }
 
@@ -106,17 +116,25 @@ export interface PreviousRunWaitDeps {
  * Waits for a chat's previous runs (both in-memory `Run`s and live/waiting harness work) up to
  * `previousRunMs`, clearing any unrunning parked turns through `harness.live.stopTurn`, and stopping
  * timed-out work through the harness as well as aborting in-memory runs.
+ * Post-release owed jobs and stretches are left to `NextMessageGate` (`turn.onNextMessage`), and
+ * off-stage jobs are never paused or waited on.
  */
 export async function previousRunWait(deps: PreviousRunWaitDeps): Promise<RunRecord[] | null> {
-  const { user, chat, excludeTurn, before, live, onJob, clock, previousRunMs, progressLine, out, signal, limitError } = deps;
+  const { user, chat, excludeTurn, before, live, onJob, clock, previousRunMs, progressLine, out, signal, isReleased, limitError } = deps;
   const activeRphRuns = () =>
-    live.running(user).filter((r) => r.scope.chat === chat && r.scope.turn !== excludeTurn && (r.what === "turn" || ((r.what === "stretch" || r.what === "job") && r.scope.turn !== undefined)));
+    live.running(user).filter(
+      (r) =>
+        r.scope.chat === chat &&
+        r.scope.turn !== excludeTurn &&
+        (r.what === "turn" || (r.what === "stretch" && r.scope.turn !== undefined && isReleased?.(r.scope.turn) !== true)),
+    );
 
   const waiting = await live.waiting(user, chat).catch(() => []);
   const activeTurns = new Set<string>([...before.map((r) => r.turn), ...activeRphRuns().flatMap((r) => (r.scope.turn === undefined ? [] : [r.scope.turn]))]);
   const parkedToClear = new Set<string>();
   for (const w of waiting) {
-    if (w.scope.chat !== chat || w.scope.turn === undefined || w.scope.turn === excludeTurn) continue;
+    if (w.what === "job" || w.scope.chat !== chat || w.scope.turn === undefined || w.scope.turn === excludeTurn) continue;
+    if (isReleased?.(w.scope.turn) === true) continue;
     if (w.wait.on === "taken-up" || !activeTurns.has(w.scope.turn)) parkedToClear.add(w.scope.turn);
   }
   if (parkedToClear.size > 0) {
@@ -191,10 +209,20 @@ export interface StopTurnDeps {
 
 /**
  * Stops a running or parked turn (even a released turn's stretch or a turn parked in a closed seat
- * database across a restart) and routes the stop through the harness.
+ * database across a restart) and routes the stop through the harness. With `{ only: "owed" }`, stops
+ * only post-reply owed work tagged with the turn without aborting an open lead run.
  */
-export async function stopTurnThroughHarness(deps: StopTurnDeps, user: string, turn: string): Promise<boolean> {
+export async function stopTurnThroughHarness(deps: StopTurnDeps, user: string, turn: string, options?: StopTurnOptions): Promise<boolean> {
   const run = deps.runs.running(user, turn);
+  if (options?.only === "owed") {
+    const chat =
+      run?.chat ??
+      deps.runs.ofTurn(user, turn).at(-1)?.chat ??
+      deps.harness.live.running(user).find((r) => r.scope.turn === turn && r.scope.chat !== undefined)?.scope.chat ??
+      (await deps.harness.live.waiting(user).catch(() => [])).find((w) => w.scope.turn === turn && w.scope.chat !== undefined)?.scope.chat;
+    if (chat === undefined) return false;
+    return await deps.harness.live.stopTurn(user, chat, turn, options);
+  }
   if (run !== undefined) {
     if (run.finished === null && run.generation !== null) {
       const generation = run.generation;
@@ -203,7 +231,7 @@ export async function stopTurnThroughHarness(deps: StopTurnDeps, user: string, t
       );
     }
     run.stop.abort(new Error(await turnErrorWords(deps.files, run, "player_stopped")));
-    await deps.harness.live.stopTurn(user, run.chat, turn).catch((error: unknown) =>
+    await deps.harness.live.stopTurn(user, run.chat, turn, options).catch((error: unknown) =>
       deps.log.warn("RPH could not stop this turn's remaining pieces.", { turn, chat: run.chat, error: error instanceof Error ? error.message : String(error) }),
     );
     return true;
@@ -213,5 +241,5 @@ export async function stopTurnThroughHarness(deps: StopTurnDeps, user: string, t
     deps.harness.live.running(user).find((r) => r.scope.turn === turn && r.scope.chat !== undefined)?.scope.chat ??
     (await deps.harness.live.waiting(user).catch(() => [])).find((w) => w.scope.turn === turn && w.scope.chat !== undefined)?.scope.chat;
   if (chat === undefined) return false;
-  return await deps.harness.live.stopTurn(user, chat, turn);
+  return await deps.harness.live.stopTurn(user, chat, turn, options);
 }

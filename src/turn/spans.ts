@@ -89,8 +89,10 @@ export class RunTimes {
       run.leadCall.open = { heard: false };
       if (run.released === null) calls.set(event.call, { thinking: null, lastThought: record.at, output: false });
     } else if (event.kind === "call_ended") {
-      run.leadCall.open = null;
-      if (event.error === undefined) run.leadCall.failed = null;
+      if (run.stoppedBy === null) {
+        run.leadCall.open = null;
+        if (event.error === undefined) run.leadCall.failed = null;
+      }
       // A call whose only output was a tool call (the record written to its file) ended its thinking where its last thought came.
       const call = calls.get(event.call);
       if (call !== undefined && !call.output && call.thinking !== null && (event.text !== "" || event.toolCalls.length > 0)) this.#output(followed, call);

@@ -215,8 +215,14 @@ describe("harness.watches feeding LiveHub and pages (4.98)", () => {
     };
     expect(replyProblems(b.app, "GET /api/v1/live/runs", liveRunsReplyCarry)).toEqual([]);
 
-    b.turns.harness.live.running = () => liveRunsReplyCarry.runs;
-    b.turns.harness.live.waiting = async () => liveRunsReplyCarry.waits;
+    const origLive = b.turns.harness.live;
+    b.turns.harness.live = new Proxy(origLive, {
+      get(target, key) {
+        if (key === "running") return () => liveRunsReplyCarry.runs;
+        if (key === "waiting") return async () => liveRunsReplyCarry.waits;
+        return Reflect.get(target, key, target);
+      },
+    });
     const gotAll = await b.page<ApiRoutes["GET /api/v1/live/runs"]["reply"]>("GET", "/api/v1/live/runs");
     expect(gotAll.status).toBe(200);
     expect(replyProblems(b.app, "GET /api/v1/live/runs", gotAll.body)).toEqual([]);

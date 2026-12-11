@@ -41,7 +41,8 @@ import { castHere, type Group, groupAt, groupsOn, nearAt, playedAt, playsGroup }
 import { groupKey } from "../shared/cast-group";
 import { groupJobReader } from "./group-jobs";
 import { castAt } from "../cast/path";
-import { charactersOf } from "../cast/record";
+import { charactersOf, sheetSettings } from "../cast/record";
+import { leavesOutSecrets } from "../engine/feed";
 import { holdersOf } from "../quests/holders";
 import { createRegistry } from "../engine/registry-impl";
 import { ENGINE_TOOLS, engineTools, gridMoves, mapView, mapWording } from "../iface";
@@ -92,6 +93,7 @@ import { Talks } from "./talk";
 import { type TurnTrace, turnTrace } from "./trace";
 import { renderTurnStart, TurnStartStore } from "./turn-start";
 import { renderTurnOwed, renderTurnStaged } from "./owed-views";
+import { renderReplyPart } from "./part-view";
 import { NextMessageGate } from "./next-message";
 import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TURN_HALTED_KIND, TurnLane } from "./turns";
 import { REVISE_TOOLS, reviseTools } from "./revise";
@@ -897,11 +899,38 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     return into === null ? scope : { ...scope, turn: into };
   };
   // An ensemble's reader reads the lore as its members together (plan 3.2.2 §2.1.6), at the reading it is at: never as whom its `plays` would name as a character.
-  const lorePorts = lorePort(lore, loreIndex, (scope, reader) => {
-    if (!playsGroup(reader)) return null;
-    const group = reader.plays === undefined ? null : groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null);
-    return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
-  });
+  // Any writer of the telling (`narrator`, a `write_reply`/`for: part` writer, a direct-reply lead, or a trusted `cast.line` person) is bound by `secrets.narrator.knowledge` and `secrets.narrator.secrets` (patch 4.01 task 4.59 (f)).
+  const lorePorts = lorePort(
+    lore,
+    loreIndex,
+    (scope, reader) => {
+      if (!playsGroup(reader)) return null;
+      const group = reader.plays === undefined ? null : groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null);
+      return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
+    },
+    async (scope, reader) => {
+      const at = { user: scope.user, chat: scope.chat, ...(scope.turn !== undefined ? { turn: scope.turn } : {}) };
+      const world = lore.worldAt(at);
+      const { narrator } = await secretSettings({ user: scope.user, chat: scope.chat, world: world?.world ?? null });
+      if (!leavesOutSecrets(narrator)) return null;
+      if (reader.definition === "narrator" || reader.key === "narrator") return narrator;
+      if (ledger.isTellingWriter(scope.user, scope.turn, reader)) return narrator;
+      const settings = await turnSettings(files, scope, app.log).catch(() => null);
+      if (reader.plays !== undefined && !playsGroup(reader) && settings?.cast.line === true) {
+        const u = store.user(scope.user);
+        const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
+        const char = findCharacter(store.db, scope.user, chats, reader.plays);
+        if (char !== null && sheetSettings(store.db, scope.user, chats, char.id).line === true) return narrator;
+      }
+      const isLead = reader.definition === "author" || (settings?.lead !== null && settings?.lead === reader.definition);
+      if (isLead) {
+        const defs = await harness.definitions.list(scope).catch(() => []);
+        const leadDef = defs.find((d) => d.name === reader.definition);
+        if (leadDef?.writer === undefined) return narrator;
+      }
+      return null;
+    },
+  );
   // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.
   const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
@@ -938,6 +967,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
     notePartBeats: (user, turn, part, beats) => ledger.notePartBeats(user, turn, part, beats),
+    noteTellingWriter: (user, turn, agent) => ledger.noteTellingWriter(user, turn, agent),
     turnStart: (scope, agent, moment, guidance) =>
       renderTurnStart(
         {
@@ -985,6 +1015,21 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         },
         scope,
         turn,
+        guidance,
+      ),
+    replyPart: (scope, agent, part, moment, guidance) =>
+      renderReplyPart(
+        {
+          store,
+          files,
+          ledger,
+          windows: () => harness.windows,
+          log: app.log,
+        },
+        scope,
+        agent,
+        part,
+        moment,
         guidance,
       ),
     log: app.log,
@@ -1149,7 +1194,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       },
       partReleased: (scope, part) => {
         const at = joined(scope);
-        if (at.turn !== undefined) ledger.onPartReleased({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, part, clock.now());
+        if (at.turn !== undefined) {
+          ledger.onPartReleased({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, part, clock.now());
+          lane.onPartReleased(at.user, at.turn, part);
+        }
       },
       picture: (scope, picture) => events.picture?.(joined(scope), picture) ?? Promise.resolve(),
       ended: async (scope, outcome) => {

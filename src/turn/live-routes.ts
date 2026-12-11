@@ -170,7 +170,8 @@ export function liveOps(turns: Turns) {
       const run = turns.runs.running(user, turn)?.traceRun ?? null;
       const allLive = turns.harness.live.running(user);
       const own = run === null ? undefined : allLive.find((r) => r.run === run);
-      const tagged = own !== undefined ? [own] : allLive.filter((r) => r.scope.chat === chat && r.scope.turn === turn && r.what === "stretch");
+      const taggedByTurn = allLive.filter((r) => r.scope.chat === chat && r.scope.turn === turn && (r.what === "turn" || r.what === "stretch" || r.what === "job"));
+      const tagged = own !== undefined && !taggedByTurn.some((r) => r.run === own.run) ? [own, ...taggedByTurn] : taggedByTurn;
       const waiting = tagged.find((r) => r.waiting !== undefined)?.waiting ?? null;
       const turnRuns = turns.runs.ofTurn(user, turn).filter((r) => r.chat === chat);
       const latestRecord = run ?? turnRuns.at(-1)?.traceRun ?? null;
@@ -199,19 +200,17 @@ export function liveOps(turns: Turns) {
         resumable: hasResumable,
       };
     },
-    /** Holds a turn's run before its next model call (the call in flight finishes; Stop still stops it). */
+    /** Holds every piece tagged with a turn before its next model call (the call in flight finishes; Stop still stops it). */
     async pause(user: string, chat: string, turn: string) {
+      if (await turns.harness.live.pauseTurn(user, chat, turn)) return { done: true };
       const run = runOf(user, chat, turn);
-      if (run !== null) return { done: await turns.harness.live.pause(user, run) };
-      const hasPieces = turns.harness.live.running(user).some((r) => r.scope.chat === chat && r.scope.turn === turn && r.what === "stretch");
-      return { done: hasPieces && (await turns.harness.live.pauseTurn(user, chat, turn)) };
+      return { done: run !== null && (await turns.harness.live.pause(user, run)) };
     },
-    /** Lets a turn's run go on where his pause held it. */
+    /** Lets every piece tagged with a turn go on where his pause held it. */
     async resume(user: string, chat: string, turn: string) {
+      if (await turns.harness.live.letGoTurn(user, chat, turn)) return { done: true };
       const run = runOf(user, chat, turn);
-      if (run !== null) return { done: await turns.harness.live.letGo(user, run) };
-      const hasPieces = turns.harness.live.running(user).some((r) => r.scope.chat === chat && r.scope.turn === turn && r.what === "stretch");
-      return { done: hasPieces && (await turns.harness.live.letGoTurn(user, chat, turn)) };
+      return { done: run !== null && (await turns.harness.live.letGo(user, run)) };
     },
     /** Says something to the Author while the turn runs: the lead hears it at its next model call as his words. */
     say(user: string, chat: string, turn: string, text: string) {

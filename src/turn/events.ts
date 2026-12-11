@@ -56,6 +56,7 @@ import { guidanceTexts } from "./texts";
 import { castLayouts, DRAWN_MAP, drawnLayer, PARTS, tokenCount } from "./turns";
 import { TURN_START_VIEW } from "./turn-start";
 import { parseTurnOwedView, parseTurnStagedView } from "./owed-views";
+import { parseReplyPartView } from "./part-view";
 import { TURN_HALTED_ITEM } from "./try-first";
 import { type Compiled, compiledWorld } from "./world-overview";
 
@@ -104,12 +105,16 @@ export interface EventsDeps {
   kept(user: string, chat: string, turn: string | null): string | null;
   /** Notes beats associated with a reply part when `write_reply` attaches a writer's context (`moment.reply`, 4.56). */
   notePartBeats?(user: string, turn: string, part: string, beats: readonly string[] | undefined): void;
+  /** Notes that an agent is writing the telling (reply prose) for a turn (`4.59 (e)`). */
+  noteTellingWriter?(user: string, turn: string, agent: AgentRef): void;
   /** The standing Author's start view (`turn:start`, patch 4.01 task 4.57), laid out by `guidance/.prompts/start.md`. */
   turnStart?(scope: Scope, agent: AgentRef, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
   /** The post-reply owed view (`turn:owed(<lane>)`, patch 4.01 task 4.58 (b)), laid out by `guidance/.prompts/turn-owed.md`. */
   turnOwed?(scope: Scope, agent: AgentRef, lane: "keeper" | "clerk" | "director", moment: AttachMoment, guidance: Guidance): Promise<string | null>;
   /** What a turn staged before its reply (`turn:staged`, patch 4.01 task 4.58 (b)), laid out by `guidance/.prompts/turn-staged.md`. */
   turnStaged?(scope: Scope, turn: string | undefined, guidance: Guidance): Promise<string | null>;
+  /** What the narrator/writer is laid with one part of a reply (`reply:part(<part>)`, patch 4.01 task 4.59 (a)), laid out by `guidance/.prompts/part-given.md`. */
+  replyPart?(scope: Scope, agent: AgentRef, part: string | undefined, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
   log: Log;
 }
 
@@ -289,6 +294,8 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
   if (owedLane !== null) return (await r.deps.turnOwed?.(r.scope, agent, owedLane, moment, r.guidance())) ?? null;
   const staged = parseTurnStagedView(ref);
   if (staged !== null) return (await r.deps.turnStaged?.(r.scope, staged.turn ?? r.scope.turn, r.guidance())) ?? null;
+  const replyPart = parseReplyPartView(ref);
+  if (replyPart !== null) return (await r.deps.replyPart?.(r.scope, agent, replyPart.part, moment, r.guidance())) ?? null;
   const halted = TURN_HALTED_ITEM.exec(ref)?.[1];
   if (halted !== undefined) return (await r.deps.haltedItem?.(r.scope, halted)) ?? null;
   const scene = sceneOf(ref);
@@ -673,6 +680,7 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
       // A preview started nobody: what it would hand over is measured and nothing of it is kept as given. A start's purpose is kept with it, in the moment.
       if (moment.preview !== true) await tell(at, "attachments", { agent, refs, moment });
       if (moment.preview !== true && at.turn !== undefined && moment.reply !== undefined) {
+        deps.noteTellingWriter?.(at.user, at.turn, agent);
         deps.notePartBeats?.(at.user, at.turn, moment.reply.part, moment.reply.beats);
       }
       // RPE's own views are a chat's: a job of no chat is given only what a host's view gives by name (Build's, for its model jobs).
