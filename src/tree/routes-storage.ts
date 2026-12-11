@@ -7,7 +7,7 @@
 import { route, RouteError, shape } from "../app";
 import { pruneChat } from "./retention";
 import type { RouteKit } from "./route-kit";
-import { chatKeepingReply, notesReply, pruneBody, pruneReply, storageKindsReply, storagePruneBody, storagePruneReply, storageReply } from "./shapes";
+import { chatKeepingReply, compactBody, compactReply, notesReply, pruneBody, pruneReply, storageKindsReply, storagePruneBody, storagePruneReply, storageReply } from "./shapes";
 import type { StorageService } from "./storage-service";
 
 export function storageRoutes(kit: RouteKit, storage: StorageService) {
@@ -51,6 +51,16 @@ export function storageRoutes(kit: RouteKit, storage: StorageService) {
       query: { chat: shape.field(shape.text({ blank: false }), "The chat whose keeping is listed.") },
       reply: chatKeepingReply,
       handle: ({ user, query }) => storage.keeping(user, query),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/storage/compact",
+      access: "page",
+      group: "files",
+      does: "Compacts a chat's database (`VACUUM`) through RPH, reclaiming free room unless work is under way.",
+      body: compactBody,
+      reply: compactReply,
+      handle: ({ user, body }) => storage.compact(user, body),
     }),
     route({
       method: "POST",

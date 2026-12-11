@@ -94,10 +94,10 @@ test("a job started in a chat RPE has not played yet makes the chat's folder fir
   expect(ended.state).toBe("done");
   expect(b.turns.chats.folders(USER, CHAT)).not.toBeNull();
   const { session } = ended.scope;
-  // Its session is kept in its own database, in its session's folder, as the Files page lists it, and RPH reads it back.
+  // Its session is kept in its chat's database, and RPH reads it back.
   expect(await b.turns.harness.sessions.get({ user: USER, chat: CHAT, session })).toMatchObject({ id: session, kind: "job" });
-  const listed = await b.turns.files.find({ user: USER, chat: CHAT, session }, { by: "list", path: `sessions/${session}` });
-  expect(listed.status === "found" ? listed.hits.map((h) => h.path) : listed).toContain(`sessions/${session}/rph.sqlite`);
+  const listed = await b.turns.files.find({ user: USER, chat: CHAT, session }, { by: "list", path: "." });
+  expect(listed.status === "found" ? listed.hits.map((h) => h.path) : listed).toContain("rph.sqlite");
   expect(b.logged.filter((l) => /could not be (written|saved)/.test(l.message))).toEqual([]);
 
   const none = await b.page<{ error: string }>("POST", "/api/v1/chats/chat-nobody-has/jobs", { definition: "historian", brief: BRIEF });

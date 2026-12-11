@@ -721,6 +721,14 @@ export interface CharacterReply {
   notes: EntryItems;
 }
 
+/** A chat's database (rph.sqlite) with its write-ahead log and shared-memory sizes. */
+export interface ChatDatabaseKept {
+  path: string;
+  bytes: number;
+  wal: number;
+  shm: number;
+}
+
 /** A chat's head as one document: the chat and the world it plays (null where it plays none), the revision in force, the engine that folded it, the run's seed, the clock in minutes since the world's epoch, the world as played (its document) and the engine's state as plain JSON. */
 export interface ChatExportReply {
   chat: string;
@@ -736,8 +744,10 @@ export interface ChatExportReply {
 /** What came of a chat the last run looked at, in the run's own words. */
 export type ChatImportOutcome = "imported" | "replaced" | "played on RPE: left alone" | "a chat made from it was played on RPE: left alone" | "gone from Lumiverse: removed" | "gone from Lumiverse, played on RPE: left alone" | "gone from Lumiverse, a chat made from it was played on RPE: left alone" | "not imported" | "not asked for";
 
-/** What a chat keeps beyond its turns: its standing sessions, its scenes' and its own shared windows, and its turns' windows by their count and size (each goes with its turn). */
+/** What a chat keeps beyond its turns: its database, any earlier per-session databases and what became of them, its standing sessions, its scenes' and its own shared windows, and its turns' windows by their count and size. */
 export interface ChatKeepingReply {
+  database: ChatDatabaseKept | null;
+  earlierStores: EarlierStoreKept[];
   standing: StandingKept[];
   windows: WindowKept[];
   turnWindows: { count: number; bytes: number };
@@ -872,6 +882,12 @@ export interface CommandStatus {
   builds: string | null;
 }
 
+/** The chat whose database is compacted. */
+export interface CompactAsk {
+  /** The chat whose database is compacted. */
+  chat: string;
+}
+
 /** A compaction of a session: its summary, the turn whose work it was, what it stands for, why it was made, its size before and after in tokens, and whether it still stands; one he undid is marked. */
 export interface CompactionShown {
   id: string;
@@ -886,6 +902,9 @@ export interface CompactionShown {
   stands: boolean;
   undone?: true;
 }
+
+/** Result of compacting a chat's database (VACUUM): bytes before and after, or why compaction was refused (working or none). */
+export type CompactReply = { bytes: { before: number; after: number } } | { refused: "working"; sessions: string[]; jobs: string[] } | { refused: "none" };
 
 /** How a connection signs its calls: with its own key, with the sign-in to its provider, or with nothing. */
 export type ConnectionAuth = "key" | "signin" | "none";
@@ -1070,6 +1089,17 @@ export interface DueShown {
   when: string;
   at: string | null;
   changes: string[];
+}
+
+/** An earlier per-session database (sessions/<id>/rph.sqlite) and what RPH says became of carrying it into the chat's database. */
+export interface EarlierStoreKept {
+  /** The root session id whose database it was. */
+  session: string;
+  sessions: string[];
+  keys: string[];
+  path: string;
+  bytes: number;
+  state: { carried: number; inPart?: SeatUnkept; namedChat?: string } | { uncarried: SeatUnkept } | { forgotten: number } | { duplicate: { of: string; written: number } };
 }
 
 /** One field of the World page's edit: a value or a fact at a level (world, place:<id>, entity:<id>), set or removed, with how exact and how sure he says a fact is. */
@@ -3269,14 +3299,22 @@ export interface PrunedShown {
 
 /** One place a prune takes from: a turn folder's snapshots, a closed session (its shared windows left where they are), a deleted chat's standing session or shared window (named apart, its files counted there, gone with the folder), the rest of a deleted chat's folder, a shared window he named, a chat's decided suggestions, old note versions, a deleted chat's rows or a living chat's derived rows, a workspace file, a job of no chat's session, an empty folder, or a backup; its path below the tree's folder (a backup's, its name), and the files (or rows) and bytes that go. */
 export interface PruneItem {
-  kind: "turn-folder" | "session" | "standing-session" | "chat" | "window" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup";
+  kind: "turn-folder" | "session" | "earlier-store" | "standing-session" | "chat" | "window" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup";
   path: string;
   files: number;
   bytes: number;
 }
 
-/** What a prune takes: a chat's old turn folders (turns), its sessions' files whatever is kept (sessions; never a standing session nor a scene's shared window), a deleted chat's other files (chat), one scene's or the chat's own shared window he names by its folder (window), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy). */
-export type PruneWhat = "turns" | "sessions" | "chat" | "window" | "backup" | "suggestions" | "versions" | "rows" | "derived" | "closed-sessions" | "workspace" | "job-sessions" | "empty-folders" | "tidy";
+/** A session spared during prune planning (for example because work is under way in its chat or an earlier store is uncarried). */
+export interface PruneSpared {
+  session: string;
+  why: "working" | "held" | "uncarried" | "unwritten";
+  sessions: string[];
+  jobs: string[];
+}
+
+/** What a prune takes: a chat's old turn folders (turns), its sessions' files whatever is kept (sessions; never a standing session nor a scene's shared window), carried earlier per-session databases (earlier-stores; never uncarried ones), a deleted chat's other files (chat), one scene's or the chat's own shared window he names by its folder (window), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy). */
+export type PruneWhat = "turns" | "sessions" | "earlier-stores" | "chat" | "window" | "backup" | "suggestions" | "versions" | "rows" | "derived" | "closed-sessions" | "workspace" | "job-sessions" | "empty-folders" | "tidy";
 
 /** How a quest closed: its outcome and the reason given. */
 export interface QuestClosedRow {
@@ -4253,7 +4291,7 @@ export interface StopReply {
 
 /** One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, how long it is kept, a word more on that where its setting does not say it all, and what its press prunes by that setting. */
 export interface StorageKindRow {
-  /** Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-files-earlier, sessions, standing-sessions, windows, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives. */
+  /** Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-stores-earlier, session-store-copies, session-files-earlier, sessions, standing-sessions, windows, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives. */
   kind: string;
   /** What the page calls it. */
   name: string;
@@ -4296,6 +4334,8 @@ export interface StoragePruneReply {
   items: PruneItem[];
   /** Where the plan goes by `retention.closedSessions` (of a chat whose setting keeps a number): how many closed sessions that setting keeps, which stay; those spared whatever it says (open, at work, the newest scene's, a sub-agent's) are not counted. Null where the plan goes by no such setting. */
   sessionsKept: number | null;
+  /** Sessions spared during planning (because work is under way or an earlier database is uncarried). */
+  spared?: PruneSpared[];
 }
 
 /** A page of chats, each with what its folder takes by area and what its rows take of the database; the user's own level, its notes and the shipped level; and RPE's database file, with its write-ahead log and what no chat's rows take of it. */
@@ -4735,7 +4775,7 @@ export interface TidyRun {
   at: number;
   files: number;
   bytes: number;
-  took: ({ kind: "turn-folder" | "session" | "standing-session" | "chat" | "window" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup"; places: number; files: number; bytes: number })[];
+  took: ({ kind: "turn-folder" | "session" | "earlier-store" | "standing-session" | "chat" | "window" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup"; places: number; files: number; bytes: number })[];
 }
 
 /** A tool call a model made: the model's id for it, the tool, its arguments, and when the model began writing it, where the provider gave it in pieces. */
@@ -8512,6 +8552,16 @@ export interface ApiRoutes {
     query: { chat: string };
     body: undefined;
     reply: ChatKeepingReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Compacts a chat's database (`VACUUM`) through RPH, reclaiming free room unless work is under way. */
+  "POST /api/v1/storage/compact": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: CompactAsk;
+    reply: CompactReply;
     paged: false;
     long: false;
     joined: false;

@@ -6,10 +6,10 @@
 // the chat's `windows/`. A window's name is a path: `gm/table` is a folder inside `gm`. Nothing here changes anything: it reads the disk,
 // and what RPH says of each standing session.
 
-import { lstat, readdir } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { SessionView, StandingView } from "rp-harness/contract";
-import { isSessionDatabase } from "./session-database";
+import type { EarlierStore, SeatUnkept, SessionView, StandingView } from "rp-harness/contract";
+import { isSessionDatabase, SESSION_DATABASE } from "./session-database";
 import { isStandingSession, SESSIONS_FOLDER, TURNS_FOLDER, WINDOWS_FOLDER } from "./layout";
 
 /** The file every window's folder holds: its making, members, locks and the order of its parts (RPH's `RECORD`). */
@@ -117,8 +117,35 @@ export interface WindowKept {
   inside: string[];
 }
 
-/** What a chat keeps of its standing sessions and its shared windows; its turns' windows by their count and size alone, since each goes with its turn. */
+/** A chat's own database (`rph.sqlite`) with its write-ahead log and shared-memory sizes. */
+export interface ChatDatabaseKept {
+  path: string;
+  bytes: number;
+  wal: number;
+  shm: number;
+}
+
+/** What became of an earlier per-session database (`sessions/<session>/rph.sqlite`), as RPH's `SessionsApi.earlier` reports it. */
+export type EarlierStoreStateKept =
+  | { carried: number; inPart?: SeatUnkept; namedChat?: string }
+  | { uncarried: SeatUnkept }
+  | { forgotten: number }
+  | { duplicate: { of: string; written: number } };
+
+/** An earlier build's per-session database kept under `sessions/<id>/rph.sqlite`. */
+export interface EarlierStoreKept {
+  session: string;
+  sessions: string[];
+  keys: string[];
+  path: string;
+  bytes: number;
+  state: EarlierStoreStateKept;
+}
+
+/** What a chat keeps of its database, earlier per-session databases, standing sessions, and shared windows; its turns' windows by their count and size alone, since each goes with its turn. */
 export interface ChatKeeping {
+  database: ChatDatabaseKept | null;
+  earlierStores: EarlierStoreKept[];
   standing: StandingKept[];
   windows: WindowKept[];
   turnWindows: { count: number; bytes: number };
@@ -139,6 +166,7 @@ export async function windowFolders(chatDisk: string): Promise<string[]> {
 export interface KeepingReads {
   sessions(user: string, chat: string): Promise<SessionView[]>;
   standing(user: string, chat: string): Promise<StandingView[]>;
+  earlier?(user: string, chat: string): Promise<EarlierStore[]>;
 }
 
 async function folderNames(disk: string): Promise<string[]> {
@@ -155,12 +183,27 @@ export async function chatWindows(chatDisk: string): Promise<(WindowFolder & { l
   return out;
 }
 
-/** The chat's standing sessions and windows, as its folder holds them and RPH says of them. */
+/** The chat's database, earlier per-session stores, standing sessions and windows, as its folder holds them and RPH says of them. */
 export async function chatKeeping(reads: KeepingReads, chatDisk: string, user: string, chat: string): Promise<ChatKeeping> {
-  const [listed, views] = await Promise.all([reads.sessions(user, chat), reads.standing(user, chat)]);
+  const [listed, views, earlier] = await Promise.all([reads.sessions(user, chat), reads.standing(user, chat), reads.earlier?.(user, chat) ?? Promise.resolve([])]);
+  const size = async (file: string): Promise<number> => await stat(file).then((s) => s.size, () => 0);
+  const dbMain = await stat(join(chatDisk, SESSION_DATABASE)).catch(() => null);
+  let database: ChatDatabaseKept | null = null;
+  if (dbMain?.isFile() === true) {
+    const [wal, shm] = await Promise.all([size(join(chatDisk, `${SESSION_DATABASE}-wal`)), size(join(chatDisk, `${SESSION_DATABASE}-shm`))]);
+    database = { path: SESSION_DATABASE, bytes: dbMain.size + wal + shm, wal, shm };
+  }
+  const earlierStores: EarlierStoreKept[] = earlier.map((e) => ({
+    session: e.session,
+    sessions: [...e.sessions],
+    keys: [...e.keys],
+    path: e.path,
+    bytes: e.bytes,
+    state: e.state,
+  }));
   const sessionsDisk = join(chatDisk, SESSIONS_FOLDER);
   const onDisk = await folderNames(sessionsDisk);
-  const standingIds = new Set([...onDisk.filter((id) => isStandingSession(id)), ...views.map((v) => v.session).filter((id) => onDisk.includes(id))]);
+  const standingIds = new Set([...views.map((v) => v.session), ...onDisk.filter((id) => isStandingSession(id))]);
   const standing: StandingKept[] = [];
   for (const id of [...standingIds].sort()) {
     const files = await filesBelow(join(sessionsDisk, id));
@@ -194,5 +237,5 @@ export async function chatKeeping(reads: KeepingReads, chatDisk: string, user: s
       }
     }
   }
-  return { standing, windows, turnWindows };
+  return { database, earlierStores, standing, windows, turnWindows };
 }

@@ -14,7 +14,7 @@ import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { open, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, basename } from "node:path";
 import { TarWriter, walk } from "./archive";
 import type { DataPaths } from "./config";
 import { DATABASE_FILE, FILES_FOLDER, settingsLimits } from "./config";
@@ -50,6 +50,9 @@ export function backupName(at: number): string {
   return `rpe-backup-${new Date(at).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}.tar`;
 }
 
+/** Copies a schema-2 backup without opening it in SQLite, copies harness-owned stores through RPH (`stores.copy`), and vacuums remaining SQLite files safely. */
+const SCHEMA_2_BACKUP = "rph.schema-2.sqlite";
+
 /** Makes the archive at `out`, or in the backups folder under a name from the time; inside the running app, its sessions' stores copied through `stores`. */
 export async function makeBackup(paths: DataPaths, now: number, out?: string, stores?: StoreCopier): Promise<BackupMade> {
   if (!existsSync(paths.database)) throw new Error(`There is no database at ${paths.database}: RPE has not run on this data folder yet.`);
@@ -77,9 +80,12 @@ export async function makeBackup(paths: DataPaths, now: number, out?: string, st
       }
       const log = one.path.match(/^(.*)-(?:wal|shm)$/);
       if (log !== null && present.has(log[1] as string)) continue;
-      if (await isDatabase(join(paths.files, one.path))) {
-        const byRph = stores !== undefined && stores.owns(one.path) && (await stores.copy(one.path, copy));
-        if (!byRph && !vacuumInto(join(paths.files, one.path), copy)) {
+      if (basename(one.path) === SCHEMA_2_BACKUP) {
+        await tar.addFile(name, join(paths.files, one.path));
+      } else if (await isDatabase(join(paths.files, one.path))) {
+        const disk = join(paths.files, one.path);
+        const copied = stores !== undefined && stores.owns(one.path) ? await stores.copy(one.path, copy) : vacuumInto(disk, copy);
+        if (!copied) {
           await rm(copy, { force: true });
           const session = sessionOfStore(one.path);
           skipped.push({ path: name, cause: "held", ...(session !== undefined ? { session } : {}) });
@@ -87,6 +93,7 @@ export async function makeBackup(paths: DataPaths, now: number, out?: string, st
         }
         await tar.addFile(name, copy);
         await rm(copy, { force: true });
+        await rm(`${copy}.telemetry`, { force: true });
       } else await tar.addFile(name, join(paths.files, one.path));
       files++;
     }
@@ -99,6 +106,7 @@ export async function makeBackup(paths: DataPaths, now: number, out?: string, st
     throw error;
   } finally {
     await rm(copy, { force: true });
+    await rm(`${copy}.telemetry`, { force: true });
   }
 }
 

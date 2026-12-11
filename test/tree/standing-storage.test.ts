@@ -95,11 +95,11 @@ test("every prune there is passes over a standing session and the windows of a s
     await writeFile(config, YAML.stringify(doc));
     const deps: PruneDeps = { files: paths.files, chats, backups: paths.backups, writes, now: () => Date.now() + 400 * 86_400_000, turning: () => false, ...harnessReads(harness), db, suggestions: new TreeSuggestions({ db, writes, now: Date.now }) };
 
-    const gm = join(chatDisk, "sessions", "st-kit-gm", "rph.sqlite");
+    const gm = join(chatDisk, "rph.sqlite");
     const shore = join(chatDisk, "sessions", "s-old", "windows", "kit-shore", "record.jsonl");
     const almanac = join(chatDisk, "windows", "kit-almanac", "record.jsonl");
     for (const file of [gm, shore, almanac]) expect(existsSync(file)).toBe(true);
-    const before = { gm: await readFile(gm), shore: await readFile(shore, "utf8"), almanac: await readFile(almanac, "utf8") };
+    const before = { shore: await readFile(shore, "utf8"), almanac: await readFile(almanac, "utf8") };
 
     const taken: string[] = [];
     const run = async (what: PruneWhat, of: string | null): Promise<void> => {
@@ -111,14 +111,15 @@ test("every prune there is passes over a standing session and the windows of a s
     for (const what of ["turns", "closed-sessions", "workspace", "empty-folders", "versions", "suggestions"] as const) await run(what, null);
     await run("tidy", null);
     await run("job-sessions", null);
-    // The closed scene's session went, its scene's windows aside; nothing of a standing session or of a window was ever planned.
+    // The closed scene's session went (forgotten through RPH), its scene's windows aside; nothing of a standing session or of a window was ever planned.
     expect(taken.some((t) => t.startsWith("closed-sessions:session:") && t.endsWith("/sessions/s-old"))).toBe(true);
     expect(taken.filter((t) => t.includes("st-kit-gm") || t.includes("/windows"))).toEqual([]);
     // A living chat's folder and rows are not pruned whole.
     for (const what of ["chat", "rows"] as const) await expect(planPrune(deps, user, { what, chat })).rejects.toThrow("has not deleted");
 
-    expect(existsSync(join(chatDisk, "sessions", "s-old", "rph.sqlite"))).toBe(false);
-    expect({ gm: await readFile(gm), shore: await readFile(shore, "utf8"), almanac: await readFile(almanac, "utf8") }).toEqual(before);
+    expect(existsSync(gm)).toBe(true);
+    expect(await harness.sessions.get({ user, chat, session: "s-old" })).toBeUndefined();
+    expect({ shore: await readFile(shore, "utf8"), almanac: await readFile(almanac, "utf8") }).toEqual(before);
   } finally {
     await writes.close();
     db.close();
@@ -152,11 +153,13 @@ test("his press on one window takes that window alone, said before it goes; a ba
     expect(planned.items.map((i) => [i.kind, i.path.split("/").slice(-2).join("/")])).toEqual([["window", "windows/kit-almanac"]]);
     expect(planned.files).toBeGreaterThan(0);
     await planned.take();
-    // The chat's backups carry its standing sessions: the tree's store of one names its session, which RPH copies whole.
+    // The chat's backups carry its chat database (holding its standing sessions) and any earlier stores: storeOwner names them cleanly, which RPH copies whole.
     const folders = chats.folders(user, chat);
-    const owner = folders === null ? null : storeOwner(`${CHATS_FOLDER}/${folders.character}/${folders.chat}/sessions/st-kit-gm/rph.sqlite`, user, chats.placed(user));
-    expect(owner).toEqual({ user, chat, session: "st-kit-gm" });
-    if (owner !== null) expect((await harness.sessions.copyStore(owner, join(place, "st-kit-gm-copy.sqlite"))).copied).toBe(true);
+    const chatDbOwner = folders === null ? null : storeOwner(`${CHATS_FOLDER}/${folders.character}/${folders.chat}/rph.sqlite`, user, chats.placed(user));
+    expect(chatDbOwner).toEqual({ user, chat });
+    if (chatDbOwner !== null) expect((await harness.sessions.copyStore(chatDbOwner, join(place, "chat-copy.sqlite"))).copied).toBe(true);
+    const earlierOwner = folders === null ? null : storeOwner(`${CHATS_FOLDER}/${folders.character}/${folders.chat}/sessions/st-kit-gm/rph.sqlite`, user, chats.placed(user));
+    expect<unknown>(earlierOwner).toEqual({ user, chat, session: "st-kit-gm", earlier: true });
     await expect(planPrune(deps, user, { what: "window", chat, name: "windows/kit-almanac/" })).rejects.toThrow("keeps no");
     expect(await harness.windows.read({ user, chat, session: "s-new" }, "kit-almanac")).toBeUndefined();
     expect((await harness.windows.read({ user, chat, session: "s-old" }, "kit-shore"))?.parts.length).toBe(1);

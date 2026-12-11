@@ -151,6 +151,7 @@ export function areaOf(rest: readonly string[]): StorageArea {
   if (rest[0] === NOTES_FOLDER) return "notes";
   if (rest[0] === WORKSPACE_FOLDER) return "workspace";
   if (rest[0] === WINDOWS_FOLDER) return "windows";
+  if (rest.length === 1 && (rest[0] === "rph.sqlite" || rest[0] === "rph.sqlite-wal" || rest[0] === "rph.sqlite-shm" || rest[0] === "rph.schema-2.sqlite")) return "sessions";
   if (rest[0] !== SESSIONS_FOLDER) return "files";
   if (rest[2] === TURNS_FOLDER) return "turns";
   if (rest[2] === WINDOWS_FOLDER) return "windows";
