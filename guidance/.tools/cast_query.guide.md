@@ -19,6 +19,14 @@ Sources are read from Lumiverse as they are now; one marked newer than the base 
 
 The base comes with the growth the Author accepted laid over it.
 
+### What those present already know of a matter
+
+- `known_about`: the matter, in a few words; `who` names the people, one or several. For each: what they have said and learned of it, a line each, with where it comes from (a memory, something they know, something that reached them). Someone it does not touch is said to hold nothing of it. An agent that plays a person is given none of it.
+
+```json
+{"who": ["Bram", "Wren"], "known_about": "the letter with the reeve's seal"}
+```
+
 ### relationships
 
 - `with`: relationships: only toward this person.

@@ -36,7 +36,7 @@ import { memoriesNow, type MemoryNow, strongestFirst, type Tier, touches, untake
 import { perceivedTurn, perceptionView } from "./perceive";
 import type { MemorySearch } from "./search";
 import { type SourceReader, sourcesNow } from "./sources";
-import { filesListed, filesWaiting, firstLine, foldedSide, leafOf, mindSized, newestWithin, type OwnMind, outlineFields, type OwnFile, type OwnPerception, ownHistory, ownKnowledge, type OwnReading, ownRelationship, perceivedSince, presentSeen, shows, sideFields, untakenSized } from "./zoom";
+import { carriedToward, filesListed, filesWaiting, firstLine, foldedSide, leafOf, mindSized, newestWithin, type OwnMind, outlineFields, type OwnFile, type OwnPerception, ownHistory, ownKnowledge, type OwnReading, ownRelationship, perceivedSince, presentSeen, shows, sideFields, untakenSized } from "./zoom";
 
 /** What a view's layout is asked: to lay its fields out as text. The guidance's template part is one. */
 export interface Layout {
@@ -66,6 +66,8 @@ export const CAST_VIEWS = {
   present: "cast-present",
   // How a character stands in the company (plan 3.2.2 §2.1.5): the briefing's of those on stage, and `cast:stage(role)`'s.
   role: "cast-role",
+  // What a character carries toward those present when a scene opens (`4.01-means.md` §3.5, task 4.71 (d)).
+  carried: "cast-carried",
 } as const;
 export type CastViewName = keyof typeof CAST_VIEWS;
 
@@ -314,7 +316,12 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       if (layout !== undefined && all.length > 0) {
         const tally = (list: readonly OwnMind[]): JsonObject => ({ count: list.length, one: list.length === 1, tokens: list.reduce((sum, m) => sum + m.tokens, 0) });
         const whole = { ...head, ...tally(all) };
-        const line = (m: OwnMind): JsonObject => ({ id: m.item.id, text: m.item.fields.text ?? "", ...(m.item.fields.about !== undefined ? { about: m.item.fields.about } : {}) });
+        const line = (m: OwnMind): JsonObject => ({
+          id: m.item.id,
+          text: m.item.fields.text ?? "",
+          ...(m.item.fields.about !== undefined ? { about: m.item.fields.about } : {}),
+          ...(typeof m.item.fields.because === "string" && m.item.fields.because.trim() !== "" ? { because: m.item.fields.because.trim() } : {}),
+        });
         const wholeOf = (k: number): ViewFields => ({ ...whole, ...Object.fromEntries(MIND_KINDS.map((kind) => [kind, listed(all.slice(0, k).filter((m) => m.item.fields.kind === kind).map(line))])) });
         const most = name === "mind" && own !== null && shows(layout, head, "rest", REST_SAMPLE) ? own.mindTokens : null;
         const held = newestWithin(all.length, most, (k) => input.tokens(layout.render(wholeOf(k)).text.trimEnd()));
@@ -378,6 +385,21 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       // Who is with the character now, as the stage has them, each with what the character can see of them (`zoom.ts`).
       const people = presentSeen(reading, character, input.present);
       if (people.length > 0) fields = { ...head, present: listed(people) };
+    } else if (name === "carried") {
+      // What the character carries toward those currently present: regard, wants, and plans with their `because` (`4.71 (d)`).
+      const carried = carriedToward(reading, character, input.present);
+      if (carried.length > 0) {
+        fields = {
+          ...head,
+          people: carried.map((p): JsonObject => ({
+            name: character.name,
+            who: p.who,
+            ...(p.regard !== undefined ? { regard: p.regard } : {}),
+            ...(p.wants.length > 0 ? { wants: p.wants.map((w): JsonObject => ({ id: w.id, text: w.text, ...(w.because !== undefined ? { because: w.because } : {}) })) } : {}),
+            ...(p.plans.length > 0 ? { plans: p.plans.map((pl): JsonObject => ({ id: pl.id, text: pl.text, ...(pl.because !== undefined ? { because: pl.because } : {}) })) } : {}),
+          })),
+        };
+      }
     } else if (name === "role") {
       // How the character stands in the company, where it is cast: its group, the session that plays it (an extra has none: the gm lane
       // voices it), whether it is parked, how its sheet says it is played off-screen (none: as its casting's dial), and whether it may

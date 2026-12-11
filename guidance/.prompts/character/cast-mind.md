@@ -16,42 +16,42 @@ Nothing is on your mind that you have set down.
 
 What holds your attention:
 {{#attention.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/attention.items}}
 {{/attention}}
 {{#feeling}}
 
 What you feel:
 {{#feeling.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/feeling.items}}
 {{/feeling}}
 {{#belief}}
 
 What you believe:
 {{#belief.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/belief.items}}
 {{/belief}}
 {{#want}}
 
 What you want:
 {{#want.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/want.items}}
 {{/want}}
 {{#plan}}
 
 What you mean to do:
 {{#plan.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/plan.items}}
 {{/plan}}
 {{#hiding}}
 
 What you hide:
 {{#hiding.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/hiding.items}}
 {{/hiding}}
 {{#rest}}

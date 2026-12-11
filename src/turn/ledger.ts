@@ -1045,6 +1045,30 @@ export class TurnLedgerStore {
     return false;
   }
 
+  /** Whether `agent`'s standing session already ran a prior piece in any of `turns` (for `scene.opened.carried`, task 4.71 (e)). */
+  hasPriorPieceInTurns(user: string, turns: readonly string[], agent: AgentRef): boolean {
+    if (turns.length === 0) return false;
+    const turnsJson = JSON.stringify(turns);
+    const key = agent.key ?? (agent.plays !== undefined ? normalizePersonKey(agent.plays, agent.definition) : null);
+    if (key !== null) {
+      const byKey = this.d.db
+        .query<{ n: number }, [string, string, string, string]>(
+          "SELECT 1 AS n FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND agent != ? AND key = ? LIMIT 1",
+        )
+        .get(user, turnsJson, agent.id, key);
+      if (byKey !== null) return true;
+    }
+    if (agent.plays !== undefined) {
+      const byPlays = this.d.db
+        .query<{ n: number }, [string, string, string, string, string]>(
+          "SELECT 1 AS n FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND agent != ? AND definition = ? AND plays = ? LIMIT 1",
+        )
+        .get(user, turnsJson, agent.id, agent.definition, agent.plays);
+      if (byPlays !== null) return true;
+    }
+    return false;
+  }
+
   /** Seam for 4.73: records what the understudy played for the user's character in a reply part. */
   async setUserCharacterPlay(user: string, turn: string, part: string, what: string): Promise<void> {
     await this.#queue((db) => {

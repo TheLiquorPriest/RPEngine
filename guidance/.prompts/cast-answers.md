@@ -110,3 +110,25 @@ page_in_order_going: {{who}}'s record is being put in order already in job {{job
 page_in_order_nothing: Nothing waits for {{who}}: every perception is taken in, no carried file is unfiled, and its mind is shown to it whole. No job was started.
 page_in_order_not_played: No session plays {{who}} on this path ({{#as}}cast as {{as}}{{/as}}{{^as}}not cast{{/as}}), and a record is put in order by the agent that plays the character. Cast {{who}} as a principal or as a supporting character first. No job was started.
 still_struck: {{id}}{{#text}} ({{text}}){{/text}} stays struck: it was struck apart from {{from}}, so taking that strike back leaves it as it is.{{#secret}} The secret it gave, {{secret}}, is not held again.{{/secret}}
+known_about_head: What those named have said and learned of {{matter}}:
+known_about_item: - {{who}}: {{line}} ({{from}})
+known_about_none: - {{who}}: nothing they have said, learned or been reached by touches it.
+known_about_person: What those present know of a matter is for whoever leads a table or weighs what a person takes on, and {{tool}} gives none of it to an agent that plays a person: what you know of it is in your own memory.
+look_where: You are {{#place}}in {{place}}{{/place}}{{#within}}, in {{within}}{{/within}}.{{#hour}} It is {{hour}}{{#light}}, {{light}}{{/light}}{{#weather}}; {{weather}}{{/weather}}.{{/hour}}
+look_people: Here with you: {{people}}.
+look_person: {{name}}{{#where}}, {{where}}{{/where}}{{#doing}}, {{doing}}{{/doing}}
+look_stranger: someone you do not know{{#seen}} ({{seen}}){{/seen}}{{#where}}, {{where}}{{/where}}
+look_alone: Nobody else is here.
+look_things: At hand: {{things}}.
+look_thing: {{name}}{{#where}}, {{where}}{{/where}}
+look_ways: Ways out: {{ways}}.
+look_closer: To look closer at someone or something here, name them in at.
+look_at_person: {{name}}: {{seen}}{{#wearing}} Wearing {{wearing}}.{{/wearing}}{{#holding}} Holding {{holding}}.{{/holding}}{{#doing}} {{doing}}.{{/doing}}{{#where}} {{where}}.{{/where}}
+look_at_thing: {{name}}: {{seen}}{{#where}} {{where}}.{{/where}}{{#holds}} In it, as far as you can see: {{holds}}.{{/holds}}
+look_not_in_view: You cannot see {{at}} from where you are{{#near}}. What you can see: {{near}}{{/near}}.
+look_nowhere: Nothing says where you are right now. Ask whoever is running the moment.
+look_who: {{tool}} looks as one person, and you play several: name the one who looks in who.{{#members}} Yours: {{members}}.{{/members}}
+lived_head: What reached {{#you}}you{{/you}}{{^you}}{{who}}{{/you}}{{#scene}} in the scene {{scene}}{{/scene}}{{#day}} on {{day}}{{/day}}{{#turn}} in turn {{turn}}{{/turn}}, moment by moment{{#lines}}, a line each ({{tool}} with part lived and how whole gives each as it reached {{#you}}you{{/you}}{{^you}}them{{/you}}){{/lines}}:
+lived_item: - {{when}}{{#where}}, {{where}}{{/where}}: {{text}} [{{id}}]{{#taken}} (taken in){{/taken}}
+lived_none: Nothing reached {{#you}}you{{/you}}{{^you}}{{who}}{{/you}}{{#scene}} in the scene {{scene}}{{/scene}}{{#day}} on {{day}}{{/day}}{{#turn}} in turn {{turn}}{{/turn}}.
+lived_needs: lived is gone over by scene, day or turn: name one.{{#scenes}} The latest scenes: {{scenes}}.{{/scenes}}

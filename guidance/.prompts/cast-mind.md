@@ -16,42 +16,42 @@ Nothing is recorded on their mind.
 
 Attention:
 {{#attention.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/attention.items}}
 {{/attention}}
 {{#feeling}}
 
 Feeling:
 {{#feeling.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/feeling.items}}
 {{/feeling}}
 {{#belief}}
 
 Beliefs:
 {{#belief.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/belief.items}}
 {{/belief}}
 {{#want}}
 
 Wants:
 {{#want.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/want.items}}
 {{/want}}
 {{#plan}}
 
 Plans:
 {{#plan.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/plan.items}}
 {{/plan}}
 {{#hiding}}
 
 What they hide:
 {{#hiding.items}}
-- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}
+- [{{id}}] {{text}}{{#about}} (about {{about}}){{/about}}{{#because}}, because {{because}}{{/because}}
 {{/hiding.items}}
 {{/hiding}}
 {{#rest}}
