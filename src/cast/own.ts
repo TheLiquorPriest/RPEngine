@@ -16,7 +16,7 @@ import type { ReadContext } from "../engine/registry";
 import { NUMBER, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { PROVENANCE_PROPERTIES } from "../iface/source";
 import { isRecord } from "../shared/json";
-import { type CastCall, type CastReading, type CastToolSpec, itemView, nearOf, readingOr } from "./kit";
+import { type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, itemView, nearOf, readingOr, reportCastOverwrites } from "./kit";
 import { type CastRow, type CastWrite, type CastWriter, MIND_KINDS, RELATIONSHIP_DIMENSIONS, relationshipItemId, writeCast } from "./record";
 import { PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { towardOf } from "./refs";
@@ -44,9 +44,24 @@ const RELATIONSHIP_READS: Reads = { reads: [...Object.keys(RELATIONSHIP), ...PRO
  */
 async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items: readonly ItemRead[], writes: readonly CastWrite[], reads: Reads, key: string, then?: (after: CastReading) => void): Promise<Reply> {
   if (items.some((it) => it.fatal.length > 0)) return refused(reply, items, () => reads);
+  const castOverwrites = findCastOverwrites(
+    call.deps.store,
+    writer.user,
+    call.scope.chat,
+    writer.turn,
+    writes.map((w, i) => ({
+      ...(items[i]?.n !== undefined ? { n: items[i]!.n } : { n: i + 1 }),
+      ...(items[i]?.op !== undefined ? { op: items[i]!.op } : { op: call.tool }),
+      character: w.character,
+      part: w.part,
+      item: w.item,
+      value: w.value,
+    })),
+  );
   const rows: CastRow[] = await call.deps.writes.run(() => writeCast(call.deps.store, writer, writes), call.tool);
   for (const it of items) leftOut(reply, it, reads.reads);
   sourceLines(reply, items, call.agent.definition);
+  await reportCastOverwrites(call, reply, castOverwrites);
   const after = readingOr(call, reply);
   if (after === null) return reply;
   const sources = new Map(rows.map((r, i) => [r.item, sourceShown(writes[i])]));

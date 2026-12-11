@@ -248,6 +248,8 @@ export interface EngineDeps {
   recordSpot?: (user: string, turn: string, kind: "beat" | "table", key: string, spot: string, beat?: string | null) => Promise<void> | void;
   /** Four-source look before making (`near: true` and post-make near list across world, caller-visible lore, story, and chat; task 4.66 (a)). */
   nearLook?: NearLookPort;
+  /** Records a write that overwrote a value set by a later turn (`TurnLedgerStore.recordOverwrittenLater`, task 4.72 (d)). */
+  recordOverwrittenLater?: (user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }) => Promise<void> | void;
 }
 
 // ---------------------------------------------------------------- answers
@@ -400,6 +402,7 @@ export class Reply {
 export interface AreaCall {
   scope: Scope;
   agent: AgentRef;
+  run?: string;
   callId: string;
   signal: AbortSignal;
   /** The tool's own name, as the approvals and the details name it. */
@@ -606,7 +609,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
             const { scope } = ctx;
             if (scope.chat === undefined) return [];
             const worded = area.linesAs === undefined ? area.lines : await area.linesAs(ctx.agent.definition);
-            const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: worded, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(worded) });
+            const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: worded, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(worded) });
             try {
               return await spec.lanes!(all, call);
             } catch (error) {
@@ -635,7 +638,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       // Each line the call says is told to the chat's keeper as the answers part's last use there, once the call is over.
       const use = lastUse(worded, area.lastUse, scope, area.part);
       const lines = use.lines;
-      const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
+      const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
       try {
         let reply: Reply;
         try {

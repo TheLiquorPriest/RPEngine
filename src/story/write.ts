@@ -18,6 +18,7 @@ import type { AgentRef, CallLane, JsonObject, JsonValue } from "rp-harness/contr
 import { readList } from "rp-harness/helpers";
 import { NUMBER, OBJECT, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { isStoryMakingOp, isStoryNearLook, localNearSearch, NEAR_STORY_OPS, type NearAsk, type NearResult, renderNear } from "../iface/near";
+import { formatWasValue, isLaterTurn, laterPathContext, type OverwriteHit, reportOverwrites } from "../iface/replaced-later";
 import { emitImprovisedLine, PROVENANCE_PROPERTIES, type Provenance, provenanceData, provenanceLeniently, type Stamp, stampOf } from "../iface/source";
 import { type Fields, type Lines, textOf } from "../iface/texts";
 import { DRAFT_TIERS } from "../shared/ledger";
@@ -26,7 +27,8 @@ import { jsonEqual } from "../shared/json-patch";
 import { type Lane, STANDINGS, type Standing, type TreeView } from "../store";
 import { questRefOf } from "../quests/read";
 import { allSpans, itemView, nearIds, placeRefOf, recordOr, STORY_DEFAULTS, type StoryCall, type StoryClock, storyClock, type StoryToolSpec, treeOf, valueView } from "./kit";
-import { keyedItemId, recordStory, type StoryItem, type StoryOverlayWrite, type StoryPart, type StoryRecord, type StoryRecorded, type StoryWrite } from "./record";
+import { storyAt } from "./path";
+import { keyedItemId, recordStory, type StoryItem, type StoryOverlayWrite, type StoryPart, StoryRecord, type StoryRecorded, type StoryWrite } from "./record";
 
 /** The lane every operation of the tool writes to. */
 export const STORY_LANE: Lane = "story";
@@ -589,6 +591,38 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
   // What the turn already holds word for word is not written again: the answer names the item that stands.
   const read = ops.flatMap((o) => (o.read === undefined || (o.read as Planned).stands === true ? [] : [o.read]));
 
+  // Detect writes overwriting a field last modified by a later turn on the active chat path (`4.01-means.md` §5.6, task 4.72 (d)).
+  const laterCtx = laterPathContext(store.user(call.scope.user), call.scope.chat, turn);
+  const storyOverwrites: OverwriteHit[] = [];
+  if (laterCtx !== null && read.length > 0) {
+    const headStory = StoryRecord.read(store, call.scope.user, storyAt(store.user(call.scope.user), call.scope.chat, null));
+    for (const r of read) {
+      if (r.op === OVERLAY) continue;
+      const p = r as Planned;
+      const headItem = headStory.items.get(p.item);
+      if (headItem === undefined) continue;
+      for (const field of Object.keys(p.value)) {
+        if (field.startsWith("_") || field === "standing") continue;
+        const latestRow = headItem.rows.findLast((row) => Object.hasOwn(row.value, field));
+        if (latestRow !== undefined && isLaterTurn({ turn: latestRow.turn, n: latestRow.n }, laterCtx)) {
+          const prevVal = field === "close" ? headItem.closedBy !== null : field === "drop" ? headItem.dropped : headItem.fields[field];
+          if (jsonEqual(p.value[field] ?? null, prevVal ?? null)) continue;
+          const was =
+            field === "close"
+              ? headItem.closedBy !== null
+                ? "closed"
+                : "open"
+              : field === "drop"
+                ? headItem.dropped
+                  ? "dropped"
+                  : "standing"
+                : formatWasValue(headItem.fields[field]);
+          storyOverwrites.push({ n: p.n, op: p.op, turn: latestRow.turn, what: `${p.part} ${p.item} (${field})`, was });
+        }
+      }
+    }
+  }
+
   const writer = { user: call.scope.user, chat: call.scope.chat, turn, by: call.agent.definition, agent: call.agent.id, job: call.agent.job ?? null };
   const overlay = call.deps.overlay;
   let recorded: StoryRecorded[];
@@ -624,6 +658,14 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
   // How each item now stands, read again as the turn sees it.
   const after = recordOr(call, reply);
   if (after === null) return reply;
+  if (laterCtx !== null && storyOverwrites.length > 0) {
+    await reportOverwrites(reply, storyOverwrites, {
+      user: call.scope.user,
+      writerTurn: laterCtx.writerTurn,
+      who: call.agent.key ?? call.agent.definition,
+      record: call.deps.recordOverwrittenLater,
+    });
+  }
   const spans = allSpans(after);
   const operations: JsonObject[] = [];
   const receipt: JsonObject[] = [];

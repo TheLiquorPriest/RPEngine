@@ -4,13 +4,13 @@
 // every sentence of an answer from `.prompts/cast-answers.md`). An answer is data from the record
 // plus those lines, made with the engine's own answer builder, so every lane answers in one shape.
 
-import type { JsonObject } from "rp-harness/contract";
-import type { ApprovalsPort } from "rp-harness/contract";
+import type { ApprovalsPort, JsonObject, Scope, SharedWindowView } from "rp-harness/contract";
 import type { ConfigRead } from "../app/config-read";
 import type { NumberSettings, Setting } from "../app/setting-list";
 import { calendarOf, formatClock, formatDay, placeOffset } from "../engine/calendar";
 import { placeOfEntity } from "../engine/scope";
 import { type AreaCall, type AreaSpec, type AreaWords, IFACE_DEFAULTS, type IfaceSettings, type LastUseKeeper, type Reply, type Writes } from "../iface/kit";
+import { dedupeOverwrites, formatWasValue, isLaterTurn, laterPathContext, type OverwriteHit, reportOverwrites } from "../iface/replaced-later";
 import type { ReceiptKeeper } from "../iface/receipt";
 import type { NearLookPort } from "../iface/near";
 import { nearestOf } from "../iface/reading";
@@ -19,7 +19,7 @@ import { clockRecorded, JoinedTurnError, type Store, StoreInputError, type UserS
 import { castAt } from "./path";
 import { IMPORTED_KIND } from "./carried";
 import { importedText } from "./imported";
-import { type BaseVersion, type CastItem, CastRecord, type Character, chatLine } from "./record";
+import { type BaseVersion, type CastItem, CastRecord, type Character, chatLine, findCharacter, type RowPart } from "./record";
 import type { FactId } from "../shared/minds";
 import type { MapConfig } from "../shared/map-config";
 import type { MemorySearch } from "./search";
@@ -259,6 +259,18 @@ export interface CastDeps {
   nearLook?: NearLookPort;
   /** The chat's map settings, for grid line of sight in `look`. */
   mapSettings?: MapConfig;
+  /** Shared window reader for `perceive` (`table` and `landed`, task 4.72 (a)–(b)). */
+  windows?: {
+    read(scope: Scope, name: string): Promise<SharedWindowView | undefined>;
+    playWindows?(scope: Scope): Promise<string[]>;
+  };
+  /** Turn ledger hooks for `perceive` (`landed` closures and "What landed otherwise", `table` beat lookup, and `replaced_later`; task 4.72). */
+  ledger?: {
+    recordLanded?(user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string }): Promise<void> | void;
+    closeLanded?(user: string, chat: string, people: readonly string[], targetTurn: string | null, closer: { piece: string; run: string; agent: string; turn: string; at: number }): Promise<void> | void;
+    recordOverwrittenLater?(user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }): Promise<void> | void;
+    tableBeat?(user: string, turn: string, table: string): string | null;
+  };
 }
 
 /** How many near matches an answer lists, and how near a match must be. */
@@ -445,4 +457,55 @@ export function sourceView(s: SourceState): JsonObject {
     ...(s.title !== null ? { title: s.title } : { gone: true }),
     ...(s.newer ? { newer_than_base: true } : {}),
   };
+}
+
+/** Detects cast item field writes tagged to an earlier turn that overwrite values last set by a later turn on the active chat path (`4.01-means.md` §5.6, task 4.72 (d)). */
+export function findCastOverwrites(
+  store: Store,
+  user: string,
+  chat: string,
+  writerTurn: string | null,
+  writes: readonly { n?: number; op?: string; name?: string; character: string; part: RowPart; item: string | null; value: JsonObject }[],
+): { writerTurn: string; hits: OverwriteHit[] } | null {
+  const userStore = store.user(user);
+  const ctx = laterPathContext(userStore, chat, writerTurn);
+  if (ctx === null) return null;
+  const headCast = CastRecord.read(store, user, castAt(userStore, chat, null));
+  const chats = chatLine(userStore, chat);
+  const hits: OverwriteHit[] = [];
+  for (const w of writes) {
+    if (w.item === null) continue;
+    const headItem = headCast.items.get(w.item);
+    if (headItem === undefined) continue;
+    for (const field of Object.keys(w.value)) {
+      if (field.startsWith("_") || field === "tokens" || field === "standing") continue;
+      const latestRow = headItem.rows.findLast((row) => Object.hasOwn(row.value, field));
+      const rowOrder = latestRow === undefined ? -1 : (headCast.at.order.get(latestRow.turn) ?? -1) + 1;
+      if (latestRow !== undefined && isLaterTurn({ turn: latestRow.turn, n: rowOrder }, ctx)) {
+        const prevVal = field === "drop" ? headItem.dropped : headItem.fields[field];
+        if (JSON.stringify(w.value[field] ?? null) === JSON.stringify(prevVal ?? null)) continue;
+        const whoLabel = w.name ?? findCharacter(store.db, user, chats, w.character)?.name ?? w.character;
+        const was = field === "drop" ? (headItem.dropped ? "dropped" : "standing") : formatWasValue(headItem.fields[field]);
+        hits.push({
+          ...(w.n !== undefined ? { n: w.n } : {}),
+          ...(w.op !== undefined ? { op: w.op } : {}),
+          turn: latestRow.turn,
+          what: `${whoLabel}'s ${w.part} (${field})`,
+          was,
+        });
+      }
+    }
+  }
+  return { writerTurn: ctx.writerTurn, hits: dedupeOverwrites(hits) };
+}
+
+/** Emits `replaced_later` lines on `reply` and records each cast overwrite on the turn ledger when wired. */
+export async function reportCastOverwrites(call: CastCall, reply: Reply, found: { writerTurn: string; hits: OverwriteHit[] } | null): Promise<void> {
+  if (found === null || found.hits.length === 0) return;
+  await reportOverwrites(reply, found.hits, {
+    user: call.scope.user,
+    writerTurn: found.writerTurn,
+    who: call.agent.key ?? call.agent.definition,
+    record: call.deps.ledger?.recordOverwrittenLater,
+  });
 }

@@ -1146,6 +1146,133 @@ export class TurnLedgerStore {
     }, "closing an owed item on ledger");
   }
 
+  /** Seam for 4.72 (b): records what a person was told had landed otherwise than they played it ("What landed otherwise"). */
+  async recordLanded(user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string }): Promise<void> {
+    const key = `${entry.who}\0${this.d.now()}\0${crypto.randomUUID().slice(0, 8)}`;
+    await this.#queue((db) => {
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'landed_otherwise', ?, ?, ?)", [
+        user,
+        turn,
+        key,
+        JSON.stringify({
+          who: entry.who,
+          what: entry.what,
+          ...(entry.window !== undefined ? { window: entry.window } : {}),
+          ...(entry.line !== undefined ? { line: entry.line } : {}),
+        }),
+        entry.characterId ?? null,
+      ]);
+    }, "recording what landed otherwise on ledger");
+  }
+
+  /** Seam for 4.72 (b): closes `landed:<person>` owed items for the reached people on released turns of `chat`. */
+  async closeLanded(user: string, chat: string, people: readonly string[], targetTurn: string | null, closer: LedgerOwedClosure): Promise<void> {
+    await this.#closePersonItemsByCall(user, chat, "landed", people, targetTurn, closer);
+  }
+
+  /** Seam for 4.72 (d): records a write that overwrote a value a later turn had set ("Written over a later turn"). */
+  async recordOverwrittenLater(user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }): Promise<void> {
+    const key = `${entry.who}\0${entry.turn}\0${this.d.now()}\0${crypto.randomUUID().slice(0, 8)}`;
+    await this.#queue((db) => {
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'overwritten_later', ?, ?, ?)", [
+        user,
+        turn,
+        key,
+        JSON.stringify({
+          who: entry.who,
+          turn: entry.turn,
+          what: entry.what,
+          ...(entry.was !== undefined ? { was: entry.was } : {}),
+        }),
+        entry.turn,
+      ]);
+    }, "recording overwritten later turn on ledger");
+  }
+
+  /** Seam for 4.72 (a): resolves a table window's associated beat id from `turn_ledger_meta`, or null. */
+  tableBeat(user: string, turn: string, table: string): string | null {
+    const runs = this.d.runs.ofTurn(user, turn);
+    const under = playedUnder(turn, runs);
+    const stripped = table.startsWith("play/") ? table.slice("play/".length) : table;
+    const withPrefix = table.startsWith("play/") ? table : `play/${table}`;
+    const row = this.d.db
+      .query<{ extra: string | null }, [string, string, string, string]>(
+        "SELECT extra FROM turn_ledger_meta WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND kind = 'spot:table' AND key IN (?, ?) AND extra IS NOT NULL AND extra <> '' LIMIT 1",
+      )
+      .get(user, JSON.stringify(under), withPrefix, stripped);
+    return row?.extra ?? null;
+  }
+
+  /** Collects known shared play window names for a turn (tables, knots, asides) for `perceive` `table` and `landed`. */
+  async playWindowNames(user: string, chat: string, session: string, turn: string): Promise<string[]> {
+    await this.settled();
+    const runs = this.d.runs.ofTurn(user, turn);
+    const under = playedUnder(turn, runs);
+    const underJson = JSON.stringify(under);
+    const candidates = new Set<string>();
+    const addCandidate = (raw: string | null | undefined): void => {
+      if (raw === null || raw === undefined) return;
+      const clean = raw.trim().replace(/^window:/, "");
+      if (clean === "") return;
+      if (clean.startsWith("play/")) candidates.add(clean);
+      else candidates.add(`play/${clean}`);
+    };
+    const metaSpots = this.d.db
+      .query<{ key: string }, [string, string]>("SELECT key FROM turn_ledger_meta WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND kind = 'spot:table'")
+      .all(user, underJson);
+    for (const r of metaSpots) addCandidate(r.key);
+    for (const t of this.d.store.user(user).trials.allOfTurns(under)) {
+      if (t.isTable && t.name !== "") addCandidate(t.name);
+    }
+    const pieceWindows = this.d.db
+      .query<{ window: string | null }, [string, string]>("SELECT DISTINCT window FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND window IS NOT NULL")
+      .all(user, underJson);
+    for (const r of pieceWindows) {
+      if (r.window !== null && r.window.startsWith("play/")) candidates.add(r.window);
+    }
+    const speechWindows = this.d.db
+      .query<{ to: string }, [string, string]>('SELECT DISTINCT "to" FROM turn_ledger_speech WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND is_window = 1')
+      .all(user, underJson);
+    for (const r of speechWindows) {
+      if (r.to.startsWith("play/")) candidates.add(r.to);
+    }
+    if (session !== "") {
+      const scope: Scope & { turn: string } = { user, chat, session, turn };
+      const windows = this.d.windows();
+      const settings = await turnSettings(this.d.files, scope, this.d.log).catch(() => null);
+      const outlineView = await windows.read(scope, settings?.outlineWindow ?? "outline").catch(() => undefined);
+      if (outlineView !== undefined) {
+        for (const p of outlineView.parts) {
+          const text = p.versions.at(-1)?.text ?? "";
+          for (const m of text.matchAll(/(?:window:)?(play\/[A-Za-z0-9_/-]+)/g)) {
+            if (m[1]) candidates.add(m[1]);
+          }
+          if (p.name !== "end") candidates.add(`play/${p.name}`);
+        }
+      }
+      const rootPlay = await windows.read(scope, "play").catch(() => undefined);
+      if (rootPlay !== undefined) {
+        for (const child of rootPlay.inside) candidates.add(child);
+      }
+      const found: string[] = [];
+      const visited = new Set<string>();
+      const queue = [...candidates];
+      while (queue.length > 0) {
+        const name = queue.shift()!;
+        if (visited.has(name)) continue;
+        visited.add(name);
+        const view = await windows.read(scope, name).catch(() => undefined);
+        if (view === undefined) continue;
+        found.push(view.name);
+        for (const inner of view.inside) {
+          if (!visited.has(inner)) queue.push(inner);
+        }
+      }
+      return found;
+    }
+    return [...candidates];
+  }
+
   /**
    * Seam for 4.87 kill make-up: records a run ended by a kill as a finished run under its own id with
    * its spend belonging to `turn`, counting each `(run, agent, call)` once and keeping estimates separate from money.

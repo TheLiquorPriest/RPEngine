@@ -94,6 +94,7 @@ import { type TurnTrace, turnTrace } from "./trace";
 import { renderTurnStart, TurnStartStore } from "./turn-start";
 import { renderTurnOwed, renderTurnStaged } from "./owed-views";
 import { renderReplyPart } from "./part-view";
+import { renderCastBeat } from "./beat-view";
 import { NextMessageGate } from "./next-message";
 import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TURN_HALTED_KIND, TurnLane } from "./turns";
 import { REVISE_TOOLS, reviseTools } from "./revise";
@@ -856,6 +857,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           },
           presses: (user, turn) => requests.pressesTold(user, turn).flatMap((r) => ("what" in r.asked ? [{ action: r.asked.action, values: r.asked.values }] : [])),
           nearLook,
+          recordOverwrittenLater: (user, turn, entry) => ledger.recordOverwrittenLater(user, turn, entry),
           ...receipts,
           ...(options.carried !== undefined ? { carried: options.carried } : {}),
           ...(options.worlds !== undefined ? { worlds: options.worlds } : {}),
@@ -866,9 +868,55 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       specs: CAST_TOOLS,
       // The cast counts sizes as the chat does, and reads by scene what the story record says of each turn (plan 3.2 §6.4): both are the turn's to hand it. Its near matches are offered as the engine's are, by the chat's settings.
       make: ({ texts, settings, tokens, receipts, asked }) =>
-        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world), search: memorySearch, now: () => clock.now(), settings: settings.cast, start: settings.castStart, jobs: castJobs, near: settings.engine, mapSettings: settings.map, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, nearLook, ...receipts, ...asked }),
+        castTools({
+          store,
+          writes: app.writes,
+          files: texts,
+          sources,
+          books: bookTexts(options.books),
+          secretFact: (user, shown) => secretFacts.secretFactOf(user, shown),
+          secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world),
+          search: memorySearch,
+          now: () => clock.now(),
+          settings: settings.cast,
+          start: settings.castStart,
+          jobs: castJobs,
+          near: settings.engine,
+          mapSettings: settings.map,
+          tokens,
+          scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns),
+          lastUse,
+          nearLook,
+          windows: {
+            read: (s, name) => harness.windows.read(s, name),
+            playWindows: (s) => (s.turn === undefined ? Promise.resolve([]) : ledger.playWindowNames(s.user, s.chat, s.session, s.turn)),
+          },
+          ledger: {
+            recordLanded: (user, turn, entry) => ledger.recordLanded(user, turn, entry),
+            closeLanded: (user, chat, people, targetTurn, closer) => ledger.closeLanded(user, chat, people, targetTurn, closer),
+            recordOverwrittenLater: (user, turn, entry) => ledger.recordOverwrittenLater(user, turn, entry),
+            tableBeat: (user, turn, table) => ledger.tableBeat(user, turn, table),
+          },
+          ...receipts,
+          ...asked,
+        }),
     },
-    { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, nearLook, ...receipts }) },
+    {
+      specs: STORY_TOOLS,
+      make: ({ texts, settings, tokens, receipts }) =>
+        storyTools({
+          store,
+          writes: app.writes,
+          files: texts,
+          overlay,
+          settings: settings.story,
+          lastUse,
+          tokens,
+          nearLook,
+          recordOverwrittenLater: (user, turn, entry) => ledger.recordOverwrittenLater(user, turn, entry),
+          ...receipts,
+        }),
+    },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
     { specs: REVISE_TOOLS, make: ({ scope, settings }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope), lead: settings.lead }) },
   ];
@@ -1033,6 +1081,22 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         scope,
         agent,
         part,
+        moment,
+        guidance,
+      ),
+    castBeat: (scope, agent, beat, moment, guidance) =>
+      renderCastBeat(
+        {
+          store,
+          files,
+          sources,
+          search: memorySearch,
+          windows: () => harness.windows,
+          log: app.log,
+        },
+        scope,
+        agent,
+        beat,
         moment,
         guidance,
       ),

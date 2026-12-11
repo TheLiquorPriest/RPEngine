@@ -391,3 +391,4 @@ staged_not_placed: Operation {{n}} (stage): {{who}} was not put on the grid: {{#
 staged_no_room: Operation {{n}} (stage): {{who}} was given {{where}}, which is {{#outside}}outside the grid{{/outside}}{{#blocked}}inside {{what}}{{/blocked}}; they stand at {{at}}, the nearest free square.
 spot_grouped: {{n}} {{#people}}people{{/people}}{{^people}}things{{/people}} {{where}}{{#opens}} [opened by world_query at {{ref}}]{{/opens}}
 spot_none: Nothing is staged for {{for}} yet: no spot is kept for it.
+replaced_later: {{#n}}Operation {{n}} ({{op}}): {{/n}}this wrote over what turn {{turn}} had set ({{what}}: {{was}}). If the later turn should stand, put it back.

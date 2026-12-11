@@ -63,3 +63,4 @@ place_gone: The places have no {{id}} any more, so the page after it cannot be t
 page_not_taken: The request has {{field}}, which it does not take.{{#choices}} It takes {{choices}}.{{/choices}}
 page_size: This list gives at most {{most}} a page, and this asks for {{value}}.
 page_cursor: This cursor is not one this list gave: read the list again from its start, with no cursor.
+replaced_later: {{#n}}Operation {{n}} ({{op}}): {{/n}}this wrote over what turn {{turn}} had set ({{what}}: {{was}}). If the later turn should stand, put it back.
