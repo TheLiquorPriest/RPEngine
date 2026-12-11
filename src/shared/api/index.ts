@@ -555,8 +555,32 @@ export interface CarriedTurnsReply {
   more: boolean;
 }
 
+/** One difference recorded when the install carry compared what each agent ran on before and after carrying per-agent config settings into agent folders. */
+export interface CarryDiffView {
+  id: number;
+  chat: string | null;
+  at: number;
+  agent: string;
+  scenario: string;
+  key: string;
+  before: JsonValue;
+  now: JsonValue;
+  seen: boolean;
+}
+
 /** How much of a scene's earlier turns its next turn carries: what the Author did in them (continuing), its record of each (records), or only the summary the scene opened with (nothing). */
 export type CarryMode = "continuing" | "records" | "nothing";
+
+/** Every difference the install carry's comparison recorded for the chat (and the shared global level), for the Agents page and the first message after an update. */
+export interface CarryReportReply {
+  chat: string | null;
+  diffs: CarryDiffView[];
+}
+
+/** Marks the carry comparison report's differences as seen for the chat (or global when omitted). */
+export interface CarryReportSeenBody {
+  chat?: string | null;
+}
 
 /** What the owner's edit of a character did: whether anything changed, the character as the cast lists it now, and what it could not do or left as it was, in the cast's words. The edit is his own change, which the Author is told of in the next briefing. */
 export interface CastEditedReply {
@@ -4074,12 +4098,20 @@ export interface SetFor {
   names?: string[];
 }
 
-/** Each section of the page in order with one line on it; each level's config file, farthest first, with what is wrong with one that cannot be read (its settings are then passed over); every setting; and the install's facts. */
+/** Carries per-agent keys still set in a level's config file into the agents' own files or profile folders: every carriable key of the chat's levels (or global levels when `chat` is omitted), or one specific `level` and/or `key`. */
+export interface SettingsCarry {
+  chat?: string | null;
+  level?: LayerLevel;
+  key?: string;
+}
+
+/** Each section of the page in order with one line on it; each level's config file, farthest first, with what is wrong with one that cannot be read (its settings are then passed over); every setting; any per-agent keys set in a config file where they are no longer read; and the install's facts. */
 export interface SettingsReply {
   chat: string | null;
   sections: { title: string; about: string }[];
   files: ({ level: LayerLevel; file: string; problem: string | null })[];
   settings: SettingView[];
+  unread: UnreadSetting[];
   facts: InstallFact[];
 }
 
@@ -5349,6 +5381,18 @@ export interface UndoReply {
   leftWords: string[];
 }
 
+/** A per-agent key set in a level's config file where it is no longer read (added or changed after carry, or having no place in the agents' own files): its level, file, optional line, dotted key, key path parts, value, the harness's own sentence saying where it lives now or why it cannot be carried, and whether the Carry it press can carry it. */
+export interface UnreadSetting {
+  level: LayerLevel;
+  file: string;
+  line?: number;
+  key: string;
+  parts: string[];
+  value: JsonValue;
+  message: string;
+  carriable: boolean;
+}
+
 /** The newest update this process heard of, stage by stage from its arrival to the restart onto it. */
 export interface UpdateProgress {
   /** The build it brings, once its check said it. */
@@ -5844,6 +5888,26 @@ export interface ApiRoutes {
     query: { chat?: string };
     body: undefined;
     reply: AgentToolsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Differences recorded when the install carry compared what each agent ran on before and after carrying per-agent config settings into agent folders. */
+  "GET /api/v1/agents/carry-report": {
+    params: Record<string, never>;
+    query: { chat?: string };
+    body: undefined;
+    reply: CarryReportReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Marks the install carry comparison report as seen for a chat (or global when omitted). */
+  "POST /api/v1/agents/carry-report/seen": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: CarryReportSeenBody;
+    reply: { ok: true };
     paged: false;
     long: false;
     joined: false;
@@ -8553,6 +8617,16 @@ export interface ApiRoutes {
     params: Record<string, never>;
     query: Record<string, never>;
     body: SettingsWrite;
+    reply: SettingsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Carries per-agent keys set in a level's config file where they are no longer read (every carriable key, or one named by `level` and/or `key`) into the agents' own files or profile folders, recording them as carried, and answers every setting as it then stands. */
+  "POST /api/v1/settings/carry": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: SettingsCarry;
     reply: SettingsReply;
     paged: false;
     long: false;

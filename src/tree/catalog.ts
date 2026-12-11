@@ -6,7 +6,7 @@
 // files as it will find them.
 
 import { stat } from "node:fs/promises";
-import { relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import type { FileKind, GuidanceKind, HookEvent, Layer, LayerLevel, SwitchState } from "rp-harness/contract";
 import { hookEvent } from "../app";
 import { readText } from "../app/disk";
@@ -15,7 +15,7 @@ import { valuesAt } from "../app/yaml";
 import { type DefaultStanding, type DefaultUpdate, updatesSince } from "./defaults";
 import { walk } from "./files";
 import { CHARACTER_FOLDERS, FILE_KEYS } from "./layout";
-import { type ChatLocation, kindOf, levelBase, locate, treeLayers, viewPath } from "./view";
+import { type ChatLocation, entriesOf, kindOf, levelBase, locate, treeLayers, viewPath } from "./view";
 
 /** One thing RPH found wrong with a file, in its own words: the line it is on where it names one, and what it says. */
 export interface TreeFileProblem {
@@ -131,7 +131,52 @@ export const OFF_KEY = FILE_KEYS.off;
 const LAYERED_KEY = FILE_KEYS.layered;
 export const PINS_KEY = FILE_KEYS.pins;
 
-const KINDS: readonly GuidanceKind[] = ["agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"];
+const KINDS: readonly GuidanceKind[] = ["agents", "skills", "rules", "hooks", "prompts", "tools", "workflows", "profiles"];
+
+/** The YAML files an agent's folder (and shared `_all`, `_tier.*`, `_lane.*` folders) may hold (`4.01-definitions.md`, section 2). */
+const AGENT_YAML_FILES = new Set(["agent.yml", "config.yml", "tools.yml", "skills.yml", "permissions.yml", "context.yml", "agent.yaml", "config.yaml", "tools.yaml", "skills.yaml", "permissions.yaml", "context.yaml"]);
+
+/** Whether a folder under `<agents>/` is a shared folder for many agents (`_all`, `_tier.<tier>`, `_lane.<lane>`). */
+export function isSharedAgentFolder(name: string): boolean {
+  return name === "_all" || name.startsWith("_tier.") || name.startsWith("_lane.");
+}
+
+/** Whether `rest` at `layer` is one of the six YAML files inside an agent folder (or shared folder `_all`, `_tier.*`, `_lane.*`). */
+export function isAgentFolderYaml(layer: Layer, rest: readonly string[]): boolean {
+  return rest.length === 3 && kindAt(layer, rest[0]) === "agents" && rest[2] !== undefined && AGENT_YAML_FILES.has(rest[2]);
+}
+
+/** Whether `rest` at `layer` is the user's own additive markdown file `<agents>/<name>/<name>.md` (never waits, laid at every level). */
+export function isAgentOwnMarkdown(layer: Layer, rest: readonly string[]): boolean {
+  return rest.length === 3 && kindAt(layer, rest[0]) === "agents" && rest[1] !== undefined && !isSharedAgentFolder(rest[1]) && rest[2] === `${rest[1]}.md`;
+}
+
+/** Whether `rest` at `layer` is a YAML file inside a profile folder (`.profiles/<slug>/profile.yml` or `.profiles/<slug>/<folder>/config.yml`). */
+export function isProfileFile(layer: Layer, rest: readonly string[]): boolean {
+  if (kindAt(layer, rest[0]) !== "profiles") return false;
+  if (rest.length === 3) return rest[2] === "profile.yml" || rest[2] === "profile.yaml";
+  if (rest.length === 4) return rest[3] === "config.yml" || rest[3] === "config.yaml";
+  return false;
+}
+
+/** Whether a file is additive/inherited across levels rather than replacing the farther level whole (YAML parts of agent folders, and `<name>.md`). */
+export function isLayeredAgentFile(layer: Layer, rest: readonly string[]): boolean {
+  return isAgentFolderYaml(layer, rest) || isAgentOwnMarkdown(layer, rest);
+}
+
+/** Whether a file of the user's never waits behind a shipped update (agent folder YAML files, `<name>.md`, and profile YAML files). */
+export function neverWaits(layer: Layer, rest: readonly string[]): boolean {
+  return isAgentFolderYaml(layer, rest) || isAgentOwnMarkdown(layer, rest) || isProfileFile(layer, rest);
+}
+
+/** The agent definition name an item (`agents/<name>` or `agents/<name>/<part>`) belongs to; null for non-agents and shared folders (`_all`, `_tier.*`, `_lane.*`). */
+export function agentNameOfItem(item: string | null): string | null {
+  if (item === null || !item.startsWith("agents/")) return null;
+  const rest = item.slice("agents/".length);
+  const slash = rest.indexOf("/");
+  const name = slash < 0 ? rest : rest.slice(0, slash);
+  return name === "" || isSharedAgentFolder(name) ? null : name;
+}
 
 /** The folder of the rules that are never in force (RPH: "Under `<rules>/examples/` a rule is listed and never in force"). */
 const EXAMPLES = "examples";
@@ -204,6 +249,21 @@ export function itemOf(layer: Layer, rest: readonly string[], kind: FileKind): s
     const name = markdownName(rest[2]);
     return name === undefined ? null : `rules/${EXAMPLES}/${name}`;
   }
+  if (folder === "agents" && rest.length === 3) {
+    const [agent, file] = [rest[1], rest[2]];
+    if (agent === undefined || file === undefined) return null;
+    if (AGENT_YAML_FILES.has(file)) return `agents/${agent}/${file}`;
+    if (!isSharedAgentFolder(agent)) {
+      const part = markdownName(file);
+      return part === undefined ? null : `agents/${agent}/${part}`;
+    }
+    return null;
+  }
+  if (folder === "profiles") {
+    if (rest.length === 3 && (rest[2] === "profile.yml" || rest[2] === "profile.yaml")) return `profiles/${rest[1]}/${rest[2]}`;
+    if (rest.length === 4 && (rest[3] === "config.yml" || rest[3] === "config.yaml")) return `profiles/${rest[1]}/${rest[2]}/${rest[3]}`;
+    return null;
+  }
   const name = rest.length === 2 ? markdownName(rest[1]) : undefined;
   return name === undefined ? null : `${folder}/${name}`;
 }
@@ -230,27 +290,100 @@ export async function configText(loc: ChatLocation, layer: Layer): Promise<strin
  */
 export async function namesInForce(loc: ChatLocation, layers: readonly Layer[] = treeLayers()): Promise<NamesInForce> {
   const names: NamesInForce = { off: new Map(), layered: new Set(), pins: [] };
+  const agentDisabled = new Map<string, LayerLevel[]>();
+  const agentEnabledAt = new Map<string, boolean>();
+  const pinsUnpinned = new Set<string>();
+  const pinKey = (file: string, agent: string): string => `${agent}\u0000${file}`;
+  const pinStateOf = (value: unknown): string | null => (typeof value === "string" ? value : isRecord(value) && typeof value.state === "string" ? value.state : null);
+
   for (const layer of layers) {
     const text = await configText(loc, layer);
-    if (text === null) continue;
-    const where = viewPath(layer.level, [layer.config ?? ""]);
-    let off: unknown[];
-    let layered: unknown[];
-    let pins: unknown[];
-    try {
-      off = valuesAt(text, OFF_KEY.split("."), where);
-      layered = valuesAt(text, LAYERED_KEY.split("."), where);
-      pins = valuesAt(text, PINS_KEY.split("."), where);
-    } catch {
-      continue;
+    if (text !== null) {
+      const where = viewPath(layer.level, [layer.config ?? ""]);
+      let off: unknown[];
+      let layered: unknown[];
+      let pins: unknown[];
+      try {
+        off = valuesAt(text, OFF_KEY.split("."), where);
+        layered = valuesAt(text, LAYERED_KEY.split("."), where);
+        pins = valuesAt(text, PINS_KEY.split("."), where);
+        for (const name of off.flatMap((v) => nameList(v) ?? [])) {
+          const item = writtenItem(name, layers);
+          const levels = names.off.get(item) ?? [];
+          if (!levels.includes(layer.level)) names.off.set(item, [...levels, layer.level]);
+        }
+        for (const name of layered.flatMap((v) => nameList(v) ?? [])) names.layered.add(writtenItem(name, layers));
+        for (const pin of pins.flatMap((v) => pinRecords(v) ?? [])) {
+          const file = pinPath(pin.file);
+          const agent = pin.agent.trim();
+          if (!names.pins.some((p) => p.file === file && p.agent === agent && p.level === layer.level)) {
+            names.pins.push({ file, agent, level: layer.level });
+          }
+        }
+      } catch {
+        // Unreadable config is reported by RPH.
+      }
     }
-    for (const name of off.flatMap((v) => nameList(v) ?? [])) {
-      const item = writtenItem(name, layers);
-      const levels = names.off.get(item) ?? [];
-      if (!levels.includes(layer.level)) names.off.set(item, [...levels, layer.level]);
+
+    // Read `enabled` from `<agents>/<name>/agent.yml` and `pins` from `<agents>/<name>/context.yml` at this level.
+    const agentsFolder = layer.folders.agents;
+    const base = agentsFolder === undefined ? null : levelBase(loc, layer.level);
+    if (agentsFolder === undefined || base === null) continue;
+    const agentsDisk = join(loc.files, ...base, agentsFolder);
+    const entries = await entriesOf(loc, layer.level, [agentsFolder], agentsDisk);
+    for (const dir of entries) {
+      if (!dir.folder || isSharedAgentFolder(dir.name)) continue;
+      const agent = dir.name;
+      const agentYml = await readText(join(agentsDisk, agent, "agent.yml"));
+      if (agentYml !== null) {
+        try {
+          const parsed = Bun.YAML.parse(agentYml);
+          if (isRecord(parsed) && typeof parsed.enabled === "boolean") {
+            agentEnabledAt.set(agent, parsed.enabled);
+            if (!parsed.enabled) {
+              const levels = agentDisabled.get(agent) ?? [];
+              if (!levels.includes(layer.level)) agentDisabled.set(agent, [...levels, layer.level]);
+            }
+          }
+        } catch {
+          // Reported by RPH.
+        }
+      }
+      const contextYml = await readText(join(agentsDisk, agent, "context.yml"));
+      if (contextYml !== null) {
+        try {
+          const parsed = Bun.YAML.parse(contextYml);
+          if (isRecord(parsed) && isRecord(parsed.pins)) {
+            for (const [rawFile, rawState] of Object.entries(parsed.pins)) {
+              const state = pinStateOf(rawState);
+              const file = pinPath(rawFile);
+              if (state === "on") {
+                pinsUnpinned.delete(pinKey(file, agent));
+                if (!names.pins.some((p) => p.file === file && p.agent === agent && p.level === layer.level)) {
+                  names.pins.push({ file, agent, level: layer.level });
+                }
+              } else if (state === "off") {
+                pinsUnpinned.add(pinKey(file, agent));
+              }
+            }
+          }
+        } catch {
+          // Reported by RPH.
+        }
+      }
     }
-    for (const name of layered.flatMap((v) => nameList(v) ?? [])) names.layered.add(writtenItem(name, layers));
-    for (const pin of pins.flatMap((v) => pinRecords(v) ?? [])) names.pins.push({ file: pinPath(pin.file), agent: pin.agent.trim(), level: layer.level });
+  }
+
+  for (const [agent, levels] of agentDisabled) {
+    if (agentEnabledAt.get(agent) === true) continue;
+    const item = `agents/${agent}`;
+    const existing = names.off.get(item) ?? [];
+    const merged = [...existing];
+    for (const l of levels) if (!merged.includes(l)) merged.push(l);
+    names.off.set(item, merged);
+  }
+  if (pinsUnpinned.size > 0) {
+    names.pins = names.pins.filter((p) => !pinsUnpinned.has(pinKey(p.file, p.agent)));
   }
   return names;
 }
@@ -310,7 +443,10 @@ export async function entryAt(ctx: ListingContext, level: LayerLevel, rest: read
   if (layer === undefined) throw new Error(`The tree has no ${level} level.`);
   const kind = kindOf(level, rest);
   const item = itemOf(layer, rest, kind);
-  const offIn = item === null ? [] : (ctx.names.off.get(item) ?? []);
+  const agentName = agentNameOfItem(item);
+  const directOff = item === null ? [] : (ctx.names.off.get(item) ?? []);
+  const agentOff = agentName === null ? [] : (ctx.names.off.get(`agents/${agentName}`) ?? []);
+  const offIn = [...new Set([...directOff, ...agentOff])];
   const info = await stat(disk);
   const place = (to: LayerLevel): string[] | null => (levelBase(ctx.loc, to) === null ? null : placeAt(level, rest, to));
   const placeable = (["global", "character", "chat"] as const).filter((to) => {
@@ -341,7 +477,7 @@ export async function entryAt(ctx: ListingContext, level: LayerLevel, rest: read
   if (item === null) return entry;
   // The file of this name at each level, the farthest first; the nearest is the one taken.
   const same = await filesOfName(ctx, level, rest, item, entry.path);
-  const layered = !item.includes("/") && ctx.names.layered.has(item);
+  const layered = (!item.includes("/") && ctx.names.layered.has(item)) || isLayeredAgentFile(layer, rest);
   const taken = FARTHEST_FIRST.findLast((l) => same.has(l));
   const takenPath = taken === undefined ? undefined : same.get(taken);
   entry.replacedBy = layered || takenPath === undefined || takenPath === entry.path ? null : takenPath;
@@ -352,15 +488,16 @@ export async function entryAt(ctx: ListingContext, level: LayerLevel, rest: read
     const updates = ctx.standing.updates.get(path);
     return updates === undefined ? [] : updatesSince(updates, ctx.standing.written.get(writtenKey(ctx.loc.files, disk)), info.mtimeMs);
   };
+  const noWait = neverWaits(layer, rest);
   const theirs = same.get("shipped");
   if (theirs !== undefined) {
     entry.shipped = theirs;
-    entry.defaultChanged = since(theirs).findLast((u) => !u.removed)?.at ?? null;
+    entry.defaultChanged = noWait ? null : (since(theirs).findLast((u) => !u.removed)?.at ?? null);
     return entry;
   }
   // A file of his that replaces a default an update has taken away since he wrote it: the default is not there to name, but the place it was is.
   const was = placeAt(level, rest, "shipped");
-  if (was !== null) entry.defaultRemoved = since(viewPath("shipped", was)).findLast((u) => u.removed)?.at ?? null;
+  if (!noWait && was !== null) entry.defaultRemoved = since(viewPath("shipped", was)).findLast((u) => u.removed)?.at ?? null;
   return entry;
 }
 

@@ -16,7 +16,7 @@
 import type { Database } from "bun:sqlite";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { oneFileAtATime, readText, writeWhole } from "../app/disk";
+import { isMissing, oneFileAtATime, writeWhole } from "../app/disk";
 import type { TreeChats, TreeWrites } from "./chats";
 import { sha256, walk } from "./files";
 import { NOTES_FOLDER } from "./layout";
@@ -69,8 +69,30 @@ interface WriteRow {
 const COLUMNS = "w.id, w.turn, w.path, w.after, (w.text IS NOT NULL OR w.after IS NULL) AS whole, w.dropped";
 
 /** What a file holds, by its hash; null for no file. */
-function hashOf(text: string | null): string | null {
-  return text === null ? null : sha256(text);
+function hashOf(data: string | Uint8Array | null): string | null {
+  return data === null ? null : sha256(data);
+}
+
+/** Decodes a stored `before` or `text` column into raw bytes (UTF-8 when `b64 === 0`, base64 when `b64 === 1`). */
+function decodeStored(value: string | null, b64: number): Uint8Array | null {
+  if (value === null) return null;
+  return b64 === 1 ? Buffer.from(value, "base64") : Buffer.from(value, "utf8");
+}
+
+function sameBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+async function readDiskBytes(disk: string): Promise<Uint8Array | null> {
+  try {
+    return await readFile(disk);
+  } catch (error) {
+    if (isMissing(error)) return null;
+    throw error;
+  }
 }
 
 export class TreeNotes {
@@ -195,9 +217,10 @@ export class TreeNotes {
     }, "forgetting the note versions a migration carried");
   }
 
-  /** What a write found and what it left. */
-  #texts(id: number): { before: string | null; text: string | null } {
-    return this.#d.db.query<{ before: string | null; text: string | null }, [number]>("SELECT before, text FROM note_version WHERE id = ?").get(id) ?? { before: null, text: null };
+  /** What a write found and what it left, as raw bytes (supporting both UTF-8 text and binary writes). */
+  #texts(id: number): { before: Uint8Array | null; text: Uint8Array | null } {
+    const row = this.#d.db.query<{ before: string | null; text: string | null; before_b64: number; text_b64: number }, [number]>("SELECT before, text, before_b64, text_b64 FROM note_version WHERE id = ?").get(id);
+    return row === null ? { before: null, text: null } : { before: decodeStored(row.before, row.before_b64), text: decodeStored(row.text, row.text_b64) };
   }
 
   /** Puts each file the rows name as the writes `stays` keeps would leave it, the user's changes kept, and records which writes stand. */
@@ -210,21 +233,22 @@ export class TreeNotes {
       // A file whose newest standing write stays, with nothing to put back, is where it should be.
       if (missing.length === 0 && (standing[0] === undefined || stays(standing[0]))) continue;
       const lookup = await locate(loc, path);
-      if (!lookup.ok || lookup.at.level !== "chat" || lookup.at.kind !== "notes" || lookup.at.disk === null || lookup.at.is === "folder") continue;
+      // Agents write in `notes` (notes & workspace) and `generated` (turn folders); never touch user (`yours`) files.
+      if (!lookup.ok || lookup.at.level !== "chat" || lookup.at.kind === "yours" || lookup.at.disk === null || lookup.at.is === "folder") continue;
       const disk = lookup.at.disk;
       await oneFileAtATime(disk, async () => {
-        const held = await readText(disk);
-        let text = held;
+        const held = await readDiskBytes(disk);
+        let data = held;
         let kept = false;
         // Taken back, newest first, down to the first write that stays or that the file no longer holds.
         const undone: WriteRow[] = [];
         for (const w of standing) {
           if (stays(w)) break;
-          if (hashOf(text) !== w.after) {
+          if (hashOf(data) !== w.after) {
             kept = true;
             break;
           }
-          text = this.#texts(w.id).before;
+          data = this.#texts(w.id).before;
           undone.push(w);
         }
         // Put back, oldest first, each that the file holds what it was written over. A write recorded before its text was kept cannot be.
@@ -232,18 +256,18 @@ export class TreeNotes {
         for (const w of missing) {
           if (w.whole === 0) continue;
           const texts = this.#texts(w.id);
-          if (hashOf(text) !== hashOf(texts.before)) {
+          if (hashOf(data) !== hashOf(texts.before)) {
             kept = true;
             continue;
           }
-          text = texts.text;
+          data = texts.text;
           redone.push(w);
         }
-        if (text !== held) {
-          if (text === null) await rm(disk, { force: true });
+        if (!sameBytes(data, held)) {
+          if (data === null) await rm(disk, { force: true });
           else {
             await mkdir(dirname(disk), { recursive: true });
-            await writeWhole(disk, text);
+            await writeWhole(disk, data);
           }
         }
         if (undone.length + redone.length > 0) {

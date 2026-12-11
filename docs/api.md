@@ -3113,6 +3113,32 @@ The fixed list of tools an agent's requests carry in a chat, as declared and cou
 | Body | none |
 | Reply | [`AgentToolsReply`](#agenttoolsreply) |
 
+### `GET /api/v1/agents/carry-report`
+
+Differences recorded when the install carry compared what each agent ran on before and after carrying per-agent config settings into agent folders.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
+| Body | none |
+| Reply | [`CarryReportReply`](#carryreportreply) |
+
+### `POST /api/v1/agents/carry-report/seen`
+
+Marks the install carry comparison report as seen for a chat (or global when omitted).
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`CarryReportSeenBody`](#carryreportseenbody) |
+| Reply | `{ ok: true }` |
+
 ### `GET /api/v1/agents/handed`
 
 What every definition in force for a chat, or for none, is handed before it does anything, in tokens: its opening block, its fixed list against the most the user allows, their sum, and a lead's kept block and list where its session is open.
@@ -3553,6 +3579,19 @@ Writes one setting into one level's config file, as the user would write it, and
 | Params | none |
 | Query | none |
 | Body | [`SettingsWrite`](#settingswrite) |
+| Reply | [`SettingsReply`](#settingsreply) |
+
+### `POST /api/v1/settings/carry`
+
+Carries per-agent keys set in a level's config file where they are no longer read (every carriable key, or one named by `level` and/or `key`) into the agents' own files or profile folders, recording them as carried, and answers every setting as it then stands.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`SettingsCarry`](#settingscarry) |
 | Reply | [`SettingsReply`](#settingsreply) |
 
 ### `PUT /api/v1/settings/many`
@@ -5721,12 +5760,51 @@ export interface CarriedTurnsReply {
 }
 ```
 
+### `CarryDiffView`
+
+One difference recorded when the install carry compared what each agent ran on before and after carrying per-agent config settings into agent folders.
+
+```ts
+export interface CarryDiffView {
+  id: number;
+  chat: string | null;
+  at: number;
+  agent: string;
+  scenario: string;
+  key: string;
+  before: JsonValue;
+  now: JsonValue;
+  seen: boolean;
+}
+```
+
 ### `CarryMode`
 
 How much of a scene's earlier turns its next turn carries: what the Author did in them (continuing), its record of each (records), or only the summary the scene opened with (nothing).
 
 ```ts
 export type CarryMode = "continuing" | "records" | "nothing";
+```
+
+### `CarryReportReply`
+
+Every difference the install carry's comparison recorded for the chat (and the shared global level), for the Agents page and the first message after an update.
+
+```ts
+export interface CarryReportReply {
+  chat: string | null;
+  diffs: CarryDiffView[];
+}
+```
+
+### `CarryReportSeenBody`
+
+Marks the carry comparison report's differences as seen for the chat (or global when omitted).
+
+```ts
+export interface CarryReportSeenBody {
+  chat?: string | null;
+}
 ```
 
 ### `CastEditedReply`
@@ -11045,9 +11123,21 @@ export interface SetFor {
 }
 ```
 
+### `SettingsCarry`
+
+Carries per-agent keys still set in a level's config file into the agents' own files or profile folders: every carriable key of the chat's levels (or global levels when `chat` is omitted), or one specific `level` and/or `key`.
+
+```ts
+export interface SettingsCarry {
+  chat?: string | null;
+  level?: LayerLevel;
+  key?: string;
+}
+```
+
 ### `SettingsReply`
 
-Each section of the page in order with one line on it; each level's config file, farthest first, with what is wrong with one that cannot be read (its settings are then passed over); every setting; and the install's facts.
+Each section of the page in order with one line on it; each level's config file, farthest first, with what is wrong with one that cannot be read (its settings are then passed over); every setting; any per-agent keys set in a config file where they are no longer read; and the install's facts.
 
 ```ts
 export interface SettingsReply {
@@ -11055,6 +11145,7 @@ export interface SettingsReply {
   sections: { title: string; about: string }[];
   files: ({ level: LayerLevel; file: string; problem: string | null })[];
   settings: SettingView[];
+  unread: UnreadSetting[];
   facts: InstallFact[];
 }
 ```
@@ -12942,6 +13033,23 @@ export interface UndoReply {
   recorded: string[];
   left: ReportShown[];
   leftWords: string[];
+}
+```
+
+### `UnreadSetting`
+
+A per-agent key set in a level's config file where it is no longer read (added or changed after carry, or having no place in the agents' own files): its level, file, optional line, dotted key, key path parts, value, the harness's own sentence saying where it lives now or why it cannot be carried, and whether the Carry it press can carry it.
+
+```ts
+export interface UnreadSetting {
+  level: LayerLevel;
+  file: string;
+  line?: number;
+  key: string;
+  parts: string[];
+  value: JsonValue;
+  message: string;
+  carriable: boolean;
 }
 ```
 

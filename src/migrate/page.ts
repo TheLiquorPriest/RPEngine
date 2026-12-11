@@ -225,10 +225,13 @@ function idsIn(folder: string, files: boolean): string[] {
   }
 }
 
-/** The `model:` an agent file's header names; null where it names none. */
+/** The `connection:` in an agent's `config.yml`, or `model:` in a legacy `.md` header; null where it names none. */
 function headerModel(file: string): string | null {
   try {
     const text = readFileSync(file, "utf8");
+    if (file.endsWith(".yml") || file.endsWith(".yaml")) {
+      return /^connection:\s*(.+)$/m.exec(text)?.[1]?.trim().replace(/^["']|["']$/g, "") ?? null;
+    }
     const head = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? "";
     return /^model:\s*(.+)$/m.exec(head)?.[1]?.trim().replace(/^["']|["']$/g, "") ?? null;
   } catch {
@@ -281,8 +284,15 @@ export function migrationPage(input: MigrationPageInput): MigrationPage {
   const pins = report.carried?.pins ?? null;
   if (own !== null && own.guidance > 0) out.waiting.push({ kind: "guidance", path: `${IMPORTED}/GUIDANCE.md`, done: at("AGENTS.md") });
   if (tree !== undefined) {
-    for (const id of idsIn(join(tree.files, IMPORTED, IMPORTED_AGENTS), true)) {
-      out.waiting.push({ kind: "agent", id, path: `${IMPORTED}/${IMPORTED_AGENTS}/${id}.md`, done: at(`${tree.agents}/${id}.md`), pins: (pins?.forOwn ?? []).filter((p) => p.agent === id).map((p) => p.file), deadTools: (own?.deadTools ?? []).filter((t) => t.agent === id).map((t) => t.tool) });
+    const agentDir = join(tree.files, IMPORTED, IMPORTED_AGENTS);
+    const folderIds = idsIn(agentDir, false);
+    const seenAgents = new Set(folderIds);
+    for (const id of folderIds) {
+      out.waiting.push({ kind: "agent", id, path: `${IMPORTED}/${IMPORTED_AGENTS}/${id}`, done: at(`${tree.agents}/${id}`) || at(`${tree.agents}/${id}.md`), pins: (pins?.forOwn ?? []).filter((p) => p.agent === id).map((p) => p.file), deadTools: (own?.deadTools ?? []).filter((t) => t.agent === id).map((t) => t.tool) });
+    }
+    for (const id of idsIn(agentDir, true)) {
+      if (seenAgents.has(id)) continue;
+      out.waiting.push({ kind: "agent", id, path: `${IMPORTED}/${IMPORTED_AGENTS}/${id}.md`, done: at(`${tree.agents}/${id}.md`) || at(`${tree.agents}/${id}`), pins: (pins?.forOwn ?? []).filter((p) => p.agent === id).map((p) => p.file), deadTools: (own?.deadTools ?? []).filter((t) => t.agent === id).map((t) => t.tool) });
     }
     for (const id of idsIn(join(tree.files, IMPORTED, IMPORTED_SKILLS), false)) out.waiting.push({ kind: "skill", id, path: `${IMPORTED}/${IMPORTED_SKILLS}/${id}/SKILL.md`, done: at(`${tree.skills}/${id}/SKILL.md`) });
   }

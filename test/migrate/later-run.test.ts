@@ -61,15 +61,16 @@ describe("a later run over today's data changed since", () => {
       await putArea(fixture, CHAT.harness, "gen-3", dark, 4);
 
       const second = await migrated(fixture, data, 10);
-      expect(existsSync(join(imported, "agents/scout.md"))).toBe(false);
-      expect(existsSync(join(imported, "agents/scout.original.json"))).toBe(false);
+      expect(existsSync(join(imported, "agents/scout/system-prompt.md"))).toBe(false);
+      expect(existsSync(join(imported, "agents/scout/config.yml"))).toBe(false);
+      expect(existsSync(join(imported, "agents/scout/original.json"))).toBe(false);
       expect(existsSync(join(imported, "skills/tide-tables/original.json"))).toBe(false);
       expect(await readFile(join(imported, "skills/tide-tables/SKILL.md"), "utf8")).toBe("My own tide tables.");
       const notes = await notesOf(data, CHAT.harness);
       expect(notes?.has("author/prepare.md")).toBe(false);
       // The first reply's version still holds it: its turn wrote it.
       expect(versionsOf(data, CHAT.harness).find((v) => v.path === "author/prepare.md")).toMatchObject({ before: null, after: AREAS["gen-1"]["author/prepare.md"] });
-      expect(second.carried?.ownFiles).toMatchObject({ removed: 4, changed: 1 });
+      expect(second.carried?.ownFiles).toMatchObject({ removed: 7, changed: 1 });
 
       // Then the player deleted the message before the last reply: every later version folder is numbered anew, and the old numbers go.
       deleteMessage(fixture, "m-h5");

@@ -10,7 +10,7 @@ import type { LayerLevel, RuleView } from "rp-harness/contract";
 import { RouteError } from "../app";
 import { isMissing, readText } from "../app/disk";
 import { valuesAt } from "../app/yaml";
-import { configText, inForceOf, itemOf, kindAt, listingContext, nameList, namesInForce, OFF_KEY, PINS_KEY, pinPath, pinRecords, placeAt, type TreeFileEntry, userMayWrite, writtenItem, writtenKey } from "./catalog";
+import { agentNameOfItem, configText, inForceOf, isSharedAgentFolder, itemOf, kindAt, listingContext, nameList, namesInForce, neverWaits, OFF_KEY, PINS_KEY, pinPath, pinRecords, placeAt, type TreeFileEntry, userMayWrite, writtenItem, writtenKey } from "./catalog";
 import { type DefaultStanding, defaultStanding, defaultUpdateTexts, type DiffLine, type FileWritten, lineDiff, recordSettled, settledOf, settledSinceLast, updatesSince } from "./defaults";
 import { walk } from "./files";
 import { CHATS_FOLDER, MOUNTS, SHIPPED_FOLDER } from "./layout";
@@ -408,6 +408,7 @@ export function yourFiles(kit: RouteKit) {
   const behindOf = async (user: string, where: Where, at: FoundFile, kept: Kept, judged: () => Promise<Judged>, marks: MergeMarks, readers: boolean): Promise<Behind | null> => {
     const layer = treeLayers().find((l) => l.level === at.level);
     const item = layer === undefined || at.level === "shipped" || !userMayWrite(at.level, at.rest, at.kind) ? null : itemOf(layer, at.rest, at.kind);
+    if (layer !== undefined && neverWaits(layer, at.rest)) return null;
     const place = item === null ? null : placeAt(at.level, at.rest, "shipped");
     if (item === null || place === null || at.level === "shipped") return null;
     const shipped = viewPath("shipped", place);
@@ -737,6 +738,14 @@ export function yourFiles(kit: RouteKit) {
       const loc = await own.locationFor(user, chat);
       const at = await own.found(loc, viewPathOf(ask.path));
       if (at.is === "folder") {
+        // "Delete" on a shipped agent folder switches the agent off via `enabled: false` in its `agent.yml`.
+        const shippedLayer = at.level === "shipped" ? treeLayers().find((l) => l.level === "shipped") : undefined;
+        if (shippedLayer !== undefined && at.rest.length === 2 && kindAt(shippedLayer, at.rest[0]) === "agents" && at.rest[1] !== undefined && !isSharedAgentFolder(at.rest[1])) {
+          const level = levelOf(ask.level ?? (chat === null ? "global" : "chat"), OFF_LEVELS, chat);
+          await own.switchAgent(user, loc, level, at.rest[1], true);
+          await kit.written(user, chat, at.path, level);
+          return { removed: at.path, switchedOff: level };
+        }
         await own.removeFolder(user, at, ask.contents === true, ask.dropVersions === true);
         await kit.written(user, chat, at.path, at.level);
         return { removed: at.path };
@@ -750,12 +759,14 @@ export function yourFiles(kit: RouteKit) {
       const level = levelOf(ask.level ?? (chat === null ? "global" : "chat"), OFF_LEVELS, chat);
       const listed = await kit.entryOf(user, loc, at.path);
       if (listed?.item === null || listed === null) throw new RouteError(400, `${at.path} is not a file RPH takes by its name, so no \`stack.off\` list can name it.`);
-      await own.switchOff(loc, level, listed.item, true);
+      const agent = agentNameOfItem(listed.item);
+      if (agent !== null) await own.switchAgent(user, loc, level, agent, true);
+      else await own.switchOff(loc, level, listed.item, true);
       await kit.written(user, chat, at.path, level);
       return { removed: at.path, switchedOff: level };
     },
 
-    /** A file's name switched off or on again in the `stack.off` list of a level's config; for a hooks file, one hook of it by its name. */
+    /** A file's name switched off or on again: an agent writes `enabled` in its `agent.yml`, any other file its name in the level's `stack.off`; for a hooks file, one hook of it by its name. */
     async switchName(user: string, ask: { chat: string | null; path: string; level: LayerLevel; off: boolean; hook?: string }) {
       const { chat } = ask;
       const level = levelOf(ask.level, OFF_LEVELS, chat);
@@ -768,7 +779,9 @@ export function yourFiles(kit: RouteKit) {
       if (ask.hook !== undefined && hook === undefined) throw new RouteError(400, `${listed.path} names no hook ${ask.hook}.`);
       const name = hook === undefined ? listed.item : `hooks/${hook.name}`;
       if (name === null) throw new RouteError(400, `${listed.path} is not a file RPH takes by its name, so no \`stack.off\` list can name it${listed.hooks === undefined ? "" : ": name one of its hooks"}.`);
-      await own.switchOff(loc, level, name, ask.off);
+      const agent = hook === undefined ? agentNameOfItem(name) : null;
+      if (agent !== null) await own.switchAgent(user, loc, level, agent, ask.off);
+      else await own.switchOff(loc, level, name, ask.off);
       await kit.written(user, chat, listed.path, level);
       return { path: listed.path, level, file: await shown(user, chat, loc, listed.path) };
     },
@@ -792,12 +805,12 @@ export function yourFiles(kit: RouteKit) {
       return await rule();
     },
 
-    /** A file pinned for an agent, or the pin taken away, in the `stack.pins` list of a level's config. */
+    /** A file pinned for an agent, or the pin taken away, in the agent's `context.yml` at `level`. */
     async pin(user: string, ask: { chat: string | null; path: string; level: LayerLevel; agent: string; pinned: boolean }) {
       const { chat } = ask;
       const level = levelOf(ask.level, OFF_LEVELS, chat);
       const loc = await own.locationFor(user, chat);
-      const path = await own.pin(loc, level, viewPathOf(ask.path), ask.agent, ask.pinned);
+      const path = await own.pinAgent(user, loc, level, viewPathOf(ask.path), ask.agent, ask.pinned);
       await kit.written(user, chat, path, level);
       return { path, level, file: await shown(user, chat, loc, path) };
     },

@@ -5,7 +5,7 @@
 // Its stack is the Files page's `files-stack`; its edits are the tree's own file routes. Every route is a page's: it answers only for the user this
 // RPE belongs to.
 
-import type { DeclaredTools, DefinitionRun, DefinitionSkill, Handed, LayerLevel, ListedDefinition, RegisteredTool, RunSource, Scope, WorkflowView } from "rp-harness/contract";
+import type { DeclaredTools, DefinitionRun, DefinitionSkill, Handed, JsonValue, LayerLevel, ListedDefinition, RegisteredTool, RunSource, Scope, WorkflowView } from "rp-harness/contract";
 import { type Exactly, type Holds, type Infer, route, shape } from "../app";
 import { effort, layerLevel } from "../app/live";
 import { stackPartKind } from "../tree/shapes";
@@ -214,6 +214,35 @@ const handedAllReply = shape.named(
   }),
 );
 
+const carryDiffView = shape.named(
+  "CarryDiffView",
+  "One difference recorded when the install carry compared what each agent ran on before and after carrying per-agent config settings into agent folders.",
+  shape.object({
+    id: N,
+    chat: nullable(T),
+    at: N,
+    agent: T,
+    scenario: T,
+    key: T,
+    before: shape.json(),
+    now: shape.json(),
+    seen: shape.yesNo(),
+  }),
+);
+export type CarryDiffView = Infer<typeof carryDiffView>;
+
+const carryReportReply = shape.named(
+  "CarryReportReply",
+  "Every difference the install carry's comparison recorded for the chat (and the shared global level), for the Agents page and the first message after an update.",
+  shape.object({ chat: nullable(T), diffs: shape.list(carryDiffView) }),
+);
+
+const carryReportSeenBody = shape.named(
+  "CarryReportSeenBody",
+  "Marks the carry comparison report's differences as seen for the chat (or global when omitted).",
+  shape.object({ chat: opt(nullable(T)) }),
+);
+
 export type Mirrors = [SourceMirrored, RunMirrored, AgentMirrored, RegisteredMirrored, SkillMirrored, WorkflowMirrored, HandedMirrored];
 
 /** A skill's file as it stands at a scope: its description, the level that holds it, its whole text's size in tokens, and its brief's where it has one. */
@@ -237,6 +266,10 @@ export interface AgentsRoutesDeps {
   scope(user: string, chat: string | null): Scope;
   /** Each named skill's file as it stands for a chat (or for none), by name; one that no level holds is left out. */
   skillSizes(user: string, chat: string | null, names: readonly string[]): Promise<ReadonlyMap<string, SkillSize>>;
+  /** Persisted carry comparison differences for the chat (and global), newest first. */
+  carryReport?(user: string, chat: string | null): { id: number; chat: string | null; at: number; agent: string; scenario: string; key: string; before: JsonValue; now: JsonValue; seen: boolean }[];
+  /** Marks carry comparison differences as seen for the chat (or global). */
+  markCarryReportSeen?(user: string, chat: string | null): Promise<void>;
 }
 
 /** The tools a definition loads skills with: `skill_load`, or `tool_use`, which reaches every family. */
@@ -352,6 +385,29 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
       query: { chat: chatQuery },
       reply: handed,
       handle: ({ user, params, query }) => deps.definitions.handed(deps.scope(user, query.chat ?? null), params.agent),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/agents/carry-report",
+      access: "page",
+      group: "agents",
+      does: "Differences recorded when the install carry compared what each agent ran on before and after carrying per-agent config settings into agent folders.",
+      query: { chat: chatQuery },
+      reply: carryReportReply,
+      handle: ({ user, query }) => ({ chat: query.chat ?? null, diffs: deps.carryReport ? deps.carryReport(user, query.chat ?? null) : [] }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/agents/carry-report/seen",
+      access: "page",
+      group: "agents",
+      does: "Marks the install carry comparison report as seen for a chat (or global when omitted).",
+      body: carryReportSeenBody,
+      reply: shape.object({ ok: shape.literal(true) }),
+      handle: async ({ user, body }) => {
+        if (deps.markCarryReportSeen) await deps.markCarryReportSeen(user, body.chat ?? null);
+        return { ok: true as const };
+      },
     }),
   ];
 }

@@ -2,6 +2,7 @@
 // guidance through, the notes that follow the turn, the shipped level laid out from RPH's and RPE's
 // shipped folders with what an update changed of it, and the Files page's listing and routes.
 
+export { carriedKeysFor, type CarryDiffRow, type CarryHarness, carryReportOf, type CarryResult, carryScope, type CarryScopeDeps, carryScopeKey, markCarryReportSeen, recordCarriedKeys, runInstallCarry, saveCarryReport, scenarioLabel, seedCarriedKeys, type UnreadSetting, unreadSettingsFor } from "./carry";
 export { type TreeFileEntry, treeListing } from "./catalog";
 export { type ChatFolders, type ChatNames, type ChatNamesRead, chatPlacer, TREE_MIGRATIONS, TREE_TABLES, TreeChats, type TreeWrites } from "./chats";
 export { type DefaultStanding, type DefaultUpdate, type DefaultsDeps, defaultStanding, type DiffLine, type FileWritten, layDefaults, lineDiff, recordWritten } from "./defaults";
@@ -22,4 +23,5 @@ export { CHAT_DEFAULTS, layShipped, layShippedChanges, RPE_GUIDANCE, type Shippe
 export { type ChatStorage, ChatMeasurer, type MeasurerDeps, measureFolder, type NoteFile, type NoteFiles, noteFiles, type StorageDeps, treeStorage, type TreeStorage } from "./storage";
 export { SUGGESTION_STATES, type SuggestionFiled, type SuggestionState, type SuggestionsDeps, type TreeSuggestion, TreeSuggestions } from "./suggestions";
 export { mergedTurnRecord, mergeTurnRecord, receivedOf, TURN_RECORD, type TurnRecordChange, type TurnRecordMessage, type TurnRecordRun, type TurnRecordTokens } from "./turn-record";
+export { FileVersions, type FileVersionsDeps } from "./versions";
 export { CharacterCalls, type ChatLocation, locate, placesOf, treeLayers } from "./view";

@@ -153,8 +153,11 @@ describe("what the real run carries besides the chats", () => {
   test("the user's own files are at the user's level of the file tree under imported/, switched off, in the folders the tree's layout gives", async () => {
     const files = dataPaths(data).files;
     const at = (path: string): Promise<string> => readFile(join(files, "imported", path), "utf8");
-    expect(headed(await at("agents/scout.md"))).toEqual({ header: { name: "scout", description: "Walks ahead and says what is there.", model: "default", effort: "high", tools_as: "text", tools: ["lore_search", "chat_read"], limits: { toolRounds: 8, time: 90 } }, body: "Walk ahead of the party and report what you see.\n" });
-    expect(JSON.parse(await at("agents/scout.original.json"))).toMatchObject({ id: "scout", given: "task" });
+    expect(Bun.YAML.parse(await at("agents/scout/agent.yml"))).toEqual({ description: "Walks ahead and says what is there." });
+    expect(Bun.YAML.parse(await at("agents/scout/config.yml"))).toEqual({ connection: "default", effort: "high", toolsAs: "text", limits: { toolRounds: 8, seconds: 90 } });
+    expect(Bun.YAML.parse(await at("agents/scout/tools.yml"))).toEqual({ tools: { lore_search: "held", chat_read: "held" } });
+    expect(await at("agents/scout/system-prompt.md")).toBe("Walk ahead of the party and report what you see.\n");
+    expect(JSON.parse(await at("agents/scout/original.json"))).toMatchObject({ id: "scout", given: "task" });
     expect(headed(await at("skills/tide-tables/SKILL.md"))).toEqual({ header: { name: "tide-tables", description: "When the pier floods." }, body: "Read the harbour's tide table before any walk on the pier.\n" });
     // The engine's text whose id no build had is set apart under its reason; LumiAH's is attached as it is, under its own name.
     expect([await at(".prompts/set-apart/unknown-id/classic.narrator.md"), await at(".prompts/lumiah/lumiah.writer.md")]).toEqual(["Be terse.", "Write short."]);
