@@ -39,4 +39,9 @@ CREATE TABLE build_seed (
     sql: `DROP TABLE IF EXISTS build_file;
 DROP TABLE IF EXISTS build_seed`,
   },
+  {
+    version: 6,
+    name: "model jobs keep the harness job they run under, to meet it again after a restart",
+    sql: `ALTER TABLE build_job ADD COLUMN rph_job TEXT`,
+  },
 ];

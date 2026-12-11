@@ -24,6 +24,8 @@ import { StandInDb } from "../standin/db";
 /** What RPE gives of the optional ports the kit's play parts ask for: every one it currently implements. */
 export const RPE_GIVES: KitGives = {
   standing: true,
+  carried: true,
+  watch: true,
   line: true,
   source: true,
   played: true,

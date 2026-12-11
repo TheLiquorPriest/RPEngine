@@ -387,6 +387,8 @@ export interface Turns {
   requests: Requests;
   /** The one home of the decision whether a write goes ahead, and the questions a lane set to Confirm waits on: what the card's routes read and answer. */
   approvals: Approvals;
+  /** Calls `listener` on every harness job state change (`TurnEvents.job`); returns an unsubscribe handle. */
+  onJob(listener: (job: JobView) => void): () => void;
   /** The application's write queue: what the routes that record something (an undo from the card) write through. */
   writes: App["writes"];
   /** The marks each turn carries apart from its run's status. */
@@ -829,6 +831,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // chat's view in a run of no chat, which no host gives).
   const starts = new TurnStartStore();
   const views = async (scope: RunScope, agent: AgentRef, ref: string, moment?: AttachMoment): Promise<string | null> => (await options.views?.(scope, agent, ref, moment)) ?? (await talks.view(scope, ref)) ?? null;
+  const jobListeners = new Set<(job: JobView) => void>();
   const eventsDeps: EventsDeps = {
     db: app.db,
     writes: app.writes,
@@ -1063,6 +1066,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         const at = joined(scope);
         ledger.onJob(at, job);
         await events.job?.(at, job);
+        for (const listener of jobListeners) listener(job);
         if (job.ended !== undefined && at.chat !== undefined && at.turn !== undefined) {
           for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
             await harness.sessions.sceneClosed({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
@@ -1215,6 +1219,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, ledger, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, resumes };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, resumes };
   return built;
 }
