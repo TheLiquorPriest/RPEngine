@@ -6,7 +6,7 @@
 
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { LayerLevel, RuleView } from "rp-harness/contract";
+import type { LayerLevel, RuleView, RunAs } from "rp-harness/contract";
 import { RouteError } from "../app";
 import { isMissing, readText } from "../app/disk";
 import { valuesAt } from "../app/yaml";
@@ -620,10 +620,11 @@ export function yourFiles(kit: RouteKit) {
       return { path: at.path, at: kept.at, gone: at.is !== "file", lines: lineDiff(kept.text, now, (await treeSettingsOf(loc)).diffCells) };
     },
 
-    /** The exact stack an agent gets in a chat, part by part, then what it is handed whole at the start of each run. */
-    async stack(user: string, ask: { chat: string | null; agent: string }) {
-      const [parts, definitions] = await Promise.all([deps.stack(user, ask.chat, ask.agent), deps.guidance(user, ask.chat).definitions()]);
-      const given = definitions.find((d) => d.name === ask.agent)?.given ?? [];
+    /** The exact stack an agent gets in a chat (for an optional scenario `run`), part by part, then what it is handed whole at the start of each run. */
+    async stack(user: string, ask: { chat: string | null; agent: string; run?: RunAs }) {
+      const [parts, definitions] = await Promise.all([deps.stack(user, ask.chat, ask.agent, ask.run), deps.guidance(user, ask.chat).definitions()]);
+      const def = definitions.find((d) => d.name === ask.agent);
+      const given = ask.run?.purpose !== undefined && def?.purposes?.[ask.run.purpose] !== undefined ? def.purposes[ask.run.purpose]! : (def?.given ?? []);
       return { agent: ask.agent, parts, handed: await handedOf(own.locationOf(user, ask.chat), ask.agent, given) };
     },
 

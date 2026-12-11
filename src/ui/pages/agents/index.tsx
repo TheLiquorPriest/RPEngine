@@ -10,7 +10,7 @@ import type { ListedDefinition } from "rp-harness/contract";
 import type { FileUpdate, WholeFileSplitPreview } from "../../../shared/api";
 import { useState } from "preact/hooks";
 import { useApp } from "../../app";
-import { Banner, Button, Empty, PageHeader } from "../../../frontend/components";
+import { Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { useRead } from "../../reading";
 import { useSelect } from "../../store";
@@ -57,6 +57,46 @@ function carryValueWords(value: unknown): string {
   if (value === null || value === undefined) return "none";
   if (typeof value === "string") return value;
   return JSON.stringify(value);
+}
+
+/** Formats a single row for "What each agent will run on" before the first turn after an update (`4.01-tasks.md` §5.5 line 645). */
+export function beforeFirstTurnRow(agent: ListedDefinition): string {
+  const run = agent.runsOn;
+  const conn = run.connection?.name ?? "your default connection";
+  const model = run.model ?? "none named";
+  const effort = run.effort ?? "provider default";
+  const userSource = [run.from.connection, run.from.model, run.from.effort].find((s) => (s.by === "key" && !s.ours) || s.by === "profile" || s.by === "connection-setting" || s.by === "setting");
+  let where = "your default connection";
+  if (userSource !== undefined) {
+    if (userSource.by === "key") where = `${userSource.source.path}, ${userSource.source.level}`;
+    else if (userSource.by === "profile") where = `the profile ${userSource.profile}`;
+    else if (userSource.by === "connection-setting") where = "the effort set for its connection";
+    else if (userSource.by === "setting") where = "its own setting";
+  }
+  return `${agent.name}: ${conn}, ${model}, effort ${effort}; from ${where}`;
+}
+
+/** Rows for every definition of the company (`tier !== "none"`) before the first turn after an update (§5.5 line 645). */
+export function beforeFirstTurnRows(agents: readonly ListedDefinition[]): { agent: string; line: string }[] {
+  return sortedAgents(agents)
+    .filter((a) => a.tier !== "none" && !a.off)
+    .map((a) => ({ agent: a.name, line: beforeFirstTurnRow(a) }));
+}
+
+export function BeforeFirstTurnSummary(props: { agents: readonly ListedDefinition[] }) {
+  const rows = beforeFirstTurnRows(props.agents);
+  if (rows.length === 0) return null;
+  return (
+    <Section id="first-turn-runs-on" title="What each agent will run on">
+      <ul class="rpe-plain lre-stack" data-first-turn-summary>
+        {rows.map((r) => (
+          <li key={r.agent} class="rpe-line" data-first-turn-row={r.agent}>
+            {r.line}
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
 }
 
 export function AgentsPage(props: { chat: string | null; at: readonly string[] | undefined }) {
@@ -146,6 +186,14 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
           narrow={app.shell === "drawer"}
           {...settings.actions}
           onWriteMany={(level, writes) => writeMany([{ level, writes }])}
+          onLayBeforeCast={async (level, skill) => {
+            if (level === "shipped") return;
+            try {
+              await app.client.call("POST /api/v1/agents/skills/lay", {}, { body: { chat, level, skill } });
+            } finally {
+              setChanged((n) => n + 1);
+            }
+          }}
           onRule={(rule) => app.go({ page: "rules", chat, at: rule === null ? [] : [rule] })}
         />
       ) : (
@@ -157,6 +205,7 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
               </Empty>
             ) : (
               <>
+                {agents.value?.beforeFirstTurnAfterUpdate === true ? <BeforeFirstTurnSummary agents={list} /> : null}
                 {handed.problem === null ? null : <p class="rpe-meta">{`What each agent is handed could not be counted: ${handed.problem}`}</p>}
                 <AgentsTable chat={chat} agents={list} settings={reading} connections={connections.value?.connections ?? []} open={open?.name ?? null} waits={waitsWords} splitsByPath={splitsByPath} handed={handedRows} onOpen={(a) => go(open?.name === a ? null : a)} onWrite={writeMany} />
                 <ProfilesSection

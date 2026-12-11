@@ -3,7 +3,8 @@
 // now", and the agents' suggestions answered as the Files page answers them. Each calls the service the page's routes call
 // (`src/tree/service.ts`). Words: `.tools/<tool>.md`, `.tools/yourfiles.md`, `.prompts/yourfiles-answers.md`.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { AgentWay, JsonObject, RunAs } from "rp-harness/contract";
+import { AGENT_WAYS } from "../../agents/inspect";
 import { oneOf, TEXT, WHOLE, YES_NO } from "../../iface/kit";
 import type { TreeSuggestion } from "../../tree/suggestions";
 import { type AssistantSpec, receipt } from "../kit";
@@ -79,16 +80,21 @@ const agentStack: AssistantSpec = {
   tier: "read",
   replay: "safe",
   at: "level",
-  properties: { agent: TEXT },
+  properties: { agent: TEXT, as: oneOf(AGENT_WAYS), for: TEXT },
   required: ["agent"],
   example: { agent: "gm" },
   async run(args, call) {
     return await acting(call, async (files) => {
-      const stack = await files.stack(call.scope.user, { chat: call.chat, agent: textOf(args, "agent") ?? "" });
+      const rawAs = textOf(args, "as")?.trim() ?? "";
+      const rawFor = textOf(args, "for")?.trim() ?? "";
+      const way = rawAs !== "" && (AGENT_WAYS as readonly string[]).includes(rawAs) ? (rawAs as AgentWay) : undefined;
+      const purpose = rawFor !== "" ? rawFor : undefined;
+      const run: RunAs | undefined = way !== undefined || purpose !== undefined ? { ...(way !== undefined ? { ways: [way] } : {}), ...(purpose !== undefined ? { purpose } : {}) } : undefined;
+      const stack = await files.stack(call.scope.user, { chat: call.chat, agent: textOf(args, "agent") ?? "", ...(run === undefined ? {} : { run }) });
       return call
         .reply()
         .line("agent_stacked", { agent: stack.agent, n_parts: stack.parts.length, one_part: stack.parts.length === 1, n_handed: stack.handed.length, one_handed: stack.handed.length === 1, of_chat: call.chat !== null })
-        .data(jsonOf(stack));
+        .data(jsonOf({ ...stack, ...(run === undefined ? {} : { scenario: run }) }));
     });
   },
 };

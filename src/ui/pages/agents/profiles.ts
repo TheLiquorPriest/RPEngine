@@ -56,7 +56,7 @@ export function sourceWords(from: RunSource, level: LayerLevel | null): string {
     case "given":
       return "the connection given for this run";
     case "key":
-      return from.ours ? "its shipped files" : `its own file (${from.source.path})`;
+      return `from ${from.source.path}, ${from.source.level}`;
     case "setting":
       return level === null ? "its own setting" : `its own setting, ${SET_AT_WORDS[level]}`;
     case "profile":

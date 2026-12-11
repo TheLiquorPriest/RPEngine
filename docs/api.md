@@ -2415,7 +2415,7 @@ The exact stack an agent gets in a chat, part by part, each with the file it com
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | none |
-| Query | `chat` (may be left out): `string`, The chat the agent runs in; left out, the shipped and global levels alone<br>`agent`: `string`, The agent's definition |
+| Query | `chat` (may be left out): `string`, The chat the agent runs in; left out, the shipped and global levels alone<br>`agent`: `string`, The agent's definition<br>`as` (may be left out): `"session" | "helper" | "fork" | "job" | "job-helper" | "reader" | "talk"`, The way the agent is run<br>`for` (may be left out): `string`, The purpose the agent is run for<br>`playingUser` (may be left out): `boolean`, Whether the agent plays the user's own character<br>`session` (may be left out): `string`, The session key |
 | Body | none |
 | Reply | [`StackReply`](#stackreply) |
 
@@ -3182,40 +3182,92 @@ Switches all his jobs off or on, holds them or lets them go, and answers the swi
 
 ### `GET /api/v1/agents`
 
-Every definition in force for a chat, or for none: its file, level, what it replaces, whether it is off, its effort and limits as its header says them, its tools, what it reads and is given, and what it runs on (its connection, its model, its effort and its limits, the settings for it standing over its header) as RPH resolves them.
+Every definition in force for a chat, or for none, resolved for an optional scenario (`as`, `for`, `playingUser`, `session`): its file, level, what it replaces, whether it is off, its effort and limits, its tools, what it reads and is given, what it runs on, and whether this is before the first turn after an update.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | none |
-| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own<br>`as` (may be left out): [`AgentWay`](#agentway), A way the agent is run: session, helper, fork, job, job-helper, reader, or talk<br>`for` (may be left out): `string`, A purpose the agent is run for (table, take-in, referee, ...)<br>`playingUser` (may be left out): `boolean`, Whether the agent plays the user's own character<br>`session` (may be left out): `string`, The session key |
 | Body | none |
 | Reply | [`AgentsReply`](#agentsreply) |
 
-### `GET /api/v1/agents/:agent/handed`
+### `POST /api/v1/agents/:agent/copy`
 
-What an agent is handed before it does anything in a chat, part by part: each part of its opening with its characters and tokens (those the briefing is handed for a situation listed with their situations, not counted), the block whole, each tool of its fixed list and the list whole against the most the user allows, their sum, and a lead's kept block and list where its session is open.
+Copies an agent into a new agent folder at the global level (`@global/.agents/<name>/`), never as a whole-file `.md` copy.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `agent` |
+| Query | none |
+| Body | [`AgentCopyBody`](#agentcopybody) |
+| Reply | [`AgentCopiedReply`](#agentcopiedreply) |
+
+### `GET /api/v1/agents/:agent/detail`
+
+Scenario-aware six-part inspector for one agent: its files by name, resolved keys with file and level, declared scenarios, general keys shadowed by a scenario section, tool/right disagreements, runs that fell to general keys, user own words, and shipped/replaced parts.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `agent` |
-| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own<br>`as` (may be left out): [`AgentWay`](#agentway), A way the agent is run: session, helper, fork, job, job-helper, reader, or talk<br>`for` (may be left out): `string`, A purpose the agent is run for (table, take-in, referee, ...)<br>`playingUser` (may be left out): `boolean`, Whether the agent plays the user's own character<br>`session` (may be left out): `string`, The session key |
+| Body | none |
+| Reply | [`AgentDetailReply`](#agentdetailreply) |
+
+### `GET /api/v1/agents/:agent/handed`
+
+What an agent is handed before it does anything in a chat (for an optional scenario), part by part: each part of its opening with its characters and tokens (those the briefing is handed for a situation listed with their situations, not counted), the block whole, each tool of its fixed list and the list whole against the most the user allows, their sum, and a lead's kept block and list where its session is open.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `agent` |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own<br>`as` (may be left out): [`AgentWay`](#agentway), A way the agent is run: session, helper, fork, job, job-helper, reader, or talk<br>`for` (may be left out): `string`, A purpose the agent is run for (table, take-in, referee, ...)<br>`playingUser` (may be left out): `boolean`, Whether the agent plays the user's own character<br>`session` (may be left out): `string`, The session key |
 | Body | none |
 | Reply | [`Handed`](#handed) |
 
+### `PUT /api/v1/agents/:agent/key`
+
+Writes or removes one key in one YAML file (`agent`, `config`, `tools`, `skills`, `permissions`, `context`) of an agent's folder at a user level, leaving every other line and comment byte-for-byte intact and keeping earlier versions.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `agent` |
+| Query | none |
+| Body | [`AgentKeyWriteBody`](#agentkeywritebody) |
+| Reply | [`AgentKeyWrittenReply`](#agentkeywrittenreply) |
+
+### `PUT /api/v1/agents/:agent/part`
+
+Writes or removes one markdown part of an agent's folder (`own` for `<agent>.md`, or `identity`, `system-prompt`, or a named part). Empty text removes the user's part at that level.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `agent` |
+| Query | none |
+| Body | [`AgentPartWriteBody`](#agentpartwritebody) |
+| Reply | [`AgentPartWrittenReply`](#agentpartwrittenreply) |
+
 ### `GET /api/v1/agents/:agent/tools`
 
-The fixed list of tools an agent's requests carry in a chat, as declared and counted in tokens, and every tool the registry holds there, so one a definition lists and nobody registers can be told.
+The fixed list of tools an agent's requests carry in a chat (for an optional scenario), as declared and counted in tokens, and every tool the registry holds there, so one a definition lists and nobody registers can be told.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `agent` |
-| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own<br>`as` (may be left out): [`AgentWay`](#agentway), A way the agent is run: session, helper, fork, job, job-helper, reader, or talk<br>`for` (may be left out): `string`, A purpose the agent is run for (table, take-in, referee, ...)<br>`playingUser` (may be left out): `boolean`, Whether the agent plays the user's own character<br>`session` (may be left out): `string`, The session key |
 | Body | none |
 | Reply | [`AgentToolsReply`](#agenttoolsreply) |
 
@@ -3245,6 +3297,19 @@ Marks the install carry comparison report as seen for a chat (or global when omi
 | Body | [`CarryReportSeenBody`](#carryreportseenbody) |
 | Reply | `{ ok: true }` |
 
+### `GET /api/v1/agents/general-runs`
+
+Every run whose agent's files had no section for its way or purpose and fell back to its general keys.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
+| Body | none |
+| Reply | [`AgentGeneralRunsReply`](#agentgeneralrunsreply) |
+
 ### `GET /api/v1/agents/handed`
 
 What every definition in force for a chat, or for none, is handed before it does anything, in tokens: its opening block, its fixed list against the most the user allows, their sum, and a lead's kept block and list where its session is open.
@@ -3270,6 +3335,19 @@ How each skill in force stands before each definition's agents in a chat, for th
 | Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
 | Body | none |
 | Reply | [`AgentSkillsReply`](#agentskillsreply) |
+
+### `POST /api/v1/agents/skills/lay`
+
+Lays a skill before everyone who plays, leads, settles, tells or reads people: writes `always` into `_tier.cast/skills.yml` and the `skills.yml` of `director`, `co-writer`, `narrator`, and `editor`, and `listed` into `_all/skills.yml`, at the chosen level, and nothing else.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`SkillLayBody`](#skilllaybody) |
+| Reply | [`SkillLayReply`](#skilllayreply) |
 
 ### `GET /api/v1/agents/workflows`
 
@@ -5093,12 +5171,127 @@ export interface Advice {
 }
 ```
 
+### `AgentCopiedReply`
+
+Result of copying an agent as a new folder at the global level.
+
+```ts
+export interface AgentCopiedReply {
+  agent: string;
+  name: string;
+  folder: string;
+  files: string[];
+}
+```
+
+### `AgentCopyBody`
+
+Copies an agent as a new agent folder at the global level (`@global/.agents/<name>/`), never as a whole-file `.md` copy.
+
+```ts
+export interface AgentCopyBody {
+  chat?: string | null;
+  name: string;
+}
+```
+
+### `AgentDetailReply`
+
+Scenario-aware six-part inspector for one agent: its resolved definition, all files in its chain, declared scenarios, general keys shadowed by a scenario section, tool/right disagreements, runs that fell to general keys, user own words, and shipped/replaced markdown parts.
+
+```ts
+export interface AgentDetailReply {
+  chat: string | null;
+  agent: AgentShown;
+  scenario: { as?: AgentWay; for?: string; playingUser?: boolean; session?: string };
+  scenarios: { id: string; label: string; as?: AgentWay; for?: string; playingUser?: boolean; session?: string }[];
+  files: ({ name: string; folder: string; path: string; level: LayerLevel; kind: "yaml" | "markdown" | "whole"; shared: boolean })[];
+  shadowed: ({ file: "agent" | "config" | "tools" | "skills" | "permissions" | "context"; key: string; scenarios: string[] })[];
+  disagreements: ({ tool: string; right: string; kind: "held-closed" | "open-off"; message: string })[];
+  generalRuns: GeneralRunShown[];
+  ownWords: { path: string; level: LayerLevel; text: string }[];
+  shippedParts: { name: string; path: string; level: LayerLevel; replaced: boolean }[];
+}
+```
+
+### `AgentGeneralRunsReply`
+
+Every run that fell back to general keys in this chat or globally.
+
+```ts
+export interface AgentGeneralRunsReply {
+  chat: string | null;
+  runs: GeneralRunShown[];
+}
+```
+
+### `AgentKeyWriteBody`
+
+Writes or removes one key in one YAML file of an agent's folder at a user level, leaving every other line and comment byte-for-byte intact.
+
+```ts
+export interface AgentKeyWriteBody {
+  chat?: string | null;
+  level: "global" | "character" | "chat";
+  file: "agent" | "config" | "tools" | "skills" | "permissions" | "context";
+  key: string;
+  section?: string;
+  value?: JsonValue;
+  remove?: boolean;
+  none?: boolean;
+}
+```
+
+### `AgentKeyWrittenReply`
+
+Result of writing or removing one YAML key in an agent's folder, with any scenario sections that shadow a general key.
+
+```ts
+export interface AgentKeyWrittenReply {
+  agent: string;
+  file: "agent" | "config" | "tools" | "skills" | "permissions" | "context";
+  key: string;
+  section: string | null;
+  path: string;
+  level: LayerLevel;
+  changed: boolean;
+  shadowedBy: string[];
+}
+```
+
 ### `AgentOperation`
 
 What an agent's calls are for: a lead's turn, a sub-agent's work, an instance of a task, the reply's writer, a job's agent, a compaction's summary, the save before one, a judging model's question, a tag check's turn, a reader's answer about what it read, a read that keeps the provider's cache warm, a standing session's stretch.
 
 ```ts
 export type AgentOperation = "lead" | "sub" | "task" | "writer" | "job" | "compaction" | "save" | "judge" | "tag-check" | "reader" | "warm" | "stretch";
+```
+
+### `AgentPartWriteBody`
+
+Writes or removes one markdown part of an agent's folder (`own` for `<agent>.md`, or `identity`, `system-prompt`, or a named part). Empty text removes the user's part at that level.
+
+```ts
+export interface AgentPartWriteBody {
+  chat?: string | null;
+  level: "global" | "character" | "chat";
+  part: string;
+  text: string;
+}
+```
+
+### `AgentPartWrittenReply`
+
+Result of writing or removing one markdown part of an agent's folder.
+
+```ts
+export interface AgentPartWrittenReply {
+  agent: string;
+  part: string;
+  path: string;
+  level: LayerLevel;
+  removed: boolean;
+}
 ```
 
 ### `AgentRef`
@@ -5183,12 +5376,13 @@ export interface AgentSkillsReply {
 
 ### `AgentsReply`
 
-Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them.
+Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them, and whether this is before the first turn after an update.
 
 ```ts
 export interface AgentsReply {
   chat: string | null;
   agents: AgentShown[];
+  beforeFirstTurnAfterUpdate?: boolean;
 }
 ```
 
@@ -5226,6 +5420,14 @@ export interface AgentUse {
   /** What it did to its own window, in order, read from the trace its folder keeps: none where it did nothing to it, or the folder no longer keeps its trace. */
   window: WindowChange[];
 }
+```
+
+### `AgentWay`
+
+How an agent is run: session, helper, fork, job, job-helper, reader, or talk.
+
+```ts
+export type AgentWay = "session" | "helper" | "fork" | "job" | "job-helper" | "reader" | "talk";
 ```
 
 ### `AgentWorkflowsReply`
@@ -7506,6 +7708,21 @@ export interface GapCheck {
   terms: string[];
   searched: ({ where: string; hits: ({ ref: string; title: string; snippet: string; how: "words" | "meaning" })[] })[];
   saved?: string;
+}
+```
+
+### `GeneralRunShown`
+
+A run of an agent in a way or for a purpose its files have no section for: it ran on its general keys.
+
+```ts
+export interface GeneralRunShown {
+  agent: string;
+  ways: AgentWay[];
+  purpose?: string;
+  missingWays: AgentWay[];
+  missingPurpose?: string;
+  at: number;
 }
 ```
 
@@ -11775,6 +11992,30 @@ export interface SignInState {
   until: number | null;
   flow: string | null;
   ended: string | null;
+}
+```
+
+### `SkillLayBody`
+
+Lays a skill before everyone who plays, leads, settles, tells or reads people (`always` in `_tier.cast`, `director`, `co-writer`, `narrator`, `editor`, and `listed` in `_all`, at `level`).
+
+```ts
+export interface SkillLayBody {
+  chat?: string | null;
+  level: "global" | "character" | "chat";
+  skill: string;
+}
+```
+
+### `SkillLayReply`
+
+Files written by laying a skill before the cast.
+
+```ts
+export interface SkillLayReply {
+  skill: string;
+  level: LayerLevel;
+  files: string[];
 }
 ```
 

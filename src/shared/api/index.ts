@@ -25,8 +25,83 @@ export interface Advice {
   says: string;
 }
 
+/** Result of copying an agent as a new folder at the global level. */
+export interface AgentCopiedReply {
+  agent: string;
+  name: string;
+  folder: string;
+  files: string[];
+}
+
+/** Copies an agent as a new agent folder at the global level (`@global/.agents/<name>/`), never as a whole-file `.md` copy. */
+export interface AgentCopyBody {
+  chat?: string | null;
+  name: string;
+}
+
+/** Scenario-aware six-part inspector for one agent: its resolved definition, all files in its chain, declared scenarios, general keys shadowed by a scenario section, tool/right disagreements, runs that fell to general keys, user own words, and shipped/replaced markdown parts. */
+export interface AgentDetailReply {
+  chat: string | null;
+  agent: AgentShown;
+  scenario: { as?: AgentWay; for?: string; playingUser?: boolean; session?: string };
+  scenarios: { id: string; label: string; as?: AgentWay; for?: string; playingUser?: boolean; session?: string }[];
+  files: ({ name: string; folder: string; path: string; level: LayerLevel; kind: "yaml" | "markdown" | "whole"; shared: boolean })[];
+  shadowed: ({ file: "agent" | "config" | "tools" | "skills" | "permissions" | "context"; key: string; scenarios: string[] })[];
+  disagreements: ({ tool: string; right: string; kind: "held-closed" | "open-off"; message: string })[];
+  generalRuns: GeneralRunShown[];
+  ownWords: { path: string; level: LayerLevel; text: string }[];
+  shippedParts: { name: string; path: string; level: LayerLevel; replaced: boolean }[];
+}
+
+/** Every run that fell back to general keys in this chat or globally. */
+export interface AgentGeneralRunsReply {
+  chat: string | null;
+  runs: GeneralRunShown[];
+}
+
+/** Writes or removes one key in one YAML file of an agent's folder at a user level, leaving every other line and comment byte-for-byte intact. */
+export interface AgentKeyWriteBody {
+  chat?: string | null;
+  level: "global" | "character" | "chat";
+  file: "agent" | "config" | "tools" | "skills" | "permissions" | "context";
+  key: string;
+  section?: string;
+  value?: JsonValue;
+  remove?: boolean;
+  none?: boolean;
+}
+
+/** Result of writing or removing one YAML key in an agent's folder, with any scenario sections that shadow a general key. */
+export interface AgentKeyWrittenReply {
+  agent: string;
+  file: "agent" | "config" | "tools" | "skills" | "permissions" | "context";
+  key: string;
+  section: string | null;
+  path: string;
+  level: LayerLevel;
+  changed: boolean;
+  shadowedBy: string[];
+}
+
 /** What an agent's calls are for: a lead's turn, a sub-agent's work, an instance of a task, the reply's writer, a job's agent, a compaction's summary, the save before one, a judging model's question, a tag check's turn, a reader's answer about what it read, a read that keeps the provider's cache warm, a standing session's stretch. */
 export type AgentOperation = "lead" | "sub" | "task" | "writer" | "job" | "compaction" | "save" | "judge" | "tag-check" | "reader" | "warm" | "stretch";
+
+/** Writes or removes one markdown part of an agent's folder (`own` for `<agent>.md`, or `identity`, `system-prompt`, or a named part). Empty text removes the user's part at that level. */
+export interface AgentPartWriteBody {
+  chat?: string | null;
+  level: "global" | "character" | "chat";
+  part: string;
+  text: string;
+}
+
+/** Result of writing or removing one markdown part of an agent's folder. */
+export interface AgentPartWrittenReply {
+  agent: string;
+  part: string;
+  path: string;
+  level: LayerLevel;
+  removed: boolean;
+}
 
 /** One agent of a run: its handle, its definition, the agent that started it, its job, the character it plays, the standing session it is (or for a turn's lead its definition's name), and its definition's lane and tier. */
 export interface AgentRef {
@@ -88,10 +163,11 @@ export interface AgentSkillsReply {
   cells: DefinitionSkill[];
 }
 
-/** Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them. */
+/** Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them, and whether this is before the first turn after an update. */
 export interface AgentsReply {
   chat: string | null;
   agents: AgentShown[];
+  beforeFirstTurnAfterUpdate?: boolean;
 }
 
 /** What an agent's requests carry as its fixed list for a chat, as declared (each tool's name and description), the whole's size in tokens against the most the user allows (`tools.fixedTokens`; a list over it is marked, nothing is refused), and every tool the registry holds. */
@@ -119,6 +195,9 @@ export interface AgentUse {
   /** What it did to its own window, in order, read from the trace its folder keeps: none where it did nothing to it, or the folder no longer keeps its trace. */
   window: WindowChange[];
 }
+
+/** How an agent is run: session, helper, fork, job, job-helper, reader, or talk. */
+export type AgentWay = "session" | "helper" | "fork" | "job" | "job-helper" | "reader" | "talk";
 
 /** Every workflow in force for a chat, or for none: the shipped and global levels a new chat takes. */
 export interface AgentWorkflowsReply {
@@ -1639,6 +1718,16 @@ export interface GapCheck {
   terms: string[];
   searched: ({ where: string; hits: ({ ref: string; title: string; snippet: string; how: "words" | "meaning" })[] })[];
   saved?: string;
+}
+
+/** A run of an agent in a way or for a purpose its files have no section for: it ran on its general keys. */
+export interface GeneralRunShown {
+  agent: string;
+  ways: AgentWay[];
+  purpose?: string;
+  missingWays: AgentWay[];
+  missingPurpose?: string;
+  at: number;
 }
 
 /** A name a definition's `given:`, or one of its purposes, lists: what kind of thing it is, who finds it (RPH its own kinds, RPE its views), whether RPE gives it at the chat's newest turn (null for RPH's, found at the run), and its size there in tokens, at the chat's characters to a token (null for RPH's and for a name nothing provides). */
@@ -4445,6 +4534,20 @@ export interface SignInState {
   ended: string | null;
 }
 
+/** Lays a skill before everyone who plays, leads, settles, tells or reads people (`always` in `_tier.cast`, `director`, `co-writer`, `narrator`, `editor`, and `listed` in `_all`, at `level`). */
+export interface SkillLayBody {
+  chat?: string | null;
+  level: "global" | "character" | "chat";
+  skill: string;
+}
+
+/** Files written by laying a skill before the cast. */
+export interface SkillLayReply {
+  skill: string;
+  level: LayerLevel;
+  files: string[];
+}
+
 /** How a skill stands before an agent: not shown and not loaded (`off`), in its list of skills (`listed`), a few lines of it in every call and its whole text on load (`brief`), its whole text in the agent's opening (`always`), or loaded by name or put before it by a rule (`when`). */
 export type SkillMode = "off" | "listed" | "always" | "when" | "brief";
 
@@ -6213,30 +6316,70 @@ export interface WorldStateSections {
 
 /** Every route in the form that answers in JSON, by its method and path pattern: its params, its query, its body, its reply, whether it pages, and whether it is long (answered at once with an id, its answer read from `ANSWERS_PATH`). */
 export interface ApiRoutes {
-  /** Every definition in force for a chat, or for none: its file, level, what it replaces, whether it is off, its effort and limits as its header says them, its tools, what it reads and is given, and what it runs on (its connection, its model, its effort and its limits, the settings for it standing over its header) as RPH resolves them. */
+  /** Every definition in force for a chat, or for none, resolved for an optional scenario (`as`, `for`, `playingUser`, `session`): its file, level, what it replaces, whether it is off, its effort and limits, its tools, what it reads and is given, what it runs on, and whether this is before the first turn after an update. */
   "GET /api/v1/agents": {
     params: Record<string, never>;
-    query: { chat?: string };
+    query: { chat?: string; as?: AgentWay; for?: string; playingUser?: boolean; session?: string };
     body: undefined;
     reply: AgentsReply;
     paged: false;
     long: false;
     joined: false;
   };
-  /** What an agent is handed before it does anything in a chat, part by part: each part of its opening with its characters and tokens (those the briefing is handed for a situation listed with their situations, not counted), the block whole, each tool of its fixed list and the list whole against the most the user allows, their sum, and a lead's kept block and list where its session is open. */
+  /** Copies an agent into a new agent folder at the global level (`@global/.agents/<name>/`), never as a whole-file `.md` copy. */
+  "POST /api/v1/agents/:agent/copy": {
+    params: { agent: string };
+    query: Record<string, never>;
+    body: AgentCopyBody;
+    reply: AgentCopiedReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Scenario-aware six-part inspector for one agent: its files by name, resolved keys with file and level, declared scenarios, general keys shadowed by a scenario section, tool/right disagreements, runs that fell to general keys, user own words, and shipped/replaced parts. */
+  "GET /api/v1/agents/:agent/detail": {
+    params: { agent: string };
+    query: { chat?: string; as?: AgentWay; for?: string; playingUser?: boolean; session?: string };
+    body: undefined;
+    reply: AgentDetailReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** What an agent is handed before it does anything in a chat (for an optional scenario), part by part: each part of its opening with its characters and tokens (those the briefing is handed for a situation listed with their situations, not counted), the block whole, each tool of its fixed list and the list whole against the most the user allows, their sum, and a lead's kept block and list where its session is open. */
   "GET /api/v1/agents/:agent/handed": {
     params: { agent: string };
-    query: { chat?: string };
+    query: { chat?: string; as?: AgentWay; for?: string; playingUser?: boolean; session?: string };
     body: undefined;
     reply: Handed;
     paged: false;
     long: false;
     joined: false;
   };
-  /** The fixed list of tools an agent's requests carry in a chat, as declared and counted in tokens, and every tool the registry holds there, so one a definition lists and nobody registers can be told. */
+  /** Writes or removes one key in one YAML file (`agent`, `config`, `tools`, `skills`, `permissions`, `context`) of an agent's folder at a user level, leaving every other line and comment byte-for-byte intact and keeping earlier versions. */
+  "PUT /api/v1/agents/:agent/key": {
+    params: { agent: string };
+    query: Record<string, never>;
+    body: AgentKeyWriteBody;
+    reply: AgentKeyWrittenReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Writes or removes one markdown part of an agent's folder (`own` for `<agent>.md`, or `identity`, `system-prompt`, or a named part). Empty text removes the user's part at that level. */
+  "PUT /api/v1/agents/:agent/part": {
+    params: { agent: string };
+    query: Record<string, never>;
+    body: AgentPartWriteBody;
+    reply: AgentPartWrittenReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** The fixed list of tools an agent's requests carry in a chat (for an optional scenario), as declared and counted in tokens, and every tool the registry holds there, so one a definition lists and nobody registers can be told. */
   "GET /api/v1/agents/:agent/tools": {
     params: { agent: string };
-    query: { chat?: string };
+    query: { chat?: string; as?: AgentWay; for?: string; playingUser?: boolean; session?: string };
     body: undefined;
     reply: AgentToolsReply;
     paged: false;
@@ -6263,6 +6406,16 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Every run whose agent's files had no section for its way or purpose and fell back to its general keys. */
+  "GET /api/v1/agents/general-runs": {
+    params: Record<string, never>;
+    query: { chat?: string };
+    body: undefined;
+    reply: AgentGeneralRunsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** What every definition in force for a chat, or for none, is handed before it does anything, in tokens: its opening block, its fixed list against the most the user allows, their sum, and a lead's kept block and list where its session is open. */
   "GET /api/v1/agents/handed": {
     params: Record<string, never>;
@@ -6279,6 +6432,16 @@ export interface ApiRoutes {
     query: { chat?: string };
     body: undefined;
     reply: AgentSkillsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Lays a skill before everyone who plays, leads, settles, tells or reads people: writes `always` into `_tier.cast/skills.yml` and the `skills.yml` of `director`, `co-writer`, `narrator`, and `editor`, and `listed` into `_all/skills.yml`, at the chosen level, and nothing else. */
+  "POST /api/v1/agents/skills/lay": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: SkillLayBody;
+    reply: SkillLayReply;
     paged: false;
     long: false;
     joined: false;
@@ -8396,7 +8559,7 @@ export interface ApiRoutes {
   /** The exact stack an agent gets in a chat, part by part, each with the file it comes from and its text, and the briefing's parts with the situations that add them; then what the agent is handed whole at the start of each run, in the order it is handed (what its definition lists in `given:`, then each file pinned for it), each with why it is there. With no chat, the stack the shipped and global levels give. */
   "GET /api/v1/files-stack": {
     params: Record<string, never>;
-    query: { chat?: string; agent: string };
+    query: { chat?: string; agent: string; as?: "session" | "helper" | "fork" | "job" | "job-helper" | "reader" | "talk"; for?: string; playingUser?: boolean; session?: string };
     body: undefined;
     reply: StackReply;
     paged: false;

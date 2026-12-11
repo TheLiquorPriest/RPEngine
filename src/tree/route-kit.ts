@@ -3,7 +3,7 @@
 // path of the view, a chat, a level.
 
 import type { Database } from "bun:sqlite";
-import type { JsonObject, LayerLevel, PartPreview, StackPart } from "rp-harness/contract";
+import type { JsonObject, LayerLevel, PartPreview, RunAs, StackPart } from "rp-harness/contract";
 import { RouteError } from "../app";
 import { entryAt, listingContext, type TreeFileEntry, treeListing } from "./catalog";
 import type { ChatFolders, TreeChats, TreeWrites } from "./chats";
@@ -41,7 +41,7 @@ export interface TreeRoutesDeps {
   /** Whether a turn of the chat is going on now: its turn folders are not pruned while one is. */
   turning(user: string, chat: string): boolean;
   /** The exact stack an agent gets in the chat and where each part comes from, as the harness's definitions give it (§5.2); with no chat, the one the shipped and global levels give. */
-  stack(user: string, chat: string | null, agent: string): Promise<StackPart[]>;
+  stack(user: string, chat: string | null, agent: string, run?: RunAs): Promise<StackPart[]>;
   /**
    * A prompt part or a tool's description as RPH renders it for the chat (`Harness.parts`): the one in force, or `text` as drafted, filled
    * with the values of its last use in the chat; with those values (null before it was ever used there). Nothing is written.
