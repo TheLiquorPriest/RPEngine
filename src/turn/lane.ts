@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { createHarness, type CreateHarnessOptions } from "rp-harness";
 import { marksOff, SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { type LinesPart, loadGuidance } from "../app/guidance";
-import { type AssistantDeps, assistantToolNames, assistantTools, isTalk } from "../assistant";
+import { type AssistantDeps, assistantToolNames, assistantTools, isTalk, turnReadTools } from "../assistant";
 import type { AgentRef, AttachMoment, Clock, Environment, GapQuery, Harness, HostTool, JobRefusal, JobStart, JobState, JobView, JsonValue, RunScope, Scope, StoresPort, UserScope, UserSessionScope } from "rp-harness/contract";
 import type { ChatReads } from "../adapter/lumiverse/chat";
 import { forkOf } from "../adapter/lumiverse/events";
@@ -1111,7 +1111,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return {
         all: async (scope: RunScope) => {
           const reach = await reaches(scope);
-          const families = reach ? await assistantTools(assistant, scope, files) : [];
+          const families = reach ? await assistantTools(assistant, scope, files) : scope.chat !== undefined ? await turnReadTools(assistant, scope, files) : [];
           const tools: HostTool[] =
             scope.chat === undefined
               ? [...((await options.jobTools?.give(scope)) ?? []), ...families]

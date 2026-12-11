@@ -308,6 +308,7 @@ What a turn reads and tells the Author, how the reply is written and shown, and 
 | `turn.lead` | none (the asking agent's own) | RPE-global.yml or a chat's RPE.yml | from the next turn | beyond Appendix D.1, for the owner's approval | The Author: The definition that leads the chat's turns, the Author: in a job, its connection judges a rule's question where neither the rule nor rules.judge names one. |
 | `turn.passConnection` | none (the default connection) | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Connection for requests with no tag: The connection a request with no tag is passed on to. |
 | `turn.maxRequestChars` | `2000` characters | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Longest request: The most characters a request may hold beside your words (what was pressed and on what, or a composer control's choice and words); one past it is not kept, and the answer says so. |
+| `turn.figuresToAgents` | `false` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Show the agents what their work took: Off: the calls, tokens and minutes of a turn's work are yours alone, on the turn's page. On: at a turn's close the Author and each head are shown those of their own work in that turn, beside what they keep of how the work went, and an agent that reads a turn's work is answered them too. |
 
 ### The next message
 

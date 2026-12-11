@@ -32,10 +32,13 @@ import { perceivedTurn } from "../cast/perceive";
 import { StoryRecord, untoldCommitments, type UntoldCommitment } from "../story/record";
 import { storyAt } from "../story/path";
 import { isRecord } from "../shared/json";
+import { normalizeSourceKind } from "../shared/moves";
 import type { Store } from "../store";
 import type { Writes } from "./kv";
 import { playedUnder, type RunKind, type RunRecord, type Runs } from "./runs";
+import { ChatSessionNamer } from "./session-names";
 import { turnSettings } from "./settings";
+import { turnWholeFiles } from "./whole-files";
 
 /** A turn's lifecycle state on its ledger (4.01 §4.1, task 4.56 (d)). */
 export type LedgerTurnState = "open" | "replied" | "settled";
@@ -195,23 +198,90 @@ export interface LedgerTrial {
   draws: LedgerTrialDraw[];
 }
 
+/** One improvised change recorded during a turn (ready for 4.67 Accept/Mend/Strike). */
+export interface LedgerImprovised {
+  id: number;
+  op: string;
+  lane: string;
+  what: string;
+  who: string;
+  near: string | null;
+  box: string | null;
+}
+
+/** One line said by a lane to a person during the turn (`4.01-tasks.md` §5.2 "Said to each person"). */
+export interface LedgerSaidToPerson {
+  personKey: string;
+  personName: string;
+  characterId?: string;
+  fromKey: string;
+  fromName: string;
+  text: string;
+  at: number;
+}
+
+/** A person's objection to what was settled for them (seam for 4.73). */
+export interface LedgerObjection {
+  who: string;
+  characterId?: string;
+  words: string;
+}
+
+/** What a person was told had landed otherwise than they played it (seam for 4.72). */
+export interface LedgerLandedOtherwise {
+  who: string;
+  characterId?: string;
+  what: string;
+}
+
+/** A write that replaced a value a later turn had set (seam for 4.72). */
+export interface LedgerOverwrittenLater {
+  who: string;
+  turn: string;
+  what: string;
+}
+
+/** One engine fault line recorded via `friction` (seam for 4.70). */
+export interface LedgerFault {
+  surface: string;
+  needed: string;
+  doneInPlace: string;
+  by: string;
+}
+
+/** Pre-resolved display name for any session/agent key appearing on the ledger. */
+export interface LedgerNameEntry {
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+}
+
 /** The complete ledger for a single turn: small, structured, with no trace embedded. */
 export interface TurnLedger {
   turn: string;
   chat: string;
   state: LedgerTurnState;
   releasedAt: number | null;
+  wholeFiles: string[];
+  engineOff: boolean;
   message: LedgerMessage;
   outline: LedgerOutline;
   pieces: LedgerPiece[];
   usage: Usage;
   said: LedgerSpeech[];
+  saidToPeople: LedgerSaidToPerson[];
   parts: LedgerReplyPart[];
   hours: LedgerHour[];
   spots: LedgerSpot[];
   owed: LedgerOwedItem[];
+  objections: LedgerObjection[];
   promises: LedgerPromise[];
   trials: LedgerTrial[];
+  improvised: LedgerImprovised[];
+  landedOtherwise: LedgerLandedOtherwise[];
+  overwrittenLater: LedgerOverwrittenLater[];
+  faults: LedgerFault[];
+  names: Record<string, LedgerNameEntry>;
 }
 
 // ---------------------------------------------------------------- pure parsing & aggregation
@@ -2074,22 +2144,154 @@ export class TurnLedgerStore {
       ? parseJson<LedgerMessage>(header.message, fallbackMessage(latest, now))
       : fallbackMessage(latest, now);
 
+    // Resolve human-readable display names for every session, agent, and person appearing on this ledger.
+    const namer = new ChatSessionNamer(this.d.store, user, chat);
+    const names: Record<string, LedgerNameEntry> = {};
+    const recordName = (rawKey: string, info?: { key?: string | null; definition?: string | null; plays?: string | null }): LedgerNameEntry => {
+      const clean = rawKey.trim().replace(/^@/, "");
+      if (clean === "") return { displayName: "" };
+      const existing = names[clean];
+      if (existing !== undefined) return existing;
+      const res = info !== undefined ? namer.resolve(info) : namer.resolveRef(clean);
+      const entry: LedgerNameEntry = {
+        displayName: res.displayName,
+        ...(res.characterId !== undefined ? { characterId: res.characterId } : {}),
+        ...(res.isUnderstudy === true ? { isUnderstudy: true } : {}),
+      };
+      names[clean] = entry;
+      return entry;
+    };
+
+    for (const p of pieces) {
+      const k = p.key ?? p.definition;
+      recordName(k, { key: p.key, definition: p.definition, plays: p.plays });
+      if (p.agent !== k) recordName(p.agent, { key: p.key, definition: p.definition, plays: p.plays });
+      if (p.wokenBy !== null) recordName(p.wokenBy);
+      for (const w of p.waitingOn) recordName(w);
+      for (const w of p.waitedOnBy) recordName(w);
+    }
+    for (const part of parts) {
+      if (part.by !== null) {
+        recordName(part.by.key ?? part.by.definition, { key: part.by.key ?? null, definition: part.by.definition, plays: part.by.plays ?? null });
+      }
+    }
+    for (const o of owed) {
+      recordName(o.lane);
+      if (o.person !== null) recordName(o.person);
+      if (o.closedBy !== null) recordName(o.closedBy.agent);
+    }
+    for (const t of trials) {
+      recordName(t.who);
+    }
+
+    // Collect direct speech to people (`Said to each person`, §5.2).
+    const saidToPeople: LedgerSaidToPerson[] = [];
+    for (const s of said) {
+      const fromEntry = recordName(s.from);
+      const toClean = s.to.trim().replace(/^@/, "");
+      const toRes = namer.resolveRef(toClean);
+      const toEntry = recordName(toClean);
+      if (!s.window && (toRes.role === "person" || toClean.startsWith("character:") || toClean.startsWith("ensemble:"))) {
+        saidToPeople.push({
+          personKey: toClean,
+          personName: toEntry.displayName,
+          ...(toEntry.characterId !== undefined ? { characterId: toEntry.characterId } : {}),
+          fromKey: s.from.trim().replace(/^@/, ""),
+          fromName: fromEntry.displayName,
+          text: s.text,
+          at: s.at,
+        });
+      }
+    }
+
+    // Collect improvised writes recorded on this turn (`4.66` / `4.67` seam; reads store changes, zero trace).
+    const improvised: LedgerImprovised[] = [];
+    if (u.turn(turn) !== null) {
+      for (const c of u.changes(turn)) {
+        if (!c.applied || c.source === null) continue;
+        if (normalizeSourceKind(c.source) !== "improvised") continue;
+        const val = isRecord(c.value) ? c.value : null;
+        const what =
+          typeof val?.name === "string" && val.name.trim() !== ""
+            ? val.name.trim()
+            : typeof val?.text === "string" && val.text.trim() !== ""
+              ? trimCompact(val.text, 160)
+              : typeof val?.title === "string" && val.title.trim() !== ""
+                ? val.title.trim()
+                : `${c.op}`;
+        const whoKey = c.by ?? c.lane;
+        const whoEntry = recordName(whoKey);
+        const near = typeof val?.near === "string" ? val.near : null;
+        const box = typeof val?.box === "string" ? val.box : null;
+        improvised.push({ id: c.id, op: c.op, lane: c.lane, what, who: whoEntry.displayName || whoKey, near, box });
+      }
+    }
+
+    // Seams for 4.70 (`friction`), 4.72 (`landed_otherwise`, `overwritten_later`), and 4.73 (`objection`),
+    // persisted in `turn_ledger_meta` when those tasks merge; empty when none exist.
+    const objections: LedgerObjection[] = [];
+    const landedOtherwise: LedgerLandedOtherwise[] = [];
+    const overwrittenLater: LedgerOverwrittenLater[] = [];
+    const faults: LedgerFault[] = [];
+    for (const m of metaRows) {
+      if (m.kind === "objection") {
+        const parsed = parseJson<Record<string, unknown> | null>(m.value, null);
+        const whoRaw = typeof parsed?.who === "string" ? parsed.who : m.key;
+        const words = typeof parsed?.words === "string" ? parsed.words : m.value;
+        const entry = recordName(whoRaw);
+        objections.push({ who: entry.displayName || whoRaw, ...(entry.characterId !== undefined ? { characterId: entry.characterId } : {}), words });
+      } else if (m.kind === "landed_otherwise") {
+        const parsed = parseJson<Record<string, unknown> | null>(m.value, null);
+        const whoRaw = typeof parsed?.who === "string" ? parsed.who : m.key;
+        const what = typeof parsed?.what === "string" ? parsed.what : m.value;
+        const entry = recordName(whoRaw);
+        landedOtherwise.push({ who: entry.displayName || whoRaw, ...(entry.characterId !== undefined ? { characterId: entry.characterId } : {}), what });
+      } else if (m.kind === "overwritten_later") {
+        const parsed = parseJson<Record<string, unknown> | null>(m.value, null);
+        const whoRaw = typeof parsed?.who === "string" ? parsed.who : m.key;
+        const laterTurn = typeof parsed?.turn === "string" ? parsed.turn : (m.extra ?? "");
+        const what = typeof parsed?.what === "string" ? parsed.what : m.value;
+        const entry = recordName(whoRaw);
+        overwrittenLater.push({ who: entry.displayName || whoRaw, turn: laterTurn, what });
+      } else if (m.kind === "friction") {
+        const parsed = parseJson<Record<string, unknown> | null>(m.value, null);
+        const surface = typeof parsed?.surface === "string" ? parsed.surface : m.key;
+        const needed = typeof parsed?.needed === "string" ? parsed.needed : m.value;
+        const doneInPlace = typeof parsed?.doneInPlace === "string" ? parsed.doneInPlace : (typeof parsed?.inPlace === "string" ? parsed.inPlace : "");
+        const byRaw = typeof parsed?.by === "string" ? parsed.by : (m.extra ?? "");
+        const byEntry = byRaw === "" ? null : recordName(byRaw);
+        faults.push({ surface, needed, doneInPlace, by: byEntry?.displayName || byRaw });
+      }
+    }
+
+    const wholeFiles = turnWholeFiles(this.d.db, user, turn);
+    const engineOff = settings?.permissions.engine === "never";
+
     return {
       turn,
       chat,
       state,
       releasedAt,
+      wholeFiles,
+      engineOff,
       message,
       outline,
       pieces,
       usage: turnUsage,
       said,
+      saidToPeople,
       parts,
       hours,
       spots,
       owed,
+      objections,
       promises,
       trials,
+      improvised,
+      landedOtherwise,
+      overwrittenLater,
+      faults,
+      names,
     };
   }
 

@@ -63,7 +63,10 @@ test("a talk of a chat and a talk of no chat each find the five tools in the tur
     for (const name of ["turns_list", "turn_read"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turn-reads" });
     for (const name of ["turn_usage", "turn_change_undo", "usage_read"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turns" });
   }
-  expect((await talkOffer(b, { user: USER, chat: CHAT, session: "turn-session" })).names).not.toContain("turn_read");
+  const companyOffer = await talkOffer(b, { user: USER, chat: CHAT, session: "turn-session" });
+  expect(companyOffer.names).toContain("turn_read");
+  expect(companyOffer.family("turn_read")).toBe("turn-reads");
+  for (const name of ["turn_usage", "turn_change_undo", "usage_read"]) expect(companyOffer.names).not.toContain(name);
 });
 
 test("turns_list and turn_read give what the Turns page's routes give: the turns newest first a page at a time, and one turn whole with its folder", async () => {

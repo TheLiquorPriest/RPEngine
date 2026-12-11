@@ -11,6 +11,7 @@ import { oneOf, TEXT, WHOLE, YES_NO } from "../../iface/kit";
 import { JoinedTurnError } from "../../store";
 import { liveOps } from "../../turn/live-routes";
 import { reviewOps } from "../../turn/review";
+import { shouldHideFigures, stripFigures } from "../figures";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
 import { plain } from "../plain";
 import { refusing } from "../refused";
@@ -79,7 +80,10 @@ export const family: AssistantFamily = {
         const reply = call.reply();
         if (runs.length === 0 && questions.length === 0) return reply.line("runs_none");
         const held = runs.filter((r) => r.held).length;
-        return reply.line("runs_listed", { n: runs.length, one: runs.length === 1, held, anyHeld: held > 0, waiting: questions.length, oneQuestion: questions.length === 1 }).data({ runs: plain(runs), questions: plain(questions) });
+        const hide = await shouldHideFigures(call);
+        const runsData = hide ? stripFigures(plain(runs)) : plain(runs);
+        const questionsData = hide ? stripFigures(plain(questions)) : plain(questions);
+        return reply.line("runs_listed", { n: runs.length, one: runs.length === 1, held, anyHeld: held > 0, waiting: questions.length, oneQuestion: questions.length === 1 }).data({ runs: runsData, questions: questionsData });
       },
     },
     {

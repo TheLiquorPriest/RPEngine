@@ -211,6 +211,8 @@ export interface TurnSettings {
   toldWindow: string;
   /** What happens to a message sent while the last turn's record is still being written (`turn.onNextMessage`, patch 4.01 §4.2). */
   onNextMessage: OnNextMessage;
+  /** Whether agents are shown the calls, tokens and minutes of a turn's work (`turn.figuresToAgents`, patch 4.01 §4.2). */
+  figuresToAgents: boolean;
   /** How many parts of one reply may be written at once (`reply.partsAtOnce`, RPH setting). */
   replyPartsAtOnce: number;
   /** Whether a reply may be released part by part, in order (`reply.releaseParts`, RPH setting). */
@@ -310,6 +312,7 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   hoursWindow: "sandbox",
   toldWindow: "told",
   onNextMessage: "ask",
+  figuresToAgents: false,
   replyPartsAtOnce: 1,
   replyReleaseParts: false,
   wholeHoldSeconds: 540,
@@ -735,6 +738,15 @@ const DEFS = {
     about: "What happens to a message you send while the last turn's record is still being written. ask: you are asked each time, under the last reply, with what is still owed. wait: the message is held until nothing is owed. go on: the work still owed stops where it stands, what it recorded is kept, your message is played at once, and the rest is recorded after the new reply. Nothing owed is dropped either way.",
     effect: "turn",
   },
+  figuresToAgents: {
+    key: "turn.figuresToAgents",
+    default: TURN_DEFAULTS.figuresToAgents,
+    takes: { type: "yesNo" },
+    perConnection: false,
+    name: "Show the agents what their work took",
+    about: "Off: the calls, tokens and minutes of a turn's work are yours alone, on the turn's page. On: at a turn's close the Author and each head are shown those of their own work in that turn, beside what they keep of how the work went, and an agent that reads a turn's work is answered them too.",
+    effect: "turn",
+  },
   wholeHoldSeconds: {
     key: "reply.wholeHoldSeconds",
     default: TURN_DEFAULTS.wholeHoldSeconds,
@@ -935,6 +947,7 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
     hoursWindow: ((read.value(DEFS.hoursWindow) as string).trim() || TURN_DEFAULTS.hoursWindow),
     toldWindow: ((read.value(DEFS.toldWindow) as string).trim() || TURN_DEFAULTS.toldWindow),
     onNextMessage: read.value(DEFS.onNextMessage) as OnNextMessage,
+    figuresToAgents: read.value(DEFS.figuresToAgents) === true,
     replyPartsAtOnce: REPLY_PARTS_AT_ONCE === undefined ? TURN_DEFAULTS.replyPartsAtOnce : (read.value(REPLY_PARTS_AT_ONCE) as number),
     replyReleaseParts: REPLY_RELEASE_PARTS === undefined ? TURN_DEFAULTS.replyReleaseParts : read.value(REPLY_RELEASE_PARTS) === true,
     wholeHoldSeconds: read.value(DEFS.wholeHoldSeconds) as number,

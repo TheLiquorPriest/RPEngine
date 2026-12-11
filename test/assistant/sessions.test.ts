@@ -66,14 +66,17 @@ const pageSessions = async (b: TurnBed, query = ""): Promise<{ items: SessionRow
 
 const pageSession = async (b: TurnBed, id: string): Promise<SessionRow> => (await b.page<{ session: SessionRow }>("GET", `/api/v1/chats/${CHAT}/sessions/${id}`)).body.session;
 
-test("a talk of a chat and a talk of no chat each find the six tools in the sessions family", async () => {
+test("a talk of a chat and a talk of no chat each find the sessions tools and turn-reads in their right families", async () => {
   const b = await sceneBed();
+  const sessionTools = ["session_close", "session_reopen", "session_compact", "session_uncompact", "session_say", "session_tidy", "session_let_go", "session_pause", "session_stop", "sessions_housekeeping"];
   for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
     const offer = await talkOffer(b, scope);
     for (const name of ["sessions_list", "session_read"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turn-reads" });
-    for (const name of ["session_close", "session_reopen", "session_compact", "session_uncompact"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "sessions" });
+    for (const name of sessionTools) expect({ name, family: offer.family(name) }).toEqual({ name, family: "sessions" });
   }
-  expect((await talkOffer(b, { user: USER, chat: CHAT, session: "turn-session" })).names).not.toContain("session_close");
+  const companyOffer = await talkOffer(b, { user: USER, chat: CHAT, session: "turn-session" });
+  for (const name of sessionTools) expect(companyOffer.names).not.toContain(name);
+  for (const name of ["sessions_list", "session_read"]) expect(companyOffer.family(name)).toBe("turn-reads");
 });
 
 test("sessions_list and session_read give what the Sessions page's routes give, a page at a time and in each carry mode", async () => {

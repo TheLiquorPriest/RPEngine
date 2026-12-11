@@ -6,18 +6,21 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import type { SessionShown, StoryItemRow } from "../../../shared/api";
+import type { HousekeepingPreviewReply, HousekeepingReply, SessionShown, StandingSessionSummary, StoryItemRow } from "../../../shared/api";
+import { sessionDisplayName } from "../../../shared/session-name";
 import { useApp } from "../../app";
 import { Badge, Disclosure, Empty, PageHeader } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { usePaged, useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
-import { counted, cut, when } from "../../words";
+import { counted, cut, errorWords, when } from "../../words";
 import { MeasurementSection } from "./measurement";
 import { closingWords, parentWords, SessionOpen } from "./open";
+import { HousekeepingView, StandingSessionCard } from "./standing";
 import { replyOf } from "../../client";
 
 export { parentWords } from "./open";
+export { HANDOFF_PROMPT, HOUSEKEEPING_AFTER_UPDATE_WORDS, HOUSEKEEPING_BY_HAND_WORDS, HousekeepingView, sessionDoingWords, sessionLargestWords, sessionLastTidyWords, sessionSizeWords, StandingSessionCard } from "./standing";
 
 /** The scenes' own names by their id, from the story record's timeline. */
 export type SceneNames = ReadonlyMap<string, string>;
@@ -30,11 +33,11 @@ function words(item: StoryItemRow, most: number): string | null {
   return null;
 }
 
-/** A session's name: a scene's by the record's own word, the rest by their agent and kind. */
+/** A session's name: a scene's by the record's own word, standing sessions by played person or lane, the rest by their agent and kind. */
 export function sessionName(session: SessionShown, scenes: SceneNames, ordinal: number): string {
   if (session.kind === "scene") return (session.scene === undefined ? undefined : scenes.get(session.scene)) ?? `Scene ${ordinal}`;
-  if (session.kind === "standing") return `${session.key ?? session.agent ?? session.id}, a standing session`;
-  return `${session.agent ?? session.kind}, ${session.kind === "agent" ? "a sub-agent's run" : session.kind === "job" ? "a job's run" : "a talk"}`;
+  if (session.kind === "standing") return sessionDisplayName({ displayName: session.displayName, key: session.key, agent: session.agent, isUnderstudy: session.isUnderstudy });
+  return `${sessionDisplayName({ agent: session.agent ?? session.kind })}, ${session.kind === "agent" ? "a sub-agent's run" : session.kind === "job" ? "a job's run" : "a talk"}`;
 }
 
 function SessionLine(props: { session: SessionShown; name: string; open: boolean; onOpen(): void }) {
@@ -64,12 +67,23 @@ function SessionLine(props: { session: SessionShown; name: string; open: boolean
 }
 
 export interface SessionsViewProps {
+  chat?: string;
   sessions: readonly SessionShown[];
+  standing?: readonly StandingSessionSummary[];
+  housekeeping?: {
+    preview: HousekeepingPreviewReply;
+    busy: "hand" | "ask" | null;
+    result: HousekeepingReply | null;
+    problem: string | null;
+    onRun(how: "hand" | "ask"): void;
+  };
   scenes: SceneNames;
   openId: string | null;
   loading: boolean;
   problem: string | null;
   onOpen(id: string | null): void;
+  onOpenCharacter?(characterId: string): void;
+  onStandingChanged?(): void;
   /** The open session, drawn. */
   children?: ComponentChildren;
   /** Below the sessions: the session measurement (`measurement.tsx`), whichever session is open. */
@@ -99,6 +113,23 @@ export function SessionsView(props: SessionsViewProps) {
         {...(props.openId === null ? {} : { onBack: () => props.onOpen(null), backLabel: "all sessions" })}
       />
       {props.problem === null ? null : <p class="rpe-line" data-sessions-problem>{props.problem}</p>}
+      {props.housekeeping === undefined ? null : <HousekeepingView {...props.housekeeping} />}
+      {props.standing === undefined || props.standing.length === 0 || props.chat === undefined ? null : (
+        <div class="lre-stack" data-standing-cards>
+          <h3 class="lre-section-title">Standing sessions</h3>
+          <ul class="rpe-plain lre-stack">
+            {props.standing.map((s) => (
+              <StandingSessionCard
+                key={s.key}
+                chat={props.chat!}
+                session={s}
+                onOpenCharacter={props.onOpenCharacter}
+                onChanged={() => props.onStandingChanged?.()}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
       <div class="rpe-files-split" data-open={props.openId === null ? "no" : "yes"}>
         <div class="rpe-files-browser lre-stack">
           {props.sessions.length === 0 && !props.loading ? (
@@ -148,9 +179,15 @@ function ChatSessions(props: { chat: string; at: readonly string[] | undefined }
   const app = useApp();
   const { chat } = props;
   const [changed, setChanged] = useState<ReadonlyMap<string, SessionShown>>(new Map());
+  const [standingTick, setStandingTick] = useState(0);
+  const [hkBusy, setHkBusy] = useState<"hand" | "ask" | null>(null);
+  const [hkResult, setHkResult] = useState<HousekeepingReply | null>(null);
+  const [hkProblem, setHkProblem] = useState<string | null>(null);
   const perPage = useUiSetting("rowsAtOnce");
   const titleChars = useUiSetting("titleChars");
   const list = usePaged((cursor) => app.client.call("GET /api/v1/chats/:chat/sessions", { chat }, { query: { limit: perPage, ...(cursor === undefined ? {} : { cursor }) } }), [chat]);
+  const standingRead = useRead(() => app.client.call("GET /api/v1/chats/:chat/sessions/standing", { chat }).then(replyOf), [chat, standingTick]);
+  const hkPreviewRead = useRead(() => app.client.call("GET /api/v1/chats/:chat/sessions/housekeeping", { chat }).then(replyOf), [chat, standingTick]);
   // The route lists in the order opened; the newest are shown first, so the list is read to its end.
   useEffect(() => {
     if (list.more && !list.loading && list.problem === null) list.older();
@@ -160,12 +197,44 @@ function ChatSessions(props: { chat: string; at: readonly string[] | undefined }
     const name = words(item, titleChars);
     return name === null ? [] : [[item.id, name] as const];
   }));
+  const runHousekeeping = (how: "hand" | "ask"): void => {
+    if (hkBusy !== null) return;
+    setHkBusy(how);
+    setHkProblem(null);
+    app.client
+      .call("POST /api/v1/chats/:chat/sessions/housekeeping", { chat }, { body: { how, preview: false } })
+      .then(replyOf)
+      .then(
+        (res) => {
+          setHkBusy(null);
+          setHkResult(res);
+          setStandingTick((n) => n + 1);
+        },
+        (error: unknown) => {
+          setHkBusy(null);
+          setHkProblem(errorWords(error));
+        },
+      );
+  };
   const openId = props.at?.[0] ?? null;
   const items = list.items.map((s) => changed.get(s.id) ?? s);
   const open = openId === null ? null : (items.find((s) => s.id === openId) ?? null);
   const go = (id: string | null): void => app.go({ page: "sessions", chat, at: id === null ? [] : [id] });
   return (
-    <SessionsView sessions={items} scenes={scenes} openId={openId} loading={list.loading} problem={list.problem} onOpen={go} measurement={<MeasurementSection chat={chat} />}>
+    <SessionsView
+      chat={chat}
+      sessions={items}
+      standing={standingRead.value?.sessions}
+      housekeeping={hkPreviewRead.value == null ? undefined : { preview: hkPreviewRead.value, busy: hkBusy, result: hkResult, problem: hkProblem, onRun: runHousekeeping }}
+      scenes={scenes}
+      openId={openId}
+      loading={list.loading}
+      problem={list.problem}
+      onOpen={go}
+      onOpenCharacter={(characterId) => app.go({ page: "cast", chat, at: [characterId] })}
+      onStandingChanged={() => setStandingTick((n) => n + 1)}
+      measurement={<MeasurementSection chat={chat} />}
+    >
       {open === null ? (
         <p class="lre-muted rpe-line">{list.loading || list.more ? "Reading the sessions…" : "That session is not on this chat."}</p>
       ) : (

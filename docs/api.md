@@ -2782,6 +2782,132 @@ Undoes one compaction of a session by its id: from its next turn the turns the s
 | Reply | [`SessionCompactions`](#sessioncompactions) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
+### `GET /api/v1/chats/:chat/sessions/housekeeping`
+
+Preview of Housekeeping now for the chat: each session's size, what by-hand would let go, and what by-each-session would call.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`HousekeepingPreviewReply`](#housekeepingpreviewreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/sessions/housekeeping`
+
+Runs or previews Housekeeping now for the chat: by hand (zero model calls) or by each session (for: tidy, ordered people -> heads -> Author).
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | [`HousekeepingAsk`](#housekeepingask) |
+| Reply | [`HousekeepingReply`](#housekeepingreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `GET /api/v1/chats/:chat/sessions/standing`
+
+The chat's standing sessions for the Sessions page: each named by whom it plays (with Cast sheet link) or its lane, what it is doing, its window size against tellTokens, its largest held items, and when it last put itself in order. Ordered people first, then heads, the Author last.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`StandingSessionsReply`](#standingsessionsreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `GET /api/v1/chats/:chat/sessions/standing/:key/holding`
+
+What one standing session currently holds in its window, largest first, for the Sessions page's Let go… press.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | none |
+| Reply | [`StandingHoldingReply`](#standingholdingreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/sessions/standing/:key/let-go`
+
+Lets named items of one standing session's window go, or hands it off to a fresh window with a note, calling no model.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | [`SessionLetGoAsk`](#sessionletgoask) |
+| Reply | [`SessionLetGoReply`](#sessionletgoreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/sessions/standing/:key/pause`
+
+Pauses one standing session before its next call, or resumes it when go is true.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | [`SessionPauseAsk`](#sessionpauseask) |
+| Reply | [`SessionControlReply`](#sessioncontrolreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/sessions/standing/:key/say`
+
+Says the user's own word to one standing session of the chat.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | [`SessionSayAsk`](#sessionsayask) |
+| Reply | [`SessionSayReply`](#sessionsayreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/sessions/standing/:key/stop`
+
+Stops one standing session's current piece of work.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | none |
+| Reply | [`SessionControlReply`](#sessioncontrolreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/sessions/standing/:key/tidy`
+
+Asks one standing session to put itself in order (for: tidy), lets its earlier pieces go by hand with zero model calls, or previews what it would do.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | [`SessionTidyAsk`](#sessiontidyask) |
+| Reply | [`SessionTidyReply`](#sessiontidyreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
 ### `GET /api/v1/sessions/measurements`
 
 The kept reports of the session measurement, newest received first, a page at a time: each with when it ran, the connection and model it ran on, the judging connection and whether its recommendation is written. One report whole is read by its id.
@@ -7929,6 +8055,22 @@ export interface Handed {
 }
 ```
 
+### `HeldWindowItemShown`
+
+One item held in a standing session's window, with its name, kind, description, token size, and state.
+
+```ts
+export interface HeldWindowItemShown {
+  name: string;
+  kind: string;
+  what: string;
+  tokens: number;
+  state: "carried" | "let_go" | "at_hand";
+  line?: number;
+  note?: string;
+}
+```
+
 ### `HiddenAt`
 
 A message RPE hid in Lumiverse: its id, and its number on the chat's path now (null where the path does not hold it, or RPE is not set up to read it).
@@ -8017,6 +8159,88 @@ export interface HorizonPartShown {
   assumed: number;
   proposed: number;
   none: number;
+}
+```
+
+### `HousekeepingAsk`
+
+Run or preview Housekeeping now for the chat: by hand (default, zero model calls) or by each session (for: tidy).
+
+```ts
+export interface HousekeepingAsk {
+  how?: "hand" | "ask";
+  preview?: boolean;
+}
+```
+
+### `HousekeepingPlanRow`
+
+What Housekeeping now sees and would do for one standing session.
+
+```ts
+export interface HousekeepingPlanRow {
+  key: string;
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+  role: "person" | "head" | "author";
+  tokens: number;
+  tellTokens: number | null;
+  largest: { name: string; what: string; tokens: number }[];
+  handItems: string[];
+  handPieces: string[];
+  handTokens: number;
+  handMode: "let_go" | "handoff" | "none";
+  askCalls: number;
+  askTokens: number;
+}
+```
+
+### `HousekeepingPreviewReply`
+
+Preview of Housekeeping now across every standing session of a chat, ordered people first, then heads, the Author last.
+
+```ts
+export interface HousekeepingPreviewReply {
+  totalSessions: number;
+  totalTokens: number;
+  afterUpdate: boolean;
+  askEstimate: { calls: number; tokens: number };
+  sessions: HousekeepingPlanRow[];
+}
+```
+
+### `HousekeepingReply`
+
+Preview or execution result of Housekeeping now for a chat.
+
+```ts
+export interface HousekeepingReply {
+  how: "hand" | "ask";
+  preview: boolean;
+  afterUpdate: boolean;
+  totalSessions: number;
+  totalTokens: number;
+  askEstimate?: { calls: number; tokens: number };
+  sessions?: HousekeepingPlanRow[];
+  results?: HousekeepingResultRow[];
+}
+```
+
+### `HousekeepingResultRow`
+
+Outcome of Housekeeping now for one standing session.
+
+```ts
+export interface HousekeepingResultRow {
+  key: string;
+  displayName: string;
+  role: "person" | "head" | "author";
+  action: "let_go" | "handoff" | "tidy" | "none";
+  names?: string[];
+  tokens?: number;
+  became?: "at-work" | "inbox" | "woken" | "window" | null;
+  purpose?: "tidy";
 }
 ```
 
@@ -8486,6 +8710,19 @@ export interface LedgerBeat {
 }
 ```
 
+### `LedgerFault`
+
+One engine fault line recorded via `friction` (seam for 4.70).
+
+```ts
+export interface LedgerFault {
+  surface: string;
+  needed: string;
+  doneInPlace: string;
+  by: string;
+}
+```
+
 ### `LedgerHour`
 
 A beat's hour read from `turn.hoursWindow` or recorded on the ledger.
@@ -8495,6 +8732,34 @@ export interface LedgerHour {
   beat: string;
   hour: string;
   window: string | null;
+}
+```
+
+### `LedgerImprovised`
+
+One improvised change recorded during a turn, with who made it, what stood near, and its box (ready for 4.67).
+
+```ts
+export interface LedgerImprovised {
+  id: number;
+  op: string;
+  lane: string;
+  what: string;
+  who: string;
+  near: string | null;
+  box: string | null;
+}
+```
+
+### `LedgerLandedOtherwise`
+
+What a person was told had landed otherwise than they played it (seam for 4.72).
+
+```ts
+export interface LedgerLandedOtherwise {
+  who: string;
+  characterId?: string;
+  what: string;
 }
 ```
 
@@ -8526,6 +8791,30 @@ export interface LedgerMessage {
 }
 ```
 
+### `LedgerNameEntry`
+
+Pre-resolved display name and optional Cast sheet link for a session or agent key appearing on the ledger.
+
+```ts
+export interface LedgerNameEntry {
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+}
+```
+
+### `LedgerObjection`
+
+A person's objection to what was settled for them (seam for 4.73).
+
+```ts
+export interface LedgerObjection {
+  who: string;
+  characterId?: string;
+  words: string;
+}
+```
+
 ### `LedgerOutline`
 
 The turn's outline read from the shared window `turn.outlineWindow` names.
@@ -8536,6 +8825,18 @@ export interface LedgerOutline {
   present: boolean;
   locked: boolean;
   beats: LedgerBeat[];
+}
+```
+
+### `LedgerOverwrittenLater`
+
+A write that replaced a value a later turn had set (seam for 4.72).
+
+```ts
+export interface LedgerOverwrittenLater {
+  who: string;
+  turn: string;
+  what: string;
 }
 ```
 
@@ -8634,6 +8935,22 @@ export interface LedgerReplyPart {
   length: number;
   writerWords: string | null;
   playedForUser: string | null;
+}
+```
+
+### `LedgerSaidToPerson`
+
+One line said by a lane to a person during a turn.
+
+```ts
+export interface LedgerSaidToPerson {
+  personKey: string;
+  personName: string;
+  characterId?: string;
+  fromKey: string;
+  fromName: string;
+  text: string;
+  at: number;
 }
 ```
 
@@ -11791,6 +12108,49 @@ export interface SessionControlled {
 }
 ```
 
+### `SessionControlReply`
+
+Outcome of pausing, resuming, or stopping a standing session.
+
+```ts
+export interface SessionControlReply {
+  key: string;
+  displayName: string;
+  done: boolean;
+}
+```
+
+### `SessionLetGoAsk`
+
+Let named items of a standing session's window go, or hand off to a fresh window with a note (zero model calls).
+
+```ts
+export interface SessionLetGoAsk {
+  names?: string[];
+  handoff?: boolean;
+  note?: string;
+  why?: string;
+}
+```
+
+### `SessionLetGoReply`
+
+Outcome of letting items go or handing off a standing session's window.
+
+```ts
+export interface SessionLetGoReply {
+  ok: boolean;
+  key: string;
+  displayName: string;
+  action: "let_go" | "handoff";
+  names?: string[];
+  kept?: string[];
+  tokens?: number;
+  why?: string;
+  name?: string;
+}
+```
+
 ### `SessionOne`
 
 A session as it now stands.
@@ -11798,6 +12158,16 @@ A session as it now stands.
 ```ts
 export interface SessionOne {
   session: SessionShown;
+}
+```
+
+### `SessionPauseAsk`
+
+Pause a standing session, or let it go on (`go: true`).
+
+```ts
+export interface SessionPauseAsk {
+  go?: boolean;
 }
 ```
 
@@ -11837,6 +12207,30 @@ export interface SessionReply {
 }
 ```
 
+### `SessionSayAsk`
+
+The user's word to one standing session.
+
+```ts
+export interface SessionSayAsk {
+  text: string;
+  wake?: boolean;
+  urgent?: boolean;
+}
+```
+
+### `SessionSayReply`
+
+What became of the user's word to a standing session.
+
+```ts
+export interface SessionSayReply {
+  key: string;
+  displayName: string;
+  became: "at-work" | "inbox" | "woken" | "window" | null;
+}
+```
+
 ### `SessionShown`
 
 A session as the Sessions page shows it: a scene's, a sub-agent's run, a job's run, a talk thread, or a standing session of the chat (its root, keyed by what it plays); open or closed, the turn that closed it (for his own close, the chat's newest turn when he closed it), when it was closed and what closed it (you, a turn's scene change, RPE's own close, the end of its run or of its job), a compaction asked for that waits for its next turn, and, for a scene's, the id of the story record's scene it was opened for.
@@ -11866,6 +12260,50 @@ export interface SessionShown {
   held?: { hook: string; reason: string };
   hooked?: string;
   scene?: string;
+  /** Human-readable name for a standing session: the played person's name, Your character's understudy, or the lane's canonical name. */
+  displayName?: string;
+  /** Cast character id for linking to the person's sheet. */
+  characterId?: string;
+  /** True when this session plays the user's own character. */
+  isUnderstudy?: boolean;
+}
+```
+
+### `SessionTidyAsk`
+
+Ask a standing session to put itself in order (ask or hand), or preview what it would do.
+
+```ts
+export interface SessionTidyAsk {
+  how?: "ask" | "hand";
+  preview?: boolean;
+}
+```
+
+### `SessionTidyReply`
+
+Preview or result of putting one standing session in order.
+
+```ts
+export interface SessionTidyReply {
+  preview: boolean;
+  how: "ask" | "hand";
+  key: string;
+  displayName: string;
+  role: "person" | "head" | "author";
+  tokens?: number;
+  tellTokens?: number | null;
+  largest?: { name: string; what: string; tokens: number }[];
+  handItems?: string[];
+  handPieces?: string[];
+  handTokens?: number;
+  handMode?: "let_go" | "handoff" | "none";
+  calls?: number;
+  estimatedTokens?: number;
+  action?: "let_go" | "handoff" | "tidy" | "none";
+  names?: string[];
+  became?: "at-work" | "inbox" | "woken" | "window" | null;
+  purpose?: "tidy";
 }
 ```
 
@@ -12358,6 +12796,26 @@ export interface StageTurn {
 }
 ```
 
+### `StandingHoldingReply`
+
+What one standing session currently holds in its window, largest first.
+
+```ts
+export interface StandingHoldingReply {
+  key: string;
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+  tokens: number;
+  count: number;
+  tellTokens?: number;
+  atWork: boolean;
+  on?: string;
+  lastTidyAt?: number;
+  items: HeldWindowItemShown[];
+}
+```
+
 ### `StandingKept`
 
 A standing session of a chat, as the Storage page lists it: its folder and what it holds (its database apart), and what RPH says of it, each null where RPH lists no session of that folder. It lives as long as its chat.
@@ -12389,9 +12847,45 @@ export interface StandingKept {
 }
 ```
 
+### `StandingSessionsReply`
+
+The chat's standing sessions ordered people first, then heads, the Author last.
+
+```ts
+export interface StandingSessionsReply {
+  sessions: StandingSessionSummary[];
+}
+```
+
+### `StandingSessionSummary`
+
+One standing session of a chat for the Sessions page: human display name, sheet link, current activity, token size, tell threshold, largest items, and last tidy time.
+
+```ts
+export interface StandingSessionSummary {
+  key: string;
+  session: string;
+  definition: string;
+  plays?: string;
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+  role: "person" | "head" | "author";
+  state: "idle" | "working" | "waiting" | "listening" | "paused";
+  atWork: boolean;
+  doing: string | null;
+  tokens: number;
+  tellTokens: number | null;
+  largest: ({ name: string; kind: string; what: string; tokens: number; state: "carried" | "let_go" | "at_hand" })[];
+  lastTidyAt: number | null;
+  stretches: number;
+  waiting: { words: number; payloads: number };
+}
+```
+
 ### `StandingShown`
 
-A standing session of the chat as Live shows it: as its records say it stands (its definition, what it plays, how many stretches, its last that ended, the words that wait for its next), and, while a stretch of it works in a run going on, that run and where the stretch stands.
+A standing session of the chat as Live shows it: as its records say it stands (its definition, what it plays, its human display name and Cast sheet link, how many stretches, its last that ended, the words that wait for its next), and, while a stretch of it works in a run going on, that run and where the stretch stands.
 
 ```ts
 export interface StandingShown {
@@ -12413,6 +12907,12 @@ export interface StandingShown {
   live?: true;
   /** The last open of its database that failed, as the code and its data. */
   unkept?: SeatUnkept;
+  /** Human-readable name: the played person's name, Your character's understudy, or the lane's canonical name. */
+  displayName?: string;
+  /** Cast character id for linking to the person's sheet. */
+  characterId?: string;
+  /** True when this session plays the user's own character. */
+  isUnderstudy?: boolean;
   /** Where it works now: the run its stretch counts to, its agent there, whether it works, waits, listens or is held, and whether that run waits on carry or another reader. */
   atWork?: { run: string; key: string; agent: string; agentLane?: string; tier?: string; state: "working" | "waiting" | "listening" | "paused"; stretch: string; since: number; waiting?: RunWait };
 }
@@ -13557,7 +14057,7 @@ export type TurnKind = "new" | "swipe" | "regenerate" | "continue" | "impersonat
 
 ### `TurnLedgerReply`
 
-One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, reply parts, hours, spots, owed items, promises read from the record, and named trials.
+One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, lane-to-person speech, reply parts, hours, spots, owed items, promises read from the record, named trials, improvised items, and seams for 4.70/4.72/4.73.
 
 ```ts
 export interface TurnLedgerReply {
@@ -13565,17 +14065,26 @@ export interface TurnLedgerReply {
   chat: string;
   state: LedgerTurnState;
   releasedAt: number | null;
+  wholeFiles: string[];
+  engineOff: boolean;
   message: LedgerMessage;
   outline: LedgerOutline;
   pieces: LedgerPiece[];
   usage: Usage;
   said: LedgerSpeech[];
+  saidToPeople: LedgerSaidToPerson[];
   parts: LedgerReplyPart[];
   hours: LedgerHour[];
   spots: LedgerSpot[];
   owed: LedgerOwedItem[];
+  objections: LedgerObjection[];
   promises: LedgerPromise[];
   trials: LedgerTrial[];
+  improvised: LedgerImprovised[];
+  landedOtherwise: LedgerLandedOtherwise[];
+  overwrittenLater: LedgerOverwrittenLater[];
+  faults: LedgerFault[];
+  names: { [key: string]: LedgerNameEntry };
 }
 ```
 
