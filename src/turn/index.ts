@@ -2,6 +2,7 @@
 
 export { type EventsDeps, type Told, toldOf, turnEvents } from "./events";
 export { FactsRegistry, type FactSource, turnFacts } from "./facts";
+export { ImprovisedStore, inferImprovisedFromChange, readOpenAskedImprovised, type ImprovisedActionInput, type ImprovisedActionResult, type ImprovisedStoreDeps, type StoredImprovised } from "./improvise";
 export { kvStore, type Writes } from "./kv";
 export {
   type BeatMode,

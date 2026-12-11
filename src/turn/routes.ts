@@ -47,7 +47,7 @@ import { replyRoutes } from "./replies";
 import { stateRoutes } from "./state-routes";
 import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
-import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, nextMessageAnswerAsk, nextMessageAnswerReply, nextMessageReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, valuesShown, wholeFilesAnswerBody, wholeFilesAnswerReply, wholeFilesWaitingReply, worldReply } from "./shapes";
+import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, improvisedActionAsk, improvisedActionReply, letGoReply, nextMessageAnswerAsk, nextMessageAnswerReply, nextMessageReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, valuesShown, wholeFilesAnswerBody, wholeFilesAnswerReply, wholeFilesWaitingReply, worldReply } from "./shapes";
 import { turnWholeFiles } from "./whole-files";
 import { haltedShownOf } from "./resume";
 import { realitiesHeld, realitiesShown, stateIn } from "../play/realities";
@@ -685,6 +685,33 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       reply: pieceTraceReply,
       joined: true,
       handle: ({ user, params }) => ops.pieceTrace(user, params.chat, params.turn, params.piece),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/turns/:turn/improvised/:id",
+      access: "page",
+      group: "turns",
+      does: "Accepts, mends, or strikes an improvised item recorded during a turn (or from its chat chip): accept clears the improvised mark, mend updates its fields and clears the mark, and strike removes or drops the improvised record from state.",
+      body: improvisedActionAsk,
+      reply: improvisedActionReply,
+      joined: true,
+      handle: async ({ user, params, body }) => {
+        const id = Number(params.id);
+        if (!Number.isInteger(id) || id < 0) throw new RouteError(400, `Invalid improvised item id ${params.id}.`);
+        const store = turns.store.user(user);
+        const turnId = params.turn === "-" ? "" : params.turn;
+        if (turnId !== "" && store.turn(turnId)?.chat === params.chat) notJoined(user, params.chat, turnId);
+        const result = await turns.improvised.act(user, params.chat, turnId, id, {
+          action: body.action,
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.description !== undefined ? { description: body.description } : {}),
+          ...(body.text !== undefined ? { text: body.text } : {}),
+          ...(body.value !== undefined ? { value: body.value } : {}),
+          ...(body.fields !== undefined ? { fields: body.fields as Record<string, JsonValue> } : {}),
+        });
+        if (result === null) throw new RouteError(404, `No improvised item ${id} was found on turn ${params.turn} of chat ${params.chat}.`);
+        return result;
+      },
     }),
     route({
       method: "GET",

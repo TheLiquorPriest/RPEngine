@@ -44,6 +44,7 @@ import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
 import { CARRIED_SESSION, type RunRecord } from "./runs";
 import { STORY_FROM, STORY_NEWEST, type StoryFrom, type StoryNewest } from "./settings";
+import { type ImproviseBoxes, improviseSetRows } from "../shared/improvise";
 
 /** Facts one area counts. */
 export interface FactSource {
@@ -108,6 +109,8 @@ export interface TurnFactsDeps {
   unanswered(user: string, turn: string): readonly { what: string; on: string | null; action: string }[];
   /** Head lanes holding an open owed item of `turn`'s reply for which no owed piece was begun since its release (`turn.owed.untold`, 4.58 (c)). */
   untoldOwed?(user: string, chat: string, turn: string): string[];
+  /** The chat's six `improvise.<kind>` boxes in force (`improvise.set`, task 4.67 (d)). */
+  improvise?(scope: Scope): Promise<ImproviseBoxes>;
 }
 
 /** 1 while a fight is under way in the world (the combat pack keeps every encounter begun and not ended), else 0. */
@@ -163,6 +166,11 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
       { name: "fight.open", counts: "1 while a fight is under way in this chat's world (an encounter begun and not yet ended), else 0; 0 where the chat plays no world." },
       { name: "scene.aboard", counts: "People of the scene, the player's character among them, who are aboard a vehicle: the people at the player character's place that are in one; 0 where the chat plays no world." },
       { name: "turn.owed.untold", counts: "Lanes holding an open owed item of this turn's reply for which no owed piece was begun since its release; named by lane." },
+      {
+        name: "improvise.set",
+        counts: "The improvise.<kind> boxes that this chat or the user has set away from their shipped values; boxes: each with its kind's flag (detail, things, past, lore, commitments or facts), its kind, and its value (box).",
+        fields: ["boxes", "boxes.detail", "boxes.things", "boxes.past", "boxes.lore", "boxes.commitments", "boxes.facts", "boxes.kind", "boxes.box"],
+      },
     ],
     async read(scope, names, agent) {
       const user = store.user(scope.user);
@@ -241,6 +249,15 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
       if (names.includes("turn.owed.untold")) {
         const lanes = turn === null ? [] : (deps.untoldOwed?.(scope.user, scope.chat, turn) ?? []);
         out["turn.owed.untold"] = { count: lanes.length, names: lanes };
+      }
+      if (names.includes("improvise.set")) {
+        const boxes = deps.improvise === undefined ? undefined : await deps.improvise(scope);
+        const rows = boxes === undefined ? [] : improviseSetRows(boxes);
+        out["improvise.set"] = {
+          count: rows.length,
+          names: rows.map((r) => `${r.kind}: ${r.box}`),
+          fields: { boxes: rows.map((r) => ({ ...r })) },
+        };
       }
       return out;
     },

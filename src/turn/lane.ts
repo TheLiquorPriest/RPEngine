@@ -66,6 +66,7 @@ import { carriedKeysFor, CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOL
 import { Approvals } from "./approvals";
 import { type EventsDeps, givenViews, ownTo, toldRows, turnEvents } from "./events";
 import { FactsRegistry, turnFacts } from "./facts";
+import { ImprovisedStore } from "./improvise";
 import { JOB_KIND, jobRowOf } from "./jobs";
 import { kvStore, servedUser, storeUsers, type Writes } from "./kv";
 import { TurnLedgerStore } from "./ledger";
@@ -407,6 +408,8 @@ export interface Turns {
   ledger: TurnLedgerStore;
   /** The next-message gate (`next-message.ts`, 4.58 (d)): asks, waits, or stops owed work when a message arrives while work is owed. */
   nextMessage: NextMessageGate;
+  /** Recorded improvised writes, non-blocking `asked` chip state, and player Accept / Mend / Strike actions (`improvise.ts`, 4.67). */
+  improvised: ImprovisedStore;
   lore: Lore;
   /** A chat's secrecy settings, as the turn's start records them and the lore's secrecy lane reads them. */
   secretSettings: SecretSettingsFor;
@@ -530,6 +533,14 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         { level: "chat", chat, key: "turn.onNextMessage", value },
       );
     },
+  });
+  // Recorded improvised writes, `asked` chip state, and player Accept / Mend / Strike actions (`4.67`).
+  const improvised = new ImprovisedStore({
+    db: app.db,
+    store,
+    writes: app.writes,
+    clock,
+    changed: (chat) => app.live.publish(chat, { kind: "state", data: {} }),
   });
   const requests = new Requests(app.db, app.writes, (chat, waiting) => REQUESTS_KIND.publish(app.live, chat, { waiting }));
   const marks = new TurnMarks(app.db, app.writes);
@@ -684,6 +695,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         return requests.unanswered(user, turn).flatMap((r) => ("what" in r.asked && r.asked.action !== null && acted?.has(r.asked.action.toLowerCase()) !== true ? [{ what: r.asked.what, on: r.asked.on, action: r.asked.action }] : []));
       },
       untoldOwed: (user, chat, turn) => ledger.untoldOwedLanes(user, chat, turn),
+      improvise: async (scope) => (await turnSettings(files, scope, app.log)).improvise,
     }),
   );
   facts.add(loreIndex.facts());
@@ -861,6 +873,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           },
           presses: (user, turn) => requests.pressesTold(user, turn).flatMap((r) => ("what" in r.asked ? [{ action: r.asked.action, values: r.asked.values }] : [])),
           nearLook,
+          improvise: { boxes: settings.improvise, record: (item) => improvised.record(item) },
           ...receipts,
           ...(options.carried !== undefined ? { carried: options.carried } : {}),
           ...(options.worlds !== undefined ? { worlds: options.worlds } : {}),
@@ -871,9 +884,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       specs: CAST_TOOLS,
       // The cast counts sizes as the chat does, and reads by scene what the story record says of each turn (plan 3.2 §6.4): both are the turn's to hand it. Its near matches are offered as the engine's are, by the chat's settings.
       make: ({ texts, settings, tokens, receipts, asked }) =>
-        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world), search: memorySearch, now: () => clock.now(), settings: settings.cast, start: settings.castStart, jobs: castJobs, near: settings.engine, mapSettings: settings.map, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, nearLook, ...receipts, ...asked }),
+        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world), search: memorySearch, now: () => clock.now(), settings: settings.cast, start: settings.castStart, jobs: castJobs, near: settings.engine, mapSettings: settings.map, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, nearLook, improvise: { boxes: settings.improvise, record: (item) => improvised.record(item) }, ...receipts, ...asked }),
     },
-    { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, nearLook, ...receipts }) },
+    { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, nearLook, improvise: { boxes: settings.improvise, record: (item) => improvised.record(item) }, ...receipts }) },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
     { specs: REVISE_TOOLS, make: ({ scope, settings }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope), lead: settings.lead }) },
   ];
@@ -1423,6 +1436,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }

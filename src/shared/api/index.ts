@@ -1959,6 +1959,30 @@ export interface HousekeepingResultRow {
   purpose?: "tidy";
 }
 
+/** The player's action on an improvised item: accept (clear the improvised mark), mend (update its fields and accept), or strike (remove/drop it from state). */
+export interface ImprovisedActionAsk {
+  /** Which action to take on the improvised item. */
+  action: "accept" | "mend" | "strike";
+  /** Mended name (for an entity, place, or quest). */
+  name?: string;
+  /** Mended description (for an entity or place). */
+  description?: string;
+  /** Mended text or single-field replacement (from the chat chip or Turn page). */
+  text?: string;
+  /** Mended value (for a world fact). */
+  value?: string;
+  /** Additional mended fields to apply to the item. */
+  fields?: { [key: string]: JsonValue };
+}
+
+/** Outcome of Accept, Mend, or Strike on an improvised item. */
+export interface ImprovisedActionReply {
+  id: number;
+  action: "accept" | "mend" | "strike";
+  status: "accepted" | "mended" | "struck";
+  what: string;
+}
+
 /** One of the install's facts, which the command line sets and no page writes: its key in config.json, what it is, its value, and where it was given (config.json, the environment, or where the install put the data folder). */
 export interface InstallFact {
   key: string;
@@ -2290,7 +2314,7 @@ export interface LedgerHour {
   window: string | null;
 }
 
-/** One improvised change recorded during a turn, with who made it, what stood near, and its box (ready for 4.67). */
+/** One improvised change recorded during a turn, with who made it, what stood near, its box, its kind, and its review status (4.67). */
 export interface LedgerImprovised {
   id: number;
   op: string;
@@ -2299,6 +2323,8 @@ export interface LedgerImprovised {
   who: string;
   near: string | null;
   box: string | null;
+  kind?: "detail" | "things" | "past" | "lore" | "commitments" | "facts" | null;
+  status?: "open" | "accepted" | "mended" | "struck";
 }
 
 /** What a person was told had landed otherwise than they played it (seam for 4.72). */
@@ -8402,6 +8428,16 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: undefined;
     reply: HaltedReply;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Accepts, mends, or strikes an improvised item recorded during a turn (or from its chat chip): accept clears the improvised mark, mend updates its fields and clears the mark, and strike removes or drops the improvised record from state. */
+  "POST /api/v1/chats/:chat/turns/:turn/improvised/:id": {
+    params: { chat: string; turn: string; id: string };
+    query: Record<string, never>;
+    body: ImprovisedActionAsk;
+    reply: ImprovisedActionReply;
     paged: false;
     long: false;
     joined: true;

@@ -2600,6 +2600,43 @@ export class UserStore {
   }
 
   /**
+   * Updates the `source` column of stored changes (e.g. clearing an `improvised` mark to `player` on
+   * Accept/Mend/Strike, task 4.67) and drops cached snapshots from every affected turn forward so
+   * folded marks and facts reflect the new source immediately without changing `FOLD_VERSION`.
+   */
+  setChangesSource(chat: string, ids: readonly number[], source: Source): number {
+    if (ids.length === 0) return 0;
+    const list = JSON.stringify(ids);
+    const turns = this.db
+      .query<{ turn: string }, [string, string]>("SELECT DISTINCT turn FROM change WHERE user = ?1 AND id IN (SELECT value FROM json_each(?2))")
+      .all(this.id, list)
+      .map((r) => r.turn);
+    const chats = new Set<string>([chat]);
+    const nodes = new Set<string>();
+    for (const turnId of turns) {
+      if (turnId === "") continue;
+      const t = this.turn(turnId);
+      if (t !== null) {
+        for (const c of this.foldsThrough(t)) chats.add(c);
+        for (const n of this.nodesThrough(turnId)) nodes.add(n);
+      }
+    }
+    return this.write(
+      [...chats],
+      () => {
+        const r = this.db.run("UPDATE change SET source = ?1 WHERE user = ?2 AND id IN (SELECT value FROM json_each(?3))", [source, this.id, list]);
+        if (r.changes > 0) {
+          for (const turnId of turns) {
+            if (turnId !== "") this.dropSnapshotsThrough(turnId);
+          }
+        }
+        return r.changes;
+      },
+      nodes.size > 0 ? nodes : undefined,
+    );
+  }
+
+  /**
    * A continue's held turn joins the turn it extended (plan §10.10, "Continue: the same turn, extended"; R-192 (e), (f), R-203): when
    * the generation's end names a message `into` is tied to, what the continue's run held on its own open turn lands on `into` as if
    * it had been made there, in that order. Its own changes come after `into`'s own, in the order they were made, and a job's keep their

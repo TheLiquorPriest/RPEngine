@@ -385,6 +385,8 @@ export interface CastRow {
   agent: string | null;
   /** The moment its writer made the call, in milliseconds. */
   when: number | null;
+  /** The stored change id recorded by `writeCast` (when freshly written). */
+  change?: number;
 }
 
 /** An item as it stands at a reading's point. */
@@ -635,6 +637,6 @@ export function writeCast(store: Store, writer: CastWriter, writes: readonly Cas
     return { lane: "story", op: CAST_WRITE, value: value as unknown as JsonObject, by: writer.by, handle: writer.agent, job: writer.job, ...(source !== undefined ? { source } : {}), ...(w.stamp ?? {}) };
   });
   const u = store.user(writer.user);
-  u.record(u.writeTarget({ chat: writer.chat ?? "", turn: writer.turn, job: writer.job }), inputs);
-  return made.map((w) => ({ s: 0, turn: writer.turn ?? "", character: w.character, part: w.part, item: w.item, value: w.value, at: w.at === undefined ? writer.at : w.at, by: writer.by, agent: writer.agent, when: writer.now }));
+  const recorded = u.record(u.writeTarget({ chat: writer.chat ?? "", turn: writer.turn, job: writer.job }), inputs);
+  return made.map((w, i) => ({ s: 0, turn: writer.turn ?? "", character: w.character, part: w.part, item: w.item, value: w.value, at: w.at === undefined ? writer.at : w.at, by: writer.by, agent: writer.agent, when: writer.now, ...(recorded.changes[i] !== undefined ? { change: recorded.changes[i]!.id } : {}) }));
 }

@@ -19,6 +19,7 @@ import type { Part } from "../store/words";
 import type { WorldStateSettings } from "../store/world-state";
 import type { WorldService } from "../worlds/service";
 import { type ReceiptKeeper, receiptOf } from "./receipt";
+import type { ImprovisePort } from "./improvise";
 import type { NearLookPort } from "./near";
 import type { BoundPerson } from "./reality";
 import { type Fields, type GuidanceFiles, type Lines, type ToolText, toolText } from "./texts";
@@ -252,6 +253,8 @@ export interface EngineDeps {
   begunDeliveries?: (user: string, chat: string) => Promise<ReadonlySet<string>> | ReadonlySet<string>;
   /** Clears a `begun` delivery marker once `deliver` finishes it (`TurnLedgerStore.clearDeliveryBegun`, task 4.69 (g)). */
   finishBegunDelivery?: (user: string, chat: string, ref: string) => Promise<void> | void;
+  /** The chat's improvising boxes and non-blocking improvised item recorder (`4.01-tasks.md` §4.67). */
+  improvise?: ImprovisePort;
 }
 
 // ---------------------------------------------------------------- answers

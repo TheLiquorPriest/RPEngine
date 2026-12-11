@@ -8,7 +8,7 @@
 import type { Database } from "bun:sqlite";
 import { calendarOf, formatClock, placeOffset } from "../engine/calendar";
 import { isRecord } from "../shared/json";
-import { CARRY_REPORT_CHIP, type CallMeterView, type Chip, NEXT_MESSAGE_CHIP, type PendingMark, WHOLE_FILES_CHIP, wholeFilesKvKey } from "../shared/state-view";
+import { CARRY_REPORT_CHIP, type CallMeterView, type Chip, IMPROVISED_CHIP, NEXT_MESSAGE_CHIP, type PendingMark, WHOLE_FILES_CHIP, wholeFilesKvKey } from "../shared/state-view";
 import { sortWholeFileNames } from "../shared/moves";
 import type { WorldDoc } from "../shared/world";
 import type { UserStore } from "../store";
@@ -186,6 +186,50 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
         expires: "next_send",
         ...(nextMessage.turns.length > 0 ? { turns: [...nextMessage.turns] } : {}),
       });
+    }
+  }
+  // Non-blocking chips for improvised writes whose box is `asked` (`4.01-tasks.md` §4.67 (c), §5.1).
+  const hasMeta = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'turn_ledger_meta'").get()?.n === 1;
+  if (hasMeta) {
+    const allowedTurns = new Set<string>(onPath);
+    for (const r of db.query<{ id: string }, [string, string]>("SELECT id FROM turn WHERE user = ?1 AND chat = ?2 AND status = 'open'").all(user, chat)) {
+      allowedTurns.add(r.id);
+    }
+    const impRows = db
+      .query<{ turn: string; value: string }, [string, string]>(
+        "SELECT turn, value FROM turn_ledger_meta WHERE user = ?1 AND kind = 'improvised' AND extra = ?2 ORDER BY rowid",
+      )
+      .all(user, chat);
+    for (const row of impRows) {
+      if (row.turn !== "" && !allowedTurns.has(row.turn)) continue;
+      try {
+        const parsed: unknown = JSON.parse(row.value);
+        if (!isRecord(parsed)) continue;
+        if (parsed.status !== "open" || parsed.box !== "asked") continue;
+        const id = typeof parsed.id === "number" ? parsed.id : null;
+        const who = typeof parsed.who === "string" ? parsed.who : "";
+        const what = typeof parsed.what === "string" ? parsed.what : "";
+        if (id === null || who === "" || what === "") continue;
+        const near = typeof parsed.near === "string" && parsed.near.trim() !== "" ? parsed.near.trim() : null;
+        const turnId = typeof parsed.turn === "string" ? parsed.turn : row.turn;
+        const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last;
+        out.push({
+          id: `${IMPROVISED_CHIP}${turnId}:${id}`,
+          kind: "improvised_ask",
+          messageId: message,
+          label: `${who} made this up: ${what}.`,
+          ...(near !== null ? { detail: `Near it: ${near}.` } : {}),
+          actions: [
+            { id: "accept", label: "Accept", style: "primary" },
+            { id: "mend", label: "Mend", input: { type: "text", label: "Mend", value: what } },
+            { id: "strike", label: "Strike", style: "danger" },
+          ],
+          expires: "never",
+          ...(turnId !== "" ? { turns: [turnId] } : {}),
+        });
+      } catch {
+        // Malformed improvised metadata ignored.
+      }
     }
   }
   return out;

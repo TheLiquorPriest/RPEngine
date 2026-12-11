@@ -670,8 +670,18 @@ const ledgerTrial = shape.named(
 
 const ledgerImprovised = shape.named(
   "LedgerImprovised",
-  "One improvised change recorded during a turn, with who made it, what stood near, and its box (ready for 4.67).",
-  shape.object({ id: N, op: T, lane: T, what: T, who: T, near: nullable(T), box: nullable(T) }),
+  "One improvised change recorded during a turn, with who made it, what stood near, its box, its kind, and its review status (4.67).",
+  shape.object({
+    id: N,
+    op: T,
+    lane: T,
+    what: T,
+    who: T,
+    near: nullable(T),
+    box: nullable(T),
+    kind: opt(nullable(shape.oneOf("detail", "things", "past", "lore", "commitments", "facts"))),
+    status: opt(shape.oneOf("open", "accepted", "mended", "struck")),
+  }),
 );
 
 const ledgerSaidToPerson = shape.named(
@@ -840,6 +850,32 @@ export const nextMessageAnswerReply = shape.named(
   shape.object({
     answered: shape.yesNo(),
     state: shape.oneOf("answered", "none"),
+  }),
+);
+
+// ---------------------------------------------------------------- improvised item actions (task 4.67 (e), §5.1–§5.2)
+
+export const improvisedActionAsk = shape.named(
+  "ImprovisedActionAsk",
+  "The player's action on an improvised item: accept (clear the improvised mark), mend (update its fields and accept), or strike (remove/drop it from state).",
+  shape.object({
+    action: field(shape.oneOf("accept", "mend", "strike"), "Which action to take on the improvised item."),
+    name: opt(T, "Mended name (for an entity, place, or quest)."),
+    description: opt(T, "Mended description (for an entity or place)."),
+    text: opt(T, "Mended text or single-field replacement (from the chat chip or Turn page)."),
+    value: opt(T, "Mended value (for a world fact)."),
+    fields: opt(shape.record(shape.json()), "Additional mended fields to apply to the item."),
+  }),
+);
+
+export const improvisedActionReply = shape.named(
+  "ImprovisedActionReply",
+  "Outcome of Accept, Mend, or Strike on an improvised item.",
+  shape.object({
+    id: N,
+    action: shape.oneOf("accept", "mend", "strike"),
+    status: shape.oneOf("accepted", "mended", "struck"),
+    what: T,
   }),
 );
 

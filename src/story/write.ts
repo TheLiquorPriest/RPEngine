@@ -17,12 +17,14 @@
 import type { AgentRef, CallLane, JsonObject, JsonValue } from "rp-harness/contract";
 import { readList } from "rp-harness/helpers";
 import { NUMBER, OBJECT, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { classifyStoryOp, improviseBoxFlags, summarizeNear } from "../iface/improvise";
 import { isStoryMakingOp, isStoryNearLook, localNearSearch, NEAR_STORY_OPS, type NearAsk, type NearResult, renderNear } from "../iface/near";
 import { emitImprovisedLine, PROVENANCE_PROPERTIES, type Provenance, provenanceData, provenanceLeniently, type Stamp, stampOf } from "../iface/source";
 import { type Fields, type Lines, textOf } from "../iface/texts";
 import { DRAFT_TIERS } from "../shared/ledger";
 import { isRecord } from "../shared/json";
 import { jsonEqual } from "../shared/json-patch";
+import { sessionDisplayName } from "../shared/session-name";
 import { type Lane, STANDINGS, type Standing, type TreeView } from "../store";
 import { questRefOf } from "../quests/read";
 import { allSpans, itemView, nearIds, placeRefOf, recordOr, STORY_DEFAULTS, type StoryCall, type StoryClock, storyClock, type StoryToolSpec, treeOf, valueView } from "./kit";
@@ -333,9 +335,20 @@ const RECORD_ID = keyedItemId("record", "");
 /** What a write carries to the store: its provenance as a change keeps it; none where the writer's own stands. */
 const stampOn = (prov: Provenance | undefined): { stamp?: Stamp } => (prov === undefined ? {} : { stamp: stampOf(prov) });
 
-/** The lines an operation's provenance carries into the answer: emits `improvised` when recorded as improvised. */
-function provenanceLines(reply: Reply, n: number, op: string, prov: Provenance | undefined, by?: string): void {
-  emitImprovisedLine(reply, n, op, prov, by);
+/** The lines an operation's provenance carries into the answer: emits `improvised` (with `raised`/`asked` flags) when recorded as improvised. */
+function provenanceLines(
+  reply: Reply,
+  call: StoryCall,
+  n: number,
+  op: string,
+  given: JsonObject,
+  prov: Provenance | undefined,
+  by?: string,
+): { kind: ReturnType<typeof classifyStoryOp>; box: ReturnType<typeof improviseBoxFlags>["box"] } {
+  const kind = classifyStoryOp(op, given);
+  const flags = improviseBoxFlags(call.deps.improvise?.boxes, kind);
+  emitImprovisedLine(reply, n, op, prov, by, { raised: flags.raised, asked: flags.asked });
+  return { kind, box: flags.box };
 }
 
 /**
@@ -642,10 +655,31 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
     if (o.op !== undefined && left.length > 0) reply.report("not_read", { n: o.n, op: o.op, left: textOf(left), reads: textOf(takesOf(o.op).reads) });
     const r = o.read;
     if (r === undefined) continue;
-    provenanceLines(reply, r.n, r.op, r.prov, call.agent.definition);
+    const rawGiven = isRecord(list[idx]) ? (list[idx] as JsonObject) : {};
+    const { kind: impKind, box: impBox } = provenanceLines(reply, call, r.n, r.op, rawGiven, r.prov, call.agent.definition);
+    const byKey = call.agent.plays !== undefined ? `character:${call.agent.plays}` : call.agent.definition;
+    const whoName = sessionDisplayName({ key: byKey, definition: call.agent.definition, plays: call.agent.plays ?? null });
     if (r.op === OVERLAY) {
       const ov = r as PlannedOverlay;
       const done = written.get(ov.n);
+      if (ov.prov?.source?.from === "improvised" && done !== undefined && call.deps.improvise !== undefined) {
+        await call.deps.improvise.record({
+          user: call.scope.user,
+          chat: call.scope.chat,
+          turn: call.scope.turn ?? "",
+          id: done.change,
+          changeIds: [done.change],
+          op: ov.op,
+          lane: STORY_LANE,
+          kind: impKind,
+          box: impBox,
+          what: ov.note,
+          who: whoName,
+          byKey,
+          near: null,
+          target: { kind: "overlay", entry: ov.entry, note: ov.note },
+        });
+      }
       operations.push({ n: ov.n, op: ov.op, entry: ov.entry, wrote: { text: ov.note }, ...(ov.prov !== undefined ? provenanceData(ov.prov) : {}), ...(done !== undefined ? { written: { overlay: done.change, entry: ov.entry, note: ov.note } } : { recorded: false }) });
       // The entry is named as the lore lane knows it, which may be another id than the call's.
       receipt.push({ n: ov.n, op: ov.op, entry: ov.entry, ...(done !== undefined ? { overlay: done.change } : { recorded: false }) });
@@ -663,11 +697,37 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
     const item = row?.item == null ? undefined : after.items.get(row.item);
     for (const report of p.reports) reply.report(report.line, report.fields);
     let nearPayload: JsonObject | undefined;
-    const rawGiven = isRecord(list[idx]) ? (list[idx] as JsonObject) : null;
-    if (rawGiven !== null && isStoryMakingOp(p.op, rawGiven)) {
-      const res = await runStoryNear(call, p.op, rawGiven, preState, placeRef);
-      const rendered = renderNear(reply, call.lines, res, { n: p.n, op: p.op, nearOnly: false });
-      if (res.stands.length > 0 || res.bears.length > 0 || res.loreUnindexed === true) nearPayload = rendered;
+    let nearRes: NearResult | undefined;
+    if (isRecord(list[idx]) && isStoryMakingOp(p.op, rawGiven)) {
+      nearRes = await runStoryNear(call, p.op, rawGiven, preState, placeRef);
+      const rendered = renderNear(reply, call.lines, nearRes, { n: p.n, op: p.op, nearOnly: false });
+      if (nearRes.stands.length > 0 || nearRes.bears.length > 0 || nearRes.loreUnindexed === true) nearPayload = rendered;
+    }
+    if (p.prov?.source?.from === "improvised" && row !== undefined && row.item !== null && call.deps.improvise !== undefined) {
+      const what =
+        typeof p.value.text === "string" && p.value.text.trim() !== ""
+          ? p.value.text.trim()
+          : typeof p.value.title === "string" && p.value.title.trim() !== ""
+            ? p.value.title.trim()
+            : typeof p.value.who === "string" && p.value.who.trim() !== ""
+              ? `${p.op}: ${p.value.who.trim()}`
+              : row.item;
+      await call.deps.improvise.record({
+        user: call.scope.user,
+        chat: call.scope.chat,
+        turn: call.scope.turn ?? "",
+        id: row.change,
+        changeIds: [row.change],
+        op: p.op,
+        lane: STORY_LANE,
+        kind: impKind,
+        box: impBox,
+        what,
+        who: whoName,
+        byKey,
+        near: summarizeNear(nearRes),
+        target: { kind: "story", part: p.part, item: row.item },
+      });
     }
     operations.push({ n: p.n, op: p.op, id: row?.item ?? null, wrote: valueView(after, p.value, reading.clock), ...(p.prov !== undefined ? provenanceData(p.prov) : {}), ...(nearPayload !== undefined ? { near: nearPayload } : {}), now: item === undefined ? null : itemView(after, item, reading.clock, spans) });
     receipt.push({ n: p.n, op: p.op, id: row?.item ?? null });

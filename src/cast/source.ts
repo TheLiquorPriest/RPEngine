@@ -6,9 +6,11 @@
 // said, never refused.
 
 import type { JsonObject } from "rp-harness/contract";
+import { improviseBoxFlags } from "../iface/improvise";
 import type { Reply } from "../iface/kit";
 import { emitImprovisedLine, type Provenance, provenanceLeniently, type Stamp, stampOf } from "../iface/source";
 import { textOf } from "../iface/texts";
+import type { ImproviseBoxes, ImproviseKind } from "../shared/improvise";
 import type { CastCall } from "./kit";
 import type { ItemRead } from "./update";
 
@@ -49,10 +51,17 @@ export const sourceShown = (write: { stamp?: Stamp } | undefined): string | null
 /** What a write carries to the store: its item's provenance as a change keeps it; none where the writer's own stands. */
 export const stampOn = (prov: Provenance | undefined): { stamp?: Stamp } => (prov === undefined ? {} : { stamp: stampOf(prov) });
 
-/** The lines the provenance of each item written carries into the answer: emits `improvised` when recorded as improvised. */
-export function sourceLines(reply: Reply, items: readonly ItemRead[], by?: string): void {
+/** The lines the provenance of each item written carries into the answer: emits `improvised` when recorded as improvised (with `raised`/`asked` flags when set by `boxes`). */
+export function sourceLines(
+  reply: Reply,
+  items: readonly ItemRead[],
+  by?: string,
+  opts?: { boxes?: ImproviseBoxes; kindOf?: (item: ItemRead) => ImproviseKind | null },
+): void {
   for (const it of items) {
     if (it.prov === undefined || it.fatal.length > 0) continue;
-    emitImprovisedLine(reply, it.n, it.op ?? "", it.prov, by);
+    const kind = opts?.kindOf?.(it) ?? null;
+    const flags = improviseBoxFlags(opts?.boxes, kind);
+    emitImprovisedLine(reply, it.n, it.op ?? "", it.prov, by, { raised: flags.raised, asked: flags.asked });
   }
 }
