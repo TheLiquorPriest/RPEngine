@@ -1,6 +1,7 @@
 // Numbers, times, counts and the tree's levels as the pages say them.
 
-import type { LayerLevel, LimitHit, Usage } from "../shared/api";
+import type { CostBreakdown, LayerLevel, LimitHit, Usage } from "../shared/api";
+import { cachedCostOf, uncachedCostOf } from "../shared/usage-sum";
 
 /** The levels of the agents' tree, as the Files and Settings pages name them. */
 export const LEVEL_WORDS: Readonly<Record<LayerLevel, string>> = { shipped: "Shipped", global: "Yours", character: "This character's", chat: "This chat's" };
@@ -60,6 +61,64 @@ export function tokenWords(usage: Usage): string {
   const cached = usage.cacheRead > 0 ? ` (${num(usage.cacheRead)} cached)` : "";
   const reasoning = usage.reasoning !== undefined && usage.reasoning > 0 ? ` (${num(usage.reasoning)} reasoning)` : "";
   return `${num(usage.input)} in${cached} · ${num(usage.output)} out${reasoning}`;
+}
+
+/** Formats a USD money amount cleanly, never collapsing small positive spend to `$0.00`. Caller must only pass known prices. */
+export function usd(amount: number): string {
+  if (!Number.isFinite(amount)) return "—";
+  if (amount < 0) return `-${usd(-amount)}`;
+  if (amount === 0) return "$0.00";
+  if (amount >= 10) return `$${amount.toFixed(2)}`;
+  const raw = amount >= 0.01 ? amount.toFixed(4) : amount.toFixed(6);
+  const minDec = amount >= 0.01 ? 2 : 4;
+  const [whole, frac = ""] = raw.split(".");
+  let trimmed = frac.replace(/0+$/, "");
+  if (trimmed.length < minDec) trimmed = frac.slice(0, minDec);
+  return `$${whole}.${trimmed}`;
+}
+
+/** Summarizes `Usage`'s dollar cost, cached/uncached split, and provider-billed/reckoned/unpriced/pre-build status. Never renders `$0.00` for unrecorded or unpriced calls. */
+export function usageCostWords(usage: Usage, options?: { preBuild?: boolean; cutShort?: boolean }): string {
+  const { cost } = usage;
+  if (cost === undefined) {
+    if (options?.preBuild) return "Pre-build (cost not recorded)";
+    if (usage.calls === 0) return "—";
+    return "Unpriced (cost not recorded)";
+  }
+  const atLeast = options?.cutShort ? "at least " : "";
+  const uncached = uncachedCostOf(cost);
+  const cached = cachedCostOf(cost);
+  const provenance =
+    cost.totalFromProvider === true
+      ? "provider-billed"
+      : cost.billed !== undefined && cost.billed > 0
+        ? `${num(cost.billed)} of ${num(usage.calls)} provider-billed`
+        : "reckoned";
+  const excl = cost.unpriced !== undefined && cost.unpriced > 0 ? `, excl. ${counted(cost.unpriced, "unpriced call")}` : "";
+  return `${atLeast}${usd(cost.total)} (uncached ${usd(uncached)}, cached ${usd(cached)} · ${provenance}${excl})`;
+}
+
+/** Summarizes a `CostBreakdown`, keeping cached/uncached, billed/reckoned, unpriced, pre-build, and cut-short apart. */
+export function breakdownCostWords(cost: CostBreakdown): string {
+  if (cost.total === null) {
+    if (cost.preBuildCalls > 0 && cost.unpricedCalls > 0) return "Pre-build & unpriced (cost not recorded)";
+    if (cost.preBuildCalls > 0) return "Pre-build (cost not recorded)";
+    if (cost.unpricedCalls > 0) return "Unpriced model (no cost recorded)";
+    return "—";
+  }
+  const atLeast = cost.cutShortCalls > 0 ? "at least " : "";
+  const split = `uncached ${usd(cost.uncached ?? 0)}, cached ${usd(cost.cached ?? 0)}`;
+  const source =
+    cost.billed.calls > 0 && cost.reckoned.calls > 0
+      ? ` · provider-billed ${usd(cost.billed.total)} (${counted(cost.billed.calls, "call")}), reckoned ${usd(cost.reckoned.total)} (${counted(cost.reckoned.calls, "call")})`
+      : cost.billed.calls > 0
+        ? " · provider-billed"
+        : " · reckoned";
+  const notes: string[] = [];
+  if (cost.unpricedCalls > 0) notes.push(counted(cost.unpricedCalls, "unpriced call"));
+  if (cost.preBuildCalls > 0) notes.push(counted(cost.preBuildCalls, "pre-build call"));
+  const excl = notes.length === 0 ? "" : ` (excl. ${notes.join(", ")})`;
+  return `${atLeast}${usd(cost.total)} (${split}${source})${excl}`;
 }
 
 const LIMIT_OF: Readonly<Record<LimitHit["limit"], string>> = {

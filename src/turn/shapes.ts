@@ -76,7 +76,8 @@ const rowFields = {
   status: field(runState, "Running while a run of it goes on; else how its reply's run ended (its latest run that is not a Settle now run, which writes nothing to the chat and is listed among its runs with its own end)."),
   marks: field(shape.list(turnMark), "Its marks, in the order they were set; none for a turn that carries none."),
   timings: moments,
-  usage: field(usage, "Every agent of its runs together: model calls and tokens. The jobs it started are not among them: each has its own."),
+  usage: field(usage, "Every agent of its runs together: model calls, tokens, and money spent. The jobs it started are not among them: each has its own."),
+  preBuildUsage: opt(shape.literal(true), "True when any of the turn's runs carries a pre-build usage row recorded before money was stored."),
   jobs: field(shape.list(jobRow), "The jobs its runs started, the first started first, each by its row as a list of jobs shows it, with what it spent as RPH counts it; none for a turn that started none, or whose jobs' records are no longer kept."),
   weighted: field(
     nullable(shape.object({ runs: field(N, "Its own runs' calls together."), jobs: field(shape.record(N), "Each of its jobs whose calls are kept, by the job's id.") })),
@@ -114,7 +115,8 @@ const turnRunRow = shape.named(
     status: runState,
     error: field(nullable(replyError), "Why the reply failed, when it did."),
     timings: moments,
-    usage: field(usage, "What this run alone spent: model calls and tokens."),
+    usage: field(usage, "What this run alone spent: model calls, tokens, and money."),
+    preBuildUsage: opt(shape.literal(true), "True when this run's usage row was recorded before money was stored."),
   }),
 );
 
@@ -152,6 +154,7 @@ const runShown = shape.named(
     intentRecord: field(nullable(T), "A continue's own intent record, kept with its run, never over the intent record of the turn it extended (the turn's `intent`). Null for any other run, whose intent record is its turn's."),
     timings: moments,
     usage,
+    preBuildUsage: opt(shape.literal(true), "True when this run's usage row was recorded before money was stored."),
     reply: field(replySoFar, "What this run sent to the chat."),
     saved: field(nullable(T), "What Lumiverse saved for it where that is not what was released (beyond the prefill in front and a continue's join): the saved text whole, beside `reply`; null where it is the same, or nothing is saved yet."),
     error: field(nullable(replyError), "Why the reply failed, when it did."),

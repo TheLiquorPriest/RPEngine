@@ -18,7 +18,7 @@ import { type UiApp, useApp } from "../app";
 import { Badge, Banner, Button, Row, Section } from "../../frontend/components";
 import type { RpeClient } from "../client";
 import { Written } from "../markdown";
-import { counted, errorWords, limitCount, limitName, num, tokenWords, when } from "../words";
+import { counted, errorWords, limitCount, limitName, num, tokenWords, usageCostWords, when } from "../words";
 import { numberWords } from "./settings/model";
 import { useSettingView } from "./settings/names";
 import { JOB_STATE_WORDS } from "./jobs";
@@ -247,7 +247,7 @@ function JobLine(props: { job: BootstrapJobShown }) {
       </div>
       <span class="rpe-meta">
         Relive: {job.relive ?? "as the skill decides"} · asks you at {num(job.tokenLimit)} tokens sent and written
-        {view === null ? "" : ` · started ${when(view.started)}${view.ended === undefined ? "" : `, ended ${when(view.ended)}`} · ${tokenWords(view.usage)}`}
+        {view === null ? "" : ` · started ${when(view.started)}${view.ended === undefined ? "" : `, ended ${when(view.ended)}`} · ${tokenWords(view.usage)}${view.usage.calls > 0 || view.usage.cost !== undefined ? ` · ${usageCostWords(view.usage)}` : ""}`}
       </span>
       {view?.limit === undefined ? null : (
         <span class="rpe-meta">
@@ -375,7 +375,7 @@ export function QuestionView(props: { question: BootstrapQuestion; chat: string;
     <div class="lre-stack" data-question={q.job}>
       <Banner tone="warn" icon="alert" title={`Job ${q.job} reached its limit and waits for your word`}>
         <span>
-          It asked at {num(q.at)} tokens, having counted {num(q.tokens)} (tokens sent and written by all its agents, a cached token as {q.cachedWeight} of one). Spent: {tokenWords(q.usage)}.
+          It asked at {num(q.at)} tokens, having counted {num(q.tokens)} (tokens sent and written by all its agents, a cached token as {q.cachedWeight} of one). Spent: {tokenWords(q.usage)}{q.usage.calls > 0 || q.usage.cost !== undefined ? ` · ${usageCostWords(q.usage)}` : ""}.
         </span>
       </Banner>
       {q.wrote === null ? null : <Written text={q.wrote} />}

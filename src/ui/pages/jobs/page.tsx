@@ -10,7 +10,7 @@ import { Badge, Banner, Button, Empty, PageHeader } from "../../../frontend/comp
 import { walk } from "../../client";
 import { useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
-import { counted, tokenWords, when } from "../../words";
+import { counted, tokenWords, usageCostWords, when } from "../../words";
 import { BootstrapPart } from "./bootstrap";
 import { BootstrapMark, briefLine, isBootstrapJob } from "./bootstrap-mark";
 import { JobOpen } from "./open";
@@ -42,6 +42,7 @@ function JobLine(props: { job: JobRow; open: boolean; withChat: boolean; onOpen(
             <span class="lre-listrow-title">{job.agent}</span>
             <span class="lre-listrow-sub">
               {briefLine(job, briefChars)} · {when(job.started)} · {counted(job.usage.calls, "call")} · {tokenWords(job.usage)}
+              {job.usage.calls > 0 || job.usage.cost !== undefined ? ` · ${usageCostWords(job.usage)}` : ""}
               {props.withChat && chatOfJob(job) !== null ? ` · chat ${chatOfJob(job)}` : ""}
             </span>
           </span>

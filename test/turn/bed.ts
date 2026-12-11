@@ -84,6 +84,8 @@ export interface TurnBedOptions {
   areas?: (composition: Composition) => readonly Area[];
   /** The scripted model's context window in tokens: 64,000 when not given. */
   contextWindow?: number;
+  /** The scripted model's prices in USD per million tokens, forwarded to `scriptedModel` so RPH prices each call. */
+  cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
   /** What the agents run on: the one scripted model (the default), or RPH's own model layer, on the connections made through RPE's routes. */
   models?: "scripted" | "layer";
   /** The RPE the bed starts first runs as a build before RPH's seat did, keeping each session in its file; every RPE started after a restart runs on the seat. */
@@ -158,7 +160,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
     const off = options.off ?? [];
     await writeFile(paths.globalConfig, `stack: { off: [${off.join(", ")}] }\n${options.global ?? ""}`, "utf8");
 
-    const model = scriptedModel(options.answers, { contextWindow: options.contextWindow ?? 64_000, maxTokens: 4_000 });
+    const model = scriptedModel(options.answers, { contextWindow: options.contextWindow ?? 64_000, maxTokens: 4_000, ...(options.cost !== undefined ? { cost: options.cost } : {}) });
     const logged: Logged[] = [];
     const config = configOf({ port: 0, lumiverse: { url: server.base, user: USER, database: db.path, connection: CONNECTION } }, {}, "the test's config");
     // What the harness is told of turns that left the path, and what it is asked to answer, recorded on the way to it.

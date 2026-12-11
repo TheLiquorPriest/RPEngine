@@ -450,6 +450,20 @@ export interface CallShown {
   /** Tokens written, reasoning among them. */
   output: number;
   reasoning: number | null;
+  /** Tokens of pictures drawn among `output`. */
+  imageOutput: number;
+  /** What this call cost in US dollars; null when unpriced or kept before money was recorded (`costKnown: false`). */
+  cost: UsageCost | null;
+  /** False when kept before RPE recorded money (`4.97`); true otherwise (even if the model was unpriced). */
+  costKnown: boolean;
+  /** Provider-scaled request parts with per-part cache and dollar share (`call_ended.parts`); null when unrecorded. */
+  partsSpent: PartSpend[] | null;
+  /** Dollar share attributed to the model's answer (`call_ended.answerCost`); null when unrecorded. */
+  answerCost: number | null;
+  /** True when stopped before finishing cleanly, so cost/tokens are 'at least'. */
+  cutShort: boolean;
+  /** Harness estimate when provider reported no usage. */
+  estimated: { calls: number; input: number; output: number } | null;
   /** What it weighs: its tokens as one figure, by the weights of its connection as the settings stood when this was read. */
   weighted: number;
   /** Its request by part; null for a call of a turn played before RPH told them, whose row carries its totals alone. */
@@ -461,7 +475,7 @@ export interface CallShown {
   error: string | null;
 }
 
-/** What a set of model calls spent together: how many; the tokens sent, those read from the provider's cache and written to it among them; of those, the tokens read from the cache and the tokens written to it, and of the written ones those of the calls that asked the cache's long lifetime; the tokens the model wrote, its reasoning among them; and its reasoning, where the provider reported it. No figure adds a cached token twice: input already holds them. And the same as one weighted figure. */
+/** What a set of model calls spent together: calls, tokens (with reasoning and image output), the weighted figure, and the dollar cost breakdown. */
 export interface CallsSpent {
   calls: number;
   input: number;
@@ -470,8 +484,10 @@ export interface CallsSpent {
   cacheWriteLong: number;
   output: number;
   reasoning: number;
+  imageOutput: number;
   /** The weighted figure, a whole number: each token sent fresh counted 1, and each read from the cache, written to it (at its long lifetime, or not) and written by the model counted by its weight, each call by the weights of its connection as the settings stood when this was read. Tokens weighed, never money. */
   weighted: number;
+  cost: CostBreakdown;
 }
 
 /** One change of a turn on its card: its id, its operation, the change in words (as the GM view words it), whether it applied, who decided it, where it came from, how sure it is, its value as written, its reports as codes and each in the engine's answers' words, its undo (the operations undoing it would record, what would be left as report codes and, each part one sentence, in the play answers' words: its kind, what it was done to and why it stays; and one sentence of what the undo does) and the changes that already undid it. */
@@ -981,6 +997,23 @@ export interface ConsentGrant {
   bounds?: string;
   /** The gap check it rests on; absent when none was cited. */
   gapCheck?: string;
+}
+
+/** Dollar cost summary in US dollars across calls: total, uncached and cached sums, component breakdown, provider-billed vs price-reckoned sums, and unpriced, pre-build and cut-short call counts. */
+export interface CostBreakdown {
+  total: number | null;
+  uncached: number | null;
+  cached: number | null;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  billed: { calls: number; total: number };
+  reckoned: { calls: number; total: number };
+  pricedCalls: number;
+  unpricedCalls: number;
+  preBuildCalls: number;
+  cutShortCalls: number;
 }
 
 /** Where a key of an agent's definition is set: its key, file, level, line, value, and any whole file that holds it back. */
@@ -3664,6 +3697,8 @@ export interface RunShown {
   intentRecord: string | null;
   timings: TurnMoments;
   usage: Usage;
+  /** True when this run's usage row was recorded before money was stored. */
+  preBuildUsage?: true;
   /** What this run sent to the chat. */
   reply: ReplySoFar;
   /** What Lumiverse saved for it where that is not what was released (beyond the prefill in front and a continue's join): the saved text whole, beside `reply`; null where it is the same, or nothing is saved yet. */
@@ -5046,8 +5081,10 @@ export interface TurnReply {
   /** Its marks, in the order they were set; none for a turn that carries none. */
   marks: TurnMark[];
   timings: TurnMoments;
-  /** Every agent of its runs together: model calls and tokens. The jobs it started are not among them: each has its own. */
+  /** Every agent of its runs together: model calls, tokens, and money spent. The jobs it started are not among them: each has its own. */
   usage: Usage;
+  /** True when any of the turn's runs carries a pre-build usage row recorded before money was stored. */
+  preBuildUsage?: true;
   /** The jobs its runs started, the first started first, each by its row as a list of jobs shows it, with what it spent as RPH counts it; none for a turn that started none, or whose jobs' records are no longer kept. */
   jobs: JobRow[];
   /** What the kept rows of its calls weigh, whole numbers: each token sent fresh counted 1 and the rest by the weights the settings hold as this is read (`usage.weights.*`, a connection's own over them). Tokens weighed, never money. Null where no row of its calls is kept: a turn played before the rows were, and not read in. */
@@ -5105,8 +5142,10 @@ export interface TurnRow {
   /** Its marks, in the order they were set; none for a turn that carries none. */
   marks: TurnMark[];
   timings: TurnMoments;
-  /** Every agent of its runs together: model calls and tokens. The jobs it started are not among them: each has its own. */
+  /** Every agent of its runs together: model calls, tokens, and money spent. The jobs it started are not among them: each has its own. */
   usage: Usage;
+  /** True when any of the turn's runs carries a pre-build usage row recorded before money was stored. */
+  preBuildUsage?: true;
   /** The jobs its runs started, the first started first, each by its row as a list of jobs shows it, with what it spent as RPH counts it; none for a turn that started none, or whose jobs' records are no longer kept. */
   jobs: JobRow[];
   /** What the kept rows of its calls weigh, whole numbers: each token sent fresh counted 1 and the rest by the weights the settings hold as this is read (`usage.weights.*`, a connection's own over them). Tokens weighed, never money. Null where no row of its calls is kept: a turn played before the rows were, and not read in. */
@@ -5127,8 +5166,10 @@ export interface TurnRunRow {
   /** Why the reply failed, when it did. */
   error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume" | "closed"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
   timings: TurnMoments;
-  /** What this run alone spent: model calls and tokens. */
+  /** What this run alone spent: model calls, tokens, and money. */
   usage: Usage;
+  /** True when this run's usage row was recorded before money was stored. */
+  preBuildUsage?: true;
 }
 
 /** What he says to the Author while the turn runs: it reaches the lead at its next model call, as his words. */
@@ -5247,16 +5288,20 @@ export interface UsageReply {
   total: CallsSpent;
   /** How many of its calls carry their request by part: the sums by part are of those alone. A call of a turn read in from a trace kept before RPH told the parts carries none. */
   withParts: number;
+  /** Total dollar share attributed to model answers across calls in the span. */
+  answerCost: { total: number | null; calls: number };
   /** By the agent definition that made the calls, the one that weighs most first. */
   byDefinition: { definition: string; spent: CallsSpent }[];
   /** By what the calls were for, the operation that weighs most first; null gathers the calls kept before RPH named it. */
   byOperation: ({ operation: AgentOperation | null; spent: CallsSpent })[];
-  /** By the part of the requests, and its name where it has one, the largest first: the calls that carried it, and its characters and its tokens by RPH's own estimate, added up over them. */
-  byPart: ({ part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number })[];
+  /** By the part of the requests, and its name where it has one, the largest first: calls, chars, estimated tokens, cached tokens, and dollar share where recorded. */
+  byPart: ({ part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number; cacheRead: number; cacheWrite: number; cost: number | null })[];
   /** By chat, the one that weighs most first; null gathers the jobs of no chat. */
   byChat: ({ chat: string | null; spent: CallsSpent })[];
   /** By the day each call began, as YYYY-MM-DD, the earliest first, counted in the offset asked. */
   byDay: { day: string; spent: CallsSpent }[];
+  /** Embeddings usage and cost for the user's current day (`UsageApi.day(user, 'embeddings')`), when available. */
+  embeddings: Usage | null;
   /** The weights every weighted figure here was worked out by. */
   weights: UsageWeightsShown;
   /** Where the rows of model calls are kept for a number of days alone (`usage.rowsKeptDays`): the setting and the days, so that a page can say that a reading in adds rows older than that, which the next turn's end removes. Null where they are kept for good. */

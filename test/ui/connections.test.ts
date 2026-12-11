@@ -7,6 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import { type ConnectionsAction, ConnectionsView, type ConnectionsViewProps, draftOf, filterProviders, limitsWords, SETTING_PREFIX, testConnection } from "../../src/ui/pages/connections/index";
+import { priceFieldsFor, priceOverrideOf, priceWords } from "../../src/ui/pages/connections/pricing";
 import { NO_SIGNIN, SignInPanel, signInCalls, signInSteps, signInWords } from "../../src/ui/pages/connections/signin";
 import type { ConnectionShown, ConnectionsShown, ProviderOffer, SaveConnection } from "../../src/shared/api";
 import { duration } from "../../src/ui/words";
@@ -424,5 +425,39 @@ describe("a connection that signs in", () => {
     expect(text).toContain("Its key is held and sent nowhere");
     expect(text).toContain("https://other.example/v1");
     expect(text).toContain("rpe allow Held");
+  });
+
+  test("each connection shows its model prices and provenance, saves and clears user price overrides, and includes no picture controls", () => {
+    expect(priceWords(null)).toBe("Price: not known (unpriced)");
+    expect(priceWords({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75, from: "pi" })).toBe("Price: input $3/M, output $15/M, cache read $0.3/M, cache write $3.75/M (built-in catalogue)");
+    expect(priceWords({ input: 1.5, output: 6, cacheRead: 0.15, cacheWrite: 1.875, from: "earlier" })).toContain("(earlier pi catalogue)");
+    expect(priceWords({ input: 2, output: 8, cacheRead: 0.2, cacheWrite: 2, from: "connection" })).toContain("(as its server reported)");
+    expect(priceWords({ input: 0.5, output: 2, cacheRead: 0, cacheWrite: 0, from: "user" })).toContain("(yours)");
+
+    const priced: ConnectionShown = {
+      ...KEYED,
+      limits: { "deepseek-v4-flash": { contextWindow: 64_000, cost: { input: 0.5, output: 2 } } },
+      limitsInForce: { contextWindow: { tokens: 64_000, from: "user" }, maxTokens: { tokens: 8_192, from: "pi" }, pictures: null, audio: null, video: null, cost: { input: 0.5, output: 2, cacheRead: 0.05, cacheWrite: 0.625, from: "user" }, asked: ["pictures"] },
+    };
+    const { text } = view({ list: { ...LIST, connections: [priced] } });
+    expect(text).toContain("Price: input $0.5/M, output $2/M, cache read $0.05/M, cache write $0.625/M (yours).");
+    expect(text).not.toContain("$0.00");
+
+    // Editing unrelated fields preserves existing user price override; changing price inputs updates it; clearing removes it.
+    expect(priceFieldsFor(priced, "deepseek-v4-flash")).toEqual({ costInput: "0.5", costOutput: "2", costCacheRead: "", costCacheWrite: "" });
+    expect(priceFieldsFor(priced, "other-model")).toEqual({ costInput: "", costOutput: "", costCacheRead: "", costCacheWrite: "" });
+
+    const savedWithPrice = draftOf(new Map([["provider", "deepseek"], ["name", "Flash"], ["auth", "key"], ["model", "deepseek-v4-flash"], ["contextWindow", "64000"], ["costInput", "1.25"], ["costOutput", "5"], ["costCacheRead", "0.125"], ["costCacheWrite", "1.5"]]), priced);
+    expect(savedWithPrice.connection.limits?.["deepseek-v4-flash"]?.cost).toEqual({ input: 1.25, output: 5, cacheRead: 0.125, cacheWrite: 1.5 });
+
+    const cleared = draftOf(new Map([["provider", "deepseek"], ["name", "Flash"], ["auth", "key"], ["model", "deepseek-v4-flash"], ["contextWindow", "64000"], ["costInput", ""], ["costOutput", ""], ["costCacheRead", ""], ["costCacheWrite", ""]]), priced);
+    expect(cleared.connection.limits?.["deepseek-v4-flash"]?.cost).toBeUndefined();
+    expect(priceOverrideOf(new Map())).toBeUndefined();
+
+    // Form shows price-override inputs and no picture-drawing controls (`4.107`).
+    const formView = view({ action: { kind: "form", id: "c-flash" }, list: { ...LIST, connections: [priced] } });
+    expect(elements(formView.tree).some((e) => e.type === "input" && e.props.name === "costInput")).toBe(true);
+    expect(elements(formView.tree).some((e) => e.type === "button" && textOf(e.props.children) === "Clear price override")).toBe(true);
+    expect(formView.text).not.toMatch(/draws?\s+pictures|picture\s+size/i);
   });
 });

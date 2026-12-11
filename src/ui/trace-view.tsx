@@ -12,7 +12,7 @@ import { Badge, Disclosure, drawnOnChange, Pre, type Tone } from "../frontend/co
 import { type AgentNode, type AgentState, agentState, agentUsage, byOf, type CallStep, type EventOf, lanesOf, type NoteStep, type RunNode, runTotals, type SessionNode, type Step, stretchState, type ToolStep } from "./live-model";
 import { type NoticeLines, NO_NOTICES, noticeLine } from "./notice-words";
 import { JOB_STATE_WORDS, stoppedByWords } from "./pages/jobs/words";
-import { counted, duration, json, limitCount, limitName, num, tokenWords } from "./words";
+import { counted, duration, json, limitCount, limitName, num, tokenWords, usageCostWords } from "./words";
 
 export const TURN_KIND_WORDS: Readonly<Record<TurnRunKind, string>> = { new: "New reply", swipe: "Swipe", regenerate: "Regenerate", continue: "Continue", impersonate: "Impersonation", settle: "Settle run", resume: "Resume", revise: "Revision" };
 
@@ -302,7 +302,7 @@ export function RunHead(props: { run: RunNode; now: number; kind?: TurnRunKind }
         <span>{counted(totals.calls, "model call")}</span>
         <span>{counted(totals.tools, "tool call")}</span>
         <span>{counted(totals.rules, "rule fired", "rules fired")}</span>
-        <span class="lre-num">{tokenWords(totals.usage)}</span>
+        <span class="lre-num">{`${tokenWords(totals.usage)}${totals.usage.calls > 0 || totals.usage.cost !== undefined ? ` · ${usageCostWords(totals.usage)}` : ""}`}</span>
       </div>
       {kind === "settle" ? <p class="rpe-meta" data-settle>{SETTLE_WORDS}</p> : null}
       {failure === null ? null : <p class="lre-neg rpe-line">{failure}</p>}
@@ -464,6 +464,7 @@ export const AgentBox = drawnOnChange(
           <span class="rpe-meta lre-num">
             {counted(calls, "call")}
             {rules > 0 ? ` · ${counted(rules, "rule fired", "rules fired")}` : ""} · {tokenWords(usage)}
+            {usage.calls > 0 || usage.cost !== undefined ? ` · ${usageCostWords(usage)}` : ""}
           </span>
         </summary>
         <div class="rpe-agent-body">
@@ -558,7 +559,7 @@ function CallView(props: { step: CallStep; open: boolean; now: number }) {
             ? step.streamed.text === "" && step.streamed.thinking === ""
               ? ` · sent, no answer yet for ${duration(props.now - step.at)}`
               : ` · writing for ${duration(props.now - step.at)}`
-            : ` · ${duration(answer.ms)} · ${tokenWords(answer.usage)} · ${answer.stop}`}
+            : ` · ${duration(answer.ms)} · ${tokenWords(answer.usage)}${answer.usage.calls > 0 || answer.usage.cost !== undefined ? ` · ${usageCostWords(answer.usage, answer.cutShort ? { cutShort: true } : undefined)}` : ""} · ${answer.stop}`}
         </span>
       </div>
       {answer?.stop === "resending" || answer?.cutToFit === true ? (
@@ -882,7 +883,7 @@ export function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
       return <NoteHead icon="route" title={words} />;
     }
     case "agent_ended":
-      return <NoteHead icon="check" title={`Ended: ${AGENT_WORDS[event.status].words}${event.limit === undefined ? "" : ` (at its limit on ${limitName(event.limit)}: ${limitCount(event.limit)})`}, ${counted(event.usage.calls, "call")}, ${tokenWords(event.usage)}`} />;
+      return <NoteHead icon="check" title={`Ended: ${AGENT_WORDS[event.status].words}${event.limit === undefined ? "" : ` (at its limit on ${limitName(event.limit)}: ${limitCount(event.limit)})`}, ${counted(event.usage.calls, "call")}, ${tokenWords(event.usage)}${event.usage.calls > 0 || event.usage.cost !== undefined ? `, ${usageCostWords(event.usage)}` : ""}`} />;
     case "stretch_began":
       return <NoteHead icon="route" title={`Session ${event.stretch.key} began: ${stretchLineWords(event.stretch).replace(/^S/, "s")}`} />;
     case "spoke":
@@ -902,7 +903,7 @@ export function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
     case "window_changed":
       return <NoteHead icon="edit" title={windowChangedWords(event, byOf(record))} />;
     case "run_ended":
-      return <NoteHead icon="flag" title={`The run ended: ${STATUS_WORDS[event.outcome.status].words.toLowerCase()}, ${counted(event.outcome.usage.calls, "call")}, ${tokenWords(event.outcome.usage)}`} />;
+      return <NoteHead icon="flag" title={`The run ended: ${STATUS_WORDS[event.outcome.status].words.toLowerCase()}, ${counted(event.outcome.usage.calls, "call")}, ${tokenWords(event.outcome.usage)}${event.outcome.usage.calls > 0 || event.outcome.usage.cost !== undefined ? `, ${usageCostWords(event.outcome.usage)}` : ""}`} />;
     default:
       // A start whose step is missing here, or a kind this build does not know: drawn as it came.
       return (
