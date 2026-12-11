@@ -10,11 +10,15 @@
 
 import type { CallLane, JsonObject, JsonValue } from "rp-harness/contract";
 import { placeOfEntity } from "../engine/scope";
+import { PLACE_EVENT } from "../engine/places-in-play";
 import type { Rejection } from "../engine/registry";
+import { DRAFT_EVENT } from "../engine/world-draft";
 import { isRecord } from "../shared/json";
 import { normalizePositionalArg } from "../shared/moves";
+import { sessionDisplayName } from "../shared/session-name";
 import { prepareBases } from "../places/prepare";
-import { type Lane, PRECISIONS, STANDINGS, type StoreState } from "../store/types";
+import { type ChangeRow, type Lane, PRECISIONS, STANDINGS, STORE_OPS, type StoreState } from "../store/types";
+import { classifyWorldOp, improviseBoxFlags, type ImprovisedTarget, summarizeNear } from "./improvise";
 import { type Call, NUMBER, OBJECT, oneOf, Reply, TEXT, TEXTS, type ToolSpec, TRIAL_WRITE_ARG, WHOLE, YES_NO } from "./kit";
 import { isWorldMakingOp, isWorldNearLook, localNearSearch, type NearAsk, type NearResult, renderNear } from "./near";
 import { type OpContext, type OpDef, tellUnread, type Unread, WRITE_OPS_BY_NAME } from "./ops";
@@ -349,9 +353,67 @@ export function readCall(args: JsonObject, call: Call, reply: Reply): Asked[] | 
   return asked;
 }
 
-/** The lines an operation's provenance carries into the answer: emits `improvised` when recorded as improvised. */
-function provenanceLines(reply: Reply, a: Asked, by?: string): void {
-  emitImprovisedLine(reply, a.n, a.def.name, a.prov, by);
+/** The lines an operation's provenance carries into the answer: emits `improvised` (with `raised`/`asked` flags from the chat's box) when recorded as improvised. */
+function provenanceLines(reply: Reply, call: Call, a: Asked, by?: string): { kind: ReturnType<typeof classifyWorldOp>; box: ReturnType<typeof improviseBoxFlags>["box"] } {
+  const kind = classifyWorldOp(a.def.name, a.args);
+  const flags = improviseBoxFlags(call.deps.improvise?.boxes, kind);
+  emitImprovisedLine(reply, a.n, a.def.name, a.prov, by, { raised: flags.raised, asked: flags.asked });
+  return { kind, box: flags.box };
+}
+
+/** Derives target descriptor and display label for a recorded world improvised operation. */
+function worldImprovisedTarget(a: Asked, made: string | undefined, rows: readonly ChangeRow[]): { what: string; target: ImprovisedTarget } {
+  const str = (key: string): string | undefined => (typeof a.args[key] === "string" && a.args[key].trim() !== "" ? a.args[key].trim() : undefined);
+  for (const r of rows) {
+    const val = isRecord(r.value) ? (r.value as JsonObject) : null;
+    if (r.op === PLACE_EVENT && val !== null) {
+      const data = isRecord(val.data) ? (val.data as JsonObject) : val;
+      const pid = typeof data.place === "string" ? data.place : "";
+      const def = isRecord(data.def) ? (data.def as JsonObject) : null;
+      if (pid !== "") return { what: str("name") ?? (typeof def?.name === "string" ? def.name : pid), target: { kind: "place", place: pid } };
+    }
+    if (r.op === DRAFT_EVENT && val !== null) {
+      const data = isRecord(val.data) ? (val.data as JsonObject) : val;
+      const col = typeof data.collection === "string" ? data.collection : "";
+      const id = typeof data.id === "string" ? data.id : "";
+      const v = isRecord(data.value) ? (data.value as JsonObject) : null;
+      if (col === "places" && id !== "") return { what: str("name") ?? (typeof v?.name === "string" ? v.name : id), target: { kind: "place", place: id } };
+      if (col === "routes" && id !== "") {
+        const label = str("from") && str("to") ? `way from ${str("from")} to ${str("to")}` : id;
+        return { what: label, target: { kind: "route", route: id } };
+      }
+    }
+    if (r.op === "spawn" && val !== null) {
+      const ent = isRecord(val.entity) ? (val.entity as JsonObject) : val;
+      const eid = typeof ent.id === "string" ? ent.id : "";
+      if (eid !== "") return { what: str("name") ?? (typeof ent.name === "string" ? ent.name : eid), target: { kind: "entity", entity: eid } };
+    }
+    if (r.op === STORE_OPS.fact && val !== null) {
+      const factId = typeof val.id === "string" ? val.id : "";
+      const about = typeof val.about === "string" ? val.about : "";
+      const key = typeof val.key === "string" ? val.key : "";
+      const value = typeof val.value === "string" ? val.value : "";
+      if (factId !== "" && about !== "" && key !== "") {
+        return { what: `${key}: ${value}`, target: { kind: "fact", factId, about, key, value } };
+      }
+    }
+    if (r.op === "quest.open" && val !== null) {
+      const quest = typeof val.quest === "string" ? val.quest : "";
+      if (quest !== "") return { what: str("title") ?? (typeof val.name === "string" ? val.name : quest), target: { kind: "quest", quest } };
+    }
+  }
+  if (made !== undefined) {
+    if (a.def.name === "place" || a.def.name === "stage") {
+      return { what: str("name") ?? made, target: { kind: "place", place: made } };
+    }
+    return { what: str("name") ?? made, target: { kind: "entity", entity: made } };
+  }
+  if (a.def.name === "set_price") {
+    const asset = str("asset") ?? "price";
+    const price = typeof a.args.price === "number" ? a.args.price : undefined;
+    return { what: price !== undefined ? `${asset} (${price})` : asset, target: { kind: "price", asset, ...(price !== undefined ? { price } : {}) } };
+  }
+  return { what: str("name") ?? str("quest") ?? str("key") ?? a.def.name, target: { kind: "generic" } };
 }
 
 /**
@@ -552,12 +614,38 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
     }
     const why = held.get(a.n);
     if (why === undefined) {
-      provenanceLines(reply, a, stagedCall.agent.definition);
+      const { kind: impKind, box: impBox } = provenanceLines(reply, stagedCall, a, stagedCall.agent.definition);
+      let nearRes: NearResult | undefined;
       if (isWorldMakingOp(a.def.name, a.args)) {
-        const res = await runWorldNear(stagedCall, run.draft.base, a);
-        const near = renderNear(reply, stagedCall.lines, res, { n: a.n, op: a.def.name, nearOnly: false });
-        if (res.stands.length > 0 || res.bears.length > 0 || res.loreUnindexed === true) {
+        nearRes = await runWorldNear(stagedCall, run.draft.base, a);
+        const near = renderNear(reply, stagedCall.lines, nearRes, { n: a.n, op: a.def.name, nearOnly: false });
+        if (nearRes.stands.length > 0 || nearRes.bears.length > 0 || nearRes.loreUnindexed === true) {
           added.set(a.n, { ...(added.get(a.n) ?? {}), near });
+        }
+      }
+      if (a.prov.source?.from === "improvised" && stagedCall.deps.improvise !== undefined) {
+        const rec = run.draft.recorded.find((r) => r.n === a.n);
+        const rows = rec === undefined ? [] : rec.inputs.map((i) => done.rows[i]).filter((r): r is ChangeRow => r !== undefined && r.applied);
+        const primary = rows[0];
+        if (primary !== undefined) {
+          const { what, target } = worldImprovisedTarget(a, rec?.made, rows);
+          const byKey = stagedCall.agent.plays !== undefined ? `character:${stagedCall.agent.plays}` : stagedCall.agent.definition;
+          await stagedCall.deps.improvise.record({
+            user: stagedCall.scope.user,
+            chat: stagedCall.scope.chat,
+            turn: stagedCall.scope.turn ?? "",
+            id: primary.id,
+            changeIds: rows.map((r) => r.id),
+            op: a.def.name,
+            lane: a.lane,
+            kind: impKind,
+            box: impBox,
+            what,
+            who: sessionDisplayName({ key: byKey, definition: stagedCall.agent.definition, plays: stagedCall.agent.plays ?? null }),
+            byKey,
+            near: summarizeNear(nearRes),
+            target,
+          });
         }
       }
     } else {

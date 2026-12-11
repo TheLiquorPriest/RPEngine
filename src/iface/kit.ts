@@ -19,6 +19,7 @@ import type { Part } from "../store/words";
 import type { WorldStateSettings } from "../store/world-state";
 import type { WorldService } from "../worlds/service";
 import { type ReceiptKeeper, receiptOf } from "./receipt";
+import type { ImprovisePort } from "./improvise";
 import type { NearLookPort } from "./near";
 import type { BoundPerson } from "./reality";
 import { type Fields, type GuidanceFiles, type Lines, type ToolText, toolText } from "./texts";
@@ -248,6 +249,8 @@ export interface EngineDeps {
   recordSpot?: (user: string, turn: string, kind: "beat" | "table", key: string, spot: string, beat?: string | null) => Promise<void> | void;
   /** Four-source look before making (`near: true` and post-make near list across world, caller-visible lore, story, and chat; task 4.66 (a)). */
   nearLook?: NearLookPort;
+  /** The chat's improvising boxes and non-blocking improvised item recorder (`4.01-tasks.md` §4.67). */
+  improvise?: ImprovisePort;
 }
 
 // ---------------------------------------------------------------- answers

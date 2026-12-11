@@ -16,9 +16,11 @@
 import type { JsonObject } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
 import { NUMBER, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { improviseBoxFlags } from "../iface/improvise";
 import { textOf } from "../iface/texts";
 import { PROVENANCE_PROPERTIES, type Provenance, type Stamp } from "../iface/source";
 import { isRecord } from "../shared/json";
+import { sessionDisplayName } from "../shared/session-name";
 import { type CastCall, type CastClock, type CastSettings, type CastToolSpec, datedAt, readingOr } from "./kit";
 import { dimmedOf, memoriesNow, type MemoryNow, strongestFirst, touches, weightOf } from "./memory";
 import { type CastItem, type CastWrite, dreamItemId, writeCast } from "./record";
@@ -306,7 +308,7 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   if (inside.length > 0) reply.report("filed_inside", left.length > 0 ? { files: textOf(left) } : {});
   for (const it of items) leftOut(reply, it, MEMORY_READS.reads);
   for (const name of noFile) reply.report("own_no_file", { name, files: textOf(waiting.map(fileName)) });
-  sourceLines(reply, items, call.agent.definition);
+  sourceLines(reply, items, call.agent.definition, { boxes: call.deps.improvise?.boxes, kindOf: () => "past" });
   saidLeft(reply, call.settings, leaving);
   if (filing.length > 0) {
     reply.line("own_filed", { who: self.character.name, files: textOf(filing.map(fileName)), count: filing.length, ...(filing.length === 1 ? { one: true } : {}), ...(left.length > 0 ? { left: textOf(left) } : {}) });
@@ -314,6 +316,33 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   if (carry !== null) carriedLines(reply, self.character.name, carry);
   topLeft(call, reply, args, REMEMBER_TOP);
   const written = rows.slice(0, writes.length);
+  if (call.deps.improvise !== undefined) {
+    const flags = improviseBoxFlags(call.deps.improvise.boxes, "past");
+    const byKey = call.agent.plays !== undefined ? `character:${call.agent.plays}` : call.agent.definition;
+    for (const [writeIdx, n] of numbered) {
+      const it = items.find((x) => x.n === n);
+      const row = written[writeIdx];
+      const w = writes[writeIdx];
+      if (it?.prov?.source?.from !== "improvised" || row?.change === undefined || w === undefined) continue;
+      const what = typeof w.value.text === "string" && w.value.text.trim() !== "" ? w.value.text.trim() : typeof w.value.gist === "string" ? w.value.gist.trim() : row.item;
+      await call.deps.improvise.record({
+        user: call.scope.user,
+        chat: call.scope.chat,
+        turn: call.scope.turn ?? "",
+        id: row.change,
+        changeIds: [row.change],
+        op: "memory",
+        lane: CAST_LANE,
+        kind: "past",
+        box: flags.box,
+        what,
+        who: self.character.name || sessionDisplayName({ key: byKey, definition: call.agent.definition, plays: call.agent.plays ?? null }),
+        byKey,
+        near: null,
+        target: { kind: "cast", character: self.character.id, part: "memory", item: row.item },
+      });
+    }
+  }
   const shown = after(call, reply, self, new Map(written.map((r, i) => [r.item, writes[i]])));
   if (shown === null) return reply;
   return reply.data({ memories: shown }).receipt({ memories: written.flatMap((r, i) => (numbered.has(i) ? [{ n: numbered.get(i) ?? 0, id: r.item }] : [])) });

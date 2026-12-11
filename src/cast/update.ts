@@ -25,9 +25,11 @@ import type { CallLane, JsonObject, JsonValue } from "rp-harness/contract";
 import { readList } from "rp-harness/helpers";
 import type { ReadContext } from "../engine/registry";
 import { NUMBER, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { classifyCastOp, improviseBoxFlags, summarizeNear } from "../iface/improvise";
 import { clipLine, isCastMakingOp, isCastNearLook, localNearSearch, namesNear, NEAR_CAST_OPS, type NearAsk, type NearResult, nearTokens, renderNear } from "../iface/near";
 import { type Fields, type Lines, textOf } from "../iface/texts";
 import { isRecord } from "../shared/json";
+import { sessionDisplayName } from "../shared/session-name";
 import type { LedgerEvent } from "../shared/ledger";
 import { type FactId, HOLDING_BELIEFS, HOLDING_HOWS, type HoldingBelief, type HoldingHow } from "../shared/minds";
 import type { Lane } from "../store";
@@ -813,6 +815,7 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
     const target = u.writeTarget({ chat: scope.chat, turn, job });
     if (world.facts.length > 0) u.record(target, holdingChanges(world.facts, CAST_LANE, call.agent.id, job).map((c) => ({ ...c, ...LORE_STAMP })));
     const items = new Map<number, string>();
+    const changes = new Map<number, number>();
     // What filing a character's notes carries is written once a call, whatever names them twice.
     const carried = new Set<string>();
     for (const p of planned) {
@@ -830,14 +833,17 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
       } else if (p.part !== undefined) {
         const item = p.part === "casting" ? castingItemId(id) : p.part === "relationship" ? relationshipItemId(id, p.toward ?? (p.value.with as string)) : p.part === "away" ? awayItemId(id) : (p.item ?? null);
         const [row] = writeCast(store, writer, [{ character: id, part: p.part, item, value: p.value, ...stampOn(p.prov) }]);
-        if (row !== undefined) items.set(p.n, row.item);
+        if (row !== undefined) {
+          items.set(p.n, row.item);
+          if (row.change !== undefined) changes.set(p.n, row.change);
+        }
         // The world's person a character is: kept on the character, outside the turn, as a binding of a source is.
         if (p.person !== undefined) setPerson(db, user, id, p.person);
         const events = [...(p.holds?.events ?? []), ...(p.forgets?.flatMap((f) => f.events) ?? [])];
         if (events.length > 0) u.record(target, holdingChanges(events, CAST_LANE, call.agent.id, job).map((c) => ({ ...c, ...(stampOn(p.prov).stamp ?? {}) })));
       }
     }
-    return { ids, items };
+    return { ids, items, changes };
   }, call.tool);
 
   // One made here that no operation of the call casts is said to be in the cast now, not yet cast.
@@ -860,8 +866,10 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
       continue;
     }
     leftOut(reply, o, readsOf(o.op as Op).reads);
-    sourceLines(reply, [o], call.agent.definition);
     const p = o.planned;
+    const rawGiven = isRecord(list[idx]) ? (list[idx] as JsonObject) : null;
+    const impKind = p === undefined ? null : classifyCastOp(p.op, rawGiven ?? {}, { isNewCharacter: p.character.startsWith("new:") });
+    sourceLines(reply, [o], call.agent.definition, { boxes: call.deps.improvise?.boxes, kindOf: () => impKind });
     if (p === undefined) continue;
     const id = written.ids.get(p.character) ?? p.character;
     const who = whoView({ id, name: p.name });
@@ -901,15 +909,45 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
       const gone = p.forgets?.flatMap((f) => (f.events.length > 0 ? [f.fact] : [])) ?? [];
       if (gone.length > 0) done.lets_go = short.lets_go = gone;
     }
-    const rawGiven = isRecord(list[idx]) ? (list[idx] as JsonObject) : null;
+    let nearRes: NearResult | undefined;
     if (rawGiven !== null && isCastMakingOp(p.op, rawGiven)) {
       const rawRes = await runCastNear(call, p.op, rawGiven, preState, preChars, cast);
       // Exclude the target character itself from `stands` when updating or adding a record to an already-existing cast member.
-      const res: NearResult = p.character.startsWith("new:")
+      nearRes = p.character.startsWith("new:")
         ? rawRes
         : { ...rawRes, stands: rawRes.stands.filter((s) => !(s.in === "cast" && s.id === id)) };
-      const rendered = renderNear(reply, call.lines, res, { n: p.n, op: p.op, nearOnly: false });
-      if (res.stands.length > 0 || res.bears.length > 0 || res.loreUnindexed === true) done.near = rendered;
+      const rendered = renderNear(reply, call.lines, nearRes, { n: p.n, op: p.op, nearOnly: false });
+      if (nearRes.stands.length > 0 || nearRes.bears.length > 0 || nearRes.loreUnindexed === true) done.near = rendered;
+    }
+    if (p.prov?.source?.from === "improvised" && call.deps.improvise !== undefined) {
+      const changeId = written.changes.get(p.n);
+      const itemId = written.items.get(p.n);
+      if (changeId !== undefined && itemId !== undefined && p.part !== undefined) {
+        const flags = improviseBoxFlags(call.deps.improvise.boxes, impKind);
+        const byKey = call.agent.plays !== undefined ? `character:${call.agent.plays}` : call.agent.definition;
+        const what =
+          typeof p.value.text === "string" && p.value.text.trim() !== ""
+            ? p.value.text.trim()
+            : typeof p.value.line === "string" && p.value.line.trim() !== ""
+              ? `${p.name}: ${p.value.line.trim()}`
+              : p.name;
+        await call.deps.improvise.record({
+          user,
+          chat: scope.chat,
+          turn: turn ?? "",
+          id: changeId,
+          changeIds: [changeId],
+          op: p.op,
+          lane: CAST_LANE,
+          kind: impKind,
+          box: flags.box,
+          what,
+          who: sessionDisplayName({ key: byKey, definition: call.agent.definition, plays: call.agent.plays ?? null }),
+          byKey,
+          near: summarizeNear(nearRes),
+          target: { kind: "cast", character: id, part: p.part, item: itemId },
+        });
+      }
     }
     operations.push(done);
     receipt.push(short);

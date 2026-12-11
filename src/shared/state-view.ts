@@ -195,7 +195,9 @@ export type ChipKind =
   /** An agent turn's review card (INC2-SPEC C13): its changes that ask first, with Apply all and No (a pick through `lre.review`); at a gate the turn waits on it. */
   | "review"
   /** Next-message gate while an earlier turn's owed work is still being recorded (`turn.onNextMessage`, patch 4.01 §5.1): asks Wait or Go on with "Do this every time", or shows waiting state with Go on. */
-  | "next_message";
+  | "next_message"
+  /** Something improvised whose box is `asked` (`4.01-tasks.md` §4.67 (c), §5.1): non-blocking Accept / Mend / Strike under the reply while play goes on. */
+  | "improvised_ask";
 
 /**
  * A value a chip action asks for before it's sent, in its `lre.chip` payload: an amount in the
@@ -259,6 +261,9 @@ export function wholeFilesKvKey(kind: "waiting" | "accepted", chat: string): str
 
 /** The id a press on the next-message chip goes by (`lre.chip`, choice `wait` or `go on`): this, then the gate's id. */
 export const NEXT_MESSAGE_CHIP = "next-message:";
+
+/** The id a press on an improvised-asked chip goes by (`lre.chip`, choice `accept`, `mend`, or `strike`): this, then `<turn>:<id>`. */
+export const IMPROVISED_CHIP = "improvised:";
 
 /**
  * How a chip's choice is finished by a reply Lumiverse starts, which only a page can start; null

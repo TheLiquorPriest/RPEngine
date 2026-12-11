@@ -4,6 +4,8 @@
 // Headings appear in the exact order of §5.2, each shown only when it holds something.
 
 import type {
+  ImprovisedActionAsk,
+  LedgerImprovised,
   LedgerPiece,
   LedgerReplyPart,
   PieceTraceReply,
@@ -53,6 +55,15 @@ export interface LedgerTurnViewProps {
   settle?: { shown: SettleShown; running: boolean; onSettle(): void };
   halted?: Omit<HaltedOfferProps, "onOpenTurn">;
   onGoOn?(): void;
+  /** Called when the player presses Accept, Mend, or Strike on an improvised row (§4.67 (e), §5.2). */
+  onImprovised?(id: number, body: ImprovisedActionAsk): void;
+  /** Id of the improvised row currently submitting an action, if any. */
+  actingImprovised?: number | null;
+  /** Controlled inline mend state for an improvised row (lifted to `TurnPage` so `LedgerTurnView` stays hook-free). */
+  mendingImprovised?: { id: number; text: string } | null;
+  onStartMend?(id: number, initial: string): void;
+  onChangeMend?(text: string): void;
+  onCancelMend?(): void;
 }
 
 /** Looks up a display name and optional Cast sheet character id from the ledger's pre-resolved name table. */
@@ -259,6 +270,79 @@ function PersonLabel(props: { name: string; characterId?: string; onOpenCharacte
     );
   }
   return <strong>{name}</strong>;
+}
+
+/** One improvised row on the Turn page (`4.01-tasks.md` §5.2): "{what}, by {who}", "Near it: {near}", "Box: {box}", with Accept, Mend, Strike. */
+function ImprovisedRow(props: {
+  item: LedgerImprovised;
+  busy: boolean;
+  mending: { id: number; text: string } | null;
+  onAction?(id: number, body: ImprovisedActionAsk): void;
+  onStartMend?(id: number, initial: string): void;
+  onChangeMend?(text: string): void;
+  onCancelMend?(): void;
+}) {
+  const { item, busy, mending, onAction, onStartMend, onChangeMend, onCancelMend } = props;
+  const isMending = mending !== null && mending.id === item.id;
+  const draft = isMending ? mending.text : item.what;
+  const status = item.status ?? "open";
+  return (
+    <li class="rpe-entry" data-improvised-id={item.id} data-improvised-status={status}>
+      <div class="lre-inline rpe-wrap">
+        <p class="rpe-line">{`${item.what}, by ${item.who}`}</p>
+        {status !== "open" ? <Badge tone={status === "struck" ? "neg" : "pos"}>{status}</Badge> : null}
+      </div>
+      {item.near !== null && item.near !== "" ? <p class="rpe-meta">{`Near it: ${item.near}`}</p> : null}
+      {item.box !== null && item.box !== "" ? <p class="rpe-meta">{`Box: ${item.box}`}</p> : null}
+      {status === "open" ? (
+        <div class="lre-stack">
+          <div class="lre-inline rpe-wrap" data-improvised-presses={item.id}>
+            <Button size="sm" variant="primary" busy={busy} disabled={busy} onClick={() => onAction?.(item.id, { action: "accept" })}>
+              Accept
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => (isMending ? onCancelMend?.() : onStartMend?.(item.id, item.what))}
+            >
+              Mend
+            </Button>
+            <Button size="sm" variant="danger" busy={busy} disabled={busy} onClick={() => onAction?.(item.id, { action: "strike" })}>
+              Strike
+            </Button>
+          </div>
+          {isMending ? (
+            <form
+              class="lre-inline rpe-wrap"
+              data-improvised-mend-form={item.id}
+              onSubmit={(event) => {
+                event.preventDefault();
+                const text = draft.trim();
+                if (text === "") return;
+                onAction?.(item.id, { action: "mend", text });
+                onCancelMend?.();
+              }}
+            >
+              <input
+                type="text"
+                class="lre-input"
+                aria-label={`Mend ${item.what}`}
+                value={draft}
+                disabled={busy}
+                onInput={(event) => onChangeMend?.(event.currentTarget.value)}
+              />
+              <Button type="submit" size="sm" variant="primary" disabled={busy || draft.trim() === ""}>
+                Save
+              </Button>
+              <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => onCancelMend?.()}>
+                Cancel
+              </Button>
+            </form>
+          ) : null}
+        </div>
+      ) : null}
+    </li>
+  );
 }
 
 /** The 13 ordered headings of `4.01-tasks.md` §5.2, each shown only when it holds something. */
@@ -526,11 +610,16 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
         <Section id="improvised" title="Improvised">
           <ul class="rpe-plain lre-stack" data-improvised>
             {ledger.improvised.map((item) => (
-              <li key={item.id} class="rpe-entry" data-improvised-id={item.id}>
-                <p class="rpe-line">{`${item.what}, by ${item.who}`}</p>
-                {item.near !== null ? <p class="rpe-meta">{`Near it: ${item.near}`}</p> : null}
-                {item.box !== null ? <p class="rpe-meta">{`Box: ${item.box}`}</p> : null}
-              </li>
+              <ImprovisedRow
+                key={item.id}
+                item={item}
+                busy={props.actingImprovised === item.id}
+                mending={props.mendingImprovised ?? null}
+                onAction={props.onImprovised}
+                onStartMend={props.onStartMend}
+                onChangeMend={props.onChangeMend}
+                onCancelMend={props.onCancelMend}
+              />
             ))}
           </ul>
         </Section>

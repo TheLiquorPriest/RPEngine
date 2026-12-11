@@ -14,8 +14,10 @@
 import type { JsonObject } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
 import { NUMBER, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { classifyCastOp, improviseBoxFlags } from "../iface/improvise";
 import { PROVENANCE_PROPERTIES } from "../iface/source";
 import { isRecord } from "../shared/json";
+import { sessionDisplayName } from "../shared/session-name";
 import { type CastCall, type CastReading, type CastToolSpec, itemView, nearOf, readingOr } from "./kit";
 import { type CastRow, type CastWrite, type CastWriter, MIND_KINDS, RELATIONSHIP_DIMENSIONS, relationshipItemId, writeCast } from "./record";
 import { PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
@@ -46,7 +48,40 @@ async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items:
   if (items.some((it) => it.fatal.length > 0)) return refused(reply, items, () => reads);
   const rows: CastRow[] = await call.deps.writes.run(() => writeCast(call.deps.store, writer, writes), call.tool);
   for (const it of items) leftOut(reply, it, reads.reads);
-  sourceLines(reply, items, call.agent.definition);
+  const kindOf = (it: ItemRead) => {
+    const idx = items.indexOf(it);
+    const w = idx >= 0 ? writes[idx] : undefined;
+    return classifyCastOp(it.op ?? "", w?.value ?? {});
+  };
+  sourceLines(reply, items, call.agent.definition, { boxes: call.deps.improvise?.boxes, kindOf });
+  if (call.deps.improvise !== undefined) {
+    const byKey = call.agent.plays !== undefined ? `character:${call.agent.plays}` : call.agent.definition;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const row = rows[i];
+      const w = writes[i];
+      if (it?.prov?.source?.from !== "improvised" || row?.change === undefined || w === undefined) continue;
+      const impKind = classifyCastOp(it.op ?? "", w.value);
+      const flags = improviseBoxFlags(call.deps.improvise.boxes, impKind);
+      const what = typeof w.value.text === "string" && w.value.text.trim() !== "" ? w.value.text.trim() : row.item;
+      await call.deps.improvise.record({
+        user: call.scope.user,
+        chat: call.scope.chat,
+        turn: call.scope.turn ?? "",
+        id: row.change,
+        changeIds: [row.change],
+        op: it.op ?? w.part,
+        lane: CAST_LANE,
+        kind: impKind,
+        box: flags.box,
+        what,
+        who: sessionDisplayName({ key: byKey, definition: call.agent.definition, plays: call.agent.plays ?? null }),
+        byKey,
+        near: null,
+        target: { kind: "cast", character: w.character, part: w.part, item: row.item },
+      });
+    }
+  }
   const after = readingOr(call, reply);
   if (after === null) return reply;
   const sources = new Map(rows.map((r, i) => [r.item, sourceShown(writes[i])]));

@@ -9,7 +9,7 @@
 // turn it revises, with what he asked and what came of it (`revision.tsx`).
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CarriedTurnsReply, RevisionShown, SettleReply, StageTurn, TurnLiveState, TurnLoreRow, TurnReply, TurnRow, TurnUseReply, Usage } from "../../../shared/api";
+import type { CarriedTurnsReply, ImprovisedActionAsk, RevisionShown, SettleReply, StageTurn, TurnLiveState, TurnLoreRow, TurnReply, TurnRow, TurnUseReply, Usage } from "../../../shared/api";
 import type { RealitiesHeld } from "../../../shared/state-view";
 import { useApp, useNow } from "../../app";
 import { replyOf, type RpeClient, RpeError } from "../../client";
@@ -604,6 +604,8 @@ export function TurnPage(props: { chat: string; turn: string }) {
   const [stopping, setStopping] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [stoppingOwed, setStoppingOwed] = useState(false);
+  const [actingImprovised, setActingImprovised] = useState<number | null>(null);
+  const [mendingImprovised, setMendingImprovised] = useState<{ id: number; text: string } | null>(null);
   const [controlMessage, setControlMessage] = useState<string | null>(null);
   const notices = useNoticeLines(chat);
 
@@ -732,6 +734,25 @@ export function TurnPage(props: { chat: string; turn: string }) {
       );
   };
 
+  const actImprovised = (id: number, body: ImprovisedActionAsk): void => {
+    if (actingImprovised !== null) return;
+    setActingImprovised(id);
+    setControlMessage(null);
+    app.client
+      .call("POST /api/v1/chats/:chat/turns/:turn/improvised/:id", { chat, turn, id: String(id) }, { body })
+      .then(replyOf)
+      .then(
+        () => {
+          setActingImprovised(null);
+          setReads((n) => n + 1);
+        },
+        (error: unknown) => {
+          setActingImprovised(null);
+          setControlMessage(errorWords(error));
+        },
+      );
+  };
+
   const back = (): void => app.go({ page: "turns", chat });
   if (ledger === null) {
     return (
@@ -767,6 +788,12 @@ export function TurnPage(props: { chat: string; turn: string }) {
       onPause={() => pauseOrResume(false)}
       onResume={() => pauseOrResume(true)}
       onStopOwed={stopOwed}
+      onImprovised={actImprovised}
+      actingImprovised={actingImprovised}
+      mendingImprovised={mendingImprovised}
+      onStartMend={(id, initial) => setMendingImprovised({ id, text: initial })}
+      onChangeMend={(text) => setMendingImprovised((prev) => (prev === null ? null : { ...prev, text }))}
+      onCancelMend={() => setMendingImprovised(null)}
       stopping={stopping}
       pausing={pausing}
       stoppingOwed={stoppingOwed}

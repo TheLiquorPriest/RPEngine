@@ -67,6 +67,7 @@ const CHIP_ICON: Record<ChipKind, IconName> = {
   outline_gate: "list",
   review: "list",
   next_message: "hourglass",
+  improvised_ask: "sparkle",
   untracked: "info",
 };
 
@@ -122,7 +123,7 @@ export function MessageChips(props: { messageId: MessageId; clock: boolean }) {
         </span>
       ) : null}
       {done.length > 0 ? <Receipt chips={done} show={(chip) => show(chip, DefaultChip)} /> : null}
-      {chips.filter((chip) => chipRole(chip) === "decision").map((chip) => show(chip, chip.kind === "keep_report" ? KeepReportChip : chip.kind === "review" ? ReviewChip : chip.kind === "next_message" ? NextMessageChip : DecisionCard))}
+      {chips.filter((chip) => chipRole(chip) === "decision").map((chip) => show(chip, chip.kind === "keep_report" ? KeepReportChip : chip.kind === "review" ? ReviewChip : chip.kind === "next_message" ? NextMessageChip : chip.kind === "improvised_ask" ? ImprovisedAskChip : DecisionCard))}
       {offers.length > 0 ? <div class="lre-chat-offers">{offers.map((chip) => show(chip, OfferChip))}</div> : null}
     </div>
   );
@@ -474,6 +475,32 @@ function NextMessageChip(props: ChipProps) {
           </label>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** Non-blocking chip for something improvised whose box is `asked` (`4.01-tasks.md` §4.67 (c), §5.1). */
+export function ImprovisedAskChip(props: ChipProps) {
+  const { chip } = props;
+  const controls = useChipControls(chip, props.chatId);
+  return (
+    <div class={controls.busy ? "lre-chat-decision busy" : "lre-chat-decision"} data-kind={chip.kind} data-tone="warn" role="group" aria-label={chip.label}>
+      <div class="lre-chat-decision-head">
+        <Icon name={CHIP_ICON[chip.kind]} class="lre-chat-decision-icon" />
+        <div class="lre-chat-decision-text">
+          <strong class="lre-chat-decision-label">{chip.label}</strong>
+          {chip.detail ? <span class="lre-chat-decision-detail">{chip.detail}</span> : null}
+        </div>
+      </div>
+      {chip.actions.length > 0 ? (
+        <div class="lre-chat-actions">
+          {chip.actions.map((action) => (
+            <ActionButton key={action.id} action={action} controls={controls} />
+          ))}
+        </div>
+      ) : null}
+      {controls.form}
+      <span class="lre-chat-decision-detail">Play goes on meanwhile. It stands as improvised until you answer.</span>
     </div>
   );
 }

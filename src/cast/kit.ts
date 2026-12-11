@@ -13,6 +13,7 @@ import { placeOfEntity } from "../engine/scope";
 import { type AreaCall, type AreaSpec, type AreaWords, IFACE_DEFAULTS, type IfaceSettings, type LastUseKeeper, type Reply, type Writes } from "../iface/kit";
 import type { ReceiptKeeper } from "../iface/receipt";
 import type { NearLookPort } from "../iface/near";
+import type { ImprovisePort } from "../iface/improvise";
 import { nearestOf } from "../iface/reading";
 import { type GuidanceFiles, Lines } from "../iface/texts";
 import { clockRecorded, JoinedTurnError, type Store, StoreInputError, type UserStore } from "../store";
@@ -256,6 +257,8 @@ export interface CastDeps {
   now?: () => number;
   /** Four-source look before making (`near: true` and post-make near list across world, caller-visible lore, story, and chat; task 4.66 (a)). */
   nearLook?: NearLookPort;
+  /** The chat's improvising boxes and non-blocking improvised item recorder (`4.01-tasks.md` §4.67). */
+  improvise?: ImprovisePort;
 }
 
 /** How many near matches an answer lists, and how near a match must be. */

@@ -537,6 +537,21 @@ One turn of the chat that stopped before it finished, as the chat's list gives i
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `POST /api/v1/chats/:chat/turns/:turn/improvised/:id`
+
+Accepts, mends, or strikes an improvised item recorded during a turn (or from its chat chip): accept clears the improvised mark, mend updates its fields and clears the mark, and strike removes or drops the improvised record from state.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `turn`, `id` |
+| Query | none |
+| Body | [`ImprovisedActionAsk`](#improvisedactionask) |
+| Reply | [`ImprovisedActionReply`](#improvisedactionreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
 ### `GET /api/v1/chats/:chat/turns/:turn/ledger`
 
 One turn's structured ledger alone, with no trace embedded: message, outline from `turn.outlineWindow`, pieces tagged with the turn, deduplicated usage, inter-session speech, reply parts, beat hours and spots, owed items resolved against the chat's path, and promises read from the store.
@@ -8244,6 +8259,40 @@ export interface HousekeepingResultRow {
 }
 ```
 
+### `ImprovisedActionAsk`
+
+The player's action on an improvised item: accept (clear the improvised mark), mend (update its fields and accept), or strike (remove/drop it from state).
+
+```ts
+export interface ImprovisedActionAsk {
+  /** Which action to take on the improvised item. */
+  action: "accept" | "mend" | "strike";
+  /** Mended name (for an entity, place, or quest). */
+  name?: string;
+  /** Mended description (for an entity or place). */
+  description?: string;
+  /** Mended text or single-field replacement (from the chat chip or Turn page). */
+  text?: string;
+  /** Mended value (for a world fact). */
+  value?: string;
+  /** Additional mended fields to apply to the item. */
+  fields?: { [key: string]: JsonValue };
+}
+```
+
+### `ImprovisedActionReply`
+
+Outcome of Accept, Mend, or Strike on an improvised item.
+
+```ts
+export interface ImprovisedActionReply {
+  id: number;
+  action: "accept" | "mend" | "strike";
+  status: "accepted" | "mended" | "struck";
+  what: string;
+}
+```
+
 ### `InstallFact`
 
 One of the install's facts, which the command line sets and no page writes: its key in config.json, what it is, its value, and where it was given (config.json, the environment, or where the install put the data folder).
@@ -8737,7 +8786,7 @@ export interface LedgerHour {
 
 ### `LedgerImprovised`
 
-One improvised change recorded during a turn, with who made it, what stood near, and its box (ready for 4.67).
+One improvised change recorded during a turn, with who made it, what stood near, its box, its kind, and its review status (4.67).
 
 ```ts
 export interface LedgerImprovised {
@@ -8748,6 +8797,8 @@ export interface LedgerImprovised {
   who: string;
   near: string | null;
   box: string | null;
+  kind?: "detail" | "things" | "past" | "lore" | "commitments" | "facts" | null;
+  status?: "open" | "accepted" | "mended" | "struck";
 }
 ```
 

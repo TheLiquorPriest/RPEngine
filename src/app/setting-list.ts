@@ -307,6 +307,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   "briefing.sessionSinceTokens": ["What a session is given of what is new", "Story and characters"],
   "cast.newlyPerceivedTokens": ["What a session is given of what is new", "Story and characters"],
   "cast.mindTokens": ["What a session is given of what is new", "Story and characters"],
+  improvise: ["Improvising", "Story and characters"],
   offscreen: ["Off-screen life", "Story and characters"],
   places: ["Places", "Story and characters"],
   quests: ["Quests", "Story and characters"],

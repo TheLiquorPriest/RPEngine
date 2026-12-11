@@ -32,6 +32,7 @@ import { perceivedTurn } from "../cast/perceive";
 import { StoryRecord, untoldCommitments, type UntoldCommitment } from "../story/record";
 import { storyAt } from "../story/path";
 import { isRecord } from "../shared/json";
+import type { ImprovisedStatus, ImproviseKind } from "../shared/improvise";
 import { normalizeSourceKind } from "../shared/moves";
 import type { Store } from "../store";
 import type { Writes } from "./kv";
@@ -198,7 +199,7 @@ export interface LedgerTrial {
   draws: LedgerTrialDraw[];
 }
 
-/** One improvised change recorded during a turn (ready for 4.67 Accept/Mend/Strike). */
+/** One improvised change recorded during a turn (`4.67`: Accept / Mend / Strike). */
 export interface LedgerImprovised {
   id: number;
   op: string;
@@ -207,6 +208,8 @@ export interface LedgerImprovised {
   who: string;
   near: string | null;
   box: string | null;
+  kind?: ImproviseKind | null;
+  status?: ImprovisedStatus;
 }
 
 /** One line said by a lane to a person during the turn (`4.01-tasks.md` §5.2 "Said to each person"). */
@@ -2204,26 +2207,67 @@ export class TurnLedgerStore {
       }
     }
 
-    // Collect improvised writes recorded on this turn (`4.66` / `4.67` seam; reads store changes, zero trace).
+    // Collect improvised writes recorded on this turn (`4.66` / `4.67`; reads metadata in `turn_ledger_meta` plus store change fallback, zero trace).
     const improvised: LedgerImprovised[] = [];
+    const coveredChangeIds = new Set<number>();
+    for (const m of metaRows) {
+      if (m.kind !== "improvised") continue;
+      const parsed = parseJson<Record<string, unknown> | null>(m.value, null);
+      if (parsed === null || typeof parsed.id !== "number" || typeof parsed.what !== "string") continue;
+      coveredChangeIds.add(parsed.id);
+      if (Array.isArray(parsed.changeIds)) {
+        for (const cid of parsed.changeIds) if (typeof cid === "number") coveredChangeIds.add(cid);
+      }
+      const byKey = typeof parsed.byKey === "string" ? parsed.byKey : (typeof parsed.who === "string" ? parsed.who : "");
+      const whoEntry = byKey !== "" ? recordName(byKey) : null;
+      const who = (typeof parsed.who === "string" && parsed.who.trim() !== "" ? parsed.who : whoEntry?.displayName) || byKey;
+      const status =
+        parsed.status === "accepted" || parsed.status === "mended" || parsed.status === "struck" || parsed.status === "open"
+          ? (parsed.status as ImprovisedStatus)
+          : "open";
+      const kind =
+        parsed.kind === "detail" ||
+        parsed.kind === "things" ||
+        parsed.kind === "past" ||
+        parsed.kind === "lore" ||
+        parsed.kind === "commitments" ||
+        parsed.kind === "facts"
+          ? (parsed.kind as ImproviseKind)
+          : null;
+      improvised.push({
+        id: parsed.id,
+        op: typeof parsed.op === "string" ? parsed.op : "",
+        lane: typeof parsed.lane === "string" ? parsed.lane : "engine",
+        what: parsed.what,
+        who,
+        near: typeof parsed.near === "string" && parsed.near.trim() !== "" ? parsed.near : null,
+        box: typeof parsed.box === "string" && parsed.box.trim() !== "" ? parsed.box : null,
+        kind,
+        status,
+      });
+    }
     if (u.turn(turn) !== null) {
       for (const c of u.changes(turn)) {
         if (!c.applied || c.source === null) continue;
         if (normalizeSourceKind(c.source) !== "improvised") continue;
+        if (coveredChangeIds.has(c.id)) continue;
         const val = isRecord(c.value) ? c.value : null;
+        const ent = val !== null && isRecord(val.entity) ? val.entity : null;
         const what =
-          typeof val?.name === "string" && val.name.trim() !== ""
-            ? val.name.trim()
-            : typeof val?.text === "string" && val.text.trim() !== ""
-              ? trimCompact(val.text, 160)
-              : typeof val?.title === "string" && val.title.trim() !== ""
-                ? val.title.trim()
-                : `${c.op}`;
+          typeof ent?.name === "string" && ent.name.trim() !== ""
+            ? ent.name.trim()
+            : typeof val?.name === "string" && val.name.trim() !== ""
+              ? val.name.trim()
+              : typeof val?.text === "string" && val.text.trim() !== ""
+                ? trimCompact(val.text, 160)
+                : typeof val?.title === "string" && val.title.trim() !== ""
+                  ? val.title.trim()
+                  : `${c.op}`;
         const whoKey = c.by ?? c.lane;
         const whoEntry = recordName(whoKey);
         const near = typeof val?.near === "string" ? val.near : null;
         const box = typeof val?.box === "string" ? val.box : null;
-        improvised.push({ id: c.id, op: c.op, lane: c.lane, what, who: whoEntry.displayName || whoKey, near, box });
+        improvised.push({ id: c.id, op: c.op, lane: c.lane, what, who: whoEntry.displayName || whoKey, near, box, status: "open" });
       }
     }
 

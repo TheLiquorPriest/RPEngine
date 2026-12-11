@@ -84,6 +84,22 @@ import { STORY_DEFAULTS, STORY_SETTING_DEFS, STORY_SETTINGS_RETIRED, STORY_SO_FA
 import { STORY_SO_FAR_DEFAULTS, type StorySoFarSettings } from "../story/sofar";
 import { HIDE_BY, HIDE_DEFAULTS, type HideBy, type HideSettings } from "../story/hide/plan";
 import { WINDOW_DEFAULTS, type WindowSettings } from "../story/window";
+import {
+  IMPROVISE_COMMITMENTS_CHOICES,
+  IMPROVISE_DEFAULTS,
+  IMPROVISE_DETAIL_CHOICES,
+  IMPROVISE_FACTS_CHOICES,
+  IMPROVISE_LORE_CHOICES,
+  IMPROVISE_PAST_CHOICES,
+  IMPROVISE_THINGS_CHOICES,
+  type ImproviseBoxes,
+  type ImproviseCommitmentsBox,
+  type ImproviseDetailBox,
+  type ImproviseFactsBox,
+  type ImproviseLoreBox,
+  type ImprovisePastBox,
+  type ImproviseThingsBox,
+} from "../shared/improvise";
 import { sharedLevels } from "../tree";
 import type { UsageWeights, Weights } from "./usage";
 import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
@@ -224,6 +240,8 @@ export interface TurnSettings {
   /** How replies are marked on the default connection (`reply.form`, RPH setting), and any per-connection overrides. */
   replyForm: "tags" | "two-step";
   replyForms: Readonly<Record<string, "tags" | "two-step">>;
+  /** The six improvising boxes (`improvise.<kind>`, patch 4.01 §4.2, task 4.67): chat's value over user's over shipped. */
+  improvise: ImproviseBoxes;
 }
 
 /** Whose messages are the story: as Lumiverse has it, everyone's, or the replies alone (R-176). */
@@ -319,6 +337,7 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   wholeHoldSet: false,
   replyForm: "tags",
   replyForms: {},
+  improvise: IMPROVISE_DEFAULTS,
 });
 
 const CARRIES: readonly Carry[] = ["continuing", "records", "nothing"];
@@ -785,6 +804,60 @@ const DEFS = {
     about: "What a call of a tool outside RPE (the web, a command, an MCP server) does: go ahead (auto), wait for your word (confirm), or is refused (never).",
     effect: "turn",
   },
+  improviseDetail: {
+    key: "improvise.detail",
+    default: TURN_DEFAULTS.improvise.detail,
+    takes: { type: "oneOf", values: IMPROVISE_DETAIL_CHOICES },
+    perConnection: false,
+    name: "Improvising: passing detail",
+    about: "What has no name and nobody comes back to: the light, a gesture, a stranger passing. free: it is told, and nothing is recorded. marked: it is recorded as improvised, with who made it, and listed on the turn's page. asked: it is put to you before it stands. A place is never passing detail.",
+    effect: "turn",
+  },
+  improviseThings: {
+    key: "improvise.things",
+    default: TURN_DEFAULTS.improvise.things,
+    takes: { type: "oneOf", values: IMPROVISE_THINGS_CHOICES },
+    perConnection: false,
+    name: "Improvising: people, places and things",
+    about: "A person, a place or a way, a thing or a price that the lore, the story's record and the world do not hold. The look at all three comes first, whatever this is set to. marked: it is made, recorded as improvised with who made it, in force until you strike it, and listed on the turn's page. raised: marked, and said to the Co-writer, which weighs it before the reply goes out. asked: it is put to you under the reply; play goes on, and it stands as improvised and awaiting your word until you answer.",
+    effect: "turn",
+  },
+  improvisePast: {
+    key: "improvise.past",
+    default: TURN_DEFAULTS.improvise.past,
+    takes: { type: "oneOf", values: IMPROVISE_PAST_CHOICES },
+    perConnection: false,
+    name: "Improvising: a person's own past",
+    about: "What a person says of their own past that their record does not hold. marked: it is kept as theirs and recorded as improvised, and whoever leads the table raises it to the Co-writer where it is not small. raised: every such thing is raised. asked: it is put to you before it stands.",
+    effect: "turn",
+  },
+  improviseLore: {
+    key: "improvise.lore",
+    default: TURN_DEFAULTS.improvise.lore,
+    takes: { type: "oneOf", values: IMPROVISE_LORE_CHOICES },
+    perConnection: false,
+    name: "Improvising: what bears on the lore or the story's course",
+    about: "Something made up that bears on the lore or on where the story is going. raised: it is recorded as improvised and said to the Co-writer, which weighs it before the reply goes out and brings to the Author what bears on the story's course. marked: it is recorded and listed, and nobody weighs it. asked: it is put to you before it stands.",
+    effect: "turn",
+  },
+  improviseCommitments: {
+    key: "improvise.commitments",
+    default: TURN_DEFAULTS.improvise.commitments,
+    takes: { type: "oneOf", values: IMPROVISE_COMMITMENTS_CHOICES },
+    perConnection: false,
+    name: "Improvising: what a person takes on for later",
+    about: "A promise, a plan made with someone, a debt, an errand or a talk put off that reaches past the scene. raised: it is said to the Co-writer, which weighs it as a contract before the reply goes out: it stands, it is put back to the person to say now what they have to say, or it is let go. marked: it is kept as the person's plan and listed, and nobody weighs it. asked: it is put to you before it stands.",
+    effect: "turn",
+  },
+  improviseFacts: {
+    key: "improvise.facts",
+    default: TURN_DEFAULTS.improvise.facts,
+    takes: { type: "oneOf", values: IMPROVISE_FACTS_CHOICES },
+    perConnection: false,
+    name: "Improvising: facts of the real world",
+    about: "A fact of the real world, in a story set in it, that nothing has established. plausible: what is plausible is told, and recorded as a guess. looked up: it is looked up first, where a web search is set up and allowed, and recorded with where it was found. asked: it is put to you before it stands.",
+    effect: "turn",
+  },
 } as const satisfies Record<string, Setting>;
 
 /**
@@ -958,6 +1031,14 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
       story: read.value(DEFS.permissionStory) as LanePermission,
       engine: read.value(DEFS.permissionEngine) as LanePermission,
       external: read.value(DEFS.permissionExternal) as LanePermission,
+    },
+    improvise: {
+      detail: read.value(DEFS.improviseDetail) as ImproviseDetailBox,
+      things: read.value(DEFS.improviseThings) as ImproviseThingsBox,
+      past: read.value(DEFS.improvisePast) as ImprovisePastBox,
+      lore: read.value(DEFS.improviseLore) as ImproviseLoreBox,
+      commitments: read.value(DEFS.improviseCommitments) as ImproviseCommitmentsBox,
+      facts: read.value(DEFS.improviseFacts) as ImproviseFactsBox,
     },
   };
 }
