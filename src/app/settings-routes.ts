@@ -41,6 +41,10 @@ export interface SettingsDeps {
   definitions(user: string, chat: string | null): Promise<string[]>;
   /** The install's facts, as config.json and the environment give them: listed, never written here. */
   facts(): InstallFact[];
+  /** Per-agent keys in a config file that are no longer read there (added or changed after carry, or without a target). */
+  unread?(user: string, chat: string | null): Promise<UnreadSetting[]>;
+  /** Carries unread per-agent keys (all, or one specific level/key) into the agents' own files and profile folders. */
+  carry?(user: string, chat: string | null, only?: { level?: LayerLevel; key?: string }): Promise<{ carried: number; files: string[] }>;
 }
 
 /** A level's config file, with where it is in words: every chat, a character's chats, a chat. */
@@ -133,14 +137,42 @@ const installFact = shape.named(
 );
 type FactMirrored = Holds<Exactly<Infer<typeof installFact>, InstallFact>>;
 
+const unreadSetting = shape.named(
+  "UnreadSetting",
+  "A per-agent key set in a level's config file where it is no longer read (added or changed after carry, or having no place in the agents' own files): its level, file, optional line, dotted key, key path parts, value, the harness's own sentence saying where it lives now or why it cannot be carried, and whether the Carry it press can carry it.",
+  shape.object({
+    level: layerLevel,
+    file: T,
+    line: shape.optional(shape.number()),
+    key: T,
+    parts: shape.list(T),
+    value: shape.json(),
+    message: T,
+    carriable: shape.yesNo(),
+  }),
+);
+export type UnreadSetting = Infer<typeof unreadSetting>;
+
+const settingsCarry = shape.named(
+  "SettingsCarry",
+  "Carries per-agent keys still set in a level's config file into the agents' own files or profile folders: every carriable key of the chat's levels (or global levels when `chat` is omitted), or one specific `level` and/or `key`.",
+  shape.object({
+    chat: shape.optional(shape.nullable(shape.text({ blank: false }))),
+    level: shape.optional(layerLevel),
+    key: shape.optional(shape.text({ blank: false })),
+  }),
+);
+export type SettingsCarry = Infer<typeof settingsCarry>;
+
 const settingsReply = shape.named(
   "SettingsReply",
-  "Each section of the page in order with one line on it; each level's config file, farthest first, with what is wrong with one that cannot be read (its settings are then passed over); every setting; and the install's facts.",
+  "Each section of the page in order with one line on it; each level's config file, farthest first, with what is wrong with one that cannot be read (its settings are then passed over); every setting; any per-agent keys set in a config file where they are no longer read; and the install's facts.",
   shape.object({
     chat: shape.nullable(T),
     sections: shape.list(shape.object({ title: T, about: T })),
     files: shape.list(shape.object({ level: layerLevel, file: T, problem: shape.nullable(T) })),
     settings: shape.list(settingView),
+    unread: shape.list(unreadSetting),
     facts: shape.list(installFact),
   }),
 );
@@ -169,7 +201,7 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
   const files = await deps.levels(chat);
   // A page's read logs nothing: what it finds is in the reply.
   const read = readConfig(await diskTexts(files), null, deps.settings);
-  const [connections, definitions] = await Promise.all([deps.connections(), deps.definitions(user, chat)]);
+  const [connections, definitions, unread] = await Promise.all([deps.connections(), deps.definitions(user, chat), deps.unread ? deps.unread(user, chat) : Promise.resolve([])]);
   const settings: SettingView[] = [];
   // Every row of every profile a file sets any field of, by the profile and then the selector: each field shown on each row.
   const profileRows = new Map<string, string[]>();
@@ -244,7 +276,7 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
       for (const names of rows) settings.push(view({ kind, key: names.join("."), name: names.join(" · "), known: known.has(names[1] ?? ""), names }));
     }
   }
-  return { chat, sections: SECTIONS.map((s) => ({ ...s })), files: read.levels.map((l) => ({ level: l.level, file: l.file, problem: l.problem })), settings, facts: deps.facts() };
+  return { chat, sections: SECTIONS.map((s) => ({ ...s })), files: read.levels.map((l) => ({ level: l.level, file: l.file, problem: l.problem })), settings, unread, facts: deps.facts() };
 }
 
 /** A key checked for a level: its setting, the names its key writes, and what is written there; undefined takes the key away. */
@@ -549,6 +581,22 @@ export function settingsRoutes(deps: SettingsDeps) {
       body: profileChange,
       reply: profileChanged,
       handle: ({ body }) => changeProfile(deps, body),
+    }),
+    route({
+      method: "POST",
+      path: `${SETTINGS_PATH}/carry`,
+      access: "page",
+      group: "settings",
+      does: "Carries per-agent keys set in a level's config file where they are no longer read (every carriable key, or one named by `level` and/or `key`) into the agents' own files or profile folders, recording them as carried, and answers every setting as it then stands.",
+      body: settingsCarry,
+      reply: settingsReply,
+      handle: async ({ user, body }) => {
+        if (deps.carry === undefined) throw new RouteError(501, "Carrying per-agent config keys is not wired here.");
+        const chat = body.chat ?? null;
+        const only = body.level !== undefined || body.key !== undefined ? { ...(body.level !== undefined ? { level: body.level } : {}), ...(body.key !== undefined ? { key: body.key } : {}) } : undefined;
+        await deps.carry(user, chat, only);
+        return await settingsNow(deps, user, chat);
+      },
     }),
   ] as const;
 }

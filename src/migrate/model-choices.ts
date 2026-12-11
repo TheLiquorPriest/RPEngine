@@ -11,11 +11,11 @@ import { isRecord } from "../shared/json";
 import { IMPORTED_AGENTS } from "./own-files";
 import { lumiahOwn } from "./settings";
 
-/** Where RPE keeps the work a choice is for: his own agent's attached file, whose header's `model:` takes a connection of RPE's; or none, RPE having no setting of the same meaning (the old engines' helper and story models, LumiAH's built-in agents, a connection's throttle), where the choice is listed only. */
+/** Where RPE keeps the work a choice is for: his own agent's attached `config.yml`, whose `connection` takes a connection of RPE's; or none, RPE having no setting of the same meaning (the old engines' helper and story models, LumiAH's built-in agents, a connection's throttle), where the choice is listed only. */
 export type ModelPlace = { agent: string; path: string } | null;
 
-/** The place of his own agent `id`: its attached file below the user's level. */
-const agentPlace = (id: string): ModelPlace => ({ agent: id, path: `${IMPORTED_AGENTS}/${id}.md` });
+/** The place of his own agent `id`: its attached `config.yml` below the user's level. */
+const agentPlace = (id: string): ModelPlace => ({ agent: id, path: `${IMPORTED_AGENTS}/${id}/config.yml` });
 
 /** A place that names a connection: where it is, the connection's id as named, the model named beside it, and RPE's place for that work. */
 export interface Named {

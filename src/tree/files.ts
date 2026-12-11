@@ -8,7 +8,7 @@
 import { appendFile, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
-import type { AgentRef, ByteSpan, FileBytesRead, FileHit, FileOp, FileQuery, FileRead, FilesPort, FindStopped, Found, LayerLevel, OwnerWrite, Places, Range, Refused, RunScope, Scope, Unapplied, UserScope, Writer, Written } from "rp-harness/contract";
+import type { AgentRef, ByteSpan, CarriedKey, FileBytesRead, FileHit, FileOp, FileQuery, FileRead, FilesPort, FindStopped, Found, LayerLevel, OwnerWrite, Places, Range, Refused, RunScope, Scope, Unapplied, UserScope, Writer, Written } from "rp-harness/contract";
 import { movesOf as readMoved } from "rp-harness/helpers";
 import { type GrepLines, grepLines, TaskTimedOut, type Workers } from "../app";
 import { isMissing, oneFileAtATime, writeWhole } from "../app/disk";
@@ -20,7 +20,22 @@ import { ENSEMBLE_DEFINITION, groupKey } from "../shared/cast-group";
 import { TREE_DEFAULTS, treeSettingsOf } from "./settings";
 import { scan } from "./ranged";
 import { linesOf, RunningFiles } from "./running";
-import { type CharacterCalls, type ChatLocation, entriesOf, fileKey, followsTurn, kindOf, type Located, locate, type Lookup, ownerRefusalFor, placesOf, refusalFor, safeId, treeLayers, viewPath, writableFor } from "./view";
+import { type CharacterCalls, type ChatLocation, entriesOf, fileKey, kindOf, type Located, locate, type Lookup, ownerRefusalFor, placesOf, refusalFor, safeId, treeLayers, viewPath, writableFor } from "./view";
+
+/** Where RPH keeps in an agent's own folder what its lines point at (wholes of clipped answers): not recorded against a turn (`FilesPort.write`). */
+const OWN_CACHE = "cache/";
+
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+/** Encodes raw bytes for `note_version`: UTF-8 text when valid UTF-8 (`b64: 0`), else base64 (`b64: 1`). */
+function encodeBytes(bytes: Uint8Array | null): { text: string | null; b64: 0 | 1 } {
+  if (bytes === null) return { text: null, b64: 0 };
+  try {
+    return { text: STRICT_UTF8.decode(bytes), b64: 0 };
+  } catch {
+    return { text: Buffer.from(bytes).toString("base64"), b64: 1 };
+  }
+}
 
 /** The levels every chat shares, which a scope that names only the user sees. */
 const SHARED: readonly LayerLevel[] = ["shipped", "global"];
@@ -60,6 +75,8 @@ export interface TreeFilesDeps {
   workers?: Workers;
   /** How many files' running hash, size and lines are kept in hand (`files.hashStatesKept`); its default when absent. */
   hashStatesKept?: number;
+  /** The per-agent config keys carried for `loc`'s levels (`FilesPort.carried`); absent: none carried. */
+  carried?(user: string, loc: ChatLocation): Promise<CarriedKey[]> | CarriedKey[];
 }
 
 /** RPE's file port, and where a chat's turn folder is on disk for the parts of RPE that write it. */
@@ -156,22 +173,22 @@ function occurrences(text: string, old: string): number {
   return n;
 }
 
-/** Applies a change to a file the writer may write, and gives the result with the file's text before it and after it (null: none). */
-async function apply(at: Located & { disk: string }, op: FileOp, running: RunningFiles): Promise<{ result: Written | Unapplied; old: string | null; after: string | null }> {
-  if (at.is === "folder") return { result: { status: "unapplied", path: at.path, reason: "folder" }, old: null, after: null };
+/** Applies a change to a file the writer may write, and gives the result with the file's bytes before and after it (null: none) when `keepOld` is true. */
+async function apply(at: Located & { disk: string }, op: FileOp, running: RunningFiles, keepOld: boolean): Promise<{ result: Written | Unapplied; oldBytes: Uint8Array | null; afterBytes: Uint8Array | null }> {
+  if (at.is === "folder") return { result: { status: "unapplied", path: at.path, reason: "folder" }, oldBytes: null, afterBytes: null };
   // An append to a file whose texts nobody records costs the append alone: its hashes come from what is known of the file.
-  if (op.op === "append" && !followsTurn(at.level, at.rest)) {
+  if (op.op === "append" && !keepOld) {
     const info = at.is === "file" ? await stat(at.disk) : null;
     const was = info === null ? null : (running.valid(at.disk, info) ?? (await running.seed(at.disk)));
     await mkdir(dirname(at.disk), { recursive: true });
     await appendFile(at.disk, op.text, "utf8");
     const now = await running.appended(at.disk, was, op.text);
-    return { result: { status: "written", path: at.path, kind: at.kind, op: "append", bytes: now.bytes, hash: now.after, before: now.before }, old: null, after: null };
+    return { result: { status: "written", path: at.path, kind: at.kind, op: "append", bytes: now.bytes, hash: now.after, before: now.before }, oldBytes: null, afterBytes: null };
   }
   const oldBytes = at.is === "file" ? await readFile(at.disk) : null;
   const beforeHash = oldBytes === null ? null : sha256(oldBytes);
   const old = oldBytes === null ? null : oldBytes.toString("utf8");
-  const unapplied = (result: Unapplied) => ({ result, old, after: old });
+  const unapplied = (result: Unapplied) => ({ result, oldBytes, afterBytes: oldBytes });
   if (op.op === "bytes") {
     await mkdir(dirname(at.disk), { recursive: true });
     await writeWhole(at.disk, op.data);
@@ -184,7 +201,7 @@ async function apply(at: Located & { disk: string }, op: FileOp, running: Runnin
       hash: sha256(op.data),
       before: beforeHash,
     };
-    return { result, old, after: null };
+    return { result, oldBytes, afterBytes: op.data };
   }
   let after: string | null;
   switch (op.op) {
@@ -213,16 +230,17 @@ async function apply(at: Located & { disk: string }, op: FileOp, running: Runnin
     if (op.op === "append" && old !== null) await appendFile(at.disk, op.text, "utf8");
     else await writeWhole(at.disk, after);
   }
+  const afterBytes = after === null ? null : Buffer.from(after, "utf8");
   const result: Written = {
     status: "written",
     path: at.path,
     kind: at.kind,
     op: op.op,
-    bytes: after === null ? 0 : Buffer.byteLength(after, "utf8"),
-    hash: after === null ? null : sha256(after),
+    bytes: afterBytes === null ? 0 : afterBytes.byteLength,
+    hash: afterBytes === null ? null : sha256(afterBytes),
     before: beforeHash,
   };
-  return { result, old, after };
+  return { result, oldBytes, afterBytes };
 }
 
 export function treeFiles(deps: TreeFilesDeps): TreeFiles {
@@ -298,27 +316,29 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
     const loc = location(scope);
     const windows = await windowsOf(loc);
+    const moves = readMoved(await readMovedNames(deps.files));
+    const defName = moves.definition(agent.definition);
     // An agent whose definition's name moved keeps the working folder kept under its old name where none stands under the new (4.42).
-    const ownDefinition = async (name: string): Promise<string> => {
-      const moves = readMoved(await readMovedNames(deps.files));
-      const now = moves.definition(name);
+    const ownDefinition = async (): Promise<string> => {
       const disk = chatDiskOf(loc);
-      if (disk === null) return now;
+      if (disk === null) return defName;
       const folderOf = (def: string) => join(disk, WORKSPACE_FOLDER, AGENTS_WORKSPACE, def.replace(/[^A-Za-z0-9_-]/g, "-"));
-      if (await stat(folderOf(now)).then((s) => s.isDirectory(), () => false)) return now;
-      for (const old of moves.formerly(now)) {
+      if (await stat(folderOf(defName)).then((s) => s.isDirectory(), () => false)) return defName;
+      for (const old of moves.formerly(defName)) {
         if (await stat(folderOf(old)).then((s) => s.isDirectory(), () => false)) return old;
       }
-      return now;
+      return defName;
     };
-    if (deps.castCharacter === undefined) return placesOf(scope, turnFolder, { definition: await ownDefinition(agent.definition), windows });
-    if (agent.definition === ENSEMBLE_DEFINITION) {
+    // `workspace/agents/<definition>/` is used ONLY when the agent plays nobody; a character or ensemble always uses its cast folder.
+    if (defName === ENSEMBLE_DEFINITION) {
       const key = agent.plays === undefined ? "" : groupKey(agent.plays);
-      return placesOf(scope, turnFolder, { definition: agent.definition, windows, ensemble: /[\p{L}\p{N}]/u.test(key) ? key : null, calls: deps.characterCalls?.of(scope, agent) });
+      return placesOf(scope, turnFolder, { definition: defName, windows, ensemble: /[\p{L}\p{N}]/u.test(key) ? key : null, calls: deps.characterCalls?.of(scope, agent) });
     }
-    if (agent.plays === undefined) return placesOf(scope, turnFolder, { definition: await ownDefinition(agent.definition), windows, ...(agent.definition === CHARACTER_DEFINITION ? { character: null } : {}) });
-    const character = await deps.castCharacter(scope, agent.plays);
-    return placesOf(scope, turnFolder, { definition: agent.definition, windows, character: character === null ? null : id8(character), calls: deps.characterCalls?.of(scope, agent) });
+    if (agent.plays === undefined) {
+      return placesOf(scope, turnFolder, { definition: await ownDefinition(), windows, ...(defName === CHARACTER_DEFINITION ? { character: null } : {}) });
+    }
+    const character = deps.castCharacter === undefined ? null : await deps.castCharacter(scope, agent.plays);
+    return placesOf(scope, turnFolder, { definition: defName, windows, character: character === null ? null : id8(character), calls: deps.characterCalls?.of(scope, agent) });
   }
 
   async function refusal(scope: RunScope | UserScope, path: string, reason: Refused["reason"], writer: Writer | OwnerWrite | undefined): Promise<Refused> {
@@ -472,7 +492,15 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       check(scope);
       return await readMovedNames(deps.files);
     },
-    // `carried` is omitted until RPE carries per-agent keys into agent folders; RPH treats its absence as none carried.
+
+    ...(deps.carried === undefined
+      ? {}
+      : {
+          async carried(scope: Scope | UserScope): Promise<CarriedKey[]> {
+            const loc = location(scope);
+            return await deps.carried!(scope.user, loc);
+          },
+        }),
 
     async read(scope, path, range): Promise<FileRead> {
       const lookup = await lookupIn(scope, location(scope), path);
@@ -522,6 +550,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       const { loc, lookup } = await lookupToWrite(scope, path);
       if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, by);
       const run = runOf(scope);
+      let writerPlaces: Places | undefined;
       if (by === "owner") {
         // The owner's own press writes the chat's config file or the global one; with no chat in view, the global one alone. Never journaled.
         const reason = lookup.at.disk === null ? "outside" : !namesChat(scope) && lookup.at.level !== "global" ? "mounted" : ownerRefusalFor(lookup.at);
@@ -529,7 +558,8 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       } else {
         // With no chat in view, what is found is a level every chat shares: no one's to write through the port; save a job's own notes and session folder.
         if (run === undefined || (!namesChat(run) && lookup.at.level !== "chat")) return await refusal(scope, lookup.at.path, "mounted", by);
-        const reason = lookup.at.disk === null ? "outside" : refusalFor(lookup.at, writableFor(await places(run, typeof by === "object" ? by : undefined), by));
+        writerPlaces = await places(run, typeof by === "object" ? by : undefined);
+        const reason = lookup.at.disk === null ? "outside" : refusalFor(lookup.at, writableFor(writerPlaces, by));
         if (reason !== undefined || lookup.at.disk === null) return await refusal(scope, lookup.at.path, reason ?? "outside", by);
       }
       // One queue for each file on disk, however its path is spelt: a disk that folds case or Unicode holds `a.md` and `A.md` as one.
@@ -539,20 +569,25 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         if (!again.ok) return await refusal(scope, again.path, again.reason, by);
         if (again.at.disk === null) return await refusal(scope, again.at.path, "outside", by);
         const before = await sizeOfFile(again.at.disk);
-        const { result, old, after } = await apply({ ...again.at, disk: again.at.disk }, op, running);
+        // Every write of an agent in a turn is recorded against `run.turn`, save what RPH keeps under the agent's own `cache/` (4.50).
+        const inOwnCache = writerPlaces?.own !== undefined && again.at.path.startsWith(`${writerPlaces.own}${OWN_CACHE}`);
+        const recorded = by !== "harness" && by !== "owner" && run !== undefined && namesChat(run) && run.turn !== undefined && !inOwnCache;
+        const { result, oldBytes, afterBytes } = await apply({ ...again.at, disk: again.at.disk }, op, running, recorded);
         if (result.status === "written" && again.at.level === "chat" && run !== undefined && namesChat(run)) {
           await deps.chats.grew(run.user, run.chat, areaOf(again.at.rest), result.bytes - before);
           await wroteAt(loc, again.at.rest);
         }
-        // A note written in a turn is recorded against it, with what the file held before and after, and stands in the chat's notes
-        // folder (`notes.ts`), so a swipe, a delete, a branch or the lead dropping a sub-agent's writes can put the notes back. A file
-        // of the workspace is of the notes kind too and is never recorded: it outlasts the turn that wrote it (`followsTurn`).
-        if (result.status === "written" && followsTurn(again.at.level, again.at.rest) && by !== "harness" && by !== "owner" && run !== undefined && namesChat(run) && run.turn !== undefined) {
+        if (result.status === "written" && recorded && run !== undefined && namesChat(run) && run.turn !== undefined) {
           const { user, chat, turn } = run;
+          const oldEnc = encodeBytes(oldBytes);
+          const afterEnc = encodeBytes(afterBytes);
           await deps.writes.run((db) => {
-            const row = db.run("INSERT INTO note_version (user, chat, turn, agent, path, before, after, text, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [user, chat, turn, JSON.stringify(by), result.path, old, result.hash, after, deps.now()]);
+            const row = db.run(
+              "INSERT INTO note_version (user, chat, turn, agent, path, before, after, text, at, before_b64, text_b64) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              [user, chat, turn, JSON.stringify(by), result.path, oldEnc.text, result.hash, afterEnc.text, deps.now(), oldEnc.b64, afterEnc.b64],
+            );
             db.run("INSERT INTO tree_applied (user, chat, write_id) VALUES (?, ?, ?)", [user, chat, Number(row.lastInsertRowid)]);
-          }, "recording an agent's note");
+          }, "recording an agent's write");
         }
         return result;
       });
@@ -578,7 +613,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         if (again.at.disk === null) return await refusal(scope, again.at.path, "outside", "harness");
         const old = again.at.is === "file" ? await readFile(again.at.disk, "utf8") : null;
         const before = await sizeOfFile(again.at.disk);
-        const { result } = await apply({ ...again.at, disk: again.at.disk }, { op: "write", text: change(old) }, running);
+        const { result } = await apply({ ...again.at, disk: again.at.disk }, { op: "write", text: change(old) }, running, false);
         if (result.status !== "written") throw new Error(`${again.at.path} could not be changed (${result.reason}).`);
         await deps.chats.grew(scope.user, scope.chat, areaOf(again.at.rest), result.bytes - before);
         await wroteAt(loc, again.at.rest);

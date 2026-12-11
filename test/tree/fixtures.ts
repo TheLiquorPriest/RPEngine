@@ -10,7 +10,7 @@ import type { LayerLevel, Scope } from "rp-harness/contract";
 import type { KitFile, KitSeed } from "rp-harness/testing/kit";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
-import { CHATS_FOLDER, type ChatFolders, layShipped, SHIPPED_FOLDER, TREE_MIGRATIONS, TreeChats, type TreeFiles, treeFiles, turnFolderName } from "../../src/tree/index";
+import { carriedKeysFor, CHATS_FOLDER, type ChatFolders, layShipped, recordCarriedKeys, SHIPPED_FOLDER, TREE_MIGRATIONS, TreeChats, type TreeFiles, treeFiles, turnFolderName } from "../../src/tree/index";
 
 /** The invented names the seed's chat and its character are placed under. */
 export const KIT_NAMES = { character: { id: "kit-wren", name: "Wren Alder" }, chat: { name: "The Drowned Bell" } } as const;
@@ -69,13 +69,19 @@ export async function layTree(seed: KitSeed, place: string, options: { rpe?: rea
   const folders = await chats.place(seed.scope.user, seed.scope.chat, KIT_NAMES);
   const levelDir = (level: LayerLevel): string =>
     level === "shipped" ? join(files, SHIPPED_FOLDER) : level === "global" ? files : level === "character" ? join(files, CHATS_FOLDER, folders.character) : join(files, CHATS_FOLDER, folders.character, folders.chat);
-  if (known === null) for (const f of seed.files.filter((f) => f.level !== "shipped")) await put(levelDir(f.level), f.path, f.text);
+  if (known === null) {
+    for (const f of seed.files.filter((f) => f.level !== "shipped")) await put(levelDir(f.level), f.path, f.text);
+    if (seed.carried !== undefined && seed.carried.length > 0) {
+      await recordCarriedKeys(writes, seed.scope.user, { files, character: folders.character, chat: folders.chat }, seed.carried, 0);
+    }
+  }
 
   let clock = 0;
   const port = treeFiles({
     files,
     user: seed.scope.user,
     chats,
+    carried: (user, loc) => carriedKeysFor(db, user, loc),
     turnFolder: async (scope: Scope) => (scope.turn === undefined ? null : turnFolderName(1, scope.turn)),
     writes,
     now: () => ++clock,

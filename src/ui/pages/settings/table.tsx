@@ -6,7 +6,7 @@
 
 import { useState } from "preact/hooks";
 import { Button, Disclosure } from "../../../frontend/components";
-import type { LoreBooks, SettingView } from "../../../shared/api";
+import type { LoreBooks, SettingView, UnreadSetting } from "../../../shared/api";
 import { type ChangeLevel, isChanged, tableOf, valueWords } from "./model";
 import { type RowActions, SettingRow } from "./row";
 
@@ -22,6 +22,8 @@ export interface SettingsTableProps extends RowActions {
   books: LoreBooks | null;
   /** The setting the address names: its cell starts open. */
   openKey: string | null;
+  /** Any unread config-file entries for the current view. */
+  unread?: readonly UnreadSetting[];
 }
 
 export function SettingsTable(props: SettingsTableProps) {
@@ -90,8 +92,10 @@ export function SettingsTable(props: SettingsTableProps) {
               refusal={props.refusal !== null && props.refusal.key === opened.key ? props.refusal.words : null}
               choices={props.choices(opened)}
               books={props.books}
+              unread={(props.unread ?? []).filter((u) => u.key === opened.key)}
               onWrite={props.onWrite}
               onTakeAway={props.onTakeAway}
+              {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})}
             />
           </ul>
           <span>

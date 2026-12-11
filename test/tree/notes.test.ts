@@ -152,7 +152,7 @@ describe("notes that follow the turn", () => {
     expect(await story()).toEqual({ "ada.md": "Ada distrusts the guard.\n", "plan.md": "The lead's plan.\n" });
   });
 
-  test("a file of the workspace is writable and stays when its turn is swiped or deleted, while a note of the same turn is taken back", async () => {
+  test("non-note agent writes in the workspace are undone on swipe or drop, while writes under an agent's own cache/ stay", async () => {
     const chatFolder = join(folderOf(CHAT), "..");
     const scope = (turn: string) => ({ user: USER, chat: CHAT, session: "s-1", turn });
     const wrote = (turn: string, path: string, op: FileOp, by: AgentRef = LEAD) => tree.port.write(scope(turn), path, op, by);
@@ -183,19 +183,49 @@ describe("notes that follow the turn", () => {
     expect(await wrote("t2", "workspace/shared/map.md", write("The harbour, drawn.\n"))).toMatchObject({ status: "written", path: "workspace/shared/map.md", kind: "notes" });
     expect(await wrote("t2", "workspace/shared/map.md", { op: "append", text: "A pier.\n" })).toMatchObject({ status: "written" });
     expect(await wrote("t2", "workspace/agents/gm/plan.md", write("The GM's plan.\n"), SUB)).toMatchObject({ status: "written" });
-    const lasting = { "agents/gm/plan.md": "The GM's plan.\n", "cast/c1/diary.md": "Left for c1.\n", "shared/map.md": "The harbour, drawn.\nA pier.\n" };
-    expect(await workspace()).toEqual(lasting);
+    // Writes under an agent's own cache/ are NOT recorded against the turn and stay across swipe and drop.
+    expect(await wrote("t2", "workspace/agents/gm/cache/scratch.txt", write("Cached scratch.\n"), SUB)).toMatchObject({ status: "written" });
+    expect(await workspace()).toEqual({
+      "agents/gm/cache/scratch.txt": "Cached scratch.\n",
+      "agents/gm/plan.md": "The GM's plan.\n",
+      "cast/c1/diary.md": "Left for c1.\n",
+      "shared/map.md": "The harbour, drawn.\nA pier.\n",
+    });
 
-    // Turn 2 swiped: its note is taken back, the workspace is not.
-    expect(await at(["t1", "t2b"])).toEqual({ undone: 1, redone: 0, kept: [], started: 0 });
+    // Turn 2 swiped: its note AND its workspace writes outside own cache/ are undone; t1's write and own cache/ stay.
+    expect(await at(["t1", "t2b"])).toEqual({ undone: 4, redone: 0, kept: [], started: 0 });
     expect(await story()).toEqual({});
-    expect(await workspace()).toEqual(lasting);
+    expect(await workspace()).toEqual({
+      "agents/gm/cache/scratch.txt": "Cached scratch.\n",
+      "cast/c1/diary.md": "Left for c1.\n",
+    });
 
-    // The swipe's own turn writes both, then is deleted: the same.
+    // Switching back to t2 puts t2's workspace writes back too.
+    expect(await at(["t1", "t2"])).toEqual({ undone: 0, redone: 4, kept: [], started: 0 });
+    expect(await workspace()).toEqual({
+      "agents/gm/cache/scratch.txt": "Cached scratch.\n",
+      "agents/gm/plan.md": "The GM's plan.\n",
+      "cast/c1/diary.md": "Left for c1.\n",
+      "shared/map.md": "The harbour, drawn.\nA pier.\n",
+    });
+
+    // Dropping the sub-agent's writes on t2 undoes its workspace write (plan.md) while keeping its own cache/ and the lead's writes.
+    expect(await notes.drop(USER, CHAT, "t2", SUB.id)).toEqual({ undone: 1, redone: 0, kept: [], started: 0 });
+    expect(await workspace()).toEqual({
+      "agents/gm/cache/scratch.txt": "Cached scratch.\n",
+      "cast/c1/diary.md": "Left for c1.\n",
+      "shared/map.md": "The harbour, drawn.\nA pier.\n",
+    });
+
+    // A swipe's own turn writes both, then is replaced: both its note and its workspace write are undone.
+    await at(["t1", "t2b"]);
     await agentWrites("t2b", "rain.md", write("Rain on the sea.\n"));
     expect(await wrote("t2b", "workspace/shared/rain.md", write("Rain, as the Author saw it.\n"))).toMatchObject({ status: "written" });
-    expect(await at(["t1", "t3"])).toEqual({ undone: 1, redone: 0, kept: [], started: 0 });
+    expect(await at(["t1", "t3"])).toEqual({ undone: 2, redone: 0, kept: [], started: 0 });
     expect(await story()).toEqual({});
-    expect(await workspace()).toEqual({ ...lasting, "shared/rain.md": "Rain, as the Author saw it.\n" });
+    expect(await workspace()).toEqual({
+      "agents/gm/cache/scratch.txt": "Cached scratch.\n",
+      "cast/c1/diary.md": "Left for c1.\n",
+    });
   });
 });

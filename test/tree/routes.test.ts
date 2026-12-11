@@ -242,11 +242,11 @@ describe("the Files page's routes", () => {
     expect((await listing()).get("@global/.agents/gm.md")?.defaultChanged).toBeNull();
     expect((await call<TreeFileDiff>("GET", `/api/v1/files-diff/@global/.agents/gm.md?chat=${CHAT}`)).body.update).toBeNull();
 
-    // Delete on a shipped file writes its name in the off: list of the level it is deleted at, and the file stays.
+    // Delete on a shipped agent writes enabled: false in its agent.yml at that level; on other shipped files writes stack.off.
     await call("DELETE", "/api/v1/files/@global/.agents/gm.md");
     const deleted = await call<{ removed: string; switchedOff: string }>("DELETE", `/api/v1/files/@shipped/.agents/gm.md?chat=${CHAT}`);
     expect(deleted.body).toEqual({ removed: "@shipped/.agents/gm.md", switchedOff: "chat" });
-    expect(offOf(await readFile(join(chatFolder, "RPE.yml"), "utf8"))).toEqual(["agents/gm"]);
+    expect(await readFile(join(chatFolder, "agents", "gm", "agent.yml"), "utf8")).toContain("enabled: false");
     expect((await listing()).get("@shipped/.agents/gm.md")).toMatchObject({ off: true, applies: false });
     const global = await call<{ removed: string; switchedOff: string }>("DELETE", "/api/v1/files/@shipped/.rules/examples/nudge.md");
     expect(global.body.switchedOff).toBe("global");
@@ -307,9 +307,9 @@ describe("the Files page's routes", () => {
     expect(global.startsWith("# My own settings.\n")).toBe(true);
     expect(offOf(global)).toEqual(["WORLD", "rules/consent"]);
 
-    // For one chat: the chat's own RPE.yml, made where there was none.
+    // For one chat: an agent writes enabled: false in its own agent.yml.
     await call("PUT", "/api/v1/files-off/@shipped/.agents/gm.md", { level: "chat", chat: CHAT, off: true });
-    expect(offOf(await readFile(join(chatFolder, "RPE.yml"), "utf8"))).toEqual(["agents/gm"]);
+    expect(await readFile(join(chatFolder, "agents", "gm", "agent.yml"), "utf8")).toContain("enabled: false");
     expect((await listing()).get("@shipped/.agents/gm.md")).toMatchObject({ off: true, applies: false });
 
     const on = await call<{ file: TreeFileEntry }>("PUT", "/api/v1/files-off/@shipped/.rules/consent.md", { level: "global", off: false });
@@ -451,24 +451,24 @@ describe("the Files page's routes", () => {
   test("the Rules page's switch writes the one list the Files page writes, and a config holding that list under two forms of its key reads as both and is written back as one", async () => {
     ruled = [{ name: "consent", path: "@shipped/.rules/consent.md", level: "shipped", description: "Asks before a hard turn.", agents: "all", inForce: true, replaces: [] }];
     const config = join(chatFolder, "RPE.yml");
-    await call("PUT", "/api/v1/files-off/@shipped/.agents/gm.md", { level: "chat", chat: CHAT, off: true });
+    await call("PUT", "/api/v1/files-off/@shipped/WORLD.md", { level: "chat", chat: CHAT, off: true });
     expect((await call("POST", "/api/v1/rules/consent/switch", { on: false, level: "chat", chat: CHAT })).status).toBe(200);
     const once = await readFile(config, "utf8");
-    expect(offOf(once)).toEqual(["agents/gm", "rules/consent"]);
+    expect(offOf(once)).toEqual(["WORLD", "rules/consent"]);
     expect(once.match(/off"?:/g)).toHaveLength(1);
     expect((await listing()).get("@shipped/.rules/consent.md")).toMatchObject({ off: true, offIn: ["chat"] });
 
     // The same list under both forms of its key, as a second writer left it: the listing reads both, and a switch writes one list.
-    await writeFile(config, '# mine\nstack:\n  off: [rules/consent]\n  "off": [agents/gm]\n');
+    await writeFile(config, '# mine\nstack:\n  off: [rules/consent]\n  "off": [WORLD]\n');
     expect((await listing()).get("@shipped/.rules/consent.md")).toMatchObject({ off: true, offIn: ["chat"] });
-    expect((await listing()).get("@shipped/.agents/gm.md")).toMatchObject({ off: true, offIn: ["chat"] });
+    expect((await listing()).get("@shipped/WORLD.md")).toMatchObject({ off: true, offIn: ["chat"] });
     ruled = [...ruled, { name: "perceptions", path: "@shipped/.rules/perceptions.md", level: "shipped", description: "Asks for perceptions.", agents: "all", inForce: true, replaces: [] }];
     expect((await call("POST", "/api/v1/rules/perceptions/switch", { on: false, level: "chat", chat: CHAT })).status).toBe(200);
     const joined = await readFile(config, "utf8");
     expect(joined.startsWith("# mine\n")).toBe(true);
     expect(joined.match(/off"?:/g)).toHaveLength(1);
-    expect(offOf(joined)).toEqual(["rules/consent", "agents/gm", "rules/perceptions"]);
-    expect((await call("PUT", "/api/v1/files-off/@shipped/.agents/gm.md", { level: "chat", chat: CHAT, off: false })).status).toBe(200);
+    expect(offOf(joined)).toEqual(["rules/consent", "WORLD", "rules/perceptions"]);
+    expect((await call("PUT", "/api/v1/files-off/@shipped/WORLD.md", { level: "chat", chat: CHAT, off: false })).status).toBe(200);
     expect(offOf(await readFile(config, "utf8"))).toEqual(["rules/consent", "rules/perceptions"]);
 
     // A rule's example is never switched.
@@ -477,16 +477,19 @@ describe("the Files page's routes", () => {
     expect((await call("POST", "/api/v1/rules/nowhere/switch", { on: false, level: "chat", chat: CHAT })).status).toBe(404);
   });
 
-  test("pinning a file for an agent writes it in the level's stack.pins with his words kept, unpinning takes it out, a file the view does not hold is refused, and a pin of a file that is gone or an agent no definition names is listed, not dropped", async () => {
+  test("pinning a file for an agent writes it in that agent's context.yml with his words kept, unpinning takes it out, a file the view does not hold is refused, and a pin of a file that is gone or an agent no definition names is listed, not dropped", async () => {
     await writeFile(join(chatFolder, "WORLD.md"), "# World\n");
-    await writeFile(join(chatFolder, "RPE.yml"), "# his own words\nstack:\n  off: []\n");
+    await mkdir(join(chatFolder, "agents", "gm"), { recursive: true });
+    await writeFile(join(chatFolder, "agents", "gm", "context.yml"), "# his own words\n");
     const pinned = await call<{ file: TreeFileEntry }>("PUT", "/api/v1/files-pin/WORLD.md", { level: "chat", chat: CHAT, agent: "gm", pinned: true });
     expect(pinned.body.file).toMatchObject({ path: "WORLD.md", pinnedFor: [{ agent: "gm", level: "chat" }] });
-    expect(await readFile(join(chatFolder, "RPE.yml"), "utf8")).toContain("# his own words");
+    const gmContext = await readFile(join(chatFolder, "agents", "gm", "context.yml"), "utf8");
+    expect(gmContext).toContain("# his own words");
+    expect(gmContext).toContain("WORLD.md");
     const again = await call<{ file: TreeFileEntry }>("PUT", "/api/v1/files-pin/WORLD.md", { level: "chat", chat: CHAT, agent: "gm", pinned: true });
     expect(again.body.file?.pinnedFor).toEqual([{ agent: "gm", level: "chat" }]);
     await call("PUT", "/api/v1/files-pin/WORLD.md", { level: "global", chat: CHAT, agent: "ghost", pinned: true });
-    expect(await readFile(app.paths.globalConfig, "utf8")).toContain("ghost");
+    expect(await readFile(join(app.paths.files, ".agents", "ghost", "context.yml"), "utf8")).toContain("WORLD.md");
     expect((await listing()).get("WORLD.md")?.pinnedFor).toEqual([
       { agent: "ghost", level: "global" },
       { agent: "gm", level: "chat" },

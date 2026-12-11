@@ -42,7 +42,7 @@ import { playArea } from "../play/area";
 import { storeArea } from "../store/area";
 import { storyArea } from "../story/area";
 import { treeArea } from "../tree/area";
-import { harnessReads, levelFiles, MOUNTS, NO_CHAT, OwnFiles, RPE_GUIDANCE, storeOwner, treeReader } from "../tree";
+import { carryReportOf, carryScope, FileVersions, harnessReads, levelFiles, markCarryReportSeen, MOUNTS, NO_CHAT, OwnFiles, RPE_GUIDANCE, runInstallCarry, storeOwner, treeReader, unreadSettingsFor } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
 import { MACHINE_CLOCK, NO_SESSION, tokenCount, turnSettings, type Turns, type TurnsOptions } from "../turn";
 import { turnArea } from "../turn/area";
@@ -262,6 +262,25 @@ export function compose(options: ComposeOptions = {}): Composition {
     return { session: open.id };
   };
 
+  // The user's own files writer with versioning, used by the per-agent settings carry at install and on Settings page requests.
+  const carryOwn = () =>
+    new OwnFiles({
+      files: app().paths.files,
+      chats: made().chats,
+      writes: app().writes,
+      now: app().now,
+      place,
+      versions: new FileVersions({ db: app().db, writes: app().writes, now: app().now }),
+    });
+  const carryDeps = () => ({
+    files: app().paths.files,
+    db: app().db,
+    writes: app().writes,
+    now: app().now,
+    own: carryOwn(),
+    harness: made().harness,
+  });
+
   const areas: Area[] = [
     // The engine's lines of words, first of all: the shipped ones as the area mounts, before any other runs the engine, and the user's own in force once the turn lane can read the files.
     { name: "history-lines", mount: async () => void (await installHistoryLines(shippedTexts())), mounted: () => installLines() },
@@ -279,6 +298,13 @@ export function compose(options: ComposeOptions = {}): Composition {
           connections: async () => (await made().harness.models.list(owner)).connections.map((c) => ({ id: c.id, name: c.name })),
           // The definitions in force for a chat (none: as a new chat takes them), whose names the settings set per agent are listed under.
           definitions: async (user: string, chat: string | null) => (await made().harness.definitions.list(scope(user, chat ?? NO_CHAT))).map((d) => d.name),
+          unread: (user: string, chat: string | null) => unreadSettingsFor(made().harness, chat === null ? { user } : scope(user, chat)),
+          carry: async (user: string, chat: string | null, only) => {
+            const own = carryOwn();
+            const loc = own.locationOf(user, chat);
+            const atScope = chat === null ? { user } : scope(user, chat);
+            return await carryScope({ ...carryDeps(), own }, user, atScope, loc, only);
+          },
         };
       },
       // The web app's sign-in with a Lumiverse account asks Lumiverse through the door.
@@ -382,6 +408,19 @@ export function compose(options: ComposeOptions = {}): Composition {
       },
     })),
     turn.area,
+    // Carry per-agent settings from config files into agent folders and profile folders once at install, and record the comparison report.
+    {
+      name: "carry",
+      mounted: async (at) => {
+        const user = at.config.lumiverse.user;
+        if (user === null) return;
+        try {
+          await runInstallCarry({ ...carryDeps(), chats: made().chats, log: at.log }, user);
+        } catch (error) {
+          at.log.warn("Per-agent settings could not be carried at start.", { error: error instanceof Error ? error.message : String(error) });
+        }
+      },
+    },
     // The Agents page: his definitions with what each runs on, the tools an agent's requests declare, how each skill stands before each, the workflows in force
     // and what each agent is handed, as the harness gives them; each skill's whole text counted in tokens as the chat counts them, which is what `always` adds
     // to every call, and its brief's, which is what `brief` adds.
@@ -401,6 +440,8 @@ export function compose(options: ComposeOptions = {}): Composition {
           }),
         );
       },
+      carryReport: (user, chat) => carryReportOf(app().db, user, chat),
+      markCarryReportSeen: (user, chat) => markCarryReportSeen(app().writes, user, chat),
     })),
     bootstrapArea({
       turns: made,

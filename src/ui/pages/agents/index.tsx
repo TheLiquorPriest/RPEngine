@@ -50,6 +50,13 @@ function chatsWaiting(files: readonly FileUpdate[]): Map<string, string[]> {
   return out;
 }
 
+/** Formats a carry comparison value for display in the report. */
+function carryValueWords(value: unknown): string {
+  if (value === null || value === undefined) return "none";
+  if (typeof value === "string") return value;
+  return JSON.stringify(value);
+}
+
 export function AgentsPage(props: { chat: string | null; at: readonly string[] | undefined }) {
   const app = useApp();
   const { chat } = props;
@@ -57,6 +64,7 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
   const [settingsWritten, setSettingsWritten] = useState(0);
   // A setting written changes what an agent runs with (its effort): the list is read again. A file written may add a definition: the settings are read again.
   const agents = useRead(() => app.client.call("GET /api/v1/agents", {}, { query: chat === null ? {} : { chat } }), [chat, changed, settingsWritten]);
+  const carryReport = useRead(() => app.client.call("GET /api/v1/agents/carry-report", {}, { query: chat === null ? {} : { chat } }), [chat, changed]);
   const settings = useSettings(chat, () => setSettingsWritten((n) => n + 1), changed);
   const connections = useRead(() => app.client.call("GET /api/v1/connections", {}), []);
   const name = props.at?.[0] ?? null;
@@ -107,6 +115,17 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
       {agents.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="The agents could not be read">
           <span>{agents.problem}</span>
+        </Banner>
+      )}
+      {carryReport.value === null || carryReport.value.diffs.length === 0 ? null : (
+        <Banner tone="warn" icon="alert" title={`The update moved your settings for each agent into that agent's own files. ${carryReport.value.diffs.length} did not come out the same.`}>
+          <ul class="rpe-plain lre-stack" data-carry-report>
+            {carryReport.value.diffs.map((d) => (
+              <li key={d.id} class="rpe-line">
+                {`${d.agent}, ${d.scenario}: ${d.key} was ${carryValueWords(d.before)} and is now ${carryValueWords(d.now)}.`}
+              </li>
+            ))}
+          </ul>
         </Banner>
       )}
       {skillsOpen ? (

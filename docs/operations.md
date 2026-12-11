@@ -7534,7 +7534,7 @@ Worked example:
 
 #### file_switch
 
-Switches a file off, or on again, by its name, as the Files page's switch does: while it is off, RPH does not read a file of that name in the chats the level covers (every chat at the global level, this chat at the chat's), and once it is on, it reads it again. No file is changed or deleted: only the name is listed in the level's `stack.off`. The answer says where it is switched and the file as the list shows it now.
+Switches a file off, or on again, by its name, as the Files page's switch does: while it is off, RPH does not read a file of that name in the chats the level covers (every chat at the global level, this chat at the chat's), and once it is on, it reads it again. No file is changed or deleted: only the name is listed in the level's `stack.off`. An agent is switched by `enabled` in its own `agent.yml` at the level. The answer says where it is switched and the file as the list shows it now.
 
 Changes what its receipt names.
 
@@ -7558,7 +7558,7 @@ Worked example:
 
 #### file_pin
 
-Pins a file for an agent, or takes the pin away, as the Files page does: the agent is handed the whole file at the start of each of its runs, besides what its definition lists in `given:`. The file as the files hold it then is what it is handed. The answer says the file as the list shows it now.
+Pins a file for an agent, or takes the pin away, as the Files page does: the agent is handed the whole file at the start of each of its runs, besides what its own files give it. The pin is kept in the agent's `context.yml` at the level. The file as the files hold it then is what it is handed. The answer says the file as the list shows it now.
 
 Changes what its receipt names.
 
@@ -7588,7 +7588,7 @@ Reads; changes nothing.
 
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
-| `path` | text | yes | The part's file: a prompt part (`@shipped/.prompts/briefing.md`) or a tool's description (`@global/.tools/lore_read.md`), as files_list gives it. |
+| `path` | text | yes | The part's file: a prompt part (`@shipped/.prompts/start.md`) or a tool's description (`@global/.tools/lore_read.md`), as files_list gives it. |
 | `text` | text |  | The part as you or the user are drafting it, header and body. Left out, the part in force. |
 | `chat` | text |  | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
 | `level` | one of shipped, global, character, chat |  | Not used: the path names the level. |

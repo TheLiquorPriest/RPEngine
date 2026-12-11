@@ -28,6 +28,8 @@ export interface SettingsCalls {
   read(): Promise<SettingsReply>;
   /** Writes `key` at `level`: `value` null takes it away there, and `none` sets `~`. */
   write(level: LayerLevel, key: string, value: JsonValue, none: boolean): Promise<SettingsReply>;
+  /** Carries unread per-agent keys from config files into agent folders and profile folders. */
+  carry?(level?: LayerLevel, key?: string): Promise<SettingsReply>;
 }
 
 /** The calls for `chat` (null: the levels every chat shares). */
@@ -35,6 +37,7 @@ export function settingsCalls(client: Pick<RpeClient, "call">, chat: string | nu
   return {
     read: () => client.call("GET /api/v1/settings", {}, { query: chat === null ? {} : { chat } }),
     write: (level, key, value, none) => client.call("PUT /api/v1/settings", {}, { body: { level, chat, key, value, none } }),
+    carry: (level, key) => client.call("POST /api/v1/settings/carry", {}, { body: { chat, ...(level !== undefined ? { level } : {}), ...(key !== undefined ? { key } : {}) } }),
   };
 }
 
@@ -76,9 +79,22 @@ export function settingsControl(calls: SettingsCalls, onChange: (shown: Settings
       (error: unknown) => show({ ...shown, busy: null, refusal: { key, words: errorWords(error) } }),
     );
   };
+  const carry = (level?: LayerLevel, key?: string): void => {
+    if (calls.carry === undefined) return;
+    const tag = key ?? "__carry__";
+    show({ ...shown, busy: tag, refusal: null });
+    calls.carry(level, key).then(
+      (reply) => {
+        show({ ...shown, reply, busy: null });
+        written();
+      },
+      (error: unknown) => show({ ...shown, busy: null, refusal: { key: tag, words: errorWords(error) } }),
+    );
+  };
   return {
     onWrite: write,
     onTakeAway: (key, level) => write(key, level, null, false),
+    onCarry: carry,
     stop() {
       alive = false;
     },
@@ -107,7 +123,7 @@ export function useSettings(chat: string | null, written: () => void = () => und
     setControl(made);
     return () => made.stop();
   }, [chat, again]);
-  return { shown, actions: { onWrite: (key, level, value, none) => control?.onWrite(key, level, value, none), onTakeAway: (key, level) => control?.onTakeAway(key, level) } };
+  return { shown, actions: { onWrite: (key, level, value, none) => control?.onWrite(key, level, value, none), onTakeAway: (key, level) => control?.onTakeAway(key, level), onCarry: (level, key) => control?.onCarry?.(level, key) } };
 }
 
 // ---------------------------------------------------------------- the view
@@ -153,6 +169,7 @@ function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) 
     return from === undefined ? null : from === "connections" ? props.connections : props.definitions;
   };
   const refusalOf = (key: string): string | null => (props.shown.refusal !== null && props.shown.refusal.key === key ? props.shown.refusal.words : null);
+  const unread = props.shown.reply?.unread ?? [];
   return (
     <section class="rpe-set-section" data-section={section.title}>
       <div class="rpe-set-sectionhead">
@@ -175,11 +192,11 @@ function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) 
         <div key={group.title} class="rpe-set-group" data-group={group.title}>
           <h4 class="rpe-set-grouptitle">{group.title}</h4>
           {group.table !== null ? (
-            <SettingsTable settings={group.settings} kind={group.table} level={props.level} busy={props.shown.busy} refusal={props.shown.refusal} choices={choices} books={props.books} openKey={props.openKey} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(group.table === "standing" && props.chat !== null ? { onCast: () => props.onGo("cast") } : {})} />
+            <SettingsTable settings={group.settings} kind={group.table} level={props.level} busy={props.shown.busy} refusal={props.shown.refusal} choices={choices} books={props.books} openKey={props.openKey} unread={unread} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} {...(group.table === "standing" && props.chat !== null ? { onCast: () => props.onGo("cast") } : {})} />
           ) : (
             <ul class="rpe-plain rpe-set-rows">
               {group.settings.map((s) => (
-                <SettingRow key={s.key} setting={s} level={props.level} busy={props.shown.busy} refusal={refusalOf(s.key)} choices={choices(s)} books={props.books} opened={props.openKey === s.key} onWrite={props.onWrite} onTakeAway={props.onTakeAway} />
+                <SettingRow key={s.key} setting={s} level={props.level} busy={props.shown.busy} refusal={refusalOf(s.key)} choices={choices(s)} books={props.books} opened={props.openKey === s.key} unread={unread.filter((u) => u.key === s.key)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} />
               ))}
             </ul>
           )}
@@ -284,6 +301,35 @@ export function SettingsView(props: SettingsViewProps) {
                     <span>{f.problem}</span>
                   </Banner>,
                 ],
+          )}
+          {reply.unread.length === 0 ? null : (
+            <Banner
+              tone="warn"
+              icon="alert"
+              title="Set here, where it is no longer read."
+              {...(reply.unread.some((u) => u.carriable) && props.onCarry !== undefined
+                ? {
+                    actions: (
+                      <Button size="sm" busy={shown.busy === "__carry__"} onClick={() => props.onCarry?.()}>
+                        Carry all
+                      </Button>
+                    ),
+                  }
+                : {})}
+            >
+              <ul class="rpe-plain lre-stack" data-unread-settings>
+                {reply.unread.map((u) => (
+                  <li key={`${u.level}:${u.key}`} class="rpe-line" data-unread-key={u.key}>
+                    <span>{u.message}</span>{" "}
+                    {u.carriable && props.onCarry !== undefined ? (
+                      <Button size="sm" variant="ghost" busy={shown.busy === u.key} onClick={() => props.onCarry?.(u.level, u.key)}>
+                        Carry it
+                      </Button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </Banner>
           )}
           {filtering ? (
             <div class="lre-stack rpe-set-body">

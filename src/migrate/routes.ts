@@ -17,6 +17,7 @@ import { DatabaseNotRead } from "../adapter/lumiverse/migration-reads";
 import { answerPaused, NotPaused } from "./answers";
 import { rowsGiven } from "./migrate";
 import { oldRecord, oldRecords } from "./old-records";
+import { setYamlKey } from "../shared/definition-file";
 import { IMPORTED, IMPORTED_AGENTS } from "./own-files";
 import { chatOne, chatsOf, differencesOf, itemsOf, migrationPage, type MigrationPageInput, offRpeNow, reportFor, type ReportOf, rowsOf, summaryOf, textFor } from "./page";
 import { RehearsalRunning, type Rehearsals } from "./rehearse-job";
@@ -242,15 +243,21 @@ export function migrationActs(deps: MigrateRoutesDeps) {
         throw error;
       }
     },
-    /** Picks one of RPE's connections for the work one of his own agents does: written as the `model:` of the agent's attached file and of the one in force. */
+    /** Picks one of RPE's connections for the work one of his own agents does: written as `connection` in the agent's `config.yml` (or `model:` in a legacy `.md` file), both attached and in force. */
     async pick(user: string, agent: string, connection: string) {
       const folders = needs(presses?.folders, "the file tree's folders");
       const write = needs(presses?.writeAsUser, "the file tree's writer");
       if (!/^[^/\\]+$/.test(agent)) throw new RouteError(400, `${agent} names no agent of yours.`);
       const written: string[] = [];
-      for (const path of [`${IMPORTED}/${IMPORTED_AGENTS}/${agent}.md`, `${folders.agents}/${agent}.md`]) {
+      for (const path of [`${IMPORTED}/${IMPORTED_AGENTS}/${agent}/config.yml`, `${folders.agents}/${agent}/config.yml`]) {
         const text = await readText(join(deps.paths.files, path));
-        if (text !== null) written.push(await write(user, path, withModel(text, connection)));
+        if (text !== null) written.push(await write(user, path, setYamlKey(text, ["connection"], connection)));
+      }
+      if (written.length === 0) {
+        for (const path of [`${IMPORTED}/${IMPORTED_AGENTS}/${agent}.md`, `${folders.agents}/${agent}.md`]) {
+          const text = await readText(join(deps.paths.files, path));
+          if (text !== null) written.push(await write(user, path, withModel(text, connection)));
+        }
       }
       if (written.length === 0) throw new RouteError(404, `No attached agent ${agent} is under ${IMPORTED}/${IMPORTED_AGENTS}/.`);
       return { written };

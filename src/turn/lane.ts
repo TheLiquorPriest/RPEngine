@@ -60,7 +60,7 @@ import { STORY_FACT_SETTING_DEFS, STORY_TOOLS, storyCoverage, storyFacts, storyT
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
 import { HistoryHide } from "../story/hide";
-import { CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, harnessReads, NO_CHAT, promptMapFields, pruneChat, retentionOf, sessionDatabases, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
+import { carriedKeysFor, CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, harnessReads, NO_CHAT, promptMapFields, pruneChat, retentionOf, sessionDatabases, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
 import { Approvals } from "./approvals";
 import { type EventsDeps, givenViews, ownTo, toldRows, turnEvents } from "./events";
 import { FactsRegistry, turnFacts } from "./facts";
@@ -111,6 +111,7 @@ function servedFiles(owner: () => string | null, make: (user: string) => TreeFil
     layers: async (scope) => now().layers(scope),
     places: async (scope, agent) => now().places(scope, agent),
     moved: async (scope) => (await now().moved?.(scope)) ?? {},
+    carried: async (scope) => (await now().carried?.(scope)) ?? [],
     read: async (scope, path, range) => now().read(scope, path, range),
     readBytes: async (scope, path, span) => now().readBytes(scope, path, span),
     find: async (scope, query) => now().find(scope, query),
@@ -460,6 +461,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           return findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays)?.id ?? null;
         },
         characterCalls,
+        carried: (user, loc) => carriedKeysFor(app.db, user, loc),
         writes: app.writes,
         now: () => clock.now(),
       }),

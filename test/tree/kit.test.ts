@@ -5,7 +5,12 @@
 import { runKitPart } from "rp-harness/testing/kit";
 import { layTree } from "./fixtures";
 
-runKitPart("RPE's file tree", "files", async (seed, place) => {
-  const tree = await layTree(seed, place);
-  return { files: tree.port, close: () => tree.close() };
-});
+runKitPart(
+  "RPE's file tree",
+  "files",
+  async (seed, place) => {
+    const tree = await layTree(seed, place);
+    return { files: tree.port, close: () => tree.close() };
+  },
+  { carried: true },
+);
