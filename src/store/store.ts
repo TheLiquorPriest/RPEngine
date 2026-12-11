@@ -2544,6 +2544,58 @@ export class UserStore {
   }
 
   /**
+   * Re-stages pre-reply changes (`job IS NULL` and `ord <= maxOrd`) from an earlier attempt
+   * (`fromTurnId`) onto an open replacement attempt (`toTurnId`) under `toTurnId`'s tag while
+   * leaving `fromTurnId` intact (RPE 4.75 `play_carry`). Rewrites cast perception `of` references
+   * pointing at `fromTurnId` to `toTurnId` so carried perceptions belong to the new attempt's path.
+   * Returns the newly staged change rows.
+   */
+  carryPlayChanges(fromTurnId: string, toTurnId: string, maxOrd: number): ChangeRow[] {
+    this.turnOrThrow(fromTurnId);
+    const to = this.turnToWrite(toTurnId);
+    if (to.status !== "open") throw new StoreInputError(`turn ${toTurnId} is ${to.status}, not open`);
+    const existing = this.changes(toTurnId);
+    const source = this.changes(fromTurnId).filter((c) => c.job === null && c.ord <= maxOrd);
+    if (source.length === 0) return [];
+    const rewrite = (c: ChangeRow): ChangeRow => {
+      if (c.op === "cast.write" && isRecord(c.value) && c.value.part === "perception" && isRecord(c.value.value) && c.value.value.of === fromTurnId) {
+        return { ...c, value: { ...c.value, value: { ...c.value.value, of: toTurnId } } };
+      }
+      return c;
+    };
+    const copied = source.map(rewrite);
+    const outcomes = this.landing(to, existing, copied);
+    const baseOrd = (existing.at(-1)?.ord ?? -1) + 1;
+    const madeIds = this.write(
+      this.foldsThrough(to),
+      () => {
+        const now = this.store.now();
+        const put = this.db.query<unknown, [string, number, string, number, string | null, number, string, number]>(
+          `INSERT INTO change (user, turn, chat, ord, lane, op, value, by, handle, standing, precision, source, cite, job, applied, reports, told, created, reality)
+           SELECT user, ?1, chat, ?2, lane, op, ?3, by, handle, standing, precision, source, cite, NULL, ?4, ?5, told, ?6, reality FROM change WHERE user = ?7 AND id = ?8`,
+        );
+        const keep = this.db.query<unknown, [string, number, number, string, string]>(
+          "INSERT INTO snapshot (user, node, kind, fingerprint, upto, state, created) SELECT user, ?1, kind, fingerprint, ?2, state, ?3 FROM snapshot WHERE user = ?4 AND node = ?5 AND kind = 'reality'",
+        );
+        const ids: number[] = [];
+        copied.forEach((c, i) => {
+          const o = outcomes[i] ?? { applied: false, reports: [] };
+          const made = Number(
+            put.run(to.id, baseOrd + i, JSON.stringify(c.value), o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, now, this.id, c.id).lastInsertRowid,
+          );
+          if (c.op === STORE_OPS.realityOpen) keep.run(`change:${made}`, made, now, this.id, `change:${c.id}`);
+          ids.push(made);
+        });
+        this.dropSnapshotsThrough(to.id);
+        return ids;
+      },
+      this.nodesThrough(to.id),
+    );
+    const idSet = new Set(madeIds);
+    return this.changes(to.id).filter((c) => idSet.has(c.id));
+  }
+
+  /**
    * Takes copied changes out of an open revision's attempt (`reviseTurn`): what no longer happened. Each copy left is checked again where
    * it lands without them (`reland`), its outcome rewritten; its folds are renewed as `dropStaged` renews them, and a reality kept for a
    * change taken out goes with it. Refused: a turn that is not an open revision's attempt, and a change that is not one of its own,

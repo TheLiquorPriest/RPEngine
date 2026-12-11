@@ -5,6 +5,7 @@
 // the answers' file.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import { hashParts } from "../shared/hash";
 import { isRecord } from "../shared/json";
 import type { CheckDef } from "../shared/world";
@@ -187,8 +188,9 @@ export const WORLD_QUERY: ToolSpec = {
     if (reading === null) return reply;
     // (4.68 (a)) `spot`: render the spot view for one or more beats, tables, places, or vehicles.
     if (args.spot !== undefined && args.spot !== null && args.spot !== "") {
-      const rawSpots: string[] = Array.isArray(args.spot)
-        ? args.spot.filter((s): s is string => typeof s === "string").map((s) => s.trim()).filter((s) => s !== "")
+      const parsedSpots = readList(args.spot);
+      const rawSpots: string[] = parsedSpots !== undefined
+        ? parsedSpots.filter((s): s is string => typeof s === "string").map((s) => s.trim()).filter((s) => s !== "")
         : typeof args.spot === "string"
           ? args.spot.split(",").map((s) => s.trim()).filter((s) => s !== "")
           : [];

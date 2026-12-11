@@ -111,6 +111,8 @@ export interface TurnFactsDeps {
   untoldOwed?(user: string, chat: string, turn: string): string[];
   /** The chat's six `improvise.<kind>` boxes in force (`improvise.set`, task 4.67 (d)). */
   improvise?(scope: Scope): Promise<ImproviseBoxes>;
+  /** Lines raised to `co-writer` not yet weighed and lines `co-writer` put to `author` awaiting word (`raised.waiting`, task 4.75 (e)). */
+  raisedWaiting?(user: string, chat: string, turn: string): Promise<{ unweighed: { by: string; what: string }[]; yours: { what: string }[] }>;
 }
 
 /** 1 while a fight is under way in the world (the combat pack keeps every encounter begun and not ended), else 0. */
@@ -170,6 +172,11 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
         name: "improvise.set",
         counts: "The improvise.<kind> boxes that this chat or the user has set away from their shipped values; boxes: each with its kind's flag (detail, things, past, lore, commitments or facts), its kind, and its value (box).",
         fields: ["boxes", "boxes.detail", "boxes.things", "boxes.past", "boxes.lore", "boxes.commitments", "boxes.facts", "boxes.kind", "boxes.box"],
+      },
+      {
+        name: "raised.waiting",
+        counts: "Lines raised to the Co-writer in this turn that no piece of the Co-writer's has ended on since (unweighed: by, what) and lines the Co-writer put to the Author in this turn since which the Author has said nothing to it (yours: what).",
+        fields: ["unweighed", "unweighed.by", "unweighed.what", "yours", "yours.what"],
       },
     ],
     async read(scope, names, agent) {
@@ -257,6 +264,17 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
           count: rows.length,
           names: rows.map((r) => `${r.kind}: ${r.box}`),
           fields: { boxes: rows.map((r) => ({ ...r })) },
+        };
+      }
+      if (names.includes("raised.waiting")) {
+        const raised = turn === null || deps.raisedWaiting === undefined ? { unweighed: [], yours: [] } : await deps.raisedWaiting(scope.user, scope.chat, turn);
+        out["raised.waiting"] = {
+          count: raised.unweighed.length + raised.yours.length,
+          names: [...raised.unweighed.map((u) => `${u.by}: ${u.what}`), ...raised.yours.map((y) => y.what)],
+          fields: {
+            unweighed: raised.unweighed.map((u) => ({ by: u.by, what: u.what })),
+            yours: raised.yours.map((y) => ({ what: y.what })),
+          },
         };
       }
       return out;

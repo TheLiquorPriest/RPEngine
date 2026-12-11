@@ -36,10 +36,12 @@ import { type App, LIVE_JOBS, RouteError, WritesClosed } from "../app";
 import { writeSetting } from "../app/settings-routes";
 import type { JobTools } from "../app/hooks";
 import { portTexts, readConfig } from "../app/config-read";
+import type { Setting } from "../app/setting-list";
 import { type BookReader, CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_TOOLS, CAST_UNDERSTUDY, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobRead, type JobsOf, MemorySearch, objectionsOf, playerMindOf, type SourceReader, understudyOf } from "../cast";
 import { castHere, type Group, groupAt, groupsOn, nearAt, playedAt, playsGroup } from "../cast/ensemble";
 import { groupKey } from "../shared/cast-group";
 import { groupJobReader } from "./group-jobs";
+import { PLAY_CARRY_TOOLS, playCarryTools } from "./play-carry";
 import { castAt } from "../cast/path";
 import { charactersOf, sheetSettings } from "../cast/record";
 import { leavesOutSecrets } from "../engine/feed";
@@ -731,6 +733,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       },
       untoldOwed: (user, chat, turn) => ledger.untoldOwedLanes(user, chat, turn),
       improvise: async (scope) => (await turnSettings(files, scope, app.log)).improvise,
+      raisedWaiting: (user, chat, turn) => ledger.raisedWaiting(user, chat, turn),
     }),
   );
   facts.add(loreIndex.facts());
@@ -991,6 +994,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
     { specs: REVISE_TOOLS, make: ({ scope, settings }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope), lead: settings.lead }) },
+    { specs: PLAY_CARRY_TOOLS, make: ({ texts }) => playCarryTools({ store, writes: app.writes, runs, ledger, files: texts, windows: () => harness.windows, sessions: () => harness.sessions }) },
   ];
   /**
    * The host's tools for a scope: one list for its session (the contract's `ToolsPort`), every family's in it, each on the chat's own
@@ -1375,8 +1379,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       suggestion: (scope, agent, suggestion) => events.suggestion(joined(scope), agent, suggestion),
       released: async (scope, release) => {
         const at = joined(scope);
+        const now = clock.now();
+        if (at.turn !== undefined) ledger.captureReleaseWatermark(at.user, at.turn, now);
         await events.released(at, release);
-        if (at.turn !== undefined) await ledger.onReleased({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, release, clock.now());
+        if (at.turn !== undefined) await ledger.onReleased({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, release, now);
         if (at.chat !== undefined) {
           await buildFurther.releaseHeld(at.user, at.chat, at.turn).catch((error: unknown) =>
             app.log.warn("Releasing held build-further jobs after reply failed.", { chat: at.chat, error: error instanceof Error ? error.message : String(error) }),
@@ -1448,6 +1454,21 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         }
       },
       forgotten: (scope, taken) => clearForgotten({ db: app.db, writes: app.writes, files: app.paths.files, chats }, scope, taken),
+    },
+    // Per-purpose concurrency bound for off-stage tables (`offscreen.atOnce`, task 4.75 (c) / RPH 4.49).
+    jobBound: async (scope, job) => {
+      if (job.for !== "offscreen" || scope.chat === undefined) return undefined;
+      const def: Setting = {
+        key: "offscreen.atOnce",
+        default: 1,
+        takes: { type: "whole", least: 1 },
+        perConnection: false,
+        name: "Tables off stage at once",
+        about: "How many tables off stage play at the same time; one more waits for a place. Each counts among the jobs as well (jobs.atOnce).",
+        effect: "use",
+      };
+      const atOnce = readConfig(await portTexts(files, { user: scope.user, chat: scope.chat, session: scope.session }), app.log, [def]).value(def) as number;
+      return { group: "offscreen", atOnce };
     },
     clock,
     // Each chat's database and each root session's of no chat (`DurablePort`, 4.113 (a)).

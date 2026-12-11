@@ -33,6 +33,8 @@ export interface OffscreenSettings {
   shortestMinutes: number;
   /** Story minutes one scene plays; a longer span is played as several in order. Null: one scene, however long. */
   longestMinutes: number | null;
+  /** How many tables off stage play at the same time; one more waits for a place. */
+  atOnce: number;
   /** Whether off-screen scenes go on while no page follows the chat. */
   whileAway: boolean;
 }
@@ -52,10 +54,10 @@ export interface CompanySettings {
  */
 export const COMPANY_DEFAULTS: Readonly<CompanySettings> = Object.freeze({
   sinceTokens: 6000,
-  offscreen: Object.freeze({ on: true, together: "played", alone: "told", supporting: "told", extras: "off", world: "engine", realities: "rest", shortestMinutes: 60, longestMinutes: 480, whileAway: true } as const),
+  offscreen: Object.freeze({ on: true, together: "played", alone: "told", supporting: "told", extras: "off", world: "engine", realities: "rest", shortestMinutes: 60, longestMinutes: 480, atOnce: 1, whileAway: true } as const),
 });
 
-const MODES_SAID = "played (their own sessions play the span with them, in an off-screen scene the gm starts as a job), told (the gm lane settles it in a few lines and writes what each perceived), engine (the world's own step alone: routines move them) or off (nothing)";
+const MODES_SAID = "played (their own sessions play the span with them, at a table off stage that the director starts as a job), told (the Co-writer settles it in a few lines and the keeper records what each perceived), engine (the world's own step alone: routines move them) or off (nothing)";
 
 /** Each of the company's settings as a config file writes it. */
 export const COMPANY_SETTING_DEFS = {
@@ -77,7 +79,7 @@ export const COMPANY_SETTING_DEFS = {
     takes: { type: "yesNo" },
     perConnection: false,
     name: "Off-screen life",
-    about: "Whether the people of the story who are out of the scene go on living while it goes on: after each reply the gm looks at who is due and plays, tells or steps their time as the dials below say. Off: nobody is played off-screen, and the gm is told so.",
+    about: "Whether the people of the story who are out of the scene go on living while it goes on: after each reply the director looks at who is due, and their time is played at a table off stage, told, or left to the world's own step, as the dials below say. Off: nobody is played off stage, and the director is told so.",
     effect: "turn",
   },
   together: {
@@ -122,7 +124,7 @@ export const COMPANY_SETTING_DEFS = {
     takes: { type: "oneOf", values: OFFSCREEN_WORLD },
     perConnection: false,
     name: "The world's own step",
-    about: "Whether the gm passes each turn's time with the engine's world step, which moves everyone with a routine and runs the world's processes and rules for the span (engine), or not (off).",
+    about: "Whether the GM, as it moves the clock, passes the time with the engine's world step, which moves everyone with a routine and runs the world's processes and rules for the span (engine), or not (off).",
     effect: "turn",
   },
   realities: {
@@ -153,6 +155,15 @@ export const COMPANY_SETTING_DEFS = {
     name: "The longest span one scene plays",
     about: "Story minutes one off-screen scene plays at most: a longer span is played as several scenes, one after another, each from where the last left off. None: one scene, however long the span.",
     effect: "turn",
+  },
+  atOnce: {
+    key: "offscreen.atOnce",
+    default: COMPANY_DEFAULTS.offscreen.atOnce,
+    takes: { type: "whole", least: 1 },
+    perConnection: false,
+    name: "Tables off stage at once",
+    about: "How many tables off stage play at the same time; one more waits for a place. Each counts among the jobs as well (jobs.atOnce).",
+    effect: "use",
   },
   whileAway: {
     key: "offscreen.whileAway",
@@ -185,6 +196,7 @@ export async function companySettings(files: FilesPort, scope: Scope, log: Log):
       realities: read.value(d.realities) as OffscreenRealities,
       shortestMinutes: read.value(d.shortestMinutes) as number,
       longestMinutes: read.value(d.longestMinutes) as number | null,
+      atOnce: read.value(d.atOnce) as number,
       whileAway: read.value(d.whileAway) as boolean,
     },
   };

@@ -27,7 +27,7 @@ import type { AgentOperation, AgentRef, FilesPort, JobView, LiveApi, Log, Releas
 import { portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
 import { CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_UNDERSTUDY, type ObjectionMode, objectionsOf, type UnderstudyMode } from "../cast/kit";
-import { CastRecord, chatLine, findCharacter } from "../cast/record";
+import { CastRecord, charactersOf, chatLine, findCharacter } from "../cast/record";
 import { castAt } from "../cast/path";
 import { perceivedTurn } from "../cast/perceive";
 import { isGone } from "../engine/scope";
@@ -874,6 +874,10 @@ export class TurnLedgerStore {
   readonly #pendingOwedTurns = new Map<string, string[]>();
   /** Head lanes for which an owed piece has been begun since a turn's release (immediate in-memory view, mirrored in `turn_ledger_meta`). */
   readonly #owedBegun = new Map<string, Set<string>>();
+  /** Pre-reply staged change watermark (`maxOrd`, `at`) captured synchronously when a turn's reply goes out (RPE 4.75 `play_carry`). */
+  readonly #releaseWatermark = new Map<string, { ord: number; at: number }>();
+  /** Earlier attempt id carried onto a swipe/regenerate via `play_carry` (mirrored in `turn_ledger_meta`). */
+  readonly #carriedFrom = new Map<string, string>();
 
   constructor(private readonly d: TurnLedgerDeps) {}
 
@@ -1658,7 +1662,7 @@ export class TurnLedgerStore {
       else candidates.add(`play/${clean}`);
     };
     const metaSpots = this.d.db
-      .query<{ key: string }, [string, string]>("SELECT key FROM turn_ledger_meta WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND kind = 'spot:table'")
+      .query<{ key: string }, [string, string]>("SELECT key FROM turn_ledger_meta WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND kind IN ('spot:table', 'carried_table')")
       .all(user, underJson);
     for (const r of metaSpots) addCandidate(r.key);
     for (const t of this.d.store.user(user).trials.allOfTurns(under)) {
@@ -1869,6 +1873,10 @@ export class TurnLedgerStore {
           "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = COALESCE(ended, ?), error = COALESCE(error, ?) WHERE user = ? AND run = ? AND ended IS NULL",
           [finalState, record.at, finalState === "failed" ? errDetail : null, user, record.run],
         );
+        if (finalState === "done" && turn !== undefined && endedAgents.some((st) => st.key === "co-writer" || st.definition === "co-writer")) {
+          const latest = db.query<{ seq: number | null }, [string, string]>("SELECT MAX(seq) AS seq FROM turn_ledger_speech WHERE user = ? AND turn = ?").get(user, turn);
+          db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'raised_weighed', 'co-writer', ?, ?)", [user, turn, String(latest?.seq ?? 0), String(record.at)]);
+        }
       }, "ending run pieces on ledger");
       if (finalState === "done" && turn !== undefined) {
         for (const st of endedAgents) {
@@ -2223,6 +2231,10 @@ export class TurnLedgerStore {
             "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = ?, error = COALESCE(?, error) WHERE user = ? AND run = ? AND agent = ?",
             [state, endAt, err, user, record.run, agent.id],
           );
+          if (event.status === "done" && (agent.key === "co-writer" || agent.definition === "co-writer")) {
+            const latest = db.query<{ seq: number | null }, [string, string]>("SELECT MAX(seq) AS seq FROM turn_ledger_speech WHERE user = ? AND turn = ?").get(user, turn);
+            db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'raised_weighed', 'co-writer', ?, ?)", [user, turn, String(latest?.seq ?? 0), String(endAt)]);
+          }
         }, "ending agent piece on ledger");
         // 4.73 (c): when the understudy answers during play (not an owed/background job), record what it said or did.
         if (event.status === "done" && scope.chat !== undefined && !wasOwed && agent.job === undefined && finalText !== null && finalText.trim() !== "") {
@@ -2320,10 +2332,163 @@ export class TurnLedgerStore {
   }
 
   /**
+   * Captures the pre-reply staged change watermark synchronously when `turn`'s reply goes out
+   * (RPE 4.75 `play_carry`), so post-reply keeper/Clerk writes are excluded from carry.
+   */
+  captureReleaseWatermark(user: string, turn: string, at: number = this.d.now()): void {
+    const key = `${user}\0${turn}`;
+    if (this.#releaseWatermark.has(key)) return;
+    let maxOrd = -1;
+    try {
+      const u = this.d.store.user(user);
+      if (u.turn(turn) !== null) {
+        for (const c of u.changes(turn)) {
+          if (c.job === null && c.ord > maxOrd) maxOrd = c.ord;
+        }
+      }
+    } catch {
+      maxOrd = -1;
+    }
+    this.#releaseWatermark.set(key, { ord: maxOrd, at });
+    void this.#queue((db) => {
+      db.run("INSERT OR IGNORE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'release_watermark', 'ord', ?, ?)", [user, turn, String(maxOrd), String(at)]);
+    }, "recording release watermark on ledger");
+  }
+
+  /** Reads the pre-reply staged change watermark recorded when `turn`'s reply went out, or null if none was recorded. */
+  async releaseWatermark(user: string, turn: string): Promise<{ ord: number; at: number } | null> {
+    const mem = this.#releaseWatermark.get(`${user}\0${turn}`);
+    if (mem !== undefined) return mem;
+    await this.settled();
+    const row = this.d.db
+      .query<{ value: string; extra: string | null }, [string, string]>("SELECT value, extra FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'release_watermark' AND key = 'ord'")
+      .get(user, turn);
+    if (row === null) return null;
+    const ord = Number(row.value);
+    const at = Number(row.extra ?? "0");
+    if (!Number.isFinite(ord)) return null;
+    const parsed = { ord, at: Number.isFinite(at) ? at : 0 };
+    this.#releaseWatermark.set(`${user}\0${turn}`, parsed);
+    return parsed;
+  }
+
+  /** Reads the `released_at` timestamp kept on `turn_ledger` for `turn`, or null. */
+  async turnReleasedAt(user: string, turn: string): Promise<number | null> {
+    await this.settled();
+    const row = this.d.db.query<{ released_at: number | null }, [string, string]>("SELECT released_at FROM turn_ledger WHERE user = ? AND turn = ?").get(user, turn);
+    return row?.released_at ?? null;
+  }
+
+  /** Reads the Lumiverse target message id recorded on `turn_ledger` for `turn` (for swipe/regenerate replacement), or null. */
+  async turnMessageTarget(user: string, turn: string): Promise<string | null> {
+    await this.settled();
+    const row = this.d.db.query<{ message: string }, [string, string]>("SELECT message FROM turn_ledger WHERE user = ? AND turn = ?").get(user, turn);
+    if (row === null) return null;
+    const msg = parseJson<Partial<LedgerMessage>>(row.message, {});
+    return typeof msg.target === "string" && msg.target.trim() !== "" ? msg.target.trim() : null;
+  }
+
+  /** Returns the earlier attempt id already carried onto `turn` via `play_carry`, or null if none. */
+  async carriedFrom(user: string, turn: string): Promise<string | null> {
+    const mem = this.#carriedFrom.get(`${user}\0${turn}`);
+    if (mem !== undefined) return mem;
+    await this.settled();
+    const row = this.d.db
+      .query<{ value: string }, [string, string]>("SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'play_carry' AND key = 'from'")
+      .get(user, turn);
+    if (row === null || row.value.trim() === "") return null;
+    this.#carriedFrom.set(`${user}\0${turn}`, row.value);
+    return row.value;
+  }
+
+  /**
+   * Records that `toTurn` carried pre-reply play from `fromTurn` (RPE 4.75 `play_carry`), copying
+   * pre-reply ledger metadata (`spot:table`, `spot:beat`, `hour`) and registering carried table windows.
+   */
+  async recordPlayCarry(user: string, toTurn: string, fromTurn: string, tables: readonly string[]): Promise<void> {
+    this.#carriedFrom.set(`${user}\0${toTurn}`, fromTurn);
+    await this.#queue((db) => {
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'play_carry', 'from', ?, NULL)", [user, toTurn, fromTurn]);
+      db.run(
+        `INSERT OR IGNORE INTO turn_ledger_meta (user, turn, kind, key, value, extra)
+         SELECT user, ?1, kind, key, value, extra FROM turn_ledger_meta
+         WHERE user = ?2 AND turn = ?3 AND kind IN ('spot:table', 'spot:beat', 'hour')`,
+        [toTurn, user, fromTurn],
+      );
+      for (const table of tables) {
+        db.run("INSERT OR IGNORE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'carried_table', ?, '', NULL)", [user, toTurn, table]);
+      }
+    }, "recording play_carry on ledger");
+  }
+
+  /**
+   * Computes `raised.waiting` for `turn` (RPE 4.75 (e), `guidance/.rules/raised.md`):
+   * - `unweighed`: direct lines said in `turn` to `co-writer` by a session other than `author`
+   *   since which no piece of `co-writer` has ended cleanly (`by`, first line as `what`).
+   * - `yours`: direct lines `co-writer` said to `author` in `turn` since which `author` has said
+   *   nothing to `co-writer` (first line as `what`).
+   */
+  async raisedWaiting(user: string, chat: string, turn: string): Promise<{ unweighed: { by: string; what: string }[]; yours: { what: string }[] }> {
+    await this.settled();
+    const rows = this.d.db
+      .query<{ seq: number; from: string; to: string; text: string }, [string, string]>(
+        'SELECT seq, "from", "to", text FROM turn_ledger_speech WHERE user = ? AND turn = ? AND is_window = 0 ORDER BY seq',
+      )
+      .all(user, turn);
+    if (rows.length === 0) return { unweighed: [], yours: [] };
+    const weighedRow = this.d.db
+      .query<{ value: string }, [string, string]>("SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'raised_weighed' AND key = 'co-writer'")
+      .get(user, turn);
+    const weighedSeq = weighedRow !== null && Number.isFinite(Number(weighedRow.value)) ? Number(weighedRow.value) : 0;
+
+    const norm = (raw: string): string => raw.trim().replace(/^@/, "").toLowerCase();
+    const firstLine = (raw: string): string => raw.split(/\r?\n/).find((line) => line.trim() !== "")?.trim() ?? "";
+
+    let lastAuthorToCoWriterSeq = 0;
+    for (const r of rows) {
+      if (norm(r.from) === "author" && norm(r.to) === "co-writer" && r.seq > lastAuthorToCoWriterSeq) {
+        lastAuthorToCoWriterSeq = r.seq;
+      }
+    }
+
+    const nameOf = (speaker: string): string => {
+      const clean = speaker.trim().replace(/^@/, "");
+      if (!clean.startsWith("character:")) return clean;
+      const charId = clean.slice("character:".length);
+      try {
+        const u = this.d.store.user(user);
+        if (u.chat(chat) !== null) {
+          const found = charactersOf(this.d.store.db, user, chatLine(u, chat)).find((c) => c.id === charId);
+          if (found !== undefined) return found.name;
+        }
+      } catch {
+        // Fall back to the raw key when cast cannot be read.
+      }
+      return clean;
+    };
+
+    const unweighed: { by: string; what: string }[] = [];
+    const yours: { what: string }[] = [];
+    for (const r of rows) {
+      const fromNorm = norm(r.from);
+      const toNorm = norm(r.to);
+      if (toNorm === "co-writer" && fromNorm !== "author" && fromNorm !== "owner" && fromNorm !== "co-writer" && r.seq > weighedSeq) {
+        const what = firstLine(r.text);
+        if (what !== "") unweighed.push({ by: nameOf(r.from), what });
+      } else if (fromNorm === "co-writer" && toNorm === "author" && r.seq > lastAuthorToCoWriterSeq) {
+        const what = firstLine(r.text);
+        if (what !== "") yours.push({ what });
+      }
+    }
+    return { unweighed, yours };
+  }
+
+  /**
    * Called when a turn's reply goes out (`released`): sets `released_at`, ensures at least one reply
    * part exists, and computes + stores what is owed by rule 4.56 (b).
    */
   onReleased(scope: Scope & { turn: string }, release: Release, at: number = this.d.now(), writerWords: string | null = null): Promise<void> {
+    this.captureReleaseWatermark(scope.user, scope.turn, at);
     return this.#onTurn(scope.user, scope.turn, async () => {
       // Barrier on the write queue so pieces, speech, and parts emitted right before release are committed first.
       await this.#queue(() => undefined, "flushing ledger before release");
