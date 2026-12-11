@@ -6,9 +6,9 @@
 
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
-import { type ConnectionsAction, ConnectionsView, type ConnectionsViewProps, draftOf, limitsWords, testConnection } from "../../src/ui/pages/connections/index";
+import { type ConnectionsAction, ConnectionsView, type ConnectionsViewProps, draftOf, filterProviders, limitsWords, SETTING_PREFIX, testConnection } from "../../src/ui/pages/connections/index";
 import { NO_SIGNIN, SignInPanel, signInCalls, signInSteps, signInWords } from "../../src/ui/pages/connections/signin";
-import type { ConnectionShown, ConnectionsShown, SaveConnection } from "../../src/shared/api";
+import type { ConnectionShown, ConnectionsShown, ProviderOffer, SaveConnection } from "../../src/shared/api";
 import { duration } from "../../src/ui/words";
 import { SettingName } from "../../src/ui/pages/settings/names";
 import { askingClient, settle } from "./asking";
@@ -177,26 +177,245 @@ describe("the Connections page", () => {
     expect(saved.connection).toMatchObject({ retries: 3, serialTools: true, messageThreads: null, limits: { "deepseek-v4-flash": { contextWindow: 48_000, maxTokens: 6000 } } });
     expect(draftOf(entries({ name: "Flash", provider: "deepseek", auth: "key", retries: "", key: "" }), own).connection).toMatchObject({ retries: null, serialTools: null, messageThreads: null });
   });
+  test("the form lists every offered provider in harness order with search, and adapts fields to ProviderOffer (settings, auth, baseUrl, apis)", () => {
+    const offers: ProviderOffer[] = [
+      { id: "zeta", name: "Zeta Cloud", auth: ["key"], apis: ["openai-completions"], needsBaseUrl: false, embeds: false, draws: false, classifies: false, writes: true, settings: [] },
+      {
+        id: "cloudflare-ai-gateway",
+        name: "Cloudflare AI Gateway",
+        auth: ["key"],
+        apis: ["openai-responses", "anthropic-messages", "openai-completions"],
+        needsBaseUrl: false,
+        embeds: false,
+        draws: false,
+        classifies: false,
+        writes: true,
+        settings: [
+          { name: "CLOUDFLARE_ACCOUNT_ID", label: "Cloudflare account ID", about: "Your Cloudflare account id." },
+          { name: "CLOUDFLARE_GATEWAY_ID", label: "AI Gateway ID", about: "Your gateway name." },
+        ],
+      },
+      { id: "azure", name: "Azure", auth: ["key"], apis: ["azure-openai-responses", "openai-completions"], needsBaseUrl: true, embeds: false, draws: false, classifies: false, writes: true, settings: [] },
+      { id: "openai-codex", name: "OpenAI Codex", auth: ["signin"], apis: ["openai-codex-responses"], needsBaseUrl: false, embeds: false, draws: false, classifies: false, writes: true, settings: [] },
+      { id: "alpha-classifier", name: "Alpha Classifier", auth: ["key"], apis: [], needsBaseUrl: false, embeds: false, draws: false, classifies: true, writes: false, settings: [] },
+    ];
+    const offeredList: ConnectionsShown = {
+      connections: [
+        {
+          id: "c-cf",
+          name: "CF Gateway",
+          provider: "cloudflare-ai-gateway",
+          auth: "key",
+          api: "anthropic-messages",
+          settings: { CLOUDFLARE_ACCOUNT_ID: "acct-42", CLOUDFLARE_GATEWAY_ID: "gw-main" },
+          default: true,
+          key: { set: true },
+          limitsInForce: null,
+        },
+      ],
+      default: "c-cf",
+      providers: offers,
+    };
+
+    // Exact harness order (not alphabetical) when search is empty, and preserved when filtered by name or id.
+    expect(filterProviders(offers, "").map((p) => p.id)).toEqual(["zeta", "cloudflare-ai-gateway", "azure", "openai-codex", "alpha-classifier"]);
+    expect(filterProviders(offers, "cloud").map((p) => p.id)).toEqual(["zeta", "cloudflare-ai-gateway"]);
+    expect(filterProviders(offers, "CODEX").map((p) => p.id)).toEqual(["openai-codex"]);
+    expect(filterProviders(offers, "no-such-provider")).toEqual([]);
+
+    // Connection row displays non-secret provider settings using the harness's labels.
+    const listed = view({ list: offeredList });
+    expect(textOf(elements(listed.tree).find((e) => e.props["data-settings"] === "c-cf")?.props.children)).toBe("Cloudflare account ID: acct-42 · AI Gateway ID: gw-main");
+
+    // New form lists every offered provider in harness order and updates via provider search.
+    const adding = view({ list: offeredList, action: { kind: "form", id: null } });
+    const optionsOf = (tree: unknown, selectName: string) =>
+      elements(elements(tree).find((e) => e.type === "select" && e.props.name === selectName)?.props.children)
+        .filter((e) => e.type === "option")
+        .map((e) => ({ value: e.props.value, label: textOf(e.props.children), selected: e.props.selected === true }));
+    expect(optionsOf(adding.tree, "provider").map((o) => o.value)).toEqual(["zeta", "cloudflare-ai-gateway", "azure", "openai-codex", "alpha-classifier"]);
+    const search = elements(adding.tree).find((e) => e.type === "input" && e.props.name === "providerSearch");
+    (search?.props.onInput as (event: unknown) => void)({ currentTarget: { value: "codex" } });
+    expect(adding.asked).toEqual([{ kind: "form", id: null, providerQuery: "codex", provider: "openai-codex", auth: "signin" }]);
+
+    // Filtered form shows only matching providers in harness order, with count; unmatched search shows empty note and disables Save.
+    const filtered = view({ list: offeredList, action: { kind: "form", id: null, providerQuery: "cloud" } });
+    expect(optionsOf(filtered.tree, "provider").map((o) => o.value)).toEqual(["zeta", "cloudflare-ai-gateway"]);
+    expect(filtered.text).toContain("Showing 2 of 5 providers.");
+    const empty = view({ list: offeredList, action: { kind: "form", id: null, providerQuery: "zzz" } });
+    expect(empty.text).toContain("No provider matches.");
+    expect(elements(empty.tree).find((e) => e.type === "button" && e.props.type === "submit")?.props.disabled).toBe(true);
+
+    // Provider with ProviderOffer.settings renders every setting with harness label and about, pre-filled when editing, and draftOf collects them.
+    const cfForm = view({ list: offeredList, action: { kind: "form", id: "c-cf" } });
+    const settingLabels = elements(cfForm.tree).filter((e) => e.props["data-provider-setting"] !== undefined);
+    expect(settingLabels.map((e) => e.props["data-provider-setting"])).toEqual(["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID"]);
+    expect(cfForm.text).toContain("Cloudflare account ID");
+    expect(cfForm.text).toContain("Your Cloudflare account id.");
+    expect(cfForm.text).toContain("AI Gateway ID");
+    expect(cfForm.text).toContain("Your gateway name.");
+    expect(elements(cfForm.tree).find((e) => e.type === "input" && e.props.name === `${SETTING_PREFIX}CLOUDFLARE_ACCOUNT_ID`)?.props.defaultValue).toBe("acct-42");
+    expect(elements(cfForm.tree).find((e) => e.type === "input" && e.props.name === `${SETTING_PREFIX}CLOUDFLARE_GATEWAY_ID`)?.props.defaultValue).toBe("gw-main");
+    expect(optionsOf(cfForm.tree, "api")).toEqual([
+      { value: "", label: "Default (openai-responses)", selected: false },
+      { value: "openai-responses", label: "openai-responses", selected: false },
+      { value: "anthropic-messages", label: "anthropic-messages", selected: true },
+      { value: "openai-completions", label: "openai-completions", selected: false },
+    ]);
+    const savedWithSettings = draftOf(
+      entries({
+        name: "CF Gateway",
+        provider: "cloudflare-ai-gateway",
+        auth: "key",
+        api: "anthropic-messages",
+        [`${SETTING_PREFIX}CLOUDFLARE_ACCOUNT_ID`]: " acct-99 ",
+        [`${SETTING_PREFIX}CLOUDFLARE_GATEWAY_ID`]: " gw-prod ",
+        key: "sk-invented-cf-key",
+      }),
+      offeredList.connections[0] ?? null,
+    );
+    expect(savedWithSettings.connection.settings).toEqual({ CLOUDFLARE_ACCOUNT_ID: "acct-99", CLOUDFLARE_GATEWAY_ID: "gw-prod" });
+    // Clearing all provider settings sends null, and switching away from a connection that had settings sends null too.
+    expect(
+      draftOf(
+        entries({
+          name: "CF Gateway",
+          provider: "cloudflare-ai-gateway",
+          auth: "key",
+          [`${SETTING_PREFIX}CLOUDFLARE_ACCOUNT_ID`]: "",
+          [`${SETTING_PREFIX}CLOUDFLARE_GATEWAY_ID`]: "",
+        }),
+        offeredList.connections[0] ?? null,
+      ).connection.settings,
+    ).toBeNull();
+    expect(draftOf(entries({ name: "Moved", provider: "zeta", auth: "key" }), offeredList.connections[0] ?? null).connection.settings).toBeNull();
+
+    // needsBaseUrl marks Address required; signin-only provider offers only signin, hides Address and Key.
+    const azureForm = view({ list: offeredList, action: { kind: "form", id: null, provider: "azure" } });
+    expect(elements(azureForm.tree).find((e) => e.type === "input" && e.props.name === "baseUrl")?.props.required).toBe(true);
+    const codexForm = view({ list: offeredList, action: { kind: "form", id: null, provider: "openai-codex" } });
+    expect(optionsOf(codexForm.tree, "auth").map((o) => o.value)).toEqual(["signin"]);
+    expect(elements(codexForm.tree).some((e) => e.type === "input" && e.props.name === "key")).toBe(false);
+    expect(elements(codexForm.tree).some((e) => e.type === "input" && e.props.name === "baseUrl")).toBe(false);
+    expect(codexForm.text).toContain("Save the connection, then sign in to its provider");
+
+    // Provider with apis: [] omits the API control and notes when it cannot write.
+    const classifierForm = view({ list: offeredList, action: { kind: "form", id: null, provider: "alpha-classifier" } });
+    expect(elements(classifierForm.tree).some((e) => e.props.name === "api")).toBe(false);
+    expect(classifierForm.text).toContain("Agents cannot write on this provider.");
+  });
 });
 
 describe("a connection that signs in", () => {
-  test("its flow is started, finished with what he pastes, and shown signed in until when; sign-out reads it again", async () => {
+  test("its paste-code flow is started, finished with what he pastes, and shown signed in until when", async () => {
     const { client, asked } = askingClient();
     const steps = signInSteps(signInCalls(client));
     const started = steps.start("c-studio", NO_SIGNIN);
-    asked.find((a) => a.key === "POST /api/v1/connections/:id/signin")?.answer({ flow: "f1", url: "https://provider.example/sign-in", note: "Paste the code it shows." });
+    asked.find((a) => a.key === "POST /api/v1/connections/:id/signin")?.answer({ flow: "f1", url: "https://provider.example/sign-in", paste: "code", note: "Paste the code it shows." });
     const open = await started;
-    expect(open.flow).toMatchObject({ flow: "f1" });
-    const page = expand(h(SignInPanel, { name: "Studio", provider: "anthropic", shown: { ...open, state: { provider: "anthropic", signedIn: false, until: null, flow: "f1", ended: null } }, onStart: () => undefined, onCode: () => undefined, onFinish: () => undefined, onCancel: () => undefined, onOut: () => undefined }));
+    expect(open.flow).toMatchObject({ flow: "f1", paste: "code" });
+    const page = expand(h(SignInPanel, { name: "Studio", shown: { ...open, state: { provider: "any-provider", signedIn: false, until: null, flow: "f1", ended: null } }, onStart: () => undefined, onCode: () => undefined, onFinish: () => undefined, onCancel: () => undefined, onOut: () => undefined }));
     expect(textOf(page)).toContain("https://provider.example/sign-in");
+    expect(textOf(page)).toContain("Paste the code the provider shows after you sign in");
     expect(textOf(page)).toContain("Paste the code it shows.");
     const finished = steps.finish("c-studio", open, "the-code");
     const finish = asked.find((a) => a.key === "POST /api/v1/connections/:id/signin/finish");
     expect(finish?.body).toEqual({ flow: "f1", code: "the-code" });
-    finish?.answer({ provider: "anthropic", signedIn: true, until: Date.UTC(2026, 11, 1), flow: null, ended: null });
+    finish?.answer({ provider: "any-provider", signedIn: true, until: Date.UTC(2026, 11, 1), flow: null, ended: null });
     const done = await finished;
     expect(done.flow).toBeNull();
     expect(signInWords(done.state)).toContain("Signed in to its provider until");
+  });
+
+  test("a paste-address flow asks for the browser redirect address based on SignInStart.paste, not the provider name", () => {
+    const page = expand(
+      h(SignInPanel, {
+        name: "Custom Sign-In",
+        shown: {
+          state: { provider: "radius", signedIn: false, until: null, flow: "f-addr", ended: null },
+          flow: { flow: "f-addr", url: "https://auth.example/authorize", paste: "address", note: "Copy the address bar." },
+          code: "",
+          busy: false,
+          problem: null,
+        },
+        onStart: () => undefined,
+        onCode: () => undefined,
+        onFinish: () => undefined,
+        onCancel: () => undefined,
+        onOut: () => undefined,
+      }),
+    );
+    expect(textOf(page)).toContain("Paste the address your browser was sent to after you signed in");
+    expect(elements(page).some((e) => e.type === "input" && e.props.name === "code")).toBe(true);
+    expect(elements(page).some((e) => e.type === "button" && textOf(e.props.children) === "Finish signing in")).toBe(true);
+  });
+
+  test("a device-code flow (paste: null with code) shows verification url, code, waiting status and Cancel (no paste input), and polling completes or reports end", async () => {
+    const { client, asked } = askingClient();
+    const steps = signInSteps(signInCalls(client));
+    const started = steps.start("c-codex", NO_SIGNIN);
+    asked.find((a) => a.key === "POST /api/v1/connections/:id/signin")?.answer({
+      flow: "f-dev",
+      url: "https://provider.example/device",
+      paste: null,
+      code: "WREN-4242",
+      note: "Enter WREN-4242 at the address above.",
+    });
+    const open = await started;
+    let cancelled = false;
+    const page = expand(
+      h(SignInPanel, {
+        name: "Codex",
+        shown: { ...open, state: { provider: "openai-codex", signedIn: false, until: null, flow: "f-dev", ended: null } },
+        onStart: () => undefined,
+        onCode: () => undefined,
+        onFinish: () => undefined,
+        onCancel: () => {
+          cancelled = true;
+        },
+        onOut: () => undefined,
+      }),
+    );
+    expect(textOf(page)).toContain("https://provider.example/device");
+    expect(textOf(elements(page).find((e) => e.props["data-signin-code"] !== undefined)?.props.children)).toContain("WREN-4242");
+    expect(elements(page).some((e) => e.props["data-signin-waiting"] !== undefined)).toBe(true);
+    // No paste input and no Finish button when paste is null; Cancel is available throughout.
+    expect(elements(page).some((e) => e.type === "input" && e.props.name === "code")).toBe(false);
+    expect(elements(page).some((e) => e.type === "button" && textOf(e.props.children) === "Finish signing in")).toBe(false);
+    press(page, "Cancel");
+    expect(cancelled).toBe(true);
+
+    // Poll while still pending keeps the open flow.
+    const pollPending = steps.poll("c-codex", open);
+    asked.at(-1)?.answer({ provider: "openai-codex", signedIn: false, until: null, flow: "f-dev", ended: null });
+    const stillOpen = await pollPending;
+    expect(stillOpen.flow?.flow).toBe("f-dev");
+    expect(stillOpen.problem).toBeNull();
+
+    // Poll once the provider completes the device flow closes the flow and reports signed in.
+    const pollDone = steps.poll("c-codex", stillOpen);
+    asked.at(-1)?.answer({ provider: "openai-codex", signedIn: true, until: Date.UTC(2026, 11, 2), flow: null, ended: null });
+    const signed = await pollDone;
+    expect(signed.flow).toBeNull();
+    expect(signed.state?.signedIn).toBe(true);
+    expect(signed.problem).toBeNull();
+
+    // Poll when the flow ended without signing in closes the flow and shows why it ended.
+    const pollEnded = steps.poll("c-codex", open);
+    asked.at(-1)?.answer({ provider: "openai-codex", signedIn: false, until: null, flow: null, ended: "The device code expired." });
+    const ended = await pollEnded;
+    expect(ended.flow).toBeNull();
+    expect(ended.problem).toBe("The device code expired.");
+
+    // Cancelling calls the cancel route and clears the open flow.
+    const cancelling = steps.cancel("c-codex", open);
+    const cancelAsk = asked.at(-1);
+    expect(cancelAsk?.key).toBe("POST /api/v1/connections/:id/signin/cancel");
+    expect(cancelAsk?.body).toEqual({ flow: "f-dev" });
+    cancelAsk?.answer(undefined);
+    const afterCancel = await cancelling;
+    expect(afterCancel.flow).toBeNull();
+    expect(afterCancel.problem).toBeNull();
   });
 
   test("a key held says where it would go and the line to run on the server", () => {

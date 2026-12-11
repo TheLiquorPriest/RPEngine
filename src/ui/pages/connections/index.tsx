@@ -37,7 +37,27 @@ export function limitsWords(limits: ModelLimits | null, problem: string | null =
 /** Every effort a connection may think at, as RPH's contract names them. */
 export const EFFORTS: readonly Effort[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+/** Form field prefix for a provider's non-secret settings (`ProviderOffer.settings`). */
+export const SETTING_PREFIX = "setting:";
+
+/** How often the page checks an open sign-in flow that can finish by itself. */
+export const SIGNIN_POLL_MS = 2_000;
+
 const AUTH_WORDS: Readonly<Record<ConnectionAuth, string>> = { key: "With a key", signin: "By signing in to the provider", none: "With no key" };
+
+/** The offered providers matching what he typed (by name or id), in the harness's order. */
+export function filterProviders(providers: readonly ProviderOffer[], query: string): ProviderOffer[] {
+  const q = query.trim().toLowerCase();
+  if (q === "") return [...providers];
+  return providers.filter((p) => p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q));
+}
+
+/** What a provider offer can do, in a short helper line. */
+function providerWords(offer: ProviderOffer): string {
+  const does = [offer.writes ? "chat" : null, offer.embeds ? "embeddings" : null, offer.draws ? "pictures" : null, offer.classifies ? "classifier" : null].filter((x): x is string => x !== null);
+  const base = does.length === 0 ? "" : `Supports: ${does.join(", ")}.`;
+  return offer.writes ? base : `${base}${base === "" ? "" : " "}Agents cannot write on this provider.`;
+}
 
 /** How a connection signs its calls, and whether that is in place: never the key itself. */
 function keyWords(view: ConnectionShown): string {
@@ -54,19 +74,32 @@ function keyWords(view: ConnectionShown): string {
  */
 export function draftOf(form: Iterable<readonly [string, FormDataEntryValue]>, was: ConnectionShown | null): SaveConnection {
   const field = new Map<string, string>();
-  for (const [name, value] of form) field.set(name, typeof value === "string" ? value.trim() : "");
+  const settings: Record<string, string> = {};
+  let sawSetting = false;
+  for (const [name, value] of form) {
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    if (name.startsWith(SETTING_PREFIX)) {
+      sawSetting = true;
+      const key = name.slice(SETTING_PREFIX.length);
+      if (key !== "" && trimmed !== "") settings[key] = trimmed;
+    } else {
+      field.set(name, trimmed);
+    }
+  }
   const text = (name: string): string | null => {
     const value = field.get(name) ?? "";
     return value === "" ? null : value;
   };
   const effort = text("effort");
   const retries = text("retries");
+  const settingsOut = Object.keys(settings).length > 0 ? settings : sawSetting || was?.settings !== undefined ? null : undefined;
   const connection = {
     name: field.get("name") ?? "",
     provider: field.get("provider") ?? "",
     auth: (field.get("auth") ?? "key") as ConnectionAuth,
     baseUrl: text("baseUrl"),
     api: text("api"),
+    ...(settingsOut === undefined ? {} : { settings: settingsOut }),
     model: text("model"),
     effort: EFFORTS.find((e) => e === effort) ?? null,
     // The connection's own values, as the form shows them: a box left empty or unticked clears it, and the setting or the default holds.
@@ -114,9 +147,24 @@ export function limitFieldsFor(was: ConnectionShown | null, model: string): { co
 }
 
 /** The form that adds a connection (`was` null) or changes one. Its key field starts empty: RPE never sends a key back. `fill` starts the limit fields with figures a test found, for the player to save or not. */
-function ConnectionForm(props: { was: ConnectionShown | null; fill?: ModelLimitsEntry; providers: readonly ProviderOffer[]; saving: boolean; refusal: string | null; onSave(save: SaveConnection): void; onCancel(): void }) {
-  const { was, fill } = props;
+function ConnectionForm(props: { was: ConnectionShown | null; action: Extract<ConnectionsAction, { kind: "form" }>; providers: readonly ProviderOffer[]; saving: boolean; refusal: string | null; onChange(next: ConnectionsAction): void; onSave(save: SaveConnection): void; onCancel(): void }) {
+  const { was, action } = props;
+  const fill = action.fill;
   const start = limitFieldsFor(was, was?.model ?? "");
+  const query = action.providerQuery ?? "";
+  const matching = filterProviders(props.providers, query);
+  const requested = action.provider ?? was?.provider;
+  const chosenProvider =
+    requested !== undefined && (matching.some((p) => p.id === requested) || (query.trim() === "" && requested === was?.provider))
+      ? requested
+      : (matching[0]?.id ?? requested ?? props.providers[0]?.id ?? "");
+  const offer = props.providers.find((p) => p.id === chosenProvider) ?? null;
+  const allowedAuth: readonly ConnectionAuth[] = offer !== null && offer.auth.length > 0 ? offer.auth : (Object.keys(AUTH_WORDS) as ConnectionAuth[]);
+  const rawAuth = action.auth ?? was?.auth ?? allowedAuth[0] ?? "key";
+  const chosenAuth: ConnectionAuth = allowedAuth.includes(rawAuth) ? rawAuth : (allowedAuth[0] ?? "key");
+  const noProviderMatch = query.trim() !== "" && matching.length === 0;
+  const missingSavedProvider = was !== null && offer === null && query.trim() === "";
+  const capabilities = offer === null ? "" : providerWords(offer);
   return (
     <form
       class="lre-section lre-stack rpe-form"
@@ -140,25 +188,84 @@ function ConnectionForm(props: { was: ConnectionShown | null; fill?: ModelLimits
           <input name="name" class="lre-input" required defaultValue={was?.name ?? ""} autoComplete="off" />
         </label>
         <label class="lre-field">
+          <span class="label">Find a provider</span>
+          <input
+            name="providerSearch"
+            class="lre-input"
+            type="search"
+            value={query}
+            placeholder="Filter providers by name or id"
+            autoComplete="off"
+            spellcheck={false}
+            onInput={(event) => {
+              const nextQuery = (event.currentTarget as HTMLInputElement).value;
+              const nextMatching = filterProviders(props.providers, nextQuery);
+              const nextProvider = nextMatching.some((p) => p.id === chosenProvider) ? chosenProvider : (nextMatching[0]?.id ?? chosenProvider);
+              const nextOffer = props.providers.find((p) => p.id === nextProvider) ?? null;
+              const nextAuth = nextOffer !== null && !nextOffer.auth.includes(chosenAuth) ? (nextOffer.auth[0] ?? chosenAuth) : chosenAuth;
+              props.onChange({ ...action, providerQuery: nextQuery, provider: nextProvider, auth: nextAuth });
+            }}
+          />
+          {query.trim() === "" ? null : (
+            <span class="lre-field-help" data-provider-count>
+              {matching.length === 0 ? "No provider matches." : `Showing ${matching.length} of ${props.providers.length} providers.`}
+            </span>
+          )}
+        </label>
+        <label class="lre-field">
           <span class="label">Provider</span>
-          <select name="provider" class="lre-input">
-            {props.providers.map((p, i) => (
-              <option key={p.id} value={p.id} selected={was === null ? i === 0 : p.id === was.provider}>
+          <select
+            name="provider"
+            class="lre-input"
+            value={chosenProvider}
+            disabled={noProviderMatch}
+            onChange={(event) => {
+              const nextProvider = (event.currentTarget as HTMLSelectElement).value;
+              const nextOffer = props.providers.find((p) => p.id === nextProvider) ?? null;
+              const nextAuth = nextOffer !== null && !nextOffer.auth.includes(chosenAuth) ? (nextOffer.auth[0] ?? chosenAuth) : chosenAuth;
+              props.onChange({ ...action, provider: nextProvider, auth: nextAuth });
+            }}
+          >
+            {missingSavedProvider ? (
+              <option key={was.provider} value={was.provider} selected>
+                {was.provider}
+              </option>
+            ) : null}
+            {matching.map((p) => (
+              <option key={p.id} value={p.id} selected={p.id === chosenProvider}>
                 {p.name}
               </option>
             ))}
           </select>
+          {capabilities === "" ? null : <span class="lre-field-help">{capabilities}</span>}
         </label>
         <label class="lre-field">
           <span class="label">How its calls are signed</span>
-          <select name="auth" class="lre-input">
-            {(Object.keys(AUTH_WORDS) as ConnectionAuth[]).map((auth) => (
-              <option key={auth} value={auth} selected={auth === (was?.auth ?? "key")}>
+          <select
+            name="auth"
+            class="lre-input"
+            value={chosenAuth}
+            onChange={(event) => {
+              const nextAuth = (event.currentTarget as HTMLSelectElement).value as ConnectionAuth;
+              props.onChange({ ...action, provider: chosenProvider, auth: nextAuth });
+            }}
+          >
+            {allowedAuth.map((auth) => (
+              <option key={auth} value={auth} selected={auth === chosenAuth}>
                 {AUTH_WORDS[auth]}
               </option>
             ))}
           </select>
         </label>
+        {chosenAuth === "key" && offer !== null && offer.settings.length > 0
+          ? offer.settings.map((setting) => (
+              <label key={`${chosenProvider}:${setting.name}`} class="lre-field" data-provider-setting={setting.name}>
+                <span class="label">{setting.label}</span>
+                <input name={`${SETTING_PREFIX}${setting.name}`} class="lre-input" required defaultValue={was?.provider === chosenProvider ? (was.settings?.[setting.name] ?? "") : ""} autoComplete="off" spellcheck={false} />
+                {setting.about === undefined ? null : <span class="lre-field-help">{setting.about}</span>}
+              </label>
+            ))
+          : null}
         <label class="lre-field">
           <span class="label">Model</span>
           <input
@@ -194,16 +301,37 @@ function ConnectionForm(props: { was: ConnectionShown | null; fill?: ModelLimits
           </select>
           <span class="lre-field-help">For an agent whose definition names none.</span>
         </label>
-        <label class="lre-field">
-          <span class="label">Address</span>
-          <input name="baseUrl" class="lre-input" type="url" defaultValue={was?.baseUrl ?? ""} autoComplete="off" spellcheck={false} />
-          <span class="lre-field-help">Where its calls go instead of the provider's own address: a compatible server's, or a proxy's.</span>
-        </label>
-        <label class="lre-field">
-          <span class="label">API</span>
-          <input name="api" class="lre-input" defaultValue={was?.api ?? ""} autoComplete="off" spellcheck={false} />
-          <span class="lre-field-help">The API a compatible server speaks, where it speaks more than one.</span>
-        </label>
+        {chosenAuth === "signin" ? null : (
+          <label class="lre-field">
+            <span class="label">Address</span>
+            <input name="baseUrl" class="lre-input" type="url" required={offer?.needsBaseUrl === true} defaultValue={was?.baseUrl ?? ""} autoComplete="off" spellcheck={false} />
+            <span class="lre-field-help">{offer?.needsBaseUrl === true ? "Required: where its calls go, since this provider has no address of its own." : "Optional: where its calls go instead of the provider's own address (for a proxy)."}</span>
+          </label>
+        )}
+        {offer === null ? (
+          <label class="lre-field">
+            <span class="label">API</span>
+            <input name="api" class="lre-input" defaultValue={was?.api ?? ""} autoComplete="off" spellcheck={false} />
+            <span class="lre-field-help">The API a compatible server speaks, where it speaks more than one.</span>
+          </label>
+        ) : offer.apis.length === 0 ? null : (
+          <label key={`api:${chosenProvider}`} class="lre-field">
+            <span class="label">API</span>
+            <select name="api" class="lre-input">
+              {offer.apis.length > 1 ? (
+                <option value="" selected={was?.provider !== chosenProvider || was?.api === undefined || !offer.apis.includes(was.api)}>
+                  {`Default (${offer.apis[0]})`}
+                </option>
+              ) : null}
+              {offer.apis.map((api) => (
+                <option key={api} value={api} selected={offer.apis.length === 1 || (was?.provider === chosenProvider && was?.api === api)}>
+                  {api}
+                </option>
+              ))}
+            </select>
+            <span class="lre-field-help">{offer.apis.length > 1 ? "The API this connection speaks, where its provider speaks more than one." : "The API this provider speaks."}</span>
+          </label>
+        )}
         <label class="lre-field">
           <span class="label">Tries again</span>
           <input name="retries" class="lre-input" type="number" inputMode="numeric" min={0} defaultValue={was?.retries === undefined ? "" : String(was.retries)} autoComplete="off" />
@@ -247,19 +375,27 @@ function ConnectionForm(props: { was: ConnectionShown | null; fill?: ModelLimits
           </label>
         ))}
         {fill === undefined ? null : <p class="rpe-meta" data-filled="true">The two limits are filled in from the test. Save to take them as this connection's own; nothing is written until you do.</p>}
-        <label class="lre-field">
-          <span class="label">Key</span>
-          <input name="key" class="lre-input" type="password" defaultValue="" autoComplete="off" spellcheck={false} />
-          <span class="lre-field-help">{was === null ? "Sent to RPE once, and never shown again." : `${keyWords(was)} Type a new one to replace it, or leave it empty to keep it.`}</span>
-        </label>
-        {was?.key?.set === true ? (
-          <label class="lre-inline">
-            <input name="dropKey" type="checkbox" />
-            <span>Take the key away</span>
-          </label>
+        {chosenAuth === "key" ? (
+          <>
+            <label class="lre-field">
+              <span class="label">Key</span>
+              <input name="key" class="lre-input" type="password" defaultValue="" autoComplete="off" spellcheck={false} />
+              <span class="lre-field-help">{was === null ? "Sent to RPE once, and never shown again." : `${keyWords(was)} Type a new one to replace it, or leave it empty to keep it.`}</span>
+            </label>
+            {was?.key?.set === true ? (
+              <label class="lre-inline">
+                <input name="dropKey" type="checkbox" />
+                <span>Take the key away</span>
+              </label>
+            ) : null}
+          </>
+        ) : chosenAuth === "signin" ? (
+          <p class="rpe-meta" data-signin-hint>
+            Save the connection, then sign in to its provider from its panel below.
+          </p>
         ) : null}
         <div class="lre-inline">
-          <button type="submit" class="lre-btn primary" disabled={props.saving} aria-busy={props.saving ? "true" : undefined}>
+          <button type="submit" class="lre-btn primary" disabled={props.saving || noProviderMatch} aria-busy={props.saving ? "true" : undefined}>
             Save
           </button>
           <Button variant="ghost" onClick={props.onCancel}>
@@ -272,7 +408,10 @@ function ConnectionForm(props: { was: ConnectionShown | null; fill?: ModelLimits
 }
 
 /** What the page is doing besides showing the list: a form open (adding when its id is null), a removal waiting for its yes. */
-export type ConnectionsAction = { kind: "none" } | { kind: "form"; id: string | null; fill?: ModelLimitsEntry } | { kind: "remove"; id: string };
+export type ConnectionsAction =
+  | { kind: "none" }
+  | { kind: "form"; id: string | null; fill?: ModelLimitsEntry; provider?: string; auth?: ConnectionAuth; providerQuery?: string }
+  | { kind: "remove"; id: string };
 
 /** A connection's test: under way, what came of it, or RPE's refusal to make it, in its words. */
 export type ConnectionTestShown = { busy: true } | { busy: false; tested: ConnectionTested; problem: null } | { busy: false; tested: null; problem: string };
@@ -376,9 +515,10 @@ export interface SignInHandle {
   out(id: string): void;
 }
 
-function ConnectionRow(props: { view: ConnectionShown; action: ConnectionsAction; test: ConnectionTestShown | undefined; signIn: SignInHandle; tags: ConnectionsViewProps["tags"]; onAction(action: ConnectionsAction): void; onRemove(id: string): void; onDefault(id: string): void; onTest(id: string): void }) {
-  const { view, action, signIn } = props;
+function ConnectionRow(props: { view: ConnectionShown; offer: ProviderOffer | null; action: ConnectionsAction; test: ConnectionTestShown | undefined; signIn: SignInHandle; tags: ConnectionsViewProps["tags"]; onAction(action: ConnectionsAction): void; onRemove(id: string): void; onDefault(id: string): void; onTest(id: string): void }) {
+  const { view, offer, action, signIn } = props;
   const said = [view.provider, view.model, view.effort === undefined ? null : `thinks at ${view.effort}`].filter((part) => part !== null && part !== undefined).join(" · ");
+  const settingEntries = view.settings === undefined ? [] : Object.entries(view.settings);
   return (
     <li class="lre-section" data-connection={view.id}>
       <div class="lre-section-head">
@@ -387,9 +527,14 @@ function ConnectionRow(props: { view: ConnectionShown; action: ConnectionsAction
       </div>
       <div class="lre-section-body lre-stack">
         <p class="rpe-line">{said}</p>
+        {settingEntries.length === 0 ? null : (
+          <p class="rpe-meta" data-settings={view.id}>
+            {settingEntries.map(([name, value]) => `${offer?.settings.find((s) => s.name === name)?.label ?? name}: ${value}`).join(" · ")}
+          </p>
+        )}
         <p class="rpe-meta">{keyWords(view)}</p>
         {view.key?.waiting === true ? <KeyHeld view={view} /> : null}
-        {view.auth === "signin" ? <SignInPanel name={view.name} provider={signIn.shown?.state?.provider ?? (view.provider.startsWith("openai") ? "openai" : "anthropic")} shown={signIn.shown ?? NO_SIGNIN} onStart={() => signIn.start(view.id)} onCode={(code) => signIn.code(view.id, code)} onFinish={(code) => signIn.finish(view.id, code)} onCancel={() => signIn.cancel(view.id)} onOut={() => signIn.out(view.id)} /> : null}
+        {view.auth === "signin" ? <SignInPanel name={view.name} shown={signIn.shown ?? NO_SIGNIN} onStart={() => signIn.start(view.id)} onCode={(code) => signIn.code(view.id, code)} onFinish={(code) => signIn.finish(view.id, code)} onCancel={() => signIn.cancel(view.id)} onOut={() => signIn.out(view.id)} /> : null}
         <p class="rpe-meta" data-limits={view.id}>{`${limitsWords(view.limitsInForce, view.limitsProblem ?? null)}.`}</p>
         {action.kind === "remove" && action.id === view.id ? (
           <div class="lre-inline rpe-wrap">
@@ -453,7 +598,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
           <span>{props.refusal}</span>
         </Banner>
       )}
-      {editing === null || list === null ? null : <ConnectionForm key={`${editing.id ?? "new"}:${JSON.stringify(editing.fill ?? null)}`} was={was} fill={editing.fill} providers={list.providers} saving={props.saving} refusal={props.refusal} onSave={(save) => props.onSave(save, editing.id)} onCancel={() => props.onAction({ kind: "none" })} />}
+      {editing === null || list === null ? null : <ConnectionForm key={`${editing.id ?? "new"}:${JSON.stringify(editing.fill ?? null)}`} was={was} action={editing} providers={list.providers} saving={props.saving} refusal={props.refusal} onChange={props.onAction} onSave={(save) => props.onSave(save, editing.id)} onCancel={() => props.onAction({ kind: "none" })} />}
       {list === null ? (
         props.loading ? (
           <p class="lre-muted rpe-line">Reading the connections…</p>
@@ -465,7 +610,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
       ) : (
         <ul class="lre-stack rpe-plain">
           {list.connections.map((view) => (
-            <ConnectionRow key={view.id} view={view} action={action} test={props.tests[view.id]} signIn={props.signIn(view.id)} tags={props.tags} onAction={props.onAction} onRemove={props.onRemove} onDefault={props.onDefault} onTest={props.onTest} />
+            <ConnectionRow key={view.id} view={view} offer={list.providers.find((p) => p.id === view.provider) ?? null} action={action} test={props.tests[view.id]} signIn={props.signIn(view.id)} tags={props.tags} onAction={props.onAction} onRemove={props.onRemove} onDefault={props.onDefault} onTest={props.onTest} />
           ))}
         </ul>
       )}
@@ -539,6 +684,8 @@ export function ConnectionsPage() {
     };
   }, []);
   const readFor = useRef(new Set<string>());
+  const signinsRef = useRef(signins);
+  signinsRef.current = signins;
   useEffect(() => {
     for (const c of list?.connections ?? []) {
       if (c.auth !== "signin" || readFor.current.has(c.id)) continue;
@@ -548,6 +695,50 @@ export function ConnectionsPage() {
         .then((shown) => setSignins((now) => ({ ...now, [c.id]: shown })));
     }
   }, [list]);
+  // Flows that can finish by themselves (`paste === null` device codes, and `paste === "address"` where the browser runs on this machine) are polled until they complete or end.
+  const pollingKey = Object.entries(signins)
+    .filter(([, s]) => s.flow !== null && (s.flow.paste === null || s.flow.paste === "address"))
+    .map(([id, s]) => `${id}:${s.flow?.flow ?? ""}`)
+    .sort()
+    .join(",");
+  useEffect(() => {
+    if (pollingKey === "") return;
+    const targets = pollingKey.split(",").map((pair) => {
+      const at = pair.indexOf(":");
+      return { id: pair.slice(0, at), flow: pair.slice(at + 1) };
+    });
+    let alive = true;
+    let inFlight = false;
+    const tick = async (): Promise<void> => {
+      if (!alive || inFlight) return;
+      inFlight = true;
+      try {
+        const api = signInSteps(signInCalls(app.client));
+        for (const target of targets) {
+          if (!alive) return;
+          const current = signinsRef.current[target.id];
+          if (current === undefined || current.flow?.flow !== target.flow || current.busy) continue;
+          const next = await api.poll(target.id, current);
+          if (!alive) return;
+          let signedInNow = false;
+          setSignins((now) => {
+            const latest = now[target.id];
+            if (latest === undefined || latest.flow?.flow !== target.flow) return now;
+            if (next.flow === null && next.state?.signedIn === true) signedInNow = true;
+            return { ...now, [target.id]: next.flow === null ? next : { ...next, code: latest.code } };
+          });
+          if (signedInNow) readAgain();
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = setInterval(() => void tick(), SIGNIN_POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [pollingKey]);
   const ask = (change: () => Promise<unknown>, after: ConnectionsAction): void => {
     setSaving(true);
     setRefusal(null);
