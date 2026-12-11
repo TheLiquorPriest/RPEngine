@@ -23,6 +23,37 @@ export interface Self {
   near: NearSettings;
 }
 
+/** Refuses a cast-record write tool (other than `perceive`) when `records.cast` resolves to `"perceive"` or `"no"`. */
+export function rejectPerceiveRight(call: CastCall, reply: Reply): Reply | null {
+  if (call.right !== "perceive" && call.right !== "no") return null;
+  return reply.data({ refused: "right", right: call.right }).line("nothing_recorded", {}).fail();
+}
+
+/**
+ * Resolves `asked` strictly against the caller's own played character (or ensemble group members)
+ * when `records.cast` resolves to `"own"`; never creates a fresh character or reaches another.
+ */
+export function ownCastTarget(call: CastCall, cast: CastReading, asked: string): { id: string; name: string; person: string | null } | Unread {
+  const plays = call.agent.plays;
+  if (plays === undefined) return { line: "plays_none", fields: { tool: call.tool } };
+  const { db } = call.deps.store;
+  if (playsGroup(call.agent)) {
+    const members = groupsOn(cast.record, charactersOf(db, call.scope.user, cast.chats)).get(groupKey(plays))?.members ?? [];
+    const found = memberNamed({ members }, asked)?.character ?? null;
+    if (found === null) {
+      return { line: "who_member", fields: { tool: call.tool, ...(asked !== "" ? { asked } : {}), ...(members.length > 0 ? { members: textOf(members.map((m) => m.character.name)) } : {}) } };
+    }
+    return { id: found.id, name: found.name, person: found.person };
+  }
+  const own = findCharacter(db, call.scope.user, cast.chats, plays);
+  if (own === null) return { line: "no_character", fields: { who: plays } };
+  const target = findCharacter(db, call.scope.user, cast.chats, asked);
+  if (target === null || target.id !== own.id) {
+    return { line: "own_other", fields: { tool: call.tool, who: own.name, asked } };
+  }
+  return { id: own.id, name: own.name, person: own.person };
+}
+
 /**
  * The character a call acts for, at the call's turn or, in a job of no turn, as that job's own changes; a line says why not when there is
  * none, and nothing is done. An agent that plays a character acts for it, and `who`, where a call names it, must name that character. An

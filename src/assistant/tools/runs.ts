@@ -62,6 +62,7 @@ export const family: AssistantFamily = {
     {
       name: "runs_list",
       tier: "read",
+      right: "sessions.read",
       properties: { chat: TEXT },
       required: [],
       example: {},

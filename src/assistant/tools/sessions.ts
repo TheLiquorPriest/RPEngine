@@ -36,6 +36,7 @@ export const family: AssistantFamily = {
     {
       name: "sessions_list",
       tier: "read",
+      right: "sessions.read",
       at: "chat",
       properties: { after: TEXT, limit: WHOLE },
       required: [],
@@ -55,6 +56,7 @@ export const family: AssistantFamily = {
     {
       name: "session_read",
       tier: "read",
+      right: "sessions.read",
       at: "chat",
       properties: { session: TEXT, carry: oneOf(CARRY) },
       required: ["session"],

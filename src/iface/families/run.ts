@@ -34,6 +34,8 @@ export interface WriteDef {
   family: string;
   /** The lane all of its changes go to. */
   lane: Lane;
+  /** The `permissions.yml` right gating this tool; defaults to `"records.world"`. */
+  right?: string;
   /** Its own arguments; the three of provenance are added to every write that takes them. */
   properties: Record<string, JsonObject>;
   required: readonly string[];
@@ -63,6 +65,7 @@ export function writeTool(def: WriteDef): ToolSpec {
     family: def.family,
     tier: "write",
     lane: def.lane,
+    right: def.right ?? "records.world",
     properties: def.provenance === false ? def.properties : { ...def.properties, ...PROVENANCE_PROPERTIES },
     required: def.required,
     example: def.example,

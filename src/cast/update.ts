@@ -68,6 +68,7 @@ import { carriedLines, type MindsCarry, mindsCarry, recordCarried } from "./carr
 import { fileName, fileNamed, importedFiles, isFiled } from "./imported";
 import { type Named, namesIn, storyTimeOf, towardOf } from "./refs";
 import { forgetsOf, type HoldingGiven, holdingChanges, personNamed, secretResolver, secretsHeld, secretsLetGo, SecretWorld, worldAt } from "./secrets";
+import { ownCastTarget, rejectPerceiveRight } from "./self";
 import { type SourceNow, type SourceReader, sourcesNow } from "./sources";
 
 /** The lane every operation of the tool writes to: the cast is the story's side of a turn. */
@@ -386,7 +387,11 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
   let character: { id: string; name: string; person: string | null } | null = null;
   if (isUnread(who)) out.fatal.push(who);
   else if (who === undefined) out.fatal.push({ line: "needs", fields: { n, op, fields: ["who"] } });
-  else character = characterNamed(r.call, r.cast, r.fresh, who as string);
+  else if (r.call.right === "own") {
+    const own = ownCastTarget(r.call, r.cast, who as string);
+    if (isUnread(own)) out.fatal.push(own);
+    else character = own;
+  } else character = characterNamed(r.call, r.cast, r.fresh, who as string);
 
   const value: JsonObject = {};
   for (const [field, kind] of Object.entries(ARGS[name])) {
@@ -627,6 +632,9 @@ function onceEach(read: SourceReader, scope: { user: string; chat: string }): (k
 
 async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
+  if (call.right === "own" && call.agent.plays === undefined) return reply.line("plays_none", { tool: call.tool }).fail();
   const list = args.operations;
   if (!Array.isArray(list) || list.length === 0) return reply.line("no_operations", {}).fail();
   const cast = readingOr(call, reply);
@@ -758,6 +766,7 @@ export const CAST_UPDATE: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
+  right: "records.cast",
   // Nothing the code reads is held back by the schema: a call it cannot read is answered in the answers' words, with what would work.
   properties: { operations: { type: "array", items: { type: "object", properties: UPDATE_PROPERTIES } } },
   required: [],

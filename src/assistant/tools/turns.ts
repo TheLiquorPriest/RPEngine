@@ -58,6 +58,7 @@ export const family: AssistantFamily = {
     {
       name: "turns_list",
       tier: "read",
+      right: "sessions.read",
       at: "chat",
       properties: { limit: WHOLE, before: TEXT },
       required: [],
@@ -76,6 +77,7 @@ export const family: AssistantFamily = {
     {
       name: "turn_read",
       tier: "read",
+      right: "sessions.read",
       at: "chat",
       properties: { turn: TEXT, run: TEXT, from: WHOLE },
       required: ["turn"],
@@ -145,6 +147,7 @@ export const family: AssistantFamily = {
     {
       name: "turn_file_read",
       tier: "read",
+      right: "sessions.read",
       at: "chat",
       properties: { turn: TEXT, path: TEXT, offset: WHOLE },
       required: ["turn", "path"],

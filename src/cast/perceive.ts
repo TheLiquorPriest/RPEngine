@@ -29,6 +29,7 @@ import { type CastCall, type CastReading, type CastToolSpec, nearIds, nearOf, re
 import { type CastItem, type CastRow, type CastWrite, type CastWriter, writeCast } from "./record";
 import { LORE_STAMP, PROVENANCE_READS, readSource, sourceLines, stampOn } from "./source";
 import { forgetsOf, type HoldingGiven, holdingChanges, secretResolver, secretsHeld, secretsHeldAgain, secretsLetGo, SecretWorld, worldAt } from "./secrets";
+import { ownCastTarget } from "./self";
 import { CAST_LANE, characterNamed, ignoredOf, isUnread, type ItemRead, type Kind, leftOut, makeFresh, needed, readArg, type Reads, refused, type Unread } from "./update";
 
 /** How much of a moment reached a character (§7.3): all of it, part of it, told of it by someone, or nothing. */
@@ -121,7 +122,7 @@ export function perceptionView(reading: Pick<CastReading, "record">, item: CastI
 }
 
 /** One perception read: what it writes, what of it could not be read, and what it does not read. A name the cast does not hold yet goes to `fresh`, made at the write. */
-async function readPerception(call: CastCall, cast: CastReading, world: SecretWorld, fresh: Map<string, string>, n: number, raw: JsonValue): Promise<PerceptionRead> {
+async function readPerception(call: CastCall, cast: CastReading, world: SecretWorld, fresh: Map<string, string>, n: number, raw: JsonValue, ownOnly: boolean): Promise<PerceptionRead> {
   const given = isRecord(raw) ? (raw as JsonObject) : null;
   if (given === null) return { n, fatal: [{ line: "unreadable_op", fields: { n, op: OP, field: OP, value: JSON.stringify(raw) } }], unread: [], ignored: [] };
   const out: PerceptionRead = { n, op: OP, fatal: [], unread: [], ignored: ignoredOf(given, READS.reads) };
@@ -135,7 +136,17 @@ async function readPerception(call: CastCall, cast: CastReading, world: SecretWo
   // `knows: []` is a correction that says the character now knows nothing from it: read as given, since an empty list is no value to read.
   const cleared = Array.isArray(given.knows) && given.knows.length === 0;
   if (typeof who !== "string") return needed(out, ["who"]);
-  const character = characterNamed(call, cast, fresh, who);
+  let character: { id: string; name: string; person: string | null };
+  if (ownOnly) {
+    const own = ownCastTarget(call, cast, who);
+    if (isUnread(own)) {
+      out.fatal.push(own);
+      return out;
+    }
+    character = own;
+  } else {
+    character = characterNamed(call, cast, fresh, who);
+  }
 
   let item: CastItem | null = null;
   if (id !== undefined) {
@@ -237,6 +248,9 @@ export function perceiveAsPlayer(args: JsonObject, call: CastCall): Promise<Repl
 
 async function perceiveAs(args: JsonObject, call: CastCall, player: boolean): Promise<Reply> {
   const reply = call.reply();
+  if (!player && call.right === "no") return reply.data({ refused: "right", right: call.right }).line("nothing_recorded", {}).fail();
+  const ownOnly = !player && call.right === "own";
+  if (ownOnly && call.agent.plays === undefined) return reply.line("plays_none", { tool: call.tool }).fail();
   const list = args.perceptions;
   if (!Array.isArray(list) || list.length === 0) return reply.line("no_perceptions", {}).fail();
   const cast = readingOr(call, reply);
@@ -250,7 +264,7 @@ async function perceiveAs(args: JsonObject, call: CastCall, player: boolean): Pr
   );
   const fresh = new Map<string, string>();
   const reads: PerceptionRead[] = [];
-  for (const [i, raw] of list.entries()) reads.push(await readPerception(call, cast, world, fresh, i + 1, raw));
+  for (const [i, raw] of list.entries()) reads.push(await readPerception(call, cast, world, fresh, i + 1, raw, ownOnly));
   if (reads.some((x) => x.fatal.length > 0)) return refused(reply, reads, () => READS);
   // Where each perception comes from, beside its own told_by and reliability: the write's source; the player's own is the player's.
   if (!player) {
@@ -328,6 +342,7 @@ export const PERCEIVE: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
+  right: "records.cast",
   // Nothing the code reads is held back by the schema: a call it cannot read is answered in the answers' words, with what would work.
   properties: { perceptions: { type: "array", items: { type: "object", properties: PROPERTIES } } },
   required: [],
