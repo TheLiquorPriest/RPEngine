@@ -52,6 +52,7 @@ import { namedIn, namedStretches, SCENE_WINDOW, scenesAcross, stageAt, stageCues
 import { guidanceTexts } from "./texts";
 import { castLayouts, DRAWN_MAP, drawnLayer, PARTS, tokenCount } from "./turns";
 import { TURN_START_VIEW } from "./turn-start";
+import { parseTurnOwedView, parseTurnStagedView } from "./owed-views";
 import { TURN_HALTED_ITEM } from "./try-first";
 import { type Compiled, compiledWorld } from "./world-overview";
 
@@ -102,6 +103,10 @@ export interface EventsDeps {
   notePartBeats?(user: string, turn: string, part: string, beats: readonly string[] | undefined): void;
   /** The standing Author's start view (`turn:start`, patch 4.01 task 4.57), laid out by `guidance/.prompts/start.md`. */
   turnStart?(scope: Scope, agent: AgentRef, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
+  /** The post-reply owed view (`turn:owed(<lane>)`, patch 4.01 task 4.58 (b)), laid out by `guidance/.prompts/turn-owed.md`. */
+  turnOwed?(scope: Scope, agent: AgentRef, lane: "keeper" | "clerk" | "director", moment: AttachMoment, guidance: Guidance): Promise<string | null>;
+  /** What a turn staged before its reply (`turn:staged`, patch 4.01 task 4.58 (b)), laid out by `guidance/.prompts/turn-staged.md`. */
+  turnStaged?(scope: Scope, turn: string | undefined, guidance: Guidance): Promise<string | null>;
   log: Log;
 }
 
@@ -260,6 +265,10 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
     case VIEWS.mapDrawn:
       return await drawnMap(r.deps, r.scope);
   }
+  const owedLane = parseTurnOwedView(ref);
+  if (owedLane !== null) return (await r.deps.turnOwed?.(r.scope, agent, owedLane, moment, r.guidance())) ?? null;
+  const staged = parseTurnStagedView(ref);
+  if (staged !== null) return (await r.deps.turnStaged?.(r.scope, staged.turn ?? r.scope.turn, r.guidance())) ?? null;
   const halted = TURN_HALTED_ITEM.exec(ref)?.[1];
   if (halted !== undefined) return (await r.deps.haltedItem?.(r.scope, halted)) ?? null;
   const scene = sceneOf(ref);
@@ -740,6 +749,13 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
           const fields = { job: job.id, chat: scope.chat ?? null, turn: scope.turn ?? null, kind: job.check !== undefined ? "tag-check" : "job", agent: job.agent, state: job.state };
           if (job.state === "failed" || hit !== undefined) deps.log.warn(`A job ended ${hit !== undefined ? "at a limit" : job.state}: ${why}`, fields);
           else deps.log.info(`A job ended ${job.state}: ${why}`, fields);
+        }
+        // Owed work failure notice (`owed_failed` from `notices.md`, 4.58 (a)): keep what it recorded in force, leave the rest owed, and surface the notice.
+        if (job.state === "failed" && (job.owed === true || job.for === "owed") && scope.chat !== undefined && scope.turn !== undefined) {
+          const noticesPart = await loadGuidance(deps.files, { user: scope.user, chat: scope.chat, session: scope.session }).part(PARTS.notices).catch(() => undefined);
+          const whyText = job.report?.trim() || "failed";
+          const line = noticesPart?.format === "lines" ? noticesPart.line("owed_failed", { lane: job.key ?? job.agent, turn: scope.turn, why: whyText }) : undefined;
+          await tell(scope, "owed_failed", { job: job.id, lane: job.key ?? job.agent, turn: scope.turn, why: whyText, ...(line !== undefined ? { text: line } : {}) });
         }
       }
       deps.jobTold(job);

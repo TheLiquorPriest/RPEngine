@@ -66,6 +66,7 @@ const CHIP_ICON: Record<ChipKind, IconName> = {
   intent_gate: "pause",
   outline_gate: "list",
   review: "list",
+  next_message: "hourglass",
   untracked: "info",
 };
 
@@ -121,7 +122,7 @@ export function MessageChips(props: { messageId: MessageId; clock: boolean }) {
         </span>
       ) : null}
       {done.length > 0 ? <Receipt chips={done} show={(chip) => show(chip, DefaultChip)} /> : null}
-      {chips.filter((chip) => chipRole(chip) === "decision").map((chip) => show(chip, chip.kind === "keep_report" ? KeepReportChip : chip.kind === "review" ? ReviewChip : DecisionCard))}
+      {chips.filter((chip) => chipRole(chip) === "decision").map((chip) => show(chip, chip.kind === "keep_report" ? KeepReportChip : chip.kind === "review" ? ReviewChip : chip.kind === "next_message" ? NextMessageChip : DecisionCard))}
       {offers.length > 0 ? <div class="lre-chat-offers">{offers.map((chip) => show(chip, OfferChip))}</div> : null}
     </div>
   );
@@ -417,6 +418,63 @@ export function DetailLines(props: { lines: readonly string[] | undefined }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Next-message gate chip under the last reply (`turn.onNextMessage`, 4.01-tasks §5.1). */
+function NextMessageChip(props: ChipProps) {
+  const { chip } = props;
+  const [busy, choose] = useChipAction(chip, props.chatId);
+  const [remember, setRemember] = useState(false);
+  const asking = chip.actions.some((action) => action.id === "wait");
+  const hintOf = (id: string): string | undefined =>
+    id === "wait"
+      ? "Hold my message until it is recorded."
+      : id === "go on" && asking
+        ? "Play my message now. What is still owed is recorded after the new reply."
+        : undefined;
+  return (
+    <div class={busy ? "lre-chat-decision busy" : "lre-chat-decision"} data-kind={chip.kind} data-tone="warn" role="group" aria-label={chip.label}>
+      <div class="lre-chat-decision-head">
+        <Icon name={CHIP_ICON[chip.kind]} class="lre-chat-decision-icon" />
+        <div class="lre-chat-decision-text">
+          <strong class="lre-chat-decision-label">{chip.label}</strong>
+          {chip.detail ? <span class="lre-chat-decision-detail">{chip.detail}</span> : null}
+        </div>
+      </div>
+      <div class="lre-chat-actions">
+        {chip.actions.map((action) => {
+          const hint = hintOf(action.id);
+          const style = action.style === "primary" ? " primary" : action.style === "danger" ? " danger" : "";
+          return (
+            <button
+              key={action.id}
+              type="button"
+              class={`lre-btn small${style}`}
+              disabled={busy}
+              title={hint}
+              onClick={() => choose(action.id, asking && remember ? { remember: true } : undefined)}
+            >
+              {action.label}
+            </button>
+          );
+        })}
+      </div>
+      {asking ? (
+        <div class="lre-chat-decision-detail">
+          <div>
+            <strong>Wait:</strong> Hold my message until it is recorded.
+          </div>
+          <div>
+            <strong>Go on:</strong> Play my message now. What is still owed is recorded after the new reply.
+          </div>
+          <label class="lre-check">
+            <input type="checkbox" checked={remember} disabled={busy} onChange={(event) => setRemember(event.currentTarget.checked)} />
+            <span>Do this every time</span>
+          </label>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

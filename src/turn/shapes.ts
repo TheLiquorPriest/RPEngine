@@ -675,6 +675,45 @@ type GoOnMirrored = Holds<Mutually<Infer<typeof goOnReply>, GoOnAnswer>>;
 
 export const letGoReply = shape.named("LetGoReply", "Whether the turn was kept to go on with and is let go now: an attempt that saved nothing is dropped with its changes, and one whose reply went out in part keeps that reply.", shape.object({ let: shape.yesNo() }));
 
+// ---------------------------------------------------------------- the next-message gate (patch 4.01 §4.6, task 4.58 (d))
+
+export const nextMessagePendingShown = shape.named(
+  "NextMessagePendingShown",
+  "A chat's pending next-message gate while an earlier turn's owed work is still being recorded.",
+  shape.object({
+    id: field(T, "The gate's identifier."),
+    state: field(shape.oneOf("asking", "waiting"), "Whether the gate is asking the player or holding the message until owed work finishes."),
+    owed: field(shape.list(T), "What is still owed, by lane."),
+    behind: field(N, "How many unrecorded replies the record is behind."),
+    turns: field(shape.list(shape.turnId()), "Turns with active owed work."),
+    askedAt: field(N, "When the gate opened, in milliseconds since 1970."),
+  }),
+);
+
+export const nextMessageReply = shape.named(
+  "NextMessageReply",
+  "The chat's current next-message gate, or null when no message is waiting on owed work.",
+  shape.object({ pending: nullable(nextMessagePendingShown) }),
+);
+
+export const nextMessageAnswerAsk = shape.named(
+  "NextMessageAnswerAsk",
+  "The player's answer to the next-message chip: wait for owed work to finish, or go on now (stopping active owed pieces at their next request), optionally saving the choice as turn.onNextMessage.",
+  shape.object({
+    choice: field(shape.oneOf("wait", "go on"), "Whether to wait until owed work finishes or go on now."),
+    remember: opt(shape.yesNo(), "When true, writes turn.onNextMessage at the chat level so this choice runs every time."),
+  }),
+);
+
+export const nextMessageAnswerReply = shape.named(
+  "NextMessageAnswerReply",
+  "Whether the answer reached a waiting next-message gate.",
+  shape.object({
+    answered: shape.yesNo(),
+    state: shape.oneOf("answered", "none"),
+  }),
+);
+
 // ---------------------------------------------------------------- the world (the store's tree, plan §6.4, §6.6)
 
 const levelKind = shape.named("LevelKind", "What a level of the world's tree is: the world, a place, an entity, or one of the two levels the tree adds (the groups, and what is elsewhere).", shape.oneOf("world", "place", "entity", "groups", "elsewhere"));

@@ -3018,6 +3018,41 @@ export interface MoveProblem {
   detail: string | null;
 }
 
+/** The player's answer to the next-message chip: wait for owed work to finish, or go on now (stopping active owed pieces at their next request), optionally saving the choice as turn.onNextMessage. */
+export interface NextMessageAnswerAsk {
+  /** Whether to wait until owed work finishes or go on now. */
+  choice: "wait" | "go on";
+  /** When true, writes turn.onNextMessage at the chat level so this choice runs every time. */
+  remember?: boolean;
+}
+
+/** Whether the answer reached a waiting next-message gate. */
+export interface NextMessageAnswerReply {
+  answered: boolean;
+  state: "answered" | "none";
+}
+
+/** A chat's pending next-message gate while an earlier turn's owed work is still being recorded. */
+export interface NextMessagePendingShown {
+  /** The gate's identifier. */
+  id: string;
+  /** Whether the gate is asking the player or holding the message until owed work finishes. */
+  state: "asking" | "waiting";
+  /** What is still owed, by lane. */
+  owed: string[];
+  /** How many unrecorded replies the record is behind. */
+  behind: number;
+  /** Turns with active owed work. */
+  turns: TurnId[];
+  /** When the gate opened, in milliseconds since 1970. */
+  askedAt: number;
+}
+
+/** The chat's current next-message gate, or null when no message is waiting on owed work. */
+export interface NextMessageReply {
+  pending: NextMessagePendingShown | null;
+}
+
 /** His word that he will not go back, confirmed. */
 export interface NoGoingBackAsk {
   /** true: he confirmed he will not go back; kept once, and the first time stands. */
@@ -6859,6 +6894,26 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** The chat's current next-message gate when a message arrived while an earlier turn's owed work was still being recorded, or null when none is waiting. */
+  "GET /api/v1/chats/:chat/next-message": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: NextMessageReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Delivers the player's answer (wait or go on, optionally saving turn.onNextMessage) to a waiting next-message chip. */
+  "POST /api/v1/chats/:chat/next-message/answer": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: NextMessageAnswerAsk;
+    reply: NextMessageAnswerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** What a chat plays by on its own now: how closely each part of life is worked out, what something you add that the world doesn't have becomes, and when checks roll; a chat that plays no world answers that it has none. */
   "GET /api/v1/chats/:chat/own-values": {
     params: { chat: string };
@@ -7209,7 +7264,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Settle now: a run on the chat's newest turn that writes nothing into the chat; answers the turn and the run begun, or a refusal in the turn-errors part's words. */
+  /** Record now: begins whatever the chat's newest turn still owes (or on legacy whole-file definitions, runs a settle run on the newest turn that writes nothing into the chat); answers the turn and the run begun, or a refusal in the turn-errors part's words. */
   "POST /api/v1/chats/:chat/settle": {
     params: { chat: string };
     query: Record<string, never>;

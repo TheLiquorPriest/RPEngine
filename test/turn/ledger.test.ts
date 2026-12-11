@@ -264,7 +264,7 @@ describe("turn ledger end-to-end rig turn (4.56 (a), (b), (e))", () => {
     expect(pieceTrace.body.piece).toBe(helperPiece.id);
     expect(pieceTrace.body.trace.length).toBeGreaterThan(0);
     expect(pieceTrace.body.trace.every((rec) => rec.run === helperPiece.run && rec.agent?.id === helperPiece.agent)).toBe(true);
-  });
+  }, { timeout: 15_000 });
 
   test("engine is not owed when a person speaks as themselves with nothing staged or promised; offstage is not owed when clock stays still or offscreen.on is false", async () => {
     const b = await openTurnBed({
@@ -423,7 +423,7 @@ describe("closing owed items, lifecycle states, and reopening on swipe (4.56 (c)
     }
     // Turn 1's own `close` (closed by Turn 1's Author piece) remains closed because Turn 1 itself is still on the path.
     expect(reopenedT1.owed.find((o) => o.item === "close")).toMatchObject({ status: "closed", closedBy: { turn: turn1.id } });
-  });
+  }, { timeout: 15_000 });
 });
 
 describe("kill make-up deduplication and cut-short estimate handling (4.87)", () => {

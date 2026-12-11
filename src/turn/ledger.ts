@@ -607,6 +607,18 @@ function laneOfPiece(piece: Pick<PieceRow, "definition" | "key" | "operation">):
   return null;
 }
 
+/** Normalizes a lane alias (`story`/`keeper`, `engine`/`clerk`, `roleplay`/`offstage`/`director`) to its canonical head lane name. */
+export function normalizeOwedLane(raw: string): "keeper" | "clerk" | "director" | null {
+  const clean = raw.trim().toLowerCase().replace(/^@/, "");
+  if (clean === "story" || clean === "keeper" || clean === "cast") return "keeper";
+  if (clean === "engine" || clean === "clerk") return "clerk";
+  if (clean === "roleplay" || clean === "offstage" || clean === "director") return "director";
+  return null;
+}
+
+/** Canonical head lane order for `turn.owed.untold.names` and summaries. */
+const HEAD_LANES = ["keeper", "clerk", "director"] as const;
+
 /** Max characters kept for a writer's ending words in the ledger so a whole chapter never bloats the ledger route. */
 const MAX_WRITER_WORDS_CHARS = 500;
 /** Max characters kept per speech text in the ledger so a 50-piece turn ledger stays compact. */
@@ -664,6 +676,10 @@ export class TurnLedgerStore {
   readonly #turnChain = new Map<string, Promise<unknown>>();
   /** Turns explicitly marked left in this process (supplements `store.path(chat)`). */
   readonly #leftTurns = new Set<string>();
+  /** Listed turns captured when `turn:owed(<lane>)` renders before `agent_started` inserts the piece row. */
+  readonly #pendingOwedTurns = new Map<string, string[]>();
+  /** Head lanes for which an owed piece has been begun since a turn's release (immediate in-memory view, mirrored in `turn_ledger_meta`). */
+  readonly #owedBegun = new Map<string, Set<string>>();
 
   constructor(private readonly d: TurnLedgerDeps) {}
 
@@ -762,11 +778,49 @@ export class TurnLedgerStore {
   }
 
   /** Seam for 4.58: registers the list of turns an owed piece's start listed so its clean end closes them all. */
-  async recordOwedStart(user: string, info: { run: string; agent: string; turns: readonly string[] }): Promise<void> {
+  async recordOwedStart(user: string, info: { run?: string; agent: string; job?: string; turns: readonly string[] }): Promise<void> {
     const clean = [...new Set(info.turns.filter((t) => t !== ""))];
+    if (clean.length === 0) return;
+    if (info.job !== undefined) this.#pendingOwedTurns.set(`${user}\0job:${info.job}`, clean);
+    this.#pendingOwedTurns.set(`${user}\0agent:${info.agent}`, clean);
+    if (this.#pendingOwedTurns.size > 512) {
+      const oldest = this.#pendingOwedTurns.keys().next().value;
+      if (oldest !== undefined) this.#pendingOwedTurns.delete(oldest);
+    }
     await this.#queue((db) => {
-      db.run("UPDATE turn_ledger_piece SET owed = 1, listed_turns = ? WHERE user = ? AND run = ? AND agent = ?", [JSON.stringify(clean), user, info.run, info.agent]);
+      if (info.run !== undefined) {
+        db.run("UPDATE turn_ledger_piece SET owed = 1, listed_turns = ? WHERE user = ? AND run = ? AND agent = ?", [JSON.stringify(clean), user, info.run, info.agent]);
+      } else if (info.job !== undefined) {
+        db.run("UPDATE turn_ledger_piece SET owed = 1, listed_turns = ? WHERE user = ? AND job = ? AND agent = ?", [JSON.stringify(clean), user, info.job, info.agent]);
+      } else {
+        db.run("UPDATE turn_ledger_piece SET owed = 1, listed_turns = ? WHERE user = ? AND agent = ? AND ended IS NULL", [JSON.stringify(clean), user, info.agent]);
+      }
     }, "recording owed piece listed turns");
+  }
+
+  /** Marks an owed item or delivery as begun on the ledger (e.g., when Go on stops an owed piece or delivery helper mid-work, 4.01-means §5.3). */
+  async markOwedBegun(user: string, turn: string, item: string, detail = "begun"): Promise<void> {
+    await this.#queue((db) => {
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'owed_delivery_begun', ?, ?, NULL)", [user, turn, item, detail]);
+    }, "marking owed delivery as begun on ledger");
+  }
+
+  /** Records immediately that a head lane's owed piece has begun for `turn` (for `turn.owed.untold`). */
+  #noteOwedBegun(user: string, turn: string, lane: "keeper" | "clerk" | "director", at: number): void {
+    const key = `${user}\0${turn}`;
+    let set = this.#owedBegun.get(key);
+    if (set === undefined) {
+      set = new Set();
+      this.#owedBegun.set(key, set);
+    }
+    set.add(lane);
+    if (this.#owedBegun.size > 256) {
+      const oldest = this.#owedBegun.keys().next().value;
+      if (oldest !== undefined) this.#owedBegun.delete(oldest);
+    }
+    void this.#queue((db) => {
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'owed_begun', ?, ?, NULL)", [user, turn, lane, String(at)]);
+    }, "recording owed piece begun on ledger");
   }
 
   /** Seam for 4.72 / 4.58 / tests: explicitly closes one owed item on `turn` by a piece of `closingTurn`. */
@@ -992,7 +1046,25 @@ export class TurnLedgerStore {
         };
         this.#agents.set(this.#agentKey(record.run, agent.id), state);
         if (!this.#runRoot.has(record.run)) this.#runRoot.set(record.run, key ?? event.definition);
-        const listedFromBrief = owed && jobMeta?.brief !== undefined ? this.#turnsMentioned(user, scope.chat, jobMeta.brief, turn) : owed ? [turn] : null;
+        if (owed) {
+          const pieceLane = laneOfPiece({ definition: event.definition, key, operation: event.operation ?? null });
+          if (pieceLane === "keeper" || pieceLane === "clerk" || pieceLane === "director") {
+            this.#noteOwedBegun(user, turn, pieceLane, record.at);
+          }
+        }
+        const pendingListed =
+          (agent.job !== undefined ? this.#pendingOwedTurns.get(`${user}\0job:${agent.job}`) : undefined) ??
+          this.#pendingOwedTurns.get(`${user}\0agent:${agent.id}`);
+        if (agent.job !== undefined) this.#pendingOwedTurns.delete(`${user}\0job:${agent.job}`);
+        this.#pendingOwedTurns.delete(`${user}\0agent:${agent.id}`);
+        const listedFromBrief =
+          pendingListed !== undefined
+            ? [...new Set([...pendingListed, turn])]
+            : owed && jobMeta?.brief !== undefined
+              ? this.#turnsMentioned(user, scope.chat, jobMeta.brief, turn)
+              : owed
+                ? [turn]
+                : null;
         void this.#queue((db) => {
           db.run(
             `INSERT INTO turn_ledger_piece (user, turn, id, run, agent, definition, key, plays, operation, purpose, job, owed, woken_by, window, state, waiting_on, started, ended, error, listed_turns)
@@ -1257,10 +1329,14 @@ export class TurnLedgerStore {
     const wokenBy = job.startedBy === "user" ? "user" : (job.startedBy.key ?? job.startedBy.definition ?? job.startedBy.id);
     const owed = job.owed === true || job.for === "owed";
     this.#jobMeta.set(job.id, { owed, purpose: job.for ?? null, wokenBy, brief: job.brief, turn: job.scope.turn, chat: job.scope.chat });
-    if (job.ended === undefined) return;
-    const endedAt = job.ended;
     const turn = job.scope.turn ?? scope.turn;
     const chat = job.scope.chat ?? scope.chat;
+    if (owed && turn !== undefined) {
+      const lane = normalizeOwedLane(job.key ?? job.agent);
+      if (lane !== null) this.#noteOwedBegun(scope.user, turn, lane, job.started);
+    }
+    if (job.ended === undefined) return;
+    const endedAt = job.ended;
     if (job.state !== "done") {
       const state: LedgerPieceState = job.state === "failed" ? "failed" : "stopped";
       void this.#queue((db) => {
@@ -1712,6 +1788,7 @@ export class TurnLedgerStore {
       }
     }
 
+    const begunDeliveries = new Set<string>(metaRows.filter((m) => m.kind === "owed_delivery_begun").map((m) => m.key));
     const owed: LedgerOwedItem[] = owedRows.map((o) => {
       const closures = closesByItem.get(o.item) ?? [];
       const valid = closures.find((c) => this.#closingTurnStands(user, chat, turn, c.closing_turn, onPath));
@@ -1724,7 +1801,7 @@ export class TurnLedgerStore {
           closedBy: { piece: valid.closing_piece, run: valid.closing_run, agent: valid.closing_agent, turn: valid.closing_turn, at: valid.at },
         };
       }
-      const begun = begunLanes.has(o.lane);
+      const begun = begunLanes.has(o.lane) || begunDeliveries.has(o.item) || begunDeliveries.has(o.lane);
       return { item: o.item, lane: o.lane, person: o.person, status: begun ? "begun" : "open", closedBy: null };
     });
 
@@ -1769,15 +1846,185 @@ export class TurnLedgerStore {
   }
 
   /**
+   * Head lanes holding an unclosed owed item of `turn`'s reply for which no owed piece was begun
+   * since its release (`turn.owed.untold` / `turn.owed.untold.names`, 4.58 (c)).
+   */
+  untoldOwedLanes(user: string, chat: string, turn: string): string[] {
+    const header = this.d.db.query<{ released_at: number | null }, [string, string]>("SELECT released_at FROM turn_ledger WHERE user = ? AND turn = ?").get(user, turn);
+    if (header === null || header.released_at === null) return [];
+    const releasedAt = header.released_at;
+    const u = this.d.store.user(user);
+    const onPath = new Set<string>(u.chat(chat) === null ? [] : u.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn])));
+    const owedRows = this.d.db.query<OwedDbRow, [string, string]>("SELECT turn, chat, item, lane, person, created FROM turn_ledger_owed WHERE user = ? AND turn = ? ORDER BY rowid").all(user, turn);
+    if (owedRows.length === 0) return [];
+    const closeRows = this.d.db.query<OwedCloseDbRow, [string, string]>("SELECT turn, item, closing_turn, closing_piece, closing_run, closing_agent, at FROM turn_ledger_owed_close WHERE user = ? AND turn = ? ORDER BY at DESC").all(user, turn);
+    const closesByItem = new Map<string, OwedCloseDbRow[]>();
+    for (const c of closeRows) {
+      const list = closesByItem.get(c.item);
+      if (list === undefined) closesByItem.set(c.item, [c]);
+      else list.push(c);
+    }
+    const openHeadLanes = new Set<string>();
+    for (const o of owedRows) {
+      if (o.lane !== "keeper" && o.lane !== "clerk" && o.lane !== "director") continue;
+      const closures = closesByItem.get(o.item) ?? [];
+      if (closures.some((c) => this.#closingTurnStands(user, chat, turn, c.closing_turn, onPath))) continue;
+      openHeadLanes.add(o.lane);
+    }
+    if (openHeadLanes.size === 0) return [];
+
+    // Lanes that already had an owed piece begun since this turn's release (in-memory, meta, or piece table).
+    const toldLanes = new Set<string>(this.#owedBegun.get(`${user}\0${turn}`) ?? []);
+    const metaRows = this.d.db.query<{ key: string; value: string }, [string, string]>("SELECT key, value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'owed_begun'").all(user, turn);
+    for (const m of metaRows) {
+      const at = Number(m.value);
+      if (!Number.isNaN(at) && at >= releasedAt) toldLanes.add(m.key);
+    }
+    const pieceRows = this.d.db
+      .query<Pick<PieceRow, "definition" | "key" | "operation" | "started">, [string, string, number]>(
+        "SELECT definition, key, operation, started FROM turn_ledger_piece WHERE user = ? AND turn = ? AND (owed = 1 OR purpose = 'owed') AND started >= ?",
+      )
+      .all(user, turn, releasedAt);
+    for (const p of pieceRows) {
+      const lane = laneOfPiece(p);
+      if (lane !== null) toldLanes.add(lane);
+    }
+
+    return HEAD_LANES.filter((lane) => openHeadLanes.has(lane) && !toldLanes.has(lane));
+  }
+
+  /**
+   * Collects the ordered list of released turns on `chat`'s current path (plus `includeTurn` if
+   * released and not dropped/left, even before `tieTurn` has placed it on `store.path(chat)`).
+   */
+  #activeTurnsOnPath(user: string, chat: string, includeTurn?: string, excludeTurn?: string): { turns: string[]; onPath: Set<string> } {
+    const u = this.d.store.user(user);
+    const pathTurns = u.chat(chat) === null ? [] : u.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
+    const onPath = new Set(pathTurns);
+    const ordered = [...pathTurns];
+    // Include any released, non-dropped, non-left turn of this chat (e.g., a turn whose reply just released before tieTurn completed).
+    if (includeTurn !== undefined && !onPath.has(includeTurn) && !this.#leftTurns.has(`${user}\0${includeTurn}`)) {
+      const row = u.turn(includeTurn);
+      const header = this.d.db.query<{ released_at: number | null }, [string, string]>("SELECT released_at FROM turn_ledger WHERE user = ? AND turn = ?").get(user, includeTurn);
+      if ((row === null || row.status !== "dropped") && header !== null && header.released_at !== null) {
+        ordered.push(includeTurn);
+        onPath.add(includeTurn);
+      }
+    }
+    // Also check any other just-released open turn of this chat if no includeTurn was specified (e.g. next-message gate).
+    if (includeTurn === undefined) {
+      const releasedOpen = this.d.db
+        .query<{ turn: string }, [string, string]>("SELECT turn FROM turn_ledger WHERE user = ? AND chat = ? AND released_at IS NOT NULL ORDER BY created, rowid")
+        .all(user, chat);
+      for (const r of releasedOpen) {
+        if (onPath.has(r.turn) || this.#leftTurns.has(`${user}\0${r.turn}`)) continue;
+        const row = u.turn(r.turn);
+        if (row !== null && row.status === "open") {
+          ordered.push(r.turn);
+          onPath.add(r.turn);
+        }
+      }
+    }
+    const filtered = excludeTurn === undefined ? ordered : ordered.filter((t) => t !== excludeTurn);
+    return { turns: filtered, onPath };
+  }
+
+  /**
+   * Every released turn on `chat`'s current path (oldest first, up to `upToTurn` when named) that
+   * still has unclosed owed items for `lane` (`story`/`keeper`, `engine`/`clerk`, `roleplay`/`director`).
+   */
+  owedTurnsForLane(user: string, chat: string, rawLane: string, upToTurn?: string): { turn: string; items: { item: string; person: string | null }[] }[] {
+    const lane = normalizeOwedLane(rawLane);
+    if (lane === null) return [];
+    const { turns: allTurns, onPath } = this.#activeTurnsOnPath(user, chat, upToTurn);
+    if (allTurns.length === 0) return [];
+    const cut = upToTurn === undefined ? -1 : allTurns.indexOf(upToTurn);
+    const candidateTurns = cut >= 0 ? allTurns.slice(0, cut + 1) : allTurns;
+    if (candidateTurns.length === 0) return [];
+
+    const turnsJson = JSON.stringify(candidateTurns);
+    const owedRows = this.d.db
+      .query<OwedDbRow, [string, string, string]>(
+        "SELECT turn, chat, item, lane, person, created FROM turn_ledger_owed WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND lane = ? ORDER BY rowid",
+      )
+      .all(user, turnsJson, lane);
+    if (owedRows.length === 0) return [];
+    const closeRows = this.d.db
+      .query<OwedCloseDbRow, [string, string]>(
+        "SELECT turn, item, closing_turn, closing_piece, closing_run, closing_agent, at FROM turn_ledger_owed_close WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY at DESC",
+      )
+      .all(user, turnsJson);
+    const closesByKey = new Map<string, OwedCloseDbRow[]>();
+    for (const c of closeRows) {
+      const k = `${c.turn}\0${c.item}`;
+      const list = closesByKey.get(k);
+      if (list === undefined) closesByKey.set(k, [c]);
+      else list.push(c);
+    }
+
+    const byTurn = new Map<string, { item: string; person: string | null }[]>();
+    for (const o of owedRows) {
+      const closures = closesByKey.get(`${o.turn}\0${o.item}`) ?? [];
+      if (closures.some((c) => this.#closingTurnStands(user, chat, o.turn, c.closing_turn, onPath))) continue;
+      const list = byTurn.get(o.turn);
+      if (list === undefined) byTurn.set(o.turn, [{ item: o.item, person: o.person }]);
+      else list.push({ item: o.item, person: o.person });
+    }
+    return candidateTurns.flatMap((t) => {
+      const items = byTurn.get(t);
+      return items === undefined || items.length === 0 ? [] : [{ turn: t, items }];
+    });
+  }
+
+  /**
+   * Summarizes what an unfinished earlier owed piece (stopped or failed, or explicitly marked begun)
+   * already wrote for `(turn, lane)` so `turn:owed(<lane>)` can report `{{#begun}}`.
+   */
+  begunSummaryFor(user: string, turn: string, rawLane: string): string | null {
+    const lane = normalizeOwedLane(rawLane);
+    if (lane === null) return null;
+    const parts: string[] = [];
+    const metaRows = this.d.db
+      .query<{ key: string; value: string }, [string, string]>("SELECT key, value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'owed_delivery_begun'")
+      .all(user, turn);
+    for (const m of metaRows) {
+      if (m.key === lane || m.key.startsWith(`${lane}:`) || (lane === "clerk" && (m.key === "engine" || m.key.startsWith("promise:"))) || (lane === "keeper" && (m.key === "story" || m.key === "cast"))) {
+        parts.push(m.value !== "begun" ? m.value : m.key);
+      }
+    }
+    const pieceRows = this.d.db
+      .query<Pick<PieceRow, "turn" | "definition" | "key" | "operation" | "job" | "state" | "listed_turns">, [string, string, string, string]>(
+        `SELECT turn, definition, key, operation, job, state, listed_turns
+         FROM turn_ledger_piece
+         WHERE user = ? AND (owed = 1 OR purpose = 'owed') AND state IN ('stopped', 'failed')
+           AND turn IN (SELECT turn FROM turn_ledger WHERE user = ? AND chat = (SELECT chat FROM turn_ledger WHERE user = ? AND turn = ?))`,
+      )
+      .all(user, user, user, turn);
+    const unfinishedJobs = new Set<string>();
+    for (const p of pieceRows) {
+      if (laneOfPiece(p) !== lane || p.job === null) continue;
+      const listed = parseJson<string[]>(p.listed_turns, []);
+      if (listed.length === 0 ? p.turn === turn : listed.includes(turn)) unfinishedJobs.add(p.job);
+    }
+    if (unfinishedJobs.size > 0) {
+      const u = this.d.store.user(user);
+      if (u.turn(turn) !== null) {
+        const jobChanges = u.changes(turn).filter((c) => c.applied && c.job !== null && unfinishedJobs.has(c.job));
+        if (jobChanges.length > 0) {
+          const ops = [...new Set(jobChanges.map((c) => c.op))];
+          parts.push(`${jobChanges.length} ${jobChanges.length === 1 ? "change" : "changes"} (${ops.slice(0, 6).join(", ")}${ops.length > 6 ? ", ..." : ""})`);
+        }
+      }
+    }
+    return parts.length > 0 ? parts.join("; ") : null;
+  }
+
+  /**
    * Every still-owed item on earlier turns of `chat`'s current path (excluding `excludeTurn`), oldest first,
    * together with how many distinct turns on the path still owe work for that lane (`behind`).
    */
   owedOnPath(user: string, chat: string, excludeTurn?: string): { turn: string; lane: string; item: string; person: string | null; behind: number }[] {
-    const u = this.d.store.user(user);
-    if (u.chat(chat) === null) return [];
-    const pathTurns = u.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
-    const onPath = new Set(pathTurns);
-    const earlier = excludeTurn === undefined ? pathTurns : pathTurns.filter((t) => t !== excludeTurn);
+    const { turns: earlier, onPath } = this.#activeTurnsOnPath(user, chat, undefined, excludeTurn);
     if (earlier.length === 0) return [];
     const turnsJson = JSON.stringify(earlier);
     const owedRows = this.d.db

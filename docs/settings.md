@@ -309,6 +309,12 @@ What a turn reads and tells the Author, how the reply is written and shown, and 
 | `turn.passConnection` | none (the default connection) | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Connection for requests with no tag: The connection a request with no tag is passed on to. |
 | `turn.maxRequestChars` | `2000` characters | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Longest request: The most characters a request may hold beside your words (what was pressed and on what, or a composer control's choice and words); one past it is not kept, and the answer says so. |
 
+### The next message
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `turn.onNextMessage` | `ask` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | When you write before the last turn is recorded: What happens to a message you send while the last turn's record is still being written. ask: you are asked each time, under the last reply, with what is still owed. wait: the message is held until nothing is owed. go on: the work still owed stops where it stands, what it recorded is kept, your message is played at once, and the rest is recorded after the new reply. Nothing owed is dropped either way. |
+
 ### Names RPE reads
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |

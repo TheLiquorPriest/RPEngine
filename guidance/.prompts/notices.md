@@ -51,7 +51,7 @@ panel_request: From a panel{{#from}} ({{from}}){{/from}}: {{what}}{{#on}}, on {{
 depth_asked: The player asked for this turn to be played by the workflow {{workflow}}.{{#words}} They typed with it: {{words}}{{/words}}
 swipe_asked: The player asked for this attempt to be played in the mode {{mode}}.{{#words}} They typed with it: {{words}}{{/words}}
 feedback_typed: The player typed this in Lumiverse's regenerate dialog before this attempt: {{text}}{{#position}} Lumiverse put it in a {{position}} message of the prompt.{{/position}}
-settle_asked: The player asked, from the Turn page, for this turn to be settled now against the chat as it reads. This run writes no reply, and nothing of it reaches the chat.
+settle_asked: The player asked, from the Turn page, for this turn to be recorded now against the chat as it reads. This run writes no reply, and nothing of it reaches the chat. Say to the keeper and the Clerk what the turn owes, as at a close (`TURN.md`, part 7): they record the reply as it now reads.
 revise_asked: The player asked, through the Assistant, for turn {{turn}}{{#message}} (message {{message}}){{/message}} to be played again with this change: {{words}} This run is a new attempt at that turn's reply, begun as a copy of everything the turn recorded; the reply draft holds its reply as it was. What you release stands in the chat as a new swipe of that reply, or as text the player pastes in, and the turns after it are applied again on it.{{#revised}}{{revised}}{{/revised}}{{#lived}}{{lived}}{{/lived}}
 saved_differs: What the chat saved as message {{message}} is not what was released. Released: {{released}} Saved: {{saved}}
 cut_short: The reply in message {{message}} was stopped before it was finished. The chat kept only the part written by then.
@@ -77,3 +77,9 @@ notice_order: {{markers}} moved: the prompt's parts are in a different order tha
 notice_preset: This prompt is from {{#now}}{{now.name}}{{#now.revision}}, revision {{now.revision}}{{/now.revision}}{{/now}}{{^now}}a preset the chat application did not name{{/now}}, where the turn before was from {{#was}}{{was.name}}{{#was.revision}}, revision {{was.revision}}{{/was.revision}}{{/was}}{{^was}}a preset it did not name{{/was}}.
 notice_picture_left_out: [A picture stood here ({{type}}). It could not be made ready for your model, so it was left out.]
 notice_first_message: [The chat begins here.]
+next_asks: The last turn is still recording what its reply told: {{owed}}.{{#behind}} The record is {{behind}} {{#one}}reply{{/one}}{{^one}}replies{{/one}} behind.{{/behind}} Wait for it, or go on now? Nothing owed is dropped either way.
+next_wait: Wait for the record
+next_go_on: Go on now
+went_on: The player went on before the last turn was recorded. Its owed work was told to stop where it stood: what it had recorded stands, and what it had not done stays owed by its turn and is begun again when this turn's reply is out.
+waited_on: The player waited for the last turn's record before this message: nothing is owed by an earlier turn.
+owed_failed: {{lane}}'s work on turn {{turn}} failed: {{why}} What it had recorded stands, and the rest stays owed.

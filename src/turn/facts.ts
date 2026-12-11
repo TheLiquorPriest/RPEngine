@@ -108,6 +108,8 @@ export interface TurnFactsDeps {
   told(user: string, turn: string, since: number): ReadonlySet<string>;
   /** The panel's presses of an action kept with `turn` that no `act` of the turn answered, as the requests keep them and as the run going on has acted. */
   unanswered(user: string, turn: string): readonly { what: string; on: string | null; action: string }[];
+  /** Head lanes holding an open owed item of `turn`'s reply for which no owed piece was begun since its release (`turn.owed.untold`, 4.58 (c)). */
+  untoldOwed?(user: string, chat: string, turn: string): string[];
 }
 
 /** 1 while a fight is under way in the world (the combat pack keeps every encounter begun and not ended), else 0. */
@@ -163,6 +165,7 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
       { name: "threads.quests.split", counts: "A story thread and a quest naming it where one is closed and the other open, at this turn, by which side is the closed one; named by the quest.", by: ["thread", "quest"] },
       { name: "fight.open", counts: "1 while a fight is under way in this chat's world (an encounter begun and not yet ended), else 0; 0 where the chat plays no world." },
       { name: "scene.aboard", counts: "People of the scene, the player's character among them, who are aboard a vehicle: the people at the player character's place that are in one; 0 where the chat plays no world." },
+      { name: "turn.owed.untold", counts: "Lanes holding an open owed item of this turn's reply for which no owed piece was begun since its release; named by lane." },
     ],
     async read(scope, names, agent) {
       const user = store.user(scope.user);
@@ -244,6 +247,10 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
         const world = known ? worldAt(store, scope.user, turn, agent?.job ?? null, scope.chat) : null;
         if (names.includes("fight.open")) out["fight.open"] = { count: world === null ? 0 : fightOpen(world) };
         if (names.includes("scene.aboard")) out["scene.aboard"] = { count: world === null ? 0 : sceneAboard(world) };
+      }
+      if (names.includes("turn.owed.untold")) {
+        const lanes = turn === null ? [] : (deps.untoldOwed?.(scope.user, scope.chat, turn) ?? []);
+        out["turn.owed.untold"] = { count: lanes.length, names: lanes };
       }
       return out;
     },

@@ -8,7 +8,7 @@
 import type { Database } from "bun:sqlite";
 import { calendarOf, formatClock, placeOffset } from "../engine/calendar";
 import { isRecord } from "../shared/json";
-import type { CallMeterView, Chip, PendingMark } from "../shared/state-view";
+import { type CallMeterView, type Chip, NEXT_MESSAGE_CHIP, type PendingMark } from "../shared/state-view";
 import type { WorldDoc } from "../shared/world";
 import type { UserStore } from "../store";
 
@@ -49,12 +49,22 @@ function carriedChip(data: unknown): Chip | null {
   return data as unknown as Chip;
 }
 
+/** Pending next-message gate state projected into a chip under the last reply (4.01-tasks §5.1). */
+export interface NextMessageChipState {
+  id: string;
+  state: "asking" | "waiting";
+  owed: readonly string[];
+  behind: number;
+  turns: readonly string[];
+}
+
 /**
  * The chips under the chat's replies on its path, for the swipe shown: each question a lane set to Confirm waits on (Go ahead or
- * No, under the reply of its turn, else the path's last message while that turn has none), and the chips and cards the earlier
- * engine kept for a carried turn on the path, as records: the engine that would have answered them is gone, so they ask nothing.
+ * No, under the reply of its turn, else the path's last message while that turn has none), any pending next-message gate while
+ * an earlier turn is still being recorded, and the chips and cards the earlier engine kept for a carried turn on the path, as
+ * records: the engine that would have answered them is gone, so they ask nothing.
  */
-export function chipsOf(db: Database, s: UserStore, user: string, chat: string): Chip[] {
+export function chipsOf(db: Database, s: UserStore, user: string, chat: string, nextMessage: NextMessageChipState | null = null): Chip[] {
   if (s.chat(chat) === null) return [];
   const path = s.path(chat);
   const onPath = new Set(path.flatMap((e) => (e.turn === null ? [] : [e.turn])));
@@ -86,6 +96,35 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string):
       expires: "next_send",
       ...(q.turn === null ? {} : { turns: [q.turn] }),
     });
+  }
+  if (nextMessage !== null) {
+    const what = nextMessage.owed.join(", ");
+    const repliesWord = nextMessage.behind === 1 ? "reply" : "replies";
+    if (nextMessage.state === "asking") {
+      out.push({
+        id: `${NEXT_MESSAGE_CHIP}${nextMessage.id}`,
+        kind: "next_message",
+        messageId: last,
+        label: "The last turn is still being recorded.",
+        detail: `Still owed: ${what}. The record is ${nextMessage.behind} ${repliesWord} behind.`,
+        actions: [
+          { id: "wait", label: "Wait", style: "primary" },
+          { id: "go on", label: "Go on" },
+        ],
+        expires: "next_send",
+        ...(nextMessage.turns.length > 0 ? { turns: [...nextMessage.turns] } : {}),
+      });
+    } else {
+      out.push({
+        id: `${NEXT_MESSAGE_CHIP}${nextMessage.id}`,
+        kind: "next_message",
+        messageId: last,
+        label: `Holding your message until the last turn is recorded. Still owed: ${what}.`,
+        actions: [{ id: "go on", label: "Go on" }],
+        expires: "next_send",
+        ...(nextMessage.turns.length > 0 ? { turns: [...nextMessage.turns] } : {}),
+      });
+    }
   }
   return out;
 }

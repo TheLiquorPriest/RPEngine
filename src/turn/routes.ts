@@ -46,7 +46,7 @@ import { replyRoutes } from "./replies";
 import { stateRoutes } from "./state-routes";
 import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
-import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
+import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, nextMessageAnswerAsk, nextMessageAnswerReply, nextMessageReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
 import { haltedShownOf } from "./resume";
 import { realitiesHeld, realitiesShown, stateIn } from "../play/realities";
 import { awayTo } from "../engine/scope";
@@ -708,10 +708,37 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       path: "/api/v1/chats/:chat/settle",
       access: "page",
       group: "turns",
-      does: "Settle now: a run on the chat's newest turn that writes nothing into the chat; answers the turn and the run begun, or a refusal in the turn-errors part's words.",
+      does: "Record now: begins whatever the chat's newest turn still owes (or on legacy whole-file definitions, runs a settle run on the newest turn that writes nothing into the chat); answers the turn and the run begun, or a refusal in the turn-errors part's words.",
       reply: settleReply,
       // The run begins and goes on after the answer, which names it; a refusal is told in the turn-errors part's words.
       handle: ({ user, params }) => ops.settle(user, params.chat),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/next-message",
+      access: "page",
+      group: "turns",
+      does: "The chat's current next-message gate when a message arrived while an earlier turn's owed work was still being recorded, or null when none is waiting.",
+      reply: nextMessageReply,
+      handle: ({ user, params }) => {
+        const p = turns.nextMessage.pending(user, params.chat);
+        return {
+          pending:
+            p === null
+              ? null
+              : { id: p.id, state: p.state, owed: p.owed, behind: p.behind, turns: p.turns, askedAt: p.askedAt },
+        };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/next-message/answer",
+      access: "page",
+      group: "turns",
+      does: "Delivers the player's answer (wait or go on, optionally saving turn.onNextMessage) to a waiting next-message chip.",
+      body: nextMessageAnswerAsk,
+      reply: nextMessageAnswerReply,
+      handle: ({ user, params, body }) => turns.nextMessage.answer(user, params.chat, body.choice, body.remember === true),
     }),
     route({
       method: "GET",

@@ -520,6 +520,7 @@ export function compose(options: ComposeOptions = {}): Composition {
       lumiverse: () => lumiverse().writes,
       // A chat's own setting written to its RPE.yml as the Settings page writes one (the panels' tidy switch).
       writeChatSetting: (chat, key, value) => writeSetting({ settings: app().settings, levels: settingLevels }, { level: "chat", chat, key, value }),
+      nextMessagePending: (user, chat) => made().nextMessage.pending(user, chat),
     })),
     door.area,
   ];

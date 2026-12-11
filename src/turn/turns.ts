@@ -79,6 +79,7 @@ import { type FoundItem, foundItems, type GoneTurn, type KeptItem, type SinceKep
 import { stageAt, stageCues } from "./stage";
 import { generationStart, seenOf } from "./start";
 import { guidanceTexts } from "./texts";
+import type { NextMessageGate } from "./next-message";
 import { type EndedWork, isWholeFileDefinition, leftOutMessages, prepareCarriedWindow, promptChars, promptMessageText, type TurnStartSnapshot, TurnStartStore } from "./turn-start";
 
 /**
@@ -352,8 +353,10 @@ export interface TurnLaneDeps {
   requests: Requests;
   /** The marks each turn carries apart from its run's status (`marks.ts`). */
   marks: TurnMarks;
-  /** The turn ledger (`ledger.ts`): message header at intake, message updates, settlement, and path-departure notifications. */
-  ledger?: Pick<TurnLedgerStore, "beginTurn" | "updateMessage" | "turnLeft" | "settled">;
+  /** The turn ledger (`ledger.ts`): message header at intake, message updates, settlement, owed queries, and path-departure notifications. */
+  ledger?: Pick<TurnLedgerStore, "beginTurn" | "updateMessage" | "turnLeft" | "settled" | "owedOnPath">;
+  /** The next-message gate (`next-message.ts`, 4.58 (d)): asks, waits, or stops owed work at next request when a new message arrives while work is owed. */
+  nextMessage?: NextMessageGate;
   /** In-memory holder of per-turn intake snapshots for the standing Author's `turn:start` view (`turn-start.ts`). */
   starts?: TurnStartStore;
   /** What the store keeps of a chat's secrecy (`secretSettings`): the knowledge switch and threshold recorded at each turn's start. */
@@ -795,6 +798,12 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // wait, and the request, there, the previous run going on. The last turn's run as kept, before this one's joins it.
       const stopped = await waited(this.#previous(user, chat, settings, lines(progress), out, signal), this.#d.runs.ofChat(user, chat).length > 0);
       if (stopped === null || signal.aborted) return;
+      // The next-message gate (4.58 (d)): if active owed work from an earlier reply is still running, ask, wait, or stop it at next request (`turn.onNextMessage`).
+      const nextGate =
+        resuming !== null || this.#d.nextMessage === undefined
+          ? ({ choice: "none" } as const)
+          : await this.#d.nextMessage.gate(user, chat, { mode: settings.onNextMessage, lead: settings.lead }, lines(notices), out, signal);
+      if (nextGate === null || signal.aborted) return;
       const last = this.#d.runs.ofChatKept(user, chat, 1)[0] ?? null;
       lap("previous");
 
@@ -964,11 +973,15 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         const at: BriefingFor = { kind, speaker: tag.speaker.name, message: target, writing: writes ? tag.target.message : null, keep: tagged.cut.keep?.id ?? null, limits, notGiven: left, cut: tagged.cut, held: { texts: tagged.lore.map((l) => l.text), parent: begun.parent } };
         // A continue whose tag names a turn's message is told what is new since that turn's runs were told, as a continue of it. The
         // situations the turn names are read beside them, at the turn (`situations.ts`).
-        const [{ blocks: briefing, loreMap, loreMapRaw, activated, scene, storyTime, storyTimeText, notGiven }, { items: since, endedWork, told }, situated] = await Promise.all([
+        const [{ blocks: briefing, loreMap, loreMapRaw, activated, scene, storyTime, storyTimeText, notGiven }, { items: sinceBase, endedWork, told }, situated] = await Promise.all([
           this.#briefing(reads, guidance, scope, at, steps, settings, leadKind),
           this.#since(reads, user, named ?? begun, found),
           this.#situated(reads, scope),
         ]);
+        const since: SinceItem[] =
+          nextGate.choice !== "none" && nextGate.notice !== undefined && nextGate.notice.trim() !== ""
+            ? [...sinceBase, { kind: "request", text: nextGate.notice.trim() }]
+            : sinceBase;
         run.notGiven = notGiven;
         // What he asked for beside his words (`requests.ts`): a turn that answers a new message is told what waits; a swipe or a regenerate,
         // what the earlier attempts at its message were told and the swipe's mode that waits; a continue is told nothing again. Each is one
@@ -1462,6 +1475,38 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       await this.#d.notes.follow(user, chat, { turns: onPath, branchOf: store.chat(chat)?.sourceChat ?? null }).catch((error: unknown) =>
         this.#d.log.error("The chat's notes could not be put as they stand at this turn's start.", { turn: turn.id, error: words(error) }),
       );
+
+      // Record now (4.58 (e)): on folder definitions (not legacy whole-file), begin whatever the chat's
+      // path still owes via `harness.jobs.owe` with the briefs of `guidance/.prompts/company-jobs.md`.
+      if (settings.lead !== null && this.#d.ledger !== undefined) {
+        const settleLeadKind = await this.#leadKind(scope, settings.lead);
+        if (!settleLeadKind.wholeFile) {
+          await this.#d.ledger.settled();
+          const openOwed = this.#d.ledger.owedOnPath(user, chat);
+          const openLanes = new Set(openOwed.map((o) => o.lane));
+          const defs = await this.#d.harness().definitions.list(scope).catch(() => []);
+          const standingHeads = new Set(defs.filter((d) => !d.off && d.standing === true).map((d) => d.name));
+          const companyJobsPart = await guidance.part("company-jobs");
+          const companyJobs = lines(companyJobsPart);
+          const laneBriefs: { lane: "keeper" | "clerk" | "director"; key: "owed_story" | "owed_engine" | "owed_offstage" }[] = [
+            { lane: "keeper", key: "owed_story" },
+            { lane: "clerk", key: "owed_engine" },
+            { lane: "director", key: "owed_offstage" },
+          ];
+          const startedIds: string[] = [];
+          for (const { lane: headLane, key: briefKey } of laneBriefs) {
+            if (!openLanes.has(headLane) || !standingHeads.has(headLane)) continue;
+            const brief = companyJobs?.line(briefKey);
+            if (brief === undefined || brief.trim() === "") continue;
+            const started = await this.#d.harness().jobs.owe(scope, { agent: headLane, brief: brief.trim(), for: "owed" });
+            if ("id" in started) startedIds.push(started.id);
+          }
+          if (startedIds.length > 0) {
+            intake.done();
+            return { turn: turn.id, run: startedIds[0]! };
+          }
+        }
+      }
 
       const over = Promise.withResolvers<void>();
       const run: Run = {
@@ -3045,7 +3090,14 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         ...(jobId !== undefined ? { read: `\`job_read\` with ${jobId}` } : {}),
       };
     });
-    for (const job of endedJobs) add("job", notices?.line(job.line, job.fields), job.turn === null ? {} : { turn: job.turn });
+    for (const job of endedJobs) {
+      add("job", notices?.line(job.line, job.fields), job.turn === null ? {} : { turn: job.turn });
+      if (job.owed && job.state === "failed") {
+        const lane = typeof job.fields.agent === "string" ? job.fields.agent : "lane";
+        const why = typeof job.fields.report === "string" && job.fields.report.trim() !== "" ? job.fields.report.trim() : "failed";
+        add("request", notices?.line("owed_failed", { lane, turn: job.turn ?? turn.id, why }), job.turn === null ? {} : { turn: job.turn });
+      }
+    }
     // His own edits placed before this turn (plan §6.3 l.632): each once, as his, with what he pressed by its name and what it changed,
     // in words; a swipe of the turn told them is told them again, a continue is not.
     if (!again) {
@@ -3092,7 +3144,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     turn: TurnRow,
     ended: ReturnType<typeof jobsEndedBetween>,
     told: { keys: Record<string, unknown>; place: ReadonlyMap<string, number>; tokens: (text: string) => number; budget: number; report: number; say: (change: { op: string; value: JsonValue }) => string | undefined; names: (refs: readonly string[]) => string },
-  ): { turn: string | null; line: string; state: string; fields: JsonObject }[] {
+  ): { turn: string | null; line: string; state: string; owed: boolean; fields: JsonObject }[] {
     if (ended.length === 0) return [];
     const store = this.#d.store.user(user);
     const placed = new Map<string, { change: ChangeRow; about: string[]; applied: boolean; reports: Report[] }[]>();
@@ -3135,7 +3187,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const cut = report.length > told.report;
       const kept = cut ? report.slice(0, told.report).replace(/\s+\S*$/, "") : report;
       const fields = { job: view.id, agent: view.agent, ...(view.plays !== undefined && view.plays !== "" ? { plays: view.plays } : {}), ...(kept !== "" ? { report: kept } : {}), ...(cut ? { cut: true, chars: report.length } : {}), applied, not_applied: notApplied, ...(more > 0 ? { more } : {}) };
-      return [{ turn: started, line, state: view.state, fields }];
+      return [{ turn: started, line, state: view.state, owed: view.owed === true || view.for === "owed", fields }];
     });
   }
 
