@@ -26,7 +26,7 @@ import { worldSpot, type SpotTarget } from "../store/spot";
 import type { ViewLine } from "../store/words";
 import { rulesetData } from "./bestiary";
 import { type Call, type EngineDeps, oneOf, QUESTION, Reply, SEARCH_KINDS, type SearchKind, type StateHit, TEXT, type ToolSpec, WHOLE, YES_NO } from "./kit";
-import { baseOf, isPlaceFactPart, PLACE_FACT_PARTS, PLACES_DEFAULTS, placeAtState, placeSliceOf, sourcesNow, sourcesOf, withPlaceLines } from "../places";
+import { baseOf, deliverCallFor, isPlaceFactPart, livePromiseOf, PLACE_FACT_PARTS, PLACES_DEFAULTS, placeAtState, placeSliceOf, sourcesNow, sourcesOf, withPlaceLines } from "../places";
 import { queryQuests, searchedQuests } from "../quests/query";
 import { clockText, listDue, timeFrom } from "./ops-time";
 import { missed, missedData, severalText, unknownFields } from "./ops";
@@ -315,6 +315,33 @@ export const WORLD_QUERY: ToolSpec = {
         if (whole !== null && whole.length > printed.length) reply.line("shown_of", { at: `${at.name} [${at.id}]`, id: at.id, shown: tokens(printed), whole: tokens(whole) });
       }
     }
+    const promiseMark = livePromiseOf(reading.state, reading.ctx, at.ref);
+    if (promiseMark !== null) {
+      const deliverCall = deliverCallFor(promiseMark);
+      const settledText = promiseMark.settled.join("; ");
+      reply.line("promised_line", {
+        name: promiseMark.name,
+        id: promiseMark.id,
+        what: promiseMark.what,
+        ...(promiseMark.for !== undefined ? { for: promiseMark.for } : {}),
+        ...(settledText !== "" ? { settled: settledText } : {}),
+        owed: textOf(promiseMark.owed),
+        call: deliverCall,
+      });
+      reply.data({
+        promise: {
+          ref: promiseMark.ref,
+          id: promiseMark.id,
+          name: promiseMark.name,
+          what: promiseMark.what,
+          ...(promiseMark.for !== undefined ? { for: promiseMark.for } : {}),
+          settled: promiseMark.settled,
+          owed: promiseMark.owed,
+          turn: promiseMark.n,
+          call: deliverCall,
+        },
+      });
+    }
     if (typeof args.due === "string") {
       const to = timeFrom(reading, reading.state.world, args.due);
       if (to === null) return reply.line("unreadable", { field: "due", value: JSON.stringify(args.due), wants: reading.lines.line("wants_time") ?? "" }).fail();
@@ -325,8 +352,20 @@ export const WORLD_QUERY: ToolSpec = {
     if (args.map === true) {
       const place = at.ref.startsWith("place:") || isVehicle ? at.id : null;
       const printed = place === null ? null : call.deps.map.text({ state: reading.state, env: call.deps.env, place });
-      if (printed === null) reply.line("no_map", { at: `${at.name} [${at.id}]` });
-      else reply.tree(printed.text);
+      if (printed === null) {
+        if (promiseMark !== null) {
+          reply.line("needs_delivered", {
+            tool: "world_query",
+            name: promiseMark.name,
+            owed: textOf(promiseMark.owed),
+            call: deliverCallFor(promiseMark),
+          });
+        } else {
+          reply.line("no_map", { at: `${at.name} [${at.id}]` });
+        }
+      } else {
+        reply.tree(printed.text);
+      }
     }
     return reply;
   },
@@ -352,7 +391,29 @@ export const WORLD_SEARCH: ToolSpec = {
     if (found.length === 0) return reply.line("none_found", { words });
     const shown = Math.min(asked, call.settings.searchHits);
     if (found.length > shown) reply.line("more_found", { words, shown, more: found.length - shown });
-    return reply.data({ hits: found.slice(0, shown).map((h) => ({ ...h }) as JsonObject) });
+    const hits = found.slice(0, shown).map((h): JsonObject => {
+      const mark = livePromiseOf(reading.state, reading.ctx, h.ref);
+      if (mark === null) return { ...h } as JsonObject;
+      const deliverCall = deliverCallFor(mark);
+      const settledText = mark.settled.join("; ");
+      reply.line("promised_line", {
+        name: mark.name,
+        id: mark.id,
+        what: mark.what,
+        ...(mark.for !== undefined ? { for: mark.for } : {}),
+        ...(settledText !== "" ? { settled: settledText } : {}),
+        owed: textOf(mark.owed),
+        call: deliverCall,
+      });
+      return {
+        ...h,
+        promised: true,
+        settled: mark.settled,
+        owed: mark.owed,
+        deliver: deliverCall,
+      } as JsonObject;
+    });
+    return reply.data({ hits });
   },
 };
 

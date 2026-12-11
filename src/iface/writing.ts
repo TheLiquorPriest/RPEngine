@@ -24,6 +24,7 @@ import { Working } from "../engine/working";
 import { followOf } from "../packs/castlife/core/routines";
 import { fighterOf, fightsOf } from "../packs/combat/core/model";
 import { statusOf } from "../packs/economy/core/model";
+import { promiseOf as readPromiseOf, type PromiseMark } from "../places/fold";
 import { clockRecorded } from "../store/blank";
 import { type ChangeInput, type ChangeRow, JoinedTurnError, type Lane, StoreInputError, type StoreState } from "../store/types";
 import type { FoldEnv } from "../store/fold";
@@ -93,6 +94,10 @@ export class Draft {
   readonly beats: { beat: string; clock: number }[] = [];
   /** Spots staged by `stage` operations in this draft, to record on the turn ledger after commit. */
   readonly stagedSpots: { kind: "beat" | "table"; key: string; spot: string; beat?: string }[] = [];
+  /** Promise refs whose `begun` delivery marker was completed in this draft, to clear on the ledger after commit. */
+  readonly finishedDeliveries: string[] = [];
+  /** Pending Promise marks written or cleared during this draft, so later ops in the same call see them. */
+  private readonly pendingPromises = new Map<string, PromiseMark | null>();
   /** Chance draws/checks rolled during this draft (e.g., `act` checks not emitted as separate `engine.check` events). */
   readonly draws: { op: string; what: string; result: string; at?: string }[] = [];
 
@@ -108,6 +113,17 @@ export class Draft {
   /** A reading over the draft as it stands: names made by an earlier operation are found by a later one. */
   reading(): Reading {
     return this.base.over({ ...this.base.state, world: this.w.state }, this.w.ctx);
+  }
+
+  /** The Promise mark currently standing on `ref` in this draft (reflecting earlier ops in the same call). */
+  promiseOf(ref: string): PromiseMark | null {
+    if (this.pendingPromises.has(ref)) return this.pendingPromises.get(ref) ?? null;
+    return readPromiseOf(this.base.state, ref);
+  }
+
+  /** Records a Promise mark change in this draft's in-memory overlay so subsequent ops in the same call see it. */
+  setPromiseMark(ref: string, mark: PromiseMark | null): void {
+    this.pendingPromises.set(ref, mark);
   }
 
   /**

@@ -8,6 +8,8 @@
 // `spawn` makes anything, and a name an operation names that no recorded thing goes by is never made for it.
 
 import { makePlace, PLACE_MAKE_KINDS } from "../places/make";
+import { PLACE_OPS, type PromiseValue } from "../places/fold";
+import { evaluateStandard } from "../places/promises";
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { ownersIn } from "../shared/finance";
 import type { EntityId } from "../shared/ids";
@@ -668,6 +670,37 @@ const spawn: OpDef = {
       if (isMadeThing) o.draft.adviseOp(o.n, { code: "made_nowhere", values: { what: name, said: saidWords } });
     } else if (first !== undefined) o.draft.adviseOp(o.n, { code: "made_where_said", values: { what: name, where: spotName(o, spot), said: saidWords, assumed: chosen } });
     o.draft.record(o.n, o.op, "engine", chosen ? { ...o.prov, standing: "assumed" } : o.prov, from, made !== undefined ? { made } : {});
+    // (4.69 (b)) Mark whatever of the engine's standard was not given as promised.
+    if (made !== undefined && o.call.deps.env.areas?.of(PLACE_OPS.promise) !== undefined) {
+      const ref = `entity:${made}`;
+      const desc = textArg(o.args, "description") ?? row?.description;
+      const settled = [
+        `${name} (${kind})`,
+        ...(spot !== null ? [`at ${spotName(o, spot)}`] : []),
+        ...(owner !== undefined ? [`owned by ${owner.name}`] : []),
+        ...(desc !== undefined ? [desc] : []),
+      ];
+      const owed = evaluateStandard({ ...o.reading.state, world: w.state }, w.ctx, ref, {
+        ...(o.call.deps.mapSettings !== undefined ? { config: o.call.deps.mapSettings } : {}),
+        settled,
+      });
+      if (owed.length > 0) {
+        const val: PromiseValue = { ref, id: made, name, what: kind, settled, owed, at: w.state.clock, merge: true };
+        o.draft.recordStoreOp(o.n, o.op, "engine", chosen ? { ...o.prov, standing: "assumed" } : o.prov, { op: PLACE_OPS.promise, value: val as unknown as JsonValue });
+        o.draft.setPromiseMark(ref, {
+          ref,
+          id: made,
+          name,
+          what: kind,
+          settled,
+          owed,
+          turn: o.draft.base.turn?.id ?? "",
+          n: o.draft.base.turn !== null ? o.draft.base.turn.depth + 1 : 0,
+          by: o.call.agent.definition,
+          at: w.state.clock,
+        });
+      }
+    }
     return undefined;
   },
 };

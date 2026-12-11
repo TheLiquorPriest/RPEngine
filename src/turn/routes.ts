@@ -418,6 +418,10 @@ export function turnOps(deps: TurnRoutesDeps) {
     const { scope, folder } = await folderOf(r);
     const toldRows = toldOf(turns.store.db, user, r.turn);
     const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows, files: turns.files, verifyFiles: true });
+    const ledgerSnap = await turns.ledger.read(user, r.chat, r.turn).catch(() => null);
+    const enginePermission =
+      ledgerSnap?.enginePermission ??
+      (await turnSettings(turns.files, { user, chat: r.chat, session: r.session, turn: r.turn }, turns.env.log).then((s) => s.permissions.engine).catch(() => undefined));
     return {
       ...summary(user, chat, r, jobsUnder(user, folders), weighed, callsByTurn(user, folders)),
       chat: r.chat,
@@ -459,6 +463,8 @@ export function turnOps(deps: TurnRoutesDeps) {
         lost: inventory.lost,
       },
       wholeFiles: turnWholeFiles(turns.store.db, user, r.turn),
+      ...(enginePermission !== undefined ? { enginePermission } : {}),
+      promises: ledgerSnap?.promises ?? [],
     };
   };
 

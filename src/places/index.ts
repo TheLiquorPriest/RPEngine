@@ -4,8 +4,10 @@
 export { baseAt, type PlaceBaseShown } from "./base";
 export { BASE_KEYS, drawnAgainst, prepareBases } from "./prepare";
 export {
+  allPromises,
   baseOf,
   deliverCallFor,
+  isPromised,
   PLACE_AREA_ID,
   PLACE_OPS,
   PLACE_STORE_AREA,
@@ -21,6 +23,15 @@ export {
   type BaseVersionDoc,
   type PlaceSlice,
 } from "./fold";
+export {
+  directOccupantsOf,
+  evaluateStandard,
+  isPromiseLive,
+  livePromiseOf,
+  livePromises,
+  standsInOrOn,
+  type StandardOptions,
+} from "./promises";
 export { type PlaceLinesInput, placeLines, placeLinesAt, withPlaceLines } from "./lines";
 export { isPlaceFactPart, PLACE_FACT_PARTS, PLACE_PARTS, type PlaceFactPart, type PlacePart } from "./parts";
 export { accessOf, doorsOf, entryOf, type FactReader, factReader, factsOfPart, featuresOf, fixturesOf, gridOf, newest, type PlaceAt, placeAt, placeAtState, placeDef, placeKindOf, rowFields, sinceOf, zonesOf } from "./record";

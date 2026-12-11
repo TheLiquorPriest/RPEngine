@@ -287,15 +287,32 @@ export function sourcesOf(slice: Readonly<PlaceSlice>, place: string): SourceDoc
   return Object.hasOwn(slice.sources, place) ? (slice.sources[place] ?? []) : [];
 }
 
-/** All outstanding Promises in a place slice, by tree ref. */
-export function promisesOf(slice: Readonly<PlaceSlice>): Record<string, PromiseMark> {
-  return slice.promises ?? {};
+/** Resolves either a `PlaceSlice` or a full `StoreState` into its `PlaceSlice`. */
+function sliceFrom(input: Readonly<PlaceSlice> | Pick<StoreState, "areas">): PlaceSlice {
+  return "areas" in input ? placeSliceOf(input) : (input as PlaceSlice);
 }
 
-/** The outstanding Promise on a record by tree ref (`place:<id>` or `entity:<id>`), or null. */
-export function promiseOf(slice: Readonly<PlaceSlice>, ref: string): PromiseMark | null {
-  const all = slice.promises;
+/** All outstanding Promises in a place slice or folded state, by tree ref. */
+export function promisesOf(input: Readonly<PlaceSlice> | Pick<StoreState, "areas">): Record<string, PromiseMark> {
+  return sliceFrom(input).promises ?? {};
+}
+
+/** All outstanding Promises sorted oldest first (by turn number, story clock, then ref). */
+export function allPromises(input: Readonly<PlaceSlice> | Pick<StoreState, "areas">): PromiseMark[] {
+  return Object.values(promisesOf(input)).sort(
+    (a, b) => a.n - b.n || (a.at ?? 0) - (b.at ?? 0) || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0),
+  );
+}
+
+/** The outstanding Promise on a record by tree ref (`place:<id>` or `entity:<id>`), or null. Accepts either a `PlaceSlice` or a `StoreState`. */
+export function promiseOf(input: Readonly<PlaceSlice> | Pick<StoreState, "areas">, ref: string): PromiseMark | null {
+  const all = sliceFrom(input).promises;
   return all !== undefined && Object.hasOwn(all, ref) ? (all[ref] ?? null) : null;
+}
+
+/** Whether a record (`place:<id>` or `entity:<id>`) currently carries an outstanding Promise mark. */
+export function isPromised(input: Readonly<PlaceSlice> | Pick<StoreState, "areas">, ref: string): boolean {
+  return promiseOf(input, ref) !== null;
 }
 
 /** The `world_apply` deliver operation call string for a promised record. */

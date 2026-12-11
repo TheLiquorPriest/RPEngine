@@ -441,6 +441,8 @@ export const turnReply = shape.named(
     ),
     pictures: field(turnPictures, "Every picture drawn in the turn: those kept (with which went with the reply) and any paid-for draw or kept file that was lost."),
     wholeFiles: opt(shape.list(T), "Definitions from an earlier build kept whole (or keeping a custom system-prompt.md) that ran this turn, people's definitions first."),
+    enginePermission: opt(shape.oneOf("auto", "confirm", "never"), "Effective write permission for the engine lane on this chat; when `never`, the Turn page explains why nothing is staged, promised, or delivered."),
+    promises: opt(shape.list(shape.object({ ref: T, name: T, kind: T, settled: nullable(T), owed: shape.list(T), delivered: shape.yesNo(), at: opt(N), begun: opt(shape.yesNo()), waitingConfirm: opt(shape.yesNo()), error: opt(T) })), "Promises made by this turn, read directly from the store record."),
   }),
 );
 
@@ -632,7 +634,18 @@ const ledgerOwedItem = shape.named(
 const ledgerPromise = shape.named(
   "LedgerPromise",
   "A Promise made by a turn, read directly from the store record and held nowhere in the ledger.",
-  shape.object({ ref: T, name: T, kind: T, settled: nullable(T), owed: shape.list(T), delivered: shape.yesNo() }),
+  shape.object({
+    ref: T,
+    name: T,
+    kind: T,
+    settled: nullable(T),
+    owed: shape.list(T),
+    delivered: shape.yesNo(),
+    at: opt(N),
+    begun: opt(shape.yesNo()),
+    waitingConfirm: opt(shape.yesNo()),
+    error: opt(T),
+  }),
 );
 
 const ledgerTrialDraw = shape.named(
@@ -725,6 +738,7 @@ export const turnLedgerReply = shape.named(
     overwrittenLater: shape.list(ledgerOverwrittenLater),
     faults: shape.list(ledgerFault),
     names: shape.record(ledgerNameEntry),
+    enginePermission: opt(shape.oneOf("auto", "confirm", "never")),
   }),
 );
 type TurnLedgerMirrored = Holds<Mutually<Infer<typeof turnLedgerReply>, TurnLedger>>;
@@ -879,6 +893,7 @@ const levelNode = shape.named(
     facts: shape.list(levelFact),
     children: shape.list(T),
     parent: nullable(T),
+    promise: opt(shape.object({ for: nullable(T), settled: shape.list(T), owed: shape.list(T), turn: shape.turnId(), n: N })),
     away: opt(T, "Where an entity is gone to another reality the chat holds, having travelled there from the one the tree is of: that reality's name. Left out where it is not away."),
   }),
 );

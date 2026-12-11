@@ -86,6 +86,8 @@ function readPromises(view: TreeView): StoredPromise[] {
       : [];
     const owed = Array.isArray(item.owed) ? item.owed.filter((o): o is string => typeof o === "string") : [];
     if (owed.length === 0) continue;
+    // Struck records no longer hold an active Promise.
+    if (view.resolve(item.ref) === null) continue;
     out.push({
       ref: item.ref,
       name: item.name,

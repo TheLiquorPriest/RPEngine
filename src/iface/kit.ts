@@ -248,6 +248,10 @@ export interface EngineDeps {
   recordSpot?: (user: string, turn: string, kind: "beat" | "table", key: string, spot: string, beat?: string | null) => Promise<void> | void;
   /** Four-source look before making (`near: true` and post-make near list across world, caller-visible lore, story, and chat; task 4.66 (a)). */
   nearLook?: NearLookPort;
+  /** Refs/names of Promise deliveries marked `begun` on the ledger after a stop (`TurnLedgerStore.begunDeliveriesOfChat`, task 4.69 (g)). */
+  begunDeliveries?: (user: string, chat: string) => Promise<ReadonlySet<string>> | ReadonlySet<string>;
+  /** Clears a `begun` delivery marker once `deliver` finishes it (`TurnLedgerStore.clearDeliveryBegun`, task 4.69 (g)). */
+  finishBegunDelivery?: (user: string, chat: string, ref: string) => Promise<void> | void;
 }
 
 // ---------------------------------------------------------------- answers
@@ -430,8 +434,10 @@ export interface Call extends AreaCall {
   trial?: boolean | string;
   /** The raw tool arguments (without `trial`), preserved when recording a call into a named trial so `keep` with `until` can re-run it. */
   rawArgs?: JsonObject;
-  /** Pre-resolved beat hour strings for `stage` operations in this call (populated by `prepareStage`). */
+  /** Pre-resolved beat hour strings for `stage` and `deliver` operations in this call (populated by `prepareStage`). */
   beatHours?: ReadonlyMap<string, string | null>;
+  /** Pre-resolved refs/names of Promise deliveries marked `begun` after an earlier stop (task 4.69 (g)). */
+  begunDeliveries?: ReadonlySet<string>;
 }
 
 /** The words every answer is given in, read once for the list of tools: the answers' lines and the tree's part. */

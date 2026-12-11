@@ -2414,6 +2414,10 @@ export interface LedgerPromise {
   settled: string | null;
   owed: string[];
   delivered: boolean;
+  at?: number;
+  begun?: boolean;
+  waitingConfirm?: boolean;
+  error?: string;
 }
 
 /** One part of a turn's reply: who wrote it, which beats it tells, when it went out, its length, the words its writer ended with, and what was played for the user's character. */
@@ -2527,6 +2531,7 @@ export interface LevelNode {
   facts: LevelFact[];
   children: string[];
   parent: string | null;
+  promise?: { for: string | null; settled: string[]; owed: string[]; turn: TurnId; n: number };
   /** Where an entity is gone to another reality the chat holds, having travelled there from the one the tree is of: that reality's name. Left out where it is not away. */
   away?: string;
 }
@@ -3668,6 +3673,16 @@ export interface PlaceKnownRow {
   standing: "established" | "proposed" | "assumed" | null;
 }
 
+/** An outstanding Promise mark on a place: what it was made for, what is settled, what of the engine's standard is still owed, which turn made it, and the world_apply deliver call. */
+export interface PlacePromise {
+  for: string | null;
+  settled: string[];
+  owed: string[];
+  turn: TurnId;
+  n: number;
+  call: string;
+}
+
 /** A place's record, at the chat's newest turn or as it stood at one of its turns, in its nine parts: its sources, its base, what the story changed there since, its features, who and what is here, its ways, its access and state, its history and who knows of it. */
 export interface PlaceRecord {
   place: string;
@@ -3690,6 +3705,7 @@ export interface PlaceRecord {
   access: { entry: PlaceEntry | null; light: "lit" | "dark" | null; facts: { items: PlaceFactRow[]; more: number }; doors: ({ at: number[]; state: "open" | "closed" | "locked" })[] };
   history: { items: ({ beat: string; text: string | null; message: number | null; turn: TurnId })[]; more: number };
   known: PlaceKnownRow[];
+  promise?: PlacePromise | null;
 }
 
 /** A place of the chat as it is played: its id and name, the place it is in, what kind it is, and whether it draws a grid. */
@@ -3700,6 +3716,7 @@ export interface PlaceRow {
   kind: "place" | "room" | "spot" | "venue";
   grid: boolean;
   made: boolean;
+  promised?: boolean;
 }
 
 /** A page of the chat's places as it plays them, the world's own and those made in play, the places inside a place after it, in the order the world lists them. */
@@ -5801,6 +5818,7 @@ export interface TurnLedgerReply {
   overwrittenLater: LedgerOverwrittenLater[];
   faults: LedgerFault[];
   names: { [key: string]: LedgerNameEntry };
+  enginePermission?: "auto" | "confirm" | "never";
 }
 
 /** Whether a turn runs now, whether his pause holds its run, any carry/held wait on the run, recorded wait reasons (including post-restart `taken-up`, approval, and tool waits), active `watchLive` state (retry/tool slots), task graph nodes, and whether a post-restart run is parked or has resumable work. */
@@ -5980,6 +5998,10 @@ export interface TurnReply {
   pictures: TurnPictures;
   /** Definitions from an earlier build kept whole (or keeping a custom system-prompt.md) that ran this turn, people's definitions first. */
   wholeFiles?: string[];
+  /** Effective write permission for the engine lane on this chat; when `never`, the Turn page explains why nothing is staged, promised, or delivered. */
+  enginePermission?: "auto" | "confirm" | "never";
+  /** Promises made by this turn, read directly from the store record. */
+  promises?: ({ ref: string; name: string; kind: string; settled: string | null; owed: string[]; delivered: boolean; at?: number; begun?: boolean; waitingConfirm?: boolean; error?: string })[];
 }
 
 /** A turn as a chat's list shows it: what it is (the kind of the run that made it, which a continue that joined its reply does not change), its reply's status, its reply's times, what all its runs spent, and each of its runs in its own words. */
@@ -6520,6 +6542,9 @@ export interface WorldKindRow {
   away?: string;
   open: boolean | null;
   stage: string | null;
+  promised?: boolean;
+  settled?: string[];
+  owed?: string[];
 }
 
 /** A page of Browse: the sort asked for, its rows in the tree's order (the world down; quests in the world's order, then the story's) after the filters, how many rows the filters leave in all, and where the next page starts (null at the end). */
@@ -6615,7 +6640,7 @@ export interface WorldRevisionRow {
 /** What the words found in the chat's world, best first, as `world_search` finds it: each thing's ref, what sort it is (person, thing, place, group or quest), its name, its kind's label, where it is (its ref and name; null where it is nowhere), and what the words matched; then how many more were found than are given. */
 export interface WorldSearchReply {
   words: string;
-  hits: ({ ref: string; kind: "person" | "thing" | "place" | "group" | "quest"; name: string; what: string; where: string | null; whereName: string | null; matched: string })[];
+  hits: ({ ref: string; kind: "person" | "thing" | "place" | "group" | "quest"; name: string; what: string; where: string | null; whereName: string | null; matched: string; promised?: boolean; settled?: string[]; owed?: string[] })[];
   more: number;
 }
 

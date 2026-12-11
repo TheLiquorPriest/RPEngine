@@ -29,6 +29,9 @@ import type { Setting } from "../app/setting-list";
 import { CastRecord, chatLine, findCharacter } from "../cast/record";
 import { castAt } from "../cast/path";
 import { perceivedTurn } from "../cast/perceive";
+import { isGone } from "../engine/scope";
+import { own } from "../engine/pack-kit";
+import { PLACE_OPS, placeSliceOf } from "../places/fold";
 import { StoryRecord, untoldCommitments, type UntoldCommitment } from "../story/record";
 import { storyAt } from "../story/path";
 import { isRecord } from "../shared/json";
@@ -177,6 +180,14 @@ export interface LedgerPromise {
   settled: string | null;
   owed: string[];
   delivered: boolean;
+  /** Wall-clock ms when first promised (for "outstanding for {time}" on the Turn page). */
+  at?: number;
+  /** True when a delivery was begun and stopped before finishing (task 4.69 (g)). */
+  begun?: boolean;
+  /** True when a background delivery is waiting on the user's Confirm word (task 4.69 (h)). */
+  waitingConfirm?: boolean;
+  /** Failure reason when the latest delivery attempt failed (Promise still stands, task 4.69 (g)). */
+  error?: string;
 }
 
 /** One draw or chance outcome recorded inside a turn's trial (kept or dropped). */
@@ -282,6 +293,8 @@ export interface TurnLedger {
   overwrittenLater: LedgerOverwrittenLater[];
   faults: LedgerFault[];
   names: Record<string, LedgerNameEntry>;
+  /** Effective write permission for the `engine` lane on this chat (`auto`, `confirm`, or `never`; task 4.69 (h)). */
+  enginePermission?: "auto" | "confirm" | "never";
 }
 
 // ---------------------------------------------------------------- pure parsing & aggregation
@@ -461,79 +474,110 @@ export function mergeCallsUsage(rows: readonly CallLedgerRow[]): { usage: Usage;
 }
 
 /**
- * Reads Promises made by `turn` directly from the store record (never stored in the ledger, task 4.56 (b)).
- * Inspects `promise` changes staged on `turn` and any `promised` mark on world records (ready for 4.69).
+ * Reads Promises made by `turn` directly from the store record (never stored in the ledger, task 4.56 (b), 4.69 (f)).
+ * Inspects `place.promise` changes staged on `turn` and the fold-backed `place` area slice at `turn` and chat head.
  */
 export function promisesOfTurn(store: Store, user: string, chat: string, turn: string): LedgerPromise[] {
   const u = store.user(user);
   if (u.turn(turn) === null) return [];
   const changes = u.changes(turn);
   const byRef = new Map<string, LedgerPromise>();
+  const createdByRef = new Map<string, number>();
 
-  // 1. Inspect changes recorded under `turn` that mark a Promise (4.69 ops: `promise`, `world.promise`, or a `promised` fact/field).
+  const formatSettled = (raw: unknown): string | null => {
+    if (typeof raw === "string" && raw.trim() !== "") return raw.trim();
+    if (Array.isArray(raw)) {
+      const parts = raw.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((s) => s.trim());
+      return parts.length > 0 ? parts.join("; ") : null;
+    }
+    return null;
+  };
+
+  // 1. Inspect changes recorded under `turn` that write or clear a Promise (`place.promise` or legacy `promised` fact/field).
   for (const c of changes) {
     if (!c.applied) continue;
-    const isPromiseOp = c.op === "promise" || c.op.endsWith(".promise");
+    const isPromiseOp = c.op === PLACE_OPS.promise || c.op === "promise" || c.op.endsWith(".promise");
     const val = isRecord(c.value) ? c.value : null;
     const isPromisedFact = c.op === "store.fact" && val?.key === "promised";
     if (!isPromiseOp && !isPromisedFact && !(val !== null && isRecord(val.promised))) continue;
     const parsedFact = isPromisedFact && typeof val?.value === "string" ? parseJson<Record<string, unknown> | null>(val.value, null) : null;
     const src = parsedFact ?? (isRecord(val?.promised) ? val.promised : val);
     const ref = typeof src?.ref === "string" ? src.ref : typeof val?.about === "string" ? val.about : typeof src?.id === "string" ? src.id : `change:${c.id}`;
+    if (!createdByRef.has(ref)) createdByRef.set(ref, c.created);
+    if (src?.clear === true) {
+      const prev = byRef.get(ref);
+      if (prev !== undefined) prev.delivered = true;
+      continue;
+    }
     const name = typeof src?.name === "string" ? src.name : ref;
-    const kind = typeof src?.kind === "string" ? src.kind : "thing";
-    const settled = typeof src?.settled === "string" ? src.settled : typeof val?.value === "string" && parsedFact === null ? val.value : null;
+    const kind = typeof src?.what === "string" ? src.what : typeof src?.kind === "string" ? src.kind : "thing";
+    const settled = formatSettled(src?.settled) ?? (typeof val?.value === "string" && parsedFact === null ? val.value : null);
     const owed = Array.isArray(src?.owed) ? src.owed.filter((x): x is string => typeof x === "string") : [];
-    byRef.set(ref, { ref, name, kind, settled, owed, delivered: false });
+    const prev = byRef.get(ref);
+    const mergedSettled =
+      prev !== undefined && prev.settled !== null && settled !== null && !prev.settled.includes(settled)
+        ? `${prev.settled}; ${settled}`
+        : (settled ?? prev?.settled ?? null);
+    byRef.set(ref, {
+      ref,
+      name,
+      kind,
+      settled: mergedSettled,
+      owed,
+      delivered: owed.length === 0,
+      at: createdByRef.get(ref),
+    });
   }
 
-  // 2. Inspect marks on folded world state at `turn` and at head (for 4.69's mark on world records).
+  // 2. Inspect fold-backed `place` area Promises at `turn` and at chat head (struck records filtered out).
   try {
     const atTurn = u.stateAt(turn).state;
-    const atHead = u.chat(chat) === null ? atTurn : u.headState(chat).state;
-    const scanPromised = (state: typeof atTurn, onFound: (ref: string, mark: Record<string, unknown>, name: string, kind: string) => void): void => {
-      const scanBucket = (bucket: Record<string, unknown> | undefined, prefix: string): void => {
-        if (!isRecord(bucket)) return;
-        for (const [id, entry] of Object.entries(bucket)) {
-          if (!isRecord(entry)) continue;
-          const promised = isRecord(entry.promised) ? entry.promised : null;
-          if (promised === null) continue;
-          const name = typeof entry.name === "string" ? entry.name : id;
-          const kind = typeof entry.kind === "string" ? entry.kind : prefix;
-          onFound(`${prefix}:${id}`, promised, name, kind);
-        }
-      };
-      const world = atTurn.world as unknown as Record<string, unknown>;
-      const headWorld = state.world as unknown as Record<string, unknown>;
-      for (const bucket of ["places", "entities", "items", "things"]) {
-        if (bucket in world || bucket in headWorld) scanBucket(headWorld[bucket] as Record<string, unknown> | undefined, bucket.replace(/s$/, ""));
+    const onChatPath = u.chat(chat) !== null && u.path(chat).some((e) => e.turn === turn);
+    const atHead = onChatPath ? u.headState(chat).state : atTurn;
+    const headDoc = store.env.worlds(atHead.world.revision);
+    const headCtx = headDoc !== undefined ? store.env.registry.context(headDoc, atHead.world) : null;
+    const isLiveAtHead = (ref: string): boolean => {
+      if (headCtx === null) return true;
+      if (ref.startsWith("place:")) return own(headCtx.world.places, ref.slice("place:".length)) !== undefined;
+      if (ref.startsWith("entity:")) {
+        const id = ref.slice("entity:".length);
+        return own(atHead.world.entities, id) !== undefined && !isGone(atHead.world, id);
       }
-      const marks = state.marks as unknown as Record<string, unknown>;
-      if (isRecord(marks?.promises)) {
-        for (const [ref, mark] of Object.entries(marks.promises)) {
-          if (isRecord(mark)) {
-            const name = typeof mark.name === "string" ? mark.name : ref;
-            const kind = typeof mark.kind === "string" ? mark.kind : "thing";
-            onFound(ref, mark, name, kind);
-          }
-        }
-      }
+      return true;
     };
-    const stillPromisedAtHead = new Set<string>();
-    scanPromised(atHead, (ref) => {
-      stillPromisedAtHead.add(ref);
-    });
-    scanPromised(atTurn, (ref, mark, name, kind) => {
-      const madeTurn = typeof mark.turn === "string" ? mark.turn : null;
-      if (madeTurn !== null && madeTurn !== turn) return;
-      const settled = typeof mark.settled === "string" ? mark.settled : null;
-      const owed = Array.isArray(mark.owed) ? mark.owed.filter((x): x is string => typeof x === "string") : [];
-      byRef.set(ref, { ref, name, kind, settled, owed, delivered: !stillPromisedAtHead.has(ref) });
-    });
-    // Mark any change-detected promise as delivered if head state holds a `deliver` mark/change or cleared its mark.
-    if (byRef.size > 0 && stillPromisedAtHead.size > 0) {
-      for (const [ref, p] of byRef) {
-        if (!stillPromisedAtHead.has(ref) && p.ref.includes(":")) p.delivered = true;
+
+    const headPromises = placeSliceOf(atHead).promises ?? {};
+    const turnPromises = placeSliceOf(atTurn).promises ?? {};
+
+    for (const [ref, mark] of Object.entries(turnPromises)) {
+      if (mark.turn !== "" && mark.turn !== turn) continue;
+      const stillAtHead = Object.hasOwn(headPromises, ref) && isLiveAtHead(ref);
+      const settled = mark.settled.length > 0 ? mark.settled.join("; ") : null;
+      const headMark = stillAtHead ? headPromises[ref] : undefined;
+      byRef.set(ref, {
+        ref,
+        name: headMark?.name ?? mark.name,
+        kind: headMark?.what ?? mark.what,
+        settled: headMark !== undefined && headMark.settled.length > 0 ? headMark.settled.join("; ") : settled,
+        owed: headMark !== undefined ? [...headMark.owed] : [...mark.owed],
+        delivered: !stillAtHead,
+        ...(createdByRef.has(ref) ? { at: createdByRef.get(ref) } : {}),
+      });
+    }
+
+    // Reconcile change-detected promises against head state (delivered if cleared at head or struck).
+    for (const [ref, p] of byRef) {
+      if (!isLiveAtHead(ref)) {
+        p.delivered = true;
+      } else if (!Object.hasOwn(headPromises, ref)) {
+        p.delivered = true;
+      } else {
+        const hm = headPromises[ref];
+        if (hm !== undefined) {
+          p.delivered = false;
+          p.owed = [...hm.owed];
+          if (hm.settled.length > 0) p.settled = hm.settled.join("; ");
+        }
       }
     }
   } catch {
@@ -1115,6 +1159,68 @@ export class TurnLedgerStore {
     await this.#queue((db) => {
       db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'owed_delivery_begun', ?, ?, NULL)", [user, turn, item, detail]);
     }, "marking owed delivery as begun on ledger");
+  }
+
+  /** Marks a specific Promise delivery as begun on the ledger when cut by a stop (`4.01-means.md` §4.10, task 4.69 (g)). */
+  async markDeliveryBegun(user: string, turn: string, ref: string, detail = "begun"): Promise<void> {
+    await this.#queue((db) => {
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'promise_delivery_begun', ?, ?, NULL)", [user, turn, ref, detail]);
+    }, "marking promise delivery as begun on ledger");
+  }
+
+  /** Clears a `begun` delivery marker once `deliver` finishes it (across all turns of `chat`, task 4.69 (g)). */
+  async clearDeliveryBegun(user: string, chat: string, ref: string): Promise<void> {
+    await this.#queue((db) => {
+      db.run(
+        `DELETE FROM turn_ledger_meta
+         WHERE user = ? AND kind IN ('promise_delivery_begun', 'owed_delivery_begun') AND key = ?
+           AND turn IN (SELECT turn FROM turn_ledger WHERE user = ? AND chat = ?)`,
+        [user, ref, user, chat],
+      );
+    }, "clearing finished promise delivery marker on ledger");
+  }
+
+  /** All Promise refs/names currently marked `begun` for `chat` (task 4.69 (g)). */
+  begunDeliveriesOfChat(user: string, chat: string): Set<string> {
+    const rows = this.d.db
+      .query<{ key: string }, [string, string, string]>(
+        `SELECT key FROM turn_ledger_meta
+         WHERE user = ? AND kind IN ('promise_delivery_begun', 'owed_delivery_begun')
+           AND turn IN (SELECT turn FROM turn_ledger WHERE user = ? AND chat = ?)`,
+      )
+      .all(user, user, chat);
+    return new Set(rows.map((r) => r.key));
+  }
+
+  /** Records a delivery failure on the ledger while the Promise stands (`4.01-means.md` §4.10, task 4.69 (g)). */
+  async recordDeliveryFailure(user: string, turn: string, ref: string, why: string): Promise<void> {
+    await this.#queue((db) => {
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'promise_delivery_failed', ?, ?, NULL)", [user, turn, ref, why]);
+    }, "recording promise delivery failure on ledger");
+  }
+
+  /** Clears a prior delivery failure marker once the Promise is delivered (task 4.69 (g)). */
+  async clearDeliveryFailure(user: string, chat: string, ref: string): Promise<void> {
+    await this.#queue((db) => {
+      db.run(
+        `DELETE FROM turn_ledger_meta
+         WHERE user = ? AND kind = 'promise_delivery_failed' AND key = ?
+           AND turn IN (SELECT turn FROM turn_ledger WHERE user = ? AND chat = ?)`,
+        [user, ref, user, chat],
+      );
+    }, "clearing resolved promise delivery failure on ledger");
+  }
+
+  /** Map of Promise ref/name -> latest failure reason for `chat`. */
+  deliveryFailuresOfChat(user: string, chat: string): Map<string, string> {
+    const rows = this.d.db
+      .query<{ key: string; value: string }, [string, string, string]>(
+        `SELECT key, value FROM turn_ledger_meta
+         WHERE user = ? AND kind = 'promise_delivery_failed'
+           AND turn IN (SELECT turn FROM turn_ledger WHERE user = ? AND chat = ?)`,
+      )
+      .all(user, user, chat);
+    return new Map(rows.map((r) => [r.key, r.value]));
   }
 
   /** Records immediately that a head lane's owed piece has begun for `turn` (for `turn.owed.untold`). */
@@ -2145,8 +2251,42 @@ export class TurnLedgerStore {
       return { item: o.item, lane: o.lane, person: o.person, status: begun ? "begun" : "open", closedBy: null };
     });
 
-    // Promises read dynamically from the record (never held in ledger).
-    const promises = (this.d.readPromises ?? ((uu, cc, tt) => promisesOfTurn(this.d.store, uu, cc, tt)))(user, chat, turn);
+    // Promises read dynamically from the record (never held in ledger), enriched with begun/waiting/failure status.
+    const rawPromises = (this.d.readPromises ?? ((uu, cc, tt) => promisesOfTurn(this.d.store, uu, cc, tt)))(user, chat, turn);
+    const begunPromiseRefs = this.begunDeliveriesOfChat(user, chat);
+    const failedPromises = this.deliveryFailuresOfChat(user, chat);
+    let waitingEngineRows: { args: string; job: string | null }[] = [];
+    try {
+      waitingEngineRows = this.d.db
+        .query<{ args: string; job: string | null }, [string, string]>(
+          "SELECT args, job FROM approval WHERE user = ? AND chat = ? AND lane = 'engine' AND state = 'waiting'",
+        )
+        .all(user, chat);
+    } catch {
+      // Minimal test databases without the `approval` table simply have no waiting approvals.
+    }
+    const promises: LedgerPromise[] = rawPromises.map((p) => {
+      const id = p.ref.replace(/^(?:place|entity):/, "");
+      const begun = !p.delivered && (begunPromiseRefs.has(p.ref) || begunPromiseRefs.has(id) || begunPromiseRefs.has(p.name));
+      const err = !p.delivered ? (failedPromises.get(p.ref) ?? failedPromises.get(id) ?? failedPromises.get(p.name)) : undefined;
+      const waitingConfirm =
+        !p.delivered &&
+        waitingEngineRows.some((row) => row.job !== null && (row.args.includes(p.name) || row.args.includes(id) || row.args.includes('"deliver"')));
+      return {
+        ...p,
+        ...(begun ? { begun: true } : {}),
+        ...(waitingConfirm ? { waitingConfirm: true } : {}),
+        ...(err !== undefined ? { error: err } : {}),
+      };
+    });
+
+    let enginePermission: "auto" | "confirm" | "never" | undefined;
+    try {
+      const settings = await turnSettings(this.d.files, { user, chat, session: header?.session ?? latest?.session ?? "none", turn }, this.d.log);
+      enginePermission = settings.permissions.engine;
+    } catch {
+      // Leave omitted if config cannot be read.
+    }
 
     // Named trials of the turn (open, kept, or dropped), with their recorded draws (`4.01-means.md` §4.1, task 4.65 (f)).
     const trials: LedgerTrial[] = u.trials.allOfTurns(under).map((t) => ({
@@ -2316,6 +2456,7 @@ export class TurnLedgerStore {
       overwrittenLater,
       faults,
       names,
+      ...(enginePermission !== undefined ? { enginePermission } : {}),
     };
   }
 

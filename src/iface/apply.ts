@@ -19,6 +19,7 @@ import { type Call, NUMBER, OBJECT, oneOf, Reply, TEXT, TEXTS, type ToolSpec, TR
 import { isWorldMakingOp, isWorldNearLook, localNearSearch, type NearAsk, type NearResult, renderNear } from "./near";
 import { type OpContext, type OpDef, tellUnread, type Unread, WRITE_OPS_BY_NAME } from "./ops";
 import { ACT_OPS } from "./ops-act";
+import { DELIVER_OP, prepareDeliveries, PROMISE_OP } from "./ops-promise";
 import { prepareStage, STAGE_OP } from "./ops-stage";
 import { THING_OPS } from "./ops-things";
 import { TIME_OPS } from "./ops-time";
@@ -30,10 +31,10 @@ import { type Fields, textOf } from "./texts";
 import { isOffstageCall, recordedHourText, runInTrial } from "./trials";
 import { answerDraft, commit, Draft } from "./writing";
 
-/** The everyday operations, in the order the plan names them, plus `stage` (4.68) and `act`, which carries out one of the world's own actions (plan §6.5). */
-export const OPERATION_NAMES = ["move", "place", "give", "wear", "store", "pay", "pass_time", "set", "fact", "quest", "relate", "spawn", "stage", "horizon", "act"] as const;
+/** The everyday operations, in the order the plan names them, plus `stage` (4.68), `promise` & `deliver` (4.69), and `act`, which carries out one of the world's own actions (plan §6.5). */
+export const OPERATION_NAMES = ["move", "place", "give", "wear", "store", "pay", "pass_time", "set", "fact", "quest", "relate", "spawn", "stage", "promise", "deliver", "horizon", "act"] as const;
 
-const BY_NAME: ReadonlyMap<string, OpDef> = new Map([...THING_OPS, ...TIME_OPS, ...VALUE_OPS, ...ACT_OPS, STAGE_OP].map((d) => [d.name, d]));
+const BY_NAME: ReadonlyMap<string, OpDef> = new Map([...THING_OPS, ...TIME_OPS, ...VALUE_OPS, ...ACT_OPS, STAGE_OP, PROMISE_OP, DELIVER_OP].map((d) => [d.name, d]));
 
 /** Every operation, in the plan's order. */
 export const OPERATIONS: readonly OpDef[] = OPERATION_NAMES.map((name) => {
@@ -129,6 +130,28 @@ export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
   },
   base: TEXT,
   sources: { type: "array", items: { anyOf: [TEXT, { type: "object", properties: { entry: TEXT, aspect: TEXT } }] } },
+  things: {
+    type: "array",
+    items: {
+      type: "object",
+      properties: {
+        name: TEXT,
+        kind: TEXT,
+        in: TEXT,
+        at: TEXT,
+        way: TEXT,
+        along: { anyOf: [NUMBER, TEXT] },
+        settled: { anyOf: [TEXT, TEXTS] },
+        for: TEXT,
+        sources: { type: "array", items: { anyOf: [TEXT, { type: "object", properties: { entry: TEXT, aspect: TEXT } }] } },
+      },
+    },
+  },
+  settled: { anyOf: [TEXT, TEXTS] },
+  organization: TEXT,
+  group: TEXT,
+  business: TEXT,
+  hour: TEXT,
   add: NUMBER,
   quest: TEXT,
   stage: TEXT,
@@ -404,17 +427,19 @@ function heldRefusal(call: Call, unread: Unread, asked: readonly Asked[], held: 
  */
 /** Builds a four-source `NearAsk` for a world-making operation (`spawn`, `place`, `stage`, `promise`, `fact`, `quest`). */
 function worldNearAsk(call: Call, reading: Reading, a: Asked): NearAsk {
+  const firstThing = a.def.name === "promise" && Array.isArray(a.args.things) && isRecord(a.args.things[0]) ? (a.args.things[0] as JsonObject) : null;
+  const srcObj = firstThing ?? a.args;
   const str = (key: string): string | undefined => {
-    const v = a.args[key];
+    const v = srcObj[key] ?? a.args[key];
     return typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
   };
   const strList = (key: string): string[] => {
-    const v = a.args[key];
+    const v = srcObj[key] ?? a.args[key];
     if (typeof v === "string" && v.trim() !== "") return [v.trim()];
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()) : [];
   };
   const name = str("name") ?? str("quest") ?? str("key") ?? str("vehicle") ?? str("way") ?? str("about") ?? a.def.name;
-  const kind = str("kind") ?? str("open") ?? (a.def.name === "spawn" ? "item" : a.def.name === "stage" ? "place" : a.def.name);
+  const kind = str("kind") ?? str("open") ?? (a.def.name === "spawn" ? "item" : a.def.name === "stage" || a.def.name === "promise" ? "place" : a.def.name);
   const placeCandidate = str("at") ?? str("in") ?? str("where") ?? str("way") ?? str("vehicle") ?? (a.def.name === "fact" ? str("about") : undefined);
   let placeId: string | undefined;
   let placeName: string | undefined;
@@ -445,7 +470,7 @@ function worldNearAsk(call: Call, reading: Reading, a: Asked): NearAsk {
     ...presentPeople,
     ...(a.def.name === "fact" && str("about") !== undefined ? [str("about")!] : []),
   ];
-  const words = [str("description"), str("base"), str("value"), str("objective"), str("stakes")].filter((s): s is string => s !== undefined).join(" ");
+  const words = [str("description"), str("base"), str("settled"), str("value"), str("objective"), str("stakes")].filter((s): s is string => s !== undefined).join(" ");
   return {
     scope: call.scope,
     agent: call.agent,
@@ -502,6 +527,8 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   await prepareBases(stagedCall, writeOps);
   const beatHours = await prepareStage(stagedCall, writeOps);
   if (beatHours !== undefined) stagedCall = { ...stagedCall, beatHours };
+  const begunDeliveries = await prepareDeliveries(stagedCall, writeOps);
+  if (begunDeliveries !== undefined) stagedCall = { ...stagedCall, begunDeliveries };
   // Read first on the state as it stands, so the player is asked nothing about a call that cannot be read.
   const tried = attempt(stagedCall, base, writeOps, new Set());
   if (tried.unread) return refusal(stagedCall, tried, explain);
@@ -533,6 +560,12 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   if (run.draft.stagedSpots.length > 0 && run.draft.base.turn !== null && stagedCall.deps.recordSpot !== undefined) {
     for (const s of run.draft.stagedSpots) {
       await stagedCall.deps.recordSpot(stagedCall.scope.user, run.draft.base.turn.id, s.kind, s.key, s.spot, s.beat ?? null);
+    }
+  }
+  // Clear `begun` delivery markers on the turn ledger once `deliver` completes them (task 4.69 (g)).
+  if (run.draft.finishedDeliveries.length > 0 && stagedCall.deps.finishBegunDelivery !== undefined) {
+    for (const ref of new Set(run.draft.finishedDeliveries)) {
+      await stagedCall.deps.finishBegunDelivery(stagedCall.scope.user, stagedCall.scope.chat, ref);
     }
   }
   const reply = run.reply;
@@ -580,6 +613,8 @@ async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLa
   await prepareBases(stagedCall, writing);
   const beatHours = await prepareStage(stagedCall, writing);
   if (beatHours !== undefined) stagedCall = { ...stagedCall, beatHours };
+  const begunDeliveries = await prepareDeliveries(stagedCall, writing);
+  if (begunDeliveries !== undefined) stagedCall = { ...stagedCall, begunDeliveries };
   const tried = attempt(stagedCall, base, writing, new Set());
   if (tried.unread) return [];
   const lanes = [...new Set(writing.map((a) => a.lane))];

@@ -97,6 +97,18 @@ export function refsOf(r: Reading): string[] {
 
 const factsOf = (state: StoreState, ref: string): [string, string][] => standing(state, ref).map((f): [string, string] => ["fact", f.value]);
 
+/** Settled words on a promised record, read through the place area's read hook (no cross-zone import). */
+function promisedSettled(r: Reading, ref: string): [string, string][] {
+  const area = r.env.areas?.get("place");
+  const read = area?.reads && Object.hasOwn(area.reads, "promise") ? area.reads.promise : undefined;
+  const raw = read?.(r.state.areas?.place ?? area?.initial?.() ?? {}, { ref });
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) return [];
+  const settled = (raw as { settled?: unknown }).settled;
+  if (!Array.isArray(settled)) return [];
+  const words = settled.filter((s): s is string => typeof s === "string" && s.trim() !== "").join(" ");
+  return words === "" ? [] : [["settled", words]];
+}
+
 /** One thing as the search reads it; null where the state holds no such thing. */
 export function thingOf(r: Reading, ref: string): Thing | null {
   const at = ref.indexOf(":");
@@ -113,7 +125,7 @@ export function thingOf(r: Reading, ref: string): Thing | null {
       kind: "place",
       ...(p.parent !== undefined ? { where: `place:${p.parent}` } : {}),
       names: [p.name, ...placeAliases(p)],
-      said: [["description", description], ...factsOf(r.state, ref), ["note", note]],
+      said: [["description", description], ...factsOf(r.state, ref), ...promisedSettled(r, ref), ["note", note]],
       gone: false,
     };
   }

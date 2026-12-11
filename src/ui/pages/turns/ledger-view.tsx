@@ -376,7 +376,7 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
       )}
 
       {/* Top banner 3: engine lane switched off at Never (§5.2 / notices.md engine_off_page) */}
-      {!ledger.engineOff ? null : (
+      {!ledger.engineOff && ledger.enginePermission !== "never" ? null : (
         <Banner tone="warn" icon="alert" title="Engine lane off">
           <span data-engine-off-banner>{engineOffText}</span>
         </Banner>
@@ -567,8 +567,15 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
                 <p class="rpe-line">
                   {`${p.name}: settled, ${p.settled ?? "none"}; owed, ${p.owed.join(", ") || "none"}`}
                   {" · "}
-                  <span>{p.delivered ? "delivered" : `outstanding for ${duration(Math.max(0, now - ledger.message.received))}`}</span>
+                  <span>{p.delivered ? "delivered" : `outstanding for ${duration(Math.max(0, now - (p.at ?? ledger.message.received)))}`}</span>
                 </p>
+                {p.begun === true || p.waitingConfirm === true || p.error !== undefined ? (
+                  <p class="rpe-meta">
+                    {p.begun === true ? <Badge tone="warn">delivery begun</Badge> : null}
+                    {p.waitingConfirm === true ? <> <Badge tone="warn">waiting on your word</Badge></> : null}
+                    {p.error !== undefined ? <> <Badge tone="neg">{`failed: ${p.error}`}</Badge></> : null}
+                  </p>
+                ) : null}
               </li>
             ))}
           </ul>

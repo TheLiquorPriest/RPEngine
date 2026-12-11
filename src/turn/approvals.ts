@@ -110,6 +110,25 @@ export class Approvals implements ApprovalsPort {
     const chat = scope.chat ?? "";
     const turn = scope.turn ?? null;
     const job = ask.agent.job ?? null;
+    // At Confirm, a turn's foreground staging asks once per turn; a background delivery (`job !== null` or `deliver` op) always waits (4.01-means §4.10, task 4.69 (h)).
+    if (ask.lane === "engine" && job === null && turn !== null && isStagingAsk(ask.tool, ask.args)) {
+      const prior = this.deps.db
+        .query<{ answer: string | null; tool: string; args: string }, [string, string, string]>(
+          "SELECT answer, tool, args FROM approval WHERE user = ? AND chat = ? AND turn = ? AND job IS NULL AND lane = 'engine' AND state = 'answered'",
+        )
+        .all(scope.user, chat, turn);
+      const approvedStaging = prior.some((row) => {
+        if (row.answer === null) return false;
+        try {
+          const parsed = JSON.parse(row.answer) as ApprovalAnswer;
+          const parsedArgs = JSON.parse(row.args) as JsonValue;
+          return parsed.go === true && isStagingAsk(row.tool, parsedArgs);
+        } catch {
+          return false;
+        }
+      });
+      if (approvedStaging) return { go: true };
+    }
     const inserted = await this.deps.writes.run(
       (db) =>
         db.run(
@@ -214,6 +233,15 @@ export class Approvals implements ApprovalsPort {
       .all(user, chat, turn)
       .map((r) => ({ id: r.id, kind: r.kind, at: r.at, data: JSON.parse(r.data) as JsonValue }));
   }
+}
+
+/** Whether an engine approval ask is a foreground staging/promising call (asked once per turn at Confirm) rather than a `deliver` call. */
+function isStagingAsk(tool: string, args: JsonValue): boolean {
+  if (tool !== "world_apply") return false;
+  if (!isRecord(args) || !Array.isArray(args.operations)) return false;
+  const ops = args.operations.filter((x): x is Record<string, JsonValue> => isRecord(x)).map((op) => op.op);
+  if (ops.length === 0) return false;
+  return ops.every((op) => op === "stage" || op === "promise");
 }
 
 /** Whether a body is an answer: go, or no with a reason, as the card sends it. */

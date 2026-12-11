@@ -487,7 +487,8 @@ describe("Task 4.66 (c): improvised source, legacy invented normalization, and r
     expect(wText).not.toContain("consent");
 
     const worldChanges = r.store.user(USER).changes(r.turnId);
-    expect(worldChanges.map((c) => c.source)).toEqual(["improvised", "default", "improvised", null]);
+    expect(worldChanges.filter((c) => c.op !== "place.promise").map((c) => c.source)).toEqual(["improvised", "default", "improvised", null]);
+    expect(worldChanges.find((c) => c.op === "place.promise")?.source).toBe("improvised");
 
     // Legacy row written directly to SQLite with source = 'invented' reads back as 'improvised'
     await r.writes.run(() => {

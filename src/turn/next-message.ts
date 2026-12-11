@@ -360,14 +360,16 @@ export class NextMessageGate {
       snapshot = await this.activeOwed(user, chat, options.lead);
       const owedJobTurns = [...new Set(snapshot.owedJobs.flatMap((j) => (j.scope.turn !== undefined ? [j.scope.turn] : [])))];
 
-      // Mark any active owed delivery helper on the ledger as `begun` (4.01-means §5.3).
+      // Mark any active owed delivery helper on the ledger as `begun` (4.01-means §5.3, task 4.69 (g)).
       for (const j of snapshot.owedJobs) {
         if (j.scope.turn === undefined) continue;
         const led = await this.d.ledger.read(user, chat, j.scope.turn).catch(() => null);
         if (led === null) continue;
         for (const p of led.pieces) {
           if (p.ended === null && p.job === j.id && p.purpose === "deliver") {
-            await this.d.ledger.markOwedBegun(user, j.scope.turn, p.plays ?? p.agent, `delivery begun (${p.definition})`);
+            const key = p.plays ?? p.key ?? p.agent;
+            await this.d.ledger.markOwedBegun(user, j.scope.turn, key, `delivery begun (${p.definition})`);
+            await this.d.ledger.markDeliveryBegun(user, j.scope.turn, key, `delivery begun (${p.definition})`);
           }
         }
       }

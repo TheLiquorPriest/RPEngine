@@ -4,7 +4,8 @@
 
 import { MAP_DEFAULTS, type MapConfig } from "../iface/map";
 import { baseAt } from "./base";
-import { baseOf, placeSliceOf, sourcesOf } from "./fold";
+import { baseOf, deliverCallFor, placeSliceOf, sourcesOf } from "./fold";
+import { livePromiseOf } from "./promises";
 import { accessOf, featuresOf, gridOf, type PlaceAt, placeDef, placeKindOf, sinceOf, factReader } from "./record";
 import type { PlacesSettings } from "./settings";
 import type { PlaceRecordAnswer, PlaceRowShown, PlaceSourceRow } from "./shapes";
@@ -28,7 +29,8 @@ export function placeRow(at: PlaceAt, place: string): PlaceRowShown | null {
   const def = placeDef(at, place);
   if (def === undefined) return null;
   const parent = def.parent === undefined ? undefined : placeDef(at, def.parent);
-  return { place, name: def.name, parent: def.parent === undefined ? null : { id: def.parent, name: parent?.name ?? def.parent }, kind: placeKindOf(at, place), grid: gridOf(at, place) !== null, made: madeOf(def) !== null };
+  const promised = livePromiseOf(at.state, at.ctx, `place:${place}`) !== null;
+  return { place, name: def.name, parent: def.parent === undefined ? null : { id: def.parent, name: parent?.name ?? def.parent }, kind: placeKindOf(at, place), grid: gridOf(at, place) !== null, made: madeOf(def) !== null, ...(promised ? { promised: true } : {}) };
 }
 
 /** Every place of the chat as it plays them, the places inside a place after it, in the order the world lists them. */
@@ -66,6 +68,7 @@ export async function readPlace(at: PlaceAt, place: string, deps: PlaceReadDeps)
   const sources = deps.sources === undefined ? { sources: [], older: false } : await sourcesNow(deps.sources, { user: at.user, chat: at.chat }, place, baseOf(slice, place), sourcesOf(slice, place));
   const reader = factReader(at);
   const config = deps.config ?? MAP_DEFAULTS;
+  const mark = livePromiseOf(at.state, at.ctx, `place:${place}`);
   return {
     place,
     ref: `place:${place}`,
@@ -84,6 +87,7 @@ export async function readPlace(at: PlaceAt, place: string, deps: PlaceReadDeps)
     access: accessOf(at, place, deps.settings, config, reader),
     history: historyOf(at, place, deps.settings),
     known: knownOf(at, place, deps.cast),
+    ...(mark !== null ? { promise: { for: mark.for ?? null, settled: mark.settled, owed: mark.owed, turn: mark.turn, n: mark.n, call: deliverCallFor(mark) } } : {}),
   };
 }
 

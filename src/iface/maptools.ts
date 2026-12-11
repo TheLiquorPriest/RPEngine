@@ -30,6 +30,8 @@ import { playedWorld } from "../engine/places-in-play";
 import { kindIs, placeOfEntity } from "../engine/scope";
 import type { WorldState } from "../engine/state";
 import { isThing } from "../engine/things";
+import { deliverCallFor, type PromiseMark } from "../places/fold";
+import { livePromiseOf } from "../places/promises";
 import { DOOR_STATES, MAP_SIDE_MAX, type DoorState } from "../packs/space/core/grid-play";
 import type { ChangeInput, Report } from "../store/types";
 import { foundIn, readTool, writeTool, type ReadDef, type WriteDef } from "./families/run";
@@ -77,7 +79,10 @@ function mapTool(spec: ToolSpec): ToolSpec {
     ...spec,
     async run(args, call) {
       const wording = await mapWording(call.deps.files);
-      const lines = wording.lines.names.length === 0 ? wording.lines : wording.lines.withFallback(call.lines, (name) => name.startsWith("trial_"));
+      const lines =
+        wording.lines.names.length === 0
+          ? wording.lines
+          : wording.lines.withFallback(call.lines, (name) => name.startsWith("trial_") || name === "needs_delivered" || name === "promised_line");
       const mapped: Call = { ...call, lines, reply: () => new Reply(lines) };
       WORDING.set(mapped, wording);
       return spec.run(args, mapped);
@@ -146,6 +151,54 @@ function layersOn(r: Reading, state: Readonly<WorldState>, at: Found, call: Call
   const placeId = placeOfAt(r, state, at);
   const layers = placeId === null ? null : layersAt(r.registry, r.doc, state, placeId, configOf(call));
   return layers ?? noGrid(r, state, at, call);
+}
+
+/** The live Promise mark on the place or vehicle that `at` resolves to, or null when whole/unpromised. */
+function promisedSpotOf(r: Reading, state: Readonly<WorldState>, at: Found): PromiseMark | null {
+  const fullState = { ...r.state, world: state as WorldState };
+  const direct = livePromiseOf(fullState, r.ctx, at.ref);
+  if (direct !== null) return direct;
+  const placeId = placeOfAt(r, state, at);
+  if (placeId === null) return null;
+  const ref = own(r.world.places, placeId) !== undefined ? `place:${placeId}` : `entity:${placeId}`;
+  return livePromiseOf(fullState, r.ctx, ref);
+}
+
+/** Structured JSON data for a promised target on a map tool response. */
+function promisedData(mark: PromiseMark): JsonObject {
+  return {
+    ref: mark.ref,
+    id: mark.id,
+    name: mark.name,
+    what: mark.what,
+    ...(mark.for !== undefined ? { for: mark.for } : {}),
+    settled: mark.settled,
+    owed: mark.owed,
+    call: deliverCallFor(mark),
+  };
+}
+
+/** Fields for `promised_line` in `engine-answers.md`. */
+function promisedLineFields(mark: PromiseMark): Record<string, string> {
+  const settled = mark.settled.join("; ");
+  return {
+    name: mark.name,
+    id: mark.id,
+    what: mark.what,
+    ...(mark.for !== undefined ? { for: mark.for } : {}),
+    ...(settled !== "" ? { settled } : {}),
+    owed: textOf(mark.owed),
+    call: deliverCallFor(mark),
+  };
+}
+
+/** `needs_delivered` refusal/answer payload for a map tool that needs the promised place's grid itself. */
+function needsDeliveredOf(tool: string, mark: PromiseMark): Unread {
+  return {
+    line: "needs_delivered",
+    fields: { tool, name: mark.name, owed: textOf(mark.owed), call: deliverCallFor(mark) },
+    data: { map: null, promised: promisedData(mark) },
+  };
 }
 
 /** A read where there is no map is answered with that fact, as the line and as data; the call is not refused. */
@@ -298,8 +351,16 @@ const view: ReadDef = {
   read(r, args, reply, call) {
     const at = foundIn(r, "at", args.at, "point");
     if (isUnread(at)) return at;
+    const promised = promisedSpotOf(r, r.state.world, at);
     const layers = layersOn(r, r.state.world, at, call);
-    if (isUnread(layers)) return answerNoGrid(reply, layers);
+    if (isUnread(layers)) {
+      if (promised !== null) {
+        reply.line("promised_line", promisedLineFields(promised));
+        reply.data({ map: null, promised: promisedData(promised) });
+        return undefined;
+      }
+      return answerNoGrid(reply, layers);
+    }
     const say: Say = { lines: call.lines, world: layers.world, state: r.state.world };
     const asked = args.centre === undefined || args.centre === null ? undefined : spotOn(say, layers, "centre", args.centre, (s) => foundIn(r, "centre", s, "entity"));
     if (asked !== undefined && isUnread(asked)) return asked;
@@ -309,7 +370,8 @@ const view: ReadDef = {
     const wording = WORDING.get(call) ?? { lines: call.lines, layout: NO_LAYOUT };
     const { text, grid, drawn, printed } = mapWords(wording, layers, r.state.world, { config: configOf(call), facts: r.state.facts, ...(centre ? { centre: centre.square } : {}) });
     reply.tree(text);
-    reply.data({ map: grid, drawn, place: whoIs(say, printed.scope), from: [...printed.from], to: [...printed.to], whole: printed.whole, ...(lost ? { unplaced: [lost] } : {}) });
+    if (promised !== null) reply.line("promised_line", promisedLineFields(promised));
+    reply.data({ map: grid, drawn, place: whoIs(say, printed.scope), from: [...printed.from], to: [...printed.to], whole: printed.whole, ...(lost ? { unplaced: [lost] } : {}), ...(promised !== null ? { promised: promisedData(promised) } : {}) });
     return undefined;
   },
 };
@@ -326,8 +388,18 @@ const measure: ReadDef = {
   read(r, args, reply, call) {
     const where = args.at !== undefined && args.at !== null ? foundIn(r, "at", args.at, "point") : typeof args.from === "string" ? foundIn(r, "from", args.from, "entity") : { line: "needs_field", fields: { field: "at" } };
     if (isUnread(where)) return where;
+    const promised = promisedSpotOf(r, r.state.world, where);
     const layers = layersOn(r, r.state.world, where, call);
-    if (isUnread(layers)) return answerNoGrid(reply, layers);
+    if (isUnread(layers)) {
+      if (promised !== null) {
+        const needed = needsDeliveredOf("map_measure", promised);
+        reply.line(needed.line, needed.fields);
+        if (promised.settled.length > 0) reply.line("promised_line", promisedLineFields(promised));
+        reply.data(needed.data ?? { map: null });
+        return undefined;
+      }
+      return answerNoGrid(reply, layers);
+    }
     const say: Say = { lines: call.lines, world: layers.world, state: r.state.world };
     const named = (field: string) => (s: string) => foundIn(r, field, s, "entity");
     const from = spotOn(say, layers, "from", args.from, named("from"));
@@ -656,6 +728,11 @@ const placeDef: WriteDef = {
   run(o) {
     const at = find(o, "at", "point");
     if (isUnread(at)) return at;
+    const promised = promisedSpotOf(o.reading, o.draft.w.state, at);
+    const existingLayers = layersOn(o.reading, o.draft.w.state, at, o.call);
+    if (isUnread(existingLayers) && promised !== null) {
+      return needsDeliveredOf("map_place", promised);
+    }
     const list = Array.isArray(o.args.pieces) ? o.args.pieces : [];
     if (list.length === 0) return { line: "needs", fields: { n: o.n, op: o.op, fields: ["pieces"] } };
     // Every piece is read before any is placed: one that cannot be read refuses the call whole.
@@ -691,8 +768,9 @@ const doorDef: WriteDef = {
     const at = find(o, "at", "point");
     if (isUnread(at)) return at;
     const now = o.args.state as DoorState;
+    const promised = promisedSpotOf(o.reading, o.draft.w.state, at);
     const layers = layersOn(o.reading, o.draft.w.state, at, o.call);
-    if (isUnread(layers)) return layers;
+    if (isUnread(layers)) return promised !== null ? needsDeliveredOf("map_door", promised) : layers;
     const say: Say = { lines: o.call.lines, world: layers.world, state: o.draft.w.state };
     const square = squareOn(say, layers, "door", o.args.door);
     if (isUnread(square)) return square;
@@ -896,8 +974,9 @@ const editDef: WriteDef = {
     const w = o.draft.w;
     const at = find(o, "at", "point");
     if (isUnread(at)) return at;
+    const promised = promisedSpotOf(o.reading, w.state, at);
     const layers = layersOn(o.reading, w.state, at, o.call);
-    if (isUnread(layers)) return layers;
+    if (isUnread(layers)) return promised !== null ? needsDeliveredOf("map_edit", promised) : layers;
     const strokes = strokesOf(o);
     if (isUnread(strokes)) return strokes;
     const given = legendGiven(o, o.args.legend, true);

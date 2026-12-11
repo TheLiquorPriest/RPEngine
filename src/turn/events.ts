@@ -63,7 +63,7 @@ import { TURN_START_VIEW } from "./turn-start";
 import { parseTurnOwedView, parseTurnStagedView } from "./owed-views";
 import { parseReplyPartView } from "./part-view";
 import { TURN_HALTED_ITEM } from "./try-first";
-import { type Compiled, compiledSpot, compiledWorld } from "./world-overview";
+import { type Compiled, compiledPromises, compiledSpot, compiledWorld } from "./world-overview";
 
 export interface EventsDeps {
   db: Database;
@@ -122,6 +122,8 @@ export interface EventsDeps {
   replyPart?(scope: Scope, agent: AgentRef, part: string | undefined, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
   /** Resolves a beat or table name to its staged spot tree ref (`world:spot(<table or beat>)`, task 4.68 (a)). */
   spotOf?(user: string, turn: string, key: string): Promise<string | null> | string | null;
+  /** Called when a background Promise delivery job (`for: "deliver"`) fails, so the ledger records it while the Promise stands (task 4.69 (g)). */
+  onDeliveryFailed?(user: string, turn: string, job: JobView): Promise<void> | void;
   log: Log;
 }
 
@@ -144,6 +146,9 @@ const WORLD_SCENE = /^world:scene\(([^)]*)\)$/;
 
 /** The spot view (`world:spot(<table or beat>)` or comma-separated list of spots, task 4.68 (a)). */
 const WORLD_SPOT = /^world:spot\(([^)]+)\)$/;
+
+/** The promises view (`world:promises` or `world:promises(<where>)`, task 4.69 (f)). */
+const WORLD_PROMISES = /^world:promises(?:\(([^)]*)\))?$/;
 
 /** Minimal setting readers for the two off-screen dials shown on the GM's `world:due` view (task 4.68 (g)), avoiding a cross-zone import of `src/company/`. */
 const STEP_WORLD_SETTING: Setting = {
@@ -408,6 +413,19 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
       ...(r.deps.spotOf !== undefined ? { spotOf: r.deps.spotOf } : {}),
     });
     return block === null ? null : block.text;
+  }
+  const promisesMatch = WORLD_PROMISES.exec(ref);
+  if (promisesMatch !== null) {
+    const where =
+      promisesMatch[1] === undefined
+        ? []
+        : promisesMatch[1]
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => s !== "");
+    return await compiledPromises(r.deps, r.scope, r.guidance(), where, {
+      ...(r.deps.spotOf !== undefined ? { spotOf: r.deps.spotOf } : {}),
+    });
   }
   const scene = sceneOf(ref);
   return scene === null ? undefined : sectionOf(await r.world(scene.maps), "horizon");
@@ -889,12 +907,15 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
           if (job.state === "failed" || hit !== undefined) deps.log.warn(`A job ended ${hit !== undefined ? "at a limit" : job.state}: ${why}`, fields);
           else deps.log.info(`A job ended ${job.state}: ${why}`, fields);
         }
-        // Owed work failure notice (`owed_failed` from `notices.md`, 4.58 (a)): keep what it recorded in force, leave the rest owed, and surface the notice.
-        if (job.state === "failed" && (job.owed === true || job.for === "owed") && scope.chat !== undefined && scope.turn !== undefined) {
+        // Owed work / delivery failure notice (`owed_failed` from `notices.md`, 4.58 (a), 4.69 (g)): keep what it recorded in force, leave the Promise/rest owed, and surface the notice.
+        if (job.state === "failed" && (job.owed === true || job.for === "owed" || job.for === "deliver") && scope.chat !== undefined && scope.turn !== undefined) {
           const noticesPart = await loadGuidance(deps.files, { user: scope.user, chat: scope.chat, session: scope.session }).part(PARTS.notices).catch(() => undefined);
           const whyText = job.report?.trim() || "failed";
           const line = noticesPart?.format === "lines" ? noticesPart.line("owed_failed", { lane: job.key ?? job.agent, turn: scope.turn, why: whyText }) : undefined;
           await tell(scope, "owed_failed", { job: job.id, lane: job.key ?? job.agent, turn: scope.turn, why: whyText, ...(line !== undefined ? { text: line } : {}) });
+          if (job.for === "deliver") {
+            await deps.onDeliveryFailed?.(scope.user, scope.turn, job);
+          }
         }
       }
       deps.jobTold(job);

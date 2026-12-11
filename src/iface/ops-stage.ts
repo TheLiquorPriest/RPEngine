@@ -24,7 +24,8 @@ import { isThing } from "../engine/things";
 import { chatDraftOf, draftEvent } from "../engine/world-draft";
 import { blockersOf, indexOf, lift, squareAt, standsAt, type Drawn, type Moving, type Square } from "../packs/space/core/grid-model";
 import { MAP_SIDE_MAX } from "../packs/space/core/grid-play";
-import { PLACE_OPS, placeSliceOf, promiseOf, type PromiseValue } from "../places/fold";
+import { allPromises, PLACE_OPS, type PromiseValue } from "../places/fold";
+import { evaluateStandard } from "../places/promises";
 import { PLACE_MAKE_KINDS, sourcesArg } from "../places/make";
 import { namedEntries } from "../places/prepare";
 import { freshRouteId, parseAlong, resolveWay, splitWayRouteEvents, wayPlacement } from "../places/way-spot";
@@ -40,13 +41,28 @@ import { timeFrom } from "./ops-time";
 import { isFound, type Reading } from "./reading";
 import { textOf } from "./texts";
 
-/** Pre-resolves recorded beat hours for any `stage` operations in `ops` that name a `beat`. */
+/** Pre-resolves recorded beat hours for any `stage` or `deliver` operations in `ops` that name a `beat` (or inherit one from a Promise's `for`). */
 export async function prepareStage(call: Call, ops: readonly { def: OpDef; args: JsonObject }[]): Promise<Map<string, string | null> | undefined> {
   if (call.deps.beatHour === undefined || call.scope.turn === undefined) return undefined;
   const beats = new Set<string>();
+  let hasDeliver = false;
   for (const op of ops) {
-    if (op.def.name === "stage" && typeof op.args.beat === "string" && op.args.beat.trim() !== "") {
+    if ((op.def.name === "stage" || op.def.name === "deliver") && typeof op.args.beat === "string" && op.args.beat.trim() !== "") {
       beats.add(op.args.beat.trim());
+    }
+    if (op.def.name === "deliver") {
+      hasDeliver = true;
+      if (typeof op.args.for === "string" && op.args.for.trim() !== "") beats.add(op.args.for.trim());
+    }
+  }
+  if (hasDeliver) {
+    try {
+      const state = call.deps.store.stateFor(call.scope.turn, call.agent.job ?? null).state;
+      for (const m of allPromises(state)) {
+        if (m.for !== undefined && m.for.trim() !== "") beats.add(m.for.trim());
+      }
+    } catch {
+      // Ignore if turn state is unavailable yet.
     }
   }
   if (beats.size === 0) return undefined;
@@ -59,7 +75,7 @@ export async function prepareStage(call: Call, ops: readonly { def: OpDef; args:
 }
 
 /** Parses a beat hour string into world clock minutes; null when unreadable. */
-function parseBeatHour(reading: Reading, said: string): number | null {
+export function parseBeatHour(reading: Reading, said: string): number | null {
   const direct = timeFrom(reading, reading.state.world, said);
   if (direct !== null) return direct;
   const world = reading.world;
@@ -67,8 +83,8 @@ function parseBeatHour(reading: Reading, said: string): number | null {
   return shownClock(calendarOf(world), said, (at) => placeOffset(world, at, place));
 }
 
-/** A fresh id for a top-level place created by `stage`. */
-function freshPlaceId(o: OpContext, base: string): string {
+/** A fresh id for a top-level place created by `stage` or `promise`. */
+export function freshPlaceId(o: OpContext, base: string): string {
   const slug =
     base
       .toLowerCase()
@@ -80,8 +96,8 @@ function freshPlaceId(o: OpContext, base: string): string {
   for (let i = 2; ; i++) if (!taken(`${slug}_${i}`)) return `${slug}_${i}`;
 }
 
-/** Resolves `size` on `stage`: `[width, height]`, `"small"`, `"medium"`, `"large"`, or `"WxH"`. */
-function resolveStageSize(o: OpContext, raw: JsonValue | undefined): [number, number] | Unread | undefined {
+/** Resolves `size` on `stage` / `deliver`: `[width, height]`, `"small"`, `"medium"`, `"large"`, or `"WxH"`. */
+export function resolveStageSize(o: OpContext, raw: JsonValue | undefined): [number, number] | Unread | undefined {
   if (raw === undefined || raw === null) return undefined;
   const ws = { ...WORLD_STATE_DEFAULTS, ...(o.call.deps.worldState ?? {}) };
   if (typeof raw === "string") {
@@ -103,7 +119,7 @@ function resolveStageSize(o: OpContext, raw: JsonValue | undefined): [number, nu
   return notAs(o, "size", raw, "size");
 }
 
-interface StageFeature {
+export interface StageFeature {
   name: string;
   square?: Square;
   zone?: string;
@@ -112,7 +128,7 @@ interface StageFeature {
   blocks?: boolean;
 }
 
-function parseFeatures(raw: JsonValue | undefined): StageFeature[] {
+export function parseFeatures(raw: JsonValue | undefined): StageFeature[] {
   if (!Array.isArray(raw)) return [];
   const out: StageFeature[] = [];
   for (const item of raw) {
@@ -150,8 +166,8 @@ function parseFeatures(raw: JsonValue | undefined): StageFeature[] {
   return out;
 }
 
-/** Builds grid rows, legend, and zone alias map for a staged place/vehicle with optional fixtures/zones. */
-function buildStageGrid(
+/** Builds grid rows, legend, and zone alias map for a staged or delivered place/vehicle with optional fixtures/zones. */
+export function buildStageGrid(
   width: number,
   height: number,
   features: readonly StageFeature[],
@@ -256,7 +272,7 @@ function buildStageGrid(
 }
 
 /** Nearest free floor square on `drawn` to `target` (or to the middle when `target` is absent). */
-function nearestFreeSquare(drawn: Drawn, moving: Moving, target?: Square): Square | null {
+export function nearestFreeSquare(drawn: Drawn, moving: Moving, target?: Square): Square | null {
   const blocked = blockersOf(drawn, moving).way;
   const taken = new Set<number>(blocked);
   for (const p of Object.values(moving.pieces)) {
@@ -284,7 +300,7 @@ function nearestFreeSquare(drawn: Drawn, moving: Moving, target?: Square): Squar
 }
 
 /** Resolves a zone name on `drawn` using exact match, feature aliases, or case-insensitive match. */
-function resolveZoneName(drawn: Drawn, said: string, aliases: ReadonlyMap<string, string>): string | null {
+export function resolveZoneName(drawn: Drawn, said: string, aliases: ReadonlyMap<string, string>): string | null {
   if (hasOwn(drawn.zones, said)) return said;
   const aliased = aliases.get(said.toLowerCase());
   if (aliased !== undefined && hasOwn(drawn.zones, aliased)) return aliased;
@@ -293,7 +309,7 @@ function resolveZoneName(drawn: Drawn, said: string, aliases: ReadonlyMap<string
 }
 
 /** Finds a place already standing directly under `parent` matching `name` (and `kind` when specific). */
-function findExistingSpot(o: OpContext, name: string, parent: string | null, kind: string | undefined): { id: string; name: string } | null {
+export function findExistingSpot(o: OpContext, name: string, parent: string | null, kind: string | undefined): { id: string; name: string } | null {
   const hits = findPlaces(o.draft.w.ctx, name, parent !== null ? { parent } : {}).filter((h) => h.matched !== "head" && h.parent === parent);
   for (const h of hits) {
     if (kind === undefined || kind === "place") return { id: h.id, name: h.name };
@@ -695,24 +711,6 @@ export const STAGE_OP: OpDef = {
     }
 
     // 7. Compute what of the engine's standard is still owed -> fold-backed Promise mark (`PLACE_OPS.promise`).
-    const finalLayers = layersAt(o.reading.registry, o.reading.doc, w.state, spotId, config);
-    const hasWay = isVehicle || Object.values(w.ctx.world.routes).some((r) => r.from === spotId || r.to === spotId);
-    const hasGrid = finalLayers !== null;
-    const hasFeatures =
-      hasGrid &&
-      (featureNames.length > 0 ||
-        Object.keys(finalLayers.drawn.zones).length > 0 ||
-        Object.keys(finalLayers.drawn.legend).some((sym) => sym !== "#" && sym !== "." && sym !== "+" && sym !== " "));
-    const hasPlaced = hasGrid && Object.keys(finalLayers.moving.pieces).length > 0;
-
-    const owed: string[] = [];
-    if (!hasWay) owed.push("a way to it");
-    if (!hasGrid) owed.push("its grid and fixtures");
-    else if (!hasFeatures) owed.push("its fixtures");
-    if (!hasPlaced && (presentRaw === undefined || presentRaw.length === 0 || skippedPresent)) {
-      owed.push("where each person and thing in it stands");
-    }
-
     const settled: string[] = [
       `${spotName} (${spotKind})`,
       ...(inName !== undefined ? [`in ${inName}`] : []),
@@ -725,31 +723,52 @@ export const STAGE_OP: OpDef = {
       ...(waysSummary.length > 0 ? [`ways: ${waysSummary.join(", ")}`] : []),
     ];
 
-    const existingPromise = promiseOf(placeSliceOf(o.reading.state), spotRef);
-    if (owed.length > 0) {
-      const value: PromiseValue = {
-        ref: spotRef,
-        id: spotId,
-        name: spotName,
-        what: spotKind,
-        ...(forLabel !== undefined ? { for: forLabel } : {}),
-        settled,
-        owed,
-        at: w.state.clock,
-        merge: true,
-      };
-      o.draft.recordStoreOp(o.n, o.op, "engine", o.prov, { op: PLACE_OPS.promise, value: value as unknown as JsonValue });
-    } else if (existingPromise !== null) {
-      const clearValue: PromiseValue = {
-        ref: spotRef,
-        id: spotId,
-        name: spotName,
-        what: spotKind,
-        settled,
-        owed: [],
-        clear: true,
-      };
-      o.draft.recordStoreOp(o.n, o.op, "engine", o.prov, { op: PLACE_OPS.promise, value: clearValue as unknown as JsonValue });
+    const draftState = { ...o.reading.state, world: w.state };
+    const expectPresent = presentRaw === undefined || presentRaw.length === 0 || skippedPresent;
+    const owed = evaluateStandard(draftState, w.ctx, spotRef, { config, expectPresent, settled });
+
+    const existingPromise = o.draft.promiseOf(spotRef);
+    const hasPromiseArea = o.call.deps.env.areas?.of(PLACE_OPS.promise) !== undefined;
+    if (hasPromiseArea) {
+      if (owed.length > 0) {
+        const value: PromiseValue = {
+          ref: spotRef,
+          id: spotId,
+          name: spotName,
+          what: spotKind,
+          ...(forLabel !== undefined ? { for: forLabel } : {}),
+          settled,
+          owed,
+          at: w.state.clock,
+          merge: true,
+        };
+        o.draft.recordStoreOp(o.n, o.op, "engine", o.prov, { op: PLACE_OPS.promise, value: value as unknown as JsonValue });
+        o.draft.setPromiseMark(spotRef, {
+          ref: spotRef,
+          id: spotId,
+          name: spotName,
+          what: spotKind,
+          ...(forLabel !== undefined ? { for: forLabel } : existingPromise?.for !== undefined ? { for: existingPromise.for } : {}),
+          settled: existingPromise !== null ? [...new Set([...existingPromise.settled, ...settled])] : [...new Set(settled)],
+          owed: [...new Set(owed)],
+          turn: existingPromise?.turn ?? o.draft.base.turn?.id ?? "",
+          n: existingPromise?.n ?? (o.draft.base.turn !== null ? o.draft.base.turn.depth + 1 : 0),
+          by: existingPromise?.by ?? o.call.agent.definition,
+          at: existingPromise?.at ?? w.state.clock,
+        });
+      } else if (existingPromise !== null) {
+        const clearValue: PromiseValue = {
+          ref: spotRef,
+          id: spotId,
+          name: spotName,
+          what: spotKind,
+          settled,
+          owed: [],
+          clear: true,
+        };
+        o.draft.recordStoreOp(o.n, o.op, "engine", o.prov, { op: PLACE_OPS.promise, value: clearValue as unknown as JsonValue });
+        o.draft.setPromiseMark(spotRef, null);
+      }
     }
 
     // 8. Record beat/table -> spot mapping on the turn ledger after commit.

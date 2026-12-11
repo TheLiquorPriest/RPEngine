@@ -103,6 +103,19 @@ export const knownRow = shape.named(
   shape.object({ who: T, name: T, by: shape.oneOf("world", "knowledge"), how: nullable(T), reach: nullable(T), precision: nullable(precision), standing: nullable(standing) }),
 );
 
+export const placePromise = shape.named(
+  "PlacePromise",
+  "An outstanding Promise mark on a place: what it was made for, what is settled, what of the engine's standard is still owed, which turn made it, and the world_apply deliver call.",
+  shape.object({
+    for: nullable(T),
+    settled: shape.list(T),
+    owed: shape.list(T),
+    turn: shape.turnId(),
+    n: shape.whole({ least: 0 }),
+    call: T,
+  }),
+);
+
 export const placeRecordReply = shape.named(
   "PlaceRecord",
   "A place's record, at the chat's newest turn or as it stood at one of its turns, in its nine parts: its sources, its base, what the story changed there since, its features, who and what is here, its ways, its access and state, its history and who knows of it.",
@@ -133,6 +146,7 @@ export const placeRecordReply = shape.named(
     }),
     history: shape.object({ items: shape.list(historyRow), more: shape.whole({ least: 0 }) }),
     known: shape.list(knownRow),
+    promise: shape.optional(nullable(placePromise)),
   }),
 );
 export type PlaceRecordAnswer = Infer<typeof placeRecordReply>;
@@ -140,7 +154,7 @@ export type PlaceRecordAnswer = Infer<typeof placeRecordReply>;
 export const placeRow = shape.named(
   "PlaceRow",
   "A place of the chat as it is played: its id and name, the place it is in, what kind it is, and whether it draws a grid.",
-  shape.object({ place: T, name: T, parent: nullable(shape.object({ id: T, name: T })), kind: placeKinds, grid: shape.yesNo(), made: shape.yesNo() }),
+  shape.object({ place: T, name: T, parent: nullable(shape.object({ id: T, name: T })), kind: placeKinds, grid: shape.yesNo(), made: shape.yesNo(), promised: shape.optional(shape.yesNo()) }),
 );
 export type PlaceRowShown = Infer<typeof placeRow>;
 

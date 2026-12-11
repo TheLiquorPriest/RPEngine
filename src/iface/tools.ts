@@ -12,6 +12,7 @@ import { WORLD_APPLY } from "./apply";
 import { ROLL, WORLD_QUERY, WORLD_SEARCH } from "./fixed";
 import { ANSWERS_PART, type AreaWords, type Call, type EngineDeps, hostTool, IFACE_DEFAULTS, type IfaceSettings, TEXT, type ToolSpec, type Words } from "./kit";
 import { MAP_TOOLS } from "./maptools";
+import { PROMISES } from "./ops-promise";
 import { Reading, saysUnreadable, ScopeError } from "./reading";
 import { reachable, realityNamed, realityText } from "./reality";
 import { SEARCHABLE_TOOLS } from "./searchable";
@@ -23,8 +24,8 @@ export { ANSWERS_PART };
 /** The prompt part that words the world's tree wherever it is shown: the world state, and `world_query`. */
 export const TREE_PART = "world-state";
 
-/** The five tools an agent's definition lists to hold them fixed: the state family. */
-export const FIXED_TOOLS: readonly ToolSpec[] = [WORLD_QUERY, WORLD_SEARCH, WORLD_APPLY, ROLL, TRIAL];
+/** The six tools an agent's definition lists to hold them fixed: the state family. */
+export const FIXED_TOOLS: readonly ToolSpec[] = [WORLD_QUERY, WORLD_SEARCH, WORLD_APPLY, ROLL, TRIAL, PROMISES];
 
 /** Every tool the engine registers, fixed first. */
 export const ENGINE_TOOLS: readonly ToolSpec[] = [...FIXED_TOOLS, ...SEARCHABLE_TOOLS, ...MAP_TOOLS];
