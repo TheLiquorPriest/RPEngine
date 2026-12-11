@@ -6,7 +6,7 @@ factKeys:
   - state
 lines:
   map_title: 'Map: {{place}}. {{width}} by {{height}} squares of {{size}}{{#round}}, counted in rounds of {{seconds}} seconds{{/round}}. North is up.'
-  map_part: 'Shown: columns {{fromColumn}} to {{toColumn}}, rows {{fromRow}} to {{toRow}}. map_view with another centre shows the rest.'
+  map_part: 'Shown: columns {{fromColumn}} to {{toColumn}}, rows {{fromRow}} to {{toRow}}. map_view with another center shows the rest.'
   columns: '{{label}}  {{#numbers}}{{.}} {{/numbers}}'
   row: '{{label}}  {{#cells}}{{.}} {{/cells}}'
   map_legend: '   {{#legend}}{{.}}   {{/legend}}'

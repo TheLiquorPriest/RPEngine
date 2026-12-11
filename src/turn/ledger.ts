@@ -792,6 +792,30 @@ export class TurnLedgerStore {
     }, "recording spot on ledger");
   }
 
+  /** Resolves a beat id or table window name to its staged spot ref on the turn ledger (`turn_ledger_meta`); null when none is recorded. */
+  async spotOf(user: string, turn: string, key: string): Promise<string | null> {
+    await this.settled();
+    const runs = this.d.runs.ofTurn(user, turn);
+    const under = playedUnder(turn, runs);
+    const jsonTurns = JSON.stringify(under);
+    const direct = this.d.db
+      .query<{ kind: string; value: string; extra: string | null }, [string, string, string]>(
+        "SELECT kind, value, extra FROM turn_ledger_meta WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND kind IN ('spot:table', 'spot:beat') AND key = ? ORDER BY CASE kind WHEN 'spot:table' THEN 0 ELSE 1 END LIMIT 1",
+      )
+      .get(user, jsonTurns, key);
+    if (direct === null) return null;
+    if (direct.value.trim() !== "") return direct.value.trim();
+    if (direct.kind === "spot:table" && direct.extra !== null && direct.extra.trim() !== "") {
+      const viaBeat = this.d.db
+        .query<{ value: string }, [string, string, string]>(
+          "SELECT value FROM turn_ledger_meta WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND kind = 'spot:beat' AND key = ? LIMIT 1",
+        )
+        .get(user, jsonTurns, direct.extra.trim());
+      if (viaBeat !== null && viaBeat.value.trim() !== "") return viaBeat.value.trim();
+    }
+    return null;
+  }
+
   /** Seam for 4.65: records a table's beat association on the ledger, preserving any spot already recorded for that table. */
   async setTableBeat(user: string, turn: string, table: string, beat: string): Promise<void> {
     await this.#queue((db) => {

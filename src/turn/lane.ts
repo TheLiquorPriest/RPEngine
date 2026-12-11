@@ -828,6 +828,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           mapSettings: settings.map,
           due,
           dueAhead: settings.worldState.dueAhead,
+          worldState: settings.worldState,
           settings: settings.engine,
           places: settings.places,
           quests: settings.quests,
@@ -840,6 +841,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           beatHour: (s, beat) => ledger.beatHour(s.user, s.chat, s.session, s.turn, beat),
           recordBeatHour: (user, turn, beat, hour) => ledger.setBeatHour(user, turn, beat, hour),
           recordTableBeat: (user, turn, table, beat) => ledger.setTableBeat(user, turn, table, beat),
+          spotOf: (user, turn, key) => ledger.spotOf(user, turn, key),
+          recordSpot: (user, turn, kind, key, spot, beat) => ledger.setSpot(user, turn, kind, key, spot, beat ?? null),
           isOffstage: async ({ user, turn, job, agent }) => {
             if (ledger.isOffstagePiece(user, turn, agent)) return true;
             if (job !== undefined) {
@@ -987,6 +990,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         turn,
         guidance,
       ),
+    spotOf: (user, turn, key) => ledger.spotOf(user, turn, key),
     log: app.log,
   };
   const events = turnEvents(eventsDeps);

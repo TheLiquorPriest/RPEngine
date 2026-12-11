@@ -206,7 +206,7 @@ export class Lines {
     /** What of the file could not be read, each said once: those lines are left out, and the rest stands. */
     readonly problems: readonly string[] = [],
     private readonly watcher?: (name: string, fields: Fields) => void,
-    private readonly fallback?: Lines,
+    private readonly fallback?: { lines: Lines; allow?: (name: string) => boolean },
   ) {}
 
   /**
@@ -253,7 +253,7 @@ export class Lines {
   /** The line `name` filled with `fields`; undefined when neither this part nor its fallback has such a line. A line said is told to the watcher, if there is one. */
   line(name: string, fields: Fields = {}): string | undefined {
     const template = this.templates.get(name);
-    if (template === undefined) return this.fallback?.line(name, fields);
+    if (template === undefined) return this.fallback !== undefined && (this.fallback.allow === undefined || this.fallback.allow(name)) ? this.fallback.lines.line(name, fields) : undefined;
     this.watcher?.(name, fields);
     return template.render(this.header, fields);
   }
@@ -264,8 +264,8 @@ export class Lines {
   }
 
   /** These lines, falling back to `other` for any line name this part does not define (e.g., engine trial lines from map tools). */
-  withFallback(other: Lines): Lines {
-    return new Lines(this.header, this.templates, this.source, this.problems, this.watcher, other);
+  withFallback(other: Lines, allow?: (name: string) => boolean): Lines {
+    return new Lines(this.header, this.templates, this.source, this.problems, this.watcher, { lines: other, ...(allow !== undefined ? { allow } : {}) });
   }
 
   /** A pattern for each line, which any filling of it matches. */
@@ -274,7 +274,7 @@ export class Lines {
   }
 
   has(name: string): boolean {
-    return this.templates.has(name) || this.fallback?.has(name) === true;
+    return this.templates.has(name) || (this.fallback !== undefined && (this.fallback.allow === undefined || this.fallback.allow(name)) && this.fallback.lines.has(name));
   }
 
   get names(): string[] {

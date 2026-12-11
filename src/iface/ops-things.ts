@@ -276,13 +276,14 @@ const place: OpDef = {
   lane: "engine",
   // (S17Story, places) `place` also makes a place: with a `name` and a `kind` of place, and no `what` to set down.
   needs: [],
-  takes: ["what", "at", "on", "by", "square", "beside", "zone", "why", "name", "kind", "in", "sources", "description", "base", "fields", "owner", "near"],
+  takes: ["what", "at", "on", "by", "square", "beside", "zone", "why", "name", "kind", "in", "way", "along", "sources", "description", "base", "fields", "owner", "near"],
   example: { op: "place", what: "lantern", on: "table", source: { from: "prose", message: "m-0013" } },
   run(o) {
     if (o.args.what === undefined || o.args.what === null || o.args.what === "") {
+      const hasWay = textArg(o.args, "way") !== undefined;
       const name = textArg(o.args, "name");
-      if (name === undefined) return { line: "needs_any", fields: { n: o.n, op: o.op, fields: ["what", "name"] } };
-      const kind = textArg(o.args, "kind");
+      if (name === undefined && !hasWay) return { line: "needs_any", fields: { n: o.n, op: o.op, fields: ["what", "name"] } };
+      const kind = textArg(o.args, "kind") ?? (hasWay ? "spot" : undefined);
       if (kind === undefined) return { line: "needs", fields: { n: o.n, op: o.op, fields: ["kind"] } };
       if (!PLACE_MAKE_KINDS.includes(kind)) return notOneOf(o, "kind", kind, PLACE_MAKE_KINDS);
       return makePlace(o, name, kind);
@@ -414,7 +415,7 @@ const wear: OpDef = {
 };
 
 /** Puts someone into a holder (a vehicle, a cart, a room built as a thing) through the engine's holder path (`relocateInto`): out of what holds them now, no place of their own, inside it, off their square, and as its driver when asked. */
-function putPerson(o: OpContext, who: EntityId, into: EntityId, driver: boolean): Unread | undefined {
+export function putPerson(o: OpContext, who: EntityId, into: EntityId, driver: boolean): Unread | undefined {
   const e = own(o.draft.w.state.entities, who);
   if (e?.relations.some((r) => r.type === "in" && r.to === into) && !driver) {
     o.reply.line("already_so", { n: o.n, op: o.op, what: named(o.reading, who) });

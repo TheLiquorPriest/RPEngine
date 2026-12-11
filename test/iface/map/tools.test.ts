@@ -187,7 +187,7 @@ describe("map_door and map_measure", () => {
       const schema = t.tools.get(name)?.parameters;
       return isRecord(schema) && isRecord(schema.properties) ? Object.keys(schema.properties) : [];
     };
-    expect(takes("map_door")).toEqual(["at", "door", "state", "source", "precision", "standing", "reality"]);
+    expect(takes("map_door")).toEqual(["at", "door", "state", "source", "precision", "standing", "trial", "reality"]);
     // map_place keeps its reason with a thing that comes to someone by it, through today's item moves.
     expect(takes("map_place")).toContain("why");
   });
@@ -274,7 +274,7 @@ describe("map_lay and map_edit", () => {
     const t = await mapRig(worldWith(INN));
     await t.call("map_lay", { place: "The Far Road", width: 50, height: 40, ...SRC });
     const r = await t.call("map_view", { at: "The Far Road", centre: [45, 35] });
-    expect(texts(r)[0]).toContain("Shown: columns 11 to 50, rows 11 to 40. map_view with another centre shows the rest.");
+    expect(texts(r)[0]).toContain("Shown: columns 11 to 50, rows 11 to 40. map_view with another center shows the rest.");
     expect(dataOf(r)).toMatchObject({ from: [11, 11], to: [50, 40], whole: false });
     wordsFromFiles(r);
   });

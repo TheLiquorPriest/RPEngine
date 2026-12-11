@@ -8,8 +8,10 @@
 
 import type { Guidance } from "../app/guidance";
 import type { FilesPort, Log, Scope } from "rp-harness/contract";
-import { mapView, mapWording } from "../iface";
-import { type DueSource, type HeadRead, type Part, readPart, type Store, worldState, type WorldStateBlock, worldStateFolds } from "../store";
+import { foldInputsOnto, mapView, mapWording } from "../iface";
+import { type DueSource, type HeadRead, type Part, readPart, type SpotTarget, type Store, worldSpot, type WorldSpotBlock, worldState, type WorldStateBlock, worldStateFolds } from "../store";
+import { own } from "../engine/pack-kit";
+import { kindIs } from "../engine/scope";
 import { turnSettings } from "./settings";
 import { guidanceTexts } from "./texts";
 import { PARTS, worldStateBeside } from "./turns";
@@ -73,4 +75,103 @@ export async function compiledWorld(deps: WorldCompileDeps, scope: Scope, guidan
   const worldSettings = options.tokens === undefined ? settings.worldState : { ...settings.worldState, budget: options.tokens };
   const state = await deps.store.offThread(() => worldState(store, { chat: scope.chat, turn, layout: part, ...(map !== undefined ? { map } : {}), ...briefing, ...(head !== null ? { head } : {}), due: deps.due, settings: worldSettings, charsPerToken: settings.charsPerToken }));
   return { part, ahead: settings.worldState.dueAhead, state, turn, head, budget: tokens };
+}
+
+/** Options for compiling `world:spot(...)`. */
+export interface CompileSpotOptions {
+  /** Resolves a beat or table name to its staged spot tree ref (`place:<id>` or `entity:<id>`). */
+  spotOf?: (user: string, turn: string, key: string) => Promise<string | null> | string | null;
+  /** Optional trial / table window name whose open trial state should be read. */
+  trial?: string;
+}
+
+/** Resolves a direct place or vehicle name/id/ref against a `TreeView` when no ledger spot was recorded for `key`. */
+function resolveDirectSpot(view: ReturnType<ReturnType<Store["user"]>["viewFor"]>, key: string): string | null {
+  const trimmed = key.trim();
+  if (trimmed === "") return null;
+  const direct = view.resolve(trimmed);
+  if (direct !== null) {
+    if (direct.startsWith("place:")) return direct;
+    if (direct.startsWith("entity:")) {
+      const id = direct.slice("entity:".length);
+      const e = own(view.state.world.entities, id);
+      if (e !== undefined && kindIs(view.env.registry, view.world, e.kind, "vehicle")) return direct;
+    }
+  }
+  const lower = trimmed.toLowerCase();
+  for (const [id, p] of Object.entries(view.world.places)) {
+    if (id.toLowerCase() === lower || p.name.toLowerCase() === lower) return `place:${id}`;
+  }
+  for (const [id, e] of Object.entries(view.state.world.entities)) {
+    if (!kindIs(view.env.registry, view.world, e.kind, "vehicle")) continue;
+    if (id.toLowerCase() === lower || e.name.toLowerCase() === lower) return `entity:${id}`;
+  }
+  return null;
+}
+
+/**
+ * Compiles `world:spot(<table or beat>)` (`4.01-means.md` §4.3, task 4.68 (a)) at the scope's turn
+ * (or the open table trial if `options.trial` or a target names an open trial), laid out by
+ * `.prompts/world-state.md`. Returns null only when the chat has no turn or the layout is off.
+ */
+export async function compiledSpot(
+  deps: WorldCompileDeps,
+  scope: Scope,
+  guidance: Guidance,
+  rawTargets: readonly string[],
+  options: CompileSpotOptions = {},
+): Promise<WorldSpotBlock | null> {
+  const store = deps.store.user(scope.user);
+  const turn = scope.turn ?? (store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null);
+  const statePart = await guidance.part(PARTS.worldState);
+  if (turn === null || statePart === undefined) return null;
+  const layout = await deps.files.read(scope, statePart.source.path);
+  if (layout.status !== "read") return null;
+  const part = readPart(layout.text, "world-state");
+  const settings = await turnSettings(deps.files, scope, deps.log);
+  const map = mapView(await mapWording(guidanceTexts(deps.files, scope, deps.log)), settings.map);
+
+  // If a target or explicit `options.trial` names an open trial on this turn, read that trial's state and clock.
+  const trialCandidate =
+    options.trial !== undefined
+      ? store.trials.openByName(turn, options.trial)
+      : rawTargets.length === 1
+        ? store.trials.openByName(turn, rawTargets[0] ?? "")
+        : null;
+
+  await deps.store.afar(() => {
+    worldStateFolds(store, turn);
+  });
+
+  const env = deps.store.envOf(scope.user);
+  const state =
+    trialCandidate !== null
+      ? foldInputsOnto(env, trialCandidate.baseState, trialCandidate.changes, turn)
+      : store.stateFor(turn, null).state;
+  const view = trialCandidate !== null ? store.viewIn(state) : store.viewFor(turn, null);
+
+  const targets: SpotTarget[] = await Promise.all(
+    rawTargets.map(async (raw) => {
+      const key = raw.trim();
+      // 1. Ledger spot recorded by `stage` for this table or beat (or via trial's beat).
+      let ref = options.spotOf !== undefined ? await options.spotOf(scope.user, turn, key) : null;
+      if (ref === null && trialCandidate !== null && trialCandidate.beat !== null && options.spotOf !== undefined) {
+        ref = await options.spotOf(scope.user, turn, trialCandidate.beat);
+      }
+      // 2. Direct place or vehicle id/name fallback.
+      if (ref === null) ref = resolveDirectSpot(view, key);
+      return { ref, for: key };
+    }),
+  );
+
+  const briefing = worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, state);
+  return worldSpot(view, {
+    targets,
+    layout: part,
+    map,
+    due: deps.due,
+    settings: settings.worldState,
+    charsPerToken: settings.charsPerToken,
+    ...(briefing.placeLines !== undefined ? { placeLines: briefing.placeLines } : {}),
+  });
 }

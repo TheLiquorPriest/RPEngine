@@ -8,6 +8,7 @@ export { HISTORY_PARTS, type HistoryTexts, historyLines, historyTexts, installHi
 export { bestiaryOf, bestiaryRow, rulesetData, rulesetEntry, rulesetParts, rulesetPlayed, BESTIARY_TABLE, BESTIARY_COLUMNS, BESTIARY_SCHEMA, type BestiaryRow, type RulesetPart } from "./bestiary";
 export { OPERATIONS, OPERATION_NAMES } from "./apply";
 export { TRIAL } from "./trials";
+export { foldInputsOnto } from "./reading";
 export { shippedTexts, SHIPPED_GUIDANCE, Lines, Template, toolText, type GuidanceFiles, type TextKind, type ToolText } from "./texts";
 export {
   IFACE_DEFAULTS,

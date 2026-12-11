@@ -30,6 +30,7 @@ import { compileMaps, readMap, TRAVEL_MODES } from "../shared/maps";
 import type { MapSettings, WorldDoc } from "../shared/world";
 import { labelOf, mutableSlice, own } from "./pack-kit";
 import type { EventTypeDef, ReadContext, Rejection } from "./registry";
+import { kindIs } from "./scope";
 import type { WorldState } from "./state";
 
 /** The event that writes one change of this chat's draft of its world. */
@@ -109,8 +110,8 @@ function heldIn(world: WorldDoc, collection: DraftCollection, id: string): unkno
   return own(world[collection] as Readonly<Record<string, unknown>>, id);
 }
 
-/** `base` (a revision as authored) with the draft's changes that play over it, its maps compiled again; `base` itself where none does. */
-export function draftedWorld(base: WorldDoc, draft: Readonly<WorldDraft>): WorldDoc {
+/** `base` (a revision as authored) with the draft's changes that play over it, its maps compiled again; `base` itself where none does. `extraScopes` names non-place map scopes (vehicles). */
+export function draftedWorld(base: WorldDoc, draft: Readonly<WorldDraft>, extraScopes?: ReadonlySet<string>): WorldDoc {
   if (draft === NO_DRAFT) return base;
   let out: WorldDoc | null = null;
   for (const collection of DRAFT_COLLECTIONS) {
@@ -132,7 +133,7 @@ export function draftedWorld(base: WorldDoc, draft: Readonly<WorldDraft>): World
     if (settings.value) out.mapSettings = settings.value as unknown as MapSettings;
     else delete out.mapSettings;
   }
-  return out === null ? base : compileMaps(out);
+  return out === null ? base : compileMaps(out, extraScopes);
 }
 
 /** The draft's changes that play over `base`, each as what it writes: the collections in order, then the parts. */
@@ -313,17 +314,17 @@ function settingsProblem(v: JsonObject): string | null {
 }
 
 /** The world as `world` plays with `change` made over it, its maps compiled again (a place made in play carries no map, so it stays). */
-function withChange(world: WorldDoc, change: DraftChange): WorldDoc {
+function withChange(world: WorldDoc, change: DraftChange, extraScopes?: ReadonlySet<string>): WorldDoc {
   if ("part" in change) {
     const out: WorldDoc = { ...world };
     if ("value" in change) out.mapSettings = change.value as unknown as MapSettings;
     else delete out.mapSettings;
-    return compileMaps(out);
+    return compileMaps(out, extraScopes);
   }
   const items: Record<string, unknown> = { ...world[change.collection] };
   if ("value" in change) items[change.id] = change.value;
   else delete items[change.id];
-  return compileMaps({ ...world, [change.collection]: items } as WorldDoc);
+  return compileMaps({ ...world, [change.collection]: items } as WorldDoc, extraScopes);
 }
 
 /**
@@ -333,7 +334,14 @@ function withChange(world: WorldDoc, change: DraftChange): WorldDoc {
  */
 function leftProblem(ctx: ReadContext, change: DraftChange): string | null {
   const before = ctx.world;
-  const after = withChange(before, change);
+  const vehicleScope =
+    !("part" in change) && "value" in change && change.collection === "maps" && typeof change.value.scope === "string"
+      ? (() => {
+          const e = own(ctx.state.entities, change.value.scope);
+          return e !== undefined && kindIs(ctx.registry, before, e.kind, "vehicle") ? change.value.scope : null;
+        })()
+      : null;
+  const after = withChange(before, change, vehicleScope !== null ? new Set([vehicleScope]) : undefined);
   const has = (id: string): boolean => hasOwn(after.places, id);
   const lost = (id: string): boolean => hasOwn(before.places, id) && !has(id);
   if (lost(before.start.place)) return say("eng_it_would_take_away_place_where_the", { place: labelOf(ctx, before.start.place) });
@@ -359,7 +367,7 @@ function leftProblem(ctx: ReadContext, change: DraftChange): string | null {
       at = own(after.places, at)?.parent;
     }
   }
-  if (change.collection === "maps" && typeof change.value.scope === "string" && !has(change.value.scope)) return say("eng_the_map_id_draws_scope_which_isnt", { id: change.id, scope: change.value.scope });
+  if (change.collection === "maps" && typeof change.value.scope === "string" && !has(change.value.scope) && vehicleScope !== change.value.scope) return say("eng_the_map_id_draws_scope_which_isnt", { id: change.id, scope: change.value.scope });
   return null;
 }
 

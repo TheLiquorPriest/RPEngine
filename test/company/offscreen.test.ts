@@ -104,7 +104,8 @@ describe("offscreen:due", () => {
     expect(text.match(/120 story minutes not yet played/g)).toHaveLength(3);
     expect(text).not.toContain("Nell");
     expect(text).not.toContain("Wren");
-    expect(text).toContain("The world's own step is taken");
+    // The world's own step and resting realities now belong to the GM's `world:due` view (task 4.68 (g)).
+    expect(text).not.toContain("The world's own step is taken");
     // Read again with nothing changed, the text is the same: a session is handed nothing new.
     expect(await offscreenView(deps(p), scopeAt(p.now), GM, OFFSCREEN_VIEW)).toBe(text);
   });
