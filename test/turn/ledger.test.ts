@@ -664,4 +664,102 @@ describe("ledger route size bound for a 50-piece turn (4.56 (e))", () => {
     expect(takeInAfter?.closedBy?.agent).toBe("char-c20-1");
     expect(afterClean.owed.filter((o) => o.item === "take-in:character:c-20" && o.status === "open")).toEqual([]);
   });
+
+  test("clean 0-write take-in completion on turn 2 also closes carried-forward open take-in:<person> from turn 1 on the same path without overwriting already-closed turns", async () => {
+    const b = await openTurnBed({
+      contextWindow: AUTHOR_WINDOW,
+      answers: [
+        call("window", { make: { name: "outline", life: "turn", parts: [{ name: "b01", text: "asked\n@character:c-20 notices the cracked compass." }] } }, "w-outline-1"),
+        replying("Character c-20 studies the cracked compass."),
+        call("window", { make: { name: "outline", life: "turn", parts: [{ name: "b01", text: "asked\n@character:c-20 hears the foghorn." }] } }, "w-outline-2"),
+        replying("Character c-20 turns toward the foghorn."),
+        call("window", { make: { name: "outline", life: "turn", parts: [{ name: "b01", text: "asked\n@character:c-20 steps back inside." }] } }, "w-outline-3"),
+        replying("Character c-20 steps back inside."),
+      ],
+    });
+    beds.push(b);
+
+    // Turn 1 leaves `take-in:character:c-20` open (e.g. player went on before take-in ran).
+    b.host.send(CHAT, "Show c-20 the cracked compass.");
+    const gen1 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    const turn1 = await settledTurn(b, gen1.generationId!);
+
+    // Turn 2 on the same path also has `take-in:character:c-20` open.
+    b.host.send(CHAT, "Sound the foghorn.");
+    const gen2 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    const turn2 = await settledTurn(b, gen2.generationId!);
+
+    const t1Before = await b.turns.ledger.read(USER, CHAT, turn1.id);
+    const t2Before = await b.turns.ledger.read(USER, CHAT, turn2.id);
+    expect(t1Before.owed.find((o) => o.item === "take-in:character:c-20")?.status).toBe("open");
+    expect(t2Before.owed.find((o) => o.item === "take-in:character:c-20")?.status).toBe("open");
+
+    // Turn 2 runs a clean `for: "take-in"` piece for `character:c-20` with 0 write calls.
+    const session2 = b.turns.runs.ofTurn(USER, turn2.id)[0]!.session;
+    const charAgent2 = { id: "char-c20-2", definition: "character", key: "character:c-20", plays: "c-20" };
+    b.turns.ledger.record({
+      seq: 1,
+      run: "run-takein-t2",
+      scope: { user: USER, chat: CHAT, session: session2, turn: turn2.id },
+      at: 30_000,
+      agent: charAgent2,
+      event: { kind: "agent_started", definition: "character", connection: "c", model: "m", session: "s-c20", for: "take-in", given: [] },
+    });
+    b.turns.ledger.record({
+      seq: 2,
+      run: "run-takein-t2",
+      scope: { user: USER, chat: CHAT, session: session2, turn: turn2.id },
+      at: 30_200,
+      agent: charAgent2,
+      event: { kind: "agent_ended", status: "done", usage: { input: 200, output: 30, cacheRead: 0, cacheWrite: 0, calls: 1 } },
+    });
+    await b.turns.ledger.settled();
+
+    // BOTH turn 1 and turn 2 now have `take-in:character:c-20` closed by turn 2's clean piece!
+    const t1After = await b.turns.ledger.read(USER, CHAT, turn1.id);
+    const t2After = await b.turns.ledger.read(USER, CHAT, turn2.id);
+    expect(t1After.owed.find((o) => o.item === "take-in:character:c-20")).toMatchObject({
+      status: "closed",
+      closedBy: { turn: turn2.id, agent: "char-c20-2" },
+    });
+    expect(t2After.owed.find((o) => o.item === "take-in:character:c-20")).toMatchObject({
+      status: "closed",
+      closedBy: { turn: turn2.id, agent: "char-c20-2" },
+    });
+    expect(b.turns.ledger.owedOnPath(USER, CHAT).filter((o) => o.item === "take-in:character:c-20")).toEqual([]);
+
+    // Turn 3's subsequent clean `take-in` piece closes turn 3 without overwriting turn 1/2's existing turn-2 closer.
+    b.host.send(CHAT, "Bring c-20 back inside.");
+    const gen3 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    const turn3 = await settledTurn(b, gen3.generationId!);
+    const session3 = b.turns.runs.ofTurn(USER, turn3.id)[0]!.session;
+    const charAgent3 = { id: "char-c20-3", definition: "character", key: "character:c-20", plays: "c-20" };
+    b.turns.ledger.record({
+      seq: 1,
+      run: "run-takein-t3",
+      scope: { user: USER, chat: CHAT, session: session3, turn: turn3.id },
+      at: 40_000,
+      agent: charAgent3,
+      event: { kind: "agent_started", definition: "character", connection: "c", model: "m", session: "s-c20", for: "take-in", given: [] },
+    });
+    b.turns.ledger.record({
+      seq: 2,
+      run: "run-takein-t3",
+      scope: { user: USER, chat: CHAT, session: session3, turn: turn3.id },
+      at: 40_200,
+      agent: charAgent3,
+      event: { kind: "agent_ended", status: "done", usage: { input: 200, output: 30, cacheRead: 0, cacheWrite: 0, calls: 1 } },
+    });
+    await b.turns.ledger.settled();
+
+    const t1Final = await b.turns.ledger.read(USER, CHAT, turn1.id);
+    const t2Final = await b.turns.ledger.read(USER, CHAT, turn2.id);
+    const t3Final = await b.turns.ledger.read(USER, CHAT, turn3.id);
+    expect(t1Final.owed.find((o) => o.item === "take-in:character:c-20")?.closedBy?.turn).toBe(turn2.id);
+    expect(t2Final.owed.find((o) => o.item === "take-in:character:c-20")?.closedBy?.turn).toBe(turn2.id);
+    expect(t3Final.owed.find((o) => o.item === "take-in:character:c-20")).toMatchObject({
+      status: "closed",
+      closedBy: { turn: turn3.id, agent: "char-c20-3" },
+    });
+  });
 });

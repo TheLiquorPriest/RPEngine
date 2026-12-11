@@ -18,7 +18,7 @@ import { join } from "node:path";
 import type { Answer } from "rp-harness/testing/rig";
 import type { TurnRow } from "../../src/store";
 import { STORY_SETTINGS } from "../../src/story";
-import { TURN_SETTINGS } from "../../src/turn";
+import { renderTurnStart, TURN_SETTINGS, TurnStartStore, type TurnStartSnapshot } from "../../src/turn";
 import { world } from "../iface/rig";
 import { acceptWholeFiles, AUTHOR_WINDOW, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
@@ -377,5 +377,220 @@ describe("standing Author and turn:start (4.57)", () => {
     expect(choiceStands?.about).toBe(
       "Read only where the Author's definition is kept whole from an earlier build. On: an entry it let go last turn, whose text has not changed since, starts the next turn let go, so it is not sent whole again. Off: every turn starts with every activated entry whole. An Author of this build is always laid the lore in play so: an entry new or changed this turn whole, and every other entry as a line with its own note.",
     );
+  });
+
+  test("turn:start renders once per turn run, returns null on mid-turn and post-release/post-settle @author wakes, and re-arms on starts.set for an open resumed turn", async () => {
+    const storytellerRequests: { messages?: { content?: unknown }[] }[] = [];
+    let storytellerCalls = 0;
+    let clerkCalls = 0;
+    const answerByAgent: Answer = (request) => {
+      const text = reqText(request);
+      if (text.includes("You are the standing Clerk.")) {
+        clerkCalls += 1;
+        if (clerkCalls === 1) {
+          return {
+            pieces: [
+              { call: "say", args: { to: `@${STANDING_LEAD}`, text: "CLERK_PING_POST_RELEASE: Glass fell six points.", wait: false } },
+            ],
+          };
+        }
+        return { pieces: [{ text: "Clerk done." }] };
+      }
+      storytellerRequests.push(request as { messages?: { content?: unknown }[] });
+      storytellerCalls += 1;
+      if (storytellerCalls === 1) {
+        return {
+          pieces: [
+            { text: "<reply>Wren steadies the gimbal lamp against the roll.</reply>" },
+            { call: "say", args: { to: "@clerk", text: "Confirm the barometric drop.", wait: false } },
+          ],
+        };
+      }
+      if (storytellerCalls === 2) {
+        // Finishes the opening stretch after the `say` tool result returns.
+        return { pieces: [{ text: "Opening stretch complete." }] };
+      }
+      // Post-release wake from @clerk!
+      return { pieces: [{ text: "Noted, keeping the log." }] };
+    };
+
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      global: `turn: { lead: ${STANDING_LEAD} }\n`,
+      answers: [answerByAgent, answerByAgent, answerByAgent, answerByAgent, answerByAgent],
+    });
+    await playsWorld(b, world());
+    await installStandingLead(b, STANDING_LEAD, ["say"]);
+
+    // Install a standing clerk that can speak back to @storyteller.
+    const clerkDir = join(b.app.paths.files, ".agents", "clerk");
+    await mkdir(clerkDir, { recursive: true });
+    await writeFile(
+      join(clerkDir, "agent.yml"),
+      ['description: "Standing Clerk for wake test."', 'tier: "head"', 'lane: "engine"', "standing: true", "enabled: true"].join("\n") + "\n",
+      "utf8",
+    );
+    await writeFile(join(clerkDir, "tools.yml"), 'tools:\n  say: "held"\n', "utf8");
+    await writeFile(join(clerkDir, "system-prompt.md"), "You are the standing Clerk.\n", "utf8");
+
+    const t1 = await play(b, "normal", "I check the barometer glass.");
+    // Wait until storyteller receives its post-release wake stretch (3rd storyteller call).
+    await b.until("storyteller post-release wake ran", () => (storytellerRequests.length >= 3 ? true : undefined));
+
+    // Request 0: standing Author opening stretch MUST contain `# This turn` exactly once.
+    const openingMsgs = ((storytellerRequests[0]?.messages ?? []) as { content?: unknown }[]).map((m) =>
+      typeof m.content === "string"
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content.map((p: { text?: string }) => p.text ?? "").join("\n")
+          : "",
+    );
+    const openingText = openingMsgs.join("\n");
+    expect(openingText).toContain("# This turn");
+    expect(openingText).toContain("I check the barometer glass.");
+
+    // Request 2: standing Author post-release wake MUST contain Clerk's words and MUST NOT lay `# This turn` again.
+    const postReleaseWake = storytellerRequests[2]!;
+    const wakeMessages = (postReleaseWake.messages ?? []).map((m) =>
+      typeof m.content === "string"
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content.map((p: { text?: string }) => p.text ?? "").join("\n")
+          : "",
+    );
+    const addedInWake = wakeMessages.slice(openingMsgs.length).join("\n");
+    expect(addedInWake).toContain("CLERK_PING_POST_RELEASE: Glass fell six points.");
+    expect(addedInWake).not.toContain("# This turn");
+    // Total occurrences of `# This turn` across the whole standing conversation must still be 1 (from the opening stretch only).
+    const allTurnStarts = wakeMessages.filter((m) => m.includes("# This turn"));
+    expect(allTurnStarts.length).toBe(1);
+
+    // Direct post-settle wake check via `events.attachments` on the settled turn (after `settledTurn` deleted its snapshot):
+    const run1 = b.turns.runs.ofTurn(USER, t1.id)[0]!;
+    const settledScope = { user: USER, chat: CHAT, session: run1.session, turn: t1.id };
+    const standingRef = { id: `${STANDING_LEAD}-2`, definition: STANDING_LEAD, key: STANDING_LEAD };
+    const postSettleAtts = await b.turns.env.events.attachments(
+      settledScope,
+      standingRef,
+      [{ ref: "turn:start", from: "definition", own: false }],
+      { task: "", stretch: { key: STANDING_LEAD, first: false, since: t1.id } },
+    );
+    expect(postSettleAtts.find((a) => a.name === "turn:start")).toBeUndefined();
+
+    // Direct unit check on `renderTurnStart` + `TurnStartStore`:
+    //   1) Preview on an open turn does NOT consume `delivered`;
+    //   2) Opening stretch delivers `# This turn` once and marks `delivered = true`;
+    //   3) Mid-turn wake on the same open turn returns `null`;
+    //   4) Re-arming via `starts.set(...)` (e.g. Go on / Resume on an open turn) delivers `# This turn` again;
+    //   5) Once the turn has released its reply, even a fresh non-settle snapshot returns `null`.
+    const storeUser = b.turns.store.user(USER);
+    const openTurn = await b.app.writes.run(
+      () => storeUser.beginTurn({ chat: CHAT, kind: "normal", generation: "gen-open-start-guard", on: t1.node }),
+      "open turn for turn:start delivery guard test",
+    );
+    const openScope = { user: USER, chat: CHAT, session: run1.session, turn: openTurn.id };
+    const starts = new TurnStartStore();
+    const makeSnap = (): TurnStartSnapshot => ({
+      kind: "new",
+      speaker: "Player",
+      messageRef: null,
+      storyTime: null,
+      parent: t1.id,
+      workflowAsked: null,
+      press: null,
+      regenerateWords: null,
+      asked: [],
+      message: "I hold the lantern up.",
+      lastReply: null,
+      since: [],
+      ended: [],
+      situations: [],
+      promptTokens: 0,
+      chatBeforeMessages: 0,
+      loreMap: null,
+      scene: null,
+      heldLoreTexts: [],
+    });
+    const deps = {
+      store: b.turns.store,
+      runs: b.turns.runs,
+      files: b.turns.files,
+      facts: b.turns.env.facts,
+      ledger: b.turns.ledger,
+      starts,
+      harness: () => b.turns.harness,
+      kept: async () => [],
+      now: () => Date.now(),
+      log: b.app.log,
+    };
+
+    starts.set(USER, openTurn.id, makeSnap());
+
+    // Preview must resolve `# This turn` WITHOUT setting `delivered = true`.
+    const previewOpen = await renderTurnStart(deps, openScope, { id: "preview", definition: STANDING_LEAD }, { task: "", preview: true });
+    expect(previewOpen).toContain("# This turn");
+    expect(starts.get(USER, openTurn.id)?.delivered).toBe(false);
+
+    // Genuine first delivery on the standing lead's opening stretch delivers and marks `delivered = true`.
+    const firstDelivery = await renderTurnStart(deps, openScope, standingRef, { task: "", stretch: { key: STANDING_LEAD, first: false, since: t1.id } });
+    expect(firstDelivery).toContain("# This turn");
+    expect(starts.get(USER, openTurn.id)?.delivered).toBe(true);
+
+    // Mid-turn wake under the same open turn MUST return `null`.
+    const midTurnWake = await renderTurnStart(deps, openScope, standingRef, { task: "", stretch: { key: STANDING_LEAD, first: false, since: t1.id } });
+    expect(midTurnWake).toBeNull();
+
+    // Restart + Go on / Resume re-arms `starts.set(...)` on the still-open turn -> delivers `# This turn` again cleanly.
+    starts.set(USER, openTurn.id, makeSnap());
+    expect(starts.get(USER, openTurn.id)?.delivered).toBe(false);
+    const resumedDelivery = await renderTurnStart(deps, openScope, standingRef, { task: "", stretch: { key: STANDING_LEAD, first: false, since: t1.id } });
+    expect(resumedDelivery).toContain("# This turn");
+    expect(starts.get(USER, openTurn.id)?.delivered).toBe(true);
+
+    // Once a turn has released its reply (like `t1`), even a fresh non-settle snapshot returns `null`.
+    starts.set(USER, t1.id, makeSnap());
+    const afterRelease = await renderTurnStart(deps, settledScope, standingRef, { task: "", stretch: { key: STANDING_LEAD, first: false, since: t1.id } });
+    expect(afterRelease).toBeNull();
+  });
+
+  test("Agents-page preview resolves turn:start for the standing author both before and after turns settle", async () => {
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      answers: [replying("Wren lights the signal flare.")],
+    });
+    await playsWorld(b, world());
+
+    // Before any turn is played (`scope.turn` undefined): Agents page `given` resolves `turn:start` cleanly.
+    const beforeGiven = await b.page<{
+      turn: string | null;
+      definitions: { name: string; given: { name: string; found: boolean | null; tokens: number | null }[]; missing: string[] }[];
+    }>("GET", `/api/v1/chats/${CHAT}/given`);
+    expect(beforeGiven.status).toBe(200);
+    const authorBefore = beforeGiven.body.definitions.find((d) => d.name === "author");
+    expect(authorBefore).toBeDefined();
+    const startBefore = authorBefore!.given.find((g) => g.name === "turn:start");
+    expect(startBefore?.found).toBe(true);
+    expect((startBefore?.tokens ?? 0)).toBeGreaterThan(0);
+    expect(authorBefore!.missing).not.toContain("turn:start");
+
+    // Play and settle Turn 1, then inspect Agents page `given` AND `harness.definitions.stack` again.
+    const t1 = await play(b, "normal", "I watch the flare arch over the cove.");
+    const run1 = b.turns.runs.ofTurn(USER, t1.id)[0]!;
+
+    const afterGiven = await b.page<{
+      turn: string | null;
+      definitions: { name: string; given: { name: string; found: boolean | null; tokens: number | null }[]; missing: string[] }[];
+    }>("GET", `/api/v1/chats/${CHAT}/given`);
+    expect(afterGiven.status).toBe(200);
+    expect(afterGiven.body.turn).toBe(t1.id);
+    const authorAfter = afterGiven.body.definitions.find((d) => d.name === "author");
+    expect(authorAfter).toBeDefined();
+    const startAfter = authorAfter!.given.find((g) => g.name === "turn:start");
+    expect(startAfter?.found).toBe(true);
+    expect((startAfter?.tokens ?? 0)).toBeGreaterThan(0);
+    expect(authorAfter!.missing).not.toContain("turn:start");
+
+    const stack = await b.turns.harness.definitions.stack({ user: USER, chat: CHAT, session: run1.session, turn: t1.id }, "author");
+    expect(stack.length).toBeGreaterThan(0);
   });
 });

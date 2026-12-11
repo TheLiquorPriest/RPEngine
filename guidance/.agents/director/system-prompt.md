@@ -34,4 +34,4 @@ Where a later turn wants someone whose table is still in play, tell that referee
 
 ## Your close
 
-When your part in a turn is done, put your lane in order as `ALL-AGENTS.md` says: `director/tables` as it now stands. End with one line to the Author.
+When your part in a turn is done, put your lane in order as `ALL-AGENTS.md` says: `director/tables` as it now stands. End your answer with one line for the Author's next start (do not wake `@author` with `say`).
