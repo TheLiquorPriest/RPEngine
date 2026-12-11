@@ -771,7 +771,44 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     {
       specs: ENGINE_TOOLS,
       make: ({ scope, texts, wording, settings, tokens, receipts, asked }) =>
-        engineTools({ store: store.user(scope.user), env: store.envOf(scope.user), writes: app.writes, files: texts, person: (at, plays) => findCharacter(store.db, at.user, chatLine(store.user(at.user), at.chat), plays)?.person ?? null, search: indexedSearch(stateIndex, { user: scope.user, chat: scope.chat }), grid: gridMoves(wording.lines, settings.map), map: mapView(wording, settings.map), mapSettings: settings.map, due, dueAhead: settings.worldState.dueAhead, settings: settings.engine, places: settings.places, quests: settings.quests, placeSources, questHolders, lastUse, tokens, presses: (user, turn) => requests.pressesTold(user, turn).flatMap((r) => ("what" in r.asked ? [{ action: r.asked.action, values: r.asked.values }] : [])), ...receipts, ...(options.carried !== undefined ? { carried: options.carried } : {}), ...(options.worlds !== undefined ? { worlds: options.worlds } : {}), ...asked }),
+        engineTools({
+          store: store.user(scope.user),
+          env: store.envOf(scope.user),
+          writes: app.writes,
+          files: texts,
+          person: (at, plays) => findCharacter(store.db, at.user, chatLine(store.user(at.user), at.chat), plays)?.person ?? null,
+          search: indexedSearch(stateIndex, { user: scope.user, chat: scope.chat }),
+          grid: gridMoves(wording.lines, settings.map),
+          map: mapView(wording, settings.map),
+          mapSettings: settings.map,
+          due,
+          dueAhead: settings.worldState.dueAhead,
+          settings: settings.engine,
+          places: settings.places,
+          quests: settings.quests,
+          placeSources,
+          questHolders,
+          lastUse,
+          tokens,
+          now: () => clock.now(),
+          isSharedWindow: async (s, name) => (await harness.windows.read(s, name).catch(() => undefined)) !== undefined,
+          beatHour: (s, beat) => ledger.beatHour(s.user, s.chat, s.session, s.turn, beat),
+          recordBeatHour: (user, turn, beat, hour) => ledger.setBeatHour(user, turn, beat, hour),
+          recordTableBeat: (user, turn, table, beat) => ledger.setTableBeat(user, turn, table, beat),
+          isOffstage: async ({ user, turn, job, agent }) => {
+            if (ledger.isOffstagePiece(user, turn, agent)) return true;
+            if (job !== undefined) {
+              const j = await harness.jobs.get(user, job).catch(() => undefined);
+              if (j?.for === "offscreen" || j?.for === "offstage") return true;
+            }
+            return false;
+          },
+          presses: (user, turn) => requests.pressesTold(user, turn).flatMap((r) => ("what" in r.asked ? [{ action: r.asked.action, values: r.asked.values }] : [])),
+          ...receipts,
+          ...(options.carried !== undefined ? { carried: options.carried } : {}),
+          ...(options.worlds !== undefined ? { worlds: options.worlds } : {}),
+          ...asked,
+        }),
     },
     {
       specs: CAST_TOOLS,

@@ -174,6 +174,25 @@ export interface LedgerPromise {
   delivered: boolean;
 }
 
+/** One draw or chance outcome recorded inside a turn's trial (kept or dropped). */
+export interface LedgerTrialDraw {
+  op: string;
+  what: string;
+  result: string;
+  at?: string;
+}
+
+/** One named trial opened during a turn, kept on the ledger whether open, kept, or dropped (`4.01-means.md` §4.1, task 4.65 (f)). */
+export interface LedgerTrial {
+  name: string;
+  who: string;
+  status: "open" | "kept" | "dropped";
+  at: string | null;
+  for: string | null;
+  table: boolean;
+  draws: LedgerTrialDraw[];
+}
+
 /** The complete ledger for a single turn: small, structured, with no trace embedded. */
 export interface TurnLedger {
   turn: string;
@@ -190,6 +209,7 @@ export interface TurnLedger {
   spots: LedgerSpot[];
   owed: LedgerOwedItem[];
   promises: LedgerPromise[];
+  trials: LedgerTrial[];
 }
 
 // ---------------------------------------------------------------- pure parsing & aggregation
@@ -752,6 +772,51 @@ export class TurnLedgerStore {
     await this.#queue((db) => {
       db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, ?, ?, ?, ?)", [user, turn, `spot:${kind}`, key, spot, beat]);
     }, "recording spot on ledger");
+  }
+
+  /** Seam for 4.65: records a table's beat association on the ledger, preserving any spot already recorded for that table. */
+  async setTableBeat(user: string, turn: string, table: string, beat: string): Promise<void> {
+    await this.#queue((db) => {
+      const existing = db
+        .query<{ value: string }, [string, string, string]>("SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'spot:table' AND key = ?")
+        .get(user, turn, table);
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'spot:table', ?, ?, ?)", [user, turn, table, existing?.value ?? "", beat]);
+    }, "recording table beat on ledger");
+  }
+
+  /** Resolves a beat id to its recorded hour from the turn ledger (`turn_ledger_meta`) or `turn.hoursWindow`; null when unknown. */
+  async beatHour(user: string, chat: string, session: string, turn: string, beat: string): Promise<string | null> {
+    await this.settled();
+    const runs = this.d.runs.ofTurn(user, turn);
+    const under = playedUnder(turn, runs);
+    const row = this.d.db
+      .query<{ value: string }, [string, string, string]>("SELECT value FROM turn_ledger_meta WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND kind = 'hour' AND key = ?")
+      .get(user, JSON.stringify(under), beat);
+    if (row !== null && row.value.trim() !== "") return row.value.trim();
+    if (session === "") return null;
+    const scope: Scope & { turn: string } = { user, chat, session, turn };
+    const settings = await turnSettings(this.d.files, scope, this.d.log).catch(() => null);
+    const hoursName = settings?.hoursWindow ?? "sandbox";
+    const view = await this.d.windows().read(scope, hoursName).catch(() => undefined);
+    const found = parseHoursWindow(hoursName, view).find((h) => h.beat === beat);
+    return found?.hour ?? null;
+  }
+
+  /** Whether a running piece or job recorded on the ledger is an off-stage run (`purpose === "offscreen"` / `"offstage"`). */
+  isOffstagePiece(user: string, turn: string | undefined, agent: AgentRef): boolean {
+    if (agent.job !== undefined) {
+      const byJob = this.d.db
+        .query<{ purpose: string | null }, [string, string]>("SELECT purpose FROM turn_ledger_piece WHERE user = ? AND job = ? LIMIT 1")
+        .get(user, agent.job);
+      if (byJob?.purpose === "offscreen" || byJob?.purpose === "offstage") return true;
+    }
+    if (turn !== undefined) {
+      const byAgent = this.d.db
+        .query<{ purpose: string | null }, [string, string, string]>("SELECT purpose FROM turn_ledger_piece WHERE user = ? AND turn = ? AND agent = ? ORDER BY started DESC LIMIT 1")
+        .get(user, turn, agent.id);
+      if (byAgent?.purpose === "offscreen" || byAgent?.purpose === "offstage") return true;
+    }
+    return false;
   }
 
   /** Seam for 4.73: records what the understudy played for the user's character in a reply part. */
@@ -1416,6 +1481,12 @@ export class TurnLedgerStore {
             [user, turn, chat, item.item, item.lane, item.person, at],
           );
         }
+        // Task 4.65 (f): any trial of a turn still open when its reply is released is dropped automatically.
+        const under = playedUnder(turn, this.d.runs.ofTurn(user, turn));
+        db.run(
+          "UPDATE trial SET status = 'dropped', updated = ? WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND status = 'open'",
+          [at, user, JSON.stringify(under)],
+        );
       }, "recording released reply and owed items on ledger");
     });
   }
@@ -1731,6 +1802,17 @@ export class TurnLedgerStore {
     // Promises read dynamically from the record (never held in ledger).
     const promises = (this.d.readPromises ?? ((uu, cc, tt) => promisesOfTurn(this.d.store, uu, cc, tt)))(user, chat, turn);
 
+    // Named trials of the turn (open, kept, or dropped), with their recorded draws (`4.01-means.md` §4.1, task 4.65 (f)).
+    const trials: LedgerTrial[] = u.trials.allOfTurns(under).map((t) => ({
+      name: t.name,
+      who: t.who,
+      status: t.status,
+      at: t.atLabel,
+      for: t.purpose,
+      table: t.isTable,
+      draws: t.draws,
+    }));
+
     const releasedAt = header?.released_at ?? latest?.released ?? null;
     const anyOpen = owed.some((o) => o.status !== "closed");
     // Task 4.56 (d): `open` until reply released, `replied` while anything is owed, `settled` when nothing is owed.
@@ -1755,6 +1837,7 @@ export class TurnLedgerStore {
       spots,
       owed,
       promises,
+      trials,
     };
   }
 

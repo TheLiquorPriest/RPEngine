@@ -66,12 +66,13 @@ export const WORLD_QUERY: ToolSpec = {
   family: "state",
   tier: "read",
   replay: "safe",
-  properties: { at: TEXT, depth: { anyOf: [{ type: "integer", minimum: 0 }, oneOf(["full"])] }, due: TEXT, map: YES_NO, part: oneOf(PLACE_FACT_PARTS), how: oneOf(WORLD_HOWS), ...QUESTION },
+  properties: { at: TEXT, depth: { anyOf: [{ type: "integer", minimum: 0 }, oneOf(["full"])] }, due: TEXT, map: YES_NO, part: oneOf(PLACE_FACT_PARTS), how: oneOf(WORLD_HOWS), trial: TEXT, ...QUESTION },
   required: ["at"],
   example: { at: "thornbury", depth: 2, due: "six hours" },
   async run(args, call) {
     const reply = call.reply();
-    const reading = readingOr(call, reply);
+    const trial = typeof args.trial === "string" && args.trial.trim() !== "" ? args.trial.trim() : undefined;
+    const reading = readingOr(trial !== undefined ? { ...call, trial } : call, reply);
     if (reading === null) return reply;
     // Every action the world plays, the packs' (the tabletop rules' only while they are on in this chat) and its own, by id: what `act` carries out and `checks_odds` reads.
     if (args.at === RULESET_POINT) return reply.data({ ruleset: rulesetData(reading.doc, [...offeredActions(reading.registry, reading.ctx).keys()].sort()) });

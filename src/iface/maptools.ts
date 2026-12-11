@@ -75,7 +75,8 @@ function mapTool(spec: ToolSpec): ToolSpec {
     ...spec,
     async run(args, call) {
       const wording = await mapWording(call.deps.files);
-      const mapped: Call = { ...call, lines: wording.lines, reply: () => new Reply(wording.lines) };
+      const lines = wording.lines.withFallback(call.lines);
+      const mapped: Call = { ...call, lines, reply: () => new Reply(lines) };
       WORDING.set(mapped, wording);
       return spec.run(args, mapped);
     },

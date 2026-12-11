@@ -12,5 +12,6 @@ arguments:
   source: "Where it comes from: from is prose, lore, author, gm, character, player, default or invented; lore, message and roll cite an entry, a message or a roll by id; an invention cites its gap_check and consent."
   precision: "How exact: exact, approximate, vague or unknown."
   standing: "How it stands: established, proposed or assumed."
+  trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."
 ---
 Opens a loan, a credit card or a line of credit for someone, with its debt, its payments and its term. What the call names is recorded as named; what it leaves out the world's tables fill in, recorded as assumed. Credit the world's lending rules would turn down is recorded all the same, and the answer says so. The answer says what changed; given as a receipt, it leaves how the borrower's accounts now stand to the file it names.

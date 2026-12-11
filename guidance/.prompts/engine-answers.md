@@ -346,3 +346,15 @@ fact_part_place: Operation {{n}} ({{op}}): a part names where in a place's recor
 part_needs_place: world_query reads a part of a place's record, and {{at}} is not a place. Leave the part out, or ask at a place for one of: {{choices}}.
 wants_stage_list: a list of stage ids, or all, none, or default
 wants_stage: an object with the stage's id in `stage`, and its `label`, `condition` and where it stands in `after`
+trial_dry: Operation {{n}} ({{op}}) was tried and nothing was kept. This is what it would do:
+trial_opened: The trial {{name}} is open, on the turn's staged state as it stands now{{#hour}}, at {{hour}}{{/hour}}. A call made with trial "{{name}}" is made in it and stands on the calls before it; a read made with it reads it.
+trial_in: Operation {{n}} ({{op}}) was made in the trial {{name}}. Nothing of it is staged until the trial is kept.
+trial_kept: The trial {{name}} is kept: {{count}} {{#one}}change is{{/one}}{{^one}}changes are{{/one}} staged with the turn, each with exactly what it drew.{{#clock}} The clock is not among them: time counted at a table is that table's own.{{/clock}}
+trial_kept_until: The trial {{name}} is kept up to {{until}}: {{count}} {{#one}}change is{{/one}}{{^one}}changes are{{/one}} staged, with exactly what each drew, and the turn's clock stands at {{clock}}. What it holds past that stays in the trial for the next keep.
+trial_kept_over: Kept over a value the staged state had changed since the trial was opened: {{what}} was {{staged}} there and is {{kept}} now.
+trial_rest_dropped: What the trial {{name}} held past {{until}} was dropped: {{why}}. Try the rest again from the world as it now stands.
+trial_dropped: The trial {{name}} is dropped. Nothing of it was kept.
+trial_none: You have no trial named {{name}}.{{#trials}} Yours are: {{trials}}.{{/trials}}
+trial_list: Your trials: {{trials}}.
+trial_list_none: You have no trial open.
+trial_item: {{name}}{{#hour}}, at {{hour}}{{/hour}}, {{count}} {{#one}}change{{/one}}{{^one}}changes{{/one}}{{#for}}, for {{for}}{{/for}}

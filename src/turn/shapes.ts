@@ -592,9 +592,29 @@ const ledgerPromise = shape.named(
   shape.object({ ref: T, name: T, kind: T, settled: nullable(T), owed: shape.list(T), delivered: shape.yesNo() }),
 );
 
+const ledgerTrialDraw = shape.named(
+  "LedgerTrialDraw",
+  "One draw or chance outcome recorded inside a turn's trial, kept on the ledger whether the trial was kept or dropped.",
+  shape.object({ op: T, what: T, result: T, at: opt(T) }),
+);
+
+const ledgerTrial = shape.named(
+  "LedgerTrial",
+  "One named trial opened during a turn, with its owner, status (open, kept, or dropped), starting hour, purpose, whether it belongs to a table, and what it drew.",
+  shape.object({
+    name: T,
+    who: T,
+    status: shape.oneOf("open", "kept", "dropped"),
+    at: nullable(T),
+    for: nullable(T),
+    table: shape.yesNo(),
+    draws: shape.list(ledgerTrialDraw),
+  }),
+);
+
 export const turnLedgerReply = shape.named(
   "TurnLedgerReply",
-  "One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, reply parts, hours, spots, owed items, and promises read from the record.",
+  "One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, reply parts, hours, spots, owed items, promises read from the record, and named trials.",
   shape.object({
     turn: shape.turnId(),
     chat: T,
@@ -610,6 +630,7 @@ export const turnLedgerReply = shape.named(
     spots: shape.list(ledgerSpot),
     owed: shape.list(ledgerOwedItem),
     promises: shape.list(ledgerPromise),
+    trials: shape.list(ledgerTrial),
   }),
 );
 type TurnLedgerMirrored = Holds<Mutually<Infer<typeof turnLedgerReply>, TurnLedger>>;

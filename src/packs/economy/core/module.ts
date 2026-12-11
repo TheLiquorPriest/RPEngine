@@ -16,9 +16,10 @@ import type { LedgerEvent, PostingLine } from "../../../shared/ledger";
 import type { AccountClass, AlertLine, ClassTraits, CreditApplication, FilingStatus, FinanceFeature, FinanceView, Flow, FlowSchedule, FlowSplit, MoneySummary, Owner, PartyKind, ResolvedProduct, TxnKind, UpcomingLine, WorthLine } from "../../../shared/finance";
 import type { RevenueStreamView } from "../../../shared/revenue";
 import type { FieldDef } from "../../../shared/world";
-import type { CoreRegistry, ReadContext, Rejection } from "../../../engine/registry";
+import type { CoreRegistry, ReadContext, Rejection, SlotInfo } from "../../../engine/registry";
 import type { WorldState } from "../../../engine/state";
 import type { Rng } from "../../../engine/rng";
+import type { CycleTask } from "./cycle";
 
 /** One occurrence's money, as a module's amount provider gives it. */
 export interface FlowPosting {
@@ -100,6 +101,9 @@ export type ViewSection = (ctx: ReadContext, party: EntityId, view: Readonly<Fin
 
 /** Sentences a module adds to a character's money summary (their job, their business, their investments). */
 export type SummarySource = (ctx: ReadContext, who: EntityId) => string[];
+
+/** Scheduled money-engine tasks a module contributes at their own instants (sorted by `at` inside `moneyStep`). */
+export type TaskSource = (slot: SlotInfo, ctx: ReadContext) => CycleTask[];
 
 /** A payment between parties (or a party and the outside), paid the way the foundation pays everything. */
 export interface Payment {
@@ -204,7 +208,7 @@ export interface FinanceApi {
   post(ctx: ReadContext, lines: PostingLine[], meta: PostMeta): LedgerEvent[] | Rejection;
   /** A payday, bill or decline note: a signal for the POV, a secret note in anyone else's record. */
   /** A signal for `who` worded by the line `line` of the history lines, filled with `fields`; none where the line is not said. */
-  note(ctx: ReadContext, who: EntityId, cls: "bill" | "decline", line: string, fields: LineFields): LedgerEvent[];
+  note(ctx: ReadContext, who: EntityId, cls: "bill" | "decline", line: string, fields: LineFields, at?: number): LedgerEvent[];
   money(ctx: ReadContext, cents: number): string;
   /** Splits an amount: fixed amounts first, then percentages of the rest; what's left to `rest`. */
   split(cents: number, splits: readonly FlowSplit[], rest: string): { to: string; cents: number }[];
@@ -241,6 +245,7 @@ export interface FinanceRegistry {
   sale(hook: SaleHook): void;
   view(section: ViewSection): void;
   summary(source: SummarySource): void;
+  tasks(source: TaskSource): void;
 }
 
 export type FinanceModule = (r: FinanceRegistry) => void;
@@ -254,6 +259,7 @@ export interface FinanceHooks {
   sales: SaleHook[];
   views: ViewSection[];
   summaries: SummarySource[];
+  tasks?: TaskSource[];
 }
 
 /** The kinds the foundation registers, whose fields modules may add to. */

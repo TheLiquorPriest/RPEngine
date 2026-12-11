@@ -97,7 +97,7 @@ export function standingRun(reg: Registry, w: Working, asked: number, opts: Stan
     const info: SlotInfo = { start: piece.start, end: piece.end, index: piece.index, povRoutine: false, run: { from, to } };
     for (const def of processes) {
       if (rulesetFloor(w.world, def.domain, w.state.realism.levels[def.domain] ?? 0) < def.minLevel) continue;
-      w.applyAll(def.step(info, w.ctx, rngFactory(hashParts(opts.runSeed, "standing", String(piece.start)), def.id, piece.index)));
+      w.applyAll(def.step(info, w.ctx, rngFactory(hashParts(opts.runSeed, "standing"), def.id, piece.index)));
     }
     // The cap holds for the whole run, as a slot's does in `advance`: the first piece always runs, and one that takes the run over goes back.
     // What it counts is what the records did, not the clock's steps.

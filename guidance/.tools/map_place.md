@@ -20,5 +20,6 @@ arguments:
   source: "Where it comes from: from is prose, lore, author, gm, character, player, default or invented; lore, message and roll cite an entry, a message or a roll by id; an invention cites its gap_check and consent."
   precision: "How exact: exact, approximate, vague or unknown."
   standing: "How it stands: established, proposed or assumed."
+  trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."
 ---
 Puts people and things on a place's map of squares, many in one call: each on a square, beside someone, in a zone, on a thing, or off the map, with one of square, near, zone, on or lift; and gives a thing its footprint and what it blocks. Someone at another place is brought to this one first. Each is recorded as a change of position, applied as given, with a report of what does not add up: a square in a wall, over something that blocks, no way there, a room with no free square. A square you did not give, beside someone or in a zone, is recorded as assumed. Where the place has no map, a zone or words stay as where someone is; only a square that does not exist is refused, and the answer says what does. The answer says where each now stands.

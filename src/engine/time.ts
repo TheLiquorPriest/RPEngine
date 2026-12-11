@@ -527,6 +527,14 @@ function shownDate(cal: Calendar, said: string): { dayIndex: number; minute: num
   return { dayIndex: abs - cal.epochAbs, minute };
 }
 
+/** A clock reading parsed from the engine's shown format (`formatClock` / `formatDay`, e.g. `"Fri 16 Oct 2026, 7:00 AM"`), in world minutes; null when `said` is not one. */
+export function shownClock(cal: Calendar, said: string, offsetAt: (clock: number) => number = () => 0): number | null {
+  const shown = shownDate(cal, said);
+  if (shown === null) return null;
+  const reading = clockPlus(clockAt(cal, shown.dayIndex, 0), shown.minute);
+  return reading - offsetAt(reading);
+}
+
 /** The start of a part of the world's day named by its id or label, exactly; null for any other words. */
 function dayPartStart(cal: Calendar, words: string): number | null {
   const part = cal.dayParts.find((p) => plain(p.id) === words || plain(p.label) === words);

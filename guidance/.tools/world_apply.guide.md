@@ -14,9 +14,11 @@ act applies the outcome's effects as the action defines them, sets the activity 
 ## Every operation
 
 - `operations`: The operations, applied in order. A later one may name what an earlier one made.
-- `source`: Where it comes from (horizon takes none). lore, message and roll cite an entry, message or roll by id; an invention cites its gap_check and consent.
+- `source`: Where it comes from (horizon takes none). lore, message and roll cite an entry, message or roll by id.
 - `precision`: How exact what you write is: exact, approximate, vague or unknown.
 - `standing`: How sure what you write is: established, proposed or assumed.
+- `near`: true, on an operation that makes something (spawn, place, stage, promise, fact, quest): it makes nothing, and answers what already stands near the name and kind given, in the world's records, the lore, the story's record and the chat, and what those say that bears on it without naming it. Without it the thing is made, and the answer carries the same list; where a thing was made that already stood, the answer names the call that makes the two one, or takes the new one away.
+- `trial` (beside `operations`, for the whole call): true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before; the tool trial keeps it or drops it.
 
 A scene set from nothing in one call (an island, a kitchen on it, two people there, a lamp):
 
@@ -38,7 +40,7 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 - `to`: the place.
 - `with`: others who go along.
 - `square`: the square on the map, [column, row] from 1 at the top left as the map prints it.
-- `near`: who or what to stand beside on the map.
+- `beside`: who or what to stand beside on the map.
 - `zone`: a zone of the place's map.
 - `why`: the reason, kept with the change.
 
@@ -53,12 +55,14 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 - `on`: what it is set on, a table or shelf.
 - `by`: who picks it up.
 - `square`: the square on the map, [column, row] from 1 at the top left as the map prints it.
-- `near`: who or what to stand beside on the map.
+- `beside`: who or what to stand beside on the map.
 - `zone`: a zone of the place's map.
 - `why`: the reason, kept with the change.
 - `name`: the name of the place made.
 - `kind`: making a place: place (a place of this world's own, inside another or in none; needs only its name), or room, spot or venue (made in play inside a place, which at gives).
 - `in`: making a place: the place it is inside, as at.
+- `way`: making a place along a way: the way, by its name. The place lies in the region the way crosses and is joined to the way; given no name, it is named by the way's two ends.
+- `along`: with way: how far along it, as a share of its length (0.4) or a distance from one end (12 km from Thornbury).
 - `sources`: the lore entries the place comes from, each an entry id or {entry, aspect}, the aspect of the place it defines (its layout, its history).
 - `description`: what the place is and looks like, its base; the same as base.
 - `base`: what the place is and looks like, its base, written in the same call it is made in and drawn against the entries in sources. Lore stays the authority for what it defines: a base older than an entry bound to the place is marked so.
@@ -117,6 +121,8 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 - `method`: cash, card, credit, debit, charge, checking, savings, account, or the payer's own account or card by id or exact name.
 - `world_terms`: true to add the economy's own sums, as assumed changes.
 
+The first line of a payment's answer names the account it drew on and whose it is. Where that is another party's account, the line says so, with the call that moves the charge to the account it belongs on (money_move). To see what a payment would draw on before it is made, try it (`trial`).
+
 ```json
 {"op": "pay", "who": "wren", "to": "bram", "amount": 3, "for": "a room for the night", "goods": "Cask of cider", "reason": "purchase", "source": {"from": "prose", "message": "m-0018"}}
 ```
@@ -129,6 +135,7 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 - `for`: how long, in words.
 - `until`: until when: YYYY-MM-DD HH:MM, a time of day (22:00, noon), or words (two days).
 - `at`: the scene it passes at: a place, or someone or something there; left out, where the point of view is.
+- `beat`: the beat of the outline this brings the clock to, by its id. It is kept, so that each beat's hour is found.
 - `target`: where a skip of time the player asked for from a sheet goes, as it was pressed: {"type": "day_part", "dayPart": the part's id}, {"type": "shift"} (their next shift), {"type": "commitment"}, {"type": "arrival"} (the end of the trip they are on), {"type": "interrupt"} (to the first time something the player set to stop a skip comes due, by their own settings or by interrupts; where nothing does within the next week the clock stands and the answer says so), {"type": "at", "at": a clock reading}, or {"type": "duration", "minutes": n}.
 - `routine`: false when the player holds their character where the story has them over a skip they asked for, so where their own routine would put them is not listed; true, it is. Left out on an operation whose source is the player, the press of a skip the turn was told decides it; else it is listed.
 - `interrupts`: what the player set to stop a skip they asked for, as class: stop, note or ignore (an object, empty for none changed from their own settings). Given, the clock stops where the first thing of a class set to stop falls due, and what a class set to ignore is not listed. Left out on an operation whose source is the player, what the press of a skip the turn was told set is read; else no setting of theirs is applied.
@@ -191,7 +198,7 @@ A quest the world defines takes only its stages, show and close: what else you s
 
 ### relate (how someone regards another)
 
-This is the world's own regard, which its rules read for the people it moves by them: who calls on whom, an invitation, a favour. How someone the cast holds with a session of their own feels about a person is theirs to say, in their relationship; `cast_query` (part `relationships`) reads it, and it is not moved from here. Nothing copies one into the other.
+This is the world's own regard, which its rules read for the people it moves by them: who calls on whom, an invitation, a favor. How someone the cast holds with a session of their own feels about a person is theirs to say, in their relationship; `cast_query` (part `relationships`) reads it, and it is not moved from here. Nothing copies one into the other.
 
 - `who`: whose regard changes.
 - `to`: whom they regard.
@@ -222,6 +229,47 @@ This is the world's own regard, which its rules read for the people it moves by 
 
 ```json
 {"op": "spawn", "name": "Gate guard", "bestiary": "town_guard", "at": "market_square", "source": {"from": "default"}, "standing": "assumed"}
+```
+
+### stage (a moment's place, built whole)
+
+- `beat` or `table`: what it is for: a beat of the outline by its id, or a table by the name of its window. It is kept, so that the place of each beat and table is found.
+- `in`: the place it lies inside. Or `way` and `along`: a way by its name, and how far along it. Or `vehicle`: a vehicle, for its inside.
+- `name`: its name.
+- `kind`: room, spot, venue, or place.
+- `size`: its grid: [width, height] in squares, or small, medium or large.
+- `ways`: its ways in and out, each {to, minutes}: the place it leads to, and its minutes where the world's tables do not give them.
+- `features`: its fixtures, each {name, square} or {name, zone}, with size in squares where it is more than one.
+- `present`: who and what is there, each {who} or {what} with where: `square`, `beside` someone, `zone`, or `on` a thing. Give it only for a moment at the hour the clock stands at.
+- `sources`: what of the lore and the story it is made from: entry ids, each alone or as {entry, aspect}.
+- `base`: what the place is and looks like, in words.
+
+It uses the place where one of that name and kind already stands there, and otherwise makes it; lays its grid; joins it by a way where none joins it; puts it on the world's map where the place it lies in is drawn on one; and puts on the grid those given as present. Whatever of a whole place it was not given, it does not make up: it marks that promised, and the answer says what. Given only a name, a kind and where it lies, it makes the place and promises the rest. With `near` it makes nothing and answers what stands near and what bears on it.
+
+```json
+{"op": "stage", "table": "play/diner", "way": "The Far Road", "along": 0.4, "name": "Marta's", "kind": "venue", "size": "medium", "ways": [{"to": "The Far Road"}], "features": [{"name": "counter", "zone": "north wall"}, {"name": "booths", "zone": "windows"}], "present": [{"who": "Bram", "zone": "booths"}, {"who": "Odile", "beside": "Bram"}], "sources": ["e-41"], "source": {"from": "lore", "entry": "e-41"}}
+```
+
+### promise (something owed to the world, standing in its place until it is built)
+
+- `things`: what is promised, each {name, kind, in} (or `way` and `along`, for a place on a way), with `settled`: what is already settled of it, in words: what the outline and the play said of it, and what of the lore it is to be made from.
+- `for`: the beat or the table it was made for.
+
+Where the thing has no record yet, its bare record is made (its name, its kind, where it lies), so that every read finds it by name; the mark says what of a whole thing of its kind is still owed. A Promise is a change of the world's record like any other: it is staged with its turn, and goes with a swipe of it. Called again for a thing already promised, it adds to what is settled.
+
+```json
+{"op": "promise", "for": "b-04", "things": [{"name": "the tollhouse at Kessel ford", "kind": "place", "way": "The Far Road", "along": 0.7, "settled": "A stone tollhouse, shut since the bridge went up; the lore's entry on the ford says the keeper's family still lives beside it."}], "source": {"from": "author"}}
+```
+
+### deliver (what was promised, built in full)
+
+- `name`: the promised thing, by name or id.
+- For a place: what stage takes (`size`, `ways`, `features`, `present`, `sources`, `base`). For a person or a thing: its `fields`, and where it is (`at`, `in`, `on`), as spawn takes them.
+
+It builds the thing to the world's standard for its kind, from what is settled in its Promise and what you give, and takes the mark away: a place with its way, its grid and its fixtures; a person with their record, where they are, their money and what they carry; a thing with its record, its owner and where it is. Nothing is built against what is settled; the answer names anything settled that could not be kept. It puts on a grid whoever the world holds in that place now. Those who have moved on are not moved: where each stood in the told moment is recorded on the place, with its hour.
+
+```json
+{"op": "deliver", "name": "the tollhouse at Kessel ford", "size": [8, 6], "ways": [{"to": "The Far Road"}], "features": [{"name": "toll bar", "square": [4, 1]}, {"name": "stove", "square": [7, 5]}], "sources": ["e-58"], "source": {"from": "lore", "entry": "e-58"}}
 ```
 
 ### horizon (what the next turn needs)

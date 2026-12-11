@@ -2188,6 +2188,25 @@ export interface LedgerSpot {
   beat: string | null;
 }
 
+/** One named trial opened during a turn, with its owner, status (open, kept, or dropped), starting hour, purpose, whether it belongs to a table, and what it drew. */
+export interface LedgerTrial {
+  name: string;
+  who: string;
+  status: "open" | "kept" | "dropped";
+  at: string | null;
+  for: string | null;
+  table: boolean;
+  draws: LedgerTrialDraw[];
+}
+
+/** One draw or chance outcome recorded inside a turn's trial, kept on the ledger whether the trial was kept or dropped. */
+export interface LedgerTrialDraw {
+  op: string;
+  what: string;
+  result: string;
+  at?: string;
+}
+
 /** A turn's lifecycle state on its ledger: open until its reply is released, replied while anything is owed, settled when nothing is owed. */
 export type LedgerTurnState = "open" | "replied" | "settled";
 
@@ -5246,7 +5265,7 @@ export type TurnId = string;
 /** What a generation asks for. */
 export type TurnKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate";
 
-/** One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, reply parts, hours, spots, owed items, and promises read from the record. */
+/** One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, reply parts, hours, spots, owed items, promises read from the record, and named trials. */
 export interface TurnLedgerReply {
   turn: TurnId;
   chat: string;
@@ -5262,6 +5281,7 @@ export interface TurnLedgerReply {
   spots: LedgerSpot[];
   owed: LedgerOwedItem[];
   promises: LedgerPromise[];
+  trials: LedgerTrial[];
 }
 
 /** Whether a turn runs now, and whether his pause holds its run. */

@@ -21,8 +21,8 @@ import { applyItemOp } from "../../engine/thing-ops";
 import type { Lane, StoreState } from "../../store/types";
 import { readOperation, runOperations } from "../apply";
 import { readingOr } from "../fixed";
-import type { Call, Reply, ToolSpec } from "../kit";
-import { find, isUnread, itemOptions, minorUnits, missed, missedData, named, type OpContext, severalText, tellUnread, type Unread } from "../ops";
+import { type Call, type Reply, type ToolSpec, TRIAL_WRITE_ARG } from "../kit";
+import { find, isUnread, itemOptions, minorUnits, missed, missedData, named, type OpContext, severalText, tellUnread, type Unread, WRITE_OPS_BY_NAME } from "../ops";
 import { openAuthored } from "../ops-values";
 import type { Found, Reading, Want } from "../reading";
 import { PROVENANCE_PROPERTIES } from "../source";
@@ -59,23 +59,26 @@ export interface ReadDef {
   read(r: Reading, args: JsonObject, reply: Reply, call: Call): Unread | undefined;
 }
 
-/** A write as RPH holds it: its arguments with the three of provenance, run as a call of one operation. */
+/** A write as RPH holds it: its arguments with the three of provenance and `trial`, run as a call of one operation. */
 export function writeTool(def: WriteDef): ToolSpec {
   const op = { name: def.name, lane: def.lane, needs: def.required, takes: Object.keys(def.properties), example: def.example, run: def.run, ...(def.provenance === false ? { provenance: false as const } : {}) };
+  WRITE_OPS_BY_NAME.set(def.name, op);
   return {
     name: def.name,
     family: def.family,
     tier: "write",
     lane: def.lane,
     right: def.right ?? "records.world",
-    properties: def.provenance === false ? def.properties : { ...def.properties, ...PROVENANCE_PROPERTIES },
+    properties: def.provenance === false ? def.properties : { ...def.properties, ...PROVENANCE_PROPERTIES, trial: TRIAL_WRITE_ARG },
     required: def.required,
     example: def.example,
     async run(args, call) {
-      const read = readOperation(1, op, args, call);
+      const { trial: rawTrial, ...rest } = args;
+      const trial = def.provenance !== false && (rawTrial === true || (typeof rawTrial === "string" && rawTrial.trim() !== "")) ? (typeof rawTrial === "string" ? rawTrial.trim() : true) : undefined;
+      const read = readOperation(1, op, rest, call);
       if ("line" in read) return call.reply().line(read.line, read.fields).line("nothing_recorded", {}).fail();
       // The tool names its lane, so RPH's gate has asked the player about this very call before it ran: asking here would ask twice.
-      return runOperations(call, [read]);
+      return runOperations({ ...call, ...(trial !== undefined ? { trial } : {}), rawArgs: rest }, [read]);
     },
   };
 }

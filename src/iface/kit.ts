@@ -228,6 +228,16 @@ export interface EngineDeps {
   now?: () => number;
   /** The world's person the cast binds the character an agent plays to, by its id, for the realities that agent may reach (`reachable`). Absent: none is bound. */
   person?: BoundPerson;
+  /** Whether `name` is an open shared window of the turn (marks a trial opened under that name as a table's trial). */
+  isSharedWindow?: (scope: Scope, name: string) => Promise<boolean> | boolean;
+  /** Resolves a beat id (e.g. `b02`) to its recorded hour string on the turn ledger or hours window; null when unknown. */
+  beatHour?: (scope: Scope & { turn: string }, beat: string) => Promise<string | null> | string | null;
+  /** Records a beat's hour on the turn ledger when `pass_time` or `trial` `keep` reaches it (`TurnLedgerStore.setBeatHour`). */
+  recordBeatHour?: (user: string, turn: string, beat: string, hour: string) => Promise<void> | void;
+  /** Records a table's beat association on the turn ledger when a table trial opens (`TurnLedgerStore.setTableBeat`). */
+  recordTableBeat?: (user: string, turn: string, table: string, beat: string) => Promise<void> | void;
+  /** Whether the calling run/job is off stage (`for: "offscreen"` / `"offstage"`), which opens no trial and never passes the clock. */
+  isOffstage?: (info: { user: string; chat: string; turn?: string; job?: string; agent: AgentRef }) => Promise<boolean> | boolean;
 }
 
 // ---------------------------------------------------------------- answers
@@ -390,6 +400,8 @@ export interface AreaCall {
   permissions?: Readonly<Record<string, CallPermission>>;
   /** For a tool that declares `right`: the caller's resolved state of that right in `permissions.yml` (`ToolCtx.right`). */
   right?: string;
+  /** The shared window whose line woke this piece of work (`ToolCtx.wakingWindow`); reads automatically read an open table trial of this name. */
+  wakingWindow?: string;
   reply(): Reply;
 }
 
@@ -404,6 +416,10 @@ export interface Call extends AreaCall {
    * scene's, read and written as before realities.
    */
   reality?: RealityId;
+  /** `true` for a dry-run trial, or a trial name for reading/writing inside a named trial (4.65). */
+  trial?: boolean | string;
+  /** The raw tool arguments (without `trial`), preserved when recording a call into a named trial so `keep` with `until` can re-run it. */
+  rawArgs?: JsonObject;
 }
 
 /** The words every answer is given in, read once for the list of tools: the answers' lines and the tree's part. */
@@ -578,7 +594,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
             const { scope } = ctx;
             if (scope.chat === undefined) return [];
             const worded = area.linesAs === undefined ? area.lines : await area.linesAs(ctx.agent.definition);
-            const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: worded, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), reply: () => new Reply(worded) });
+            const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: worded, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(worded) });
             try {
               return await spec.lanes!(all, call);
             } catch (error) {
@@ -607,7 +623,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       // Each line the call says is told to the chat's keeper as the answers part's last use there, once the call is over.
       const use = lastUse(worded, area.lastUse, scope, area.part);
       const lines = use.lines;
-      const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), reply: () => new Reply(lines) });
+      const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
       try {
         let reply: Reply;
         try {
@@ -657,6 +673,7 @@ export const WHOLE: JsonObject = { type: "integer" };
 export const YES_NO: JsonObject = { type: "boolean" };
 export const TEXTS: JsonObject = { type: "array", items: { type: "string" } };
 export const OBJECT: JsonObject = { type: "object" };
+export const TRIAL_WRITE_ARG: JsonObject = { anyOf: [{ type: "boolean" }, { type: "string", minLength: 1 }] };
 
 export function oneOf(values: readonly string[]): JsonObject {
   return { type: "string", enum: [...values] };
