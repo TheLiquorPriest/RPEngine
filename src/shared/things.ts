@@ -276,14 +276,18 @@ export function isRest(v: unknown): v is Rest {
   return v === "owner" || isSpot(v);
 }
 
-/** A made vehicle's details from outside data (its make, model, year, colour, plate, …, its specs): each key it gives as its type is, the rest left out; null when it isn't an object. */
+/** A made vehicle's details from outside data (its make, model, year, color, plate, tires, fluids, …, its specs & service): each key it gives as its type is, the rest left out; null when it isn't an object. */
 export function vehicleDetailsOf(v: unknown): VehicleDetails | null {
   if (!isRecord(v)) return null;
-  const out: Record<string, string | number> = {};
+  const out: Record<string, string | number | string[]> = {};
   for (const key of VEHICLE_DETAIL_KEYS) {
-    const value = v[key];
-    const words = key === "make" || key === "model" || key === "colour" || key === "plate";
+    const value = key === "color" ? (v.color ?? v.colour) : v[key];
+    const words = key === "make" || key === "model" || key === "color" || key === "plate" || key === "tires" || key === "fluids";
     if (words ? typeof value === "string" && value.trim() !== "" : finite(value)) out[key] = words ? (value as string).trim() : (value as number);
+  }
+  if (Array.isArray(v.service)) {
+    const entries = v.service.map((s) => (typeof s === "string" ? s.trim() : "")).filter((s) => s !== "");
+    if (entries.length > 0) out.service = entries;
   }
   const specs = vehicleSpecsOf(v.specs);
   return specs !== null && specs.length > 0 ? { ...(out as VehicleDetails), specs } : (out as VehicleDetails);

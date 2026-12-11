@@ -114,30 +114,30 @@ describe("a receipt", () => {
     for (const sent of [MOOD, BOOTS]) expect(file).toContain(sent);
     expect(said.length).toBeLessThan((file?.length ?? 0) / 3);
 
-    // What the Turn page shows of the call keeps its shape, and gains where the whole is.
-    expect(receipt.details).toEqual({ changes: [1, 2, 3, 4, 5, 6, 7], parts: ["data", "line"], receipt: { path: `${KEPT}call-1.md`, chars: file?.length ?? 0 } });
+    // What the Turn page shows of the call keeps its shape, and gains where the whole is (with `paid_from` on line 1 from `pay`).
+    expect(receipt.details).toEqual({ changes: [1, 2, 3, 4, 5, 6, 7], parts: ["line", "data", "line"], receipt: { path: `${KEPT}call-1.md`, chars: file?.length ?? 0 } });
     // The answer itself names the file that holds it whole, for the harness: it keeps no second copy, and a later turn that carries the answer names the file.
     expect(receipt.kept).toBe(`${KEPT}call-1.md`);
     expect(warned).toEqual([]);
   });
 
   test("past its size keeps its report lines whole, and says how many ids it left to the file", async () => {
-    // Room for the two reports and the first two operations: the other two, and the three things that changed, are the file's.
-    const receipt = await call(await rig({ receipts: keeper(360) }), "world_apply", CALL, "call-2");
+    // Room for the `paid_from` line, the two reports and the first two operations: the other two, and the three things that changed, are the file's.
+    const receipt = await call(await rig({ receipts: keeper(460) }), "world_apply", CALL, "call-2");
     wordsFromFiles(receipt);
     expect(receipt.reports).toEqual(REPORTS);
     expect(dataOf(receipt)).toEqual({ operations: [{ n: 1, op: "set", applied: true, changes: [1] }, { n: 2, op: "fact", applied: true, fact: expect.stringMatching(/^f-/), changes: [2] }] });
-    expect(texts(receipt).slice(1)).toEqual([
+    expect(texts(receipt).slice(2)).toEqual([
       "5 of the 7 ids world_apply wrote under are left out of this receipt, to hold it to its size; the file lists them all.",
       expect.stringContaining(`is in ${KEPT}call-2.md`),
     ]);
-    expect(receipt.details).toMatchObject({ parts: ["data", "line", "line"], receipt: { path: `${KEPT}call-2.md`, left: 5 } });
-    expect((JSON.parse((await fileRead("call-2"))?.split("\n")[0] ?? "{}") as JsonObject).operations).toHaveLength(4);
+    expect(receipt.details).toMatchObject({ parts: ["line", "data", "line", "line"], receipt: { path: `${KEPT}call-2.md`, left: 5 } });
+    expect((JSON.parse((await fileRead("call-2"))?.split("\n")[1] ?? "{}") as JsonObject).operations).toHaveLength(4);
 
     // A size the reports alone pass: no id is listed, and no report is cut.
     const least = await call(await rig({ receipts: keeper(0) }), "world_apply", CALL, "call-3");
     expect(least.reports).toEqual(REPORTS);
-    expect(texts(least)).toEqual(["7 of the 7 ids world_apply wrote under are left out of this receipt, to hold it to its size; the file lists them all.", expect.stringContaining(`is in ${KEPT}call-3.md`)]);
+    expect(texts(least).slice(-2)).toEqual(["7 of the 7 ids world_apply wrote under are left out of this receipt, to hold it to its size; the file lists them all.", expect.stringContaining(`is in ${KEPT}call-3.md`)]);
   });
 
   test("is never made of a failed answer: its lines tell the caller how to mend the call", async () => {
@@ -157,8 +157,8 @@ describe("a receipt", () => {
     expect((data.operations as JsonObject[])[0]).toEqual({ n: 1, op: "set", lane: "engine", applied: true, source: SRC, changes: [1] });
     expect((data.now as JsonObject[]).length).toBeGreaterThan(0);
     expect(wholeText(whole)).toContain(MOOD);
-    expect(texts(whole)).toHaveLength(1);
-    expect(whole.details).toEqual({ changes: [1, 2, 3, 4, 5, 6, 7], parts: ["data"] });
+    expect(texts(whole)).toHaveLength(2);
+    expect(whole.details).toEqual({ changes: [1, 2, 3, 4, 5, 6, 7], parts: ["line", "data"] });
     expect(await fileRead("call-5")).toBeNull();
   });
 

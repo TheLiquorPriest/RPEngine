@@ -358,3 +358,22 @@ trial_none: You have no trial named {{name}}.{{#trials}} Yours are: {{trials}}.{
 trial_list: Your trials: {{trials}}.
 trial_list_none: You have no trial open.
 trial_item: {{name}}{{#hour}}, at {{hour}}{{/hour}}, {{count}} {{#one}}change{{/one}}{{^one}}changes{{/one}}{{#for}}, for {{for}}{{/for}}
+weather_at: {{where}}{{#region}} (the region {{region}}){{/region}}, at {{hour}}: {{state}}{{#temp}}, {{temp}}{{/temp}}{{#light}}; {{light}}{{/light}}.
+weather_pattern: It is held by a pattern{{#by}} set by {{by}}{{/by}}{{#turn}} on turn {{turn}}{{/turn}}: stage {{stage}} of {{stages}}{{#left}}, {{left}} left of this stage{{/left}}{{#until}}, until {{until}}{{/until}}.{{#next}} Next: {{next}}.{{/next}}
+weather_no_pattern: No pattern is held: the weather follows from the days before it, by the season.
+weather_both: {{name}} fits a region and a place. The region {{region}}: {{region_weather}}. The place {{place}}: {{place_weather}}. Say which you mean.
+weather_set: Operation {{n}} ({{op}}): the weather of {{region}} is set: {{pattern}}. It holds until its course ends{{#until}} or {{until}}{{/until}}; the world's own step does not draw over it.
+weather_stage: {{state}}{{#temp}}, {{temp}}{{/temp}}{{#minutes}}, for {{minutes}} minutes{{/minutes}}{{#until}}, until {{until}}{{/until}}
+paid_from: Operation {{n}} ({{op}}): drawn on {{account}}, which is {{whose}}'s.{{#other}} That is not {{payer}}'s own account: world_apply with {{move}} moves the charge to the account it belongs on.{{/other}}
+journal_head: {{whose}}{{#account}}, {{account}}{{/account}}, from {{from}} to {{to}}: {{count}} {{#one}}posting{{/one}}{{^one}}postings{{/one}}.
+journal_item: - {{when}}: {{what}}, {{amount}}, from {{from}} to {{to}} [{{id}}]
+journal_none: {{whose}}{{#account}}, {{account}}{{/account}} has no posting from {{from}} to {{to}}.
+money_moved: The posting {{id}} ({{what}}, {{amount}}) now stands on {{to}}, and no longer on {{from}}. Both accounts show it.
+money_move_none: There is no posting {{id}}.{{#near}} The nearest: {{near}}.{{/near}} Nothing moved.
+order_kept: The order is kept [{{id}}]: {{who}} ordered {{what}} from {{from}}, due {{due}}, {{#paid}}paid now{{/paid}}{{^paid}}owed{{/paid}}. It falls due like anything else; world_apply with {{receive}} receives it and makes or moves the goods.
+order_received: The order {{id}} is received: {{what}} {{#made}}was made{{/made}}{{^made}}was moved{{/made}} and is {{where}}.
+calc_line: {{what}}: {{figure}}
+calc_cannot: {{what}} could not be worked out: {{why}}.
+person_accounts: Their accounts: {{count}}; world_query at {{ref}} opens them.
+goods_words_make: Operation {{n}} ({{op}}): the goods stand only as words on the payment's line: {{goods}} is no recorded thing. world_apply with {{make}} makes it.
+vehicle_tier_more: {{#details}}Its details: world_query at {{ref}} with tier details.{{/details}}{{#full}} Its full specifications and its service history: world_query at {{ref}} with tier full.{{/full}}

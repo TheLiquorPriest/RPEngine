@@ -14,7 +14,7 @@ import { isRecord } from "../shared/json";
 import { prepareBases } from "../places/prepare";
 import { type Lane, PRECISIONS, STANDINGS, type StoreState } from "../store/types";
 import { type Call, NUMBER, OBJECT, oneOf, Reply, TEXT, TEXTS, type ToolSpec, TRIAL_WRITE_ARG, WHOLE, YES_NO } from "./kit";
-import { type OpContext, type OpDef, tellUnread, type Unread } from "./ops";
+import { type OpContext, type OpDef, tellUnread, type Unread, WRITE_OPS_BY_NAME } from "./ops";
 import { ACT_OPS } from "./ops-act";
 import { THING_OPS } from "./ops-things";
 import { TIME_OPS } from "./ops-time";
@@ -38,9 +38,12 @@ export const OPERATIONS: readonly OpDef[] = OPERATION_NAMES.map((name) => {
   return def;
 });
 
+/** Searchable write operations that engine answers (`paid_from`, `order_kept`) also point `world_apply` at. */
+const EXTRA_APPLY_OPS = ["money_move", "order"] as const;
+
 /** The arguments an operation may carry, each once, whichever operations read it: the file says what each is. The operation's name, the lane, and a fact's precision, standing and source are choices. */
 export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
-  op: oneOf(OPERATION_NAMES),
+  op: oneOf([...OPERATION_NAMES, ...EXTRA_APPLY_OPS]),
   who: TEXT,
   what: TEXT,
   to: TEXT,
@@ -62,6 +65,10 @@ export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
   qty: WHOLE,
   reason: TEXT,
   method: TEXT,
+  posting: TEXT,
+  due: TEXT,
+  paid: YES_NO,
+  receive: TEXT,
   minutes: NUMBER,
   seconds: NUMBER,
   rounds: WHOLE,
@@ -260,7 +267,7 @@ export function readCall(args: JsonObject, call: Call, reply: Reply): Asked[] | 
   for (const [i, raw] of list.entries()) {
     const n = i + 1;
     const op = isRecord(raw) ? raw.op : undefined;
-    const def = typeof op === "string" ? BY_NAME.get(op) : undefined;
+    const def = typeof op === "string" ? (BY_NAME.get(op) ?? ((EXTRA_APPLY_OPS as readonly string[]).includes(op) ? WRITE_OPS_BY_NAME.get(op) : undefined)) : undefined;
     if (!isRecord(raw) || def === undefined) {
       reply.line("unreadable_op", { n, field: "op", value: JSON.stringify(op ?? null), choices: textOf(OPERATION_NAMES) });
       bad = true;

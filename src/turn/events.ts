@@ -38,6 +38,9 @@ import { groupJobMembers } from "./group-jobs";
 import { untakenPerceptions } from "../cast/memory";
 import { groupKey } from "../shared/cast-group";
 import { SELF_READ } from "../cast/self-read";
+import { formatMoney } from "../shared/world";
+import { own } from "../engine/pack-kit";
+import { bookFindingsOf } from "../packs/economy/core/journal";
 import { mapView, mapWording, noMapWords, rulesetData, rulesetParts, rulesetPlayed } from "../iface";
 import { LORE_BATCH, LORE_KNOWN, LORE_PLAN, type LoreIndex, type LoreProposals, loreBatchBlock, loreBatchNumber, loreKnownBlock, loreLines, loreNumberedBlock, lorePlanBlock } from "../lore";
 import { type DueSource, type Lane, type Store, type ViewLine, wordLine } from "../store";
@@ -106,7 +109,7 @@ export interface EventsDeps {
 }
 
 /** The turn's own views an agent can be given by name (plan §5.4, §10.4, Appendix C; plan 3.2 §6.6: the scene digest and the ruleset's index; patch 4.01 §1: `turn:start`), but the scene's. */
-const VIEWS = { storyBrief: "story:brief", sceneDigest: "story:scene-digest", due: "world:due", ruleset: "ruleset", rulesetIndex: "ruleset:index", reply: "turn:reply(saved)", result: "turn:result", mapDrawn: DRAWN_MAP, start: TURN_START_VIEW } as const;
+const VIEWS = { storyBrief: "story:brief", sceneDigest: "story:scene-digest", due: "world:due", books: "world:books", ruleset: "ruleset", rulesetIndex: "ruleset:index", reply: "turn:reply(saved)", result: "turn:result", mapDrawn: DRAWN_MAP, start: TURN_START_VIEW } as const;
 
 /** The field a view's layout shows its part for nothing by: set only when an agent is given that view by name with nothing in it. */
 const NONE = "none";
@@ -243,6 +246,23 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
       return await sceneDigestView(r);
     case VIEWS.due:
       return sectionOf(await r.world(r.maps), "due");
+    case VIEWS.books: {
+      const at = worldAt(r.deps, r.scope);
+      if (at === null) return null;
+      const ctx = r.deps.store.env.registry.context(at.doc, at.state.world);
+      const findings = bookFindingsOf(ctx);
+      if (findings.wrongAccountCharges.length === 0 && findings.outsidePayers.length === 0) return "";
+      const nameOf = (id: string): string => own(at.state.world.entities, id)?.name ?? id;
+      const money = (cents: number): string => formatMoney(Math.abs(cents), at.doc.currency);
+      const lines: string[] = [];
+      for (const c of findings.wrongAccountCharges) {
+        lines.push(`- [${c.id}] ${nameOf(c.payer)} paid ${money(c.cents)} (${c.memo || "charge"}) from ${nameOf(c.account)} (${c.owner ? `${nameOf(c.owner)}'s` : "another's"} account) — check with money_move`);
+      }
+      for (const o of findings.outsidePayers) {
+        lines.push(`- ${nameOf(o.party)} paid ${money(o.cents)} (${o.memo || "payment"}) from outside accounts (no accounts kept yet — use fill_in_detail)`);
+      }
+      return lines.join("\n");
+    }
     case VIEWS.ruleset:
       return rulesetView(r.deps, r.scope);
     case VIEWS.rulesetIndex:

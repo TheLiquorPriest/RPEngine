@@ -1311,6 +1311,20 @@ The world's tree for a chat: the level asked for, then each level below it to th
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `POST /api/v1/chats/:chat/world/check-books`
+
+Starts the Clerk job for the World page's Check the books (`for: "books"`, as his own job tied to no turn): goes over each party's postings against what the story told and proposes each correction without posting anything.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | `{ who?: string[]; all?: boolean }` |
+| Reply | [`CheckBooksReply`](#checkbooksreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
 ### `GET /api/v1/chats/:chat/world/kinds/:kind`
 
 A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the scene's reality or one the page looks into, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone (and to which reality, for one away). Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included.
@@ -6600,6 +6614,18 @@ export interface ChatWindowReply {
   uncovered: number;
   /** Messages of the chat RPE hid in Lumiverse past its `history.hide` threshold, wherever they lie; they count among those above whatever the chat's setting on hidden messages. */
   hiddenByRpe: number;
+}
+```
+
+### `CheckBooksReply`
+
+The Clerk job started from the World page's Check the books (`for: "books"`, tied to no turn), the parties checked, and the current book findings (charges drawn on another party's account and parties who paid with no accounts).
+
+```ts
+export interface CheckBooksReply {
+  job: JobRow;
+  parties: string[];
+  findings: { wrongAccountCharges: ({ id: string; account: string; accountName: string; owner: string | null; ownerName: string | null; payer: string; payerName: string; at: number; amount: string; memo: string })[]; outsidePayers: { party: string; partyName: string; at: number; amount: string; memo: string }[] };
 }
 ```
 

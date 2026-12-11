@@ -2,7 +2,7 @@
 // what a turn's time brought due, what no longer applies on another swipe, the world state as the Author is
 // given it, what the world's search finds, what the chat plays by on its own, and the owner's own edit.
 
-import type { ApiRoutes, ChatUpgradeUndone, DueReply, EditOpAsk, FileReply, NotAppliedReply, OwnAnswer, OwnAsk, OwnValues, RulesAnswer, RulesAsk, SystemsReply, TapReply, TurnId, ValueChangeShown, WorldBetweenReply, WorldKindsReply, WorldOverviewReply, WorldReply, WorldSearchReply } from "../../../shared/api";
+import type { ApiRoutes, ChatUpgradeUndone, CheckBooksReply, DueReply, EditOpAsk, FileReply, NotAppliedReply, OwnAnswer, OwnAsk, OwnValues, RulesAnswer, RulesAsk, SystemsReply, TapReply, TurnId, ValueChangeShown, WorldBetweenReply, WorldKindsReply, WorldOverviewReply, WorldReply, WorldSearchReply } from "../../../shared/api";
 import type { RealityOffered } from "../../../frontend/realities";
 import { replyOf, type RpeClient } from "../../client";
 import type { PageOf } from "../../reading";
@@ -154,4 +154,9 @@ export function sendRules(client: Pick<RpeClient, "call">, chat: string, ask: Ru
 /** Takes an Upgrade of this chat back, whole, by the id its answer gave: the chat goes to the revision it came from, and what came with it. */
 export function sendUpgradeUndo(client: Pick<RpeClient, "call">, chat: string, edit: string): Promise<ChatUpgradeUndone> {
   return client.call("POST /api/v1/chats/:chat/upgrade/undo", { chat }, { body: { edit } }).then(replyOf);
+}
+
+/** Starts the Clerk job for the World page's Check the books (`for: "books"`, tied to no turn, 4.74). */
+export function startCheckBooks(client: Pick<RpeClient, "call">, chat: string, ask: { who?: string[]; all?: boolean } = { all: true }): Promise<CheckBooksReply> {
+  return client.call("POST /api/v1/chats/:chat/world/check-books", { chat }, { body: ask }).then(replyOf);
 }

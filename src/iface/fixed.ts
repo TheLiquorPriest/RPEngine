@@ -13,7 +13,12 @@ import { DiceError, parseDice, rollDice } from "../engine/dice";
 import { ENGINE_EVENTS } from "../engine/engine-pack";
 import { offeredActions } from "../engine/offered";
 import { createRng } from "../engine/rng";
-import { kindIs } from "../engine/scope";
+import { formatMoney } from "../shared/world";
+import { own, rowOf, strOf } from "../engine/pack-kit";
+import { kindIs, placeOfEntity } from "../engine/scope";
+import { contentsOf } from "../engine/things";
+import { accountsOf, balance, classOf, holdersOf, statusOf } from "../packs/economy/core/model";
+import { driverOf } from "../packs/vehicles/core";
 import { isOn, rulesOf } from "../packs/d20/core/model";
 import { rollOfName } from "../packs/d20/core/procedures";
 import { WORLD_STATE_DEFAULTS } from "../store/world-state";
@@ -61,12 +66,117 @@ export const RULESET_POINT = "ruleset";
 /** How `world_query` gives a point where no depth is said (plan 3.2 §7.1): by its gist, the point with one line on what is beneath it, or whole, everything beneath it. */
 const WORLD_HOWS = ["gist", "whole"] as const;
 
+/** Detail tiers for querying a vehicle (`world_query` `tier`, 4.74). */
+const VEHICLE_TIERS = ["details", "full"] as const;
+
+/** Formats a vehicle's summary or details tier cleanly for `world_query` (4.74). */
+function queryVehicle(reading: Reading, reply: Reply, at: Found, tier: "summary" | "details" | "full", fullPrinted: string | null): void {
+  const ctx = reading.ctx;
+  const e = own(ctx.state.entities, at.id);
+  if (!e) return;
+  const f = e.fields;
+  const clsId = strOf(f.class);
+  const cls = clsId !== "" ? rowOf(ctx, "vehicles.classes", clsId) : undefined;
+  const clsName = strOf(cls?.name) || clsId || e.kind;
+  const place = placeOfEntity(ctx.state, at.id);
+  const placeName = place ? (own(ctx.world.places, place)?.name ?? place) : null;
+  const ownerId = strOf(f.owner);
+  const ownerName = ownerId !== "" ? reading.nameOf(ownerId) : null;
+  const driverId = driverOf(ctx, at.id);
+  const driverName = driverId !== null ? reading.nameOf(driverId) : null;
+  const status = strOf(f.status) || "runs fine";
+  const runs = status.toLowerCase() !== "broken" && status.toLowerCase() !== "disabled";
+  const fuelPct = typeof f.fuel_pct === "number" ? Math.round(f.fuel_pct) : undefined;
+  const color = strOf(f.color) || strOf(f.colour) || undefined;
+  const tires = f.tires !== undefined && f.tires !== null && f.tires !== "" ? f.tires : undefined;
+  const fluids = f.fluids !== undefined && f.fluids !== null && f.fluids !== "" ? f.fluids : undefined;
+  const service = Array.isArray(f.service) ? f.service : undefined;
+  const cargo = contentsOf(ctx.state, at.id).map((cid) => reading.nameOf(cid));
+
+  const lines: string[] = [
+    `${e.name} [${at.id}] (${clsName})`,
+    ...(placeName ? [`  where: ${placeName}`] : []),
+    ...(ownerName ? [`  owner: ${ownerName}`] : []),
+    ...(driverName ? [`  driver: ${driverName}`] : []),
+    `  status: ${status} (${runs ? "runs" : "does not run"})${fuelPct !== undefined ? `, fuel ${fuelPct}%` : ""}`,
+  ];
+
+  const data: JsonObject = {
+    id: at.id,
+    ref: at.ref,
+    name: e.name,
+    kind: e.kind,
+    class: clsName,
+    tier,
+    ...(place ? { place, placeName } : {}),
+    ...(ownerId !== "" ? { owner: ownerId, ownerName } : {}),
+    ...(driverId !== null ? { driver: driverId, driverName } : {}),
+    status,
+    runs,
+    ...(fuelPct !== undefined ? { fuel_pct: fuelPct } : {}),
+  };
+
+  if (tier === "details" || tier === "full") {
+    const make = strOf(f.make) || undefined;
+    const model = strOf(f.model) || undefined;
+    const year = typeof f.year === "number" ? f.year : undefined;
+    const plate = strOf(f.plate) || undefined;
+    const odometer = typeof f.odometer_mi === "number" ? f.odometer_mi : undefined;
+    const engineHours = typeof f.engine_hours === "number" ? f.engine_hours : undefined;
+    const condition = typeof f.condition === "number" ? f.condition : undefined;
+    const home = strOf(f.home) || undefined;
+    const homeName = home ? (own(ctx.world.places, home)?.name ?? home) : undefined;
+    if (year || make || model) lines.push(`  model: ${[year, make, model].filter(Boolean).join(" ")}`);
+    if (color) lines.push(`  color: ${color}`);
+    if (plate) lines.push(`  plate: ${plate}`);
+    if (odometer !== undefined) lines.push(`  odometer: ${odometer} mi`);
+    if (engineHours !== undefined) lines.push(`  engine hours: ${engineHours} h`);
+    if (condition !== undefined) lines.push(`  condition: ${condition}%`);
+    if (homeName) lines.push(`  home: ${homeName}`);
+    if (tires !== undefined) lines.push(`  tires: ${typeof tires === "string" ? tires : JSON.stringify(tires)}`);
+    if (fluids !== undefined) lines.push(`  fluids: ${typeof fluids === "string" ? fluids : JSON.stringify(fluids)}`);
+    if (cargo.length > 0) lines.push(`  cargo: ${cargo.join(", ")}`);
+    Object.assign(data, {
+      ...(year !== undefined ? { year } : {}),
+      ...(make !== undefined ? { make } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(color !== undefined ? { color } : {}),
+      ...(plate !== undefined ? { plate } : {}),
+      ...(odometer !== undefined ? { odometer_mi: odometer } : {}),
+      ...(engineHours !== undefined ? { engine_hours: engineHours } : {}),
+      ...(condition !== undefined ? { condition } : {}),
+      ...(home !== undefined ? { home, homeName } : {}),
+      ...(tires !== undefined ? { tires } : {}),
+      ...(fluids !== undefined ? { fluids } : {}),
+      ...(cargo.length > 0 ? { cargo } : {}),
+    });
+  }
+
+  if (tier === "full") {
+    if (f.specs !== undefined) {
+      lines.push(`  specs: ${JSON.stringify(f.specs)}`);
+      data.specs = f.specs;
+    }
+    if (service !== undefined) {
+      lines.push(`  service history: ${service.map((s) => (typeof s === "string" ? s : JSON.stringify(s))).join("; ")}`);
+      data.service = service;
+    }
+    reply.tree(fullPrinted ?? lines.join("\n"));
+    reply.data({ vehicle: data });
+    return;
+  }
+
+  reply.tree(lines.join("\n"));
+  reply.line("vehicle_tier_more", tier === "summary" ? { details: true, full: true, ref: at.id } : { full: true, ref: at.id });
+  reply.data({ vehicle: data });
+}
+
 export const WORLD_QUERY: ToolSpec = {
   name: "world_query",
   family: "state",
   tier: "read",
   replay: "safe",
-  properties: { at: TEXT, depth: { anyOf: [{ type: "integer", minimum: 0 }, oneOf(["full"])] }, due: TEXT, map: YES_NO, part: oneOf(PLACE_FACT_PARTS), how: oneOf(WORLD_HOWS), trial: TEXT, ...QUESTION },
+  properties: { at: TEXT, depth: { anyOf: [{ type: "integer", minimum: 0 }, oneOf(["full"])] }, due: TEXT, map: YES_NO, part: oneOf(PLACE_FACT_PARTS), how: oneOf(WORLD_HOWS), tier: oneOf(VEHICLE_TIERS), trial: TEXT, ...QUESTION },
   required: ["at"],
   example: { at: "thornbury", depth: 2, due: "six hours" },
   async run(args, call) {
@@ -76,6 +186,32 @@ export const WORLD_QUERY: ToolSpec = {
     if (reading === null) return reply;
     // Every action the world plays, the packs' (the tabletop rules' only while they are on in this chat) and its own, by id: what `act` carries out and `checks_odds` reads.
     if (args.at === RULESET_POINT) return reply.data({ ruleset: rulesetData(reading.doc, [...offeredActions(reading.registry, reading.ctx).keys()].sort()) });
+    // (4.74) `accounts:<party>` opens a party's accounts when requested via `person_accounts`.
+    if (typeof args.at === "string" && args.at.startsWith("accounts:")) {
+      const target = args.at.slice("accounts:".length).trim();
+      const party = foundOr(reading, reply, "at", target, "party");
+      if (party === null) return reply;
+      const accIds = accountsOf(reading.ctx, party.id, "sees");
+      const accounts = accIds.map((id) => {
+        const cls = classOf(reading.ctx, id);
+        const bal = balance(reading.state.world, id);
+        return {
+          id,
+          ref: `entity:${id}`,
+          name: reading.nameOf(id),
+          class: cls ?? "account",
+          status: statusOf(reading.state.world, id),
+          cents: bal,
+          balance: formatMoney(bal, reading.doc.currency),
+          holders: holdersOf(reading.state.world, id).map((h) => ({ id: h, name: reading.nameOf(h) })),
+        };
+      });
+      const lines = accounts.length === 0
+        ? [`${party.name} [${party.id}] holds no accounts.`]
+        : [`${party.name} [${party.id}] — accounts (${accounts.length}):`, ...accounts.map((a) => `  - ${a.name} [${a.id}] (${a.class}, ${a.status}): ${a.balance}`)];
+      reply.tree(lines.join("\n"));
+      return reply.data({ party: party.id, name: party.name, count: accounts.length, accounts });
+    }
     // (S17Story, quests) The quests' level, or a quest by name, id or ref: its record whole.
     const quest = queryQuests(call, reading, reply, args.at);
     if (quest !== null) return quest;
@@ -103,13 +239,26 @@ export const WORLD_QUERY: ToolSpec = {
       : undefined;
     const view = reading.view();
     const horizon = { due: call.deps.due, ahead: call.deps.dueAhead ?? WORLD_STATE_DEFAULTS.dueAhead };
-    const printed = view.print(at.ref, depth, call.tree, horizon, placeRecord);
-    if (printed !== null) reply.tree(printed);
-    // An answer that is not the whole says how much it shows of how much, and the call that reads the rest (plan 3.2 §7.1).
-    const { tokens } = call.deps;
-    if (printed !== null && depth !== "full" && tokens !== undefined) {
-      const whole = view.print(at.ref, "full", call.tree, horizon, placeRecord);
-      if (whole !== null && whole.length > printed.length) reply.line("shown_of", { at: `${at.name} [${at.id}]`, id: at.id, shown: tokens(printed), whole: tokens(whole) });
+    const entity = at.ref.startsWith("entity:") ? own(reading.state.world.entities, at.id) : undefined;
+    const isVehicle = entity !== undefined && kindIs(reading.registry, reading.ctx.world, entity.kind, "vehicle");
+    if (isVehicle) {
+      const tier: "summary" | "details" | "full" = args.tier === "details" ? "details" : args.tier === "full" ? "full" : "summary";
+      const fullPrinted = tier === "full" ? view.print(at.ref, "full", call.tree, horizon, placeRecord) : null;
+      queryVehicle(reading, reply, at, tier, fullPrinted);
+    } else {
+      const printed = view.print(at.ref, depth, call.tree, horizon, placeRecord);
+      if (printed !== null) reply.tree(printed);
+      // (4.74) On a person read, name how many accounts they hold and the ref that opens them.
+      if (entity !== undefined && reading.isPerson(at.id)) {
+        const accCount = accountsOf(reading.ctx, at.id, "sees").length;
+        if (accCount > 0) reply.line("person_accounts", { count: accCount, ref: `accounts:${at.id}` });
+      }
+      // An answer that is not the whole says how much it shows of how much, and the call that reads the rest (plan 3.2 §7.1).
+      const { tokens } = call.deps;
+      if (printed !== null && depth !== "full" && tokens !== undefined) {
+        const whole = view.print(at.ref, "full", call.tree, horizon, placeRecord);
+        if (whole !== null && whole.length > printed.length) reply.line("shown_of", { at: `${at.name} [${at.id}]`, id: at.id, shown: tokens(printed), whole: tokens(whole) });
+      }
     }
     if (typeof args.due === "string") {
       const to = timeFrom(reading, reading.state.world, args.due);

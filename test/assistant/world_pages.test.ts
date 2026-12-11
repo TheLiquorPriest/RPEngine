@@ -54,4 +54,14 @@ test("every tool of the world_pages family answers true when it is called once t
     expect({ name, error: answer?.error, lines: linesOf(answer).length > 0 }).toEqual({ name, error: undefined, lines: true });
     expect(isObject(held(answer))).toBe(true);
   }
+
+  // `books_check` starts a Clerk `for: "books"` job tied to no turn (4.74) and matches the World page route `POST /api/v1/chats/:chat/world/check-books`.
+  expect(offer.family("books_check")).toBe("world_pages");
+  const books = await offer.call("books_check", { all: true });
+  expect(books?.error).toBeUndefined();
+  const booksData = held(books);
+  expect(isObject(booksData.job)).toBe(true);
+  const job = booksData.job as JsonObject;
+  expect(typeof job.id).toBe("string");
+  expect((job.scope as JsonObject).turn).toBeUndefined();
 }, 30_000);
