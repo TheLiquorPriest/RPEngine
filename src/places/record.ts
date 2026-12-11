@@ -36,23 +36,25 @@ export interface PlaceAt {
   world: WorldState;
   /** The world as the chat plays it (its own places and what play made or changed) with the state read through it. */
   ctx: ReadContext;
+  /** Optional turn -> formatted story time memo shared across `Store.offThread` retries so historical turns fold at most once. */
+  times?: Map<string, string | null>;
 }
 
 /** The point `turn` of `chat` (null: its head; a chat the store does not hold, as an untouched one), or null where the world its state is played on is not held. */
-export function placeAt(store: Store, user: string, chat: string, turn: string | null): PlaceAt | null {
+export function placeAt(store: Store, user: string, chat: string, turn: string | null, times?: Map<string, string | null>): PlaceAt | null {
   const u = store.user(user);
   const state = (turn === null ? u.headState(chat) : u.stateAt(turn)).state;
   const doc = store.env.worlds(state.world.revision);
   if (doc === undefined) return null;
-  return { env: store.env, u, user, chat, turn, state, world: state.world, ctx: store.env.registry.context(doc, state.world) };
+  return { env: store.env, u, user, chat, turn, state, world: state.world, ctx: store.env.registry.context(doc, state.world), ...(times !== undefined ? { times } : {}) };
 }
 
 /**
  * The point `turn` of `chat` (null: its head) as a reading that already holds the state folded there reads it, for the engine's tools,
  * which are given the user's store and the fold's environment and the state of the turn they are called in, a job's own changes on it.
  */
-export function placeAtState(u: UserStore, env: Store["env"], chat: string, turn: string | null, state: StoreState, ctx: ReadContext): PlaceAt {
-  return { env, u, user: u.id, chat, turn, state, world: state.world, ctx };
+export function placeAtState(u: UserStore, env: Store["env"], chat: string, turn: string | null, state: StoreState, ctx: ReadContext, times?: Map<string, string | null>): PlaceAt {
+  return { env, u, user: u.id, chat, turn, state, world: state.world, ctx, ...(times !== undefined ? { times } : {}) };
 }
 
 /** The place's own definition as the chat plays it; undefined where it has none. */
@@ -74,7 +76,7 @@ export interface FactReader {
 
 /** A reader of fact rows at a point of the path: each turn's story time and the story record are read once. */
 export function factReader(at: PlaceAt): FactReader {
-  const times = new Map<string, string | null>();
+  const times = at.times ?? new Map<string, string | null>();
   const story = new StoryRecord(storyAt(at.u, at.chat, at.turn), storySliceOf(at.state), questSliceOf(at.state));
   const timeOf = (turn: string): string | null => {
     // A fact of his own change is written on the chat, at no turn: no turn's story time is its.

@@ -91,7 +91,7 @@ function namedBy(ref: string): string | null {
  * write always names (`namedBy`), only the changes naming one of them are read; where nothing stands placed before any turn of the
  * chat (`UserStore.anyPlaced`), no turn is asked what is.
  */
-export function valueHistories(store: UserStore, env: Pick<FoldEnv, "registry" | "areas">, chat: string, asked: readonly ValueAsked[], turn?: string): ValueWrite[][] {
+export function valueHistories(store: UserStore, env: Pick<FoldEnv, "registry" | "areas">, chat: string, asked: readonly ValueAsked[], turn?: string, missed: Map<string, Set<number>> = new Map()): ValueWrite[][] {
   const outs = asked.map((): ValueWrite[] => []);
   if (asked.length === 0) return outs;
   const path = store.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
@@ -115,7 +115,6 @@ export function valueHistories(store: UserStore, env: Pick<FoldEnv, "registry" |
   // What stands placed before each turn, read for all of them at once; whether one took effect there is read from that turn's state
   // (`changesBefore` reads it so), only where it wrote what is asked.
   const placed = store.anyPlaced(chat) ? store.placedAlong(opened === null ? walked : [...walked, opened]) : null;
-  const missed = new Map<string, Set<number>>();
   const tookEffect =
     (t: string) =>
     (c: ChangeRow): boolean => {

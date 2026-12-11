@@ -219,3 +219,141 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
     store.close();
   }
 });
+
+test("compiledSpot and WORLD_QUERY fold 12+ distinct historical fact turns (> statesPerChat = 8) on a cold cache with 0 LRU thrashing and 0 guardLong warnings", async () => {
+  const file = join(folder, "many-fact-turns.db");
+  const away = threadOn(file);
+  const said: string[] = [];
+  const doc = world();
+  const revision = hashJson(doc);
+  const db = openDatabase(file, 2_000);
+  migrateStore(db);
+
+  const store = openStore({
+    db,
+    registry: registry(),
+    worlds: (r: string) => (r === revision ? doc : undefined),
+    areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA],
+    away,
+    workerFoldAt: 500,
+    statesPerChat: 8,
+    snapshotEvery: 10_000,
+    turnStatesKept: 0,
+    log: (message) => said.push(message),
+  });
+  const writes = new WriteQueue(db, 10);
+  const s = store.user(USER);
+
+  try {
+    await writes.run(() => {
+      s.putWorld(revision, doc);
+      s.createChat({ id: CHAT, world: doc.id, revision });
+    });
+
+    // Build >550 changes along the chat path so every subsequent turn exceeds `workerFoldAt = 500`.
+    let prevNode: string | null | undefined;
+    for (let t = 0; t < 11; t++) {
+      const turn = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new", ...(prevNode !== undefined ? { on: prevNode } : {}) }));
+      await writes.run(() =>
+        s.addChanges(
+          turn.id,
+          Array.from({ length: 50 }, () => ({ lane: "engine" as const, op: "clock", value: { type: "clock", minutes: 1, cause: "tick" } })),
+        ),
+      );
+      const tied = await writes.run(() => s.tieTurn(turn.id, { message: `m-base-${t}`, hash: `h-base-${t}` }));
+      prevNode = tied.node;
+    }
+
+    const tools = new Map(
+      (
+        await engineTools({
+          store: s,
+          offThread: <T>(read: () => T) => store.offThread(read),
+          env: store.env,
+          writes,
+          files: shippedTexts(),
+          search: stateScan,
+          ...PORTS,
+        })
+      ).map((t) => [t.name, t]),
+    );
+    const callTool = async (name: string, args: JsonObject, turnId: string) => {
+      const tool = tools.get(name)!;
+      const ctx: ToolCtx = {
+        scope: { user: USER, chat: CHAT, session: "s-1", turn: turnId },
+        agent: { id: "gm-1", definition: "gm" },
+        run: "run-1",
+        callId: `call-${Math.random()}`,
+        signal: new AbortController().signal,
+        onUpdate: () => undefined,
+      };
+      return await tool.run(args, ctx);
+    };
+
+    // Record 13 distinct standing facts (`since` and `feature`) across 13 distinct historical turns (> statesPerChat = 8).
+    const factTurns = 13;
+    for (let i = 0; i < factTurns; i++) {
+      const turn = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new", ...(prevNode !== undefined ? { on: prevNode } : {}) }));
+      await writes.run(() => s.addChanges(turn.id, [{ lane: "engine", op: "clock", value: { type: "clock", minutes: 10, cause: `step-${i}` } }]));
+      const part = i % 2 === 0 ? "since" : "feature";
+      const applied = await callTool(
+        "world_apply",
+        {
+          operations: [
+            { op: "fact", about: "common_room", key: `mark_${i}`, value: `Room mark number ${i}.`, part, source: { from: "default" } },
+          ],
+        },
+        turn.id,
+      );
+      expect(applied.error).toBeFalsy();
+      const tied = await writes.run(() => s.tieTurn(turn.id, { message: `m-fact-${i}`, hash: `h-fact-${i}` }));
+      prevNode = tied.node;
+    }
+
+    const headTurn = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new", ...(prevNode !== undefined ? { on: prevNode } : {}) }));
+    await writes.run(() => s.addChanges(headTurn.id, [{ lane: "engine", op: "clock", value: { type: "clock", minutes: 5, cause: "head" } }]));
+    await writes.run(() => s.tieTurn(headTurn.id, { message: "m-head", hash: "h-head" }));
+
+    const scope: Scope = { user: USER, chat: CHAT, session: "s-1", turn: headTurn.id };
+    const filesPort = shippedFilesPort();
+    const guidance = loadGuidance(filesPort, scope);
+    const noopLog = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
+
+    // 1. Cold-cache `compiledSpot` must fold each historical turn at most once with 0 `guardLong` warnings!
+    store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const spotBlock = await compiledSpot({ store, files: filesPort, due: DUE, log: noopLog }, scope, guidance, ["common_room"]);
+    expect(spotBlock).not.toBeNull();
+    expect(spotBlock?.text).toContain("Room mark number 0.");
+    expect(spotBlock?.text).toContain("Room mark number 12.");
+    expect(away.jobs.length).toBeLessThanOrEqual(factTurns + 2);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    // 2. Cold-cache `WORLD_QUERY` (`spot` and `at: "place:common_room"`) must also finish with 0 `guardLong` warnings!
+    store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const resSpot = await callTool("world_query", { spot: "common_room" }, headTurn.id);
+    expect(resSpot.error).toBeFalsy();
+    const spotText = resSpot.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+    expect(spotText).toContain("Room mark number 0.");
+    expect(spotText).toContain("Room mark number 12.");
+    expect(away.jobs.length).toBeLessThanOrEqual(factTurns + 2);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const resPlace = await callTool("world_query", { at: "place:common_room" }, headTurn.id);
+    expect(resPlace.error).toBeFalsy();
+    const placeText = resPlace.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+    expect(placeText).toContain("Room mark number 0.");
+    expect(placeText).toContain("Room mark number 12.");
+    expect(away.jobs.length).toBeLessThanOrEqual(factTurns + 2);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+  } finally {
+    await writes.close();
+    store.close();
+  }
+});

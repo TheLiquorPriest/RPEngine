@@ -194,8 +194,8 @@ export function drawnLayer(store: Store, scope: Scope, map: MapText): { grid: st
  * the host's record of each place it shows in full (`src/places`), and, with the chat's tidy-up on, the holds that cannot be, each with
  * the fix the tidy-up would make, listed and never applied (R-173). The turn's briefing and the World page's Overview both take them.
  */
-export function worldStateBeside(store: Store, user: string, chat: string, turn: string, settings: Pick<TurnSettings, "places" | "map" | "taps">, given?: StoreState): Required<Pick<WorldStateInput, "placeLines" | "holds">> {
-  return { placeLines: placeLinesAt(store.user(user), store.env, chat, turn, settings.places, settings.map, given), holds: tidyHolds(store, user, turn, settings.taps.tidy, given) };
+export function worldStateBeside(store: Store, user: string, chat: string, turn: string, settings: Pick<TurnSettings, "places" | "map" | "taps">, given?: StoreState, times?: Map<string, string | null>): Required<Pick<WorldStateInput, "placeLines" | "holds">> {
+  return { placeLines: placeLinesAt(store.user(user), store.env, chat, turn, settings.places, settings.map, given, times), holds: tidyHolds(store, user, turn, settings.taps.tidy, given) };
 }
 
 /** The first `count` words of a text, joined by single spaces. */
@@ -2789,7 +2789,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         await this.#d.store.afar(() => worldStateFolds(u, scope.turn));
         // A place shown in full carries its base's lines (`src/places`): its features, access and what the story changed of it; with the
         // chat's tidy-up on, the holds that cannot be, each with the fix the tidy-up would make: listed, never applied (R-173).
-        const { placeLines, holds } = worldStateBeside(this.#d.store, scope.user, scope.chat, scope.turn, settings);
+        const times = new Map<string, string | null>();
+        const { placeLines, holds } = worldStateBeside(this.#d.store, scope.user, scope.chat, scope.turn, settings, undefined, times);
         // The values the layout was rendered with are kept as the part's last fields (the Prompts preview reads them there).
         const rendered = (fields: JsonObject): void => void this.#d.harness().parts.keep(scope, "prompt", PARTS.worldState, fields).catch((error: unknown) => this.#d.log.warn("The world state's rendered values could not be kept.", { turn: scope.turn, error: words(error) }));
         const state = await this.#d.store.offThread(() => worldState(u, { chat: scope.chat, turn: scope.turn, layout: layout.text, map: maps, drawnGiven, placeLines, holds, due: this.#d.due, settings: settings.worldState, charsPerToken: settings.charsPerToken, rendered }));

@@ -231,9 +231,10 @@ export const WORLD_QUERY: ToolSpec = {
           return { ref, for: key };
         }),
       );
+      const times = new Map<string, string | null>();
       const placeLines = (ref: string, lines: readonly ViewLine[]): ViewLine[] =>
         withPlaceLines(lines, {
-          at: placeAtState(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, reading.state, reading.ctx),
+          at: placeAtState(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, reading.state, reading.ctx, times),
           place: ref.slice("place:".length),
           settings: { ...PLACES_DEFAULTS, ...(call.deps.places ?? {}) },
           ...(call.deps.mapSettings !== undefined ? { config: call.deps.mapSettings } : {}),
@@ -285,7 +286,8 @@ export const WORLD_QUERY: ToolSpec = {
       return reply.data({ party: party.id, name: party.name, count: accounts.length, accounts });
     }
     // (S17Story, quests) The quests' level, or a quest by name, id or ref: its record whole.
-    const quest = await runOffThread(call.deps, () => queryQuestsResult(call, reading, args.at));
+    const questMissed = new Map<string, Set<number>>();
+    const quest = await runOffThread(call.deps, () => queryQuestsResult(call, reading, args.at, questMissed));
     if (quest.kind === "unknown") return reply.line("unknown", { name: quest.name, sought: "a quest", near: textOf(quest.near) }).fail();
     if (quest.kind === "data") return reply.data(quest.data);
     const at = foundOr(reading, reply, "at", args.at, "point");
@@ -299,10 +301,11 @@ export const WORLD_QUERY: ToolSpec = {
     // Its sources are read live, as Lumiverse holds the entries now, and set against its base.
     const sources = call.deps.placeSources !== undefined && at.ref.startsWith("place:") && part === undefined ? await sourcesNow(call.deps.placeSources, { user: call.scope.user, chat: call.scope.chat }, at.id, baseOf(placeSliceOf(reading.state), at.id), sourcesOf(placeSliceOf(reading.state), at.id)) : undefined;
     // A place's own lines carry its record; the levels below it are worded as the tree keeps them.
+    const times = new Map<string, string | null>();
     const placeRecord = at.ref.startsWith("place:")
       ? (lines: ViewLine[]): ViewLine[] =>
           withPlaceLines(lines, {
-            at: placeAtState(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, reading.state, reading.ctx),
+            at: placeAtState(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, reading.state, reading.ctx, times),
             place: at.id,
             settings: { ...PLACES_DEFAULTS, ...(call.deps.places ?? {}) },
             ...(call.deps.mapSettings !== undefined ? { config: call.deps.mapSettings } : {}),
@@ -443,7 +446,8 @@ export const WORLD_SEARCH: ToolSpec = {
 export async function worldSearchFound(call: ReadingCall & { deps: Pick<EngineDeps, "search" | "offThread"> }, reading: Reading, words: string, kind: SearchKind | undefined): Promise<StateHit[]> {
   const stateKind = kind === undefined || kind === "quest" ? undefined : kind;
   const fromState = kind === "quest" ? [] : await call.deps.search.search(reading.state, call.deps.env, words, { ...(stateKind !== undefined ? { kind: stateKind } : {}), limit: Number.MAX_SAFE_INTEGER });
-  const fromQuests = kind === undefined || kind === "quest" ? await runOffThread(call.deps, () => searchedQuests(call, reading, words)) : [];
+  const questMissed = new Map<string, Set<number>>();
+  const fromQuests = kind === undefined || kind === "quest" ? await runOffThread(call.deps, () => searchedQuests(call, reading, words, questMissed)) : [];
   return [...fromState, ...fromQuests];
 }
 

@@ -736,21 +736,25 @@ describe("4.75 (c): life off stage as the director's (offscreen.atOnce, jobBound
     expect(statesWhileOneRuns).toEqual(["queued", "running"]);
 
     // Verify `offscreen:due` lists the director off-stage tables under way!
-    const dueText = await offscreenView(
-      {
-        store: b.turns.store,
-        parts: (scope) => loadGuidance(b.turns.files, scope),
-        settings: async () => ({ on: true, together: "played", alone: "told", supporting: "told", extras: "off", world: "engine", realities: "rest", shortestMinutes: 60, longestMinutes: 480, atOnce: 1, whileAway: true }),
-        jobs: async (u, c) => (await b.turns.harness.jobs.list({ user: u, chat: c })).jobs,
-        log: b.app.log,
-      },
-      { user: USER, chat: CHAT, session: "s-1", turn: t1.id },
-      { id: "dir-1", definition: "director" },
-      OFFSCREEN_VIEW,
-    );
+    const offscreenDeps = {
+      store: b.turns.store,
+      parts: (scope: { user: string; chat: string; session: string; turn?: string }) => loadGuidance(b.turns.files, scope),
+      settings: async () => ({ on: true, together: "played" as const, alone: "told" as const, supporting: "told" as const, extras: "off" as const, world: "engine" as const, realities: "rest" as const, shortestMinutes: 60, longestMinutes: 480, atOnce: 1, whileAway: true }),
+      jobs: async (u: string, c: string) => (await b.turns.harness.jobs.list({ user: u, chat: c })).jobs,
+      log: b.app.log,
+    };
+    const offscreenScope = { user: USER, chat: CHAT, session: "s-1", turn: t1.id };
+    const dueText = await offscreenView(offscreenDeps, offscreenScope, { id: "dir-1", definition: "director" }, OFFSCREEN_VIEW);
     expect(dueText).toContain("#### Tables off stage under way");
     expect(dueText).toContain("director");
     expect(dueText).toContain("Table one off stage at the market.");
+
+    // Director off-stage jobs started with `plays` MUST still receive `offscreen:due`, while played-person definitions (`character`, `ensemble`) receive `null`.
+    const dirWithPlays = await offscreenView(offscreenDeps, offscreenScope, { id: "director-1", definition: "director", plays: "c-1", job: "j-1" }, OFFSCREEN_VIEW);
+    expect(dirWithPlays).not.toBeNull();
+    expect(dirWithPlays).toContain("#### Tables off stage under way");
+    expect(await offscreenView(offscreenDeps, offscreenScope, { id: "char-1", definition: "character", plays: "c-1" }, OFFSCREEN_VIEW)).toBeNull();
+    expect(await offscreenView(offscreenDeps, offscreenScope, { id: "ens-1", definition: "ensemble", plays: "crew" }, OFFSCREEN_VIEW)).toBeNull();
 
     // Release job 1 so it finishes and writes its fact; job 2 should now enter running!
     releaseFirstJob.resolve();

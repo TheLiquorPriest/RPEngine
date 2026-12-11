@@ -32,14 +32,14 @@ export type QuestTrails = Readonly<Record<string, readonly QuestMove[]>>;
  * The moves of the world's quests made along the chat's path, at its head (`turn` null) or up to one of its turns. A quest still standing
  * on its start stage, entered when the story began, has made none and is not read.
  */
-export function trailsOf(store: UserStore, env: Pick<FoldEnv, "registry" | "areas">, chat: string, turn: string | null, tracks: Readonly<Record<string, TrackDef>>, now: Readonly<Record<string, TrackState>>): QuestTrails {
+export function trailsOf(store: UserStore, env: Pick<FoldEnv, "registry" | "areas">, chat: string, turn: string | null, tracks: Readonly<Record<string, TrackDef>>, now: Readonly<Record<string, TrackState>>, missed?: Map<string, Set<number>>): QuestTrails {
   const out: Record<string, QuestMove[]> = {};
   // The quests that were moved at all, read in one walk of the path.
   const moved = Object.entries(tracks).filter(([id, def]) => {
     const at = Object.hasOwn(now, id) ? now[id] : undefined;
     return at !== undefined && !(at.stage === def.start && at.since === 0);
   });
-  const histories = valueHistories(store, env, chat, moved.map(([id]) => ({ ref: `track:${id}`, part: "stage" })), turn ?? undefined);
+  const histories = valueHistories(store, env, chat, moved.map(([id]) => ({ ref: `track:${id}`, part: "stage" })), turn ?? undefined, missed);
   for (const [k, [id, def]] of moved.entries()) {
     const moves: QuestMove[] = [];
     let standing = def.start;
