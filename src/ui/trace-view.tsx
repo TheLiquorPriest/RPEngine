@@ -12,7 +12,8 @@ import { Badge, Disclosure, drawnOnChange, Pre, type Tone } from "../frontend/co
 import { type AgentNode, type AgentState, agentState, agentUsage, byOf, type CallStep, type EventOf, lanesOf, type NoteStep, type RunNode, runTotals, type SessionNode, type Step, stretchState, type ToolStep } from "./live-model";
 import { type NoticeLines, NO_NOTICES, noticeLine } from "./notice-words";
 import { JOB_STATE_WORDS, stoppedByWords } from "./pages/jobs/words";
-import { counted, duration, json, limitCount, limitName, num, tokenWords, usageCostWords } from "./words";
+import { bytesWords, counted, duration, json, limitCount, limitName, num, tokenWords, usageCostWords } from "./words";
+import { drawFailureCodeWords } from "../shared/picture-failures";
 
 export const TURN_KIND_WORDS: Readonly<Record<TurnRunKind, string>> = { new: "New reply", swipe: "Swipe", regenerate: "Regenerate", continue: "Continue", impersonate: "Impersonation", settle: "Settle run", resume: "Resume", revise: "Revision" };
 
@@ -810,7 +811,58 @@ export function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
       return <NoteHead icon="alert" title={words} />;
     }
     case "released":
-      return <NoteHead icon="send" title={`Released the reply: ${FORM_WORDS[event.release.form]}, ${counted(event.release.length, "character")}${releasedPartsWords(event.release)}${event.release.path === undefined ? "" : ` (${event.release.path})`}`} />;
+      return <NoteHead icon="send" title={`Released the reply: ${FORM_WORDS[event.release.form]}, ${counted(event.release.length, "character")}${releasedPartsWords(event.release)}${(event.release.pictures?.length ?? 0) === 0 ? "" : `, with ${counted(event.release.pictures!.length, "picture")}`}${event.release.path === undefined ? "" : ` (${event.release.path})`}`} />;
+    case "picture_drawn":
+      return (
+        <div class="lre-stack" data-trace-picture-drawn={event.callId}>
+          <NoteHead icon="sparkle" title={`Drew ${counted(event.pictures, "picture")} on ${event.connection} · ${event.model} in ${duration(event.ms)} (${counted(event.tries, "try", "tries")}), ${tokenWords(event.usage)}`} />
+          {event.said === undefined || event.said === "" ? null : <p class="rpe-line">{event.said}</p>}
+        </div>
+      );
+    case "picture_kept":
+      return (
+        <div class="lre-stack" data-trace-picture-kept={event.callId}>
+          <NoteHead
+            icon={event.unkept === undefined ? "check" : "alert"}
+            title={
+              event.kept.length === 0
+                ? "No drawn picture could be kept"
+                : `Kept ${counted(event.kept.length, "picture")}${event.kept.some((k) => k.reply) ? ` (${counted(event.kept.filter((k) => k.reply).length, "picture")} with reply)` : ""}`
+            }
+          />
+          {event.kept.length === 0 ? null : (
+            <ul class="rpe-reports">
+              {event.kept.map((item) => (
+                <li key={item.path}>
+                  <code>{item.path}</code> ({item.mimeType}, {bytesWords(item.bytes)}
+                  {item.width !== undefined && item.height !== undefined ? `, ${item.width}×${item.height}` : ""}
+                  {item.reply ? ", goes with reply" : ""})
+                </li>
+              ))}
+            </ul>
+          )}
+          {event.unkept === undefined ? null : (
+            <p class="lre-neg rpe-line" data-picture-unkept>
+              {counted(event.unkept.pictures, "picture")} drawn and paid for could not be kept: {event.unkept.reason}.
+            </p>
+          )}
+        </div>
+      );
+    case "picture_failed":
+      return (
+        <NoteHead
+          icon="alert"
+          title={drawFailureCodeWords(event.failure, {
+            ...(event.connection !== undefined ? { connection: event.connection } : {}),
+            ...(event.model !== undefined ? { model: event.model } : {}),
+            ...(event.status !== undefined ? { status: event.status } : {}),
+            ...(event.said !== undefined ? { said: event.said } : {}),
+            tries: event.tries,
+            retries: event.retries,
+            retried: event.retried,
+          })}
+        />
+      );
     case "reply_part":
       return <NoteHead icon="edit" title={replyPartWords(event)} />;
     case "compacted":

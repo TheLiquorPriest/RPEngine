@@ -65,6 +65,7 @@ function heldClient(): RpeClient & { asked: Asked[]; listener(): LiveListener; c
       return promise;
     },
     raw: () => new Promise<never>(() => undefined),
+    rawBytes: () => new Promise<never>(() => undefined),
     follow(_chat, l) {
       listener = l;
       return () => {

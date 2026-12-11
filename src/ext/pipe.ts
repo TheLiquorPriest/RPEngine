@@ -107,7 +107,8 @@ export function startPipe(deps: PipeDeps): Pipe {
   }
 
   async function request(user: string, page: string, req: PipeRequest): Promise<void> {
-    const answer = (status: number, body: string, headers: Record<string, string> = { "content-type": "application/json" }): void => toPage(user, page, { rpe: "response", id: req.id, status, headers, body });
+    const answer = (status: number, body: string, headers: Record<string, string> = { "content-type": "application/json" }, encoding?: "base64"): void =>
+      toPage(user, page, { rpe: "response", id: req.id, status, headers, body, ...(encoding === undefined ? {} : { encoding }) });
     const road = await deps.registrations.road(user);
     if (road === null) return answer(403, JSON.stringify({ error: refusedWords }));
     let url: URL;
@@ -129,10 +130,15 @@ export function startPipe(deps: PipeDeps): Pipe {
     const headers: Record<string, string> = {};
     for (const name of PAGE_HEADERS) if (req.headers[name] !== undefined) headers[name] = req.headers[name];
     try {
-      const res = await spindle.cors(url.toString(), { method: req.method, headers, ...(req.body !== undefined ? { body: req.body } : {}) });
+      const res = await spindle.cors(url.toString(), {
+        method: req.method,
+        headers,
+        ...(req.body !== undefined ? { body: req.body } : {}),
+        ...(req.binary === true ? { responseType: "arraybuffer" as const, mediaType: "image" as const } : {}),
+      });
       const back: Record<string, string> = {};
       for (const [k, v] of Object.entries(res.headers ?? {})) if (ANSWER_HEADERS.includes(k.toLowerCase())) back[k.toLowerCase()] = v;
-      answer(res.status, res.body ?? "", back);
+      answer(res.status, res.body ?? "", back, res.encoding);
     } catch (error) {
       // An answer too large for the proxy: the page asks for it another way (a job's id, R-4).
       if (TOO_LARGE.test(words(error))) return answer(413, JSON.stringify({ error: `RPE's answer is larger than Lumiverse's proxy carries (${words(error)}).` }));

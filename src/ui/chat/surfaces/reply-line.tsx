@@ -18,6 +18,7 @@ import { MARK_BADGES, markWords } from "../../pages/turns/sections/marks";
 import type { FrameEnv, SurfaceDef } from "../surface";
 import { errorWords } from "../../words";
 import { messageOfScope } from "./working";
+import { PictureImage } from "../../picture-image";
 
 const LANE_NAME: Record<LaneShown["lane"], string> = { story: "Story", engine: "Engine" };
 
@@ -198,6 +199,26 @@ function Chips(props: { env: FrameEnv; message: string; clock: boolean }) {
   );
 }
 
+function ReplyPictures(props: { env: FrameEnv; pictures: ReplyLine["pictures"] }) {
+  if (props.pictures.length === 0) return null;
+  return (
+    <div class="lre rpe-chat-pictures" data-rpe-pictures>
+      {props.pictures.map((pic) => (
+        <PictureImage
+          key={pic.route}
+          client={props.env.client}
+          route={pic.route}
+          mimeType={pic.mimeType}
+          width={pic.width}
+          height={pic.height}
+          alt="Picture drawn with this reply"
+          class="rpe-chat-picture"
+        />
+      ))}
+    </div>
+  );
+}
+
 /**
  * A reply's line and its chips. The world's time after the turn is said once: by the line, which says it for every reply RPE played; the
  * kept state's clock says it only where no line can be given, the page's read of the lines having failed.
@@ -206,6 +227,7 @@ function Reply(props: { env: FrameEnv; message: string }) {
   const { line, failed, read } = useReplies(props.env, props.message);
   return (
     <>
+      {line === undefined ? null : <ReplyPictures env={props.env} pictures={line.pictures} />}
       <Line env={props.env} message={props.message} line={line} />
       <Chips env={props.env} message={props.message} clock={line === undefined && (failed !== null || !read)} />
     </>

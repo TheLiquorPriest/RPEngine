@@ -344,6 +344,44 @@ const consentGrant = shape.named(
 );
 type ConsentMirrored = Holds<Mutually<Infer<typeof consentGrant>, ConsentGrant>>;
 
+export const turnPicture = shape.named(
+  "TurnPicture",
+  "One picture kept during a turn: its path in files, the authenticated route serving its bytes, its media type, byte size and pixel size where known, which connection and model drew it, the prompt it asked for, any words the model wrote beside it, who asked for it, whether it went out with the reply, and whether its file is missing.",
+  shape.object({
+    path: T,
+    route: T,
+    mimeType: T,
+    bytes: N,
+    width: opt(N),
+    height: opt(N),
+    connection: opt(T),
+    model: opt(T),
+    prompt: opt(T),
+    said: opt(T),
+    by: opt(agentRef),
+    forReply: shape.yesNo(),
+    missing: shape.yesNo(),
+  }),
+);
+export const turnLostPicture = shape.named(
+  "TurnLostPicture",
+  "A picture drawn and paid for during a turn, or recorded kept, that was lost (no `picture_kept` after `picture_drawn`, an unkept report, or a kept file no longer readable).",
+  shape.object({
+    callId: T,
+    connection: T,
+    model: T,
+    count: N,
+    reason: shape.oneOf("not_kept", "unkept", "missing_file"),
+    detail: opt(T),
+    path: opt(T),
+    at: N,
+  }),
+);
+export const turnPictures = shape.named(
+  "TurnPictures",
+  "Every picture of a turn: those kept (and whether each went with the reply) and any paid-for draw or kept picture that was lost.",
+  shape.object({ kept: shape.list(turnPicture), lost: shape.list(turnLostPicture) }),
+);
 export const toldShown = shape.named(
   "TurnTold",
   "What a turn, or a job he started, was told as it went: each gap check, each consent, each rule that fired with what the agent did next, the attachments each agent was given by name, and each sub-agent's writes the lead dropped, in the order told.",
@@ -401,6 +439,7 @@ export const turnReply = shape.named(
       shape.list(shape.object({ id: T, text: nullable(T), state: nullable(T), stakes: nullable(T) })),
       "The threads the turn opened or wrote anything of that stay open, each with its words, its state and its stakes as the story record holds them at the turn.",
     ),
+    pictures: field(turnPictures, "Every picture drawn in the turn: those kept (with which went with the reply) and any paid-for draw or kept file that was lost."),
   }),
 );
 

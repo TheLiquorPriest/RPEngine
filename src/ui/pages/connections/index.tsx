@@ -17,6 +17,7 @@ import { PriceFields, priceFieldsFor, priceOverrideOf, PriceShown } from "./pric
 import { NO_SIGNIN, SignInPanel, type SignInShown, signInCalls, signInSteps } from "./signin";
 import { FORM_WORDS, formKey, NO_TAG_STATE, type ReplyForm, startedState, TagCheckShown, type TagCheckState } from "./tags";
 import { WebSearchSection } from "./web";
+import { PicturesSection } from "./pictures";
 
 const FROM_WORDS: Readonly<Record<ModelLimit["from"], string>> = { user: "yours", pi: "as pi lists it", earlier: "as an earlier pi catalogue listed it", connection: "as its server reported" };
 
@@ -779,7 +780,12 @@ export function ConnectionsPage() {
   };
   return (
     <ConnectionsView
-      extra={<WebSearchSection />}
+      extra={
+        <>
+          <PicturesSection connections={list?.connections ?? []} providers={list?.providers ?? []} />
+          <WebSearchSection />
+        </>
+      }
       list={list}
       loading={read.loading}
       problem={read.problem}

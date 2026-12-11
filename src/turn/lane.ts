@@ -1012,6 +1012,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         const at = joined(scope);
         if (at.turn !== undefined) ledger.onPartReleased({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, part, clock.now());
       },
+      picture: (scope, picture) => events.picture?.(joined(scope), picture) ?? Promise.resolve(),
       ended: async (scope, outcome) => {
         const at = joined(scope);
         await events.ended(at, outcome);

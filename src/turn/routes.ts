@@ -16,11 +16,13 @@
 // id answers a turn joined to another (a continue's held turn) as a fact: the turn it joined (`joined`).
 
 import type { AgentRef, Scope, TraceRecord, Usage, UsageCost } from "rp-harness/contract";
-import { type Infer, jobRow, route, RouteError, shape } from "../app";
+import { type Infer, jobRow, rawRoute, route, RouteError, shape } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import { marksOf } from "../quests/record";
 import { isRecord, type JsonValue } from "../shared/json";
+import { safePictureMime } from "../shared/picture-failures";
 import { addUsage } from "../shared/usage-sum";
+import { cleanPicturePath, collectTurnPictures } from "./pictures";
 import { type ChangeRow, JoinedTurnError, type NodeView, type ValuesShown } from "../store";
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
@@ -411,6 +413,9 @@ export function turnOps(deps: TurnRoutesDeps) {
     // What went to the chat is the reply's: a Settle now run writes nothing there.
     const said = turns.runs.reply(user, r.turn) ?? r;
     const weighed = await weighedUnder(user, folders);
+    const { scope, folder } = await folderOf(r);
+    const toldRows = toldOf(turns.store.db, user, r.turn);
+    const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows, files: turns.files, verifyFiles: true });
     return {
       ...summary(user, chat, r, jobsUnder(user, folders), weighed, callsByTurn(user, folders)),
       chat: r.chat,
@@ -433,6 +438,24 @@ export function turnOps(deps: TurnRoutesDeps) {
       card: `/api/v1/chats/${encodeURIComponent(r.chat)}/turns/${encodeURIComponent(r.turn)}/card`,
       quests: questsTouched(user, r.chat, r.turn),
       threads: threadsTouched(user, r.chat, r.turn),
+      pictures: {
+        kept: inventory.kept.map(({ path, route, mimeType, bytes, width, height, connection, model, prompt, said: pictureSaid, by, forReply, missing }) => ({
+          path,
+          route,
+          mimeType,
+          bytes,
+          ...(width !== undefined ? { width } : {}),
+          ...(height !== undefined ? { height } : {}),
+          ...(connection !== undefined ? { connection } : {}),
+          ...(model !== undefined ? { model } : {}),
+          ...(prompt !== undefined ? { prompt } : {}),
+          ...(pictureSaid !== undefined ? { said: pictureSaid } : {}),
+          ...(by !== undefined ? { by } : {}),
+          forReply,
+          missing,
+        })),
+        lost: inventory.lost,
+      },
     };
   };
 
@@ -558,6 +581,29 @@ export function turnOps(deps: TurnRoutesDeps) {
               .filter((rec) => rec.run === piece.run && rec.agent?.id === piece.agent)
               .sort((a, b) => a.at - b.at || a.seq - b.seq);
       return { piece: piece.id, run: piece.run, agent: piece.agent, trace: records };
+    },
+    /** Reads bytes of a kept picture belonging to `turn`, verifying ownership, picture membership, and allowed picture MIME type. */
+    async picture(user: string, chat: string, turn: string, path: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
+      const sub = cleanPicturePath(path);
+      if (sub === null) throw new RouteError(400, "A picture path stays inside the turn's output or session folder and cannot leave it.");
+      const r = turnOf(user, chat, turn);
+      if (r.session === CARRIED_SESSION) throw new RouteError(404, `Turn ${turn} has no kept picture ${sub}.`);
+      const folders = playedUnder(r.turn, turns.runs.ofTurn(user, r.turn));
+      const records = (await Promise.all(folders.map((each) => turns.trace.records({ user, chat: r.chat, session: r.session, turn: each })))).flat().sort((a, b) => a.at - b.at || a.seq - b.seq);
+      const { scope, folder } = await folderOf(r);
+      const toldRows = toldOf(turns.store.db, user, r.turn);
+      const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows, verifyFiles: false });
+      const matched = inventory.kept.find((k) => k.sub === sub || k.path === sub);
+      if (matched === undefined) throw new RouteError(404, `Turn ${turn} has no kept picture ${sub}.`);
+      const places = await turns.files.places(scope);
+      const inTurn = places.turn !== undefined && matched.path.startsWith(`${places.turn}output/`);
+      const inSession = places.session !== undefined && matched.path.startsWith(places.session);
+      if (!inTurn && !inSession) throw new RouteError(404, `Turn ${turn} has no kept picture ${sub}.`);
+      const read = await turns.files.readBytes(scope, matched.path);
+      if (read.status !== "bytes") throw new RouteError(404, `Turn ${turn}'s kept picture ${sub} is missing from storage.`);
+      const mimeType = safePictureMime(read.data, matched.mimeType);
+      if (mimeType === null) throw new RouteError(415, "That file is not a supported picture.");
+      return { bytes: read.data, mimeType };
     },
   };
 }
@@ -736,6 +782,21 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       reply: requestReply,
       joined: true,
       handle: ({ user, params }) => ops.request(user, params.chat, params.turn, params["*"]),
+    }),
+    rawRoute({
+      method: "GET",
+      path: "/api/v1/chats/:chat/turns/:turn/pictures/*",
+      access: "page",
+      group: "turns",
+      does: "Reads bytes of a picture kept during a turn of the chat.",
+      answers: "the picture's bytes with verified image content-type and nosniff; 400 for an unsafe path, 404 when not kept for this turn or missing",
+      joined: true,
+      raw: async (_request, { user, params }) => {
+        const pic = await ops.picture(user, params.chat, params.turn, params["*"]);
+        return new Response(new Uint8Array(pic.bytes), {
+          headers: { "content-type": pic.mimeType, "x-content-type-options": "nosniff", "cache-control": "private, no-store" },
+        });
+      },
     }),
     route({
       method: "GET",

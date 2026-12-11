@@ -280,8 +280,11 @@ function shown(c: ConnectionView): ConnectionShown {
 
 /** The connection routes, over the list in memory: what the pages send, answered in the shapes the routes answer in. A test answers at once: as the model the provider answers to (with that model's limits, as the route gives them) when a key is set, else as a provider that refuses. */
 async function connectionsAnswer(request: Request, path: string): Promise<Response> {
+  if (path === "/api/v1/connections/pictures/test" && request.method === "POST") {
+    return answer(200, { ok: false, status: "none", error: "Choose both a connection and a model for pictures before testing." });
+  }
   if (path === "/api/v1/connections" && request.method === "GET") return answer(200, { connections: connections.map(shown), default: connections.find((c) => c.default)?.id ?? null, providers: PROVIDERS });
-  const at = /^\/api\/v1\/connections(?:\/([^/]+))?(\/default|\/test|\/signin(?:\/finish|\/cancel)?)?$/.exec(path);
+  const at = /^\/api\/v1\/connections(?:\/([^/]+))?(\/default|\/test|\/models|\/signin(?:\/finish|\/cancel)?)?$/.exec(path);
   const id = at?.[1] === undefined ? null : decodeURIComponent(at[1]);
   const was = connections.find((c) => c.id === id);
   if (at === null || (id !== null && was === undefined)) return answer(404, { error: `RPE has no ${request.method} ${path}.` });
@@ -327,6 +330,9 @@ async function connectionsAnswer(request: Request, path: string): Promise<Respon
       connections = connections.map((c) => (c.provider === was.provider && c.auth === "signin" ? { ...c, signedIn: false } : c));
       return new Response(null, { status: 204 });
     }
+  }
+  if (at[2] === "/models" && was !== undefined && request.method === "GET") {
+    return answer(200, { connection: was.id, models: [] });
   }
   if (at[2] === "/test" && was !== undefined && request.method === "POST") {
     if (was.auth === "key" && was.key?.set !== true) return answer(200, { ok: false, ms: 96, error: "401: no key was given for this connection.", limits: null });

@@ -20,7 +20,8 @@
 // logged; and tested with one small call, whose answer never carries the key: RPH's model layer
 // takes every secret out of a provider's words, and nothing here does it again.
 
-import type { ConnectionInput, ConnectionList, ConnectionTest, ConnectionView, JobsApi, Log, ModelLimits, ModelsApi, ModelsPort, SignInProvider, SignInStart, SignInState, TagCheck, UserScope } from "rp-harness/contract";
+import type { ConnectionInput, ConnectionList, ConnectionTest, ConnectionView, DrawFailure, Drawn, JobsApi, Log, ModelChoice, ModelLimits, ModelsApi, ModelsPort, SignInProvider, SignInStart, SignInState, TagCheck, UserScope } from "rp-harness/contract";
+import { drawFailureWords } from "../shared/picture-failures";
 import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
 import type { DataPaths } from "./config";
@@ -149,7 +150,7 @@ export function modelsPort(paths: DataPaths, secrets: SecretsFile, owner: () => 
 }
 
 /** What the routes need of the model layer: `harness.models`. */
-export type ConnectionsApi = Pick<ModelsApi, "list" | "save" | "remove" | "setDefault" | "test" | "limits" | "signIn">;
+export type ConnectionsApi = Pick<ModelsApi, "list" | "save" | "remove" | "setDefault" | "test" | "limits" | "signIn" | "models" | "draw">;
 /** RPH's tag checks (C-20): one started as a job on the owner's press, and the newest record of each connection's. */
 export type TagChecks = Pick<JobsApi, "tagCheck" | "tagChecks">;
 
@@ -295,6 +296,54 @@ const tagCheckStarted = shape.named(
   "A tag check asked for: the job it runs as, at once; or why none was started (jobs off, the day's count or tokens reached, no such connection, the check's part missing or not as it needs, his job-start hook).",
   shape.union(shape.object({ job: jobView }), shape.object({ refusal: jobRefusal })),
 );
+
+const modelChoice = shape.named("ModelChoice", "One model offered by a connection's provider, by id and display name.", shape.object({ id: T, name: T }));
+type ModelChoiceMirrored = Holds<Exactly<Infer<typeof modelChoice>, ModelChoice>>;
+
+const connectionModelsReply = shape.named(
+  "ConnectionModelsReply",
+  "The models offered for a connection (chat, picture or classifier).",
+  shape.object({ connection: T, models: shape.list(modelChoice) }),
+);
+
+const drawFailureCode = shape.oneOf(
+  "draws_none",
+  "unknown_model",
+  "takes_no_pictures",
+  "connection_gone",
+  "connection_waits",
+  "secrets_unread",
+  "no_key",
+  "no_signin",
+  "signin_unrenewed",
+  "signin_store",
+  "redirected",
+  "writes_none",
+  "too_big",
+  "failed",
+  "no_picture",
+  "stopped",
+);
+type DrawFailureCodeMirrored = Holds<Exactly<Infer<typeof drawFailureCode>, DrawFailure["code"]>>;
+
+const pictureTestAsk = shape.object({ prompt: opt(T, "The prompt to test picture drawing with; a short default when left out.") });
+const pictureTestReply = shape.named(
+  "PictureTestReply",
+  "Result of drawing a test picture on the configured picture connection and model: drawn details or why none came in RPE's own words.",
+  shape.union(
+    shape.object({ ok: shape.literal(true), status: shape.literal("drawn"), connection: T, model: T, count: N, mimeType: opt(T) }),
+    shape.object({ ok: shape.literal(false), status: shape.literal("none"), error: T }),
+    shape.object({ ok: shape.literal(false), status: shape.literal("failed"), code: drawFailureCode, error: T }),
+  ),
+);
+
+/** Formats `ModelsApi.draw` output into `PictureTestReply`. */
+function pictureTestOf(result: Drawn): Infer<typeof pictureTestReply> {
+  if (result.status === "none") return { ok: false, status: "none", error: "Choose both a connection and a model for pictures before testing." };
+  if (result.status === "failed") return { ok: false, status: "failed", code: result.failure.code, error: drawFailureWords(result.failure) };
+  const firstMime = result.pictures[0]?.mimeType;
+  return { ok: true, status: "drawn", connection: result.connection, model: result.model, count: result.pictures.length, ...(firstMime === undefined ? {} : { mimeType: firstMime }) };
+}
 
 /** A model's limits as RPH uses them, or why they could not be read (a provider no longer offered, a catalogue that failed), which is logged. */
 async function limitsOf(api: ConnectionsApi, log: Log, user: string, id: string, model?: string): Promise<{ limits: ModelLimits | null; problem: string | null }> {
@@ -485,6 +534,27 @@ export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: 
     }),
     route({ method: "DELETE", path: "/api/v1/connections/:id", access: "page", group: "connections", does: "Removes a connection, and its key.", reply: shape.nothing(), handle: ({ params }) => service.remove(params.id) }),
     route({ method: "PUT", path: "/api/v1/connections/:id/default", access: "page", group: "connections", does: "Makes a connection the default.", reply: shape.nothing(), handle: ({ params }) => service.setDefault(params.id) }),
+    route({
+      method: "GET",
+      path: "/api/v1/connections/:id/models",
+      access: "page",
+      group: "connections",
+      does: "Lists the models offered by a connection's provider (`chat`, `picture`, or `classifier`).",
+      query: { of: opt(shape.oneOf("chat", "picture", "classifier"), "Kind of models to list; chat when left out.") },
+      reply: connectionModelsReply,
+      handle: async ({ params, query }) => ({ connection: params.id, models: await layer(() => api.models(owner(), params.id, query.of)) }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/connections/pictures/test",
+      access: "page",
+      group: "connections",
+      does: "Draws one small test picture on the configured picture connection and model, reporting any failure in RPE's words.",
+      body: pictureTestAsk,
+      reply: pictureTestReply,
+      long: true,
+      handle: async ({ body, signal }) => pictureTestOf(await layer(() => api.draw(owner(), { prompt: body.prompt?.trim() || "A simple red apple on white paper." }, signal))),
+    }),
     route({
       method: "POST",
       path: "/api/v1/connections/:id/test",

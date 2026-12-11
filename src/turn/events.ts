@@ -566,6 +566,7 @@ export interface Told {
 
 /** What else RPH told of a turn (`turn_told`): suggestions, attachments asked for, drops, the release and the end. */
 export function toldOf(db: Database, user: string, turn: string): Told[] {
+  if (db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'turn_told'").get()?.n !== 1) return [];
   return db
     .query<{ kind: string; body: string; at: number }, [string, string]>("SELECT kind, body, at FROM turn_told WHERE user = ? AND turn = ? ORDER BY id")
     .all(user, turn)
@@ -688,6 +689,9 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
     // The run was marked released the moment its reply reached RPE's sink, which the harness finishes before it tells this.
     async released(scope, release) {
       await tell(scope, "released", release);
+    },
+    async picture(scope, picture) {
+      await tell(scope, "picture", picture);
     },
     async ended(scope, outcome) {
       const turn = turnOf(scope);

@@ -569,6 +569,19 @@ Holds a turn's run before its next model call (the call in flight finishes; Stop
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `GET /api/v1/chats/:chat/turns/:turn/pictures/*`
+
+Reads bytes of a picture kept during a turn of the chat.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `turn`, `*` (the rest of the path) |
+| Answers | the picture's bytes with verified image content-type and nosniff; 400 for an unsafe path, 404 when not kept for this turn or missing |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
 ### `GET /api/v1/chats/:chat/turns/:turn/pieces/:piece/trace`
 
 One piece's trace records alone, read on demand by the piece id shown on the turn's ledger.
@@ -3422,6 +3435,19 @@ Makes a connection the default.
 | Body | none |
 | Reply | nothing (204) |
 
+### `GET /api/v1/connections/:id/models`
+
+Lists the models offered by a connection's provider (`chat`, `picture`, or `classifier`).
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `id` |
+| Query | `of` (may be left out): `"chat" | "picture" | "classifier"`, Kind of models to list; chat when left out |
+| Body | none |
+| Reply | [`ConnectionModelsReply`](#connectionmodelsreply) |
+
 ### `GET /api/v1/connections/:id/signin`
 
 Where the sign-in of a connection that signs in to its provider stands: signed in or not, until when, its open flow.
@@ -3513,6 +3539,20 @@ Tests a connection with one small call: how long it took, and the model that ans
 | Query | none |
 | Body | none |
 | Reply | [`ConnectionTested`](#connectiontested) |
+
+### `POST /api/v1/connections/pictures/test`
+
+Draws one small test picture on the configured picture connection and model, reporting any failure in RPE's words.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | `{ prompt?: string }` |
+| Reply | [`PictureTestReply`](#picturetestreply) |
+| Long | over TCP it answers at once, status 202, with `{ answer: <id> }`, and its reply is read from `GET /api/v1/answers/:id` once ready |
 
 ### `GET /api/v1/connections/web`
 
@@ -6330,6 +6370,17 @@ export interface ConnectionInput {
   retries?: number | null;
   /** The user's limits for its models, by model id; null clears them. */
   limits?: { [key: string]: ModelLimitsEntry } | null;
+}
+```
+
+### `ConnectionModelsReply`
+
+The models offered for a connection (chat, picture or classifier).
+
+```ts
+export interface ConnectionModelsReply {
+  connection: string;
+  models: ModelChoice[];
 }
 ```
 
@@ -9225,6 +9276,17 @@ export interface MissingPermissionShown {
 }
 ```
 
+### `ModelChoice`
+
+One model offered by a connection's provider, by id and display name.
+
+```ts
+export interface ModelChoice {
+  id: string;
+  name: string;
+}
+```
+
 ### `ModelCost`
 
 A model's price in US dollars per million tokens, and where it came from.
@@ -9714,6 +9776,14 @@ The owner says which of the world's people a character is, by the person's id or
 export interface PersonAsk {
   person: string | null;
 }
+```
+
+### `PictureTestReply`
+
+Result of drawing a test picture on the configured picture connection and model: drawn details or why none came in RPE's own words.
+
+```ts
+export type PictureTestReply = { ok: true; status: "drawn"; connection: string; model: string; count: number; mimeType?: string } | { ok: false; status: "none"; error: string } | { ok: false; status: "failed"; code: "draws_none" | "unknown_model" | "takes_no_pictures" | "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none" | "too_big" | "failed" | "no_picture" | "stopped"; error: string };
 ```
 
 ### `PieceTraceReply`
@@ -10356,7 +10426,7 @@ export interface RepliesReply {
 
 ### `ReplyLine`
 
-The line under one reply, by the swipe shown: whether RPE played it (false: made without RPE, no turn tied to it), whether it is an empty reply (nothing written in it, as Lumiverse keeps one when a generation fails or is stopped before its first word with thinking already shown; never played), the old engine that played a carried one, its turn, the joined form where that turn was a continue's held turn joined to another (the line is then the joined turn's), the world's date and time at the turn's end and the place his character was in (null where the clock was never set, or no place holds him), each lane's changes, the turn's marks, and, where the turn's record of the reply was not finished (its newest run failed, reached a limit or was stopped once the reply had begun to go out), why in the reply-errors part's words and whether Settle now settles it (the turn is the newest of the chat's own on its path and no run of the chat goes on).
+The line under one reply, by the swipe shown: whether RPE played it (false: made without RPE, no turn tied to it), whether it is an empty reply (nothing written in it, as Lumiverse keeps one when a generation fails or is stopped before its first word with thinking already shown; never played), the old engine that played a carried one, its turn, the joined form where that turn was a continue's held turn joined to another (the line is then the joined turn's), the world's date and time at the turn's end and the place his character was in (null where the clock was never set, or no place holds him), each lane's changes, the turn's marks, any pictures released with the reply, and, where the turn's record of the reply was not finished (its newest run failed, reached a limit or was stopped once the reply had begun to go out), why in the reply-errors part's words and whether Settle now settles it (the turn is the newest of the chat's own on its path and no run of the chat goes on).
 
 ```ts
 export interface ReplyLine {
@@ -10370,9 +10440,24 @@ export interface ReplyLine {
   place: string | null;
   lanes: LaneShown[];
   marks: { kind: string }[];
+  pictures: ReplyPicture[];
   unfinished: { why: string; settle: boolean } | null;
   /** Where the reply's turn stopped before it finished and its work can be gone on with: the turn as RPH keeps it, which the line offers to go on with in place of why its record was not finished. */
   halted: HaltedTurn | null;
+}
+```
+
+### `ReplyPicture`
+
+One picture released with a reply: its path, the authenticated route serving its bytes, its media type, and its pixel size where known.
+
+```ts
+export interface ReplyPicture {
+  path: string;
+  route: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
 }
 ```
 
@@ -12827,6 +12912,23 @@ export interface TurnLoreRow {
 }
 ```
 
+### `TurnLostPicture`
+
+A picture drawn and paid for during a turn, or recorded kept, that was lost (no `picture_kept` after `picture_drawn`, an unkept report, or a kept file no longer readable).
+
+```ts
+export interface TurnLostPicture {
+  callId: string;
+  connection: string;
+  model: string;
+  count: number;
+  reason: "not_kept" | "unkept" | "missing_file";
+  detail?: string;
+  path?: string;
+  at: number;
+}
+```
+
 ### `TurnMark`
 
 A mark a turn carries apart from its run's status: interrupted (RPE restarted while a run of it went on), saved otherwise (what Lumiverse saved is not what was released, beyond the prefill in front and a continue's join), edited (its own reply was edited in the chat after it was saved, the Author told the text before and after at the next turn), or standing on a message of the player's he edited, or inserted before it, since it was played; with that message, and when the mark was set.
@@ -12879,6 +12981,39 @@ export interface TurnMore {
   tokensOut?: number;
   toolRounds?: number;
   seconds?: number;
+}
+```
+
+### `TurnPicture`
+
+One picture kept during a turn: its path in files, the authenticated route serving its bytes, its media type, byte size and pixel size where known, which connection and model drew it, the prompt it asked for, any words the model wrote beside it, who asked for it, whether it went out with the reply, and whether its file is missing.
+
+```ts
+export interface TurnPicture {
+  path: string;
+  route: string;
+  mimeType: string;
+  bytes: number;
+  width?: number;
+  height?: number;
+  connection?: string;
+  model?: string;
+  prompt?: string;
+  said?: string;
+  by?: AgentRef;
+  forReply: boolean;
+  missing: boolean;
+}
+```
+
+### `TurnPictures`
+
+Every picture of a turn: those kept (and whether each went with the reply) and any paid-for draw or kept picture that was lost.
+
+```ts
+export interface TurnPictures {
+  kept: TurnPicture[];
+  lost: TurnLostPicture[];
 }
 ```
 
@@ -12945,6 +13080,8 @@ export interface TurnReply {
   quests: { id: string; name: string; kind: string }[];
   /** The threads the turn opened or wrote anything of that stay open, each with its words, its state and its stakes as the story record holds them at the turn. */
   threads: ({ id: string; text: string | null; state: string | null; stakes: string | null })[];
+  /** Every picture drawn in the turn: those kept (with which went with the reply) and any paid-for draw or kept file that was lost. */
+  pictures: TurnPictures;
 }
 ```
 
