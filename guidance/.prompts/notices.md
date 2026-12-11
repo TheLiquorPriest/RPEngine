@@ -58,8 +58,8 @@ cut_short: The reply in message {{message}} was stopped before it was finished. 
 progress_missing: This chat's progress.md has no still line, so nothing keeps a long turn alive: the chat application ends a generation that shows nothing after ten minutes. The turn's own time limit was held at {{time}} milliseconds.
 pictures_not_taken: Pictures in the prompt were left out: {{count}}, in messages {{messages}}, counting the prompt's first message as 0. Your model is not known to take pictures.
 parts_not_carried: Parts of the prompt that can be given as neither text nor a picture (audio, for one) were left out: {{count}}, in messages {{messages}}, counting the prompt's first message as 0.
-world_state_failed: The world state could not be put in this briefing: {{error}}
-on_stage_failed: The cast's views of those on stage could not be put in this briefing: {{error}}
+world_state_failed: The world's state could not be laid before you: {{error}}
+on_stage_failed: The cast's views of those on stage could not be laid before you: {{error}}
 cut_unmatched: Messages the chat application listed were not found in the prompt as it was sent: {{missing}}. The prompt's parts are not told apart.
 cut_pictures: Pictures and other parts the chat application listed are not in the prompt it sent: {{dropped}}.
 cut_uncut: History messages before the start of the window are still in the prompt, where it could not be cut: {{history}}.

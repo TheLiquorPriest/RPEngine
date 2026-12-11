@@ -134,6 +134,45 @@ export function leadChoices(records: readonly TraceRecord[], held: readonly stri
   return known ? out : null;
 }
 
+/**
+ * The Author's own notes on lore entries from `window` `let_go` calls in a turn's trace: each `{ name: "lore:<id>", note: "..." }`
+ * (or a `let_go` note on a `call:<callId>` that read a single lore entry via `lore_read`) written by the lead on that turn.
+ */
+export function leadNotes(records: readonly TraceRecord[], turnNumber: number, settles: ReadonlySet<string> = new Set()): Map<string, { turn: number; note: string }[]> {
+  const out = new Map<string, { turn: number; note: string }[]>();
+  const readCalls = new Map<string, string[]>();
+  const add = (id: string, note: string): void => {
+    const trimmed = note.trim();
+    if (trimmed === "") return;
+    const list = out.get(id) ?? [];
+    if (!list.some((n) => n.turn === turnNumber && n.note === trimmed)) list.push({ turn: turnNumber, note: trimmed });
+    out.set(id, list);
+  };
+  for (const record of records) {
+    if (settles.has(record.run)) continue;
+    const { event } = record;
+    if (event.kind !== "tool_started" || record.agent === undefined || record.parent !== undefined) continue;
+    if (event.tool === "lore_read" && isRecord(event.args)) {
+      const raw = event.args.ids ?? event.args.id;
+      const ids = Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : typeof raw === "string" ? [raw] : [];
+      if (ids.length > 0) readCalls.set(event.callId, ids);
+      continue;
+    }
+    if (event.tool !== "window" || !isRecord(event.args)) continue;
+    const letGo = event.args.let_go;
+    if (!Array.isArray(letGo)) continue;
+    for (const item of letGo) {
+      if (!isRecord(item) || typeof item.name !== "string" || typeof item.note !== "string") continue;
+      if (item.name.startsWith(LORE_THING)) add(item.name.slice(LORE_THING.length), item.note);
+      else if (item.name.startsWith("call:")) {
+        const ids = readCalls.get(item.name.slice("call:".length));
+        if (ids !== undefined && ids.length === 1 && ids[0] !== undefined) add(ids[0], item.note);
+      }
+    }
+  }
+  return out;
+}
+
 /** What a turn is compared with: the list the turn before it on the path kept, and what its lead did with what its prompt held (null where not known). */
 export interface SceneBefore {
   kept: SceneKept;

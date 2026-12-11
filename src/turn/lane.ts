@@ -88,6 +88,7 @@ import { guidanceTexts } from "./texts";
 import { OwnJobs } from "./own-jobs";
 import { Talks } from "./talk";
 import { type TurnTrace, turnTrace } from "./trace";
+import { renderTurnStart, TurnStartStore } from "./turn-start";
 import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TURN_HALTED_KIND, TurnLane } from "./turns";
 import { REVISE_TOOLS, reviseTools } from "./revise";
 import { HaltedTurns, harnessResumes, type ResumeSeam } from "./resume";
@@ -826,6 +827,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // page that has the job open reads it whole by its id. What tools an agent's definition holds is RPH's reading of the definition in
   // force at the scope, the one the Agents page lists. A view given by name is a host's first, then the threads' (`talk:gate`, and a
   // chat's view in a run of no chat, which no host gives).
+  const starts = new TurnStartStore();
   const views = async (scope: RunScope, agent: AgentRef, ref: string, moment?: AttachMoment): Promise<string | null> => (await options.views?.(scope, agent, ref, moment)) ?? (await talks.view(scope, ref)) ?? null;
   const eventsDeps: EventsDeps = {
     db: app.db,
@@ -853,6 +855,25 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
     notePartBeats: (user, turn, part, beats) => ledger.notePartBeats(user, turn, part, beats),
+    turnStart: (scope, agent, moment, guidance) =>
+      renderTurnStart(
+        {
+          store,
+          runs,
+          files,
+          facts,
+          ledger,
+          starts,
+          harness: () => harness,
+          kept: (at) => trace.kept(at),
+          now: () => clock.now(),
+          log: app.log,
+        },
+        scope,
+        agent,
+        moment,
+        guidance,
+      ),
     log: app.log,
   };
   const events = turnEvents(eventsDeps);
@@ -1030,6 +1051,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       settled: async (scope) => {
         const at = joined(scope);
         if (at.turn !== undefined) {
+          await lane.settledTurn(at.user, at.chat, at.turn);
           for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
             await harness.sessions.sceneClosed(at, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
           }
@@ -1094,6 +1116,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     requests,
     marks,
     ledger,
+    starts,
     since,
     approvals,
     notes,

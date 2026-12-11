@@ -51,6 +51,7 @@ import { turnSettings } from "./settings";
 import { namedIn, namedStretches, SCENE_WINDOW, scenesAcross, stageAt, stageCues } from "./stage";
 import { guidanceTexts } from "./texts";
 import { castLayouts, DRAWN_MAP, drawnLayer, PARTS, tokenCount } from "./turns";
+import { TURN_START_VIEW } from "./turn-start";
 import { TURN_HALTED_ITEM } from "./try-first";
 import { type Compiled, compiledWorld } from "./world-overview";
 
@@ -99,11 +100,13 @@ export interface EventsDeps {
   kept(user: string, chat: string, turn: string | null): string | null;
   /** Notes beats associated with a reply part when `write_reply` attaches a writer's context (`moment.reply`, 4.56). */
   notePartBeats?(user: string, turn: string, part: string, beats: readonly string[] | undefined): void;
+  /** The standing Author's start view (`turn:start`, patch 4.01 task 4.57), laid out by `guidance/.prompts/start.md`. */
+  turnStart?(scope: Scope, agent: AgentRef, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
   log: Log;
 }
 
-/** The turn's own views an agent can be given by name (plan §5.4, §10.4, Appendix C; plan 3.2 §6.6: the scene digest and the ruleset's index), but the scene's. */
-const VIEWS = { storyBrief: "story:brief", sceneDigest: "story:scene-digest", due: "world:due", ruleset: "ruleset", rulesetIndex: "ruleset:index", reply: "turn:reply(saved)", result: "turn:result", mapDrawn: DRAWN_MAP } as const;
+/** The turn's own views an agent can be given by name (plan §5.4, §10.4, Appendix C; plan 3.2 §6.6: the scene digest and the ruleset's index; patch 4.01 §1: `turn:start`), but the scene's. */
+const VIEWS = { storyBrief: "story:brief", sceneDigest: "story:scene-digest", due: "world:due", ruleset: "ruleset", rulesetIndex: "ruleset:index", reply: "turn:reply(saved)", result: "turn:result", mapDrawn: DRAWN_MAP, start: TURN_START_VIEW } as const;
 
 /** The field a view's layout shows its part for nothing by: set only when an agent is given that view by name with nothing in it. */
 const NONE = "none";
@@ -225,8 +228,10 @@ interface Reading {
 }
 
 /** The text of the turn's own view that `ref` names, null when nothing lays it out; undefined for a name that is none of the turn's own. */
-async function turnView(r: Reading, ref: string): Promise<string | null | undefined> {
+async function turnView(r: Reading, ref: string, agent: AgentRef, moment: AttachMoment): Promise<string | null | undefined> {
   switch (ref) {
+    case VIEWS.start:
+      return (await r.deps.turnStart?.(r.scope, agent, moment, r.guidance())) ?? null;
     case VIEWS.storyBrief: {
       const layout = await r.guidance().part(PARTS.storyBrief);
       if (layout?.format !== "template") return null;
@@ -547,7 +552,7 @@ export async function givenViews(deps: EventsDeps, scope: Scope, agent: AgentRef
     try {
       // A preview hands nothing over, so the batch or plan it measures is held for nobody (plan 3.2 §6.3).
       const holder = moment.preview === true ? undefined : agent;
-      const mine = (await loreView(deps, scope, agent, ref, holder, inForce)) ?? (await turnView(reading, ref));
+      const mine = (await loreView(deps, scope, agent, ref, holder, inForce)) ?? (await turnView(reading, ref, agent, moment));
       out.push({ ref, text: mine !== undefined ? mine : ((await deps.views?.(scope, agent, ref, moment)) ?? (await castNamed(deps, scope, agent, ref, moment, apart))) });
     } catch (error) {
       deps.log.warn("What an agent was to be given by name could not be read.", { agent: agent.id, ref, error: error instanceof Error ? error.message : String(error) });
