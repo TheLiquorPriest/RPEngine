@@ -79,6 +79,7 @@ import { webSearcher } from "./web";
 import { STORE_AREAS } from "./store-areas";
 import { unasked } from "../store/away";
 import { afterTurns } from "../store/turn-reads";
+import { clearForgotten } from "./forgotten";
 import { RunTimes } from "./spans";
 import { globalConfig, turnSettings, usageRowsKeptDays } from "./settings";
 import { SinceKept } from "./since";
@@ -1046,6 +1047,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           }
         }
       },
+      forgotten: (scope, taken) => clearForgotten({ db: app.db, writes: app.writes, files: app.paths.files, chats }, scope, taken),
     },
     clock,
     // Each chat's database and each root session's of no chat (`DurablePort`, 4.113 (a)).

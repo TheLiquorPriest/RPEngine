@@ -81,7 +81,7 @@ async function planBackup(paths: DataPaths, now: number, stores: StoreCopier | u
   const skipped: BackupSkip[] = found.filter((f) => f.link).map((f) => ({ path: `${FILES_FOLDER}/${f.path}`, cause: "link" }));
   const held = new Set<string>();
   for (const f of found) {
-    if (f.link || stores?.owns(f.path) === true || !(await isDatabase(join(paths.files, f.path))) || !heldStore(join(paths.files, f.path))) continue;
+    if (f.link || basename(f.path) === "rph.schema-2.sqlite" || stores?.owns(f.path) === true || !(await isDatabase(join(paths.files, f.path))) || !heldStore(join(paths.files, f.path))) continue;
     held.add(f.path);
     const session = sessionOfStore(f.path);
     skipped.push({ path: `${FILES_FOLDER}/${f.path}`, cause: "held", ...(session !== undefined ? { session } : {}) });

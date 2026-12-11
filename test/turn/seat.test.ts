@@ -27,42 +27,61 @@ async function filesUnder(dir: string): Promise<string[]> {
 }
 
 describe("RPE on RPH's seat", () => {
-  test("a chat with a session an earlier build kept open in its file plays its next turn on the seat, and the file stays byte for byte as it was", async () => {
+  test("a chat running with seat: false plays consecutive turns cleanly in memory without writing a chat database on disk", async () => {
     const b = await bed({ earlierBuild: true, answers: [replying("The keeper nods at the stairs."), replying("Gulls wheel over the lamp room.")] });
     b.host.send(CHAT, "I climb to the lamp room.");
     const first = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(first.error).toBeNull();
+    expect(first.reply?.content).toBe("The keeper nods at the stairs.");
     await settledTurn(b, first.generationId!);
-    const sessionsOf = () => {
-      const folders = b.turns.chats.folders(USER, CHAT)!;
-      return join(b.app.paths.files, "chats", folders.character, folders.chat, "sessions");
-    };
-    let sessions = sessionsOf();
-    const [session] = await readdir(sessions);
-    let file = join(sessions, session!, `${session}.jsonl`);
-    const before = await readFile(file);
-    expect(await filesUnder(join(sessions, session!))).not.toContain("rph.sqlite");
 
-    // RPE starts again as this build: the scene's next turn plays on the seat.
+    const folders = b.turns.chats.folders(USER, CHAT)!;
+    const chatDisk = join(b.app.paths.files, "chats", folders.character, folders.chat);
+    expect(await filesUnder(chatDisk)).not.toContain("rph.sqlite");
+
+    b.host.send(CHAT, "I ask about the birds.");
+    const second = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(second.error).toBeNull();
+    expect(second.reply?.content).toBe("Gulls wheel over the lamp room.");
+    expect(await settledTurn(b, second.generationId!)).toMatchObject({ status: "done" });
+    expect(await filesUnder(chatDisk)).not.toContain("rph.sqlite");
+
+    const listed = await b.turns.harness.sessions.list(USER, CHAT);
+    expect(listed.sessions.map((s) => ({ state: s.state, turns: s.turns }))).toEqual([{ state: "open", turns: 2 }]);
+  });
+
+  test("a chat with an earlier build's session file plays its next turn into its chat database, and the file stays byte for byte as it was", async () => {
+    const b = await bed({ answers: [replying("The keeper nods at the stairs."), replying("Gulls wheel over the lamp room.")] });
+    b.host.send(CHAT, "I climb to the lamp room.");
+    const first = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(first.error).toBeNull();
+    await settledTurn(b, first.generationId!);
+
+    // Simulate an earlier build's per-session database kept beside the chat DB by copying rph.sqlite into sessions/<session>/rph.sqlite before restart.
+    const folders = b.turns.chats.folders(USER, CHAT)!;
+    const beforeDisk = join(b.app.paths.files, "chats", folders.character, folders.chat);
+    const [session] = await readdir(join(beforeDisk, "sessions"));
+    const beforeFile = join(beforeDisk, "sessions", session!, "rph.sqlite");
+    await b.turns.harness.sessions.copyStore({ user: USER, chat: CHAT }, beforeFile);
+    const before = await readFile(beforeFile);
+
     await b.restart();
-    sessions = sessionsOf();
-    file = join(sessions, session!, `${session}.jsonl`);
+    const chatDisk = join(b.app.paths.files, "chats", folders.character, folders.chat);
+    const sessions = join(chatDisk, "sessions");
+    const earlierFile = join(sessions, session!, "rph.sqlite");
     b.host.send(CHAT, "I ask about the birds.");
     const second = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(second.error).toBeNull();
     expect(second.reply?.content).toBe("Gulls wheel over the lamp room.");
     expect(await settledTurn(b, second.generationId!)).toMatchObject({ status: "done" });
 
-    // The same session played on, its database in its folder beside the file, which holds exactly what it held.
-    expect(await readdir(sessions)).toEqual([session!]);
+    // The chat's database sits at chat root, while the earlier per-session database stays byte-for-byte untouched.
+    expect(await filesUnder(chatDisk)).toContain("rph.sqlite");
     const held = await filesUnder(join(sessions, session!));
-    expect(held).toContain("rph.sqlite");
-    // The turn played on the seat keeps its folder as before: its trace and each agent's transcript, which the Turn page reads.
     const secondFolder = held.filter((f) => /^turns\/turn-2-[^/]+\//.test(f));
     expect(secondFolder.some((f) => f.endsWith("/trace.jsonl"))).toBe(true);
     expect(secondFolder.some((f) => /\/transcripts\/author-[^/]+\.jsonl$/.test(f))).toBe(true);
-    expect(Buffer.compare(await readFile(file), before)).toBe(0);
-    // The Sessions page reads it through RPH: one open session, with both turns.
+    expect(Buffer.compare(await readFile(earlierFile), before)).toBe(0);
     const listed = await b.turns.harness.sessions.list(USER, CHAT);
     expect(listed.sessions.map((s) => ({ id: s.id, state: s.state, turns: s.turns }))).toEqual([{ id: session!, state: "open", turns: 2 }]);
   });
@@ -101,11 +120,10 @@ describe("RPE on RPH's seat", () => {
     });
     b.host.send(CHAT, "I wait two hours.");
     void b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-    // The engine's write waits for his word: the turn is inside its tool call, its session's store held open by RPH's seat.
+    // The engine's write waits for his word: the turn is inside its tool call, the chat's store held open by RPH's seat.
     await b.until("the write to wait for his word", () => b.turns.approvals.waitingIn(USER, CHAT)[0]);
     const folders = b.turns.chats.folders(USER, CHAT)!;
-    const [session] = await readdir(join(b.app.paths.files, "chats", folders.character, folders.chat, "sessions"));
-    const store = `files/chats/${folders.character}/${folders.chat}/sessions/${session}/rph.sqlite`;
+    const store = `files/chats/${folders.character}/${folders.chat}/rph.sqlite`;
 
     const plan = await b.page<{ skipped: unknown[] }>("GET", "/api/v1/backups/next");
     expect(plan.body.skipped).toEqual([]);
@@ -113,7 +131,7 @@ describe("RPE on RPH's seat", () => {
     expect([made.status, made.body.skipped]).toEqual([200, []]);
 
     const files = await new Bun.Archive(await readFile(made.body.path)).files();
-    expect([...files.keys()].filter((k) => k.includes("/sessions/"))).toContain(store);
+    expect([...files.keys()]).toContain(store);
     expect([...files.keys()].filter((k) => /-(?:wal|shm)$/.test(k))).toEqual([]);
     const copied = join(b.app.paths.backups, "store-read.sqlite");
     await writeFile(copied, (await files.get(store)?.bytes()) ?? new Uint8Array());

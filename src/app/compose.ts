@@ -246,7 +246,16 @@ export function compose(options: ComposeOptions = {}): Composition {
     return [...found.values()];
   };
   // Every session of a chat, and every job of no chat, page by page, as the prunes read them.
-  const harness = harnessReads({ sessions: { list: (user, chat, page) => made().harness.sessions.list(user, chat, page), standing: (user, chat) => made().harness.sessions.standing(user, chat) }, jobs: { list: (filter) => made().harness.jobs.list(filter) } });
+  const harness = harnessReads({
+    sessions: {
+      list: (user, chat, page) => made().harness.sessions.list(user, chat, page),
+      standing: (user, chat) => made().harness.sessions.standing(user, chat),
+      earlier: (user, chat) => made().harness.sessions.earlier(user, chat),
+      forget: (scope, how) => made().harness.sessions.forget(scope, how),
+      compactStore: (user, chat) => made().harness.sessions.compactStore(user, chat),
+    },
+    jobs: { list: (filter) => made().harness.jobs.list(filter) },
+  });
   const sessionsOf = harness.sessions;
   // The root session a store of the tree is the database of, for the install's user.
   const storeOf = (path: string) => {
