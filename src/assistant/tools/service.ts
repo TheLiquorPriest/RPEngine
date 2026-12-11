@@ -35,6 +35,7 @@ export const family: AssistantFamily = {
     {
       name: "service_status",
       tier: "read",
+      replay: "safe",
       properties: {},
       required: [],
       example: {},
@@ -67,6 +68,7 @@ export const family: AssistantFamily = {
     {
       name: "service_log",
       tier: "read",
+      replay: "safe",
       properties: { level: oneOf(LEVELS), area: TEXT, chat: TEXT, turn: TEXT, job: TEXT, words: TEXT, limit: WHOLE },
       required: [],
       example: { level: "warn", words: "refused" },
@@ -90,6 +92,7 @@ export const family: AssistantFamily = {
     {
       name: "service_diagnostics",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { limit: WHOLE },
       required: [],
@@ -111,6 +114,7 @@ export const family: AssistantFamily = {
     {
       name: "update_check",
       tier: "read",
+      replay: "safe",
       properties: {},
       required: [],
       example: {},

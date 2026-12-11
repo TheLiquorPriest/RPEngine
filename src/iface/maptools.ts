@@ -267,6 +267,7 @@ function sayRead(o: OpContext, read: readonly WordsRead[]): void {
 const view: ReadDef = {
   name: "map_view",
   family: FAMILY,
+  replay: "safe",
   properties: { at: TEXT, centre: SPOT },
   required: ["at"],
   example: { at: "The Common Room", centre: "Wren" },
@@ -294,7 +295,8 @@ const view: ReadDef = {
 const measure: ReadDef = {
   name: "map_measure",
   family: FAMILY,
-  properties: { at: TEXT, from: SPOT, to: SPOT, within: WHOLE, area: oneOf(AREAS), size: WHOLE, toward: SPOT, speed: NUMBER },
+  replay: "safe",
+  properties: { at: TEXT, from: SPOT, to: SPOT, within: { type: "integer", minimum: 0 }, area: oneOf(AREAS), size: { type: "integer", minimum: 0 }, toward: SPOT, speed: NUMBER },
   required: ["from"],
   example: { from: "Wren", to: "the hooded traveller", within: 6 },
   read(r, args, reply, call) {
@@ -308,16 +310,13 @@ const measure: ReadDef = {
     if (isUnread(from)) return from;
     const to = args.to === undefined || args.to === null ? undefined : spotOn(say, layers, "to", args.to, named("to"));
     if (to !== undefined && isUnread(to)) return to;
-    const range = args.within;
-    if (range !== undefined && range !== null && !(typeof range === "number" && Number.isInteger(range) && range >= 0)) return { line: "unreadable", fields: { field: "within", value: JSON.stringify(range) } };
-    const area = args.area;
-    // A list a line both tests and says is given as one text, so the line says it once (`notOneOf`).
-    if (area !== undefined && area !== null && !(AREAS as readonly unknown[]).includes(area)) return { line: "unreadable", fields: { field: "area", value: JSON.stringify(area), choices: textOf(AREAS) } };
-    const size = args.size;
-    if (area !== undefined && area !== null && !(typeof size === "number" && Number.isInteger(size) && size >= 0)) return { line: "needs_field", fields: { field: "size" } };
+    const range = typeof args.within === "number" ? args.within : undefined;
+    const area = typeof args.area === "string" ? args.area : undefined;
+    const size = typeof args.size === "number" ? args.size : undefined;
+    if (area !== undefined && size === undefined) return { line: "needs_field", fields: { field: "size" } };
     const aimed = area === "cone" || area === "line" || area === "cube" ? spotOn(say, layers, "toward", args.toward ?? undefined, named("toward")) : undefined;
     if (aimed !== undefined && isUnread(aimed)) return aimed;
-    if (to === undefined && (range === undefined || range === null) && (area === undefined || area === null)) return { line: "needs_any", fields: { fields: ["to", "within", "area"] } };
+    if (to === undefined && range === undefined && area === undefined) return { line: "needs_any", fields: { fields: ["to", "within", "area"] } };
     // What can be measured is: someone on no square is said to be, with where they are kept, and what depends on their square is left out.
     const lost: JsonObject[] = [];
     const placed = (field: string, s: At | Unplaced | undefined): At | undefined => {
@@ -650,9 +649,7 @@ const doorDef: WriteDef = {
   run(o) {
     const at = find(o, "at", "point");
     if (isUnread(at)) return at;
-    const state = o.args.state;
-    if (!(DOOR_STATES as readonly unknown[]).includes(state)) return notOneOf(o, "state", state ?? null, DOOR_STATES);
-    const now = state as DoorState;
+    const now = o.args.state as DoorState;
     const layers = layersOn(o.reading, o.draft.w.state, at, o.call);
     if (isUnread(layers)) return layers;
     const say: Say = { lines: o.call.lines, world: layers.world, state: o.draft.w.state };

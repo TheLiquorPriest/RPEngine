@@ -16,8 +16,8 @@ import { type GuidanceFiles, shippedTexts } from "../../src/iface/texts";
 import { type LaidTree, layTree } from "../tree/fixtures";
 import { CHAT, dataOf, type Rig, rig, texts, USER, wordsFromFiles } from "./rig";
 
-/** Where the whole of an answer goes: the `cache/answers/` of the seed's turn, as the tree lays a turn's folder. */
-const KEPT = `sessions/${KIT_SEED.scope.session}/turns/turn-1-kitturn1/cache/answers/`;
+/** Where the whole of an answer goes: the `cache/results/` of the seed's turn, as the tree lays a turn's folder (4.100). */
+const KEPT = `sessions/${KIT_SEED.scope.session}/turns/turn-1-kitturn1/cache/results/`;
 
 /** Texts the call sends: a receipt says none of them again. */
 const MOOD = "wary of every stranger since the forged seal came through his door";
@@ -162,15 +162,16 @@ describe("a receipt", () => {
     expect(await fileRead("call-5")).toBeNull();
   });
 
-  test("is the answer itself for a tool that says nothing its caller sent, while it fits; past the size its data is the file's", async () => {
+  test("leaves non-receipt tools untouched for the harness's door and kept-whole to handle", async () => {
     const roll: JsonObject = { who: "wren", for: "whether she slips past the gate guard unseen", dice: "1d20" };
     const fits = await call(await rig({ receipts: keeper(6000) }), "roll", roll, "call-6");
     expect(dataOf(fits).roll).toMatchObject({ who: "Wren [wren]" });
     expect(fits.details).toEqual({ parts: ["data"] });
     expect(await fileRead("call-6")).toBeNull();
     const past = await call(await rig({ receipts: keeper(20) }), "roll", roll, "call-7");
-    expect(texts(past)).toEqual([expect.stringContaining(`This is roll's receipt. Its whole answer,`)]);
-    expect((JSON.parse((await fileRead("call-7")) ?? "{}") as JsonObject).roll).toMatchObject({ who: "Wren [wren]" });
+    expect(dataOf(past).roll).toMatchObject({ who: "Wren [wren]" });
+    expect(past.kept).toBeUndefined();
+    expect(await fileRead("call-7")).toBeNull();
   });
 
   test("gives the answer whole where no line in force names the file, and where the file could not be kept", async () => {
@@ -187,18 +188,23 @@ describe("a receipt", () => {
     expect(warned).toEqual(["The whole of a tool's answer could not be kept in the turn's folder; the answer was given whole, with no receipt."]);
   });
 
-  test("is kept in a folder of the turn's cache that an agent may write in and reads from; for a run with no turn, in the session's", async () => {
-    // The turn's `cache/` is one of the folders an agent of the turn may write in, and its `answers/` is RPE's own: RPH's `results/` holds what RPH clipped.
+  test("is kept in the turn's cache/results/ that an agent reads from; for a run with no turn, in the session's; earlier cache/answers/ files stay readable", async () => {
+    // The turn's `cache/` is one of the folders an agent of the turn may write in, and `results/` is the one kept-whole folder shared with RPH.
     const warnings = warned.length;
     const { writable } = await tree.port.places(KIT_SEED.scope);
-    expect(writable.filter((folder) => KEPT.startsWith(folder))).toEqual([KEPT.replace("answers/", "")]);
+    expect(writable.filter((folder) => KEPT.startsWith(folder))).toEqual([KEPT.replace("results/", "")]);
     // A run with no turn (a job of the chat): the session's own cache, read at the same scope.
     const noTurn = { user: KIT_SEED.scope.user, chat: KIT_SEED.scope.chat, session: KIT_SEED.scope.session };
     const author = { id: "author-1", definition: "author" };
     const path = await keeper(0).keep(noTurn, "call-9", "the whole answer", author);
-    expect(path).toBe(`sessions/${KIT_SEED.scope.session}/cache/answers/call-9.md`);
+    expect(path).toBe(`sessions/${KIT_SEED.scope.session}/cache/results/call-9.md`);
     const read = await tree.port.read(noTurn, path ?? "");
     expect(read.status === "read" ? read.text : read.status).toBe("the whole answer");
+    // A whole-answer file written by an earlier build in `cache/answers/` remains readable.
+    const legacy = `sessions/${KIT_SEED.scope.session}/turns/turn-1-kitturn1/cache/answers/old-call.md`;
+    expect((await tree.port.write(KIT_SEED.scope, legacy, { op: "write", text: "from an earlier build" }, "harness")).status).toBe("written");
+    const oldRead = await tree.port.read(KIT_SEED.scope, legacy);
+    expect(oldRead.status === "read" ? oldRead.text : oldRead.status).toBe("from an earlier build");
     // A call's id is the file's name: what a name may not hold is made what it may.
     expect(await keeper(0).keep(KIT_SEED.scope, "call/../9:a", "x", author)).toBe(`${KEPT}call_.._9_a.md`);
     expect(warned).toHaveLength(warnings);

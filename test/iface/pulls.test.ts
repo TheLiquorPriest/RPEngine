@@ -4,7 +4,8 @@
 
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { ToolResult } from "rp-harness/contract";
+import type { HostTool, ToolResult } from "rp-harness/contract";
+import { asHarnessPasses } from "../story/rig";
 import { Lines, SHIPPED_GUIDANCE } from "../../src/iface/index";
 import { rig, texts, wordsFromFiles } from "./rig";
 
@@ -38,9 +39,7 @@ describe("world_query says how much it shows of how much", () => {
     expect(await tree({ how: "gist" })).toBe(await tree({ depth: 0 }));
     expect(await tree({ how: "whole" })).toBe(await tree({ depth: "full" }));
     expect(await tree({ how: "whole", depth: 0 })).toBe(await tree({ depth: 0 }));
-    const refused = await t.call("world_query", { at: "thornbury", how: "part" });
-    expect(refused.error).toBe(true);
-    expect(texts(refused)[0]).toBe('how cannot be read: you sent "part". It is one of: gist, whole.');
+    expect(() => asHarnessPasses(t.tools.get("world_query") as HostTool, { at: "thornbury", how: "part" })).toThrow("how: expected one of");
   });
 
   test("with no counter given, an answer says no size", async () => {

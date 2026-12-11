@@ -58,6 +58,7 @@ export const family: AssistantFamily = {
     {
       name: "value_history",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { ref: TEXT, part: TEXT, turn: TEXT, limit: WHOLE, cursor: TEXT, at: TEXT, offset: WHOLE },
       required: ["ref", "part"],
@@ -77,6 +78,7 @@ export const family: AssistantFamily = {
     {
       name: "chat_between",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { from: TEXT, to: TEXT, at: TEXT, offset: WHOLE },
       required: ["from"],
@@ -94,6 +96,7 @@ export const family: AssistantFamily = {
     {
       name: "not_applied_read",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -105,6 +108,7 @@ export const family: AssistantFamily = {
     {
       name: "level_systems",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { ref: TEXT, turn: TEXT, at: TEXT, offset: WHOLE },
       required: ["ref"],
@@ -122,6 +126,7 @@ export const family: AssistantFamily = {
     {
       name: "things_browse",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -133,6 +138,7 @@ export const family: AssistantFamily = {
     {
       name: "thing_page",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { thing: TEXT, at: TEXT, offset: WHOLE },
       required: ["thing"],
@@ -148,6 +154,7 @@ export const family: AssistantFamily = {
     {
       name: "things_catalog",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -159,6 +166,7 @@ export const family: AssistantFamily = {
     {
       name: "gm_things_list",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -172,6 +180,7 @@ export const family: AssistantFamily = {
     {
       name: "gm_thing_page",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { thing: TEXT, at: TEXT, offset: WHOLE },
       required: ["thing"],
@@ -189,6 +198,7 @@ export const family: AssistantFamily = {
     {
       name: "tidy_read",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],

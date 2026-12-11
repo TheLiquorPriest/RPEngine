@@ -14,7 +14,7 @@
 // record's order.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
-import { oneOf, QUESTION, type Reply, TEXT, WHOLE } from "../iface/kit";
+import { oneOf, QUESTION, type Reply, TEXT } from "../iface/kit";
 import { nearestOf } from "../iface/reading";
 import { textOf } from "../iface/texts";
 import { type CastCall, type CastToolSpec, nearIds } from "./kit";
@@ -63,7 +63,7 @@ const READ_PROPERTIES: Record<string, JsonObject> = {
   name: TEXT,
   subject: TEXT,
   tier: oneOf(TIERS),
-  skip: WHOLE,
+  skip: { type: "integer", minimum: 0 },
   how: oneOf(HOWS),
   who: TEXT,
   ...QUESTION,
@@ -136,14 +136,7 @@ function entriesOf(part: ListPart, own: OwnReading, self: Self, call: CastCall):
 
 async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
-  // The choices go in as one list in words: a list of values would say the sentence once for each.
-  const unreadable = (field: string, value: JsonValue | undefined, choices: readonly JsonValue[] = []): Reply => reply.line("unreadable", { field, value: JSON.stringify(value), choices: textOf(choices) }).fail();
-  const part = args.part;
-  if (part !== undefined && !(SELF_PARTS as readonly JsonValue[]).includes(part)) return unreadable("part", part, SELF_PARTS);
-  if (args.how !== undefined && !(HOWS as readonly JsonValue[]).includes(args.how)) return unreadable("how", args.how, HOWS);
-  if (args.tier !== undefined && !(TIERS as readonly JsonValue[]).includes(args.tier)) return unreadable("tier", args.tier, TIERS);
-  for (const field of ["id", "to", "day", "scene", "name", "subject", "who"]) if (args[field] !== undefined && typeof args[field] !== "string") return unreadable(field, args[field]);
-  if (args.skip !== undefined && !(typeof args.skip === "number" && Number.isInteger(args.skip) && args.skip >= 0)) return unreadable("skip", args.skip);
+  const part = typeof args.part === "string" ? (args.part as SelfPart) : undefined;
   const said = (field: string): string | undefined => {
     const value = args[field];
     return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
@@ -269,6 +262,7 @@ export const SELF_READ: CastToolSpec = {
   name: "self_read",
   family: "cast",
   tier: "read",
+  replay: "safe",
   properties: READ_PROPERTIES,
   required: [],
   example: { part: "perceptions", day: "Sat 1 Mar 2031", how: "gist" },

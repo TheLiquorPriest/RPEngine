@@ -13,14 +13,15 @@
 
 import type { JsonObject } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
-import type { Reply } from "../iface/kit";
+import { NUMBER, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { PROVENANCE_PROPERTIES } from "../iface/source";
 import { isRecord } from "../shared/json";
 import { type CastCall, type CastReading, type CastToolSpec, itemView, nearOf, readingOr } from "./kit";
 import { type CastRow, type CastWrite, type CastWriter, MIND_KINDS, RELATIONSHIP_DIMENSIONS, relationshipItemId, writeCast } from "./record";
 import { PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { towardOf } from "./refs";
 import { worldAt } from "./secrets";
-import { listOf, nearOwn, notAnItem, ownIds, readFields, rejectPerceiveRight, selfOr, topLeft, unchecked } from "./self";
+import { listOf, nearOwn, notAnItem, ownIds, readFields, rejectPerceiveRight, selfOr, topLeft } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, outsideDimensions, type Reads, refused } from "./update";
 import { mindSized } from "./zoom";
 
@@ -118,14 +119,37 @@ async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
   return done;
 }
 
+const TEXT_OR_TEXTS: JsonObject = { anyOf: [TEXTS, TEXT] };
+
+const ENTRY_PROPERTIES: Record<string, JsonObject> = {
+  id: TEXT,
+  kind: oneOf(MIND_KINDS),
+  text: TEXT,
+  about: TEXT_OR_TEXTS,
+  from: TEXT_OR_TEXTS,
+  drop: YES_NO,
+  why: TEXT,
+  ...PROVENANCE_PROPERTIES,
+};
+
+const RELATIONSHIP_PROPERTIES: Record<string, JsonObject> = {
+  with: TEXT,
+  text: TEXT,
+  ...Object.fromEntries(RELATIONSHIP_DIMENSIONS.map((d) => [d, NUMBER])),
+  from: TEXT_OR_TEXTS,
+  drop: YES_NO,
+  why: TEXT,
+  ...PROVENANCE_PROPERTIES,
+};
+
 export const MIND_SET: CastToolSpec = {
   name: "mind_set",
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
   right: "records.cast",
-  properties: { who: {}, entries: { type: "array", items: { type: "object", properties: unchecked(ENTRY_READS.reads) } } },
-  required: [],
+  properties: { who: TEXT, entries: { type: "array", minItems: 1, items: { type: "object", properties: ENTRY_PROPERTIES } } },
+  required: ["entries"],
   example: {
     entries: [
       { kind: "feeling", text: "Cornered, and angry at being cornered.", about: ["the reeve"] },
@@ -189,8 +213,8 @@ export const RELATE: CastToolSpec = {
   tier: "write",
   lane: CAST_LANE,
   right: "records.cast",
-  properties: { who: {}, relationships: { type: "array", items: { type: "object", properties: unchecked(RELATIONSHIP_READS.reads) } } },
-  required: [],
+  properties: { who: TEXT, relationships: { type: "array", minItems: 1, items: { type: "object", properties: RELATIONSHIP_PROPERTIES, required: ["with"] } } },
+  required: ["relationships"],
   example: { relationships: [{ with: "Wren", text: "She lied to me about the causeway, and I still want her safe.", trust: -10, warmth: 30 }] },
   run: relate,
 };

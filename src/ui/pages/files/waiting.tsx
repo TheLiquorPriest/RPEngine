@@ -11,9 +11,9 @@ import { replyOf } from "../../client";
 import { useRead } from "../../reading";
 import { McpSignInPanel, useMcpSignIn } from "../settings/mcp-signin";
 
-/** Whether a file holds definitions that run a command or call out: a hook file, a tool's manifest. */
+/** Whether a file holds definitions that run a command or call out: a hook, rule, agent definition, tool manifest, or MCP server list. */
 export function runsThings(path: string): boolean {
-  return /(^|\/)(\.?hooks)\//.test(path) || /(^|\/)\.tools\/[^/]*\.json$/.test(path) || /(^|\/)\.tools\/[^/]*\.ya?ml$/.test(path);
+  return /(^|\/)(\.?(hooks|rules|agents))\//.test(path) || /(^|\/)\.tools\/[^/]*\.(json|ya?ml)$/.test(path) || /(^|\/)(hooks\.yml|mcp\.json)$/.test(path);
 }
 
 /** The switches the file's text names. */

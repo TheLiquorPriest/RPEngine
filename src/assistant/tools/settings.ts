@@ -63,6 +63,7 @@ export const family: AssistantFamily = {
     {
       name: "settings_read",
       tier: "read",
+      replay: "safe",
       at: "level",
       properties: { key: TEXT, find: TEXT },
       required: [],
@@ -116,6 +117,7 @@ export const family: AssistantFamily = {
     {
       name: "switches_read",
       tier: "read",
+      replay: "safe",
       properties: {},
       required: [],
       example: {},

@@ -5,7 +5,7 @@
 
 import type { AgentRef, JsonObject, JsonValue } from "rp-harness/contract";
 import { type ChangeInput, PRECISIONS, SOURCES, STANDINGS, type Precision, type Source, type Standing } from "../store/types";
-import { TEXT } from "./kit";
+import { oneOf, TEXT } from "./kit";
 
 /** What an agent may name as a source: every kind the store keeps but an import, which only a migration writes. */
 export const SOURCE_KINDS = SOURCES.filter((s) => s !== "import");
@@ -19,15 +19,19 @@ export const MARKS = Object.freeze({
 });
 
 /**
- * The schema of the three arguments every writing operation takes. It holds back nothing the code
- * reads: a source is its kind alone ("prose") or an object with its kind and what it cites, and a
- * precision or a standing is text. A value that is none of the choices is answered in the answers'
- * words, with the choices (`provenanceOf`), never refused before the code reads it.
+ * The schema of the three arguments every writing operation takes: a source is its kind alone
+ * ("prose") or an object with its kind (`from`) and what it cites, and precision and standing are
+ * drawn from their fixed choices. RPH/Pi checks them before the tool runs.
  */
 export const PROVENANCE_PROPERTIES: Record<string, JsonObject> = {
-  source: { anyOf: [TEXT, { type: "object", properties: { from: TEXT, lore: TEXT, message: TEXT, roll: TEXT, gap_check: TEXT, consent: TEXT } }] },
-  precision: TEXT,
-  standing: TEXT,
+  source: {
+    anyOf: [
+      oneOf(SOURCE_KINDS),
+      { type: "object", properties: { from: oneOf(SOURCE_KINDS), lore: TEXT, message: TEXT, roll: TEXT, gap_check: TEXT, consent: TEXT }, required: ["from"] },
+    ],
+  },
+  precision: oneOf(PRECISIONS),
+  standing: oneOf(STANDINGS),
 };
 
 /** A source as the call gave it: its kind and what it cites. */

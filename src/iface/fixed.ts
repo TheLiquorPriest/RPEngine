@@ -23,7 +23,7 @@ import { type Call, type EngineDeps, oneOf, QUESTION, Reply, SEARCH_KINDS, type 
 import { baseOf, isPlaceFactPart, PLACE_FACT_PARTS, PLACES_DEFAULTS, placeAtState, placeSliceOf, sourcesNow, sourcesOf, withPlaceLines } from "../places";
 import { queryQuests, searchedQuests } from "../quests/query";
 import { clockText, listDue, timeFrom } from "./ops-time";
-import { missed, missedData, numberArg, severalText, unknownFields } from "./ops";
+import { missed, missedData, severalText, unknownFields } from "./ops";
 import { type Found, isFound, nearestOf, Reading, type ReadingCall, saysUnreadable, type Unreadable } from "./reading";
 import { textOf } from "./texts";
 import { commit, Draft } from "./writing";
@@ -65,7 +65,8 @@ export const WORLD_QUERY: ToolSpec = {
   name: "world_query",
   family: "state",
   tier: "read",
-  properties: { at: TEXT, depth: { anyOf: [WHOLE, oneOf(["full"])] }, due: TEXT, map: YES_NO, part: oneOf(PLACE_FACT_PARTS), how: oneOf(WORLD_HOWS), ...QUESTION },
+  replay: "safe",
+  properties: { at: TEXT, depth: { anyOf: [{ type: "integer", minimum: 0 }, oneOf(["full"])] }, due: TEXT, map: YES_NO, part: oneOf(PLACE_FACT_PARTS), how: oneOf(WORLD_HOWS), ...QUESTION },
   required: ["at"],
   example: { at: "thornbury", depth: 2, due: "six hours" },
   async run(args, call) {
@@ -79,17 +80,11 @@ export const WORLD_QUERY: ToolSpec = {
     if (quest !== null) return quest;
     const at = foundOr(reading, reply, "at", args.at, "point");
     if (at === null) return reply;
-    // A depth that reads as none is refused naming the field, never replaced by the setting's.
-    const saidDepth = args.depth === undefined || args.depth === null ? undefined : args.depth === "full" ? "full" : numberArg(args, "depth");
-    if (args.depth !== undefined && args.depth !== null && (saidDepth === undefined || (saidDepth !== "full" && !(Number.isInteger(saidDepth) && saidDepth >= 0)))) {
-      return reply.line("unreadable", { field: "depth", value: JSON.stringify(args.depth), wants: reading.lines.line("wants_depth") ?? "" }).fail();
-    }
-    if (args.how !== undefined && args.how !== null && !(WORLD_HOWS as readonly JsonValue[]).includes(args.how)) return reply.line("unreadable", { field: "how", value: JSON.stringify(args.how), choices: textOf(WORLD_HOWS) }).fail();
+    const saidDepth = args.depth === "full" ? "full" : typeof args.depth === "number" ? args.depth : undefined;
     // A depth said holds; with none, `how` names one end of it, and with neither the setting's depth is shown.
     const depth = saidDepth ?? (args.how === "gist" ? 0 : args.how === "whole" ? "full" : call.settings.queryDepth);
     // (S17Story, places) A place's record: what the story changed there, its features and its access and state, as lines of their own, or one part whole.
     const part = typeof args.part === "string" && isPlaceFactPart(args.part) ? args.part : undefined;
-    if (args.part !== undefined && args.part !== null && part === undefined) return reply.line("unreadable", { field: "part", value: JSON.stringify(args.part), choices: textOf(PLACE_FACT_PARTS) }).fail();
     if (part !== undefined && !at.ref.startsWith("place:")) return reply.line("part_needs_place", { at: `${at.name} [${at.id}]`, choices: textOf(PLACE_FACT_PARTS) }).fail();
     // Its sources are read live, as Lumiverse holds the entries now, and set against its base.
     const sources = call.deps.placeSources !== undefined && at.ref.startsWith("place:") && part === undefined ? await sourcesNow(call.deps.placeSources, { user: call.scope.user, chat: call.scope.chat }, at.id, baseOf(placeSliceOf(reading.state), at.id), sourcesOf(placeSliceOf(reading.state), at.id)) : undefined;
@@ -136,7 +131,8 @@ export const WORLD_SEARCH: ToolSpec = {
   name: "world_search",
   family: "state",
   tier: "read",
-  properties: { words: TEXT, kind: oneOf(SEARCH_KINDS), limit: WHOLE },
+  replay: "safe",
+  properties: { words: { type: "string", minLength: 1 }, kind: oneOf(SEARCH_KINDS), limit: { type: "integer", minimum: 1 } },
   required: ["words"],
   example: { words: "cider cask", kind: "thing" },
   async run(args, call) {
@@ -145,9 +141,7 @@ export const WORLD_SEARCH: ToolSpec = {
     if (reading === null) return reply;
     const words = typeof args.words === "string" ? args.words.trim() : "";
     if (words === "") return reply.line("needs_field", { field: "words" }).fail();
-    if (args.kind !== undefined && !(SEARCH_KINDS as readonly JsonValue[]).includes(args.kind)) return reply.line("unreadable", { field: "kind", value: JSON.stringify(args.kind), choices: textOf(SEARCH_KINDS) }).fail();
-    const asked = args.limit === undefined || args.limit === null ? call.settings.searchHits : numberArg(args, "limit");
-    if (asked === undefined || !Number.isInteger(asked) || asked < 1) return reply.line("unreadable", { field: "limit", value: JSON.stringify(args.limit), wants: reading.lines.line("wants_qty") ?? "" }).fail();
+    const asked = typeof args.limit === "number" ? args.limit : call.settings.searchHits;
     // At most what the setting allows, with how many more were found beyond what is listed.
     const found = await worldSearchFound(call, reading, words, args.kind as SearchKind | undefined);
     if (found.length === 0) return reply.line("none_found", { words });
@@ -328,10 +322,7 @@ export const ROLL: ToolSpec = {
     const dice = typeof args.dice === "string" && args.dice.trim() !== "" ? args.dice.trim() : undefined;
     const checkId = typeof args.check === "string" && args.check.trim() !== "" ? args.check.trim() : undefined;
     if ((dice === undefined) === (checkId === undefined)) return reply.line("needs_one_field", { fields: ["dice", "check"] }).fail();
-    // A difficulty that reads as none is refused naming the field, never ignored.
-    const said = args.against === undefined || args.against === null ? null : numberArg(args, "against");
-    if (said === undefined) return reply.line("unreadable", { field: "against", value: JSON.stringify(args.against), wants: call.lines.line("wants_number") ?? "" }).fail();
-    const against = said === null ? null : Math.round(said);
+    const against = typeof args.against === "number" ? Math.round(args.against) : null;
     const def = checkId === undefined ? null : checkOf(reading.doc, checkId);
     // One of the tabletop rules' skills, abilities or saves, where they are on: rolled by their own procedure, as `act check` rolls it.
     const layered = def === null && checkId !== undefined ? rollOfName(reading.ctx, who.id, checkId) : null;

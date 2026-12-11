@@ -68,9 +68,8 @@ function withReality(spec: ToolSpec): ToolSpec {
       : {}),
     async run(args, call) {
       const { [REALITY_ARG]: said, ...rest } = args;
-      if (said === undefined || said === null || said === "") return spec.run(rest, call);
+      if (typeof said !== "string" || said === "") return spec.run(rest, call);
       const reply = call.reply();
-      if (typeof said !== "string") return reply.line("unreadable", { field: REALITY_ARG, value: JSON.stringify(said) }).fail();
       const folded = Reading.folded(call);
       // A scope with no state to read is told by the tool itself, as for a call that names no reality.
       if ("missing" in folded) return spec.run(rest, call);

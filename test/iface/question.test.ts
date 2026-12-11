@@ -40,7 +40,7 @@ describe("world_query asked a question", () => {
       asked.push(one);
       return SAID;
     });
-    expect(answer).toEqual(SAID);
+    expect(answer).toEqual({ ...SAID, data: { answer: SAID.content[0]?.type === "text" ? SAID.content[0].text : "" } });
     expect(asked).toHaveLength(1);
     expect(asked[0]?.question).toBe("Where does the mill stand?");
     // The source is the answer the call would have given whole, named by the call without its question.

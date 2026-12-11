@@ -9,6 +9,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { HostTool, JsonObject, ToolCtx, ToolResult } from "rp-harness/contract";
+import { asHarnessPasses } from "../../story/rig";
 import { isRecord } from "../../../src/shared/json";
 import { WriteQueue } from "../../../src/app/database";
 import { hashJson } from "../../../src/shared/hash";
@@ -208,7 +209,7 @@ describe("map_door and map_measure", () => {
     expect(zoned.error).toBeUndefined();
     await t.call("map_place", { at: "The Common Room", pieces: [{ who: "Wren", square: [3, 3] }, { who: "Bram", square: [4, 3] }], ...SRC });
     const said = async (name: string, args: JsonObject): Promise<string> => texts(await t.call(name, args))[0] ?? "";
-    expect(await said("map_measure", { from: "Wren", area: "square", size: 1 })).toBe('area cannot be read: you sent "square". It is one of: burst, cone, line, cube.');
+    expect(() => asHarnessPasses(t.tools.get("map_measure") as HostTool, { from: "Wren", area: "square", size: 1 })).toThrow("area: expected one of");
     expect(await said("map_place", { at: "The Common Room", pieces: [{ who: "Wren", blocks: "walls" }], ...SRC })).toBe('map_place: blocks cannot be read, you sent "walls". It is one of: way, view, both, none.');
     expect(await said("map_place", { at: "The Common Room", pieces: [{ who: "Tram", square: [2, 2] }], ...SRC })).toStartWith("map_place: there is nothing called Tram that is a person or a thing. Near: Bram [bram], Tam [tam]");
     expect(await said("map_door", { at: "The Common Room", door: [3, 3], state: "open", ...SRC })).toBe("map_door: there is no door at (3,3) on the map of The Common Room [common_room]. Its doors: (6,1), (12,5).");

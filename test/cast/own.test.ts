@@ -73,22 +73,21 @@ describe("mind_set", () => {
     const bram = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Bram")?.id ?? "";
     await b.t.write(turn, [{ character: bram, part: "mind", item: `imported:${bram}:core.md`, value: { kind: "imported", file: "core.md", text: "Keeps the inn.", entity: "e-bram", filed: false } }], "migration");
 
+    expect(() => b.play("mind_set", { entries: [{ kind: "dread", text: "The cellar." }] }, turn.id, BRAM)).toThrow("entries.0.kind: expected one of");
     const r = await b.play(
       "mind_set",
-      { entries: [{ kind: "dread", text: "The cellar." }, { id: hersId, text: "Mine now." }, { id: `imported:${bram}:core.md`, text: "Rewritten." }, { text: "No kind." }] },
+      { entries: [{ id: hersId, text: "Mine now." }, { id: `imported:${bram}:core.md`, text: "Rewritten." }, { text: "No kind." }] },
       turn.id,
       BRAM,
     );
     expect(r.error).toBe(true);
     expect(wordsFromFiles(r)).toBe(true);
     expect(texts(r)).toEqual([
-      'Operation 1 (mind): kind "dread" is not one of what a kind can hold: plan, want, belief, feeling, hiding, attention. Whatever you meant by it, write it in text, which keeps your words as given.',
+      `Operation 1 (mind): Bram has no mind "${hersId}" on this path.`,
       "mind reads id, kind, text, about, from, drop, why, and a new one needs kind, text.",
-      `Operation 2 (mind): Bram has no mind "${hersId}" on this path.`,
+      `Operation 2 (mind): Bram has no mind "imported:${bram}:core.md" on this path.`,
       "mind reads id, kind, text, about, from, drop, why, and a new one needs kind, text.",
-      `Operation 3 (mind): Bram has no mind "imported:${bram}:core.md" on this path.`,
-      "mind reads id, kind, text, about, from, drop, why, and a new one needs kind, text.",
-      "Operation 4 (mind) needs kind.",
+      "Operation 3 (mind) needs kind.",
       "mind reads id, kind, text, about, from, drop, why, and a new one needs kind, text.",
       "Nothing was written. Send the call again with that put right.",
     ]);
@@ -136,18 +135,17 @@ describe("relate", () => {
   test("a relationship toward no one, or with nothing said, answers the call, and nothing is written", async () => {
     const b = await bench();
     const turn = await b.t.begin();
-    const r = await b.play("relate", { relationships: [{ text: "Someone." }, { with: "Wren", why: "No reason." }] }, turn.id, BRAM);
+    expect(() => b.play("relate", { relationships: [{ text: "Someone." }] }, turn.id, BRAM)).toThrow("relationships.0.with: missing");
+    const r = await b.play("relate", { relationships: [{ with: "Wren", why: "No reason." }] }, turn.id, BRAM);
     expect(r.error).toBe(true);
     expect(wordsFromFiles(r)).toBe(true);
     expect(texts(r)).toEqual([
-      "Operation 1 (relationship) needs with.",
-      "relationship reads with, text, trust, warmth, respect, fear, from, drop, why, and needs with.",
-      "Operation 2 (relationship) needs at least one of text, trust, warmth, respect, fear, from, drop.",
+      "Operation 1 (relationship) needs at least one of text, trust, warmth, respect, fear, from, drop.",
       "relationship reads with, text, trust, warmth, respect, fear, from, drop, why, and needs with.",
       "Nothing was written. Send the call again with that put right.",
     ]);
     expect(b.t.record(turn).items.size).toBe(1);
-    expect(texts(await b.play("relate", {}, turn.id, BRAM))).toEqual(["relationships cannot be read: send a list of the people you feel something about."]);
+    expect(() => b.play("relate", {}, turn.id, BRAM)).toThrow("relationships: missing");
   });
 });
 

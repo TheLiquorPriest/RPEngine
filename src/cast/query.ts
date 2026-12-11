@@ -8,7 +8,7 @@
 // question from it (`hostTool`).
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
-import { oneOf, QUESTION, type Reply, TEXT, WHOLE, YES_NO } from "../iface/kit";
+import { oneOf, QUESTION, type Reply, TEXT, YES_NO } from "../iface/kit";
 import { nearestOf } from "../iface/reading";
 import { textOf } from "../iface/texts";
 import { askOf, knownOf, minds, secretsShown, whoKnows } from "./knowledge";
@@ -40,10 +40,10 @@ const QUERY_PROPERTIES: Record<string, JsonObject> = {
   words: TEXT,
   secret: TEXT,
   history: YES_NO,
-  skip: WHOLE,
+  skip: { type: "integer", minimum: 0 },
   how: oneOf(HOWS),
   // `this`, or a reply's number on the path (the number `since` and `touched` give): only what that turn wrote.
-  turn: { anyOf: [TEXT, WHOLE] },
+  turn: { anyOf: [{ const: "this" }, { type: "integer", minimum: 0 }] },
   ...QUESTION,
 };
 
@@ -79,15 +79,9 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
   // The choices go in as one list in words: a list of values would say the sentence once for each.
   const unreadable = (field: string, value: JsonValue | undefined, choices: readonly JsonValue[] = []): Reply => reply.line("unreadable", { field, value: JSON.stringify(value), choices: textOf(choices) }).fail();
-  const part = args.part;
-  if (part !== undefined && !(QUERY_PARTS as readonly JsonValue[]).includes(part)) return unreadable("part", part, QUERY_PARTS);
-  for (const field of ["who", "with", "words"]) if (args[field] !== undefined && typeof args[field] !== "string") return unreadable(field, args[field]);
-  if (args.history !== undefined && typeof args.history !== "boolean") return unreadable("history", args.history, [true, false]);
-  if (args.skip !== undefined && !(typeof args.skip === "number" && Number.isInteger(args.skip) && args.skip >= 0)) return unreadable("skip", args.skip);
-  if (args.how !== undefined && !(HOWS as readonly JsonValue[]).includes(args.how)) return unreadable("how", args.how, HOWS);
+  const part = typeof args.part === "string" ? (args.part as QueryPart) : undefined;
   // A reply's number is read as it was sent: a number, or its digits.
   const asked = typeof args.turn === "string" && /^\s*\d+\s*$/.test(args.turn) ? Number(args.turn) : args.turn;
-  if (asked !== undefined && asked !== "this" && !(typeof asked === "number" && Number.isInteger(asked) && asked >= 0)) return unreadable("turn", args.turn);
   // A note is kept about a character for the Author, the keeper and the owner: an agent that plays a character, or a group of them, is given none of anyone's.
   const playing = call.agent.plays !== undefined;
   if (playing && part === "notes") return reply.line("notes_kept", { tool: call.tool }).fail();
@@ -248,6 +242,7 @@ export const CAST_QUERY: CastToolSpec = {
   name: "cast_query",
   family: "cast",
   tier: "read",
+  replay: "safe",
   properties: QUERY_PROPERTIES,
   required: [],
   example: { who: "Bram", part: "relationships", with: "Wren" },

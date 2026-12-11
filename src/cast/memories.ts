@@ -15,9 +15,9 @@
 
 import type { JsonObject } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
-import type { Reply } from "../iface/kit";
+import { NUMBER, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { textOf } from "../iface/texts";
-import type { Provenance, Stamp } from "../iface/source";
+import { PROVENANCE_PROPERTIES, type Provenance, type Stamp } from "../iface/source";
 import { isRecord } from "../shared/json";
 import { type CastCall, type CastClock, type CastSettings, type CastToolSpec, datedAt, readingOr } from "./kit";
 import { dimmedOf, memoriesNow, type MemoryNow, strongestFirst, touches, weightOf } from "./memory";
@@ -29,7 +29,7 @@ import { CHARACTER_STAMP, PROVENANCE_READS, readOwnSource, sourceLines, sourceSh
 import { playsGroup } from "./ensemble";
 import { minds } from "./knowledge";
 import { storyTimeBefore } from "./refs";
-import { listOf, nearOwn, notAnItem, ownIds, readFields, rejectPerceiveRight, type Self, selfOr, strangers, topLeft, unchecked } from "./self";
+import { listOf, nearOwn, notAnItem, ownIds, readFields, rejectPerceiveRight, type Self, selfOr, strangers, topLeft } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, type Reads, refused } from "./update";
 
 /** A memory as the character's own answers show it: in full, or as its gist alone, marked faint, once it has faded. */
@@ -150,12 +150,40 @@ async function recall(args: JsonObject, call: CastCall): Promise<Reply> {
   return reply;
 }
 
+const TEXT_OR_TEXTS: JsonObject = { anyOf: [TEXTS, TEXT] };
+
+const MEMORY_FIELD_PROPERTIES: Record<string, JsonObject> = {
+  text: TEXT,
+  gist: TEXT,
+  weight: NUMBER,
+  tone: TEXT,
+  who: TEXT_OR_TEXTS,
+  about: TEXT_OR_TEXTS,
+};
+
+const MEMORY_ITEM_PROPERTIES: Record<string, JsonObject> = {
+  id: TEXT,
+  ...MEMORY_FIELD_PROPERTIES,
+  from: TEXT_OR_TEXTS,
+  top: YES_NO,
+  taken: TEXT_OR_TEXTS,
+  when: TEXT,
+  ...PROVENANCE_PROPERTIES,
+};
+
+const CONNECTION_PROPERTIES: Record<string, JsonObject> = {
+  memories: TEXT_OR_TEXTS,
+  ...MEMORY_FIELD_PROPERTIES,
+  ...PROVENANCE_PROPERTIES,
+};
+
 export const RECALL: CastToolSpec = {
   name: "recall",
   family: "cast",
   tier: "read",
-  properties: unchecked(RECALL_READS.reads),
-  required: [],
+  // `recall` strengthens recalled memories in the store, so it is never marked `replay: "safe"`.
+  properties: { cue: TEXT, skip: { type: "integer", minimum: 0 }, top: YES_NO, who: TEXT },
+  required: ["cue"],
   example: { cue: "the reeve" },
   run: recall,
 };
@@ -297,7 +325,7 @@ export const REMEMBER: CastToolSpec = {
   tier: "write",
   lane: CAST_LANE,
   right: "records.cast",
-  properties: { who: {}, memories: { type: "array", items: { type: "object", properties: unchecked(MEMORY_READS.reads) } }, filed: {} },
+  properties: { who: TEXT, memories: { type: "array", items: { type: "object", properties: MEMORY_ITEM_PROPERTIES } }, filed: TEXT_OR_TEXTS },
   required: [],
   example: { memories: [{ text: "She went pale at the letter, and I poured her cider as if I had not seen.", gist: "Pretended not to see her go pale.", weight: 2, tone: "ashamed", who: ["Wren"], about: ["the letter"], from: ["p-4"] }] },
   run: remember,
@@ -350,8 +378,8 @@ export const REFLECT: CastToolSpec = {
   tier: "write",
   lane: CAST_LANE,
   right: "records.cast",
-  properties: unchecked(REFLECT_READS.reads),
-  required: [],
+  properties: { from: TEXT_OR_TEXTS, ...MEMORY_FIELD_PROPERTIES, growth: TEXT, top: YES_NO, ...PROVENANCE_PROPERTIES },
+  required: ["from", "text", "gist"],
   example: { from: ["mem-12", "mem-19"], text: "Every time the reeve's seal comes through my door, someone gets hurt.", gist: "The reeve's letters bring harm.", weight: 3, who: ["the reeve"], growth: "No longer carries letters without reading the seal." },
   run: reflect,
 };
@@ -436,7 +464,7 @@ export const DREAM: CastToolSpec = {
   tier: "write",
   lane: CAST_LANE,
   right: "records.cast",
-  properties: { ...unchecked(["keep", "fade", "who", ...PROVENANCE_READS]), connect: { type: "array", items: { type: "object", properties: unchecked(CONNECTION_READS.reads) } } },
+  properties: { keep: TEXT_OR_TEXTS, fade: TEXT_OR_TEXTS, who: TEXT, ...PROVENANCE_PROPERTIES, connect: { type: "array", items: { type: "object", properties: CONNECTION_PROPERTIES, required: ["memories", "text", "gist"] } } },
   required: [],
   example: { keep: ["mem-12"], fade: ["mem-14"], connect: [{ memories: ["mem-3", "mem-12"], text: "The cellar again. It was the cellar when I was a boy, too.", gist: "The cellar keeps coming back." }] },
   run: dream,

@@ -44,6 +44,7 @@ export const family: AssistantFamily = {
     {
       name: "connections_list",
       tier: "read",
+      replay: "safe",
       properties: {},
       required: [],
       example: {},
@@ -156,6 +157,7 @@ export const family: AssistantFamily = {
     {
       name: "web_provider_read",
       tier: "read",
+      replay: "safe",
       properties: {},
       required: [],
       example: {},

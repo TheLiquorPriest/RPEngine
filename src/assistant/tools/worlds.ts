@@ -124,6 +124,7 @@ export const family: AssistantFamily = {
     {
       name: "worlds_list",
       tier: "read",
+      replay: "safe",
       properties: {},
       required: [],
       example: {},
@@ -139,6 +140,7 @@ export const family: AssistantFamily = {
     {
       name: "starters_list",
       tier: "read",
+      replay: "safe",
       properties: {},
       required: [],
       example: {},
@@ -183,6 +185,7 @@ export const family: AssistantFamily = {
     {
       name: "world_export",
       tier: "read",
+      replay: "safe",
       properties: { world: TEXT, revision: TEXT, offset: WHOLE },
       required: [],
       example: { world: "w_a-world" },
@@ -201,6 +204,7 @@ export const family: AssistantFamily = {
     {
       name: "world_draft_read",
       tier: "read",
+      replay: "safe",
       properties: { world: TEXT, from: WHOLE },
       required: [],
       example: { world: "w_a-world" },
@@ -233,6 +237,7 @@ export const family: AssistantFamily = {
     {
       name: "world_check",
       tier: "read",
+      replay: "safe",
       properties: { world: TEXT, revision: TEXT, draft: YES_NO, from: WHOLE },
       required: [],
       example: { world: "w_a-world", draft: true },
@@ -248,6 +253,7 @@ export const family: AssistantFamily = {
     {
       name: "world_changes",
       tier: "read",
+      replay: "safe",
       properties: { world: TEXT, from: TEXT, to: TEXT },
       required: [],
       example: { world: "w_a-world" },
@@ -330,6 +336,7 @@ export const family: AssistantFamily = {
     {
       name: "world_chats",
       tier: "read",
+      replay: "safe",
       properties: { world: TEXT, chat: TEXT },
       required: [],
       example: { world: "w_a-world" },
@@ -436,6 +443,7 @@ export const family: AssistantFamily = {
     {
       name: "build_jobs_list",
       tier: "read",
+      replay: "safe",
       properties: { world: TEXT },
       required: [],
       example: { world: "w_a-world" },
@@ -455,6 +463,7 @@ export const family: AssistantFamily = {
     {
       name: "build_job_read",
       tier: "read",
+      replay: "safe",
       properties: { world: TEXT, job: TEXT, at: TEXT, offset: WHOLE },
       required: ["job"],
       example: { world: "w_a-world", job: "a-job-id", at: "/result/proposals/0" },
@@ -589,6 +598,7 @@ export const family: AssistantFamily = {
     {
       name: "world_sheet_preview",
       tier: "read",
+      replay: "safe",
       properties: { world: TEXT, ruleset: OBJECT, entity: TEXT, at: TEXT, offset: WHOLE },
       required: ["ruleset"],
       example: { world: "w_a-world", ruleset: {} },
@@ -605,6 +615,7 @@ export const family: AssistantFamily = {
     {
       name: "world_updates",
       tier: "read",
+      replay: "safe",
       properties: { world: TEXT, revision: TEXT, at: TEXT, offset: WHOLE },
       required: [],
       example: { world: "w_a-world" },
@@ -619,6 +630,7 @@ export const family: AssistantFamily = {
     {
       name: "draft_things",
       tier: "read",
+      replay: "safe",
       properties: { world: TEXT, of: oneOf(["list", "types", "find", "thing", "person"]), words: TEXT, entity: TEXT, at: TEXT, offset: WHOLE },
       required: ["of"],
       example: { world: "w_a-world", of: "thing", entity: "a-thing-id" },
@@ -643,6 +655,7 @@ export const family: AssistantFamily = {
     {
       name: "draft_character",
       tier: "read",
+      replay: "safe",
       properties: { world: TEXT, entity: TEXT, at: TEXT, offset: WHOLE },
       required: ["entity"],
       example: { world: "w_a-world", entity: "a-person-id" },

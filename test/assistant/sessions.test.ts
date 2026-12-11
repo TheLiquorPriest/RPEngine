@@ -70,7 +70,8 @@ test("a talk of a chat and a talk of no chat each find the six tools in the sess
   const b = await sceneBed();
   for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
     const offer = await talkOffer(b, scope);
-    for (const name of ["sessions_list", "session_read", "session_close", "session_reopen", "session_compact", "session_uncompact"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "sessions" });
+    for (const name of ["sessions_list", "session_read"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turn-reads" });
+    for (const name of ["session_close", "session_reopen", "session_compact", "session_uncompact"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "sessions" });
   }
   expect((await talkOffer(b, { user: USER, chat: CHAT, session: "turn-session" })).names).not.toContain("session_close");
 });
