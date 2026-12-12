@@ -2,6 +2,14 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.4.06 (patch of "Drogo", alpha), 12 Dec 2026
+
+Carries RPH 1.2.2.4.15, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
+
+**Mended**
+
+- **Concurrent `listen` calls across agents in the same chat:** concurrent `listen` calls across two or more agents in the same chat (such as the Author waiting on company heads while a head waits on its own helpers) no longer enter a mutual wake loop that stalls the turn and RPE's HTTP loop.
+
 ## 3.2.2.4.05 (patch of "Drogo", alpha), 12 Dec 2026
 
 Carries RPH 1.2.2.4.14, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
