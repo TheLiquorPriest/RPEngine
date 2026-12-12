@@ -2,6 +2,18 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.4.07 (patch of "Drogo", alpha), 12 Dec 2026
+
+Carries RPH 1.2.2.4.16, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
+
+**Changed**
+
+- **Leaf `task` helpers and inline query reads:** disposable `task` helpers now run as true leaf workers without `task` or `delegate` and read query answers up to `tools.readerInlineTokens` (32,000 tokens as shipped) inline in one call rather than paging through the 6,000-token standing-session door.
+
+**Mended**
+
+- **Parent-session helper deadlocks and helper-only `listen` wakes:** helpers started by a standing session can no longer deadlock waiting on their own parked parent session through `task`, `delegate`, `say` (`wait: true`), or `listen` (`until`), and `listen` with helper-only `until` targets returns as soon as those helpers finish rather than waiting on other busy sessions in the chat.
+
 ## 3.2.2.4.06 (patch of "Drogo", alpha), 12 Dec 2026
 
 Carries RPH 1.2.2.4.15, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).

@@ -782,11 +782,9 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
           const results = toolResultsOf(req);
           gmSwipeSayRes = results.find((r) => r.tool === "say");
           delegateRes = results.find((r) => r.tool === "delegate");
-          const handleMatch = /\b(co-writer-\d+)\b/.exec(delegateRes?.text ?? "");
-          const helperHandle = handleMatch?.[1] ?? "co-writer-1";
-          // Release the held async lore helper right after listen parks on it.
+          // Release the held async standing @co-writer stretch right after listen parks on it.
           setTimeout(() => loreHelperHold.open(), 25);
-          return call("listen", { until: [helperHandle] }, "listen-sw-2");
+          return call("listen", { until: ["@co-writer"] }, "listen-sw-2");
         }
         if (authorStep === 8) {
           listenRes = toolResultsOf(req).find((r) => r.tool === "listen");
