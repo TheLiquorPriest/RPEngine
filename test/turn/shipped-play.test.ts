@@ -12,7 +12,7 @@
 
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { CreateHarnessOptions } from "rp-harness";
@@ -33,7 +33,7 @@ import { hashJson } from "../../src/shared/hash";
 import { storySliceOf } from "../../src/story/fold";
 import { StoryRecord } from "../../src/story/record";
 import { storyAt } from "../../src/story/path";
-import { CHATS_FOLDER, TreeChats } from "../../src/tree";
+import { CHATS_FOLDER, TreeChats, turnFolderName } from "../../src/tree";
 import { SESSION_DATABASE } from "../../src/tree/session-database";
 import { REAL_CLOCK } from "../ext/rig";
 import { world } from "../iface/rig";
@@ -2223,6 +2223,365 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     await waitOwedLanded(b, ["keeper"], t3.id);
     expect(wrenStep).toBe(3);
     expect(narratorStep).toBe(3);
+    expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
+  }), 35_000);
+
+  test("4.04 #13: parallel pure read host tools run concurrently with bounded multi-character cast_query reader payload, and discarded stopped-turn folders stay hidden from agents while active turn folders work", () => runWithBed(async (bed) => {
+    let turnPhase: "seed" | "stopped" | "live" = "seed";
+    let seedAuthorStep = 0;
+    let stoppedAuthorStep = 0;
+    let liveAuthorStep = 0;
+    let keeperStep = 0;
+    let narratorStep = 0;
+
+    let stoppedSession = "";
+    let stoppedTurnId = "";
+    let stoppedTurnFolder = "";
+    let stoppedNotePath = "";
+    let stoppedFileWriteError: boolean | undefined;
+    let stoppedReady = false;
+    const stopHold = gate();
+
+    let activeSession = "";
+    let activeTurnId = "";
+    let activeTurnFolder = "";
+    let activeNotePath = "";
+
+    let stoppedReadRes: { tool: string; error: boolean; text: string } | undefined;
+    let stoppedGrepRes: { tool: string; error: boolean; text: string } | undefined;
+    let stoppedListRes: { tool: string; error: boolean; text: string } | undefined;
+    let activeReadRes: { tool: string; error: boolean; text: string } | undefined;
+    let activeGrepRes: { tool: string; error: boolean; text: string } | undefined;
+
+    let readersEntered = 0;
+    const threeReadersBarrier = gate();
+    let castReaderBrief = "";
+    let castReaderHandedPath = "";
+    let keeperQueryResults: { tool: string; error: boolean; text: string }[] = [];
+
+    let bRef!: TurnBed;
+
+    const latestRun = () => {
+      const row = bRef.app.db
+        .query<{ session: string; turn: string }, [string, string]>(
+          "SELECT session, turn FROM turn_run WHERE user = ? AND chat = ? ORDER BY received DESC LIMIT 1",
+        )
+        .get(USER, CHAT);
+      if (row === null) throw new Error("expected an active turn_run row");
+      const turnRow = bRef.turns.store.user(USER).turn(row.turn);
+      if (turnRow === null) throw new Error(`missing turn row for ${row.turn}`);
+      return { session: row.session, turn: row.turn, folder: turnFolderName(turnRow.depth + 1, row.turn) };
+    };
+
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      allRules: true,
+      global: "offscreen:\n  on: false\n",
+      answers: routeAnswers((req): Answer => {
+        const text = reqText(req);
+
+        // Parallel `reader` sub-runs for `cast_query`, `world_query`, and `story_query`:
+        if (text.includes("You are a reader. You answer one question from the texts you are handed")) {
+          const firstUser = req.messages.find((m) => m.role === "user");
+          const briefText =
+            firstUser === undefined
+              ? ""
+              : typeof firstUser.content === "string"
+                ? firstUser.content
+                : JSON.stringify(firstUser.content).replaceAll("\\n", "\n");
+          const pathMatch = /(sessions\/[^\s"'`\n]+cache\/given\/[^\s"'`\n]+\.md)/.exec(briefText);
+          const handedPath = pathMatch?.[1] ?? "";
+
+          if (briefText.includes("What do Rowan, Tamsin, and Cormac want?")) {
+            castReaderBrief = briefText;
+            castReaderHandedPath = handedPath;
+          }
+
+          readersEntered += 1;
+          if (readersEntered === 3) threeReadersBarrier.open();
+          const readerReply = briefText.includes("What do Rowan, Tamsin, and Cormac want?")
+            ? "Rowan wants to repair the tide gauge, Tamsin wants to chart the outer shoal, and Cormac wants to seal the cistern hatch."
+            : briefText.includes("What places are in the world?")
+              ? "World check: the harbor places are listed cleanly."
+              : briefText.includes("What story beats exist?")
+                ? "Story check: the lantern glass was wiped before dusk and the skiff returned at low water."
+                : "Reader answered.";
+          return {
+            pieces: [
+              { hold: threeReadersBarrier },
+              { text: readerReply },
+            ],
+          };
+        }
+
+        if (text.includes("You are the keeper:")) {
+          keeperStep += 1;
+          if (keeperStep === 1) {
+            // Emit all three pure read-only host tools (`parallel: true`) in ONE assistant response!
+            return {
+              pieces: [
+                {
+                  call: "cast_query",
+                  args: { who: ["Rowan", "Tamsin", "Cormac"], how: "whole", question: "What do Rowan, Tamsin, and Cormac want?" },
+                  id: "t13-par-cast",
+                },
+                {
+                  call: "world_query",
+                  args: { at: "thornbury", depth: 1, question: "What places are in the world?" },
+                  id: "t13-par-world",
+                },
+                {
+                  call: "story_query",
+                  args: { part: "beat", question: "What story beats exist?" },
+                  id: "t13-par-story",
+                },
+              ],
+            };
+          }
+          if (keeperStep === 2) {
+            keeperQueryResults = toolResultsOf(req);
+            return words("Parallel read checks complete: Rowan repairs the tide gauge, Tamsin charts the outer shoal, and Cormac seals the cistern hatch.");
+          }
+          return words("Keeper recorded the turn.");
+        }
+
+        if (text.includes("You are the narrator of this chat:")) {
+          narratorStep += 1;
+          return words("Rowan steadies the tide gauge while Tamsin marks the shoal chart and Cormac bolts the cistern hatch.");
+        }
+        if (text.includes("You are the Clerk:")) return words("Clerk reconciled the turn.");
+
+        // Standing Author:
+        if (turnPhase === "seed") {
+          seedAuthorStep += 1;
+          if (seedAuthorStep === 1) {
+            return {
+              pieces: [
+                { text: "<intent>Open the harbor log.</intent>\nWorkflow: line." },
+                { call: "workflow", args: { name: "line" }, id: "t13-wf-seed" },
+                { call: "write_reply", args: { part: "p1", brief: "Open the evening watch log." }, id: "t13-wr-seed" },
+              ],
+            };
+          }
+          if (seedAuthorStep === 2) {
+            return call("reply_release", {}, "t13-rel-seed");
+          }
+          return words("Seed turn closed.");
+        }
+        if (turnPhase === "stopped") {
+          stoppedAuthorStep += 1;
+          if (stoppedAuthorStep === 1) {
+            const run = latestRun();
+            stoppedSession = run.session;
+            stoppedTurnId = run.turn;
+            stoppedTurnFolder = run.folder;
+            stoppedNotePath = `sessions/${stoppedSession}/turns/${stoppedTurnFolder}/scratch/aborted-draft.md`;
+            return {
+              pieces: [
+                { text: "<intent>Draft notes in the turn folder before pausing.</intent>\nWorkflow: scene." },
+                { call: "workflow", args: { name: "scene" }, id: "t13-wf-stop" },
+                { call: "file_write", args: { path: stoppedNotePath, op: "write", text: "STOPPED_TURN_ARTIFACT_991\n" }, id: "t13-fw-stop" },
+              ],
+            };
+          }
+          if (stoppedAuthorStep === 2) {
+            stoppedFileWriteError = toolResultsOf(req).find((r) => r.tool === "file_write")?.error;
+            stoppedReady = true;
+          }
+          return {
+            pieces: [
+              { hold: stopHold },
+              { text: "Unreached after stop." },
+            ],
+          };
+        }
+
+        // Turn 2 (subsequent live turn after Turn 1 stopped unreleased):
+        liveAuthorStep += 1;
+        if (liveAuthorStep === 1) {
+          const run = latestRun();
+          activeSession = run.session;
+          activeTurnId = run.turn;
+          activeTurnFolder = run.folder;
+          activeNotePath = `sessions/${activeSession}/turns/${activeTurnFolder}/scratch/live-note.md`;
+          return {
+            pieces: [
+              { text: "<intent>Write live turn note and verify folder visibility plus parallel read queries.</intent>\nWorkflow: scene." },
+              { call: "workflow", args: { name: "scene" }, id: "t13-wf-live" },
+              { call: "file_write", args: { path: activeNotePath, op: "write", text: "ACTIVE_TURN_MARKER_404\n" }, id: "t13-fw-live" },
+            ],
+          };
+        }
+        if (liveAuthorStep === 2) {
+          return {
+            pieces: [
+              { call: "file_read", args: { path: stoppedNotePath }, id: "t13-read-stopped" },
+              { call: "file_find", args: { by: "grep", path: "sessions", pattern: "STOPPED_TURN_ARTIFACT_991", glob: "*.md" }, id: "t13-grep-stopped" },
+              { call: "file_find", args: { by: "list", path: `sessions/${stoppedSession}/turns/${stoppedTurnFolder}` }, id: "t13-list-stopped" },
+              { call: "file_read", args: { path: activeNotePath }, id: "t13-read-active" },
+              { call: "file_find", args: { by: "grep", path: `sessions/${activeSession}/turns/${activeTurnFolder}`, pattern: "ACTIVE_TURN_MARKER_404" }, id: "t13-grep-active" },
+            ],
+          };
+        }
+        if (liveAuthorStep === 3) {
+          const res = toolResultsOf(req);
+          const byIdx = (tool: string, occ: number) => res.filter((r) => r.tool === tool)[occ];
+          stoppedReadRes = byIdx("file_read", 0);
+          activeReadRes = byIdx("file_read", 1);
+          stoppedGrepRes = byIdx("file_find", 0);
+          stoppedListRes = byIdx("file_find", 1);
+          activeGrepRes = byIdx("file_find", 2);
+          return call("say", { to: "@keeper", text: "Check cast dossiers, world places, and story beats in parallel.", wait: true }, "t13-say-keeper");
+        }
+        if (liveAuthorStep === 4) {
+          return call("write_reply", { part: "p1", brief: "Write Rowan, Tamsin, and Cormac working at the harbor." }, "t13-wr");
+        }
+        if (liveAuthorStep === 5) {
+          return call("reply_release", {}, "t13-rel");
+        }
+        return words("Turn closed.");
+      }, 48),
+    });
+    bRef = b;
+    await playsWorld(b, world());
+
+    // Seed three generic invented characters with large carried files, bases, and verbose lists on a tied seed turn:
+    const longBase = "A detailed harbor watch dossier covering sea routes, moorings, and weather logs. ".repeat(35).trim();
+    const longImported = "Old carried harbor ledger note from an earlier season. ".repeat(140);
+    const longPerception = "A lengthy scene transcript describing lantern signals along the outer breakwater. ".repeat(10);
+    const wants: Record<string, string> = {
+      Rowan: "Rowan wants to repair the tide gauge.",
+      Tamsin: "Tamsin wants to chart the outer shoal.",
+      Cormac: "Cormac wants to seal the cistern hatch.",
+    };
+    const seededChars = await b.app.writes.run((db) => {
+      return (["Rowan", "Tamsin", "Cormac"] as const).map((name) => {
+        const c = addCharacter(db, USER, CHAT, name, Date.now());
+        pinCasting(db, USER, c.id, "principal", { chat: CHAT, now: Date.now() });
+        writeBase(db, { user: USER, chat: CHAT, turn: null, by: "author", agent: "author", now: Date.now() }, c.id, { seed: longBase }, {});
+        return c;
+      });
+    });
+    // Play Turn 0 so our seeded beats and cast records stand cleanly on the chat's live path:
+    b.host.send(CHAT, "Open the harbor log for the evening watch.");
+    const gSeed = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(gSeed.error).toBeNull();
+    const tSeed = await settledTurn(b, gSeed.generationId!);
+
+    await b.app.writes.run(() => {
+      const u = b.turns.store.user(USER);
+      const ops: Parameters<typeof u.record>[1] = [
+        { lane: "story", op: "story.write", value: { part: "beat", item: "bt-t13-1", value: { text: "The lantern glass was wiped before dusk." } }, by: "keeper" },
+        { lane: "story", op: "story.write", value: { part: "beat", item: "bt-t13-2", value: { text: "The harbor skiff returned at low water." } }, by: "keeper" },
+      ];
+      for (const c of seededChars) {
+        ops.push(
+          { lane: "story", op: "cast.write", value: { character: c.id, part: "casting", item: `casting:${c.id}`, value: { as: "principal", group: null, parked: false } }, by: "author" },
+          { lane: "story", op: "cast.write", value: { character: c.id, part: "mind", item: `want:${c.id}`, value: { kind: "want", text: wants[c.name]! } }, by: "author" },
+          { lane: "story", op: "cast.write", value: { character: c.id, part: "mind", item: `imported:${c.id}:ledger.md`, value: { kind: "imported", file: "ledger.md", text: longImported, entity: c.id, filed: false } }, by: "author" },
+        );
+        for (let i = 0; i < 12; i += 1) {
+          ops.push({
+            lane: "story",
+            op: "cast.write",
+            value: { character: c.id, part: "perception", item: `perc:${c.id}:${i}`, value: { of: tSeed.id, reach: "whole", moment: `Watch ${i + 1}`, content: `[${i + 1}] ${longPerception}` } },
+            by: "keeper",
+          });
+        }
+        for (let i = 0; i < 10; i += 1) {
+          ops.push({
+            lane: "story",
+            op: "cast.write",
+            value: { character: c.id, part: "history", item: `hist:${c.id}:${i}`, value: { text: `Season log entry ${i + 1} for ${c.name}.` } },
+            by: "keeper",
+          });
+        }
+        for (let i = 0; i < 15; i += 1) {
+          ops.push({
+            lane: "story",
+            op: "cast.write",
+            value: { character: c.id, part: "knowledge", item: `know:${c.id}:${i}`, value: { text: `Harbor fact ${i + 1} known to ${c.name}.` } },
+            by: "keeper",
+          });
+        }
+      }
+      u.record({ kind: "turn", turn: tSeed.id }, ops);
+    });
+
+    // --- Part A: Run an attempt that writes into its turn folder and stops unreleased via POST /stop ---
+    turnPhase = "stopped";
+    b.host.send(CHAT, "Begin an initial harbor check that will be stopped before release.");
+    const gStoppedPromise = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    await b.until("stopped turn attempt wrote its turn-folder file and paused before release", () => stoppedReady);
+    expect(stoppedFileWriteError).toBe(false);
+    expect(stoppedTurnId).not.toBe("");
+
+    const stopRes = await b.page<{ stopped: boolean }>("POST", `/api/v1/chats/${CHAT}/turns/${stoppedTurnId}/stop`);
+    expect(stopRes.status).toBe(200);
+    expect(stopRes.body.stopped).toBe(true);
+    stopHold.open();
+    const gStopped = await gStoppedPromise;
+    expect(gStopped.reply?.content ?? "").toBe("");
+    await b.until("stopped turn to leave active chat runs", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+    expect(b.turns.store.user(USER).path(CHAT).some((e) => e.turn === stoppedTurnId)).toBe(false);
+
+    // Forensic file from the discarded stopped turn still exists on disk:
+    const chats = new TreeChats(b.app.db, b.app.writes, b.app.paths.files);
+    const folders = chats.folders(USER, CHAT);
+    expect(folders).not.toBeNull();
+    const chatDiskDir = join(b.app.paths.files, CHATS_FOLDER, folders!.character, folders!.chat);
+    await expect(access(join(chatDiskDir, stoppedNotePath))).resolves.toBeNull();
+
+    // --- Part B: Subsequent live turn verifies hidden stopped turn folder, active turn folder, parallel read tools & bounded multi-character cast_query ---
+    turnPhase = "live";
+    b.host.send(CHAT, "Start fresh and check the harbor world, cast dossiers, and story record.");
+    const gLive = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(gLive.error).toBeNull();
+    expect(gLive.reply?.content).toContain("Rowan steadies the tide gauge");
+    await settledTurn(b, gLive.generationId!);
+
+    // 1. Parallel pure read-only host tools (`cast_query`, `world_query`, `story_query`) executed concurrently (`parallel: true`):
+    //    Reader #1 and #2 hold on `threeReadersBarrier` until reader #3 enters; serial execution would deadlock here.
+    expect(readersEntered).toBe(3);
+    expect(keeperQueryResults).toHaveLength(3);
+    expect(keeperQueryResults.every((r) => r.error === false)).toBe(true);
+    expect(keeperQueryResults.find((r) => r.tool === "cast_query")?.text).toContain("Rowan wants to repair the tide gauge");
+    expect(keeperQueryResults.find((r) => r.tool === "world_query")?.text).toContain("World check");
+    expect(keeperQueryResults.find((r) => r.tool === "story_query")?.text).toContain("Story check");
+
+    // 2. Multi-character `cast_query({ who: [...], question: "..." })` handed a bounded payload to `reader`:
+    const castPayloadText =
+      castReaderHandedPath !== ""
+        ? await readFile(join(chatDiskDir, castReaderHandedPath), "utf8")
+        : castReaderBrief;
+    expect(castPayloadText.length).toBeLessThan(85_000);
+    expect(castPayloadText).toContain("boundedHint");
+    expect(castPayloadText).toContain("Multi-character cast_query bounded large carried files");
+    expect(castPayloadText).toContain('"truncated": true');
+    expect(castPayloadText).toContain('"omitted"');
+    expect(castPayloadText).toContain('"perceptions": 7');
+    expect(castPayloadText).toContain('"history": 5');
+    expect(castPayloadText).toContain('"knowledge": 5');
+    expect(castPayloadText).toContain("Rowan wants to repair the tide gauge.");
+    expect(castPayloadText).toContain("Tamsin wants to chart the outer shoal.");
+    expect(castPayloadText).toContain("Cormac wants to seal the cistern hatch.");
+
+    // 3. Discarded stopped turn's `sessions/.../turns/<stopped-turn>/` folder is hidden from agents' `file_read` / `file_find` (`places.unreached`),
+    //    while the active turn's own folder works normally!
+    expect(activeTurnId).not.toBe(stoppedTurnId);
+    expect(stoppedReadRes?.error).toBe(true);
+    expect(stoppedReadRes?.text).not.toContain("STOPPED_TURN_ARTIFACT_991");
+    expect(stoppedGrepRes?.text).not.toContain(stoppedTurnFolder);
+    expect(stoppedGrepRes?.text).not.toContain("STOPPED_TURN_ARTIFACT_991");
+    expect(stoppedGrepRes?.text).not.toContain("aborted-draft.md");
+    expect(stoppedListRes?.text).not.toContain("aborted-draft.md");
+
+    expect(activeReadRes?.error).toBe(false);
+    expect(activeReadRes?.text).toContain("ACTIVE_TURN_MARKER_404");
+    expect(activeGrepRes?.error).toBe(false);
+    expect(activeGrepRes?.text).toContain("live-note.md");
+    expect(activeGrepRes?.text).toContain("ACTIVE_TURN_MARKER_404");
+
     expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
   }), 35_000);
 });

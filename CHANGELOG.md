@@ -2,6 +2,16 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.4.04 (patch of "Drogo", alpha), 12 Dec 2026
+
+Carries RPH 1.2.2.4.13, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
+
+**Mended**
+
+- **Parallel read queries, compact multi-person cast reads and fast Lumiverse database reads:** pure read-only host tools (such as `cast_query`, `world_query` and `story_query`) issued together in one response now run concurrently rather than one by one (while mutating reads such as `recall` stay serialized), parked `question:` reads reuse their fetched source across reader wakes instead of running the underlying query twice, multi-character `cast_query` calls with no specific `part` bound oversized carried files, base sections and verbose perception, history and knowledge lists so the `reader` receives a compact payload (while single-character and explicit-`part` calls remain verbatim), and Lumiverse SQLite message and breakdown reads avoid unnecessary full scans.
+- **Bounded `turn:start` summaries, By-hand housekeeping and hidden stopped attempts:** large batches of recent world edits, ended jobs or lore notes on `turn:start` are capped inline with pointers to read the full records on demand rather than swelling the Author's prompt, **Housekeeping now → By hand** tidies character sessions and post-update older stretches cleanly while surfacing updated last-ordered timestamps on the Sessions page, and discarded turn folders left by stopped or unreleased attempts (along with off-path window calls) are hidden from agents' file tools while remaining intact on disk and leaving the live turn's own folder untouched.
+- **Reader spilled-query access, 50-message chat stretches, quota cooldowns and deduplicated notices:** `reader` sub-runs can read spilled query attachments cleanly, standing chat stretches accommodate 50-message spans cleanly, long provider rate-limit quota cooldowns trip a circuit breaker instead of retrying repeatedly against an exhausted quota, retired-setting warnings are logged once per setting rather than repeating on every config read, and duplicate `.rules/consent.md` move notices between RPE and RPH are deduplicated.
+
 ## 3.2.2.4.03 (patch of "Drogo", alpha), 12 Dec 2026
 
 Carries RPH 1.2.2.4.12, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
