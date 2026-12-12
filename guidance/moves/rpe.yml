@@ -9,9 +9,7 @@ moves:
     to: workflows/swipe.md
   - from: DELETE.md
     to: workflows/delete.md
-  # The consent rule, withdrawn for the improvising rule, under the name each stands in place of.
-  - from: .rules/consent.md
-    to: .rules/improvising.md
+  # The character and Assistant consent rules, withdrawn for the improvising rule (the general `.rules/consent.md` move is declared by RPH in `moves/rph.yml`).
   - from: .rules/character/consent.md
     to: .rules/character/improvising.md
   - from: .rules/assistant/consent.md
