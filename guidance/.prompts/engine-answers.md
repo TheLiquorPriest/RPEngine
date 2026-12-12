@@ -413,3 +413,4 @@ play_carried_none: Nothing was carried: the attempt this one replaces played not
 play_carried_already: Nothing more was carried: the earlier attempt's play is already on this attempt.
 play_carry_no_attempt: Nothing was carried: {{#from}}{{from}} is no attempt that this turn replaces{{/from}}{{^from}}this turn replaces no earlier attempt{{/from}}.
 play_carry_played: Nothing was carried: this attempt has already staged {{n}} {{#one}}write{{/one}}{{^one}}writes{{/one}} of its own, and the earlier play cannot be laid under them. The earlier attempt's outline and tables are in previous-attempts/.
+play_carry_no_watermark: Nothing was carried: the attempt this one replaces predates a pre-reply release mark, so what it played before its reply cannot be separated from what was written after it.
