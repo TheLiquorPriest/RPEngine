@@ -107,8 +107,9 @@ export function schemaDifference(db: Database): string | null {
 // A message's marks (hidden, a system message an extension added) read in SQL, as `messageFrom` in `rows.ts` reads them after
 // Lumiverse's mapper: none where `extra` is not JSON. Its `extra` itself is never read into RPE: an old engine's reply can carry
 // everything it recorded there.
-const HIDDEN = "CASE WHEN json_valid(m.extra) THEN coalesce(json_type(m.extra, '$.hidden') = 'true', 0) ELSE 0 END AS hidden";
-const SYSTEM = "CASE WHEN json_valid(m.extra) THEN coalesce(json_extract(m.extra, '$.spindle_role') = 'system', 0) ELSE 0 END AS system";
+const HAS_EXTRA = "m.extra IS NOT NULL AND octet_length(m.extra) > 2 AND m.extra != '' AND m.extra != '{}' AND json_valid(m.extra)";
+const HIDDEN = `CASE WHEN ${HAS_EXTRA} THEN coalesce(json_type(m.extra, '$.hidden') = 'true', 0) ELSE 0 END AS hidden`;
+const SYSTEM = `CASE WHEN ${HAS_EXTRA} THEN coalesce(json_extract(m.extra, '$.spindle_role') = 'system', 0) ELSE 0 END AS system`;
 const MESSAGE = `m.id, m.chat_id, m.index_in_chat, m.is_user, m.name, m.content, m.send_date, m.swipe_id, m.swipes, m.swipe_dates, m.revision, ${HIDDEN}, ${SYSTEM}`;
 const OF_CHAT = "FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.chat_id = ? AND c.user_id = ?";
 const ORDER = "ORDER BY m.index_in_chat, m.rowid";
@@ -131,7 +132,7 @@ const CHARACTER = "id, name, description, personality, scenario, first_mes, mes_
 const Q = {
   chat: "SELECT id, user_id, character_id, name, metadata, updated_at FROM chats WHERE id = ? AND user_id = ?",
   chats: "SELECT id, user_id, character_id, name, metadata, updated_at FROM chats WHERE user_id = ? ORDER BY updated_at DESC, rowid",
-  path: `SELECT ${STEP} ${OF_CHAT} ${ORDER}`,
+  pathCold: `SELECT ${STEP}, m.content AS raw_content, octet_length(m.swipes) AS swipes_bytes, octet_length(m.swipe_dates) AS dates_bytes, octet_length(m.extra) AS extra_bytes ${OF_CHAT} ${ORDER}`,
   // What says a message's step stands as last read, without the texts a step is read from: its showing swipe's own text (`content`,
   // which Lumiverse writes with every change of the swipe shown) and the bytes of its swipes, dates and `extra`, whose JSON is not read.
   // A hide writes `extra` alone, moving no revision, and its bytes say so, save in one case left open on purpose: an `extra` another
@@ -153,9 +154,9 @@ const Q = {
   preset: "SELECT id, name, provider, engine, parameters, prompt_order, prompts, metadata, cache_revision, updated_at FROM presets WHERE id = ? AND user_id = ?",
   setting: "SELECT key, value, updated_at FROM settings WHERE key = ? AND user_id = ?",
   // The breakdown of the chat's latest reply that has one: a swipe replaces its message's breakdown in place (`breakdown.service.ts:3-11`).
-  // That message is found first, so the one breakdown is read: each holds its prompt's whole history.
+  // Walks `messages` backward via `idx_messages_chat_index(chat_id, index_in_chat)` and probes `message_breakdowns` by PK so SQLite stops at the first hit.
   breakdown:
-    "SELECT b.data FROM message_breakdowns b WHERE b.user_id = ? AND b.message_id = (SELECT n.message_id FROM message_breakdowns n JOIN messages m ON m.id = n.message_id WHERE n.chat_id = ? AND n.user_id = ? ORDER BY m.index_in_chat DESC, m.rowid DESC LIMIT 1)",
+    "SELECT b.data FROM messages m JOIN chats c ON c.id = m.chat_id JOIN message_breakdowns b ON b.message_id = m.id WHERE m.chat_id = ? AND c.user_id = ? AND b.user_id = ? ORDER BY m.index_in_chat DESC, m.rowid DESC LIMIT 1",
   // What says a book's entries are as they were read: Lumiverse's own signature of them (`world-books.service.ts:1083-1094`, which it makes its entity tags from) and the book's own `updated_at`; they move with any entry added, edited, reordered or removed.
   bookStamp: "SELECT w.updated_at AS book, COUNT(e.id) AS count, COALESCE(MAX(e.updated_at), 0) AS latest, COALESCE(SUM(e.revision), 0) AS revisions FROM world_books w LEFT JOIN world_book_entries e ON e.world_book_id = w.id WHERE w.id = ? AND w.user_id = ?",
   presetStamp: "SELECT updated_at, cache_revision FROM presets WHERE id = ? AND user_id = ?",
@@ -379,22 +380,33 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
           // One read transaction: the chat and its messages as one moment of the file.
           return db.transaction(() => {
             if (db.query(Q.chat).get(chat, user) === null) return null;
-            // Every message's marks, then the steps of those whose marks moved since the last read (all of them at a chat's first).
+            // Cold start reads steps and mark byte lengths in one table pass; warm reads check marks and reload only moved rows.
             const had = stepsKept.get(chat);
-            const marks = db.query(Q.pathMarks).all(chat, user).map(row);
-            const keys = marks.map((m) => [m.is_user, m.swipe_id, m.revision, m.swipes_bytes, m.dates_bytes, m.extra_bytes, Bun.hash(String(m.content))].join("\u0000"));
-            const moved = had === undefined ? null : marks.flatMap((m, i) => (had.get(String(m.id))?.key === keys[i] ? [] : [String(m.id)]));
-            const fresh = moved === null ? db.query(Q.path).all(chat, user) : moved.length === 0 ? [] : db.query(Q.pathOf).all(chat, user, JSON.stringify(moved));
-            const read = new Map(fresh.map((r) => [String(row(r).id), stepOf(row(r))]));
             const now = new Map<string, { key: string; step: LvStep }>();
-            const out = marks.flatMap((m, i): LvStep[] => {
-              const id = String(m.id);
-              const kept = had?.get(id)?.step;
-              const s = read.get(id) ?? (kept === undefined ? undefined : { ...kept, index: Number(m.index_in_chat) });
-              if (s === undefined) return [];
-              now.set(id, { key: keys[i] as string, step: s });
-              return [s];
-            });
+            let out: LvStep[];
+            if (had === undefined) {
+              const rows = db.query(Q.pathCold).all(chat, user).map(row);
+              out = rows.map((r) => {
+                const s = stepOf(r);
+                const key = [r.is_user, r.swipe_id, r.revision, r.swipes_bytes, r.dates_bytes, r.extra_bytes, Bun.hash(String(r.raw_content))].join("\u0000");
+                now.set(s.id, { key, step: s });
+                return s;
+              });
+            } else {
+              const marks = db.query(Q.pathMarks).all(chat, user).map(row);
+              const keys = marks.map((m) => [m.is_user, m.swipe_id, m.revision, m.swipes_bytes, m.dates_bytes, m.extra_bytes, Bun.hash(String(m.content))].join("\u0000"));
+              const moved = marks.flatMap((m, i) => (had.get(String(m.id))?.key === keys[i] ? [] : [String(m.id)]));
+              const fresh = moved.length === 0 ? [] : db.query(Q.pathOf).all(chat, user, JSON.stringify(moved));
+              const read = new Map(fresh.map((r) => [String(row(r).id), stepOf(row(r))]));
+              out = marks.flatMap((m, i): LvStep[] => {
+                const id = String(m.id);
+                const kept = had.get(id)?.step;
+                const s = read.get(id) ?? (kept === undefined ? undefined : { ...kept, index: Number(m.index_in_chat) });
+                if (s === undefined) return [];
+                now.set(id, { key: keys[i] as string, step: s });
+                return [s];
+              });
+            }
             stepsKept.delete(chat);
             stepsKept.set(chat, now);
             for (const oldest of stepsKept.keys()) {
@@ -481,14 +493,16 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
       return r === null ? null : mapped(`setting ${key}`, () => settingFrom(row(r)));
     },
     async breakdown(chat) {
-      const r = await step(`chat ${chat}'s breakdown`, (db) => db.query(Q.breakdown).get(user, chat, user));
-      if (r === null) return null;
-      // `getBreakdown` (`breakdown.service.ts:14-23`): data that is not JSON is no breakdown.
-      try {
-        return JSON.parse(String(row(r).data)) as JsonValue;
-      } catch {
-        return null;
-      }
+      return ofChat(chat, "breakdown", async () => {
+        const r = await step(`chat ${chat}'s breakdown`, (db) => db.query(Q.breakdown).get(chat, user, user));
+        if (r === null) return null;
+        // `getBreakdown` (`breakdown.service.ts:14-23`): data that is not JSON is no breakdown.
+        try {
+          return JSON.parse(String(row(r).data)) as JsonValue;
+        } catch {
+          return null;
+        }
+      });
     },
     dropChat: (chat) => {
       memo.drop(KEEP.chat(chat));

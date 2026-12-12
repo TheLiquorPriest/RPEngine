@@ -5,6 +5,13 @@
 
 import { describe, expect, test } from "bun:test";
 import type { JsonObject, ReaderSource, ToolCtx, ToolResult } from "rp-harness/contract";
+import { LOOK } from "../../src/cast/look";
+import { RECALL } from "../../src/cast/memories";
+import { CAST_QUERY } from "../../src/cast/query";
+import { SELF_READ } from "../../src/cast/self-read";
+import { type AreaCall, type AreaSpec, hostTool, QUESTION, TEXT } from "../../src/iface/kit";
+import { Lines } from "../../src/iface/texts";
+import { STORY_QUERY } from "../../src/story/query";
 import { CHAT, rig, type Rig, texts, USER } from "./rig";
 
 /** What a reader was handed, each time one was asked. */
@@ -113,4 +120,127 @@ test("the tools that take a question say so in their schemas, each with its file
   expect(takes).toEqual(["world_query", "promises"]);
   const described = ((t.tools.get("world_query")?.parameters.properties as JsonObject | undefined)?.question as JsonObject | undefined)?.description;
   expect(typeof described === "string" && described.startsWith("A question about what this call reads.")).toBe(true);
+});
+
+describe("hostTool parallel reads and parked reader source memoization", () => {
+  test("read-only reading hostTools expose parallel: true while write and non-reading tools do not", async () => {
+    const t = await rig({});
+    for (const readName of ["world_query", "world_search", "promises", "weather_read", "ruleset_read"]) {
+      const tool = t.tools.get(readName);
+      expect(tool).toBeDefined();
+      expect(tool?.reading).toBe(true);
+      expect(tool?.parallel).toBe(true);
+    }
+    for (const writeName of ["world_apply", "trial", "roll"]) {
+      const tool = t.tools.get(writeName);
+      expect(tool).toBeDefined();
+      expect(tool?.parallel).toBeUndefined();
+    }
+    // `friction` is `tier: "read"` with `reading: false` because it records onto the turn ledger: stays serialized.
+    const friction = t.tools.get("friction");
+    if (friction !== undefined) {
+      expect(friction.reading).toBeUndefined();
+      expect(friction.parallel).toBeUndefined();
+    }
+    // `recall` is `tier: "read"` without `replay: "safe"` because it mutates CastRecord: must stay serialized.
+    const stubArea = { part: "test", lines: Lines.none(), call: (base: AreaCall) => base as never };
+    const stubText = { description: "stub", arguments: {} };
+    const recallTool = hostTool(RECALL, stubText, stubArea);
+    expect(recallTool.reading).toBe(true);
+    expect(recallTool.parallel).toBeUndefined();
+    // Pure read cast/story tools (`replay: "safe"`) expose `parallel: true`.
+    for (const pureSpec of [CAST_QUERY, SELF_READ, LOOK, STORY_QUERY] as readonly AreaSpec<never>[]) {
+      const built = hostTool(pureSpec, stubText, stubArea);
+      expect(built.reading).toBe(true);
+      expect(built.parallel).toBe(true);
+    }
+  });
+
+  test("parked-then-resumed hostTool with question calls spec.run once and evicts cache on settle or error", async () => {
+    let runCount = 0;
+    const spec: AreaSpec<AreaCall> = {
+      name: "test_read",
+      family: "state",
+      tier: "read",
+      replay: "safe",
+      properties: { target: TEXT, ...QUESTION },
+      required: ["target"],
+      example: { target: "north" },
+      async run(args, call) {
+        runCount += 1;
+        return call.reply().data({ target: args.target, runCount });
+      },
+    };
+    const tool = hostTool(
+      spec,
+      { description: "Test read", arguments: { target: "Where", question: "Question" } },
+      { part: "test", lines: Lines.none(), call: (base) => base },
+    );
+    expect(tool.parallel).toBe(true);
+    expect(tool.reading).toBe(true);
+
+    const makeCtx = (run: string, callId: string, reader: NonNullable<ToolCtx["reader"]>): ToolCtx => ({
+      scope: { user: USER, chat: CHAT, session: "s-1", turn: "t-1" },
+      agent: { id: "director-1", definition: "director" },
+      run,
+      callId,
+      signal: new AbortController().signal,
+      onUpdate: () => undefined,
+      reader,
+    });
+
+    // 1. Initial call parks inside ctx.reader -> spec.run executes once, source cached.
+    const parkSentinel = { kind: "sleep", signals: ["helper:0"], checkpoint: { rphHelper: 1 } };
+    const seenSources: (readonly ReaderSource[])[] = [];
+    const parked = await tool.run(
+      { target: "mill", question: "Where is the mill?" },
+      makeCtx("run-park-1", "call-park-1", async (_q, sources) => {
+        seenSources.push(sources);
+        return { content: [], park: parkSentinel } as unknown as ToolResult;
+      }),
+    );
+    expect(runCount).toBe(1);
+    expect((parked as unknown as Record<string, unknown>).park).toEqual(parkSentinel);
+
+    // 2. Wake re-entry with same (run, callId) skips spec.run and passes cached source straight to ctx.reader.
+    const woken = await tool.run(
+      { target: "mill", question: "Where is the mill?" },
+      makeCtx("run-park-1", "call-park-1", async (_q, sources) => {
+        seenSources.push(sources);
+        return SAID;
+      }),
+    );
+    expect(runCount).toBe(1);
+    expect(seenSources).toHaveLength(2);
+    expect(seenSources[1]).toEqual(seenSources[0]);
+    expect(woken).toEqual({ ...SAID, data: { answer: SAID.content[0]?.type === "text" ? SAID.content[0].text : "" } });
+
+    // 3. After normal settlement, cache was evicted so a fresh call with the same key re-runs spec.run.
+    const fresh = await tool.run(
+      { target: "mill", question: "Where is the mill?" },
+      makeCtx("run-park-1", "call-park-1", async () => SAID),
+    );
+    expect(runCount).toBe(2);
+    expect(fresh.error).toBeUndefined();
+
+    // 4. Parked then throwing on wake evicts the cache entry cleanly.
+    await tool.run(
+      { target: "mill", question: "Throw on wake?" },
+      makeCtx("run-park-err", "call-park-err", async () => ({ content: [], park: parkSentinel }) as unknown as ToolResult),
+    );
+    expect(runCount).toBe(3);
+    const failed = await tool.run(
+      { target: "mill", question: "Throw on wake?" },
+      makeCtx("run-park-err", "call-park-err", async () => {
+        throw new Error("wake failed");
+      }),
+    );
+    expect(runCount).toBe(3);
+    expect(failed.error).toBe(true);
+    await tool.run(
+      { target: "mill", question: "After error?" },
+      makeCtx("run-park-err", "call-park-err", async () => SAID),
+    );
+    expect(runCount).toBe(4);
+  });
 });

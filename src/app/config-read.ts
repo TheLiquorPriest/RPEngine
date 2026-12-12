@@ -56,6 +56,18 @@ export interface SettingsReader {
   shared(): ConfigRead;
 }
 
+/** Process-wide warning deduplication per `Log` sink so repeated `ConfigRead` instances never spam identical warnings. */
+const LOGGED_BY_SINK = new WeakMap<Log, Set<string>>();
+
+function loggedFor(log: Log): Set<string> {
+  let seen = LOGGED_BY_SINK.get(log);
+  if (seen === undefined) {
+    seen = new Set<string>();
+    LOGGED_BY_SINK.set(log, seen);
+  }
+  return seen;
+}
+
 /** A value as a reason names it. */
 function words(value: JsonValue): string {
   return typeof value === "number" && !Number.isFinite(value) ? String(value) : JSON.stringify(value);
@@ -251,6 +263,10 @@ export class ConfigRead {
   #pass(once: string, message: string, fields: Record<string, JsonValue>): void {
     if (this.#log === null || this.#logged.has(once)) return;
     this.#logged.add(once);
+    const seen = loggedFor(this.#log);
+    const dedupeKey = `${once}\0${message}\0${JSON.stringify(fields)}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
     this.#log.warn(message, fields);
   }
 }
@@ -278,7 +294,16 @@ export function readConfig(texts: readonly LevelText[], log: Log | null, known: 
       return { level: t.level, file: t.file, config: yamlMapping(t.text, t.file) as Mapping, problem: null };
     } catch (error) {
       const problem = error instanceof Error ? error.message : String(error);
-      log?.warn("A config file is not a mapping of keys that RPE can read; the settings in it are passed over.", { file: t.file, why: problem });
+      const message = "A config file is not a mapping of keys that RPE can read; the settings in it are passed over.";
+      const fields: Record<string, JsonValue> = { file: t.file, why: problem };
+      if (log !== null) {
+        const seen = loggedFor(log);
+        const dedupeKey = `file\n${t.file}\0${message}\0${JSON.stringify(fields)}`;
+        if (!seen.has(dedupeKey)) {
+          seen.add(dedupeKey);
+          log.warn(message, fields);
+        }
+      }
       return { level: t.level, file: t.file, config: {}, problem };
     }
   });

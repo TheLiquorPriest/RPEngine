@@ -616,6 +616,36 @@ export const QUESTION: Readonly<Record<string, JsonObject>> = { question: { type
 /** Maximum length of a reader source label so `cache/given/<agent>.<source>.md` never approaches filesystem filename limits. */
 const MAX_READER_SOURCE_NAME = 80;
 
+/** Maximum number of parked reader sources cached across Pi Durable park/wake cycles. */
+const MAX_READER_SOURCE_CACHE = 256;
+
+interface CachedReaderSource {
+  sourceName: string;
+  text: string;
+  at: number;
+}
+
+/**
+ * Memoizes pre-reader tool output across Pi Durable park/wake cycles for the same `(run, callId)`
+ * so re-entering `hostTool.run` after a parked `ctx.reader` wakes does not re-execute `spec.run`.
+ * Bounded oldest-first to `MAX_READER_SOURCE_CACHE` entries so parked-then-aborted runs never leak.
+ */
+const READER_SOURCE_CACHE = new Map<string, CachedReaderSource>();
+
+function rememberReaderSource(key: string, entry: CachedReaderSource): void {
+  READER_SOURCE_CACHE.delete(key);
+  READER_SOURCE_CACHE.set(key, entry);
+  for (const oldest of READER_SOURCE_CACHE.keys()) {
+    if (READER_SOURCE_CACHE.size <= MAX_READER_SOURCE_CACHE) break;
+    READER_SOURCE_CACHE.delete(oldest);
+  }
+}
+
+function isParkedResult(result: ToolResult): boolean {
+  const rec = result as unknown as Record<string, unknown>;
+  return rec.park !== undefined || rec.parked !== undefined;
+}
+
 /** Formats a tool call's label for `ctx.reader`, capping long argument JSON with a deterministic SHA-256 suffix. */
 function readerSourceName(tool: string, rest: JsonObject): string {
   const full = `${tool} ${JSON.stringify(rest)}`;
@@ -638,13 +668,15 @@ function answerText(result: ToolResult): string {
  * An answer that says the call could not be read stands as it is, and a caller that can ask no reader is told so (`question_none`).
  */
 export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, area: AreaWords<C>): HostTool {
+  const isReading = spec.reading ?? spec.tier === "read";
   return {
     name: spec.name,
     family: spec.family,
     tier: spec.tier,
     ...(spec.lane !== undefined ? { lane: spec.lane } : {}),
     ...(spec.right !== undefined ? { right: spec.right } : {}),
-    ...(spec.reading ?? spec.tier === "read" ? { reading: true as const } : {}),
+    ...(isReading ? { reading: true as const } : {}),
+    ...(spec.tier === "read" && isReading && spec.replay === "safe" ? { parallel: true as const } : {}),
     ...(spec.lanes !== undefined
       ? {
           async lanes(args: JsonValue, ctx: AreaCtx): Promise<readonly CallLane[]> {
@@ -683,6 +715,24 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       const lines = use.lines;
       const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
       try {
+        const readerCacheKey = asks !== undefined && ctx.callId !== "" ? `${ctx.run ?? ""}\0${ctx.callId}` : null;
+        const cachedSource = readerCacheKey !== null ? READER_SOURCE_CACHE.get(readerCacheKey) : undefined;
+        if (asks !== undefined && cachedSource !== undefined) {
+          if (ctx.reader === undefined) {
+            READER_SOURCE_CACHE.delete(readerCacheKey!);
+            return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
+          }
+          try {
+            const answered = await ctx.reader(asks, [{ name: cachedSource.sourceName, text: cachedSource.text }]);
+            if (isParkedResult(answered)) return answered;
+            READER_SOURCE_CACHE.delete(readerCacheKey!);
+            return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
+          } catch (error) {
+            READER_SOURCE_CACHE.delete(readerCacheKey!);
+            if (ctx.signal.aborted) throw error;
+            return faultAnswer(lines, spec.name, error, area.failed, ctx.scope.turn ?? "");
+          }
+        }
         let reply: Reply;
         try {
           reply = await spec.run(given, call);
@@ -697,10 +747,15 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
           if (whole.error === true) return whole;
           if (ctx.reader === undefined) return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
           const sourceName = readerSourceName(spec.name, rest);
+          const text = answerText(whole);
+          if (readerCacheKey !== null) rememberReaderSource(readerCacheKey, { sourceName, text, at: Date.now() });
           try {
-            const answered = await ctx.reader(asks, [{ name: sourceName, text: answerText(whole) }]);
+            const answered = await ctx.reader(asks, [{ name: sourceName, text }]);
+            if (isParkedResult(answered)) return answered;
+            if (readerCacheKey !== null) READER_SOURCE_CACHE.delete(readerCacheKey);
             return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
           } catch (error) {
+            if (readerCacheKey !== null) READER_SOURCE_CACHE.delete(readerCacheKey);
             if (ctx.signal.aborted) throw error;
             return faultAnswer(lines, spec.name, error, area.failed, ctx.scope.turn ?? "");
           }
