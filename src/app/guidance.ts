@@ -187,7 +187,7 @@ export function loadGuidance(files: Pick<FilesPort, "layers" | "read"> & Partial
       const folder = layer.folders[kind]?.replace(/\/+$/, "");
       if (folder === undefined) return new Set<string>();
       const found = await files.find(scope, { by: "list", path: `${layer.mount}${folder}`, depth: 2, limit: Number.POSITIVE_INFINITY });
-      if (found.status !== "found") return null;
+      if (found.status !== "found" || found.stopped?.limit !== undefined) return null;
       const set = new Set<string>();
       for (const hit of found.hits) {
         if (hit.type === "file") set.add(hit.path.toLowerCase());

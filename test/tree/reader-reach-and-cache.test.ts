@@ -2,10 +2,10 @@
 // guidance/tree read caching, and Assistant familyTools filtering. Every name and text is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { AgentRef, FileRead, FilesPort, Layer, Scope } from "rp-harness/contract";
+import type { AgentRef, FileRead, FilesPort, FileWatcher, Layer, Scope } from "rp-harness/contract";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { loadGuidance } from "../../src/app/guidance";
 import { migrate, Migrations } from "../../src/app/migrations";
@@ -13,7 +13,7 @@ import type { App } from "../../src/app";
 import { type AssistantDeps, type AssistantFamily, familyTools } from "../../src/assistant/kit";
 import { ASSISTANT_DEFAULTS } from "../../src/assistant/settings";
 import type { GuidanceFiles } from "../../src/iface/texts";
-import { CharacterCalls, layDefaults, TREE_MIGRATIONS, TreeChats, treeFiles, turnFolderName } from "../../src/tree/index";
+import { CharacterCalls, layDefaults, SHIPPED_FOLDER, TREE_MIGRATIONS, TreeChats, treeFiles, turnFolderName } from "../../src/tree/index";
 import { keptAnswerFile } from "../../src/tree/layout";
 
 const USER = "user-quay";
@@ -264,7 +264,63 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
       const listed3 = await s.port.find(scope, { by: "list", path: "persistent-workspace/notes", depth: 1, limit: Number.POSITIVE_INFINITY });
       expect(listed3.status).toBe("found");
       if (listed3.status === "found") expect(listed3.hits.map((h) => h.path)).toEqual(["persistent-workspace/notes/buoy.md", "persistent-workspace/notes/harbor.md", "persistent-workspace/notes/tide.md"]);
+
+      // A capped `find` port (`stopped.limit`) makes `loadGuidance` fall back to `files.read` instead of dropping files past the cap.
+      const cappedReads: string[] = [];
+      const cappedPort: Pick<FilesPort, "layers" | "read" | "find"> = {
+        layers: (sc) => s.port.layers(sc),
+        read: async (sc, path, range) => {
+          cappedReads.push(path);
+          return s.port.read(sc, path, range);
+        },
+        find: async () => ({ status: "found", hits: [], stopped: { limit: { max: 0 } } }),
+      };
+      const cappedTool = await loadGuidance(cappedPort, scope).tool("sample_tool");
+      expect(cappedTool?.description).toBe("A sample tool.");
+      expect(cappedReads).toContain("@shipped/.tools/sample_tool.md");
     } finally {
+      await s.close();
+    }
+  });
+
+  test("partial @shipped watches do not suppress stat validation for @shipped/moves or unwatched @shipped subfolders", async () => {
+    const s = await setup();
+    const bgCtx = { abortSignal: undefined, telemetry: undefined as never, value: () => undefined, toString: () => "[Context BACKGROUND]" } as Parameters<FileWatcher["stop"]>[0];
+    let watcher: FileWatcher | null = null;
+    try {
+      const scope: Scope = { user: USER, chat: CHAT, session: "s-1", turn: "t-1" };
+      const shippedDir = join(s.files, SHIPPED_FOLDER);
+      await put(shippedDir, "moves/custom.yml", "names:\n  definitions:\n    old-scout: scout-v1\n");
+
+      // Watch only `@shipped/` non-recursively and `@shipped/.prompts/` recursively (mirroring RPH Watches.#set, leaving `@shipped/moves/` and `@shipped/.tools/` unwatched).
+      const watched = await s.port.watch({ user: USER }, [{ path: "@shipped/" }, { path: "@shipped/.prompts/", recursive: true }], () => undefined);
+      expect("mode" in watched).toBe(true);
+      if ("mode" in watched) {
+        watcher = watched;
+        expect(watched.mode).toBe("native");
+      }
+
+      // Warm moved table, unwatched `@shipped/.tools/` read, and unwatched `@shipped/.tools/` listing.
+      expect((await s.port.moved?.(scope))?.definitions).toEqual({ "old-scout": "scout-v1" });
+      expect(await s.port.read(scope, "@shipped/.tools/sample_tool.md")).toMatchObject({ status: "read", text: expect.stringContaining("Reads the quay.") });
+      const beforeList = await s.port.find(scope, { by: "list", path: "@shipped/.tools", depth: 1, limit: Number.POSITIVE_INFINITY });
+      expect(beforeList.status).toBe("found");
+      if (beforeList.status === "found") expect(beforeList.hits.map((h) => h.path)).toEqual(["@shipped/.tools/sample_tool.md"]);
+
+      // Edit `@shipped/moves/custom.yml`, edit `@shipped/.tools/sample_tool.md`, and add `@shipped/.tools/second_tool.md` directly on disk.
+      await writeFile(join(shippedDir, "moves/custom.yml"), "names:\n  definitions:\n    old-scout: scout-v2-updated\n");
+      await chmod(join(shippedDir, ".tools/sample_tool.md"), 0o644);
+      await writeFile(join(shippedDir, ".tools/sample_tool.md"), "---\ndescription: Updated sample tool.\n---\nReads the outer harbor.\n");
+      await writeFile(join(shippedDir, ".tools/second_tool.md"), "---\ndescription: Second tool.\n---\nChecks the tide.\n");
+
+      // Every unwatched `@shipped/` cache still stat-validates and sees the disk edits immediately.
+      expect((await s.port.moved?.(scope))?.definitions).toEqual({ "old-scout": "scout-v2-updated" });
+      expect(await s.port.read(scope, "@shipped/.tools/sample_tool.md")).toMatchObject({ status: "read", text: expect.stringContaining("Reads the outer harbor.") });
+      const afterList = await s.port.find(scope, { by: "list", path: "@shipped/.tools", depth: 1, limit: Number.POSITIVE_INFINITY });
+      expect(afterList.status).toBe("found");
+      if (afterList.status === "found") expect(afterList.hits.map((h) => h.path)).toEqual(["@shipped/.tools/sample_tool.md", "@shipped/.tools/second_tool.md"]);
+    } finally {
+      if (watcher !== null) await watcher.stop(bgCtx);
       await s.close();
     }
   });

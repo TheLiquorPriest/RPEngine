@@ -355,8 +355,39 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   const settingsCache = new Map<string, { stamps: (string | null)[]; settings: TreeSettings }>();
   let movedCache: { folderStamp: string | null; fileStamps: { path: string; stamp: string | null }[]; moved: Moved } | null = null;
   let cacheGen = 0;
-  /** Active native watchers covering `@shipped/`; while > 0, immutable shipped files/listings trust watcher invalidation without per-call `lstat`. */
-  let shippedWatched = 0;
+  interface ActiveShippedWatch {
+    disk: string;
+    recursive: boolean;
+    exclude?: WatchTarget["exclude"];
+  }
+  /** Active native `@shipped/` watch targets; cached reads/listings under `@shipped/` skip per-call `lstat` only when an active target actually covers that exact file or directory. */
+  const activeShippedWatches = new Set<readonly ActiveShippedWatch[]>();
+  const isExcludedByWatch = (segments: readonly string[], exclude: WatchTarget["exclude"] | undefined): boolean => {
+    if (exclude === undefined) return false;
+    for (const seg of segments) {
+      if (exclude.hidden === true && seg.startsWith(".")) return true;
+      if (exclude.names !== undefined && exclude.names.includes(seg)) return true;
+    }
+    return false;
+  };
+  const isShippedPathCovered = (diskPath: string, isDir: boolean): boolean => {
+    for (const group of activeShippedWatches) {
+      for (const target of group) {
+        if (isDir) {
+          if (!target.recursive) continue;
+          if (target.exclude !== undefined && (target.exclude.hidden === true || (target.exclude.names !== undefined && target.exclude.names.length > 0))) continue;
+          if (isAtOrBelow(diskPath, target.disk)) return true;
+        } else {
+          if (diskPath === target.disk) return true;
+          if (!diskPath.startsWith(`${target.disk}${sep}`)) continue;
+          const below = relative(target.disk, diskPath).split(sep);
+          if (isExcludedByWatch(below, target.exclude)) continue;
+          if (target.recursive || below.length === 1) return true;
+        }
+      }
+    }
+    return false;
+  };
   const movesFolder = join(deps.files, SHIPPED_FOLDER, MOVES_FOLDER);
   const invalidateCaches = (): void => {
     cacheGen += 1;
@@ -386,7 +417,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (diskPath.endsWith(`${sep}${GLOBAL_CONFIG}`) || diskPath.endsWith(`${sep}${CHAT_CONFIG}`) || diskPath.endsWith(`${sep}${CHARACTER_CONFIG}`)) {
       settingsCache.clear();
     }
-    if (isAtOrBelow(diskPath, movesFolder)) {
+    if (isAtOrBelow(diskPath, movesFolder) || isAtOrBelow(movesFolder, diskPath)) {
       movedCache = null;
     }
   };
@@ -408,7 +439,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   };
   const locKeyOf = (loc: ChatLocation): string => `${loc.character ?? ""}\0${loc.chat ?? ""}\0${loc.jobs === true ? "1" : "0"}`;
   async function cachedMovedTable(): Promise<Moved> {
-    if (shippedWatched > 0 && movedCache !== null) return movedCache.moved;
+    if (movedCache !== null && isShippedPathCovered(movesFolder, true)) return movedCache.moved;
     const gen = cacheGen;
     const folder = join(deps.files, SHIPPED_FOLDER, MOVES_FOLDER);
     const folderInfo = await d.info(folder).catch(() => undefined);
@@ -588,7 +619,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (listCacheKey !== undefined) {
       const cached = listCache.get(listCacheKey);
       if (cached !== undefined) {
-        if (cached.level === "shipped" && shippedWatched > 0) return cached.result;
+        if (cached.level === "shipped" && cached.dirs.length > 0 && cached.dirs.every((dir) => isShippedPathCovered(dir.disk, true))) return cached.result;
         const dirStamps = await Promise.all(cached.dirs.map(async (dir) => statStamp(await d.info(dir.disk).catch(() => undefined))));
         const dirsOk = dirStamps.every((s, i) => s === cached.dirs[i]?.stamp);
         if (dirsOk) {
@@ -880,13 +911,16 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       return viewPath(target.level, [...target.rest, ...below]);
     };
     let told = Promise.resolve();
-    const coversShipped = mapped.some((m) => m.level === "shipped");
+    const shippedTargets: ActiveShippedWatch[] = mapped
+      .filter((m) => m.level === "shipped")
+      .map((m) => ({ disk: m.disk, recursive: m.recursive, ...(m.exclude !== undefined ? { exclude: m.exclude } : {}) }));
     const watcher = await d.watch(
       mapped.map((m) => ({ path: m.disk, recursive: m.recursive, ...(m.exclude !== undefined ? { exclude: m.exclude } : {}) })),
       (change) => {
         if (change.kind === "paths") {
           for (const p of change.paths) invalidateDiskPath(p);
         } else {
+          if (change.kind === "failed") activeShippedWatches.delete(shippedTargets);
           invalidateCaches();
         }
         told = told
@@ -898,8 +932,8 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
           .catch(() => onChange({ kind: "overflow" }));
       },
     );
-    if (!coversShipped || watcher.mode !== "native") return watcher;
-    shippedWatched += 1;
+    if (shippedTargets.length === 0 || watcher.mode !== "native") return watcher;
+    activeShippedWatches.add(shippedTargets);
     let released = false;
     const origStop = watcher.stop.bind(watcher);
     return {
@@ -907,7 +941,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       async stop(ctx) {
         if (!released) {
           released = true;
-          shippedWatched = Math.max(0, shippedWatched - 1);
+          activeShippedWatches.delete(shippedTargets);
         }
         return await origStop(ctx);
       },
@@ -951,7 +985,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
             const now = await d.info(cached.missingAt).catch(() => undefined);
             if (now === undefined) return cached.result;
           } else {
-            if (cached.result.level === "shipped" && shippedWatched > 0) return cached.result;
+            if (cached.result.level === "shipped" && isShippedPathCovered(cached.disk, false)) return cached.result;
             const now = await d.info(cached.disk).catch(() => undefined);
             if (now !== undefined && now.kind === "file" && sameFile(cached.info, now) && cached.info.size === now.size && cached.info.mtimeMs === now.mtimeMs) {
               return cached.result;
