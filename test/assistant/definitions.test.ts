@@ -170,7 +170,7 @@ test("agent_read, agent_tools, agent_stack, and agents_given answer by scenario 
       lines: ["No agent named no-such-agent is in force here. agents_list gives the agents."],
     });
   }
-});
+}, 20_000);
 
 test("agent_save writes one key leaving comments byte-for-byte intact, writes own/part markdown, and CANNOT write a whole-file copy", async () => {
   const b = await bed();

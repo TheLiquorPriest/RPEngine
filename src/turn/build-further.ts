@@ -196,7 +196,7 @@ export class BuildFurtherService {
   /** Lists all live outstanding Promises for `chat`, oldest first, with wall-clock `at` for "outstanding for {time}". */
   listPromises(user: string, chat: string): WorldPromiseItem[] {
     const u = this.d.store.user(user);
-    if (u.chat(chat) === null) throw new RouteError(404, `Chat ${chat} is not on RPE.`);
+    if (u.chat(chat) === null) return [];
     const folded = u.headState(chat);
     const doc = this.d.store.env.worlds(folded.state.world.revision);
     if (doc === undefined) return [];
@@ -511,9 +511,9 @@ export class BuildFurtherService {
   /** Lists places that "Could be built further" along with the chat's active `worldState.buildFurther` mode. */
   async candidates(user: string, chat: string): Promise<{ mode: BuildFurtherMode; places: BuildFurtherPlace[] }> {
     const u = this.d.store.user(user);
-    if (u.chat(chat) === null) throw new RouteError(404, `Chat ${chat} is not on RPE.`);
     const scope: Scope = { user, chat, session: NO_SESSION };
     const settings = await turnSettings(this.d.files, scope, this.d.log);
+    if (u.chat(chat) === null) return { mode: settings.worldState.buildFurther, places: [] };
     const view = u.view(chat);
 
     const rows = new Map<string, BuildFurtherRow>();

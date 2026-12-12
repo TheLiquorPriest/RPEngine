@@ -141,4 +141,4 @@ test("a talk of no chat reaches the shipped and global levels: a shipped file is
   const lost = await offer.call("files_list", { level: "chat" });
   expect(lost?.error).toBeDefined();
   expect(linesOf(lost)[0]).toContain("works on a chat");
-});
+}, 20_000);

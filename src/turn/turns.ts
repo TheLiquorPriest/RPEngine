@@ -871,14 +871,20 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // wait, and the request, there, the previous run going on. The last turn's run as kept, before this one's joins it.
       const stopped = await waited(this.#previous(user, chat, settings, lines(progress), out, signal, resuming?.turn ?? null), this.#d.runs.ofChat(user, chat).length > 0);
       if (stopped === null || signal.aborted) return;
+      lap("previous");
       // The next-message gate (4.58 (d)): if active owed work from an earlier reply is still running, ask, wait, or stop it at next request (`turn.onNextMessage`).
+      // Any wait at this gate is a wait for the previous turn's work, kept apart from intake's own steps (`plan §4.7`).
       const nextGate =
         resuming !== null || this.#d.nextMessage === undefined
           ? ({ choice: "none" } as const)
           : await this.#d.nextMessage.gate(user, chat, { mode: settings.onNextMessage, lead: settings.lead }, lines(notices), out, signal);
       if (nextGate === null || signal.aborted) return;
+      if (nextGate.choice !== "none") {
+        const now = this.#d.clock.now();
+        waits.push({ from: mark, to: now });
+        mark = now;
+      }
       const last = this.#d.runs.ofChatKept(user, chat, 1)[0] ?? null;
-      lap("previous");
 
       // The turn: a new attempt, begun at the point the generation starts from (`generationStart`): the point the extension's question
       // is answered at, on the path just read, with the same answer. A continue too plays on a turn of its own, held open until

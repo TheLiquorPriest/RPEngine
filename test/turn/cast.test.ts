@@ -178,7 +178,10 @@ test("what a sub-agent the Author drops wrote to the cast and to the story is ta
 });
 
 test("a continue that saves nothing new takes back what it wrote to the cast and to the story, and what the turn wrote before stays", async () => {
-  const b = await openTurnBed({ legacyAuthor: true, 
+  const fail = gate();
+  const b = await openTurnBed({
+    legacyAuthor: true,
+    global: "calls:\n  retries: 0\n",
     off: ["rules/unsourced"],
     answers: [
       calling("cast_update", { operations: [{ op: "cast", who: "Wren Hale", as: "principal" }] }, "Wren is cast."),
@@ -186,7 +189,7 @@ test("a continue that saves nothing new takes back what it wrote to the cast and
       { pieces: [{ text: "<reply>The lamp turns.</reply>" }] },
       calling("cast_update", { operations: [{ op: "cast", who: "Bram Coyle", as: "supporting" }] }, "Then the boat."),
       calling("story_record", { operations: [{ op: "thread", text: "THREAD-GONE Who is aboard?", kind: "question" }] }),
-      { pieces: [], end: { error: "The provider went away." } },
+      { pieces: [{ hold: fail }], end: { error: "The provider went away." } },
     ],
   });
   beds.push(b);
@@ -203,6 +206,7 @@ test("a continue that saves nothing new takes back what it wrote to the cast and
   });
   expect(rowsOf(b, held).cast.length).toBeGreaterThan(0);
   expect(rowsOf(b, turn.id)).toEqual(before);
+  fail.open();
   const out = await continuing;
   expect(out.error).not.toBeNull();
   // The continue was sent as Lumiverse sends it: the reply it goes on with last, out of the history, with no postfix, as the preset sets
