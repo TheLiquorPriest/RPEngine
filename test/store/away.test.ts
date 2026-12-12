@@ -197,7 +197,7 @@ test("foldAwayNow rejects a stale unstored-path fold when addEarlier and sync la
     const t3 = play(s, "c", "m3", "Turn 3.", 3, engine(tick(10), tick(10), goTo(POV, "cellar")));
     // Removing `m2` produces an unstored path `[m1, m3]` whose end node is not yet in `path_node`.
     const altShown = shown(["m1", "Turn 1.", 1], ["m3", "Turn 3.", 3]);
-    const altSeen = altShown.map((m) => ({ id: m.id, user: m.user, hash: m.hash, ...(m.date === undefined ? {} : { date: m.date }) }));
+    const altSeen = altShown.map((m, index) => ({ id: m.id, index, user: m.user, hash: m.hash, swipe: 0, ...(m.date === undefined ? {} : { date: m.date }) }));
 
     store.dropCaches();
     onAway = () => {

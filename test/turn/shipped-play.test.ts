@@ -1833,9 +1833,9 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
       const w = addCharacter(db, USER, CHAT, "Wren Hale", Date.now());
       pinCasting(db, USER, w.id, "principal", { chat: CHAT, now: Date.now() });
       const a = addCharacter(db, USER, CHAT, "Ada Vance", Date.now());
-      pinCasting(db, USER, a.id, "supporting", { chat: CHAT, group: "Harbor Watch", now: Date.now() });
+      pinCasting(db, USER, a.id, "supporting", { chat: CHAT, now: Date.now() });
       const br = addCharacter(db, USER, CHAT, "Bram Cole", Date.now());
-      pinCasting(db, USER, br.id, "supporting", { chat: CHAT, group: "Harbor Watch", now: Date.now() });
+      pinCasting(db, USER, br.id, "supporting", { chat: CHAT, now: Date.now() });
       return { w, a, br };
     });
     wrenId = seeded.w.id;
