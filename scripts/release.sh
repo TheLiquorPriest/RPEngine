@@ -2,10 +2,15 @@
 # Cuts and publishes a build of RPE.
 #
 #   scripts/release.sh cut <alpha|beta|rc|stable> [--dry-run]
+#   scripts/release.sh check
 #   scripts/release.sh publish
 #
-# cut: the committed tree is built in a clean checkout (.verify/) and checked: the generated documents are
-# current, src typechecks, the build says its own id, and two builds are the same. The built files are then
+# check: runs the repository's local pre-push hygiene and privacy hook on HEAD before cutting or pushing.
+#
+# cut: the committed tree is first checked with the local pre-push hygiene and privacy hook, then built in a
+# clean checkout (.verify/) and checked: the generated documents are current, src typechecks, the build says
+# its own id, two builds are the same, and the built dist/ files contain no machine home paths or account
+# identifiers. The built files are then
 # written to the install repository, which is the one Lumiverse installs RPE from and holds nothing else. Its
 # channel branches carry the names of the branches here that a build is cut from: alpha (from release/A.B.C),
 # dev (beta and rc, from dev), main (stable, from main). The source commit and the built-files commit get the
@@ -65,6 +70,79 @@ remove() {
 # One build's entry in the changelog, read on standard input: from its heading "## <version>" to the next build's.
 entry() { awk -v v="$1" 'BEGIN { h = "## " v } !on && index($0, h) == 1 && (length($0) == length(h) || substr($0, length(h) + 1, 1) ~ /[ ,]/) { on = 1; print; next } on && /^## / { exit } on { print }'; }
 
+# Runs the repository's pre-push hygiene and privacy hook on a source commit before building or publishing.
+check_source() {
+  local src="${1:-}"
+  [ -n "$src" ] || src="$(git rev-parse --verify HEAD)"
+  local branch common_dir hook zero="0000000000000000000000000000000000000000"
+  branch="$(git rev-parse --abbrev-ref HEAD)"
+  common_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
+  hook="$common_dir/hooks/pre-push"
+  [ -x "$hook" ] || die "the pre-push hook is missing or cannot run ($hook)"
+  local local_ref="HEAD" remote_ref="HEAD"
+  if [ "$branch" != "HEAD" ]; then
+    local_ref="refs/heads/$branch"
+    remote_ref="refs/heads/$branch"
+  fi
+  printf '%s %s %s %s\n' "$local_ref" "$src" "$remote_ref" "$zero" | "$hook" origin || die "pre-push check failed"
+}
+
+# Scans a built dist/ directory for machine home paths or account identifiers before packaging.
+check_built_dist() {
+  local dir="${1:-}"
+  [ -d "$dir" ] || die "built dist directory is missing ($dir)"
+  local me users_dir="Users"
+  me="$(id -un)" || die "couldn't read this account's name for the dist check"
+  [ -n "$me" ] || die "account name is empty"
+
+  local rg_bin="" candidate
+  for candidate in "$(command -v rg 2>/dev/null || true)" /opt/homebrew/bin/rg /usr/local/bin/rg; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then rg_bin="$candidate"; break; fi
+  done
+
+  local pat_file hits_file rc=0
+  pat_file="$(mktemp "${TMPDIR:-/tmp}/lre-dist-pats.XXXXXX")" || die "couldn't create pattern file for dist check"
+  hits_file="$(mktemp "${TMPDIR:-/tmp}/lre-dist-hits.XXXXXX")" || { rm -f "$pat_file"; die "couldn't create output file for dist check"; }
+  {
+    if [ -n "${HOME:-}" ]; then printf '%s\n' "$HOME"; fi
+    printf '/%s/%s\n' "$users_dir" "$me"
+    printf '/home/%s\n' "$me"
+    case "$me" in
+      *.*|*_*) printf '%s\n' "$me" ;;
+    esac
+    local common_dir dist_terms
+    common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    dist_terms="${LRE_DIST_TERMS:-${common_dir:+$common_dir/info/dist-terms.txt}}"
+    if [ -n "$dist_terms" ] && [ -r "$dist_terms" ]; then
+      grep -v '^[[:space:]]*$' "$dist_terms" || true
+    fi
+  } > "$pat_file"
+
+  if [ -n "$rg_bin" ] && [ -z "${LRE_NO_RG:-}" ]; then
+    "$rg_bin" --no-config --no-ignore --hidden --no-heading -H -a -n --color never -F -i --glob '!.DS_Store' -f "$pat_file" "$dir" > "$hits_file" 2>&1 || rc=$?
+  else
+    grep -r -a -n -F -i -H --exclude='.DS_Store' -f "$pat_file" "$dir" > "$hits_file" 2>&1 || rc=$?
+  fi
+  rm -f "$pat_file"
+
+  case "$rc" in
+    0)
+      head -n 15 "$hits_file" >&2
+      rm -f "$hits_file"
+      die "built files under $dir contain a local path or owner identifier"
+      ;;
+    1)
+      rm -f "$hits_file"
+      return 0
+      ;;
+    *)
+      cat "$hits_file" >&2
+      rm -f "$hits_file"
+      die "the built files' path check failed (exit $rc)"
+      ;;
+  esac
+}
+
 publish() {
   [ -f "$LAST" ] || die "nothing cut here waits to be published"
   local TAG="" CHANNEL="" BRANCH="" SRC="" BUILT=""
@@ -106,6 +184,7 @@ EOF
   [ -n "$(entry "$version" < CHANGELOG.md 2>/dev/null | sed 1d | tr -d '[:space:]')" ] || die "CHANGELOG.md has no entry for $version: write what the build adds, changes and mends under the heading \"## $version\""
   local src id tag
   src="$(git rev-parse HEAD)"; id="$(git rev-parse --short=8 HEAD)"
+  check_source "$src"
   tag="v$version"; [ "$type" = stable ] || tag="$tag-$type"
   if [ "$dry" = 0 ]; then
     [ -f "$LAST" ] && die "a cut waits to be published or thrown away ($LAST): publish it, or undo it as the cut-build skill says"
@@ -139,6 +218,7 @@ EOF
     sums dist > "$V.sums-2"
     cmp -s "$V.sums-1" "$V.sums-2" || die "two builds of the same commit differ"
     rm -f "$V.sums-1" "$V.sums-2"
+    check_built_dist "$V/dist"
   )
 
   # The tree Lumiverse installs: the built files, the manifest with this version, and what a reader needs.
@@ -176,7 +256,25 @@ EOF
     # Every file of the tree is committed, whatever an ignore rule on this machine says, and no .DS_Store.
     (cd "$tree" && find . -type f ! -name .DS_Store -print0) | git add -f --pathspec-from-file=- --pathspec-file-nul
     [ "$(git ls-files | wc -l | tr -d ' ')" = "$files" ] || die "the commit would not hold every built file"
+    local prev_head=""
+    prev_head="$(git rev-parse -q --verify HEAD || true)"
     git commit -q -m "RPE $version $type" -m "The built files of $src."
+    local install_common install_hook
+    install_common="$(git rev-parse --path-format=absolute --git-common-dir)"
+    install_hook="$install_common/hooks/pre-push"
+    if [ -x "$install_hook" ]; then
+      local zero="0000000000000000000000000000000000000000"
+      local built_sha; built_sha="$(git rev-parse HEAD)"
+      if ! printf 'refs/heads/%s %s refs/heads/%s %s\n' "$channel" "$built_sha" "$channel" "$zero" | "$install_hook" origin; then
+        if [ -n "$prev_head" ]; then
+          git reset -q --hard "$prev_head"
+        else
+          git update-ref -d "refs/heads/$channel" 2>/dev/null || true
+          git rm -rqf --ignore-unmatch . >/dev/null 2>&1 || true
+        fi
+        die "the install repository's pre-push hook refused the built commit"
+      fi
+    fi
     git tag "$tag"
   )
   local built; built="$(git -C "$INSTALL" rev-parse "refs/heads/$channel")"
@@ -189,6 +287,7 @@ EOF
 
 case "${1:-}" in
   cut) shift; cut "$@" ;;
+  check) check_source; say "check passed ($(git rev-parse --short=8 HEAD))" ;;
   publish) publish ;;
-  *) die "usage: scripts/release.sh cut <alpha|beta|rc|stable> [--dry-run] | publish" ;;
+  *) die "usage: scripts/release.sh cut <alpha|beta|rc|stable> [--dry-run] | check | publish" ;;
 esac
