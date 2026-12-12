@@ -61,8 +61,9 @@ export interface TreeFilesDeps {
   /** The folder name of the scope's turn (`turnFolderName`); null for a turn RPE does not know. */
   turnFolder(scope: Scope): Promise<string | null>;
   /**
-   * Relative chat-view folders (ending in "/", e.g. `sessions/<sess>/turns/<turnFolder>/`) of discarded off-path turns
-   * that agents' file tools must not reach (`Places.unreached`), excluding `scope.turn` itself. Absent: none.
+   * Relative chat-view folders (ending in "/", e.g. `sessions/<sess>/turns/<turnFolder>/`) or bare off-path turn folder
+   * names (`turn-<n>-<id8>`, resolved via `TreeFiles`'s cached session/turn index) of discarded off-path turns that agents'
+   * file tools must not reach (`Places.unreached`), excluding `scope.turn` itself. Absent: none.
    */
   unreachedTurns?(scope: Scope): Promise<readonly string[]> | readonly string[];
   /**
@@ -259,19 +260,23 @@ async function apply(d: HostDisk, at: Located & { disk: string }, op: FileOp, ru
   return { result, oldBytes, afterBytes };
 }
 
-/** Shared window folders a chat's folder keeps now, listed through `HostDisk`. */
-async function windowFoldersOnDisk(d: HostDisk, chatDisk: string): Promise<string[]> {
-  const out: string[] = [];
+/** Shared window folders and per-turn folders a chat's folder keeps now, listed in one pass through `HostDisk`. */
+async function sessionFoldersOnDisk(d: HostDisk, chatDisk: string): Promise<{ windows: Set<string>; turns: Map<string, Set<string>> }> {
+  const windows = new Set<string>();
+  const turns = new Map<string, Set<string>>();
   const folderNames = async (dir: string): Promise<string[]> => ((await d.list(dir)) ?? []).filter((e) => e.kind === "directory").map((e) => e.name);
   const isDir = async (dir: string): Promise<boolean> => (await d.info(dir))?.kind === "directory";
   const sessions = join(chatDisk, SESSIONS_FOLDER);
   for (const id of await folderNames(sessions)) {
-    if (await isDir(join(sessions, id, WINDOWS_FOLDER))) out.push(`${SESSIONS_FOLDER}/${id}/${WINDOWS_FOLDER}/`);
+    if (await isDir(join(sessions, id, WINDOWS_FOLDER))) windows.add(`${SESSIONS_FOLDER}/${id}/${WINDOWS_FOLDER}/`);
     for (const turn of await folderNames(join(sessions, id, TURNS_FOLDER))) {
-      if (await isDir(join(sessions, id, TURNS_FOLDER, turn, WINDOWS_FOLDER))) out.push(`${SESSIONS_FOLDER}/${id}/${TURNS_FOLDER}/${turn}/${WINDOWS_FOLDER}/`);
+      let set = turns.get(turn);
+      if (set === undefined) turns.set(turn, (set = new Set()));
+      set.add(`${SESSIONS_FOLDER}/${id}/${TURNS_FOLDER}/${turn}/`);
+      if (await isDir(join(sessions, id, TURNS_FOLDER, turn, WINDOWS_FOLDER))) windows.add(`${SESSIONS_FOLDER}/${id}/${TURNS_FOLDER}/${turn}/${WINDOWS_FOLDER}/`);
     }
   }
-  return out;
+  return { windows, turns };
 }
 
 /** The moved-names table and added tools/families from `@shipped/moves/*.yml`, read through `HostDisk`. */
@@ -488,22 +493,70 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (cacheGen === gen) settingsCache.set(key, { stamps, settings });
     return settings;
   }
-  /** The folders of shared windows each chat keeps, by its folder on disk: found by one look through its sessions the first time an agent's places are asked there, and grown by each file written in one since. */
-  const windowsKept = new Map<string, Promise<Set<string>>>();
-  const chatDiskOf = (loc: ChatLocation): string | null => (loc.character === null || loc.chat === null || loc.jobs === true ? null : join(deps.files, CHATS_FOLDER, loc.character, loc.chat));
-  async function windowsOf(loc: ChatLocation): Promise<string[]> {
-    const disk = chatDiskOf(loc);
-    if (disk === null) return [];
-    let kept = windowsKept.get(disk);
-    if (kept === undefined) windowsKept.set(disk, (kept = windowFoldersOnDisk(d, disk).then((found) => new Set(found))));
-    return [...(await kept)];
+  /** Per-chat cached index of shared window folders and `sessions/<sess>/turns/<turn>/` folders: scanned once on first `places()` and updated incrementally on writes and unseen off-path turn lookups. */
+  interface SessionFolderIndex {
+    windows: Set<string>;
+    turns: Map<string, Set<string>>;
+    seenTurnNames: Set<string>;
   }
-  /** A file written at a chat's level: where it is in a folder of shared windows the chat's look has found already, that folder is kept with them. */
-  async function wroteAt(loc: ChatLocation, rest: readonly string[]): Promise<void> {
-    const folder = windowsFolderOf(rest);
+  const sessionIndexKept = new Map<string, Promise<SessionFolderIndex>>();
+  const sessionRefreshInFlight = new Map<string, Promise<SessionFolderIndex>>();
+  const chatDiskOf = (loc: ChatLocation): string | null => (loc.character === null || loc.chat === null || loc.jobs === true ? null : join(deps.files, CHATS_FOLDER, loc.character, loc.chat));
+  async function sessionIndexOf(loc: ChatLocation): Promise<{ index: SessionFolderIndex; fresh: boolean } | null> {
     const disk = chatDiskOf(loc);
-    if (folder === null || disk === null) return;
-    (await windowsKept.get(disk))?.add(folder);
+    if (disk === null) return null;
+    let kept = sessionIndexKept.get(disk);
+    let fresh = false;
+    if (kept === undefined) {
+      fresh = true;
+      kept = sessionFoldersOnDisk(d, disk).then(({ windows, turns }) => ({
+        windows,
+        turns,
+        seenTurnNames: new Set(turns.keys()),
+      }));
+      sessionIndexKept.set(disk, kept);
+    }
+    return { index: await kept, fresh };
+  }
+  async function refreshSessionIndex(disk: string, current: SessionFolderIndex): Promise<SessionFolderIndex> {
+    let inFlight = sessionRefreshInFlight.get(disk);
+    if (inFlight === undefined) {
+      inFlight = sessionFoldersOnDisk(d, disk)
+        .then(({ windows, turns }) => {
+          for (const w of windows) current.windows.add(w);
+          for (const [name, paths] of turns) {
+            let set = current.turns.get(name);
+            if (set === undefined) current.turns.set(name, (set = new Set()));
+            for (const p of paths) set.add(p);
+            current.seenTurnNames.add(name);
+          }
+          return current;
+        })
+        .finally(() => {
+          sessionRefreshInFlight.delete(disk);
+        });
+      sessionRefreshInFlight.set(disk, inFlight);
+    }
+    return await inFlight;
+  }
+  /** A file written at a chat's level: keeps cached window and session/turn folders up to date with zero re-scans. */
+  async function wroteAt(loc: ChatLocation, rest: readonly string[]): Promise<void> {
+    const disk = chatDiskOf(loc);
+    if (disk === null) return;
+    const keptPromise = sessionIndexKept.get(disk);
+    if (keptPromise === undefined) return;
+    const winFolder = windowsFolderOf(rest);
+    const turnName = rest[0] === SESSIONS_FOLDER && rest[1] !== undefined && rest[2] === TURNS_FOLDER && rest[3] !== undefined ? rest[3] : null;
+    if (winFolder === null && turnName === null) return;
+    const index = await keptPromise;
+    if (winFolder !== null) index.windows.add(winFolder);
+    if (turnName !== null) {
+      const turnPath = `${SESSIONS_FOLDER}/${rest[1]}/${TURNS_FOLDER}/${turnName}/`;
+      let set = index.turns.get(turnName);
+      if (set === undefined) index.turns.set(turnName, (set = new Set()));
+      set.add(turnPath);
+      index.seenTurnNames.add(turnName);
+    }
   }
   function check(scope: RunScope | UserScope): void {
     if (scope.user !== deps.user) throw new Error(`This RPE belongs to the Lumiverse user ${JSON.stringify(deps.user)}, not ${JSON.stringify(scope.user)}.`);
@@ -557,21 +610,45 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     const turnFolder = namesChat(scope) && scope.turn !== undefined ? await deps.turnFolder(scope) : null;
     if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
     const loc = location(scope);
-    const [windows, rawUnreachedTurns] = await Promise.all([
-      windowsOf(loc),
+    const [sessionInfo, rawUnreachedTurns] = await Promise.all([
+      sessionIndexOf(loc),
       deps.unreachedTurns !== undefined ? Promise.resolve(deps.unreachedTurns(scope)) : Promise.resolve<readonly string[]>([]),
     ]);
     const activeTurnPath =
       scope.turn !== undefined && turnFolder !== null
         ? `${SESSIONS_FOLDER}/${safeId("session", scope.session)}/${TURNS_FOLDER}/${turnFolder}/`
         : undefined;
-    const unreached = rawUnreachedTurns
-      .map((folder) => {
-        const trimmed = folder.trim();
-        if (trimmed === "") return "";
-        return trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
-      })
-      .filter((folder) => folder !== "" && folder !== activeTurnPath);
+    const directUnreached: string[] = [];
+    const bareTurnNames: string[] = [];
+    for (const raw of rawUnreachedTurns) {
+      const trimmed = raw.trim();
+      if (trimmed === "") continue;
+      if (trimmed.includes("/")) {
+        const normalized = trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
+        if (normalized !== activeTurnPath) directUnreached.push(normalized);
+      } else if (trimmed !== turnFolder) {
+        bareTurnNames.push(trimmed);
+      }
+    }
+    const expandedTurnPaths: string[] = [];
+    if (bareTurnNames.length > 0 && sessionInfo !== null) {
+      const { index, fresh } = sessionInfo;
+      const unseen = bareTurnNames.filter((name) => !index.seenTurnNames.has(name));
+      if (unseen.length > 0) {
+        const disk = chatDiskOf(loc);
+        if (!fresh && disk !== null) {
+          await refreshSessionIndex(disk, index);
+        }
+        for (const name of unseen) index.seenTurnNames.add(name);
+      }
+      for (const name of bareTurnNames) {
+        for (const path of index.turns.get(name) ?? []) {
+          if (path !== activeTurnPath) expandedTurnPaths.push(path);
+        }
+      }
+    }
+    const windows = sessionInfo === null ? [] : [...sessionInfo.index.windows];
+    const unreached = [...directUnreached, ...expandedTurnPaths];
     const moves = readMoved(await cachedMovedTable());
     const defName = moves.definition(agent.definition);
     // An agent whose definition's name moved keeps the working folder kept under its old name where none stands under the new (4.42).
