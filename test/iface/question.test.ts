@@ -5,8 +5,13 @@
 
 import { describe, expect, test } from "bun:test";
 import type { JsonObject, ReaderSource, ToolCtx, ToolResult } from "rp-harness/contract";
+import { LOOK } from "../../src/cast/look";
+import { RECALL } from "../../src/cast/memories";
+import { CAST_QUERY } from "../../src/cast/query";
+import { SELF_READ } from "../../src/cast/self-read";
 import { type AreaCall, type AreaSpec, hostTool, QUESTION, TEXT } from "../../src/iface/kit";
 import { Lines } from "../../src/iface/texts";
+import { STORY_QUERY } from "../../src/story/query";
 import { CHAT, rig, type Rig, texts, USER } from "./rig";
 
 /** What a reader was handed, each time one was asked. */
@@ -136,6 +141,18 @@ describe("hostTool parallel reads and parked reader source memoization", () => {
     if (friction !== undefined) {
       expect(friction.reading).toBeUndefined();
       expect(friction.parallel).toBeUndefined();
+    }
+    // `recall` is `tier: "read"` without `replay: "safe"` because it mutates CastRecord: must stay serialized.
+    const stubArea = { part: "test", lines: Lines.none(), call: (base: AreaCall) => base as never };
+    const stubText = { description: "stub", arguments: {} };
+    const recallTool = hostTool(RECALL, stubText, stubArea);
+    expect(recallTool.reading).toBe(true);
+    expect(recallTool.parallel).toBeUndefined();
+    // Pure read cast/story tools (`replay: "safe"`) expose `parallel: true`.
+    for (const pureSpec of [CAST_QUERY, SELF_READ, LOOK, STORY_QUERY] as readonly AreaSpec<never>[]) {
+      const built = hostTool(pureSpec, stubText, stubArea);
+      expect(built.reading).toBe(true);
+      expect(built.parallel).toBe(true);
     }
   });
 

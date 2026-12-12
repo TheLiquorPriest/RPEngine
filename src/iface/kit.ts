@@ -676,7 +676,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
     ...(spec.lane !== undefined ? { lane: spec.lane } : {}),
     ...(spec.right !== undefined ? { right: spec.right } : {}),
     ...(isReading ? { reading: true as const } : {}),
-    ...(spec.tier === "read" && isReading ? { parallel: true as const } : {}),
+    ...(spec.tier === "read" && isReading && spec.replay === "safe" ? { parallel: true as const } : {}),
     ...(spec.lanes !== undefined
       ? {
           async lanes(args: JsonValue, ctx: AreaCtx): Promise<readonly CallLane[]> {
