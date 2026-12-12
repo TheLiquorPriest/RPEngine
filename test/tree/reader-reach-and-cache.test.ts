@@ -32,7 +32,7 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
     for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
   });
 
-  async function setup(opts: { castGroup?: (scope: Scope, plays: string) => Promise<string | null> } = {}) {
+  async function setup(opts: { castGroup?: (scope: Scope, plays: string) => Promise<string | null>; unreachedTurns?: (scope: Scope) => Promise<readonly string[]> | readonly string[] } = {}) {
     const root = await mkdtemp(join(tmpdir(), "rpe-ws2-tree-"));
     dirs.push(root);
     const files = join(root, "files");
@@ -62,6 +62,7 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
       turnFolder: async (scope: Scope) => (scope.turn === undefined ? null : turnFolderName(1, scope.turn)),
       castCharacter: async (_scope, plays) => (plays === "Ada" ? "c-ada" : plays === "Harlow" ? "c-harlow" : null),
       ...(opts.castGroup !== undefined ? { castGroup: opts.castGroup } : {}),
+      ...(opts.unreachedTurns !== undefined ? { unreachedTurns: opts.unreachedTurns } : {}),
       characterCalls: calls,
       writes,
       now,
@@ -358,5 +359,34 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
     expect(readLog).not.toContain("tools:beta_one");
     expect(readLog).not.toContain("tools:gamma_one");
     expect(readLog).toEqual(["prompts:assistant-answers", "prompts:beta-answers", "tools:beta_shared", "prompts:target-answers", "tools:target_one"]);
+  });
+
+  test("TreeFiles.places marks off-path turn folders in unreached while keeping scope.turn and on-path turn folders reachable", async () => {
+    const activeTurnFolder = turnFolderName(1, "t-active");
+    const droppedTurnFolder = turnFolderName(1, "t-dropped");
+    const s = await setup({
+      unreachedTurns: async (scope) => [
+        `sessions/${scope.session}/turns/${droppedTurnFolder}`,
+        `sessions/st-gm/turns/${droppedTurnFolder}/`,
+        // Even if the callback mistakenly included the active turn folder, TreeFiles must never hide scope.turn itself!
+        `sessions/${scope.session}/turns/${activeTurnFolder}/`,
+      ],
+    });
+    try {
+      const scope: Scope = { user: USER, chat: CHAT, session: "s-1", turn: "t-active" };
+      const gm: AgentRef = { id: "gm-1", definition: "gm" };
+
+      const gmPlaces = await s.port.places(scope, gm);
+      expect(gmPlaces.turn).toBe(`sessions/s-1/turns/${activeTurnFolder}/`);
+      expect(gmPlaces.unreached).toContain(`sessions/s-1/turns/${droppedTurnFolder}/`);
+      expect(gmPlaces.unreached).toContain(`sessions/st-gm/turns/${droppedTurnFolder}/`);
+      expect(gmPlaces.unreached).not.toContain(`sessions/s-1/turns/${activeTurnFolder}/`);
+
+      // Without an agent (forensic HTTP routes), places has no unreached narrowing.
+      const hostPlaces = await s.port.places(scope);
+      expect(hostPlaces.unreached).toBeUndefined();
+    } finally {
+      await s.close();
+    }
   });
 });

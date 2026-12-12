@@ -256,11 +256,79 @@ export async function prepareCarriedWindow(
 /** Maximum characters kept for one ended job's inline report preview in `turn:start` (`since.ended`). */
 const MAX_ENDED_REPORT_CHARS = 360;
 
+/** Maximum `"player-edit"` lines kept inline before spilling the full list to `${places.turn}player-edits.md`. */
+const MAX_INLINE_PLAYER_EDITS = 12;
+
+/** Number of newest `"player-edit"` lines kept inline when `playerEditItems.length > MAX_INLINE_PLAYER_EDITS`. */
+const KEPT_INLINE_PLAYER_EDITS = 10;
+
+/** Maximum individual ended background job entries kept inline in `since.ended` before grouping older `"done"` jobs. */
+const MAX_INLINE_ENDED_JOBS = 10;
+
+/** Inline token budgets for whole `lore.new` entries in `turn:start`; oversized or overflow entries go to `lore.lines`. */
+const MAX_INLINE_NEW_LORE_TOKENS = 3_000;
+const MAX_SINGLE_NEW_LORE_TOKENS = 1_500;
+const MAX_LORE_LINE_PREVIEW_CHARS = 180;
+
 /** Collapses and bounds an ended job's report preview so `since.ended` never bloats `turn:start`. */
 function boundEndedReport(report: string): { text: string; truncated: boolean } {
   const flat = report.replace(/\s+/g, " ").trim();
   if (flat.length <= MAX_ENDED_REPORT_CHARS) return { text: flat, truncated: false };
   return { text: `${flat.slice(0, MAX_ENDED_REPORT_CHARS - 1).trimEnd()}…`, truncated: true };
+}
+
+/** Strips trailing ` (<plays>)` suffix from an ended job's `what` label so older done jobs group by agent kind. */
+function baseEndedAgent(what: string): string {
+  const trimmed = what.trim();
+  const paren = trimmed.indexOf(" (");
+  const base = (paren > 0 && trimmed.endsWith(")") ? trimmed.slice(0, paren) : trimmed).trim();
+  return base !== "" ? base : "background";
+}
+
+/** Bounds a long `since.ended` list to at most `MAX_INLINE_ENDED_JOBS` individual rows plus compact grouped summaries. */
+function boundEndedWork(ended: readonly EndedWork[]): EndedWork[] {
+  if (ended.length <= MAX_INLINE_ENDED_JOBS) return [...ended];
+  const nonDoneIndices: number[] = [];
+  const doneIndices: number[] = [];
+  for (let i = 0; i < ended.length; i += 1) {
+    if (ended[i]!.state === "done") doneIndices.push(i);
+    else nonDoneIndices.push(i);
+  }
+  const keptNonDone = nonDoneIndices.slice(-MAX_INLINE_ENDED_JOBS);
+  const remainingSlots = Math.max(0, MAX_INLINE_ENDED_JOBS - keptNonDone.length);
+  const keptDone = remainingSlots > 0 ? doneIndices.slice(-remainingSlots) : [];
+  const keptSet = new Set<number>([...keptNonDone, ...keptDone]);
+
+  const omittedGroups = new Map<string, { agentKind: string; state: string; count: number }>();
+  for (let i = 0; i < ended.length; i += 1) {
+    if (keptSet.has(i)) continue;
+    const item = ended[i]!;
+    const agentKind = baseEndedAgent(item.what);
+    const key = `${item.state}\0${agentKind}`;
+    const existing = omittedGroups.get(key);
+    if (existing !== undefined) existing.count += 1;
+    else omittedGroups.set(key, { agentKind, state: item.state, count: 1 });
+  }
+
+  const summaries: EndedWork[] = [...omittedGroups.values()].map((g) => ({
+    what: `${g.count} earlier ${g.agentKind} ${g.count === 1 ? "job" : "jobs"}`,
+    state: g.state,
+  }));
+  const kept = ended.filter((_, i) => keptSet.has(i));
+  return [...summaries, ...kept];
+}
+
+/** Collapsed single-line preview (up to 180 chars) of an unindexed lore entry's text for `lore.lines`. */
+function loreLinePreview(text: string): string | undefined {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat === "") return undefined;
+  if (flat.length <= MAX_LORE_LINE_PREVIEW_CHARS) return flat;
+  const head = flat.slice(0, MAX_LORE_LINE_PREVIEW_CHARS);
+  const sentence = /[.!?](?:\s|$)/.exec(head);
+  if (sentence !== null && sentence.index + 1 >= 20) {
+    return head.slice(0, sentence.index + 1).trim();
+  }
+  return `${flat.slice(0, MAX_LORE_LINE_PREVIEW_CHARS - 1).trimEnd()}…`;
 }
 
 /** One concise line from a standing lane session's closing words (`since.lanes`). */
@@ -481,7 +549,7 @@ export async function renderTurnStart(
     ...(o.behind > 0 ? { behind: o.behind, ...(o.behind === 1 ? { one: true } : {}) } : {}),
   }));
 
-  const endedLines: JsonObject[] = (snap?.ended ?? []).map((e) => {
+  const endedLines: JsonObject[] = boundEndedWork(snap?.ended ?? []).map((e) => {
     const rawReport = e.report !== undefined && e.report.trim() !== "" ? e.report : undefined;
     const bounded = rawReport !== undefined ? boundEndedReport(rawReport) : undefined;
     const baseRead = e.read !== undefined && e.read !== "" ? e.read : e.by !== undefined && e.by !== "" ? `\`job_read\` with ${e.by}` : undefined;
@@ -499,9 +567,27 @@ export async function renderTurnStart(
   });
 
   // Non-job since items go into `since.items`; job items are already rendered under `since.ended`.
-  const otherSinceLines = sinceItems
-    .filter((item) => item.kind !== "job" && item.text.trim() !== "")
-    .map((item) => item.text.trim());
+  // Bound large bursts of `"player-edit"` bullets so `turn:start` stays compact and inline.
+  const nonJobSince = sinceItems.filter((item) => item.kind !== "job" && item.text.trim() !== "");
+  const playerEditItems = nonJobSince.filter((item) => item.kind === "player-edit");
+  const otherSinceLines: string[] = [];
+  if (playerEditItems.length > MAX_INLINE_PLAYER_EDITS) {
+    const nonPlayerEditLines = nonJobSince.filter((item) => item.kind !== "player-edit").map((item) => item.text.trim());
+    const playerEditTexts = playerEditItems.map((item) => item.text.trim());
+    const playerEditsPath = places.turn !== undefined ? `${places.turn}player-edits.md` : undefined;
+    let wroteFile = false;
+    if (!isPreview && playerEditsPath !== undefined) {
+      const fullText = `${playerEditTexts.map((line) => `- ${line}`).join("\n")}\n`;
+      const written = await deps.files.write(scope, playerEditsPath, { op: "write", text: fullText }, "harness").catch(() => undefined);
+      wroteFile = written?.status === "written";
+    }
+    const keptEdits = playerEditTexts.slice(-KEPT_INLINE_PLAYER_EDITS);
+    const omittedCount = playerEditTexts.length - keptEdits.length;
+    const summaryLine = `${omittedCount} earlier player edits before this turn (${playerEditTexts.length} in all)${wroteFile && playerEditsPath !== undefined ? `: \`${playerEditsPath}\`` : ""}.`;
+    otherSinceLines.push(...nonPlayerEditLines, summaryLine, ...keptEdits);
+  } else {
+    otherSinceLines.push(...nonJobSince.map((item) => item.text.trim()));
+  }
 
   // Non-ordinary situations paired with the workflow whose `situations:` matches them.
   const handedWorkflows = new Set(
@@ -618,16 +704,50 @@ export async function renderTurnStart(
   const castGrowthVal = factValues["cast.growth.proposed"];
   const historyUnsumVal = factValues["history.unsummarized"];
 
-  // 9. Lore in play: new/changed whole vs unchanged as a single line with index gist, secrets, and Author's notes.
+  // 9. Lore in play: new/changed whole (within inline token budget) vs unchanged/overflow as a single line with index gist, secrets, and Author's notes.
   const loreNewEntries: JsonObject[] = [];
   const loreLineEntries: JsonObject[] = [];
   if (snap?.loreMap !== null && snap?.loreMap !== undefined) {
     const activatedById = new Map(snap.loreMap.activated.map((e, idx) => [e.id, { entry: e, heldText: snap.heldLoreTexts[idx] }] as const));
-    const sameIds = new Set(snap.loreMap.inPrompt.filter((l) => l.status === "same").map((l) => l.id));
-    const windowNotes = await collectWindowLoreNotes(deps, scope, sameIds);
+    type ClassifiedLore =
+      | { mode: "new"; line: (typeof snap.loreMap.inPrompt)[number]; text: string; tokens?: number }
+      | { mode: "line"; line: (typeof snap.loreMap.inPrompt)[number]; text?: string; tokens?: number };
+    const classified: ClassifiedLore[] = [];
+    const lineIds = new Set<string>();
+    let inlineNewLoreTokens = 0;
 
     for (const line of snap.loreMap.inPrompt) {
       if (line.status === "same") {
+        classified.push({ mode: "line", line, ...(line.tokens !== undefined ? { tokens: line.tokens } : {}) });
+        lineIds.add(line.id);
+      } else {
+        const found = activatedById.get(line.id);
+        const text = (found?.entry.whole ?? found?.entry.text ?? found?.heldText ?? "").trim();
+        const entryTokens = line.tokens ?? (text !== "" ? count(text) : 0);
+        const reportedTokens = line.tokens ?? (text !== "" ? count(text) : undefined);
+        if (entryTokens <= MAX_SINGLE_NEW_LORE_TOKENS && inlineNewLoreTokens + entryTokens <= MAX_INLINE_NEW_LORE_TOKENS) {
+          inlineNewLoreTokens += entryTokens;
+          classified.push({ mode: "new", line, text, ...(reportedTokens !== undefined ? { tokens: reportedTokens } : {}) });
+        } else {
+          classified.push({ mode: "line", line, text, tokens: entryTokens });
+          lineIds.add(line.id);
+        }
+      }
+    }
+
+    const windowNotes = await collectWindowLoreNotes(deps, scope, lineIds);
+
+    for (const item of classified) {
+      if (item.mode === "new") {
+        loreNewEntries.push({
+          id: item.line.id,
+          title: item.line.title,
+          ...(item.line.status === "changed" ? { changed: true } : {}),
+          ...(item.tokens !== undefined ? { tokens: item.tokens } : {}),
+          text: item.text,
+        });
+      } else {
+        const { line } = item;
         const mergedNotes: { turn: number; note: string }[] = [];
         for (const n of line.notes ?? []) mergedNotes.push({ turn: n.turn, note: n.note });
         for (const n of windowNotes.get(line.id) ?? []) {
@@ -637,24 +757,19 @@ export async function renderTurnStart(
           id: s.id,
           ...(s.holders.length > 0 ? { holders: s.holders.join(", ") } : {}),
         }));
+        const indexText =
+          line.line !== undefined && line.line.trim() !== ""
+            ? line.line.trim()
+            : item.text !== undefined
+              ? loreLinePreview(item.text)
+              : undefined;
         loreLineEntries.push({
           id: line.id,
           title: line.title,
-          ...(line.tokens !== undefined ? { tokens: line.tokens } : {}),
-          ...(line.line !== undefined && line.line.trim() !== "" ? { index: line.line.trim() } : {}),
+          ...(item.tokens !== undefined ? { tokens: item.tokens } : {}),
+          ...(indexText !== undefined && indexText !== "" ? { index: indexText } : {}),
           ...(secrets !== undefined && secrets.length > 0 ? { secrets } : {}),
           ...(mergedNotes.length > 0 ? { notes: mergedNotes } : {}),
-        });
-      } else {
-        const found = activatedById.get(line.id);
-        const text = (found?.entry.whole ?? found?.entry.text ?? found?.heldText ?? "").trim();
-        const tokens = line.tokens ?? (text !== "" ? count(text) : undefined);
-        loreNewEntries.push({
-          id: line.id,
-          title: line.title,
-          ...(line.status === "changed" ? { changed: true } : {}),
-          ...(tokens !== undefined ? { tokens } : {}),
-          text,
         });
       }
     }

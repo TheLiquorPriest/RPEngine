@@ -16,7 +16,7 @@ import { harnessSettings } from "../app/setting-list";
 import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { closeOpenScene } from "../story";
 import type { UserStore } from "../store";
-import { listStandingSessions, previewHousekeeping, resolveStandingSession, runHousekeeping, tidyOneSession } from "./housekeeping";
+import { effectiveLastTidyAt, listStandingSessions, previewHousekeeping, resolveStandingSession, runHousekeeping, tidyOneSession } from "./housekeeping";
 import type { Turns } from "./lane";
 import { ChatSessionNamer } from "./session-names";
 import { globalConfig } from "./settings";
@@ -450,6 +450,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
     async holding(user: string, chat: string, sessionRef: string) {
       const { view, resolved } = await resolveStandingSession(turns, user, chat, sessionRef);
       const held = await sessions.holding(user, chat, view.key);
+      const lastTidyAt = effectiveLastTidyAt(held);
       return {
         key: view.key,
         displayName: resolved.displayName,
@@ -460,7 +461,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
         ...(held?.tellTokens !== undefined ? { tellTokens: held.tellTokens } : {}),
         atWork: held?.atWork ?? false,
         ...(held?.on !== undefined ? { on: held.on } : {}),
-        ...(held?.lastTidyAt !== undefined ? { lastTidyAt: held.lastTidyAt } : {}),
+        ...(lastTidyAt !== null ? { lastTidyAt } : {}),
         items: held?.items ?? [],
       };
     },

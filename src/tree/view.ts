@@ -44,6 +44,8 @@ export interface PlacesFor {
   ensemble?: string | null;
   calls?: readonly string[];
   windows?: readonly string[];
+  /** Additional chat-level folders (each ending in "/", e.g. discarded off-path turn folders) kept out of agents' file tools. */
+  unreached?: readonly string[];
 }
 
 /**
@@ -87,7 +89,7 @@ export function placesOf(scope: RunScope, turnFolder: string | null, agent?: Pla
     return { ...places, writable: [castOwn], own: castOwn, reads: [castOwn, ...ownFiles, ...answers] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
-  const unreached = [...new Set([`${WINDOWS_FOLDER}/`, `${session}${WINDOWS_FOLDER}/`, ...(turn === undefined ? [] : [`${turn}${WINDOWS_FOLDER}/`]), ...(agent.windows ?? [])])];
+  const unreached = [...new Set([`${WINDOWS_FOLDER}/`, `${session}${WINDOWS_FOLDER}/`, ...(turn === undefined ? [] : [`${turn}${WINDOWS_FOLDER}/`]), ...(agent.windows ?? []), ...(agent.unreached ?? [])])];
   return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, `${WORKSPACE_FOLDER}/${ENSEMBLES_WORKSPACE}/`, ...working], own, unreached };
 }
 

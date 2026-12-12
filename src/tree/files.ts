@@ -61,6 +61,11 @@ export interface TreeFilesDeps {
   /** The folder name of the scope's turn (`turnFolderName`); null for a turn RPE does not know. */
   turnFolder(scope: Scope): Promise<string | null>;
   /**
+   * Relative chat-view folders (ending in "/", e.g. `sessions/<sess>/turns/<turnFolder>/`) of discarded off-path turns
+   * that agents' file tools must not reach (`Places.unreached`), excluding `scope.turn` itself. Absent: none.
+   */
+  unreachedTurns?(scope: Scope): Promise<readonly string[]> | readonly string[];
+  /**
    * The id of the cast character an agent that plays `plays` plays at the scope's chat and turn, as the cast finds it by name; null where
    * the cast holds none of the name. Its own folder of the workspace is named by it (item 10). Absent: no agent has a character's folder
    * (a test's own tree), and every agent is given the places of one that plays nobody.
@@ -552,7 +557,21 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     const turnFolder = namesChat(scope) && scope.turn !== undefined ? await deps.turnFolder(scope) : null;
     if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
     const loc = location(scope);
-    const windows = await windowsOf(loc);
+    const [windows, rawUnreachedTurns] = await Promise.all([
+      windowsOf(loc),
+      deps.unreachedTurns !== undefined ? Promise.resolve(deps.unreachedTurns(scope)) : Promise.resolve<readonly string[]>([]),
+    ]);
+    const activeTurnPath =
+      scope.turn !== undefined && turnFolder !== null
+        ? `${SESSIONS_FOLDER}/${safeId("session", scope.session)}/${TURNS_FOLDER}/${turnFolder}/`
+        : undefined;
+    const unreached = rawUnreachedTurns
+      .map((folder) => {
+        const trimmed = folder.trim();
+        if (trimmed === "") return "";
+        return trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
+      })
+      .filter((folder) => folder !== "" && folder !== activeTurnPath);
     const moves = readMoved(await cachedMovedTable());
     const defName = moves.definition(agent.definition);
     // An agent whose definition's name moved keeps the working folder kept under its old name where none stands under the new (4.42).
@@ -571,28 +590,28 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (defName === ENSEMBLE_DEFINITION) {
       const resolved = agent.plays === undefined ? null : deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
       const key = resolved === null ? null : ensembleKeyOf(resolved);
-      return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
+      return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, unreached, ensemble: key, calls });
     }
     if (agent.plays === undefined) {
-      return placesOf(scope, turnFolder, { id: agent.id, definition: await ownDefinition(), windows, ...(defName === CHARACTER_DEFINITION ? { character: null } : {}) });
+      return placesOf(scope, turnFolder, { id: agent.id, definition: await ownDefinition(), windows, unreached, ...(defName === CHARACTER_DEFINITION ? { character: null } : {}) });
     }
     // An ensemble-spawned reader/helper carries the ensemble's group key in `agent.plays` while `defName` is not `"ensemble"`.
     const explicitEnsemble = agent.plays.trim().toLowerCase().startsWith(ENSEMBLE_PREFIX) || isEnsembleParent(agent);
     if (explicitEnsemble && defName !== CHARACTER_DEFINITION) {
       const resolved = deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
       const key = resolved === null ? null : ensembleKeyOf(resolved);
-      return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
+      return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, unreached, ensemble: key, calls });
     }
     const character = deps.castCharacter === undefined ? null : await deps.castCharacter(scope, agent.plays);
     if (character !== null) {
-      return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, character: id8(character), calls });
+      return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, unreached, character: id8(character), calls });
     }
     if (defName !== CHARACTER_DEFINITION) {
       const resolved = deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
       const key = resolved === null ? null : ensembleKeyOf(resolved);
-      if (key !== null) return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
+      if (key !== null) return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, unreached, ensemble: key, calls });
     }
-    return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, character: null, calls });
+    return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, unreached, character: null, calls });
   }
 
   async function refusal(scope: RunScope | UserScope, path: string, reason: Refused["reason"], writer: Writer | OwnerWrite | undefined): Promise<Refused> {

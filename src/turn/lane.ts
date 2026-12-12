@@ -18,6 +18,7 @@
 // registry (`src/app/switches.ts`): RPH asks it, for the run's user, before anything that runs a command or calls out, and before a
 // provider key goes to a connection whose place changed.
 
+import { readdir } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHarness, type CreateHarnessOptions } from "rp-harness";
@@ -64,7 +65,7 @@ import { STORY_FACT_SETTING_DEFS, STORY_TOOLS, storyCoverage, storyFacts, storyT
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
 import { HistoryHide } from "../story/hide";
-import { carriedKeysFor, CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, FileVersions, GeneratedFiles, harnessReads, levelFiles, listWholeFileSplits, NO_CHAT, OwnFiles, promptMapFields, pruneChat, retentionOf, sessionDatabases, splitWholeFile, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
+import { carriedKeysFor, CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, FileVersions, GeneratedFiles, harnessReads, levelFiles, listWholeFileSplits, NO_CHAT, OwnFiles, promptMapFields, pruneChat, retentionOf, sessionDatabases, SESSIONS_FOLDER, splitWholeFile, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName, TURNS_FOLDER } from "../tree";
 import { Approvals } from "./approvals";
 import { BuildFurtherService } from "./build-further";
 import { type EventsDeps, givenViews, ownTo, toldRows, turnEvents } from "./events";
@@ -474,6 +475,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const suggestions = new TreeSuggestions({ db: app.db, writes: app.writes, now: () => clock.now(), limits: (user, chat) => chats.suggestionLimits(user, chat) });
   // The tool calls of the agents that play a character, as the trace hears them: each reads its own calls' kept answers.
   const characterCalls = new CharacterCalls();
+  const runs = new Runs(app.db, app.writes);
   // A file written with a turn named is told on the chat's live socket, so the Live page shows the turn's folder as it is written.
   const files = servedFiles(
     owner,
@@ -490,6 +492,58 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         async turnFolder(scope) {
           const turn = scope.turn === undefined ? null : store.user(scope.user).turn(scope.turn);
           return turn === null || turn.chat !== scope.chat ? null : turnFolderName(turn.depth + 1, turn.id);
+        },
+        // Hide discarded off-path turn folders from agents' file tools without removing forensic files from disk.
+        async unreachedTurns(scope) {
+          const u = store.user(scope.user);
+          if (u.chat(scope.chat) === null) return [];
+          const reachable = new Set<string>(u.path(scope.chat).flatMap((e) => (e.turn === null ? [] : [e.turn])));
+          if (scope.turn !== undefined) reachable.add(scope.turn);
+          for (const live of runs.ofChat(scope.user, scope.chat)) reachable.add(live.turn);
+          const rows = store.db
+            .query<{ id: string; depth: number }, [string, string]>("SELECT id, depth FROM turn WHERE user = ? AND chat = ?")
+            .all(scope.user, scope.chat);
+          const offPathById = new Map<string, string>();
+          const offPathFolders = new Set<string>();
+          for (const row of rows) {
+            if (reachable.has(row.id)) continue;
+            const folder = turnFolderName(row.depth + 1, row.id);
+            offPathById.set(row.id, folder);
+            offPathFolders.add(folder);
+          }
+          if (offPathById.size === 0) return [];
+          const hidden = new Set<string>();
+          try {
+            const runRows = app.db
+              .query<{ session: string; turn: string }, [string, string]>("SELECT DISTINCT session, turn FROM turn_run WHERE user = ? AND chat = ?")
+              .all(scope.user, scope.chat);
+            for (const r of runRows) {
+              const folder = offPathById.get(r.turn);
+              if (folder !== undefined && r.session !== "") {
+                hidden.add(`${SESSIONS_FOLDER}/${r.session}/${TURNS_FOLDER}/${folder}/`);
+              }
+            }
+          } catch {
+            // Ignore when turn_run is not populated yet.
+          }
+          const chatFolders = chats.folders(scope.user, scope.chat);
+          if (chatFolders !== null) {
+            const sessionsDisk = join(app.paths.files, CHATS_FOLDER, chatFolders.character, chatFolders.chat, SESSIONS_FOLDER);
+            const sessionEntries = await readdir(sessionsDisk, { withFileTypes: true }).catch(() => []);
+            await Promise.all(
+              sessionEntries
+                .filter((e) => e.isDirectory() && !e.isSymbolicLink())
+                .map(async (sess) => {
+                  const turnsEntries = await readdir(join(sessionsDisk, sess.name, TURNS_FOLDER), { withFileTypes: true }).catch(() => []);
+                  for (const t of turnsEntries) {
+                    if (t.isDirectory() && !t.isSymbolicLink() && offPathFolders.has(t.name)) {
+                      hidden.add(`${SESSIONS_FOLDER}/${sess.name}/${TURNS_FOLDER}/${t.name}/`);
+                    }
+                  }
+                }),
+            );
+          }
+          return [...hidden].sort();
         },
         // The character an agent plays, as the cast finds it by name along the chat's line: its own folder of the workspace is named by its id (item 10).
         async castCharacter(scope, plays) {
@@ -523,7 +577,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     app.log,
     (chat, layout, prompt) => options.lumiverse()?.hints?.named(chat, layout, prompt) ?? layout,
   );
-  const runs = new Runs(app.db, app.writes);
   // Each model call's row, written from the trace's records as they pass (`usage.ts`).
   const calls = new CallRows(app.db, app.writes, app.log);
   // Each turn's structured ledger (4.56): message, outline, pieces, speech, reply parts, hours/spots, owed items, promises.
