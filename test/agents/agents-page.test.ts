@@ -17,6 +17,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentDetailReply, AgentsReply, SettingsReply } from "../../src/shared/api";
+import { findToolRightDisagreements } from "../../src/agents/inspect";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
 import { TALK_OF_CHAT, talkOffer } from "../assistant/talk";
 
@@ -228,4 +229,42 @@ test("beforeFirstTurnAfterUpdate is true after an update before a turn runs, and
   const after = await b.page<AgentsReply>("GET", `/api/v1/agents?chat=${CHAT}`);
   expect(after.status).toBe(200);
   expect(after.body.beforeFirstTurnAfterUpdate).toBe(false);
+});
+
+test("findToolRightDisagreements maps RPH's actual reply_edit and session tool names to reply.mend and sessions.*", () => {
+  const heldClosed = findToolRightDisagreements(
+    {
+      name: "tester",
+      description: "",
+      sources: [
+        { key: "tools.reply_edit", value: "held", path: "@shipped/.agents/tester/tools.yml", level: "shipped" },
+        { key: "reply.mend", value: "no", path: "@shipped/.agents/tester/permissions.yml", level: "shipped" },
+        { key: "tools.session", value: "held", path: "@shipped/.agents/tester/tools.yml", level: "shipped" },
+        { key: "sessions.read", value: "no", path: "@shipped/.agents/tester/permissions.yml", level: "shipped" },
+      ],
+    } as never,
+    new Map(),
+  );
+  expect(heldClosed).toEqual([
+    { tool: "reply_edit", right: "reply.mend", kind: "held-closed", message: "Held, and its right is closed" },
+    { tool: "session", right: "sessions", kind: "held-closed", message: "Held, and its right is closed" },
+  ]);
+
+  const openOff = findToolRightDisagreements(
+    {
+      name: "tester",
+      description: "",
+      sources: [
+        { key: "tools.reply_edit", value: "off", path: "@shipped/.agents/tester/tools.yml", level: "shipped" },
+        { key: "reply.mend", value: "lent", path: "@shipped/.agents/tester/permissions.yml", level: "shipped" },
+        { key: "tools.session", value: "off", path: "@shipped/.agents/tester/tools.yml", level: "shipped" },
+        { key: "sessions.tidy", value: "yes", path: "@shipped/.agents/tester/permissions.yml", level: "shipped" },
+      ],
+    } as never,
+    new Map(),
+  );
+  expect(openOff).toEqual([
+    { tool: "reply_edit", right: "reply.mend", kind: "open-off", message: "Its right is open, and it is off" },
+    { tool: "session", right: "sessions", kind: "open-off", message: "Its right is open, and it is off" },
+  ]);
 });

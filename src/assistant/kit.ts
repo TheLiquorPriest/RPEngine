@@ -204,15 +204,20 @@ export async function familyTools(
   settings: AssistantSettings,
   options?: { company?: boolean; onlyFamily?: string },
 ): Promise<HostTool[]> {
-  const kit = linesOf(await files.read("prompts", KIT_PART), KIT_PART);
   const company = options?.company === true;
   const onlyFamily = options?.onlyFamily;
+  const picked = families
+    .map((family) => ({
+      family,
+      tools: onlyFamily === undefined ? family.tools : family.tools.filter((spec) => (spec.family ?? family.name) === onlyFamily),
+    }))
+    .filter((entry) => entry.tools.length > 0);
+  if (picked.length === 0) return [];
+  const kit = linesOf(await files.read("prompts", KIT_PART), KIT_PART);
   const out: HostTool[] = [];
-  for (const family of families) {
+  for (const { family, tools } of picked) {
     const lines = linesOf(await files.read("prompts", answersPart(family.name)), answersPart(family.name));
-    for (const spec of family.tools) {
-      const effectiveFamily = spec.family ?? family.name;
-      if (onlyFamily !== undefined && effectiveFamily !== onlyFamily) continue;
+    for (const spec of tools) {
       const file = await files.read("tools", spec.name);
       if (file !== undefined) out.push(assistantTool(spec, toolText(file, `.tools/${spec.name}.md`), { family: family.name, kit, lines, deps, settings, company }));
     }

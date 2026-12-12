@@ -93,9 +93,9 @@ async function query(args: JsonObject, call: StoryCall): Promise<Reply> {
     const item = record.items.get(args.id.trim());
     if (item === undefined) return reply.line("unknown_id", { id: JSON.stringify(args.id), ...(typeof part === "string" ? { part } : {}), ...nearIds(call.lines, call.settings, record, args.id, typeof part === "string" ? (part as StoryPart) : null) }).fail();
     const whole = itemView(record, item, clock, spans, history);
-    if (!gists) return reply.data({ [item.part]: [whole] });
+    if (!gists) return reply.data({ [item.part]: [whole] }, { pretty: true });
     const gist = gistView(whole, tokens);
-    reply.data({ [item.part]: [gist] });
+    reply.data({ [item.part]: [gist] }, { pretty: true });
     gistLine([gist], [whole]);
     return reply;
   }
@@ -140,7 +140,7 @@ async function query(args: JsonObject, call: StoryCall): Promise<Reply> {
   }
   const now = args.due === true && clock !== null ? clock.text(clock.now) : null;
   if (now !== null) data.now = now;
-  reply.data(data);
+  reply.data(data, { pretty: true });
   if (gists) gistLine(given, wholes);
   const rest = matches.slice(shown.length);
   // What is left out is counted, and sized where a counter is given: an answer that is not the whole says how much it is of how much.

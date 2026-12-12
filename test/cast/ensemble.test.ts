@@ -123,6 +123,19 @@ describe("what plays names", () => {
     expect(playedAt(b.t.store, scope, "Harlow", "character")).toEqual(harlow);
     expect(playedAt(b.t.store, scope, KEY, "character")).toBeUndefined();
     expect(playedAt(b.t.store, scope, "Odile", "ensemble")).toBeUndefined();
+
+    // Grouped supporting cast routes through castingInForce/sessionOf to their ensemble (and never spawns a rogue character session).
+    expect(playedAt(b.t.store, scope, "Bram")).toEqual({ id: KEY, name: HOUSEHOLD });
+    expect(playedAt(b.t.store, scope, "Bram", "ensemble")).toEqual({ id: KEY, name: HOUSEHOLD });
+    expect(playedAt(b.t.store, scope, "Bram", "character")).toBeUndefined();
+
+    // Extras have no session at all, while ungrouped supporting cast keep their own character session.
+    const t2 = await b.t.begin();
+    expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Pip", as: "extra" }, { op: "cast", who: "Rowan", as: "supporting" }] }, t2.id)).error).toBeUndefined();
+    await b.t.tie(t2);
+    expect(playedAt(b.t.store, scope, "Pip")).toBeUndefined();
+    expect(playedAt(b.t.store, scope, "Pip", "character")).toBeUndefined();
+    expect(playedAt(b.t.store, scope, "Rowan", "character")).toEqual({ id: idOf(b, "Rowan"), name: "Rowan" });
   });
 
   test("where `played` finds nobody, the names nearest to what was said: the groups' names and keys for an ensemble, the characters' for another definition, as many as the chat's near matches say", async () => {

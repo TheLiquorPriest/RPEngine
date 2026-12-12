@@ -100,22 +100,52 @@ export function isUserCharacter(
 export function playedAt(store: Store, scope: { user: string; chat?: string; turn?: string }, plays: string, definition?: string): { id: string; name: string; user?: true } | undefined {
   if (scope.chat === undefined || plays.trim() === "") return undefined;
   const { chat } = scope;
-  // The castings are read only where a group is looked for: a character is found by the cast's own lookup, as it always was.
   const group = (words: string): { id: string; name: string } | undefined => {
     const found = groupAt(store, scope.user, chat, scope.turn ?? null, words);
     return found === null ? undefined : { id: found.key, name: found.name };
   };
-  const character = (words: string): { id: string; name: string; user?: true } | undefined => {
-    const u = store.user(scope.user);
-    const found = findCharacter(store.db, scope.user, chatLine(u, chat), words);
+  const resolvedCharacter = (words: string): { id: string; name: string; user?: true; casting: Pick<Member, "as" | "group"> | null; session: SessionOf | null; group?: Group } | undefined => {
+    const here = castHere(store, scope.user, chat, scope.turn ?? null);
+    const chats = here?.chats ?? chatLine(store.user(scope.user), chat);
+    const found = findCharacter(store.db, scope.user, chats, words);
     if (found === null) return undefined;
     const isUser = isUserCharacter(store, scope.user, chat, found, scope.turn ?? null);
-    return { id: found.id, name: found.name, ...(isUser ? { user: true as const } : {}) };
+    const casting = here === null ? null : castingInForce(here.record, found);
+    const session = sessionOf(found, casting);
+    const grp =
+      session?.definition === ENSEMBLE_DEFINITION && here !== null && casting?.group != null
+        ? groupsOn(here.record, here.characters).get(groupKey(casting.group))
+        : undefined;
+    return { id: found.id, name: found.name, ...(isUser ? { user: true as const } : {}), casting, session, ...(grp !== undefined ? { group: grp } : {}) };
   };
-  if (definition === ENSEMBLE_DEFINITION) return group(plays);
-  if (definition !== undefined) return character(plays);
+  if (definition === ENSEMBLE_DEFINITION) {
+    const byGroup = group(plays);
+    if (byGroup !== undefined) return byGroup;
+    const byMember = resolvedCharacter(plays);
+    return byMember?.session?.definition === ENSEMBLE_DEFINITION && byMember.group !== undefined
+      ? { id: byMember.group.key, name: byMember.group.name }
+      : undefined;
+  }
+  if (definition !== undefined) {
+    const found = resolvedCharacter(plays);
+    if (found === undefined) return undefined;
+    // Route cast characters through `castingInForce` / `sessionOf`: extras (`session === null`) and grouped supporting cast
+    // (`session.definition === "ensemble"`) must never spawn rogue standalone `character:<id>` sessions.
+    if (found.casting !== null && (found.session === null || found.session.definition !== "character")) return undefined;
+    return { id: found.id, name: found.name, ...(found.user === true ? { user: true as const } : {}) };
+  }
   if (plays.trim().toLowerCase().startsWith(ENSEMBLE_PREFIX)) return group(plays);
-  return character(plays) ?? group(plays);
+  const found = resolvedCharacter(plays);
+  if (found !== undefined) {
+    if (found.casting !== null) {
+      if (found.session === null) return group(plays);
+      if (found.session.definition === ENSEMBLE_DEFINITION && found.group !== undefined) {
+        return { id: found.group.key, name: found.group.name };
+      }
+    }
+    return { id: found.id, name: found.name, ...(found.user === true ? { user: true as const } : {}) };
+  }
+  return group(plays);
 }
 
 /** The session that plays a character: its own, or its group's. */

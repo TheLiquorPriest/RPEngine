@@ -36,8 +36,9 @@ export function safeId(what: string, id: string): string {
   return id;
 }
 
-/** Whom a scope's places are asked for (`FilesPort.places(scope, agent)`): its definition, and for an agent that plays a character the folder name of that cast character (`id8` of its id), null where the cast holds no character of the name it plays, or for an ensemble's agent its group's (`ensemble`, the group's key), null where it plays none, each with the ids of its tool calls in the run (`CharacterCalls`); and the folders of shared windows the chat keeps now (`windowsFolderOf`), which no agent's file tools reach. */
+/** Whom a scope's places are asked for (`FilesPort.places(scope, agent)`): its handle (`id`), its definition, and for an agent that plays a character the folder name of that cast character (`id8` of its id), null where the cast holds no character of the name it plays, or for an ensemble's agent its group's (`ensemble`, the group's key), null where it plays none, each with the ids of its tool calls in the run (`CharacterCalls`); and the folders of shared windows the chat keeps now (`windowsFolderOf`), which no agent's file tools reach. */
 export interface PlacesFor {
+  id?: string;
   definition: string;
   character?: string | null;
   ensemble?: string | null;
@@ -73,8 +74,17 @@ export function placesOf(scope: RunScope, turnFolder: string | null, agent?: Pla
   const castOwn = agent.character !== undefined ? (agent.character === null ? null : `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/${agent.character}/`) : agent.ensemble !== undefined ? (agent.ensemble === null ? null : `${WORKSPACE_FOLDER}/${ENSEMBLES_WORKSPACE}/${agent.ensemble}/`) : undefined;
   if (castOwn !== undefined) {
     if (castOwn === null) return { ...places, writable: [], reads: [] };
-    const answers = (agent.calls ?? []).flatMap((call) => KEPT_ANSWER_FOLDERS.map((folder) => `${turn ?? session}${folder}${keptAnswerFile(call)}`));
-    return { ...places, writable: [castOwn], own: castOwn, reads: [castOwn, ...answers] };
+    const base = turn ?? session;
+    const answers = (agent.calls ?? []).flatMap((call) => [
+      ...KEPT_ANSWER_FOLDERS.map((folder) => `${base}${folder}${keptAnswerFile(call)}`),
+      `${base}cache/results/${keptAnswerFile(`${call}.rescued`)}`,
+    ]);
+    // Per-agent prefixes for this agent's own given attachments (`cache/given/<agent>.`) and saved reads (`queries/<agent>.`):
+    // keeps cast/ensemble given files in the turn/session cache instead of leaking permanently into `workspace/cast/<id8>/cache/given/`,
+    // and lets the agent read its own doored reads without ever exposing another agent's or company head's files.
+    const ownTag = agent.id !== undefined ? `${agent.definition}-${agent.id}`.replace(/[^A-Za-z0-9_-]/g, "-") : undefined;
+    const ownFiles = ownTag !== undefined ? [`${base}cache/given/${ownTag}.`, `${base}queries/${ownTag}.`] : [];
+    return { ...places, writable: [castOwn], own: castOwn, reads: [castOwn, ...ownFiles, ...answers] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
   const unreached = [...new Set([`${WINDOWS_FOLDER}/`, `${session}${WINDOWS_FOLDER}/`, ...(turn === undefined ? [] : [`${turn}${WINDOWS_FOLDER}/`]), ...(agent.windows ?? [])])];
@@ -157,6 +167,8 @@ export interface Located {
   modified?: number;
   /** What the file found is on its disk (Pi's `FileInfo`), to know that what is read is that file (`sameFile`). */
   info?: FileInfo;
+  /** When `is === "none"`, the shallowest missing path on disk below `loc.files`, for fast missing-path revalidation. */
+  missingAt?: string;
 }
 
 export type Lookup = { ok: true; at: Located } | { ok: false; path: string; reason: RefusalReason };
@@ -360,23 +372,29 @@ export async function locate(loc: ChatLocation, path: string, d: HostDisk = defa
   // Links are not followed (§5.1): every part that exists, from the tree's folder down, is looked at itself.
   let is: Located["is"] = "folder";
   let fileInfo: FileInfo | undefined;
-  const top = rest.length > 0 ? await topRule(loc, level, d) : null;
+  let missingAt: string | undefined;
+  let top: ((entry: FileInfo) => Promise<boolean>) | null | undefined;
   const parts = [...base, ...rest];
   for (let i = 1; i <= parts.length; i++) {
-    const found = await infoOf(d, join(loc.files, ...parts.slice(0, i)));
+    const stepDisk = join(loc.files, ...parts.slice(0, i));
+    const found = await infoOf(d, stepDisk);
     if (found === undefined) {
       is = "none";
+      missingAt = stepDisk;
       break;
     }
     if (found.kind === "symlink") return { ok: false, path: normalized, reason: "link" };
-    if (i === base.length + 1 && top !== null && !(await top(found))) return { ok: false, path: normalized, reason: "outside" };
+    if (i === base.length + 1 && found.kind === "directory") {
+      top ??= await topRule(loc, level, d);
+      if (top !== null && !(await top(found))) return { ok: false, path: normalized, reason: "outside" };
+    }
     if (found.kind !== "directory") {
       is = i === parts.length && found.kind === "file" ? "file" : "none";
       if (is === "file") fileInfo = found;
       break;
     }
   }
-  return { ok: true, at: { path: normalized, level, rest, disk, kind, is, ...(fileInfo !== undefined ? { size: fileInfo.size, modified: fileInfo.mtimeMs, info: fileInfo } : {}) } };
+  return { ok: true, at: { path: normalized, level, rest, disk, kind, is, ...(fileInfo !== undefined ? { size: fileInfo.size, modified: fileInfo.mtimeMs, info: fileInfo } : {}), ...(missingAt !== undefined ? { missingAt } : {}) } };
 }
 
 /** What a path below a level's folder is now, each part looked at itself (`HostDisk.look`): for a file read from a walk, the look after its read. */

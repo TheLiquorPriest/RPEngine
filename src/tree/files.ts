@@ -13,9 +13,9 @@ import { type GrepLines, grepLines, TaskTimedOut, type Workers } from "../app";
 import { type LevelText, readConfig } from "../app/config-read";
 import { OWNER_ONLY_FILE } from "../app/disk";
 import type { TreeChats, TreeWrites } from "./chats";
-import { AGENTS_WORKSPACE, areaOf, CHARACTER_DEFINITION, CHATS_FOLDER, id8, MOUNTS, NO_CHAT, SESSIONS_FOLDER, SHIPPED_FOLDER, TURNS_FOLDER, WINDOWS_FOLDER, windowsFolderOf, WORKSPACE_FOLDER } from "./layout";
+import { AGENTS_WORKSPACE, areaOf, CHARACTER_CONFIG, CHARACTER_DEFINITION, CHAT_CONFIG, CHATS_FOLDER, GLOBAL_CONFIG, id8, JOBS_FOLDER, MOUNTS, NO_CHAT, SESSIONS_FOLDER, SHIPPED_FOLDER, TURNS_FOLDER, WINDOWS_FOLDER, windowsFolderOf, WORKSPACE_FOLDER } from "./layout";
 import { MOVES_FOLDER, movedNamesOf } from "./moves";
-import { ENSEMBLE_DEFINITION, groupKey } from "../shared/cast-group";
+import { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX, groupKey } from "../shared/cast-group";
 import { TREE_DEFAULTS, TREE_SETTING_DEFS, TREE_SETTINGS, type TreeSettings } from "./settings";
 import { defaultDisk, scan } from "./ranged";
 import { linesOf, RunningFiles } from "./running";
@@ -66,6 +66,11 @@ export interface TreeFilesDeps {
    * (a test's own tree), and every agent is given the places of one that plays nobody.
    */
   castCharacter?(scope: Scope, plays: string): Promise<string | null>;
+  /**
+   * The key of the ensemble group an agent that plays `plays` belongs to at the scope's chat and turn; null where the cast holds no such
+   * group. When absent, ensemble definitions and ensemble-spawned helpers derive the group key directly from `plays`.
+   */
+  castGroup?(scope: Scope, plays: string): Promise<string | null>;
   /** The tool calls of the agents that play a character, as the trace hears them: each reads its own calls' kept answers. Absent: none does. */
   characterCalls?: CharacterCalls;
   writes: TreeWrites;
@@ -296,10 +301,102 @@ async function readTreeSettings(d: HostDisk, loc: ChatLocation): Promise<TreeSet
   return readConfig(texts, null, TREE_SETTINGS).numbers(TREE_SETTING_DEFS);
 }
 
+/** Normalizes a group name, key, or `ensemble:<name>` into its group key; null when it holds no letter or digit. */
+function ensembleKeyOf(raw: string): string | null {
+  const trimmed = raw.trim();
+  const stripped = trimmed.toLowerCase().startsWith(ENSEMBLE_PREFIX) ? trimmed.slice(ENSEMBLE_PREFIX.length).trim() : trimmed;
+  const key = groupKey(stripped);
+  return /[\p{L}\p{N}]/u.test(key) ? key : null;
+}
+
+/** Whether `agent` was spawned by or stands as an ensemble session (by session key or parent handle). */
+function isEnsembleParent(agent: AgentRef): boolean {
+  if (agent.key?.startsWith(ENSEMBLE_PREFIX) === true) return true;
+  if (agent.parent === undefined) return false;
+  return agent.parent === ENSEMBLE_DEFINITION || agent.parent.startsWith(ENSEMBLE_PREFIX) || agent.parent.startsWith(`${ENSEMBLE_DEFINITION}-`);
+}
+
+/** A compact stat fingerprint used to validate cached file/folder reads against on-disk mtime/inode/size changes. */
+function statStamp(info: FileInfo | undefined): string | null {
+  if (info === undefined) return null;
+  return `${info.kind}:${info.dev ?? ""}:${info.ino ?? ""}:${info.size}:${info.mtimeMs}`;
+}
+
+/** Maximum entries retained in the per-port file-read cache so long-running servers stay bounded. */
+const MAX_READ_CACHE = 2_048;
+
+type CachedRead =
+  | { kind: "read"; disk: string; info: FileInfo; result: Extract<FileRead, { status: "read" }> }
+  | { kind: "missing"; missingAt: string | null; result: Extract<FileRead, { status: "missing" }> };
+
 export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   const d = deps.disk ?? hostDisk(deps.env ?? machineEnv({ cwd: deps.files }), { flushFolders: deps.flushFolders ?? false });
   /** What RPE knows of the files it has appended to or read a range of: their hash, size and lines. */
   const running = new RunningFiles(deps.hashStatesKept ?? TREE_DEFAULTS.hashStates, d);
+  /** Self-validating caches invalidated immediately on every tree write, update, or watcher event. */
+  const readCache = new Map<string, CachedRead>();
+  const settingsCache = new Map<string, { stamps: (string | null)[]; settings: TreeSettings }>();
+  let movedCache: { folderStamp: string | null; fileStamps: { path: string; stamp: string | null }[]; moved: Moved } | null = null;
+  let cacheGen = 0;
+  const invalidateCaches = (): void => {
+    cacheGen += 1;
+    readCache.clear();
+    settingsCache.clear();
+    movedCache = null;
+  };
+  const rememberRead = (gen: number, key: string, entry: CachedRead): void => {
+    if (cacheGen !== gen) return;
+    if (readCache.size >= MAX_READ_CACHE) {
+      const oldest = readCache.keys().next().value;
+      if (oldest !== undefined) readCache.delete(oldest);
+    }
+    readCache.set(key, entry);
+  };
+  const locKeyOf = (loc: ChatLocation): string => `${loc.character ?? ""}\0${loc.chat ?? ""}\0${loc.jobs === true ? "1" : "0"}`;
+  async function cachedMovedTable(): Promise<Moved> {
+    const gen = cacheGen;
+    const folder = join(deps.files, SHIPPED_FOLDER, MOVES_FOLDER);
+    const folderInfo = await d.info(folder).catch(() => undefined);
+    const folderStamp = statStamp(folderInfo);
+    const snapshot = movedCache;
+    if (snapshot !== null && snapshot.folderStamp === folderStamp) {
+      if (snapshot.fileStamps.length === 0) return snapshot.moved;
+      const now = await Promise.all(snapshot.fileStamps.map(async (f) => statStamp(await d.info(f.path).catch(() => undefined))));
+      if (now.every((s, i) => s === snapshot.fileStamps[i]?.stamp)) return snapshot.moved;
+    }
+    const moved = await readMovedTable(d, deps.files);
+    const entries = folderInfo?.kind === "directory" ? ((await d.list(folder)) ?? []) : [];
+    const fileStamps = await Promise.all(
+      entries
+        .filter((e) => e.kind === "file" && e.name.endsWith(".yml"))
+        .map(async (e) => {
+          const p = join(folder, e.name);
+          return { path: p, stamp: statStamp(await d.info(p).catch(() => undefined)) };
+        }),
+    );
+    if (cacheGen === gen) movedCache = { folderStamp, fileStamps, moved };
+    return moved;
+  }
+  async function cachedTreeSettings(loc: ChatLocation): Promise<TreeSettings> {
+    const gen = cacheGen;
+    const paths: (string | null)[] = [
+      join(loc.files, SHIPPED_FOLDER, GLOBAL_CONFIG),
+      join(loc.files, GLOBAL_CONFIG),
+      loc.character !== null && loc.jobs !== true ? join(loc.files, CHATS_FOLDER, loc.character, CHARACTER_CONFIG) : null,
+      loc.jobs === true ? join(loc.files, JOBS_FOLDER, CHAT_CONFIG) : loc.character !== null && loc.chat !== null ? join(loc.files, CHATS_FOLDER, loc.character, loc.chat, CHAT_CONFIG) : null,
+    ];
+    const infos = await Promise.all(paths.map((p) => (p === null ? Promise.resolve(undefined) : d.info(p).catch(() => undefined))));
+    if (infos.some((info) => info?.kind === "symlink")) return await readTreeSettings(d, loc);
+    const stamps = infos.map(statStamp);
+    const key = locKeyOf(loc);
+    const cached = settingsCache.get(key);
+    if (cached !== undefined && cached.stamps.length === stamps.length && cached.stamps.every((s, i) => s === stamps[i])) {
+      return cached.settings;
+    }
+    const settings = await readTreeSettings(d, loc);
+    if (cacheGen === gen) settingsCache.set(key, { stamps, settings });
+    return settings;
+  }
   /** The folders of shared windows each chat keeps, by its folder on disk: found by one look through its sessions the first time an agent's places are asked there, and grown by each file written in one since. */
   const windowsKept = new Map<string, Promise<Set<string>>>();
   const chatDiskOf = (loc: ChatLocation): string | null => (loc.character === null || loc.chat === null || loc.jobs === true ? null : join(deps.files, CHATS_FOLDER, loc.character, loc.chat));
@@ -362,7 +459,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
    * group's own folder, by the group's key, and none where it plays no group.
    */
   async function places(scope: RunScope, agent?: AgentRef): Promise<Places> {
-    const { idChars } = await readTreeSettings(d, location(scope));
+    const { idChars } = await cachedTreeSettings(location(scope));
     for (const [what, id] of [["session", scope.session], ["turn", scope.turn]] as const) {
       if (id !== undefined && id.length > idChars) throw new Error(`A ${what} id names a folder, so it is at most ${idChars} characters (the setting files.maxIdChars), and this one is ${id.length}.`);
     }
@@ -370,7 +467,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
     const loc = location(scope);
     const windows = await windowsOf(loc);
-    const moves = readMoved(await readMovedTable(d, deps.files));
+    const moves = readMoved(await cachedMovedTable());
     const defName = moves.definition(agent.definition);
     // An agent whose definition's name moved keeps the working folder kept under its old name where none stands under the new (4.42).
     const ownDefinition = async (): Promise<string> => {
@@ -383,16 +480,33 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       }
       return defName;
     };
+    const calls = deps.characterCalls?.of(scope, agent);
     // `workspace/agents/<definition>/` is used ONLY when the agent plays nobody; a character or ensemble always uses its cast folder.
     if (defName === ENSEMBLE_DEFINITION) {
-      const key = agent.plays === undefined ? "" : groupKey(agent.plays);
-      return placesOf(scope, turnFolder, { definition: defName, windows, ensemble: /[\p{L}\p{N}]/u.test(key) ? key : null, calls: deps.characterCalls?.of(scope, agent) });
+      const resolved = agent.plays === undefined ? null : deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
+      const key = resolved === null ? null : ensembleKeyOf(resolved);
+      return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
     }
     if (agent.plays === undefined) {
-      return placesOf(scope, turnFolder, { definition: await ownDefinition(), windows, ...(defName === CHARACTER_DEFINITION ? { character: null } : {}) });
+      return placesOf(scope, turnFolder, { id: agent.id, definition: await ownDefinition(), windows, ...(defName === CHARACTER_DEFINITION ? { character: null } : {}) });
+    }
+    // An ensemble-spawned reader/helper carries the ensemble's group key in `agent.plays` while `defName` is not `"ensemble"`.
+    const explicitEnsemble = agent.plays.trim().toLowerCase().startsWith(ENSEMBLE_PREFIX) || isEnsembleParent(agent);
+    if (explicitEnsemble && defName !== CHARACTER_DEFINITION) {
+      const resolved = deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
+      const key = resolved === null ? null : ensembleKeyOf(resolved);
+      return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
     }
     const character = deps.castCharacter === undefined ? null : await deps.castCharacter(scope, agent.plays);
-    return placesOf(scope, turnFolder, { definition: defName, windows, character: character === null ? null : id8(character), calls: deps.characterCalls?.of(scope, agent) });
+    if (character !== null) {
+      return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, character: id8(character), calls });
+    }
+    if (defName !== CHARACTER_DEFINITION) {
+      const resolved = deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
+      const key = resolved === null ? null : ensembleKeyOf(resolved);
+      if (key !== null) return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
+    }
+    return placesOf(scope, turnFolder, { id: agent.id, definition: defName, windows, character: null, calls });
   }
 
   async function refusal(scope: RunScope | UserScope, path: string, reason: Refused["reason"], writer: Writer | OwnerWrite | undefined): Promise<Refused> {
@@ -414,7 +528,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, undefined);
     const at = lookup.at;
     // A find that names no limit gives at most the user's setting; one that names a limit gets that many, `Infinity` every hit. The port can't tell an agent's find from RPE's or RPH's own, which list a turn's folder or a chat's sessions whole, and RPH holds a limit an agent names to the user's `tools.perCall` before it asks.
-    const settings = await readTreeSettings(d, loc);
+    const settings = await cachedTreeSettings(loc);
     const limit = query.limit ?? settings.findLimit;
     const hits: FileHit[] = [];
     if (limit <= 0) return { status: "found", hits };
@@ -471,13 +585,27 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     const pattern = new RegExp(query.literal === true ? query.pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : query.pattern, query.ignoreCase === true ? "i" : "");
     const only = query.glob === undefined ? undefined : new Bun.Glob(query.glob);
     const { grepBytes, grepLineChars, grepMs } = settings;
-    // A pattern may take time that grows with the cube of the text it is tested on, and the turn's folder holds lines of whole prompts:
-    // a grep tests no more of a line than a hit shows, and stops with what it found once it has run `grepMs`, so it never holds RPE's one thread long.
+    // A pattern may take time that grows with the cube of the text it is tested on, and the turn's folder holds very long lines:
+    // each test slice is bounded to `grepLineChars` (chunking long lines with overlap so matches past char `grepLineChars` are still found,
+    // while keeping each displayed snippet <= `grepLineChars`), and stops with what it found once it has run `grepMs`.
     const stopAt = performance.now() + grepMs;
     /** The files over the grep's size that it passed over, the hits whose line it cut, and whether it ran out of time with more to look at. */
     let large = 0;
     const cutLines = new Set<FileHit>();
     let late = false;
+    const runGrep = async (text: string, most: number): Promise<GrepLines | "late"> => {
+      const left = stopAt - performance.now();
+      if (left <= 0) return "late";
+      const ask = { text, source: pattern.source, flags: pattern.flags, lineChars: grepLineChars, most };
+      try {
+        return deps.workers === undefined ? grepLines({ ...ask, until: stopAt }) : await deps.workers.run("grepLines", ask, [], { timeoutMs: Math.ceil(left) });
+      } catch (error) {
+        if (error instanceof TaskTimedOut) return "late";
+        throw error;
+      }
+    };
+    const overlap = grepLineChars >= 4 ? Math.min(Math.floor(grepLineChars / 4), 128) : 0;
+    const chunkStep = Math.max(1, grepLineChars - overlap);
     files: for await (const f of filesAt(loc, within, d)) {
       if (hits.length >= room) break;
       if (performance.now() >= stopAt) {
@@ -502,31 +630,86 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         continue;
       }
       if (data.includes(0)) continue;
-      const left = stopAt - performance.now();
-      if (left <= 0) {
+      if (stopAt - performance.now() <= 0) {
         late = true;
         break;
       }
       const bytes = data.byteLength;
-      // The pattern runs on a thread the pool ends when the time is out, even inside one line; without a pool, where it is, between lines.
-      const ask = { text: textOf(data), source: pattern.source, flags: pattern.flags, lineChars: grepLineChars, most: room - hits.length };
-      let tested: GrepLines;
-      try {
-        tested = deps.workers === undefined ? grepLines({ ...ask, until: stopAt }) : await deps.workers.run("grepLines", ask, [], { timeoutMs: Math.ceil(left) });
-      } catch (error) {
-        if (!(error instanceof TaskTimedOut)) throw error;
-        late = true;
-        break;
+      const fullText = textOf(data);
+      const rawLines = fullText.split("\n");
+      if (rawLines.at(-1) === "") rawLines.pop();
+      const hasLong = rawLines.some((line) => line.length > grepLineChars);
+      if (!hasLong) {
+        const tested = await runGrep(fullText, room - hits.length);
+        if (tested === "late") {
+          late = true;
+          break;
+        }
+        for (const m of tested.hits) {
+          const hit: FileHit = { path: viewPath(at.level, f.rest), type: "file", level: at.level, kind: kindOf(at.level, f.rest), bytes, line: m.line, text: m.text };
+          hits.push(hit);
+          if (m.cut) cutLines.add(hit);
+        }
+        if (tested.late) {
+          late = true;
+          break;
+        }
+        continue;
       }
-      for (const m of tested.hits) {
-        const hit: FileHit = { path: viewPath(at.level, f.rest), type: "file", level: at.level, kind: kindOf(at.level, f.rest), bytes, line: m.line, text: m.text };
-        hits.push(hit);
-        if (m.cut) cutLines.add(hit);
+      // Mixed or long-line file: batch contiguous normal-length lines, and scan each long line in bounded overlapping chunks so matches past `grepLineChars` are found while keeping snippets <= `grepLineChars`.
+      let batch: string[] = [];
+      let batchStart = 1;
+      const flushBatch = async (): Promise<boolean> => {
+        if (batch.length === 0) return true;
+        const tested = await runGrep(batch.join("\n"), room - hits.length);
+        const startLine = batchStart;
+        batch = [];
+        if (tested === "late") {
+          late = true;
+          return false;
+        }
+        for (const m of tested.hits) {
+          const hit: FileHit = { path: viewPath(at.level, f.rest), type: "file", level: at.level, kind: kindOf(at.level, f.rest), bytes, line: startLine + m.line - 1, text: m.text };
+          hits.push(hit);
+          if (m.cut) cutLines.add(hit);
+        }
+        if (tested.late) {
+          late = true;
+          return false;
+        }
+        return hits.length < room;
+      };
+      for (let i = 0; i < rawLines.length; i++) {
+        if (hits.length >= room) break;
+        const whole = rawLines[i]!;
+        if (whole.length <= grepLineChars) {
+          if (batch.length === 0) batchStart = i + 1;
+          batch.push(whole);
+          continue;
+        }
+        if (!(await flushBatch())) break files;
+        const chunks: string[] = [];
+        for (let off = 0; off < whole.length; off += chunkStep) {
+          chunks.push(whole.slice(off, off + grepLineChars));
+          if (off + grepLineChars >= whole.length) break;
+        }
+        const tested = await runGrep(chunks.join("\n"), 1);
+        if (tested === "late") {
+          late = true;
+          break files;
+        }
+        const matched = tested.hits[0];
+        if (matched !== undefined) {
+          const hit: FileHit = { path: viewPath(at.level, f.rest), type: "file", level: at.level, kind: kindOf(at.level, f.rest), bytes, line: i + 1, text: matched.text };
+          hits.push(hit);
+          cutLines.add(hit);
+        }
+        if (tested.late) {
+          late = true;
+          break files;
+        }
       }
-      if (tested.late) {
-        late = true;
-        break;
-      }
+      if (hits.length < room && !(await flushBatch())) break files;
     }
     const cutCount = hits.slice(0, limit).filter((hit) => cutLines.has(hit)).length;
     return found(hits, {
@@ -601,6 +784,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     return d.watch(
       mapped.map((m) => ({ path: m.disk, recursive: m.recursive, ...(m.exclude !== undefined ? { exclude: m.exclude } : {}) })),
       (change) => {
+        invalidateCaches();
         told = told
           .then(async () => {
             if (change.kind !== "paths") return onChange(change);
@@ -625,7 +809,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
 
     async moved(scope) {
       check(scope);
-      return await readMovedTable(d, deps.files);
+      return await cachedMovedTable();
     },
 
     ...(deps.carried === undefined
@@ -638,17 +822,42 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         }),
 
     async read(scope, path, range): Promise<FileRead> {
-      const lookup = await lookupIn(scope, location(scope), path);
+      const gen = cacheGen;
+      const loc = location(scope);
+      const cacheKey = range === undefined ? `${namesChat(scope) ? "c" : "u"}\0${locKeyOf(loc)}\0${path}` : undefined;
+      if (cacheKey !== undefined) {
+        const cached = readCache.get(cacheKey);
+        if (cached !== undefined) {
+          if (cached.kind === "missing") {
+            if (cached.missingAt === null) return cached.result;
+            const now = await d.info(cached.missingAt).catch(() => undefined);
+            if (now === undefined) return cached.result;
+          } else {
+            const now = await d.info(cached.disk).catch(() => undefined);
+            if (now !== undefined && now.kind === "file" && sameFile(cached.info, now) && cached.info.size === now.size && cached.info.mtimeMs === now.mtimeMs) {
+              return cached.result;
+            }
+          }
+          readCache.delete(cacheKey);
+        }
+      }
+      const lookup = await lookupIn(scope, loc, path);
       if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, undefined);
       const at = lookup.at;
-      if (at.is === "none" || at.disk === null) return { status: "missing", path: at.path };
+      if (at.is === "none" || at.disk === null) {
+        const result: Extract<FileRead, { status: "missing" }> = { status: "missing", path: at.path };
+        if (cacheKey !== undefined) rememberRead(gen, cacheKey, { kind: "missing", missingAt: at.disk === null ? null : (at.missingAt ?? at.disk), result });
+        return result;
+      }
       if (at.is === "folder") return { status: "missing", path: at.path, folder: true };
       if (range === undefined) {
         const data = await bytesOf(d, { ...at, disk: at.disk });
         if (data === undefined) return { status: "missing", path: at.path };
         if (data === "other") return await refusal(scope, at.path, "link", undefined);
         const part = cut(textOf(data), range);
-        return { status: "read", path: at.path, level: at.level, kind: at.kind, text: part.text, start: part.start, end: part.end, lines: part.lines, bytes: data.byteLength, hash: sha256(data), modified: at.modified ?? 0 };
+        const result: Extract<FileRead, { status: "read" }> = { status: "read", path: at.path, level: at.level, kind: at.kind, text: part.text, start: part.start, end: part.end, lines: part.lines, bytes: data.byteLength, hash: sha256(data), modified: at.modified ?? 0 };
+        if (cacheKey !== undefined && at.info !== undefined) rememberRead(gen, cacheKey, { kind: "read", disk: at.disk, info: at.info, result });
+        return result;
       }
       // A range is read as a stream: the file's size, lines and hash come from what RPE kept of it, or from one pass over it that keeps them, never from holding it whole.
       const start = range.start ?? 1;
@@ -716,6 +925,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
           const inOwnCache = writerPlaces?.own !== undefined && again.at.path.startsWith(`${writerPlaces.own}${OWN_CACHE}`);
           const recorded = by !== "harness" && by !== "owner" && run !== undefined && namesChat(run) && run.turn !== undefined && !inOwnCache;
           const { result, oldBytes, afterBytes } = await apply(d, { ...again.at, disk: again.at.disk }, op, running, recorded);
+          if (result.status === "written") invalidateCaches();
           if (result.status === "written" && again.at.level === "chat" && run !== undefined && namesChat(run)) {
             await deps.chats.grew(run.user, run.chat, areaOf(again.at.rest), result.bytes - before);
             await wroteAt(loc, again.at.rest);
@@ -761,6 +971,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
           const before = again.at.size ?? 0;
           const { result } = await apply(d, { ...again.at, disk: again.at.disk }, { op: "write", text: change(old) }, running, false);
           if (result.status !== "written") throw new Error(`${again.at.path} could not be changed (${result.reason}).`);
+          invalidateCaches();
           await deps.chats.grew(scope.user, scope.chat, areaOf(again.at.rest), result.bytes - before);
           await wroteAt(loc, again.at.rest);
           return result;

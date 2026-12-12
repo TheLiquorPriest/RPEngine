@@ -73,9 +73,9 @@ describe("a cast write's source", () => {
       expect(said(r)).not.toContain("names no source");
     }
     // Each answer shows the source its writes were recorded with.
-    expect(said(writes[0]!)).toContain('\\"source\\":\\"character\\"');
-    expect(said(writes[1]!)).toContain('\\"source\\":\\"character\\"');
-    expect(said(writes[2]!)).toContain('\\"source\\":\\"character\\"');
+    expect(said(writes[0]!)).toMatch(/\\"source\\":\s*\\"character\\"/);
+    expect(said(writes[1]!)).toMatch(/\\"source\\":\s*\\"character\\"/);
+    expect(said(writes[2]!)).toMatch(/\\"source\\":\s*\\"character\\"/);
     // What the store keeps: every write of its own, the taken-in mark and the dream's settling among them, is the character's.
     const own = b.t.s.changes(turn.id).filter((c) => c.op === "cast.write" && c.handle === BRAM.id);
     expect(own.length).toBeGreaterThanOrEqual(5);

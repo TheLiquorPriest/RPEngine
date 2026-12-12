@@ -18,6 +18,7 @@
 // of a chat are chosen once, when RPE first meets the chat, and kept (`chats.ts`): a character or chat
 // renamed in Lumiverse keeps its folder.
 
+import { createHash } from "node:crypto";
 import type { GuidanceKind, LayerLevel } from "rp-harness/contract";
 import { GLOBAL_CONFIG_FILE, SHIPPED_FOLDER } from "../app/config";
 
@@ -94,9 +95,14 @@ export const TURN_TRACE = "trace.jsonl";
  * theirs in `cache/answers/`.
  */
 export const KEPT_ANSWER_FOLDERS = ["cache/results/", "cache/answers/"] as const;
-/** The file a call's kept answer is in, in each of `KEPT_ANSWER_FOLDERS`: its id, any character but a letter, a digit, `.`, `_` or `-` made a `_`. */
+/** Maximum stem length (excluding `.md`) for `keptAnswerFile`, keeping every filename strictly under 100 bytes. */
+const MAX_KEPT_STEM = 80;
+/** The file a call's kept answer is in, in each of `KEPT_ANSWER_FOLDERS`: its id, any character but a letter, a digit, `.`, `_` or `-` made a `_`, truncated and SHA-256-suffixed past `MAX_KEPT_STEM` so long ids never hit `ENAMETOOLONG`. */
 export function keptAnswerFile(callId: string): string {
-  return `${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`;
+  const clean = callId.replace(/[^A-Za-z0-9._-]/g, "_");
+  if (clean.length <= MAX_KEPT_STEM) return `${clean}.md`;
+  const digest = createHash("sha256").update(callId).digest("hex").slice(0, 16);
+  return `${clean.slice(0, MAX_KEPT_STEM - 1 - digest.length)}-${digest}.md`;
 }
 /** The agent definition whose agents each play a character of the cast (`AgentRef.plays`): its own folder is that character's, `workspace/cast/<character id8>/`, and one that plays no one has none. */
 export const CHARACTER_DEFINITION = "character";

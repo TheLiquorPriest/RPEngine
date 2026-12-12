@@ -3,6 +3,7 @@
 // description and each argument's text from `.tools/<name>.md`; every sentence of its answers from
 // `.prompts/engine-answers.md`). An answer is data from the store plus lines from that file.
 
+import { createHash } from "node:crypto";
 import type { PlacesSettings } from "../places/settings";
 import type { QuestHolder } from "../quests/holders";
 import type { QuestsSettings } from "../quests/settings";
@@ -321,7 +322,8 @@ export class Reply {
 
   data(value: JsonValue, opts?: { pretty?: boolean }): this {
     const compact = JSON.stringify(value);
-    const text = opts?.pretty === true && compact.length > 200 ? JSON.stringify(value, null, 2) : compact;
+    const shouldPretty = opts?.pretty ?? compact.length > 200;
+    const text = shouldPretty && compact.length > 200 ? JSON.stringify(value, null, 2) : compact;
     this.parts.push({ type: "text", text });
     this.kinds.push("data");
     this.values.push(value);
@@ -611,6 +613,17 @@ export interface AreaCtx extends ToolCtx {
  */
 export const QUESTION: Readonly<Record<string, JsonObject>> = { question: { type: "string" } };
 
+/** Maximum length of a reader source label so `cache/given/<agent>.<source>.md` never approaches filesystem filename limits. */
+const MAX_READER_SOURCE_NAME = 80;
+
+/** Formats a tool call's label for `ctx.reader`, capping long argument JSON with a deterministic SHA-256 suffix. */
+function readerSourceName(tool: string, rest: JsonObject): string {
+  const full = `${tool} ${JSON.stringify(rest)}`;
+  if (full.length <= MAX_READER_SOURCE_NAME) return full;
+  const digest = createHash("sha256").update(full).digest("hex").slice(0, 12);
+  return `${full.slice(0, MAX_READER_SOURCE_NAME - 1 - digest.length)}-${digest}`;
+}
+
 /** What a tool's answer says, as a model reads it: its texts, then each line it reports. */
 function answerText(result: ToolResult): string {
   return [...result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])), ...(result.reports ?? [])].join("\n");
@@ -683,8 +696,14 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
           const whole = reply.result();
           if (whole.error === true) return whole;
           if (ctx.reader === undefined) return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
-          const answered = await ctx.reader(asks, [{ name: `${spec.name} ${JSON.stringify(rest)}`, text: answerText(whole) }]);
-          return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
+          const sourceName = readerSourceName(spec.name, rest);
+          try {
+            const answered = await ctx.reader(asks, [{ name: sourceName, text: answerText(whole) }]);
+            return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
+          } catch (error) {
+            if (ctx.signal.aborted) throw error;
+            return faultAnswer(lines, spec.name, error, area.failed, ctx.scope.turn ?? "");
+          }
         }
         if (spec.tier !== "write" || area.receipts === undefined) return reply.result();
         try {

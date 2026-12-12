@@ -462,10 +462,13 @@ async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
   const writes: CastWrite[] = [];
   const faded: string[] = [];
   const kept: string[] = [];
+  // Targeted fade: when explicit `fade` ids are passed alone (without `keep` or `connect`),
+  // only dim those named memories without running a full-sleep settle / weak-memory sweep.
+  const targetedFade = fade.size > 0 && keep.size === 0 && connections.length === 0;
   for (const m of memories) {
     const change: JsonObject = {};
     // What came to be since the last dream settles with this one: what is still short term becomes long term.
-    const stretch = m.item.fields.settled === undefined;
+    const stretch = !targetedFade && m.item.fields.settled === undefined;
     if (stretch) change.settled = self.now ?? true;
     // A weak memory of that stretch lets go at once, as does each one named: part of its strength goes now, its words stay, and time goes on fading it.
     if ((fade.has(m.item.id) || (stretch && m.strength < call.settings.weakBelow)) && call.settings.dreamFade < 1) {
@@ -482,7 +485,9 @@ async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
   const dreamWrites = writes.length;
   for (const c of connections) writes.push({ character: self.character.id, part: "memory", item: null, value: { ...c.fields, kind: "connection" }, ...stampOn(c.it.prov) });
   // The dream itself is kept as a row of the character's, at the story time of the turn, whatever it moved: when the character last dreamt is read from it.
+  // A targeted fade-only retraction is not a sleep consolidation pass, so it does not reset the character's last-dreamt clock.
   const mark: CastWrite = { character: self.character.id, part: "dream", item: dreamItemId(self.character.id), value: { moved: dreamWrites, connections: connections.length }, stamp: CHARACTER_STAMP };
+  const batch = targetedFade ? writes : [...writes, mark];
   const dreamOverwrites = findCastOverwrites(
     call.deps.store,
     self.writer.user,
@@ -490,7 +495,7 @@ async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
     self.writer.turn,
     writes.map((w, i) => ({ n: i + 1, op: "dream", name: self.character.name, character: w.character, part: w.part, item: w.item, value: w.value })),
   );
-  const rows = (await call.deps.writes.run(() => writeCast(call.deps.store, self.writer, [...writes, mark]), call.tool)).slice(0, writes.length);
+  const rows = batch.length === 0 ? [] : (await call.deps.writes.run(() => writeCast(call.deps.store, self.writer, batch), call.tool)).slice(0, writes.length);
   await reportCastOverwrites(call, reply, dreamOverwrites);
   for (const x of items) leftOut(reply, x, readsOf(x.op ?? "").reads);
   // The dream names where it comes from only when it wrote something of its own: what it settled, dimmed or raised.

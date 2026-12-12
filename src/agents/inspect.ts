@@ -37,17 +37,14 @@ export const LAY_BEFORE_CAST_LISTED = "_all" as const;
 /** Built-in RPH tool rights for disagreement detection (`Held, and its right is closed` / `Its right is open, and it is off`). */
 const RPH_TOOL_RIGHTS: Readonly<Record<string, string>> = {
   write_reply: "windows.reply",
-  reply_mend: "reply.mend",
+  reply_edit: "reply.mend",
   reply_release: "reply.release",
   picture_draw: "draw",
   say: "speak",
   delegate: "start",
   task: "start",
   job_start: "start",
-  session_read: "sessions.read",
-  session_pause: "sessions.pause",
-  session_stop: "sessions.stop",
-  session_tidy: "sessions.tidy",
+  session: "sessions",
 };
 
 /** Normalizes a YAML file selector (`"config"` or `"config.yml"` -> `"config"`), or null if not one of the six YAML files. */

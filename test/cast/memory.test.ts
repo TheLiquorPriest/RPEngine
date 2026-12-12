@@ -183,6 +183,31 @@ describe("a character's memory", () => {
     expect(now(b, settings).get("The letter.")?.item.fields.text).toBe("The letter.");
   });
 
+  test("targeted dream({ fade }) dims only the named memories without auto-dimming or settling unrelated weak memories in the stretch", async () => {
+    const b = await openBench();
+    await bram(b);
+    const [retract, unrelatedWeak] = (await remember(b, [
+      { text: "A mistaken memory to retract.", gist: "Mistaken memory." },
+      { text: "Quiet drizzle on the cobbles.", gist: "Quiet drizzle." },
+    ])).map((m) => String(m.id));
+    // Advance story time so both memories are weak (< weakBelow = 0.5) and still unsettled.
+    await days(b, 10);
+    const weakBefore = now(b).get("Quiet drizzle.")?.strength ?? 0;
+    const retractBefore = now(b).get("Mistaken memory.")?.strength ?? 0;
+    expect(weakBefore).toBeLessThan(CAST_DEFAULTS.weakBelow);
+
+    const turn = await b.t.begin();
+    const r = await b.call("dream", { fade: [retract] }, turn.id, BRAM);
+    expect(r.error).toBeUndefined();
+    expect(dataOf(r)).toMatchObject({ settled: [], kept: [], faded: [retract] });
+    await b.t.tie(turn);
+
+    expect(now(b).get("Mistaken memory.")?.strength).toBeCloseTo(retractBefore / 2, 5);
+    // Unrelated weak memory was NOT dimmed and NOT settled!
+    expect(now(b).get("Quiet drizzle.")?.strength).toBeCloseTo(weakBefore, 5);
+    expect(now(b).get("Quiet drizzle.")?.item.fields.settled).toBeUndefined();
+  });
+
   test("a reflection is a memory of the memories it came from; the growth it proposes counts once the Author accepts it", async () => {
     const b = await openBench();
     await bram(b);
