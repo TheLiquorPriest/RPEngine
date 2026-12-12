@@ -884,3 +884,74 @@ describe("4.75 (e): fact raised.waiting and guidance/.rules/raised.md", () => {
     expect(f3["raised.waiting"]).toEqual({ count: 0, names: [], fields: { unweighed: [], yours: [] } });
   }, 15_000);
 });
+
+describe("Patch 3.2.2.4.03 regressions: pre-patch play_carry guard & scene-life window carry", () => {
+  test("swiping a pre-patch turn with no releasePoint and no reply_release watermark refuses cleanly instead of leaking post-reply writes; valid carry includes life:scene campfire windows", async () => {
+    const queue: ((req: RecordedRequest) => Reply)[] = [];
+    const seen: { prePatch?: { error: boolean; text: string }; withScene?: { error: boolean; text: string } } = {};
+    const b = await openTurnBed({
+      contextWindow: AUTHOR_WINDOW,
+      global: `turn:\n  lead: ${LEAD}\n`,
+      off: OFF_NOISY_RULES,
+      answers: many((req) => {
+        const next = queue.shift();
+        return next !== undefined ? next(req) : replyOf("Fallback.");
+      }),
+    });
+    beds.push(b);
+    await installTestCompany(b);
+    await playsWorld(b, inventedWorld());
+
+    // 1. Seed a pre-patch turn directly on the path (no RPH releasePoint, no `reply_release` watermark) with a post-reply write.
+    const msg1 = b.host.send(CHAT, "We inspect the pier.");
+    const reply1 = b.host.reply(CHAT, "The old build answered here.");
+    const u = b.turns.store.user(USER);
+    const prePatchTurn = await b.app.writes.run(() => {
+      const t = u.beginTurn({ chat: CHAT, kind: "new" });
+      u.record({ kind: "turn", turn: t.id }, [{ lane: "engine", op: "clock", value: { type: "clock", minutes: 90 }, by: "gm" }]);
+      u.tieTurn(t.id, { message: reply1, hash: "h-prepatch", date: 1000, status: "done" });
+      return t;
+    });
+    expect(msg1).toBeTruthy();
+
+    // Swipe the pre-patch turn and call `play_carry` -> MUST refuse cleanly with factual notice and carry 0 writes!
+    queue.push(() => calls(["play_carry", { from: prePatchTurn.id }]));
+    queue.push((req) => {
+      seen.prePatch = toolResultsOf(req).find((r) => r.tool === "play_carry")!;
+      // Now make a `life: "scene"` (`campfire`) window and stage +20m on this valid post-patch attempt!
+      return calls(
+        ["window", { make: { name: "campfire", life: "scene", parts: [{ name: "hearth", text: "Wren warms her hands by the brazier." }] } }],
+        ["world_apply", { operations: [{ op: "pass_time", minutes: 20, source: { from: "author" } }] }],
+      );
+    });
+    queue.push(() => replyOf("Fresh attempt after pre-patch refusal."));
+    const gPre = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET, type: "swipe" });
+    expect(gPre.error).toBeNull();
+    const validTurn = await settledTurn(b, gPre.generationId!);
+
+    expect(seen.prePatch?.error).toBe(true);
+    expect(seen.prePatch?.text).toContain("predates a pre-reply release watermark");
+    expect(seen.prePatch?.text.toLowerCase()).toContain("afresh");
+    // Pre-patch +90m was NOT leaked onto validTurn (only its own +20m stands)!
+    const baseClock = u.startOf(validTurn.id).state.world.clock;
+    expect(u.stateAt(validTurn.id).state.world.clock).toBe(baseClock + 20);
+
+    // 2. Now swipe `validTurn` and call `play_carry` -> carries both +20m AND the `life: "scene"` `campfire` window!
+    queue.push(() => calls(["play_carry", { from: validTurn.id }]));
+    queue.push((req) => {
+      seen.withScene = toolResultsOf(req).find((r) => r.tool === "play_carry")!;
+      return replyOf("Carried swipe keeping campfire scene window.");
+    });
+    const gValid = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET, type: "swipe" });
+    expect(gValid.error).toBeNull();
+    const carriedTurn = await settledTurn(b, gValid.generationId!);
+
+    expect(seen.withScene?.error).toBe(false);
+    expect(u.stateAt(carriedTurn.id).state.world.clock).toBe(baseClock + 20);
+    const carriedCampfire = await b.turns.harness.windows.read(
+      { user: USER, chat: CHAT, session: b.turns.runs.ofTurn(USER, carriedTurn.id)[0]!.session, turn: carriedTurn.id },
+      "campfire",
+    );
+    expect(carriedCampfire?.parts.find((p) => p.name === "hearth")?.versions.at(-1)?.text).toContain("Wren warms her hands by the brazier.");
+  }, 30_000);
+});

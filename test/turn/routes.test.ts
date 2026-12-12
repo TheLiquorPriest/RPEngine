@@ -378,4 +378,62 @@ describe("a turn's runs, its folder, and the world", () => {
     expect(swipedUse.body.spent.cost.total).toBeCloseTo(harnessTotal!, 10);
     expect(swipedUse.body.spent.weighted).toBe(use1.body.spent.weighted);
   });
+
+  test("summary.usage counts standing and subagent calls exactly 1x when runs[0].usage already aggregated child runs", async () => {
+    const b = await openTurnBed({
+      cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+      answers: [
+        { pieces: [{ text: "<intent>One exchange.</intent>" }, { text: "<reply>The tide turns along the stone wall.</reply>" }], usage: { input: 1_000, cacheRead: 200, cacheWrite: 100, output: 100 } },
+      ],
+    });
+    beds.push(b);
+
+    b.host.send(CHAT, "Watch the tide turn.");
+    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    const turn = await settledTurn(b, gen.generationId!);
+    const run = b.turns.runs.ofTurn(USER, turn.id)[0]!;
+
+    // Simulate a standing/subagent call under a DIFFERENT child run id (`run-child-1`) whose usage was ALSO aggregated into `run.usage`!
+    b.turns.calls.record({
+      seq: 1,
+      at: Date.now(),
+      run: "run-child-1",
+      scope: { user: USER, chat: CHAT, session: run.session, turn: turn.id },
+      agent: { id: "reader-1", definition: "reader" },
+      event: {
+        kind: "call_ended",
+        call: 1,
+        model: "scripted",
+        text: "Reader answer.",
+        toolCalls: [],
+        stop: "stop",
+        usage: { calls: 1, input: 3_000, cacheRead: 500, cacheWrite: 0, output: 200 },
+        ms: 50,
+      },
+    });
+    await b.turns.calls.settled();
+    // Record what call 1 spent in `call_row`, then add a child-run call and update `run.usage` as RPH's aggregated total.
+    const call1Input = run.usage?.input ?? 1_300;
+    const call1Output = run.usage?.output ?? 100;
+    const expectedInput = call1Input + 3_000;
+    const expectedOutput = call1Output + 200;
+    await b.turns.runs.save(
+      { ...run, usage: { calls: 2, input: expectedInput, cacheRead: (run.usage?.cacheRead ?? 0) + 500, cacheWrite: run.usage?.cacheWrite ?? 0, output: expectedOutput } },
+      "updating aggregated run usage",
+    );
+
+    const detail = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn.id}`);
+    expect(detail.status).toBe(200);
+    // MUST be exact 1x (2 calls, expectedInput, expectedOutput) — NEVER 2x (3 calls / expectedInput + 3_000)!
+    expect(detail.body.usage.calls).toBe(2);
+    expect(detail.body.usage.input).toBe(expectedInput);
+    expect(detail.body.usage.output).toBe(expectedOutput);
+
+    const list = await b.page<TurnList>("GET", `/api/v1/chats/${CHAT}/turns`);
+    expect(list.status).toBe(200);
+    const listed = list.body.turns.find((t) => t.id === turn.id)!;
+    expect(listed.usage.calls).toBe(2);
+    expect(listed.usage.input).toBe(expectedInput);
+    expect(listed.usage.output).toBe(expectedOutput);
+  });
 });

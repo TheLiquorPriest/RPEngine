@@ -539,6 +539,7 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
   test(
     "Record now begins owed pieces with company-jobs.md briefs on standing definitions, and Do this every time saves turn.onNextMessage",
     async () => {
+      let authorStep = 0;
       const b = await bed({
         contextWindow: AUTHOR_WINDOW,
         global: `turn:\n  lead: ${STANDING_LEAD}\noffscreen:\n  on: false\n`,
@@ -546,6 +547,10 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
           const text = reqText(req);
           if (text.includes("You are the standing Keeper.")) return words("Keeper recorded via Record now.");
           if (text.includes("You are the standing Clerk.")) return words("Clerk recorded via Record now.");
+          authorStep += 1;
+          if (authorStep === 1) {
+            return call("world_apply", { operations: [{ op: "pass_time", minutes: 15, source: "prose" }] }, "wa-rn-clock");
+          }
           return replying("Quiet water beneath the arches.");
         }),
       });
@@ -708,4 +713,33 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
     },
     { timeout: 20_000 },
   );
+
+  test("turn:staged computes per-move clock deltas relative to each preceding move rather than turn start", async () => {
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      global: "offscreen:\n  on: false\n",
+      answers: [replying("Two hours pass on the pier.")],
+    });
+    await playsWorld(b, world());
+    const u = b.turns.store.user(USER);
+    const turn = await b.app.writes.run(() => {
+      const t = u.beginTurn({ chat: CHAT, kind: "new" });
+      u.record({ kind: "turn", turn: t.id }, [
+        { lane: "engine", op: "clock", value: { type: "clock", minutes: 30 }, by: "gm" },
+        { lane: "engine", op: "clock", value: { type: "clock", minutes: 45 }, by: "gm" },
+      ]);
+      u.tieTurn(t.id, { message: "m-staged-delta", hash: "h-sd", date: 1000, status: "done" });
+      return t;
+    });
+    const [stagedView] = await b.turns.given(
+      { user: USER, chat: CHAT, session: "sess-delta", turn: turn.id },
+      { id: "clerk-preview", definition: "clerk", key: "clerk" },
+      ["turn:staged"],
+      { task: "", preview: true },
+    );
+    const txt = stagedView?.text ?? "";
+    expect(txt).toContain("8:00 AM to Sat 1 Mar 2031, 8:30 AM");
+    expect(txt).toContain("8:30 AM to Sat 1 Mar 2031, 9:15 AM");
+    expect(txt).not.toContain("8:00 AM to Sat 1 Mar 2031, 9:15 AM");
+  });
 });

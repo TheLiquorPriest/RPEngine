@@ -164,7 +164,13 @@ export async function renderTurnStaged(
     // State may not fold if revision is missing; continue from raw changes.
   }
 
-  for (const c of staged) {
+  const isClockOp = (op: string): boolean => op === "clock" || op === "time" || op === "timelapse" || op === "pass_time";
+  const lastClockIdx = staged.findLastIndex((c) => isClockOp(c.op));
+  let curClock: number | null = startClock;
+  const currentPlace = new Map<string, string>();
+
+  for (let i = 0; i < staged.length; i += 1) {
+    const c = staged[i]!;
     const val = isRecord(c.value) ? c.value : null;
     const by = c.by ?? undefined;
 
@@ -174,9 +180,22 @@ export async function renderTurnStaged(
       improvised.push({ name, id, ...(by !== undefined ? { by } : {}) });
     }
 
-    if (c.op === "clock" || c.op === "time" || c.op === "timelapse" || c.op === "pass_time") {
-      const fromText = formatStoryTime(deps.store, scope.user, scope.chat, startClock) ?? "before";
-      const toText = formatStoryTime(deps.store, scope.user, scope.chat, endClock) ?? (val !== null && typeof val.time === "string" ? val.time : "after");
+    if (isClockOp(c.op)) {
+      const prevClock = curClock;
+      let nextClock: number | null = null;
+      if (val !== null) {
+        if (typeof val.minutes === "number" && Number.isFinite(val.minutes) && prevClock !== null) nextClock = prevClock + val.minutes;
+        else if (typeof val.hours === "number" && Number.isFinite(val.hours) && prevClock !== null) nextClock = prevClock + Math.round(val.hours * 60);
+        else if (typeof val.days === "number" && Number.isFinite(val.days) && prevClock !== null) nextClock = prevClock + Math.round(val.days * 1440);
+        else if (typeof val.delta === "number" && Number.isFinite(val.delta) && prevClock !== null) nextClock = prevClock + val.delta;
+        else if (typeof val.clock === "number" && Number.isFinite(val.clock)) nextClock = val.clock;
+        else if (typeof val.to === "number" && Number.isFinite(val.to)) nextClock = val.to;
+        else if (typeof val.at === "number" && Number.isFinite(val.at)) nextClock = val.at;
+      }
+      if (nextClock === null && i === lastClockIdx) nextClock = endClock;
+      const fromText = formatStoryTime(deps.store, scope.user, scope.chat, prevClock) ?? "before";
+      const toText = formatStoryTime(deps.store, scope.user, scope.chat, nextClock) ?? (val !== null && typeof val.time === "string" ? val.time : "after");
+      if (nextClock !== null) curClock = nextClock;
       clockMoves.push({ from: fromText, to: toText, ...(by !== undefined ? { by } : {}) });
       continue;
     }
@@ -189,9 +208,10 @@ export async function renderTurnStaged(
     }
 
     if (c.op === "move" && val !== null && typeof val.entity === "string" && typeof val.to === "string") {
-      const prevPlace = startEntities[val.entity]?.place;
+      const prevPlace = currentPlace.get(val.entity) ?? startEntities[val.entity]?.place;
       const from = typeof prevPlace === "string" ? nameOf(prevPlace) : "unknown";
       const to = nameOf(val.to);
+      currentPlace.set(val.entity, val.to);
       movedPeople.add(val.entity);
       moves.push({ who: nameOf(val.entity), from, to });
       continue;

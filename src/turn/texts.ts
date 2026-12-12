@@ -17,7 +17,20 @@ import { splitFile } from "../iface/texts";
  * in force, and its own lines over the general part's, given as one part of lines.
  */
 export function guidanceTexts(files: FilesPort, scope: Scope | UserScope, log: Log): GuidanceFiles {
-  const guidance = loadGuidance(files, scope);
+  // Memoize `files.read` per path across this guidance load so `loadGuidance` and `fileText` never read the same file twice.
+  const readCache = new Map<string, ReturnType<FilesPort["read"]>>();
+  const memoFiles: Pick<FilesPort, "layers" | "read"> = {
+    layers: (s) => files.layers(s),
+    read: (s, path) => {
+      let pending = readCache.get(path);
+      if (pending === undefined) {
+        pending = files.read(s, path);
+        readCache.set(path, pending);
+      }
+      return pending;
+    },
+  };
+  const guidance = loadGuidance(memoFiles, scope);
   const logged = new Set<string>();
   const problems = (kind: "tools" | "prompts", path: string, text: string): readonly string[] => {
     if (kind === "tools") {
@@ -33,7 +46,7 @@ export function guidanceTexts(files: FilesPort, scope: Scope | UserScope, log: L
   };
   /** A file's text, what of it cannot be read logged once. */
   const fileText = async (kind: "tools" | "prompts", path: string): Promise<string | undefined> => {
-    const read = await files.read(scope, path);
+    const read = await memoFiles.read(scope, path);
     if (read.status !== "read") return undefined;
     if (!logged.has(path)) {
       logged.add(path);

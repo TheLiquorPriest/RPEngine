@@ -93,14 +93,21 @@ interface PieceCallUsage {
 /** What a turn's runs and every standing piece's run tagged with the turn spent together (4.44). */
 function spent(runs: readonly RunRecord[], pieceCalls: readonly PieceCallUsage[] = []): Usage {
   const sum: Usage = { ...NO_USAGE };
-  const ownRuns = new Set<string>();
+  if (pieceCalls.length === 0) {
+    for (const { usage } of runs) {
+      if (usage !== null) addUsage(sum, usage);
+    }
+    return sum;
+  }
+  // `pieceCalls` (`call_row`, `job IS NULL`) records every non-job model call once across the turn's
+  // own run(s) and all standing/subagent stretches tagged with the turn. Summing `runs[i].usage`
+  // alongside `pieceCalls` would double-count standing/subagent calls already aggregated in
+  // `runs[i].usage` under child run ids; only migrated/pre-call-row runs with `traceRun === null`
+  // are added from `runs`.
   for (const { traceRun, usage } of runs) {
-    if (traceRun !== null && usage !== null && usage.calls > 0) ownRuns.add(traceRun);
-    if (usage === null) continue;
-    addUsage(sum, usage);
+    if (traceRun === null && usage !== null) addUsage(sum, usage);
   }
   for (const c of pieceCalls) {
-    if (ownRuns.has(c.run)) continue;
     addUsage(sum, {
       calls: 1,
       input: c.input,
@@ -285,8 +292,10 @@ export function turnOps(deps: TurnRoutesDeps) {
     const under = playedUnder(r.turn, all);
     const kept = under.flatMap((each) => weighed.get(each) ?? []);
     const pieces = under.flatMap((each) => pieceCalls.get(each) ?? []);
-    const ownRuns = new Set(all.flatMap((run) => (run.traceRun !== null && run.usage !== null && run.usage.calls > 0 ? [run.traceRun] : [])));
-    const preBuildUsage = all.some((run) => run.usage !== null && run.usageCostKnown === false) || pieces.some((c) => !ownRuns.has(c.run) && !c.costKnown);
+    const preBuildUsage =
+      pieces.length > 0
+        ? all.some((run) => run.traceRun === null && run.usage !== null && run.usageCostKnown === false) || pieces.some((c) => !c.costKnown)
+        : all.some((run) => run.usage !== null && run.usageCostKnown === false);
     const byJob = new Map<string, number>();
     for (const each of kept) for (const [job, weighs] of each.jobs) byJob.set(job, (byJob.get(job) ?? 0) + weighs);
     return {

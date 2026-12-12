@@ -598,4 +598,165 @@ describe("standing Author and turn:start (4.57)", () => {
     const stack = await b.turns.harness.definitions.stack({ user: USER, chat: CHAT, session: run1.session, turn: t1.id }, "author");
     expect(stack.length).toBeGreaterThan(0);
   });
+
+  test("Patch 3.2.2.4.03 regressions: real player message vs post-history critical_guidance, 103 KB ended report cap, at_hand.chat, cast.line marks, ruling growth suppression, briefing:lore-map, texts.ts single-read, and near.ts stopword precision", async () => {
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      global: `turn: { lead: ${STANDING_LEAD} }\ncast:\n  line: true\n`,
+      answers: [
+        replying("Wren checks the compass glass."),
+        replying("A foghorn echoes past the pier."),
+      ],
+    });
+    await playsWorld(b, world());
+    await installStandingLead(b);
+    attachHarborBook(b);
+
+    // Seed an on-stage principal trusted for `line` replies and an open scene placing them on stage.
+    const { addCharacter, castingItemId, setSheetSetting } = await import("../../src/cast/record");
+    const wren = await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Wren Hale", Date.now()), "seeding Wren");
+    await b.app.writes.run((db) => setSheetSetting(db, USER, CHAT, wren.id, "line", true, Date.now()), "trusting Wren for line");
+
+    // 1. Real player message vs post-history `<critical_guidance>` preset user block + `briefing:lore-map` on standing-lead turn!
+    b.host.presets.set(PRESET, {
+      id: PRESET,
+      name: "Lamp",
+      blocks: [
+        { id: "sys", name: "Main", role: "system", content: "You narrate a lighthouse on Gannet Rock." },
+        { id: "hist", name: "Chat History", role: "system", content: "", marker: "chat_history" },
+        { id: "post", name: "Critical Guidance", role: "user", content: `<critical_guidance>${"Rule text. ".repeat(400)}</critical_guidance>` },
+      ],
+    });
+    const t1 = await play(b, "normal", "I ask Wren about the lantern oil.");
+    const req1Full = extractTurnStart(b.model.requests[0] as { messages?: { content?: unknown }[] });
+    const saidIdx = req1Full.indexOf("## Said to you since you last worked");
+    const req1Start = saidIdx >= 0 ? req1Full.slice(0, saidIdx) : req1Full;
+    expect(req1Start).toContain("## The player's message");
+    expect(req1Start).toContain("I ask Wren about the lantern oil.");
+    expect(req1Start).not.toContain("<critical_guidance>");
+    // `at_hand.chat` is ALWAYS emitted when chat has messages, even when `leftOut` is empty!
+    expect(req1Start).toContain("`chat_read` reads messages in full, and `chat_search` searches all of it.");
+
+    // 2. `briefing:lore-map` resolves cleanly for `co-writer` (`for: lore`) on a standing-lead turn!
+    const run1 = b.turns.runs.ofTurn(USER, t1.id)[0]!;
+    const cwGiven = await b.turns.given(
+      { user: USER, chat: CHAT, session: run1.session, turn: t1.id },
+      { id: "cw-lore-1", definition: "co-writer" },
+      ["briefing:lore-map"],
+      { task: "Check what the lore says about the headland lantern." },
+    );
+    const loreMapBlock = cwGiven.find((g) => g.ref === "briefing:lore-map");
+    expect(loreMapBlock?.text).toBeTruthy();
+    expect(loreMapBlock?.text).toContain("Headland lantern");
+
+    // 3. `since.ended` 103 KB report cap, `cast.line` `line_allowed`, and `ruling` suppressing `cast.growth.proposed`!
+    const u = b.turns.store.user(USER);
+    const t2Open = await b.app.writes.run(() => {
+      const begun = u.beginTurn({ chat: CHAT, kind: "new" });
+      u.record({ kind: "turn", turn: begun.id }, [
+        { lane: "story", op: "story.write", value: { part: "scene", item: "sc-line-1", value: { title: "Pier", who: ["Wren Hale"], place: "quay" } }, by: "author" },
+        { lane: "story", op: "cast.write", value: { character: wren.id, part: "casting", item: castingItemId(wren.id), value: { as: "principal", group: null, parked: false } }, by: "author" },
+      ]);
+      return begun;
+    });
+    const hugeReport = "Detailed findings from background indexing pass. ".repeat(2_200); // > 103 KB
+    expect(hugeReport.length).toBeGreaterThan(100_000);
+    const starts = new TurnStartStore();
+    const baseSnap: TurnStartSnapshot = {
+      kind: "new",
+      speaker: null,
+      messageRef: null,
+      storyTime: null,
+      parent: t1.id,
+      workflowAsked: null,
+      press: null,
+      regenerateWords: null,
+      asked: [],
+      message: "Check the harbor log.",
+      lastReply: null,
+      since: [],
+      ended: [{ what: "indexer", by: "job-103k", state: "done", report: hugeReport, read: "`job_read` with job-103k" }],
+      situations: [],
+      promptTokens: 300,
+      chatBeforeMessages: 0,
+      chatMessages: 4,
+      loreMap: null,
+      scene: null,
+      heldLoreTexts: [],
+    };
+    starts.set(USER, t2Open.id, baseSnap);
+    const startScope = { user: USER, chat: CHAT, session: run1.session, turn: t2Open.id };
+    const startDeps = {
+      store: b.turns.store,
+      runs: b.turns.runs,
+      files: b.turns.files,
+      facts: {
+        defs: () => b.turns.facts.defs(),
+        read: async () => ({ "cast.growth.proposed": { count: 1, names: ["Wren Hale"] } }),
+      },
+      ledger: b.turns.ledger,
+      starts,
+      harness: () => b.turns.harness,
+      kept: () => Promise.resolve([]),
+      now: () => Date.now(),
+      log: b.app.log,
+    };
+    const renderedNormal = await renderTurnStart(startDeps, startScope, { id: "a-cap", definition: STANDING_LEAD, key: STANDING_LEAD }, { task: "", preview: true });
+    expect(renderedNormal).not.toBeNull();
+    expect(renderedNormal!.length).toBeLessThan(6_000);
+    expect(renderedNormal).toContain("…");
+    expect(renderedNormal).toContain("`job_read` with job-103k");
+    expect(renderedNormal).toContain("People on stage whose own words may go out as a `line` reply (cast.line): Wren Hale.");
+    expect(renderedNormal).toContain("Growth that a person's own reflection proposed waits for your decision, for Wren Hale.");
+
+    // With `workflowAsked: "ruling"`, `cast.growth.proposed` is suppressed!
+    starts.set(USER, t2Open.id, { ...baseSnap, workflowAsked: "ruling" });
+    const renderedRuling = await renderTurnStart(startDeps, startScope, { id: "a-rul", definition: STANDING_LEAD, key: STANDING_LEAD }, { task: "", preview: true });
+    expect(renderedRuling).not.toContain("Growth that a person's own reflection proposed");
+
+    // 4. `texts.ts` single-read per file (no redundant second `files.read` per path).
+    const { guidanceTexts } = await import("../../src/turn/texts");
+    const readsByPath = new Map<string, number>();
+    const countedFiles = {
+      ...b.turns.files,
+      read: async (s: Parameters<typeof b.turns.files.read>[0], p: string, opts?: Parameters<typeof b.turns.files.read>[2]) => {
+        readsByPath.set(p, (readsByPath.get(p) ?? 0) + 1);
+        return await b.turns.files.read(s, p, opts);
+      },
+    };
+    const texts = guidanceTexts(countedFiles, startScope, b.app.log);
+    const loadedPrompt = await texts.read("prompts", "engine-answers");
+    expect(loadedPrompt).toBeDefined();
+    for (const [, count] of readsByPath) expect(count).toBe(1);
+
+    // 5. `near.ts` stopword filtering + top-K cap (<= 12) prevents common words from flooding historical beats.
+    const { createNearLook } = await import("../../src/turn/near");
+    const beatOps = Array.from({ length: 40 }, (_, i) => ({
+      lane: "story" as const,
+      op: "story.write",
+      value: { part: "beat", item: `bt-noise-${i}`, value: { text: `The sailor and the fisher was in for the wind from the cove number ${i}.` } },
+      by: "keeper",
+    }));
+    await b.app.writes.run(() => {
+      u.record({ kind: "turn", turn: t2Open.id }, [
+        ...beatOps,
+        { lane: "story", op: "story.write", value: { part: "beat", item: "bt-signal", value: { text: "Bram hid the brass astrolabe inside the dry cistern." } }, by: "keeper" },
+      ]);
+    });
+    const nearLook = createNearLook({
+      store: b.turns.store,
+      loreIndex: { entries: async () => [] },
+      lorePorts: { read: async () => [], search: async () => [] },
+    });
+    const nearRes = await nearLook({
+      scope: startScope,
+      agent: { id: "keeper-1", definition: "keeper" },
+      kind: "thread",
+      name: "astrolabe",
+      words: "the and with was in for the astrolabe from the pier",
+    });
+    expect(nearRes.bears.length).toBeLessThanOrEqual(12);
+    expect(nearRes.bears[0]?.kind === "story" && nearRes.bears[0].line.includes("astrolabe")).toBe(true);
+    expect(nearRes.bears.filter((x) => x.kind === "story" && x.line.includes("number")).length).toBe(0);
+  }, 20_000);
 });

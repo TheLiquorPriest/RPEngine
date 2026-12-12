@@ -50,7 +50,9 @@ import { portTexts, readConfig } from "../app/config-read";
 import { type Fields, type Guidance, loadGuidance, splitFile, type TemplatePart } from "../app/guidance";
 import type { Setting } from "../app/setting-list";
 import { CAST_PLAYER_MIND, CAST_UNDERSTUDY, chatLine, type UnderstudyMode, understudyOf } from "../cast";
-import { charactersOf } from "../cast/record";
+import { sessionOf } from "../cast/ensemble";
+import { castAt } from "../cast/path";
+import { castingInForce, CastRecord, charactersOf, findCharacter, sheetSettings } from "../cast/record";
 import type { TurnLoreMap } from "../lore/indexing";
 import { type Store } from "../store";
 import { storyAt } from "../story/path";
@@ -60,6 +62,7 @@ import type { TurnLedgerStore } from "./ledger";
 import { leadNotes, type SceneKept } from "./lore-kept";
 import type { Runs } from "./runs";
 import { type TurnSettings, turnSettings } from "./settings";
+import { stageAt } from "./stage";
 
 /** The host view name the standing Author's `context.yml` names in `given:`. */
 export const TURN_START_VIEW = "turn:start";
@@ -118,6 +121,8 @@ export interface TurnStartSnapshot {
   promptTokens: number;
   /** Messages before the history window (`leftOut`), for `at_hand.chat.messages`. */
   chatBeforeMessages: number;
+  /** Total messages on the chat's path, so `at_hand.chat` is emitted whenever the chat has messages. */
+  chatMessages?: number;
   /** Activated lore map with `status`, index gist, secrets and overlays. */
   loreMap: TurnLoreMap | null;
   /** Scene lore diff, paired with `loreMap`. */
@@ -246,6 +251,16 @@ export async function prepareCarriedWindow(
   const r2 = await files.write(scope, `${folder}versions.jsonl`, { op: "write", text: versions }, "harness");
   if (r2.status !== "written") return null;
   return name;
+}
+
+/** Maximum characters kept for one ended job's inline report preview in `turn:start` (`since.ended`). */
+const MAX_ENDED_REPORT_CHARS = 360;
+
+/** Collapses and bounds an ended job's report preview so `since.ended` never bloats `turn:start`. */
+function boundEndedReport(report: string): { text: string; truncated: boolean } {
+  const flat = report.replace(/\s+/g, " ").trim();
+  if (flat.length <= MAX_ENDED_REPORT_CHARS) return { text: flat, truncated: false };
+  return { text: `${flat.slice(0, MAX_ENDED_REPORT_CHARS - 1).trimEnd()}…`, truncated: true };
 }
 
 /** One concise line from a standing lane session's closing words (`since.lanes`). */
@@ -466,13 +481,22 @@ export async function renderTurnStart(
     ...(o.behind > 0 ? { behind: o.behind, ...(o.behind === 1 ? { one: true } : {}) } : {}),
   }));
 
-  const endedLines: JsonObject[] = (snap?.ended ?? []).map((e) => ({
-    what: e.what,
-    ...(e.by !== undefined ? { by: e.by } : {}),
-    state: e.state,
-    ...(e.report !== undefined && e.report !== "" ? { report: e.report } : {}),
-    ...(e.read !== undefined && e.read !== "" ? { read: e.read } : {}),
-  }));
+  const endedLines: JsonObject[] = (snap?.ended ?? []).map((e) => {
+    const rawReport = e.report !== undefined && e.report.trim() !== "" ? e.report : undefined;
+    const bounded = rawReport !== undefined ? boundEndedReport(rawReport) : undefined;
+    const baseRead = e.read !== undefined && e.read !== "" ? e.read : e.by !== undefined && e.by !== "" ? `\`job_read\` with ${e.by}` : undefined;
+    const read =
+      baseRead !== undefined && bounded?.truncated === true && rawReport !== undefined
+        ? `${baseRead}, ~${count(rawReport)} tokens`
+        : baseRead;
+    return {
+      what: e.what,
+      ...(e.by !== undefined ? { by: e.by } : {}),
+      state: e.state,
+      ...(bounded !== undefined && bounded.text !== "" ? { report: bounded.text } : {}),
+      ...(read !== undefined && read !== "" ? { read } : {}),
+    };
+  });
 
   // Non-job since items go into `since.items`; job items are already rendered under `since.ended`.
   const otherSinceLines = sinceItems
@@ -540,13 +564,42 @@ export async function renderTurnStart(
     ...(isFirstUnderstudy ? { first: true } : {}),
   };
 
-  // 6. Settings that bear on this turn.
+  // 6. Settings that bear on this turn (including `cast.line` and on-stage cast allowed for `line` replies).
+  const u = deps.store.user(scope.user);
+  const chatRow = u.chat(scope.chat);
+  const lineAllowedNames: string[] = [];
+  if (settings.cast.line && chatRow !== null) {
+    try {
+      const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
+      if (stage !== null && stage.who.length > 0) {
+        const chats = chatLine(u, scope.chat);
+        const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
+        const seenLine = new Set<string>();
+        for (const who of stage.who) {
+          const character = findCharacter(deps.store.db, scope.user, chats, who);
+          if (character === null || seenLine.has(character.id)) continue;
+          const casting = castingInForce(castRec, character);
+          if (casting === null || casting.as === "extra" || casting.parked) continue;
+          const session = sessionOf(character, casting);
+          if (session === null) continue;
+          const sheet = sheetSettings(deps.store.db, scope.user, chats, character.id);
+          if (!sheet.line) continue;
+          seenLine.add(character.id);
+          lineAllowedNames.push(character.name);
+        }
+      }
+    } catch {
+      // Best-effort on-stage line trust resolution; omit when stage/cast cannot be folded.
+    }
+  }
   const settingsObj: JsonObject = {
     ...(settings.replyPartsAtOnce > 1 ? { parts_at_once: settings.replyPartsAtOnce } : {}),
     ...(settings.replyReleaseParts ? { release_parts: true } : {}),
     ...(settings.permissions.engine === "never" ? { engine_off: true } : {}),
     ...(settings.permissions.engine === "confirm" ? { engine_confirm: true } : {}),
     ...(settings.permissions.story === "never" ? { story_off: true } : {}),
+    ...(!settings.cast.line ? { line_off: true } : {}),
+    ...(settings.cast.line && lineAllowedNames.length > 0 ? { line_allowed: lineAllowedNames.join(", ") } : {}),
   };
   const settingsField = Object.keys(settingsObj).length > 0 ? settingsObj : undefined;
 
@@ -622,7 +675,7 @@ export async function renderTurnStart(
     const sources = Array.isArray(castBaseOlderVal.fields?.sources) ? castBaseOlderVal.fields.sources : [];
     castObj.base = { older: { ".": castBaseOlderVal.count, sources } };
   }
-  if (castGrowthVal !== undefined && castGrowthVal.count > 0) {
+  if (castGrowthVal !== undefined && castGrowthVal.count > 0 && snap?.workflowAsked !== "ruling") {
     const names = (castGrowthVal.names ?? []).join(", ");
     castObj.growth = { proposed: { ".": castGrowthVal.count, names } };
   }
@@ -666,12 +719,12 @@ export async function renderTurnStart(
 
   // 11. "A call away" (`at_hand`).
   const promptTokens = snap?.promptTokens ?? 0;
-  const u = deps.store.user(scope.user);
-  const chatRow = u.chat(scope.chat);
   const hasWorld = chatRow !== null && chatRow.revision !== null;
   const worldTokens = hasWorld ? estimateWorldTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken) : undefined;
   const storyTokens = estimateStoryTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken);
   const chatBeforeMessages = snap?.chatBeforeMessages ?? 0;
+  const chatTotalMessages = snap?.chatMessages ?? (chatRow !== null ? u.path(scope.chat).length : 0);
+  const chatMessages = chatBeforeMessages > 0 ? chatBeforeMessages : chatTotalMessages;
   let castPeople = 0;
   if (chatRow !== null) {
     try {
@@ -701,7 +754,7 @@ export async function renderTurnStart(
     ...(promptTokens > 0 ? { prompt: { tokens: promptTokens } } : {}),
     ...(hasWorld ? { world: { ".": true, ...(worldTokens !== undefined ? { tokens: worldTokens } : {}) } } : {}),
     ...(storyTokens !== undefined ? { story: { tokens: storyTokens } } : {}),
-    ...(chatBeforeMessages > 0 ? { chat: { messages: chatBeforeMessages } } : {}),
+    ...(chatMessages > 0 ? { chat: { messages: chatMessages } } : {}),
     ...(castPeople > 0 ? { cast: { people: castPeople, ...(castPeople === 1 ? { one: true } : {}) } } : {}),
     ...(owedLines.length > 0 ? { owed: true } : {}),
     ...(carriedField !== undefined ? { carried: carriedField } : {}),

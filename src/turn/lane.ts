@@ -547,7 +547,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           chat,
           target,
           `Revision requested (${objection.who}, turn ${turn}): ${objection.who} says that what was told of them is not what they would have done: ${objection.words}`,
-          { wake: false },
+          { wake: true },
         );
       } catch (error) {
         app.log.warn("Could not notify Co-writer of requested objection revision.", { chat, turn, error: error instanceof Error ? error.message : String(error) });
@@ -999,7 +999,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
     { specs: REVISE_TOOLS, make: ({ scope, settings }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope), lead: settings.lead }) },
-    { specs: PLAY_CARRY_TOOLS, make: ({ texts }) => playCarryTools({ store, writes: app.writes, runs, ledger, files: texts, windows: () => harness.windows, sessions: () => harness.sessions }) },
+    { specs: PLAY_CARRY_TOOLS, make: ({ texts }) => playCarryTools({ store, writes: app.writes, runs, ledger, files: texts, treeFiles: files, windows: () => harness.windows, sessions: () => harness.sessions }) },
   ];
   /**
    * The host's tools for a scope: one list for its session (the contract's `ToolsPort`), every family's in it, each on the chat's own
@@ -1217,6 +1217,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       }
       return lines.join("\n");
     },
+    loreMapSnapshot: (user, turn) => starts.get(user, turn)?.loreMap ?? null,
     log: app.log,
   };
   const events = turnEvents(eventsDeps);
