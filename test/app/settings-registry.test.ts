@@ -14,6 +14,7 @@ import { compose } from "../../src/app/compose";
 import { diskTexts, portTexts, readConfig } from "../../src/app/config-read";
 import { gatherSettings } from "../../src/app/hooks";
 import { EFFECT_WORDS, HARNESS_DEFAULTS, HARNESS_ROW_KEYS, type Setting } from "../../src/app/setting-list";
+import { CAST_SETTINGS_RETIRED } from "../../src/cast/kit";
 import { STORY_SETTINGS_RETIRED, STORY_SO_FAR_SETTING_DEFS } from "../../src/story";
 import { CHAT_CONFIG, CHATS_FOLDER, type ChatLocation, levelFiles, levelTexts, treeSettingsOf } from "../../src/tree";
 import { NO_SESSION, turnSettings } from "../../src/turn";
@@ -123,6 +124,32 @@ test("a file that still sets a key RPE reads no longer is read as before: its va
     { setting: "story.soFar.minTokens", value: 3000, file: "@global/RPE-global.yml" },
   ]);
   for (const { why } of warned) expect(why).toContain("story.soFar.tokens");
+});
+
+test("ConfigRead deduplicates retired-key warnings process-wide per Log sink across separate readConfig instances", () => {
+  const sameWarned: { message: string; fields: Record<string, JsonValue> | undefined }[] = [];
+  const sameLog: Log = { debug: () => undefined, info: () => undefined, warn: (message, fields) => void sameWarned.push({ message, fields }), error: () => undefined };
+  const otherWarned: { message: string; fields: Record<string, JsonValue> | undefined }[] = [];
+  const otherLog: Log = { debug: () => undefined, info: () => undefined, warn: (message, fields) => void otherWarned.push({ message, fields }), error: () => undefined };
+
+  const levels = [{ level: "global" as const, file: "@global/RPE-global.yml", text: "cast:\n  playerMind: true\n" }];
+  for (let i = 0; i < 10; i++) {
+    readConfig(levels, sameLog).retired(CAST_SETTINGS_RETIRED);
+  }
+  expect(sameWarned).toHaveLength(1);
+  expect(sameWarned[0]?.fields).toMatchObject({ setting: "cast.playerMind", value: true, file: "@global/RPE-global.yml" });
+
+  // A different Log sink gets its own fresh deduplication set and logs once.
+  for (let i = 0; i < 5; i++) {
+    readConfig(levels, otherLog).retired(CAST_SETTINGS_RETIRED);
+  }
+  expect(otherWarned).toHaveLength(1);
+
+  // If the value in the config changes, sameLog logs the new value once.
+  readConfig([{ level: "global", file: "@global/RPE-global.yml", text: "cast:\n  playerMind: false\n" }], sameLog).retired(CAST_SETTINGS_RETIRED);
+  readConfig([{ level: "global", file: "@global/RPE-global.yml", text: "cast:\n  playerMind: false\n" }], sameLog).retired(CAST_SETTINGS_RETIRED);
+  expect(sameWarned).toHaveLength(2);
+  expect(sameWarned[1]?.fields).toMatchObject({ setting: "cast.playerMind", value: false });
 });
 
 test("the same files give every area the same values", async () => {

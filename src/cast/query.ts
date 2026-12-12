@@ -11,6 +11,8 @@ import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { oneOf, QUESTION, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { nearestOf } from "../iface/reading";
 import { textOf } from "../iface/texts";
+import { isRecord } from "../shared/json";
+import { IMPORTED_KIND } from "./carried";
 import { askOf, knownOf, minds, secretsShown, whoKnows } from "./knowledge";
 import { baseView, type CastCall, type CastReading, CAST_START_DEFAULTS, type CastToolSpec, growthOver, itemView, nearOf, readingOr, sourceView, whoView } from "./kit";
 import { perceptionView } from "./perceive";
@@ -146,6 +148,102 @@ async function knownAboutPerson(
   }
 
   return hits.sort((a, b) => b.score - a.score || a.order - b.order);
+}
+
+/** Bounds applied only to multi-character all-parts (`part` omitted, `how !== "gist"`) queries so reader payloads stay compact. */
+const MULTI_PERCEPTION_CAP = 5;
+const MULTI_HISTORY_CAP = 5;
+const MULTI_KNOWLEDGE_CAP = 10;
+const MULTI_LIST_CAP = 15;
+const MULTI_TEXT_CHARS = 240;
+const MULTI_BASE_CHARS = 800;
+const MULTI_BOUNDED_HINT = "Multi-character cast_query bounded large carried files, base texts, or older/verbose records. Call cast_query for a single person or with an explicit part to read all verbatim texts.";
+
+/** Truncates a long string to `max` characters, returning null when it already fits. */
+function capText(text: string, max: number): { text: string; chars: number } | null {
+  if (text.length <= max) return null;
+  return { text: `${text.slice(0, max).trimEnd()}…`, chars: text.length };
+}
+
+/** Bounds a single serialized row view for multi-character all-parts queries, returning whether anything was shortened. */
+function boundMultiRow(rowPart: RowPart, view: JsonObject): { view: JsonObject; bounded: boolean } {
+  let out: JsonObject = view;
+  let bounded = false;
+  if (rowPart === "mind" && view.kind === IMPORTED_KIND) {
+    if (isRecord(view.minds)) {
+      const m = view.minds;
+      const summary: JsonObject = {};
+      if (typeof m.summary === "string" && m.summary.trim() !== "") {
+        const capped = capText(m.summary, MULTI_TEXT_CHARS);
+        summary.summary = capped === null ? m.summary : capped.text;
+      }
+      for (const k of ["notes", "commitments", "witness"] as const) {
+        if (Array.isArray(m[k]) && m[k].length > 0) summary[`${k}Count`] = m[k].length;
+      }
+      if (isRecord(m.mind)) summary.hasMind = true;
+      summary.truncated = true;
+      out = { ...out, minds: summary, truncated: true };
+      bounded = true;
+    }
+    if (typeof out.text === "string") {
+      const capped = capText(out.text, MULTI_TEXT_CHARS);
+      if (capped !== null) {
+        out = { ...out, text: capped.text, textChars: capped.chars, truncated: true };
+        bounded = true;
+      }
+    }
+    return { view: out, bounded };
+  }
+  if (rowPart === "perception") {
+    if (typeof out.content === "string") {
+      const capped = capText(out.content, MULTI_TEXT_CHARS);
+      if (capped !== null) {
+        out = { ...out, content: capped.text, contentChars: capped.chars, truncated: true };
+        bounded = true;
+      }
+    }
+    if (typeof out.missed === "string") {
+      const capped = capText(out.missed, MULTI_TEXT_CHARS);
+      if (capped !== null) {
+        out = { ...out, missed: capped.text, missedChars: capped.chars, truncated: true };
+        bounded = true;
+      }
+    }
+    return { view: out, bounded };
+  }
+  if (typeof out.text === "string") {
+    const capped = capText(out.text, MULTI_TEXT_CHARS);
+    if (capped !== null) {
+      out = { ...out, text: capped.text, textChars: capped.chars, truncated: true };
+      bounded = true;
+    }
+  }
+  return { view: out, bounded };
+}
+
+/** Bounds a base section value (single version or version history) for multi-character all-parts queries. */
+function boundBaseValue(value: JsonValue): { value: JsonValue; bounded: boolean } {
+  if (Array.isArray(value)) {
+    let any = false;
+    const mapped = value.map((one) => {
+      const r = boundBaseValue(one);
+      any ||= r.bounded;
+      return r.value;
+    });
+    return { value: mapped, bounded: any };
+  }
+  if (isRecord(value) && typeof value.text === "string") {
+    const capped = capText(value.text, MULTI_BASE_CHARS);
+    if (capped !== null) return { value: { ...value, text: capped.text, textChars: capped.chars, truncated: true }, bounded: true };
+  }
+  return { value, bounded: false };
+}
+
+/** Per-part item cap for multi-character all-parts queries. */
+function multiPartCap(rowPart: RowPart): number {
+  if (rowPart === "perception") return MULTI_PERCEPTION_CAP;
+  if (rowPart === "history") return MULTI_HISTORY_CAP;
+  return MULTI_LIST_CAP;
 }
 
 /** Whether every one of `words` is in what an entry says, case ignored. */
@@ -284,7 +382,7 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
    * the answer is for the whole cast: a part with nothing in it is then left out, and the lines that say what is left out name the character. Says
    * whether the character holds anything of what was asked.
    */
-  const readRows = (character: Character, into: JsonObject, across: string | null, omitEmpty = across !== null): boolean => {
+  const readRows = (character: Character, into: JsonObject, across: string | null, omitEmpty = across !== null, multiAll = false, omitted?: Record<string, number>, onBound?: () => void): boolean => {
     let held = false;
     for (const name of parts) {
       const rowPart = ROWS[name];
@@ -299,8 +397,41 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
       );
       if (omitEmpty && matches.length === 0) continue;
       held ||= matches.length > 0;
-      const shown = matches.slice(skip, skip + call.settings.queryItems);
       const view = (item: CastItem): JsonObject => (rowPart === "perception" ? { ...perceptionView(reading, item), ...(history ? { history: itemView(reading, item, true).history ?? [] } : {}) } : itemView(reading, item, history));
+      if (multiAll) {
+        const cap = Math.min(call.settings.queryItems, multiPartCap(rowPart));
+        let shownItems: CastItem[];
+        let omittedCount = 0;
+        if (rowPart === "mind" && skip === 0 && matches.length > cap) {
+          // Prioritize live mind entries over carried imported files when capping.
+          const live = matches.filter((m) => m.fields.kind !== IMPORTED_KIND);
+          const carried = matches.filter((m) => m.fields.kind === IMPORTED_KIND);
+          const keptLive = live.length > cap ? live.slice(-cap) : live;
+          const roomForCarried = Math.max(0, cap - keptLive.length);
+          const keptCarried = carried.slice(0, roomForCarried);
+          const keptSet = new Set([...keptLive, ...keptCarried]);
+          shownItems = matches.filter((m) => keptSet.has(m));
+          omittedCount = matches.length - shownItems.length;
+        } else if (skip === 0 && matches.length > cap) {
+          // Keep the most recent entries in chronological order when capping multi-character all-parts queries.
+          shownItems = matches.slice(-cap);
+          omittedCount = matches.length - shownItems.length;
+        } else {
+          shownItems = matches.slice(skip, skip + cap);
+          omittedCount = Math.max(0, matches.length - (skip + shownItems.length));
+        }
+        into[name] = shownItems.map((item) => {
+          const b = boundMultiRow(rowPart, view(item));
+          if (b.bounded) onBound?.();
+          return b.view;
+        });
+        if (omittedCount > 0) {
+          if (omitted !== undefined) omitted[name] = omittedCount;
+          onBound?.();
+        }
+        continue;
+      }
+      const shown = matches.slice(skip, skip + call.settings.queryItems);
       const spec = gists ? ROW_GISTS[rowPart] : undefined;
       into[name] = shown.map((item) => (spec === undefined ? view(item) : gist(spec, view(item))));
       // What is left out is counted, and sized where a counter is given: an answer that is not the whole says how much more there is.
@@ -320,10 +451,11 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
     return reply;
   };
   /** Builds the full requested parts view for one resolved character. */
-  const queryOne = async (character: Character, across: string | null): Promise<JsonObject> => {
+  const queryOne = async (character: Character, across: string | null, multiAll = false, onBound?: () => void): Promise<JsonObject> => {
     const casting = castingInForce(reading.record, character);
     const castingNow: JsonObject | null = casting === null ? null : { as: casting.as, ...(casting.pinned ? { pinned: true } : {}), ...(casting.line !== null ? { line: casting.line } : {}) };
     const data: JsonObject = { character: { ...whoView(character), casting: castingNow } };
+    const omitted: Record<string, number> = {};
     if (casting === null) reply.line("not_cast", { who: character.name });
 
     if (parts.includes("sources") || parts.includes("base")) {
@@ -335,8 +467,30 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
         // Growth is laid over the base wherever the base is shown.
         const growth = growthOver(reading, character.id);
         const versions = baseView(base, history ? baseHistory(db, user, character.id, call.scope.chat) : null);
-        const shown = gists ? Object.fromEntries(Object.entries(versions).map(([name, v]) => [name, Array.isArray(v) ? v.map((one) => gist(GISTS.base, one as JsonObject)) : gist(GISTS.base, v as JsonObject)])) : versions;
-        data.base = { ...shown, ...(growth.length > 0 ? { growth: gists ? growth.map((g) => gist(GISTS.growth, g)) : growth } : {}), ...(older.length > 0 ? { older_than: older.map(sourceView) } : {}) };
+        let shown: JsonObject;
+        if (gists) {
+          shown = Object.fromEntries(Object.entries(versions).map(([name, v]) => [name, Array.isArray(v) ? v.map((one) => gist(GISTS.base, one as JsonObject)) : gist(GISTS.base, v as JsonObject)]));
+        } else if (multiAll) {
+          shown = Object.fromEntries(
+            Object.entries(versions).map(([name, v]) => {
+              const b = boundBaseValue(v);
+              if (b.bounded) onBound?.();
+              return [name, b.value];
+            }),
+          );
+        } else {
+          shown = versions;
+        }
+        const shownGrowth = gists
+          ? growth.map((g) => gist(GISTS.growth, g))
+          : multiAll
+            ? growth.map((g) => {
+                const b = boundMultiRow("growth", g);
+                if (b.bounded) onBound?.();
+                return b.view;
+              })
+            : growth;
+        data.base = { ...shown, ...(shownGrowth.length > 0 ? { growth: shownGrowth } : {}), ...(older.length > 0 ? { older_than: older.map(sourceView) } : {}) };
       }
     }
     if (parts.includes("casting") && (history || turn !== null)) {
@@ -344,7 +498,7 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
       if (item !== undefined) data.casting = itemView(reading, item, true);
     }
 
-    readRows(character, data, across, false);
+    readRows(character, data, across, false, multiAll, omitted, onBound);
     // Asked of the whole record: what waits on it (`recordWaits`), as the Cast page counts it: the perceptions not taken in, the carried
     // files not filed by name, and what is on its mind with its size and whether all of it is shown to its own agent whole.
     if (part === undefined && turn === null) {
@@ -361,12 +515,40 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
     if (parts.includes("knowledge") && wrote === null) {
       const ctx = minds(call);
       const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, ask, { struck: history, secrets: true, row: (item) => itemView(reading, item, history) }));
-      const shown = known.slice(skip, skip + call.settings.queryItems);
-      data.knowledge = gists ? shown.map((k) => gist(GISTS.knowledge, k)) : shown;
-      const rest = known.slice(skip + shown.length);
-      const left = rest.length > 0 ? sizeOf(rest, tokens) : undefined;
-      if (rest.length > 0) more.push({ count: rest.length, part: "knowledge", ...(across !== null ? { who: across } : {}), skip: skip + shown.length, ...(left !== undefined ? { tokens: left } : {}) });
+      if (multiAll) {
+        const cap = Math.min(call.settings.queryItems, MULTI_KNOWLEDGE_CAP);
+        const isSecret = (k: JsonObject): boolean => k.held === true || typeof k.secret === "string";
+        let kept: JsonObject[];
+        let omittedCount = 0;
+        if (skip === 0 && known.length > cap) {
+          const secrets = known.filter(isSecret);
+          const plain = known.filter((k) => !isSecret(k));
+          const keptPlain = plain.length > cap ? plain.slice(-cap) : plain;
+          const keptSet = new Set([...secrets, ...keptPlain]);
+          kept = known.filter((k) => keptSet.has(k));
+          omittedCount = known.length - kept.length;
+        } else {
+          kept = known.slice(skip, skip + cap);
+          omittedCount = Math.max(0, known.length - (skip + kept.length));
+        }
+        data.knowledge = kept.map((k) => {
+          const b = boundMultiRow("knowledge", k);
+          if (b.bounded) onBound?.();
+          return b.view;
+        });
+        if (omittedCount > 0) {
+          omitted.knowledge = omittedCount;
+          onBound?.();
+        }
+      } else {
+        const shown = known.slice(skip, skip + call.settings.queryItems);
+        data.knowledge = gists ? shown.map((k) => gist(GISTS.knowledge, k)) : shown;
+        const rest = known.slice(skip + shown.length);
+        const left = rest.length > 0 ? sizeOf(rest, tokens) : undefined;
+        if (rest.length > 0) more.push({ count: rest.length, part: "knowledge", ...(across !== null ? { who: across } : {}), skip: skip + shown.length, ...(left !== undefined ? { tokens: left } : {}) });
+      }
     }
+    if (Object.keys(omitted).length > 0) data.omitted = omitted;
     return data;
   };
   // Multiple characters requested via `who: string[]`: resolve each in order and return their requested parts under `characters`.
@@ -385,12 +567,16 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
         targets.push(found);
       }
     }
+    const multiAll = targets.length > 1 && part === undefined && !gists;
+    let anyBounded = false;
     const characters: JsonObject = {};
     for (const c of targets) {
       const key = characters[c.name] === undefined ? c.name : `${c.name} (${c.id})`;
-      characters[key] = await queryOne(c, c.name);
+      characters[key] = await queryOne(c, c.name, multiAll, () => {
+        anyBounded = true;
+      });
     }
-    return answered({ characters });
+    return answered({ characters, ...(anyBounded ? { boundedHint: MULTI_BOUNDED_HINT } : {}) });
   }
   // With no one named, the cast; asked of knowledge (or of a secret), who across the cast knows it; asked of a turn, each character that wrote in it, by name.
   if (typeof args.who !== "string" || args.who.trim() === "") {

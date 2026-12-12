@@ -72,3 +72,38 @@ test("a path read again after an edit, a swipe, a hide, a delete and a reorder i
   db.run("UPDATE messages SET index_in_chat = CASE id WHEN 'm3' THEN 3 ELSE 1 END WHERE id IN ('m3', 'm5')");
   expect((await same())?.map((s) => s.id)).toEqual(["m1", "m5", "m4", "m3"]);
 });
+
+test("cold-start single-pass path handles empty extra, hidden, spindle_role system, invalid extra, and swipes identically to warm incremental reads", async () => {
+  const db = new StandInDb();
+  closing.push(() => db.close());
+  const base = rows();
+  base.messages = [
+    { id: "m1", chat_id: "chat-a", index_in_chat: 0, is_user: 1, name: "Me", content: "Hello.", swipes: json(["Hello."]), extra: "{}" },
+    { id: "m2", chat_id: "chat-a", index_in_chat: 1, is_user: 0, name: "Sys", content: "Notice.", swipes: json(["Notice."]), extra: json({ spindle_role: "system" }) },
+    { id: "m3", chat_id: "chat-a", index_in_chat: 2, is_user: 0, name: "Mara", content: "Hidden reply.", swipes: json(["Hidden reply."]), extra: json({ hidden: true }) },
+    { id: "m4", chat_id: "chat-a", index_in_chat: 3, is_user: 0, name: "Mara", content: "Empty extra.", swipes: json(["A", "B"]), swipe_id: 1, swipe_dates: json([100, 200]), extra: "" },
+    { id: "m5", chat_id: "chat-a", index_in_chat: 4, is_user: 0, name: "Mara", content: "Malformed extra.", swipes: json(["Malformed extra."]), extra: "{broken" },
+  ];
+  db.write(base);
+
+  const r1 = createDbReader({ path: db.path, user: USER, sleep: async () => undefined, log: () => undefined });
+  closing.push(() => r1.close());
+  const cold = await r1.path("chat-a");
+  expect(cold?.map((s) => ({ id: s.id, role: s.role, hidden: s.hidden, swipe: s.swipe, swipes: s.swipes, date: s.shown.date }))).toEqual([
+    { id: "m1", role: "user", hidden: false, swipe: 0, swipes: 1, date: null },
+    { id: "m2", role: "system", hidden: false, swipe: 0, swipes: 1, date: null },
+    { id: "m3", role: "assistant", hidden: true, swipe: 0, swipes: 1, date: null },
+    { id: "m4", role: "assistant", hidden: false, swipe: 1, swipes: 2, date: 200 },
+    { id: "m5", role: "assistant", hidden: false, swipe: 0, swipes: 1, date: null },
+  ]);
+
+  // Mutate one message so the warm reader takes the incremental Q.pathMarks + Q.pathOf path,
+  // and verify it matches a brand-new cold reader identically.
+  db.run("UPDATE messages SET extra = ? WHERE id = 'm1'", json({ hidden: true }));
+  const warm = await r1.path("chat-a");
+  const r2 = createDbReader({ path: db.path, user: USER, sleep: async () => undefined, log: () => undefined });
+  closing.push(() => r2.close());
+  const coldAfter = await r2.path("chat-a");
+  expect(warm).toEqual(coldAfter);
+  expect(warm?.[0]?.hidden).toBe(true);
+});

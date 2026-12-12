@@ -133,3 +133,30 @@ test("finds the books a chat reads in Lumiverse's order, each once; a group chat
   expect((await books.entry("user-a", "e-a"))?.content).toBe("The harbor is old.");
   expect(await books.entry("user-a", "e-b")).toBeNull();
 });
+
+test("breakdown reads the newest message breakdown via backward messages scan, respects user ownership, and memoizes per data_version", async () => {
+  const { db, reader } = readerFor("user-a");
+  // Add Lumiverse's composite index matching production (`idx_messages_chat_index`).
+  db.run("CREATE INDEX idx_messages_chat_index ON messages(chat_id, index_in_chat)");
+  // Older breakdown on ma2, newer breakdown on ma3, no breakdown on ma4, plus another user's breakdown on mb1.
+  db.insert("message_breakdowns", { message_id: "ma2", chat_id: "chat-a", user_id: "user-a", data: json({ prompt: "older", tokens: 120 }) });
+  db.insert("message_breakdowns", { message_id: "ma3", chat_id: "chat-a", user_id: "user-a", data: json({ prompt: "newest", tokens: 340 }) });
+  db.insert("message_breakdowns", { message_id: "mb1", chat_id: "chat-b", user_id: "user-b", data: json({ prompt: "other-user", tokens: 99 }) });
+
+  const first = await reader.breakdown("chat-a");
+  expect(first).toEqual({ prompt: "newest", tokens: 340 });
+  // Memoized at same data_version: returns exact same object reference without re-querying.
+  const cached = await reader.breakdown("chat-a");
+  expect(cached).toBe(first);
+  // Another user's chat returns null.
+  expect(await reader.breakdown("chat-b")).toBeNull();
+
+  // Updating the database bumps PRAGMA data_version and invalidates the memoized breakdown.
+  db.insert("message_breakdowns", { message_id: "ma4", chat_id: "chat-a", user_id: "user-a", data: json({ prompt: "latest-after-write", tokens: 500 }) });
+  const updated = await reader.breakdown("chat-a");
+  expect(updated).toEqual({ prompt: "latest-after-write", tokens: 500 });
+
+  // Invalid JSON breakdown falls back to null.
+  db.run("UPDATE message_breakdowns SET data = 'not-json' WHERE message_id = 'ma4'");
+  expect(await reader.breakdown("chat-a")).toBeNull();
+});

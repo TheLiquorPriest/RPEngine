@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { JsonObject } from "rp-harness/contract";
 import { castAt } from "../../src/cast/path";
-import { castingItemId, charactersOf } from "../../src/cast/record";
+import { castingItemId, type CastWrite, charactersOf } from "../../src/cast/record";
 import { type Bench, CHAT, dataOf, openBench, texts, USER, wordsFromFiles } from "./rig";
 
 describe("cast_query's base", () => {
@@ -187,5 +187,88 @@ describe("cast_query of a character with no part", () => {
     const missed = await b.play("cast_query", { who: ["Mira", "Nobody"], part: "mind" }, null);
     expect(missed.error).toBe(true);
     expect(texts(missed).join("\n")).toContain("Nobody");
+  });
+
+  test("multi-character cast_query with no part and how: whole bounds huge carried files, bases, and verbose lists while single-character and explicit part stay verbatim", async () => {
+    const b = await openBench();
+    const turn = await b.t.begin();
+    const names = Array.from({ length: 10 }, (_, i) => `Actor${i + 1}`);
+    const longBase = "A detailed character dossier. ".repeat(100).trim(); // ~3000 chars
+    const longImported = "Old carried memory ledger entry. ".repeat(600); // ~19800 chars
+    const longPerception = "A lengthy scene transcript of events in the hall. ".repeat(40); // ~2000 chars
+
+    await b.call(
+      "cast_update",
+      {
+        operations: names.flatMap((name): JsonObject[] => [
+          { op: "cast", who: name, as: "principal" },
+          { op: "base", who: name, seed: longBase },
+        ]),
+      },
+      turn.id,
+    );
+
+    const allChars = charactersOf(b.t.db, USER, [CHAT]);
+    const writes: CastWrite[] = [];
+    for (const c of allChars) {
+      writes.push(
+        { character: c.id, part: "mind", item: null, value: { kind: "want", text: `${c.name} wants to keep the ledger safe.` } },
+        { character: c.id, part: "mind", item: `imported:${c.id}:memories.md`, value: { kind: "imported", file: "memories.md", text: longImported, entity: c.id, filed: false } },
+        { character: c.id, part: "relationship", item: `rel:${c.id}:warden`, value: { with: "Warden", text: "Wary respect." } },
+        { character: c.id, part: "growth", item: null, value: { text: "Grew more cautious after the storm." } },
+      );
+      for (let i = 0; i < 20; i++) {
+        writes.push({ character: c.id, part: "perception", item: null, value: { of: turn.id, reach: "whole", moment: `Beat ${i + 1}`, content: `[${i + 1}] ${longPerception}`, knows: [`Fact ${i + 1}`] } });
+      }
+      for (let i = 0; i < 15; i++) {
+        writes.push({ character: c.id, part: "history", item: null, value: { text: `History entry ${i + 1} for ${c.name}.` } });
+      }
+      for (let i = 0; i < 20; i++) {
+        writes.push({ character: c.id, part: "knowledge", item: null, value: { text: `Knowledge item ${i + 1} for ${c.name}.` } });
+      }
+    }
+    await b.t.write(turn, writes, "author");
+    await b.t.tie(turn);
+
+    // 1. Multi-character with no part + how: whole stays compact (~30-80 KB) and bounded.
+    const multiRes = await b.play("cast_query", { who: names, how: "whole" }, null);
+    expect(multiRes.error).toBeUndefined();
+    const multiJson = texts(multiRes).find((t) => t.startsWith("{")) ?? "";
+    expect(multiJson.length).toBeLessThan(85_000);
+    const maxLine = Math.max(...multiJson.split("\n").map((l) => l.length));
+    expect(maxLine).toBeLessThan(1_200);
+    const multiData = dataOf(multiRes);
+    expect(typeof multiData.boundedHint).toBe("string");
+    const held = characters(multiData);
+    expect(Object.keys(held)).toEqual(names);
+    const first = held.Actor1 as JsonObject;
+    expect((first.perceptions as JsonObject[]).length).toBe(5);
+    expect((first.history as JsonObject[]).length).toBe(5);
+    expect((first.knowledge as JsonObject[]).length).toBe(10);
+    expect(first.omitted).toEqual({ perceptions: 15, history: 10, knowledge: 10 });
+    const firstMind = first.mind as JsonObject[];
+    expect(firstMind.some((m) => m.kind === "want" && m.text === "Actor1 wants to keep the ledger safe.")).toBe(true);
+    const importedRow = firstMind.find((m) => m.kind === "imported");
+    expect(importedRow?.truncated).toBe(true);
+    expect(importedRow?.textChars).toBe(longImported.length);
+
+    // 2. Single-character cast_query with no part + how: whole stays 100% verbatim.
+    const singleRes = await b.play("cast_query", { who: "Actor1", how: "whole" }, null);
+    const singleData = dataOf(singleRes);
+    expect(singleData.boundedHint).toBeUndefined();
+    expect(singleData.omitted).toBeUndefined();
+    expect((singleData.perceptions as JsonObject[]).length).toBe(20);
+    expect(((singleData.perceptions as JsonObject[])[0]?.content as string).length).toBeGreaterThan(2000);
+    expect(((singleData.base as JsonObject).seed as JsonObject).text).toBe(longBase);
+    const singleImported = (singleData.mind as JsonObject[]).find((m) => m.kind === "imported");
+    expect(singleImported?.text).toBe(longImported);
+
+    // 3. Explicit part on multi-character cast_query stays 100% verbatim.
+    const explicitMind = dataOf(await b.play("cast_query", { who: ["Actor1", "Actor2"], part: "mind", how: "whole" }, null));
+    expect(explicitMind.boundedHint).toBeUndefined();
+    const explicitImported = ((characters(explicitMind).Actor1 as JsonObject).mind as JsonObject[]).find((m) => m.kind === "imported");
+    expect(explicitImported?.text).toBe(longImported);
+    const explicitPerceptions = dataOf(await b.play("cast_query", { who: ["Actor1", "Actor2"], part: "perceptions", how: "whole" }, null));
+    expect(((characters(explicitPerceptions).Actor1 as JsonObject).perceptions as JsonObject[]).length).toBe(20);
   });
 });
