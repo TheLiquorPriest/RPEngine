@@ -48,7 +48,8 @@ import { own } from "../engine/pack-kit";
 import { awayTo, isGone } from "../engine/scope";
 import { bookFindingsOf } from "../packs/economy/core/journal";
 import { mapView, mapWording, noMapWords, rulesetData, rulesetParts, rulesetPlayed } from "../iface";
-import { LORE_BATCH, LORE_KNOWN, LORE_PLAN, type LoreIndex, type LoreProposals, loreBatchBlock, loreBatchNumber, loreKnownBlock, loreLines, loreNumberedBlock, lorePlanBlock } from "../lore";
+import { LORE_BATCH, LORE_KNOWN, LORE_PLAN, type LoreIndex, type LoreProposals, loreBatchBlock, loreBatchNumber, loreKnownBlock, loreLines, loreMapFields, loreNumberedBlock, lorePlanBlock } from "../lore";
+import type { TurnLoreMap } from "../lore/indexing";
 import { clockRecorded, type DueSource, inReality, type Lane, realitiesOf, type RealityListed, type Store, type StoreState, type ViewLine, wordLine } from "../store";
 import { sceneDigest, storyBrief } from "../story";
 import { storyAt } from "../story/path";
@@ -136,6 +137,8 @@ export interface EventsDeps {
   playerMessages?(scope: Scope): Promise<{ message: number; text: string }[]>;
   /** Renders `cast.objections` setting and any undelivered objections for the Co-writer's next piece (`4.73 (d)`). */
   coWriterObjections?(scope: Scope, preview: boolean): Promise<string | null>;
+  /** Cached live `TurnLoreMap` snapshot from intake for the current turn, used to resolve `briefing:lore-map` on standing-lead turns. */
+  loreMapSnapshot?(user: string, turn: string): TurnLoreMap | null;
   log: Log;
 }
 
@@ -773,12 +776,68 @@ async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, name
   return layout.render({ group: group.name, ...(shown.length > 0 ? { members: { items: shown } } : {}), ...(others.length > 0 ? { others: { items: others } } : {}) }).text.trim();
 }
 
+/** The lore map view name requested by `co-writer` (`for: lore`) when standing leads omit legacy briefing blocks. */
+const BRIEFING_LORE_MAP = "briefing:lore-map";
+
+/**
+ * Resolves `briefing:lore-map` on demand from the turn's cached `TurnLoreMap` snapshot (when present)
+ * or from a live read of `loreIndex`, falling back to `LORE-INDEX.md` / indexed entries when no
+ * prompt-activated entries exist.
+ */
+async function briefingLoreMapView(deps: EventsDeps, scope: Scope, guidance: Guidance): Promise<string> {
+  const mapPart = await guidance.part(PARTS.loreMap);
+  const linesPart = await loreLines(guidance);
+  const cached = scope.turn !== undefined ? (deps.loreMapSnapshot?.(scope.user, scope.turn) ?? null) : null;
+  const settings = await turnSettings(deps.files, scope, deps.log);
+  const tokens = tokenCount(settings.charsPerToken);
+  const map: TurnLoreMap | null =
+    cached ??
+    (scope.turn !== undefined
+      ? await deps.loreIndex.loreMap({
+          user: scope.user,
+          chat: scope.chat,
+          turn: scope.turn,
+          messages: [],
+          texts: async () => new Map(),
+          tokens,
+        })
+      : null);
+  if (map !== null && mapPart?.format === "template") {
+    const rendered = mapPart.render({ ...loreMapFields(map, linesPart) }).text.trim();
+    if (rendered !== "") return rendered;
+  }
+  const indexFile = await deps.files.read(scope, "LORE-INDEX.md").catch(() => undefined);
+  if (indexFile?.status === "read" && indexFile.text.trim() !== "") return indexFile.text.trim();
+  const entries = await deps.loreIndex.entries({ user: scope.user, chat: scope.chat, ...(scope.turn !== undefined ? { turn: scope.turn } : {}) }).catch(() => []);
+  if (entries.length > 0 && mapPart?.format === "template") {
+    const catalogMap = {
+      inPrompt: [],
+      changed: [],
+      world: entries.map((e) => ({
+        id: e.id,
+        title: e.title,
+        ...(e.kind !== null ? { kind: e.kind } : {}),
+        ...(e.line !== null ? { line: e.line } : {}),
+        ...(e.indexed ? {} : e.stale ? { stale: true as const } : { keys: e.keys }),
+        tokens: tokens(e.text),
+      })),
+      bound: [],
+      leftOut: 0,
+      notIndexed: entries.filter((e) => !e.indexed).length,
+    };
+    const rendered = mapPart.render({ ...loreMapFields(catalogMap, linesPart) }).text.trim();
+    if (rendered !== "") return rendered;
+  }
+  return "";
+}
+
 /**
  * The lore's views by name, worded by its lines in force: the next batch (`index:batch`), a job's plan (`index:plan`) and a batch of it
- * by number (`index:batch(2)`), each held for the job `holder` runs in, none for a preview; and what the agent's character may know of
- * the lore (`index:known-to-self`). Undefined for any other name.
+ * by number (`index:batch(2)`), each held for the job `holder` runs in, none for a preview; what the agent's character may know of
+ * the lore (`index:known-to-self`); and the chat's live lore map (`briefing:lore-map`). Undefined for any other name.
  */
-async function loreView(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: string, holder: AgentRef | undefined, guidance: () => Guidance): Promise<string | undefined> {
+async function loreView(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: string, holder: AgentRef | undefined, guidance: () => Guidance): Promise<string | null | undefined> {
+  if (ref === BRIEFING_LORE_MAP) return await briefingLoreMapView(deps, scope, guidance());
   if (ref === LORE_BATCH) return await loreBatchBlock(deps.loreIndex, scope, guidance(), holder);
   if (ref === LORE_PLAN) return await lorePlanBlock(deps.loreIndex, scope, guidance(), tokenCount((await turnSettings(deps.files, scope, deps.log)).charsPerToken), holder);
   const n = loreBatchNumber(ref);

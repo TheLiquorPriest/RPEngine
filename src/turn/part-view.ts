@@ -111,9 +111,9 @@ export async function renderReplyPart(
   const layout = await guidance.part("part-given");
   if (layout?.format !== "template") return null;
 
-  const partName = requestedPart ?? moment.reply?.part ?? "reply";
+  const initialPartName = requestedPart ?? moment.reply?.part;
   const turnId = scope.turn;
-  if (turnId === undefined) return layout.render({ part: partName }).text.trim();
+  if (turnId === undefined) return layout.render({ part: initialPartName ?? "reply" }).text.trim();
 
   await deps.ledger.settled();
   const settings = await turnSettings(deps.files, scope, deps.log);
@@ -122,10 +122,12 @@ export async function renderReplyPart(
   const toldName = settings.toldWindow;
 
   const windows = deps.windows();
-  const [outlineView, hoursView, toldView, ledger] = await Promise.all([
+  const isReplyWriter = moment.reply !== undefined;
+  const [outlineView, hoursView, toldView, replyView, ledger] = await Promise.all([
     windows.read(scope, outlineName).catch(() => undefined),
     windows.read(scope, hoursName).catch(() => undefined),
     windows.read(scope, toldName).catch(() => undefined),
+    !isReplyWriter && requestedPart === undefined ? windows.read(scope, "reply").catch(() => undefined) : Promise.resolve(undefined),
     deps.ledger.read(scope.user, scope.chat, turnId).catch(() => null),
   ]);
 
@@ -134,12 +136,46 @@ export async function renderReplyPart(
       ? []
       : [...outlineView.parts].sort((a, b) => a.order - b.order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
+  // Resolve the active/latest draft part(s) when a non-writer (such as a delegated `editor`) requests bare `reply:part`.
+  let partName = initialPartName ?? "reply";
+  let reviewedPartNames: string[] | null = null;
+  if (!isReplyWriter && requestedPart === undefined) {
+    const ledgerParts = ledger?.parts ?? [];
+    const draftParts =
+      replyView !== undefined && replyView.parts.length > 0
+        ? [...replyView.parts].sort((a, b) => a.order - b.order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).map((p) => p.name)
+        : [];
+    const unreleasedLedgerParts = ledgerParts.filter((p) => p.releasedAt === null).map((p) => p.part);
+    const activeParts =
+      unreleasedLedgerParts.length > 0
+        ? unreleasedLedgerParts
+        : draftParts.length > 0
+          ? draftParts
+          : ledgerParts.length > 0
+            ? [ledgerParts.at(-1)!.part]
+            : [];
+    if (activeParts.length > 0) {
+      reviewedPartNames = activeParts;
+      partName = activeParts.length === 1 ? activeParts[0]! : activeParts.join(", ");
+    }
+  }
+
   // Choose which beats belong to this part:
   // 1. Explicit beats named by `write_reply` (`moment.reply.beats`), OR
-  // 2. Explicit beats already noted for `(turn, partName)` on the ledger, OR
-  // 3. Remaining outline beats excluding beats already given to earlier parts of this turn!
+  // 2. Explicit beats already noted for `(turn, partName)` (or the active draft part(s) for a reviewer) on the ledger, OR
+  // 3. For a writer: remaining outline beats excluding beats already given to earlier parts of this turn;
+  //    for a non-writer reviewer (`editor`) with no noted part beats yet: all non-`end` outline beats so the review sees the full part context.
   const explicitFromMoment = moment.reply?.beats?.map((b) => b.trim()).filter((b) => b !== "");
-  const explicitFromLedger = deps.ledger.beatsForPart(scope.user, turnId, partName);
+  const explicitFromLedger =
+    reviewedPartNames !== null
+      ? (() => {
+          const union = new Set<string>();
+          for (const name of reviewedPartNames) {
+            for (const b of deps.ledger.beatsForPart(scope.user, turnId, name) ?? []) union.add(b);
+          }
+          return union.size > 0 ? [...union] : null;
+        })()
+      : deps.ledger.beatsForPart(scope.user, turnId, partName);
   const explicitBeats =
     explicitFromMoment !== undefined && explicitFromMoment.length > 0
       ? explicitFromMoment
@@ -154,10 +190,15 @@ export async function renderReplyPart(
           const wanted = new Set(explicitBeats);
           return outlineParts.filter((p) => wanted.has(p.name));
         })()
-      : outlineParts.filter((p) => p.name !== "end" && !givenBefore.has(p.name));
+      : isReplyWriter
+        ? outlineParts.filter((p) => p.name !== "end" && !givenBefore.has(p.name))
+        : (() => {
+            const remaining = outlineParts.filter((p) => p.name !== "end" && !givenBefore.has(p.name));
+            return remaining.length > 0 ? remaining : outlineParts.filter((p) => p.name !== "end");
+          })();
 
-  // Record this part's beats so later parts of the same turn never re-receive them (skip for preview).
-  if (moment.preview !== true && selectedParts.length > 0) {
+  // Record this part's beats only for reply writers (`moment.reply`) so read-only reviewers like `editor` never steal beats from later parts.
+  if (isReplyWriter && moment.preview !== true && selectedParts.length > 0) {
     deps.ledger.notePartBeats(
       scope.user,
       turnId,

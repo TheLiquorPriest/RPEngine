@@ -1974,8 +1974,8 @@ export class TurnLedgerStore {
                job = COALESCE(turn_ledger_piece.job, excluded.job),
                owed = CASE WHEN excluded.owed = 1 THEN 1 ELSE turn_ledger_piece.owed END,
                woken_by = COALESCE(turn_ledger_piece.woken_by, excluded.woken_by),
-               state = 'working',
-               ended = NULL,
+               state = CASE WHEN excluded.operation = 'save' AND turn_ledger_piece.state = 'done' THEN turn_ledger_piece.state ELSE 'working' END,
+               ended = CASE WHEN excluded.operation = 'save' AND turn_ledger_piece.state = 'done' THEN turn_ledger_piece.ended ELSE NULL END,
                listed_turns = COALESCE(turn_ledger_piece.listed_turns, excluded.listed_turns)`,
             [user, turn, id, record.run, agent.id, event.definition, key, agent.plays ?? null, event.operation ?? null, purpose, agent.job ?? null, owed ? 1 : 0, wokenBy, record.at, listedFromBrief === null ? null : JSON.stringify(listedFromBrief)],
           );
@@ -2145,7 +2145,7 @@ export class TurnLedgerStore {
           live.writeReplyCalls.set(event.callId, { part, beats });
           if (beats.length > 0) this.notePartBeats(user, turn, part, beats);
         } else if (event.tool === "perceive" && isRecord(event.args)) {
-          const people = this.#perceivePeople(event.args);
+          const people = this.#perceivePeople(user, scope.chat, turn, event.args);
           const targetTurn = typeof event.args.turn === "string" ? event.args.turn : null;
           if (people.length > 0) live.perceiveCalls.set(event.callId, { people, targetTurn });
         } else if ((event.tool === "delegate" || event.tool === "task" || event.tool === "ask_author") && !(isRecord(event.args) && event.args.wait === false)) {
@@ -2265,11 +2265,13 @@ export class TurnLedgerStore {
         const endAt = record.at;
         const finalText = live?.lastText ?? null;
         const wasOwed = live?.owed === true;
+        const isSave = live?.operation === "save";
         this.#agents.delete(this.#agentKey(record.run, agent.id));
         void this.#queue((db) => {
+          // Never let a `save-before-compaction` (`operation: "save"`) piece event clobber a stretch piece already recorded as `done`.
           db.run(
-            "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = ?, error = COALESCE(?, error) WHERE user = ? AND run = ? AND agent = ?",
-            [state, endAt, err, user, record.run, agent.id],
+            "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = ?, error = COALESCE(?, error) WHERE user = ? AND run = ? AND agent = ? AND NOT (? = 1 AND state = 'done')",
+            [state, endAt, err, user, record.run, agent.id, isSave ? 1 : 0],
           );
           if (event.status === "done" && (agent.key === "co-writer" || agent.definition === "co-writer")) {
             const latest = db.query<{ seq: number | null }, [string, string]>("SELECT MAX(seq) AS seq FROM turn_ledger_speech WHERE user = ? AND turn = ?").get(user, turn);
@@ -2617,17 +2619,14 @@ export class TurnLedgerStore {
         // Cast/story record unreadable for a turn with no store row: keep what outline/pieces gave.
       }
 
-      // Check `engine` owed condition: staged or promised anything, OR a part of the reply was written by anyone other than a person speaking as themselves.
+      // Check `offstage` / clock movement first so `owesEngine` can gate on actual world movement too.
       const u = this.d.store.user(user);
       const changes = u.turn(turn) === null ? [] : u.changes(turn);
       const stagedAnything = changes.some((c) => c.lane === "engine" && c.applied);
+      const touchedPromise = changes.some((c) => c.op === "place.promise" && c.applied);
       const promises = (this.d.readPromises ?? ((uu, cc, tt) => promisesOfTurn(this.d.store, uu, cc, tt)))(user, chat, turn);
       const promisedAnything = promises.length > 0;
-      const writers: (AgentRef | null)[] = existingParts.length > 0 ? existingParts.map((p) => parseJson<AgentRef | null>(p.by_ref, null)) : [release.by];
-      const writtenByOtherThanPerson = writers.some((by) => !isPersonSpeakingAsSelf(by));
-      const owesEngine = stagedAnything || promisedAnything || writtenByOtherThanPerson;
 
-      // Check `offstage` owed condition: the turn's clock moved AND life off stage (`offscreen.on`) is on.
       let clockMoved = false;
       if (u.turn(turn) !== null) {
         try {
@@ -2637,6 +2636,16 @@ export class TurnLedgerStore {
         }
       }
       const owesOffstage = clockMoved && offscreenOn;
+
+      // Check `engine` owed condition: staged engine writes, time passed, Promises made/touched,
+      // or explicit engine/GM/Clerk cues (spots, beat hours, trials, GM/Clerk stretches/speech).
+      // Quiet pure-dialogue or ruling turns with zero world movement do not needlessly wake `@clerk`.
+      const hasEngineActivity =
+        pieces.some((p) => p.definition === "gm" || p.definition === "co-gm" || p.key === "gm" || p.key === "clerk") ||
+        speeches.some((s) => s.to === "gm" || s.to === "clerk" || s.from === "gm" || s.from === "clerk") ||
+        (this.d.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind IN ('spot:table', 'spot:beat', 'hour')").get(user, turn)?.n ?? 0) > 0 ||
+        (this.d.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM trial WHERE user = ? AND turn = ?").get(user, turn)?.n ?? 0) > 0;
+      const owesEngine = stagedAnything || touchedPromise || promisedAnything || clockMoved || hasEngineActivity;
 
       // Build the owed list per 4.56 (b); a pure `ruling` turn that changed nothing in the story,
       // cast, or world owes no post-reply work (`workflows/ruling.md`).
@@ -2727,17 +2736,52 @@ export class TurnLedgerStore {
     return [...out];
   }
 
-  /** Extracts person keys from `perceive` tool arguments (handles `who`, `perceptions`, `landed`, `table`). */
-  #perceivePeople(args: Record<string, unknown>): string[] {
+  /** Extracts and resolves canonical person/ensemble keys (`character:<id>`, `ensemble:<key>`) from `perceive` tool arguments. */
+  #perceivePeople(user: string, chat: string | undefined, turn: string | undefined, args: Record<string, unknown>): string[] {
     const people = new Set<string>();
+    const u = chat !== undefined ? this.d.store.user(user) : null;
+    const hasChat = u !== null && chat !== undefined && u.chat(chat) !== null;
+    const chats = hasChat && chat !== undefined ? chatLine(u, chat) : [];
+    const chars = hasChat ? charactersOf(this.d.store.db, user, chats) : [];
+    const atTurn = hasChat && turn !== undefined && u.turn(turn)?.chat === chat ? turn : null;
+
     const add = (raw: unknown): void => {
+      if (Array.isArray(raw)) {
+        for (const entry of raw) add(entry);
+        return;
+      }
       if (typeof raw !== "string") return;
       const clean = raw.trim().replace(/^@/, "");
       if (clean === "") return;
-      if (clean.startsWith("character:") || clean.startsWith("ensemble:")) people.add(clean);
-      else people.add(`character:${clean}`);
+      if (clean.startsWith("ensemble:")) {
+        people.add(clean);
+        if (hasChat && chat !== undefined) {
+          const group = groupAt(this.d.store, user, chat, atTurn, clean.slice("ensemble:".length));
+          if (group !== null) people.add(`ensemble:${group.key}`);
+        }
+        return;
+      }
+      const bare = clean.startsWith("character:") ? clean.slice("character:".length) : clean;
+      if (hasChat) {
+        const byPerson = chars.find((c) => c.person === bare || c.id === bare);
+        const found = byPerson ?? findCharacter(this.d.store.db, user, chats, bare);
+        if (found !== null) {
+          people.add(`character:${found.id}`);
+          return;
+        }
+        if (!clean.startsWith("character:") && chat !== undefined) {
+          const group = groupAt(this.d.store, user, chat, atTurn, bare);
+          if (group !== null) {
+            people.add(`ensemble:${group.key}`);
+            return;
+          }
+        }
+      }
+      people.add(clean.startsWith("character:") ? clean : `character:${bare}`);
     };
     add(args.who);
+    add(args.person);
+    add(args.people);
     for (const key of ["perceptions", "landed", "items"]) {
       const list = args[key];
       if (Array.isArray(list)) {

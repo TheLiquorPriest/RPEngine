@@ -114,6 +114,8 @@ export interface FolderAsk {
   request: TurnRequest;
   /** The ids of the entries the lore map named in the Author's briefing, as the map writes them. */
   loreMap: readonly string[];
+  /** Rendered lore-map text when `request.briefing` omits `lore-map` (standing folder leads). */
+  loreMapText?: string;
   /** The entries that activated for the prompt, in the tag's order: the lore file lists them, reading nothing again. Their texts are not in it: each is written once, in the session's cache, by RPH. */
   lore: readonly FolderLore[];
   /** The scene's list of activated lore in the session's cache (`ACTIVATED-LORE.md`), by its path as agents read it; absent where none was written. */
@@ -188,7 +190,7 @@ export async function writeTurnFolder(d: FolderDeps, ask: FolderAsk): Promise<st
     if (result.status !== "written") throw new Error(`The turn's file ${name} could not be written (${result.status}).`);
     return result.path;
   };
-  const loreMap = ask.request.briefing.find((b) => b.name === "lore-map")?.text;
+  const loreMap = ask.request.briefing.find((b) => b.name === "lore-map")?.text ?? ask.loreMapText;
   const failed = new Set<string>();
   let cast: readonly CastFolder[] = [];
   try {

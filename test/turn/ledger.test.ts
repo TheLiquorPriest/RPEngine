@@ -322,7 +322,9 @@ describe("turn ledger end-to-end rig turn (4.56 (a), (b), (e))", () => {
 describe("closing owed items, lifecycle states, and reopening on swipe (4.56 (c), (d))", () => {
   test("a stopped/failed piece closes nothing; a later turn's clean owed piece closes items, settling the turn; swiping that later turn reopens them", async () => {
     const b = await openTurnBed({
+      global: "offscreen:\n  on: false\n",
       answers: [
+        { pieces: [{ call: "tool_use", args: { name: "world_apply", args: { operations: [{ op: "pass_time", minutes: 10, source: "prose" }] } }, id: "wa-t1-clock" }] },
         replying("Wren opens the ledger book."),
         replying("Wren writes the evening entry."),
         replying("Wren closes the ledger book instead."),
@@ -330,7 +332,8 @@ describe("closing owed items, lifecycle states, and reopening on swipe (4.56 (c)
     });
     beds.push(b);
 
-    // Play Turn 1.
+    // Play Turn 1 with a staged engine change so story, cast, and engine are all owed.
+    await playsWorld(b, world());
     b.host.send(CHAT, "I ask Wren to open the ledger.");
     const gen1 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     const turn1 = await settledTurn(b, gen1.generationId!);
@@ -859,4 +862,51 @@ describe("ledger route size bound for a 50-piece turn (4.56 (e))", () => {
     expect(l4.state).toBe("replied");
     expect(b.turns.ledger.untoldOwedLanes(USER, CHAT, t4.id)).toEqual(expect.arrayContaining(["keeper", "clerk"]));
   });
+});
+
+describe("Patch 3.2.2.4.03 regressions: owesEngine gating, operation:save clobber, and #perceivePeople name resolution", () => {
+  test("quiet Author/Narrator turn with zero world movement does NOT owe engine; operation:save does not overwrite done; perceive by name closes landed:character:<id>", async () => {
+    const b = await openTurnBed({
+      answers: [replying("The lantern swings gently in the harbor breeze.")],
+      global: "offscreen:\n  on: false\n",
+    });
+    beds.push(b);
+    await playsWorld(b, world());
+
+    // 1. Quiet Author turn with zero engine writes, zero clock movement, zero promises -> engine NOT owed!
+    b.host.send(CHAT, "I listen to the gulls.");
+    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    const turn = await settledTurn(b, gen.generationId!);
+    const ledQuiet = await b.turns.ledger.read(USER, CHAT, turn.id);
+    expect(ledQuiet.owed.map((o) => o.item)).toContain("story");
+    expect(ledQuiet.owed.map((o) => o.item)).toContain("cast");
+    expect(ledQuiet.owed.map((o) => o.item)).not.toContain("engine");
+
+    // 2. Completed stretch piece (`done`) MUST NOT be overwritten to `failed`/`stopped` by a later `operation: "save"` event on the same `(run, agent)`.
+    const scope = { user: USER, chat: CHAT, session: b.turns.runs.ofTurn(USER, turn.id)[0]!.session, turn: turn.id };
+    const cwRef: AgentRef = { id: "cw-stretch-1", definition: "co-writer", key: "co-writer" };
+    b.turns.ledger.record({ seq: 1, at: 1_000, run: "run-save-test", scope, agent: cwRef, event: { kind: "agent_started", definition: "co-writer", connection: "c", model: "m", session: "s", given: [], operation: "stretch" } });
+    b.turns.ledger.record({ seq: 2, at: 1_100, run: "run-save-test", scope, agent: cwRef, event: { kind: "agent_ended", status: "done", usage: { calls: 1, input: 100, cacheRead: 0, cacheWrite: 0, output: 50 } } });
+    // Now emit `operation: "save"` (`save-before-compaction`) failing/stopping on the same `(run, agent)`!
+    b.turns.ledger.record({ seq: 3, at: 1_200, run: "run-save-test", scope, agent: cwRef, event: { kind: "agent_started", definition: "co-writer", connection: "c", model: "m", session: "s", given: [], operation: "save" } });
+    b.turns.ledger.record({ seq: 4, at: 1_300, run: "run-save-test", scope, agent: cwRef, event: { kind: "agent_ended", status: "failed", usage: { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } } });
+    await b.turns.ledger.settled();
+    const afterSave = await b.turns.ledger.read(USER, CHAT, turn.id);
+    const cwPiece = afterSave.pieces.find((p) => p.run === "run-save-test" && p.agent === "cw-stretch-1");
+    expect(cwPiece?.state).toBe("done");
+
+    // 3. `perceive` tool call naming a character by display name ("Wren Hale") resolves to `character:<id>` and closes `landed:character:<id>`!
+    const { addCharacter } = await import("../../src/cast/record");
+    const wren = await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Wren Hale", Date.now()), "adding Wren Hale");
+    await b.app.writes.run((db) => {
+      db.run("INSERT OR IGNORE INTO turn_ledger_owed (user, turn, chat, item, lane, person, created) VALUES (?, ?, ?, ?, 'keeper', ?, 1)", [USER, turn.id, CHAT, `landed:character:${wren.id}`, `character:${wren.id}`]);
+    });
+    const keeperRef: AgentRef = { id: "keeper-perc-1", definition: "keeper", key: "keeper" };
+    b.turns.ledger.record({ seq: 5, at: 2_000, run: "run-perc", scope, agent: keeperRef, event: { kind: "agent_started", definition: "keeper", connection: "c", model: "m", session: "s", given: [], for: "owed", operation: "stretch" } });
+    b.turns.ledger.record({ seq: 6, at: 2_010, run: "run-perc", scope, agent: keeperRef, event: { kind: "tool_started", callId: "p-1", tool: "perceive", args: { who: "Wren Hale", text: "Saw the lantern sway." } } });
+    b.turns.ledger.record({ seq: 7, at: 2_020, run: "run-perc", scope, agent: keeperRef, event: { kind: "tool_ended", callId: "p-1", tool: "perceive", result: { content: [{ type: "text", text: "Recorded." }] }, clean: true, endedRun: false, ms: 10 } });
+    await b.turns.ledger.settled();
+    const afterPerc = await b.turns.ledger.read(USER, CHAT, turn.id);
+    expect(afterPerc.owed.find((o) => o.item === `landed:character:${wren.id}`)?.status).toBe("closed");
+  }, 15_000);
 });

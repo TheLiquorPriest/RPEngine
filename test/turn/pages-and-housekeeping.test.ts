@@ -758,4 +758,77 @@ describe("4. End-to-end rig: ledger route without trace, piece trace on demand, 
       expect(s.handTokens).toBe(0);
     }
   }, 60_000);
+
+  test("Patch 3.2.2.4.03 regression: per-turn afterUpdate on a crossed-over chat with tree_carried preserves post-update open-scene piece/scene items while letting go of pre-update and closed-scene turns", async () => {
+    let step = 0;
+    const answerer: Answer = (req: RecordedRequest) => {
+      const sys = req.messages.find((m) => m.role === "system")?.content ?? "";
+      const sysText = typeof sys === "string" ? sys : "";
+      if (req.tools.some((t) => t.name === "self_read") || (sysText.includes("character") && !req.tools.some((t) => t.name === "story_record"))) {
+        return { pieces: [{ text: "I watch the harbor buoy." }] };
+      }
+      step += 1;
+      if (step === 1 || step === 3) {
+        return {
+          pieces: [
+            { text: "<intent>Wake Wren.</intent>" },
+            { call: "say", args: { to: "@character:Wren Hale", text: "Report on the buoy.", wait: true } },
+          ],
+        };
+      }
+      return {
+        pieces: [
+          { text: "<intent>Reply.</intent>" },
+          { text: "<reply>Wren reports the buoy is steady.</reply>" },
+        ],
+      };
+    };
+
+    const b = await openTurnBed({
+      contextWindow: 200_000,
+      off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
+      answers: Array.from({ length: 12 }, () => answerer),
+    });
+    beds.push(b);
+
+    const wren = await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Wren Hale", Date.now()), "seeding Wren");
+    // Turn 1 (pre-update).
+    b.host.send(CHAT, "First check.");
+    const g1 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(g1.error).toBeNull();
+    const t1 = await settledTurn(b, g1.generationId!);
+
+    // Record a `tree_carried` crossing timestamp AFTER Turn 1 and BEFORE Turn 2!
+    const updateAt = Date.now() + 1;
+    await b.app.writes.run((db) => {
+      db.run(
+        "INSERT OR REPLACE INTO tree_carried (user, level, scope_key, key_json, value_json, at) VALUES (?, 'chat', ?, '\"legacy\"', 'true', ?)",
+        [USER, CHAT, updateAt],
+      );
+      // Ensure Turn 1's `turn_run.received` is strictly before `updateAt`.
+      db.run("UPDATE turn_run SET received = ? WHERE user = ? AND turn = ?", [updateAt - 10_000, USER, t1.id]);
+    }, "seeding tree_carried crossing row");
+
+    // Turn 2 (post-update) opens a new post-update scene (`sc-post`)!
+    b.host.send(CHAT, "Second check in the new scene.");
+    const g2 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(g2.error).toBeNull();
+    const t2 = await settledTurn(b, g2.generationId!);
+    await b.app.writes.run((db) => {
+      db.run("UPDATE turn_run SET received = ? WHERE user = ? AND turn = ?", [updateAt + 10_000, USER, t2.id]);
+      b.turns.store.user(USER).record({ kind: "turn", turn: t2.id }, [
+        { lane: "story", op: "story.write", value: { part: "scene", item: "sc-post", value: { title: "Post-update Harbor", who: ["Wren Hale"] } }, by: "keeper" },
+      ]);
+    }, "marking post-update open scene on Turn 2");
+
+    // Preview housekeeping: Wren MUST clear pre-update Turn 1 (`piece:<t1>`) while PRESERVING post-update open-scene Turn 2 (`piece:<t2>` / `scene:sc-post`)!
+    const preview = await b.page<HousekeepingPreviewReply>("GET", `/api/v1/chats/${CHAT}/sessions/housekeeping`);
+    expect(preview.status).toBe(200);
+    const wrenPlan = preview.body.sessions.find((s) => s.key === `character:${wren.id}`);
+    expect(wrenPlan).toBeDefined();
+    expect(wrenPlan!.handPieces).toContain(`piece:${t1.id}`);
+    expect(wrenPlan!.handPieces).not.toContain(`piece:${t2.id}`);
+    expect(wrenPlan!.handItems.some((n) => n.startsWith(`piece:${t2.id}`))).toBe(false);
+    expect(wrenPlan!.handItems).not.toContain("scene:sc-post");
+  }, 30_000);
 });

@@ -95,7 +95,7 @@ async function installPartWriterCompany(b: TurnBed): Promise<void> {
 
   await writeFolderAgent(
     "prose",
-    ['description: "Folder Narrator for 4.59 tests."', 'tier: "head"', 'lane: "prose"', "standing: false", "enabled: true"],
+    ['description: "Folder Narrator for 4.59 tests."', 'tier: "staff"', 'lane: "prose"', "standing: false", "enabled: true"],
     [
       "reads:",
       '  "*": "off"',
@@ -770,4 +770,106 @@ describe("Narrator secret rules across every writer of the telling (4.59 (e)/(f)
     },
     20_000,
   );
+});
+
+describe("Patch 3.2.2.4.03 regression: reply:part on delegated editor", () => {
+  test("bare reply:part resolves the active draft part's beats, tables, hours, told text, and cast voices for delegated editor without stealing beats from later parts", async () => {
+    let step = 0;
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      global: "turn:\n  lead: storyteller\nreply:\n  releaseParts: true\n",
+      answers: routeAnswers((req) => {
+        const text = reqText(req);
+        if (text.includes("You are the folder Narrator.")) {
+          return words("Part one draft: Bram checks the storm latch by the pier.");
+        }
+        step += 1;
+        if (step === 1) {
+          return calls(
+            {
+              call: "cast_update",
+              args: {
+                operations: [
+                  { op: "cast", who: "Bram", as: "principal", person: "p-bram" },
+                  { op: "base", who: "Bram", lines: "Clipped harbor cadence, blunt consonants." },
+                ],
+              },
+              id: "ed-cu-1",
+            },
+            {
+              call: "window",
+              args: {
+                make: {
+                  name: "outline",
+                  life: "turn",
+                  parts: [
+                    { name: "b01", text: "told\n@character:Bram inspects the brass latch." },
+                    { name: "b02", text: "campfire\n@character:Bram argues at play/pier." },
+                  ],
+                },
+              },
+              id: "ed-out",
+            },
+            {
+              call: "window",
+              args: { make: { name: "sandbox", life: "turn", parts: [{ name: "b01", text: "20:15, low tide, foghorn sounding." }] } },
+              id: "ed-hours",
+            },
+            {
+              call: "window",
+              args: { make: { name: "told", life: "turn", parts: [{ name: "b01", text: "Bram wiped salt spray off the latch." }] } },
+              id: "ed-told",
+            },
+            {
+              call: "window",
+              args: { make: { name: "play/pier", life: "turn", parts: [{ name: "exchange", text: "Bram: Keep the bowline dry." }] } },
+              id: "ed-table",
+            },
+          );
+        }
+        if (step === 2) {
+          return call("write_reply", { part: "p1", beats: ["b01"], brief: "Draft part one." }, "ed-wr-1");
+        }
+        if (step === 3) {
+          return call("reply_release", {}, "ed-rr-1");
+        }
+        return words("Done.");
+      }),
+    });
+    await playsWorld(b, world());
+    await installPartWriterCompany(b);
+
+    b.host.send(CHAT, "I step onto the stone landing.");
+    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(gen.error).toBeNull();
+    const turn = await settledTurn(b, gen.generationId!);
+
+    // Simulate a delegated `editor` requesting bare `reply:part` (no `<part>` argument and no `moment.reply`).
+    const scope = { user: USER, chat: CHAT, session: sessionOf(b, turn.id), turn: turn.id };
+    const editorGiven = await b.turns.given(
+      scope,
+      { id: "editor-1", definition: "editor" },
+      ["reply:part"],
+      { task: "Review the current draft part." },
+    );
+    const editorPart = editorGiven.find((g) => g.ref === "reply:part")?.text ?? "";
+    expect(editorPart).toContain("## What the part p1 stands on");
+    expect(editorPart).toContain("### b01 (told)");
+    expect(editorPart).toContain("20:15, low tide, foghorn sounding.");
+    expect(editorPart).toContain("Bram wiped salt spray off the latch.");
+    expect(editorPart).toContain("### How Bram speaks");
+    expect(editorPart).toContain("Clipped harbor cadence, blunt consonants.");
+
+    // Delegated `editor` read MUST NOT have stolen `b02` from a subsequent `write_reply` part `p2`!
+    const { renderReplyPart } = await import("../../src/turn/part-view");
+    const p2Rendered = await renderReplyPart(
+      { store: b.turns.store, files: b.turns.files, ledger: b.turns.ledger, windows: () => b.turns.harness.windows, log: b.app.log },
+      scope,
+      { id: "prose-2", definition: "prose" },
+      "p2",
+      { task: "Write p2.", reply: { part: "p2" }, preview: true },
+    );
+    expect(p2Rendered).toContain("### b02 (campfire)");
+    expect(p2Rendered).not.toContain("### b01");
+  }, 20_000);
 });

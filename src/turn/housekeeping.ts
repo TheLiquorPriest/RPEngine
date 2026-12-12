@@ -120,12 +120,13 @@ export function updateTimestampOf(turns: Turns, user: string, chat: string): num
 }
 
 /** Reads the open scene id and the set of turn ids belonging to the open scene (for person housekeeping by hand). */
-function currentSceneContext(turns: Turns, user: string, chat: string): { sceneId: string | null; openSceneTurns: Set<string>; preUpdateTurns: Set<string>; updateAt: number | null } {
+function currentSceneContext(turns: Turns, user: string, chat: string): { sceneId: string | null; openSceneOpened: string | null; openSceneIsPreUpdate: boolean; openSceneTurns: Set<string>; preUpdateTurns: Set<string>; updateAt: number | null } {
   const u = turns.store.user(user);
   const updateAt = updateTimestampOf(turns, user, chat);
   const preUpdateTurns = new Set<string>();
   const openSceneTurns = new Set<string>();
   let sceneId: string | null = null;
+  let openSceneOpened: string | null = null;
 
   if (u.chat(chat) !== null) {
     try {
@@ -133,6 +134,7 @@ function currentSceneContext(turns: Turns, user: string, chat: string): { sceneI
       const current = story.current("scene");
       if (current !== null && current.closedBy === null) {
         sceneId = current.id;
+        openSceneOpened = current.opened ?? null;
         // Turns from the scene's opening turn onward on the chat's path belong to the open scene.
         const pathTurns = u.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
         const openAt = current.opened !== null ? pathTurns.indexOf(current.opened) : -1;
@@ -160,11 +162,17 @@ function currentSceneContext(turns: Turns, user: string, chat: string): { sceneI
     }
   }
 
-  return { sceneId, openSceneTurns, preUpdateTurns, updateAt };
+  const openSceneIsPreUpdate =
+    sceneId !== null &&
+    (openSceneOpened !== null
+      ? preUpdateTurns.has(openSceneOpened)
+      : openSceneTurns.size > 0 && [...openSceneTurns].every((t) => preUpdateTurns.has(t)));
+
+  return { sceneId, openSceneOpened, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns, updateAt };
 }
 
 /** Whether a held item is a standing window or identity block that by-hand housekeeping keeps whole. */
-function isKeptStandingItem(item: HeldWindowItem, role: StandingRole, openSceneId: string | null, openSceneTurns: ReadonlySet<string>, preUpdateTurns: ReadonlySet<string>, afterUpdate: boolean): boolean {
+function isKeptStandingItem(item: HeldWindowItem, role: StandingRole, openSceneId: string | null, openSceneIsPreUpdate: boolean, openSceneTurns: ReadonlySet<string>, preUpdateTurns: ReadonlySet<string>): boolean {
   if (item.state !== "carried") return false;
   const name = item.name;
   // Standing windows always stay for both heads and people.
@@ -172,16 +180,16 @@ function isKeptStandingItem(item: HeldWindowItem, role: StandingRole, openSceneI
   if (role === "person") {
     // Who the person is (their cast self/members view and opening prompt slices) always stays.
     if (name.startsWith("given:cast:self") || name.startsWith("given:cast:members") || name.startsWith("prompt:")) return true;
-    // Open scene pieces stay UNLESS we are clearing pre-update pieces after an update.
+    // Open scene items stay unless that specific scene or turn predates the update (`preUpdateTurns`).
     if (name.startsWith("scene:")) {
       const sid = name.slice("scene:".length);
-      if (openSceneId !== null && sid === openSceneId && !afterUpdate) return true;
+      if (openSceneId !== null && sid === openSceneId && !openSceneIsPreUpdate) return true;
       return false;
     }
     if (name.startsWith("piece:")) {
       const turnId = name.slice("piece:".length).split("#")[0] ?? "";
-      if (afterUpdate && preUpdateTurns.has(turnId)) return false;
-      if (!afterUpdate && openSceneTurns.has(turnId)) return true;
+      if (preUpdateTurns.has(turnId)) return false;
+      if (openSceneTurns.has(turnId)) return true;
       return false;
     }
     return false;
@@ -192,9 +200,9 @@ function isKeptStandingItem(item: HeldWindowItem, role: StandingRole, openSceneI
 }
 
 /** Whether a held item is an earlier piece/call/briefing that by-hand housekeeping should let go. */
-function isLetGoCandidate(item: HeldWindowItem, role: StandingRole, openSceneId: string | null, openSceneTurns: ReadonlySet<string>, preUpdateTurns: ReadonlySet<string>, afterUpdate: boolean): boolean {
+function isLetGoCandidate(item: HeldWindowItem, role: StandingRole, openSceneId: string | null, openSceneIsPreUpdate: boolean, openSceneTurns: ReadonlySet<string>, preUpdateTurns: ReadonlySet<string>): boolean {
   if (item.state !== "carried") return false;
-  if (isKeptStandingItem(item, role, openSceneId, openSceneTurns, preUpdateTurns, afterUpdate)) return false;
+  if (isKeptStandingItem(item, role, openSceneId, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns)) return false;
   const name = item.name;
   if (name.startsWith("piece:") || name.startsWith("scene:") || name.startsWith("call:") || name.startsWith("briefing:") || name.startsWith("lore:") || name.startsWith("given:")) {
     return true;
@@ -218,7 +226,6 @@ function earlierPiecesOf(
   role: StandingRole,
   openSceneTurns: ReadonlySet<string>,
   preUpdateTurns: ReadonlySet<string>,
-  afterUpdate: boolean,
   lastHandAt?: number,
 ): string[] {
   const seen = new Set<string>();
@@ -226,11 +233,8 @@ function earlierPiecesOf(
   const addTurn = (turnId: string): void => {
     if (turnId === "" || seen.has(turnId)) return;
     if (role === "person") {
-      if (afterUpdate) {
-        if (!preUpdateTurns.has(turnId)) return;
-      } else if (openSceneTurns.has(turnId)) {
-        return;
-      }
+      // Per-turn check: keep post-update open-scene turns; let go of pre-update turns and closed-scene turns.
+      if (!preUpdateTurns.has(turnId) && openSceneTurns.has(turnId)) return;
     }
     seen.add(turnId);
     out.push(`piece:${turnId}`);
@@ -371,25 +375,32 @@ function planHandForSession(
   role: StandingRole,
   held: StandingWindowView | undefined,
   ctx: ReturnType<typeof currentSceneContext>,
-  afterUpdate: boolean,
 ): {
   handItems: { name: string; tokens: number }[];
   keepItems: string[];
   handPieces: string[];
   handTokens: number;
   handMode: "let_go" | "handoff" | "none";
+  hasPreUpdate: boolean;
 } {
   const items = held?.items ?? [];
   const toLetGo: { name: string; tokens: number }[] = [];
   const toKeep: string[] = [];
   for (const item of items) {
-    if (isKeptStandingItem(item, role, ctx.sceneId, ctx.openSceneTurns, ctx.preUpdateTurns, afterUpdate)) {
+    if (isKeptStandingItem(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.openSceneTurns, ctx.preUpdateTurns)) {
       toKeep.push(item.name);
-    } else if (isLetGoCandidate(item, role, ctx.sceneId, ctx.openSceneTurns, ctx.preUpdateTurns, afterUpdate)) {
+    } else if (isLetGoCandidate(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.openSceneTurns, ctx.preUpdateTurns)) {
       toLetGo.push({ name: item.name, tokens: item.tokens });
     }
   }
-  const earlierPieces = earlierPiecesOf(turns, user, chat, view, role, ctx.openSceneTurns, ctx.preUpdateTurns, afterUpdate, held?.lastHandAt);
+  const earlierPieces = earlierPiecesOf(turns, user, chat, view, role, ctx.openSceneTurns, ctx.preUpdateTurns, held?.lastHandAt);
+  const hasPreUpdate =
+    toLetGo.some((i) => {
+      if (i.name.startsWith("piece:")) return ctx.preUpdateTurns.has(i.name.slice("piece:".length).split("#")[0] ?? "");
+      if (i.name.startsWith("scene:")) return ctx.sceneId !== null && i.name.slice("scene:".length) === ctx.sceneId && ctx.openSceneIsPreUpdate;
+      return false;
+    }) ||
+    earlierPieces.some((p) => ctx.preUpdateTurns.has(p.startsWith("piece:") ? p.slice("piece:".length).split("#")[0] ?? "" : p));
   const hasExplicitPieceItem = toLetGo.some((i) => i.name.startsWith("piece:") || i.name.startsWith("scene:"));
   const letGoTokens = toLetGo.reduce((sum, i) => sum + i.tokens, 0);
 
@@ -400,6 +411,7 @@ function planHandForSession(
       handPieces: earlierPieces,
       handTokens: letGoTokens,
       handMode: "let_go",
+      hasPreUpdate,
     };
   }
   if (earlierPieces.length > 0 || toLetGo.length > 0) {
@@ -413,9 +425,10 @@ function planHandForSession(
       handPieces: earlierPieces,
       handTokens: Math.max(letGoTokens, totalTokens),
       handMode: "handoff",
+      hasPreUpdate,
     };
   }
-  return { handItems: [], keepItems: toKeep, handPieces: [], handTokens: 0, handMode: "none" };
+  return { handItems: [], keepItems: toKeep, handPieces: [], handTokens: 0, handMode: "none", hasPreUpdate: false };
 }
 
 /** Executes by-hand housekeeping on ONE standing session (zero model calls). */
@@ -479,14 +492,15 @@ export async function previewHousekeeping(turns: Turns, user: string, chat: stri
   const standing = await turns.harness.sessions.standing(user, chat);
   const namer = new ChatSessionNamer(turns.store, user, chat);
   const ctx = currentSceneContext(turns, user, chat);
-  const afterUpdate = ctx.preUpdateTurns.size > 0;
+  let afterUpdate = false;
 
   const entries = await Promise.all(
     standing.map(async (view) => {
       const name = namer.resolve(view);
       const held = await turns.harness.sessions.holding(user, chat, view.key).catch(() => undefined);
       const tokens = standingTokens(held, view);
-      const plan = planHandForSession(turns, user, chat, view, name.role, held, ctx, afterUpdate);
+      const plan = planHandForSession(turns, user, chat, view, name.role, held, ctx);
+      if (plan.hasPreUpdate) afterUpdate = true;
       const largest = (held?.items ?? [])
         .filter((it) => it.state === "carried")
         .slice(0, 3)
@@ -536,7 +550,6 @@ export async function runHousekeeping(turns: Turns, user: string, chat: string, 
   const standing = await turns.harness.sessions.standing(user, chat);
   const namer = new ChatSessionNamer(turns.store, user, chat);
   const ctx = currentSceneContext(turns, user, chat);
-  const afterUpdate = ctx.preUpdateTurns.size > 0;
 
   // Gather holding + ordering: people first (largest first), then heads, Author last.
   const ordered = await Promise.all(
@@ -556,11 +569,13 @@ export async function runHousekeeping(turns: Turns, user: string, chat: string, 
 
   const totalTokens = ordered.reduce((sum, s) => sum + s.tokens, 0);
   const results: HousekeepingResult["results"] = [];
+  let afterUpdate = false;
 
   for (const { view, name, held } of ordered) {
+    const plan = planHandForSession(turns, user, chat, view, name.role, held, ctx);
+    if (plan.hasPreUpdate) afterUpdate = true;
     if (how === "hand") {
-      const plan = planHandForSession(turns, user, chat, view, name.role, held, ctx, afterUpdate);
-      const done = await executeHandOnSession(turns, user, chat, view, name.role, plan, afterUpdate);
+      const done = await executeHandOnSession(turns, user, chat, view, name.role, plan, plan.hasPreUpdate);
       results.push({
         key: view.key,
         displayName: name.displayName,
@@ -604,13 +619,12 @@ export async function tidyOneSession(
   const { view, resolved } = await resolveStandingSession(turns, user, chat, sessionRef);
   const held = await turns.harness.sessions.holding(user, chat, view.key).catch(() => undefined);
   const ctx = currentSceneContext(turns, user, chat);
-  const afterUpdate = ctx.preUpdateTurns.size > 0;
   const tokens = standingTokens(held, view);
   const largest = (held?.items ?? [])
     .filter((it) => it.state === "carried")
     .slice(0, 5)
     .map((it) => ({ name: it.name, what: it.what, tokens: it.tokens }));
-  const plan = planHandForSession(turns, user, chat, view, resolved.role, held, ctx, afterUpdate);
+  const plan = planHandForSession(turns, user, chat, view, resolved.role, held, ctx);
 
   if (options.preview) {
     return {
@@ -629,7 +643,7 @@ export async function tidyOneSession(
   }
 
   if (options.how === "hand") {
-    const done = await executeHandOnSession(turns, user, chat, view, resolved.role, plan, afterUpdate);
+    const done = await executeHandOnSession(turns, user, chat, view, resolved.role, plan, plan.hasPreUpdate);
     return {
       preview: false as const,
       how: "hand" as const,

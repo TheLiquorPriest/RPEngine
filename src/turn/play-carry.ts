@@ -16,6 +16,7 @@ import { charactersOf, chatLine } from "../cast/record";
 import { type Fields, type GuidanceFiles, Lines, textOf, toolText } from "../iface/texts";
 import { isRecord } from "../shared/json";
 import { bySomeone, type ChangeRow, type Store } from "../store";
+import type { TreeFiles } from "../tree";
 import type { Writes } from "./kv";
 import type { TurnLedgerStore } from "./ledger";
 import type { Runs } from "./runs";
@@ -42,6 +43,7 @@ export interface PlayCarryDeps {
   runs: Runs;
   ledger: TurnLedgerStore;
   files: GuidanceFiles;
+  treeFiles?: Pick<TreeFiles, "places" | "find" | "read" | "write">;
   windows(): Pick<WindowsApi, "carry">;
   sessions(): Pick<SessionsApi, "releasePoint" | "stretches" | "beginAt">;
 }
@@ -107,15 +109,130 @@ function promisesOwedAgain(preReply: readonly ChangeRow[], postReply: readonly C
   return out;
 }
 
-/** Counts distinct top-level carried `play/<name>` tables (counting a table's nested knots/asides with their table). */
+/** Counts distinct top-level carried `play/<name>` or `campfire` tables (counting nested knots/asides with their table). */
 function countTables(carriedWindows: readonly string[]): number {
   const tables = new Set<string>();
   for (const w of carriedWindows) {
+    if (w === "campfire" || w.startsWith("campfire/")) {
+      tables.add("campfire");
+      continue;
+    }
     if (!w.startsWith("play/")) continue;
     const parts = w.split("/");
     if (parts.length >= 2 && parts[1] !== "") tables.add(`${parts[0]}/${parts[1]}`);
   }
   return tables.size;
+}
+
+type RawWindowLine = Record<string, unknown> & {
+  n: number;
+  at: number;
+  turn?: string;
+};
+
+function parseJsonlLines(text: string): RawWindowLine[] {
+  const out: RawWindowLine[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    if (trimmed === "") continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (isRecord(parsed) && typeof parsed.n === "number" && typeof parsed.at === "number") {
+        out.push(parsed as RawWindowLine);
+      }
+    } catch {
+      // Skip malformed lines.
+    }
+  }
+  return out;
+}
+
+/**
+ * Carries pre-reply lines of chat-stored `life: "scene"` windows (e.g. `campfire` or `play/*`
+ * tables with `life: "scene"`) written during `fromScope.turn` onto `toScope.turn`, leaving
+ * `fromScope.turn`'s own lines intact so swiping back still reads them cleanly.
+ */
+async function carrySceneWindows(
+  treeFiles: Pick<TreeFiles, "places" | "find" | "read" | "write">,
+  fromScope: Scope & { turn: string },
+  toScope: Scope & { turn: string },
+  cutoff: number | null,
+  alreadyCarried: ReadonlySet<string>,
+): Promise<string[]> {
+  const [fromPlaces, toPlaces] = await Promise.all([
+    treeFiles.places(fromScope).catch(() => undefined),
+    treeFiles.places(toScope).catch(() => undefined),
+  ]);
+  const roots: { fromBase: string; toBase: string }[] = [];
+  if (fromPlaces?.session !== undefined && toPlaces?.session !== undefined) {
+    roots.push({ fromBase: `${fromPlaces.session}windows/`, toBase: `${toPlaces.session}windows/` });
+  }
+  if (fromPlaces?.windows !== undefined && toPlaces?.windows !== undefined && fromPlaces.windows !== `${fromPlaces.session}windows/`) {
+    roots.push({ fromBase: fromPlaces.windows, toBase: toPlaces.windows });
+  }
+  if (roots.length === 0) return [];
+
+  const carried: string[] = [];
+  const seen = new Set<string>(alreadyCarried);
+  const fileNames = ["record.jsonl", "versions.jsonl", "said.jsonl"] as const;
+
+  for (const { fromBase, toBase } of roots) {
+    const found = await treeFiles.find(fromScope, { by: "glob", pattern: "**/record.jsonl", path: fromBase, limit: 256 }).catch(() => undefined);
+    if (found?.status !== "found") continue;
+
+    for (const hit of found.hits) {
+      if (!hit.path.startsWith(fromBase) || !hit.path.endsWith("/record.jsonl")) continue;
+      const name = hit.path.slice(fromBase.length, -"/record.jsonl".length);
+      if (name === "" || name === "reply" || seen.has(name)) continue;
+
+      const fromFolder = `${fromBase}${name}/`;
+      const toFolder = `${toBase}${name}/`;
+      const sameFolder = fromFolder === toFolder;
+      const fromReads = await Promise.all(fileNames.map((f) => treeFiles.read(fromScope, `${fromFolder}${f}`).catch(() => undefined)));
+      const fromParsed = fromReads.map((r) => (r?.status === "read" ? parseJsonlLines(r.text) : []));
+      const records = fromParsed[0]!;
+      const isSceneWindow = records.some((line) => line.op === "made" && line.life === "scene");
+      if (!isSceneWindow) continue;
+
+      const toParsed = sameFolder
+        ? fromParsed
+        : (await Promise.all(fileNames.map((f) => treeFiles.read(toScope, `${toFolder}${f}`).catch(() => undefined)))).map((r) =>
+            r?.status === "read" ? parseJsonlLines(r.text) : [],
+          );
+      if (toParsed.flat().some((line) => line.turn === toScope.turn)) continue;
+
+      const matching: { fileIdx: number; line: RawWindowLine }[] = [];
+      let maxN = 0;
+      for (const line of toParsed.flat()) {
+        if (line.n > maxN) maxN = line.n;
+      }
+      for (let fileIdx = 0; fileIdx < fromParsed.length; fileIdx += 1) {
+        for (const line of fromParsed[fileIdx]!) {
+          if (line.turn === fromScope.turn && (cutoff === null || line.at <= cutoff)) {
+            matching.push({ fileIdx, line });
+          }
+        }
+      }
+      if (matching.length === 0) continue;
+
+      matching.sort((a, b) => a.line.n - b.line.n);
+      const appended: RawWindowLine[][] = [[], [], []];
+      let nextN = maxN + 1;
+      for (const item of matching) {
+        appended[item.fileIdx]!.push({ ...item.line, n: nextN++, turn: toScope.turn });
+      }
+
+      for (let fileIdx = 0; fileIdx < fileNames.length; fileIdx += 1) {
+        if (appended[fileIdx]!.length === 0) continue;
+        const combined = [...toParsed[fileIdx]!, ...appended[fileIdx]!];
+        const text = `${combined.map((line) => JSON.stringify(line)).join("\n")}\n`;
+        await treeFiles.write(toScope, `${toFolder}${fileNames[fileIdx]!}`, { op: "write", text }, "harness");
+      }
+      seen.add(name);
+      carried.push(name);
+    }
+  }
+  return carried;
 }
 
 function answerText(lines: Lines, name: string, fields: Fields, fallback: string): string {
@@ -221,6 +338,21 @@ export async function playCarryTools(deps: PlayCarryDeps): Promise<HostTool[]> {
         deps.ledger.turnReleasedAt(user, fromTurn),
         deps.sessions().stretches(user, chat, fromTurn),
       ]);
+
+      // Guard: an earlier-build / pre-patch turn with no pre-reply release watermark cannot safely
+      // separate pre-reply play from post-reply writes (or carry standing stretches); refuse cleanly
+      // so the Author runs the turn Afresh (`workflows/swipe.md`).
+      if (release === undefined && (watermark === null || stretches.length > 0)) {
+        return errResult(
+          answerText(
+            lines,
+            "play_carry_no_watermark",
+            { from: fromTurn },
+            "Nothing was carried: the earlier attempt predates a pre-reply release watermark and cannot separate its play from post-reply writes. Run this turn afresh instead.",
+          ),
+        );
+      }
+
       const releasedAt = release?.at ?? watermark?.at ?? ledgerReleasedAt;
 
       const fromChanges = u.changes(fromTurn);
@@ -230,10 +362,6 @@ export async function playCarryTools(deps: PlayCarryDeps): Promise<HostTool[]> {
       } else if (releasedAt !== null) {
         for (const c of fromChanges) {
           if (c.job === null && c.created <= releasedAt && c.ord > maxPreReplyOrd) maxPreReplyOrd = c.ord;
-        }
-      } else {
-        for (const c of fromChanges) {
-          if (c.job === null && c.ord > maxPreReplyOrd) maxPreReplyOrd = c.ord;
         }
       }
 
@@ -254,9 +382,14 @@ export async function playCarryTools(deps: PlayCarryDeps): Promise<HostTool[]> {
         }
       }
 
-      // 1. Carry turn-owned shared windows (`outline`, `play/*`, `sandbox`, `told`; never `reply`) as of reply release.
+      // 1. Carry turn-owned shared windows (`outline`, `play/*`, `sandbox`, `told`; never `reply`) as of reply release,
+      // plus any `life: "scene"` (`campfire` / scene-life table) windows written before reply release in `fromTurn`.
       const windowResult = await deps.windows().carry(fromScope, toScope, { asOf: "release" });
-      const carriedWindows = windowResult.carried;
+      const carriedSceneWindows =
+        deps.treeFiles !== undefined
+          ? await carrySceneWindows(deps.treeFiles, fromScope, toScope, releasedAt, new Set(windowResult.carried))
+          : [];
+      const carriedWindows = [...windowResult.carried, ...carriedSceneWindows];
 
       // Guard: earlier attempt played nothing before its reply.
       if (preReplyChanges.length === 0 && carriedWindows.length === 0 && carrySessionKeys.length === 0) {
@@ -280,7 +413,7 @@ export async function playCarryTools(deps: PlayCarryDeps): Promise<HostTool[]> {
       }
 
       // 4. Record carry on ledger and copy pre-reply spots & beat hours.
-      const carriedTableNames = carriedWindows.filter((w) => w.startsWith("play/"));
+      const carriedTableNames = carriedWindows.filter((w) => w.startsWith("play/") || w === "campfire" || w.startsWith("campfire/"));
       await deps.ledger.recordPlayCarry(user, toTurn, fromTurn, carriedTableNames);
 
       const owedAgainNames = promisesOwedAgain(preReplyChanges, postReplyChanges);
