@@ -6,16 +6,10 @@ sizes:
   compactAtWorkTokens: 200000
 
 as:
-  # An ad-hoc helper or fork of a head's own: receives its instructions, what was attached, and its brief alone.
-  helper:
-    given:
-      "*": "off"
-  job-helper:
-    given:
-      "*": "off"
-  fork:
-    given:
-      "*": "off"
+  # Scenario sections for an ad-hoc helper or fork of a lane head (`4.01-definitions.md`, section 4).
+  helper: {}
+  job-helper: {}
+  fork: {}
 
 for:
   # Housekeeping now (from the Sessions page or Author's `session`): the session receives its size

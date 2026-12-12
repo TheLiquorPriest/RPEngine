@@ -20,6 +20,10 @@ as:
   session:
     given:
       "*": "off"
+  # Ad-hoc helper receives its instructions, what was attached, and its brief alone.
+  helper:
+    given:
+      "*": "off"
 
 for:
   # Post-reply work owed to the Keeper lane (`company-jobs.md` `owed_story`).

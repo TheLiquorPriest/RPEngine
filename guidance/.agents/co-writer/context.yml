@@ -22,6 +22,10 @@ as:
   session:
     prompt:
       system-prompt: "on"
+  # Ad-hoc helper receives its instructions, what was attached, and its brief alone.
+  helper:
+    given:
+      "*": "off"
 
 for:
   # Helper looking into the lore (`co-writer/lore.md`): receives only the lore map and the question.
