@@ -456,7 +456,15 @@ export function turnOps(deps: TurnRoutesDeps) {
       }
     }
     const runs = byRun(records);
-    const within = readFrom(r.turn, runs, run, turnRuns.find((each) => each.traceRun !== null)?.traceRun ?? undefined, from);
+    let within: (record: TraceRecord) => boolean;
+    if (run !== undefined && traceMode !== "all") {
+      const matched = turnRuns.find((tr) => tr.traceRun === run || tr.id === run);
+      if (matched === undefined && !runs.has(run)) throw new RouteError(404, `Turn ${r.turn} has no run ${run}.`);
+      const targetRun = matched?.traceRun ?? run;
+      within = (record) => record.run === targetRun && record.seq >= from;
+    } else {
+      within = readFrom(r.turn, runs, run, turnRuns.find((each) => each.traceRun !== null)?.traceRun ?? undefined, from);
+    }
     // What went to the chat is the reply's: a Settle now run writes nothing there.
     const said = turns.runs.reply(user, r.turn) ?? r;
     const weighed = await weighedUnder(user, folders);

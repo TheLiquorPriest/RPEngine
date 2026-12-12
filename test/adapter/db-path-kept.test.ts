@@ -132,10 +132,17 @@ test("warm path reuses cached LvStep instances across unrelated PRAGMA data_vers
   expect(afterUnrelated?.[0]).toBe(first?.[0]);
   expect(afterUnrelated?.[1]).toBe(first?.[1]);
 
-  // Editing content + revision on m2 reloads m2 (including its new revision) while keeping m1's cached step.
+  // A revision-only mutation (e.g. name change bumping revision without changing content or byte lengths) reloads that step immediately.
+  db.run("UPDATE messages SET name = 'Renamed', revision = revision + 1 WHERE id = 'm1'");
+  const afterRevisionOnly = await reader.path("chat-a");
+  expect(afterRevisionOnly?.[0]?.revision).toBe(4);
+  expect(afterRevisionOnly?.[0]).not.toBe(first?.[0]);
+  expect(afterRevisionOnly?.[1]).toEqual(first?.[1]);
+
+  // Editing content + revision on m2 reloads m2 (including its new revision) while keeping m1's updated step.
   db.run("UPDATE messages SET content = ?, swipes = ?, revision = 5 WHERE id = 'm2'", "Updated.", json(["Hi there.", "Updated."]));
   const afterEdit = await reader.path("chat-a");
-  expect(afterEdit?.[0]).toEqual(first?.[0]);
+  expect(afterEdit?.[0]?.revision).toBe(4);
   expect(afterEdit?.[1]?.revision).toBe(5);
   expect(afterEdit?.[1]?.shown.hash).not.toBe(first?.[1]?.shown.hash);
 });

@@ -489,13 +489,22 @@ describe("a turn's runs, its folder, and the world", () => {
       expect(fullRecordsSpy).not.toHaveBeenCalled();
       expect(keptRuns.every((run) => typeof run === "string" && run.length > 0)).toBe(true);
 
-      // 3. `trace=none` skips trace loading completely.
+      // 3. `trace=none` skips trace loading completely, validates `run` against the turn's runs, and returns 404 on an unknown run.
       keptRuns.length = 0;
       const noneDetail = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn.id}?trace=none`);
       expect(noneDetail.status).toBe(200);
       expect(noneDetail.body.trace).toEqual([]);
       expect(keptRuns).toEqual([]);
       expect(fullRecordsSpy).not.toHaveBeenCalled();
+
+      const validRunId = noneDetail.body.runs[0]?.run ?? noneDetail.body.runs[0]?.id;
+      expect(validRunId).toBeDefined();
+      const noneWithRun = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn.id}?trace=none&run=${encodeURIComponent(validRunId!)}`);
+      expect(noneWithRun.status).toBe(200);
+      expect(noneWithRun.body.trace).toEqual([]);
+
+      const noneMissingRun = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn.id}?trace=none&run=missing`);
+      expect(noneMissingRun.status).toBe(404);
     } finally {
       keptSpy.mockRestore();
       fullRecordsSpy.mockRestore();

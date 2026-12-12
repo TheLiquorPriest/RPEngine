@@ -2,6 +2,24 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.4.05 (patch of "Drogo", alpha), 12 Dec 2026
+
+Carries RPH 1.2.2.4.14, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
+
+**Added**
+
+- **Reader controls and low default reader effort:** shipped `tools.readerMinTokens` (2,500 tokens), `tools.readerInTasks` (`false`), `tools.readerInlineTokens` (32,000 tokens), `tools.readerMaxCalls` (6), `tools.readersAtOnce` (3), and `tools.readersPerStretch` (8) alongside low default reader effort, so short answers return directly without starting a reader, task helpers read in their own disposable window, readers up to 32,000 tokens answer in one tool-less call, and concurrent readers queue cleanly.
+- **The `mend` purpose for character and supporting-group sessions:** added a `mend` purpose so standing character and supporting-group sessions can receive targeted repair passes without falling back to general settings.
+- **`MemoryHigh` systemd soft memory bound:** emitted `MemoryHigh` at 80% of `MemoryMax` in RPE's generated systemd service unit so Linux reclaims memory smoothly before hitting the hard limit.
+
+**Mended**
+
+- **Chunked run traces and throttled Play/Live polling:** chunked stored run traces into 128-record pages and throttled Play and Live trace polling (with lightweight `trace=line` and `trace=none` turn reads) so long multi-agent turns no longer stall RPE's event loop or re-fetch full turn traces on reconnect.
+- **Sub-agent seat eviction and byte-capped file and reader caches:** evicted finished sub-agents from seat memory immediately and byte-capped file and reader caches so long sessions keep memory bounded.
+- **Direct worker-pool grep matching and enqueue-based timeouts:** ran pool `file_find` matching directly without nested regex worker round-trips and started worker-pool timeouts at enqueue so queued jobs cannot linger silently.
+- **Off-main-thread cast and chat-range reads with cached historical folds:** offloaded cast, interface, and chat-range reads off RPE's main thread, cached costly settled historical folds, and sped up warm Lumiverse path checks without missing revision updates.
+- **Pre-first-call abort classification:** classified external aborts that arrive before an agent's first model call as stopped rather than empty model failures.
+
 ## 3.2.2.4.04 (patch of "Drogo", alpha), 12 Dec 2026
 
 Carries RPH 1.2.2.4.13, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).

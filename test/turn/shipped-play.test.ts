@@ -1657,7 +1657,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     const b = await bed({
       contextWindow: AUTHOR_WINDOW,
       allRules: true,
-      global: "offscreen:\n  on: false\n",
+      global: "offscreen:\n  on: false\ntools:\n  readerMinTokens: 0\n  readerInlineTokens: 6000\n",
       answers: routeAnswers((req): Answer => {
         const text = reqText(req);
         if (text.includes("You are handed a question and the texts it is about.")) {
@@ -2276,7 +2276,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     const b = await bed({
       contextWindow: AUTHOR_WINDOW,
       allRules: true,
-      global: "offscreen:\n  on: false\n",
+      global: "offscreen:\n  on: false\ntools:\n  readerMinTokens: 0\n",
       answers: routeAnswers((req): Answer => {
         const text = reqText(req);
 
@@ -2584,4 +2584,78 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
 
     expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
   }), 35_000);
+
+  test("4.05 #14: shipped reader defaults short-circuit small question reads inline with zero reader sub-agents spawned", () => runWithBed(async (bed) => {
+    let authorStep = 0;
+    let keeperStep = 0;
+    let readerCalls = 0;
+    let keeperReadResult: { tool: string; error: boolean; text: string } | undefined;
+
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      allRules: true,
+      global: "offscreen:\n  on: false\n",
+      answers: routeAnswers((req): Answer => {
+        const text = reqText(req);
+        if (text.includes("You are a reader. You answer one question from the texts you are handed")) {
+          readerCalls += 1;
+          return words("Reader should not have been spawned for a small answer.");
+        }
+        if (text.includes("You are the keeper:")) {
+          keeperStep += 1;
+          if (keeperStep === 1) {
+            return call(
+              "story_query",
+              { part: "beat", question: "What happened to the harbor lantern?" },
+              "t14-small-story-q",
+            );
+          }
+          if (keeperStep === 2) {
+            keeperReadResult = toolResultsOf(req).find((r) => r.tool === "story_query");
+            return words("Keeper read the short story beat directly without spawning a reader.");
+          }
+          return words("Keeper recorded the turn.");
+        }
+        if (text.includes("You are the narrator of this chat:")) {
+          return words("The brass harbor lantern glows steadily above the stone breakwater.");
+        }
+        if (text.includes("You are the Clerk:")) return words("Clerk reconciled the turn.");
+
+        authorStep += 1;
+        if (authorStep === 1) {
+          return {
+            pieces: [
+              { text: "<intent>Check the short beat record under shipped reader defaults.</intent>\nWorkflow: scene." },
+              { call: "workflow", args: { name: "scene" }, id: "t14-wf" },
+              { call: "say", args: { to: "@keeper", text: "Check what happened to the harbor lantern.", wait: true }, id: "t14-say-keeper" },
+            ],
+          };
+        }
+        if (authorStep === 2) {
+          return call("write_reply", { part: "p1", brief: "Write the harbor lantern glowing above the breakwater." }, "t14-wr");
+        }
+        if (authorStep === 3) {
+          return call("reply_release", {}, "t14-rel");
+        }
+        return words("Turn closed.");
+      }, 32),
+    });
+    await playsWorld(b, world());
+
+    // Seed one short story beat well under the shipped `tools.readerMinTokens: 2500` threshold.
+    b.host.send(CHAT, "Check the harbor lantern.");
+    const gSeed = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(gSeed.error).toBeNull();
+    const tLive = await settledTurn(b, gSeed.generationId!);
+
+    // Zero reader sub-agents spawned; keeper received the short story_query result directly inline.
+    expect(readerCalls).toBe(0);
+    expect(keeperReadResult?.error).toBe(false);
+    expect(keeperReadResult?.text).not.toContain("read what you asked about");
+    const detail = await b.page<{ trace: { event: { kind: string; operation?: string } }[] }>("GET", `/api/v1/chats/${CHAT}/turns/${tLive.id}`);
+    expect(detail.status).toBe(200);
+    const readerStarts = detail.body.trace.filter((rec) => rec.event.kind === "agent_started" && rec.event.operation === "reader");
+    expect(readerStarts).toHaveLength(0);
+    expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
+  }), 30_000);
 });
