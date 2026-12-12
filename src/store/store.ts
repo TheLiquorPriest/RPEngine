@@ -891,20 +891,37 @@ export class Store {
 
   /** Runs `job` on a thread and holds what it gave (`foldAway`). */
   private async foldAwayNow(away: StoreAway, job: FoldJob): Promise<void> {
+    const isStoredNodeJob = "node" in job;
+    const storedBefore = new Set(
+      isStoredNodeJob
+        ? this.db
+            .query<{ key: string }, [string, string]>(
+              `WITH RECURSIVE up(key, prev) AS (
+                 SELECT key, prev FROM path_node WHERE user = ?1 AND key = ?2
+                 UNION ALL SELECT n.key, n.prev FROM path_node n JOIN up ON n.user = ?1 AND n.key = up.prev)
+               SELECT key FROM up`,
+            )
+            .all(job.user, job.node)
+            .map((r) => r.key)
+        : this.db
+            .query<{ key: string }, [string, string]>("SELECT key FROM path_node WHERE user = ?1 AND key IN (SELECT value FROM json_each(?2))")
+            .all(job.user, JSON.stringify(job.nodes.map(([key]) => key)))
+            .map((r) => r.key),
+    );
     const done = await away.run({ path: away.path, ...this.forThreads }, job);
     // What the thread folded came across as objects all new here: frozen a stretch at a time, so holding them (`keep`) walks none.
     await freezeInStretches(done.folds.map((f) => f.folded));
     const prefix = `${job.user}\u0000`;
-    const nodes = [...done.folds.map((f) => f.key.slice(prefix.length)), ...done.held.map(([node]) => node)];
-    const stored = new Set(this.db.query<{ key: string }, [string, string]>("SELECT key FROM path_node WHERE user = ?1 AND key IN (SELECT value FROM json_each(?2))").all(job.user, JSON.stringify(nodes)).map((r) => r.key));
     const here = (chat: string, node: string, mark: string): string | null => {
       const read = mark.startsWith(NODE_MARK) ? mark.slice(NODE_MARK.length) : mark;
       const now = this.markOf(job.user, chat);
       if (read === now) {
-        return mark.startsWith(NODE_MARK) || stored.has(node) ? this.nodeMark(job.user, chat, node, now) : mark;
+        return mark.startsWith(NODE_MARK) || storedBefore.has(node) ? this.nodeMark(job.user, chat, node, now) : mark;
       }
-      // Concurrent writes on a later turn move `fold_mark`, but a stored node untouched since `read` still matches the worker's exact fold.
-      if (!stored.has(node)) return null;
+      // Concurrent writes on a later turn move `fold_mark`, but an already-stored `path_node` job whose node was untouched since `read`
+      // still matches the worker's exact fold. Unstored-path jobs never preserve across a mark advance because `nodesThrough` could not
+      // name the unstored end node if a concurrent write landed before `sync()` inserted it into `path_node`.
+      if (!isStoredNodeJob || !storedBefore.has(node)) return null;
       const since = this.sinceOf(`${job.user}\u0000${chat}`, now);
       if (since === undefined || since === null) return null;
       const readSeq = since.markSeq.get(read);

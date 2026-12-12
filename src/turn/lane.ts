@@ -495,6 +495,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         async castCharacter(scope, plays) {
           return findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays)?.id ?? null;
         },
+        // The ensemble group an agent (or its helper/reader) plays, resolved from the cast along the chat's line.
+        async castGroup(scope, plays) {
+          const turn = scope.turn !== undefined && store.user(scope.user).turn(scope.turn)?.chat === scope.chat ? scope.turn : null;
+          return await store.offThread(() => groupAt(store, scope.user, scope.chat, turn, plays)?.key ?? null);
+        },
         characterCalls,
         carried: (user, loc) => carriedKeysFor(app.db, user, loc),
         writes: app.writes,

@@ -10,7 +10,7 @@ import { WriteQueue } from "../../src/app/database";
 import { barred, FoldAway, type FoldJob, type StoreBrief } from "../../src/store/away";
 import { foldAway } from "../../src/store/away-thread";
 import { STORY_STORE_AREA } from "../../src/story";
-import { engine, goTo, play, POV, testStore, tick } from "./fixtures";
+import { engine, goTo, play, POV, shown, testStore, tick } from "./fixtures";
 
 const folder = mkdtempSync(join(tmpdir(), "rpe-away-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -159,6 +159,62 @@ test("foldAwayNow keeps an untouched historical node across a concurrent write o
     said.length = 0;
     await store.prewarmStates(s.id, turns);
     expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
+
+test("foldAwayNow rejects a stale unstored-path fold when addEarlier and sync land concurrently before the worker resolves", async () => {
+  const file = join(folder, "unstored-path-race.db");
+  let onAway: (() => void) | null = null;
+  let unstoredJobs = 0;
+  let totalJobs = 0;
+  const away = {
+    path: file,
+    run: async (brief: StoreBrief, job: FoldJob) => {
+      totalJobs++;
+      if (!("node" in job)) unstoredJobs++;
+      const done = foldAway({ brief, job }, [STORY_STORE_AREA]);
+      const hook = onAway;
+      onAway = null;
+      hook?.();
+      return done;
+    },
+  };
+  const { store, s, world, revision } = testStore({
+    db: file,
+    away,
+    workerFoldAt: 2,
+    snapshotEvery: 1000,
+    turnStatesKept: 0,
+  });
+  try {
+    s.putWorld(revision, world);
+    s.createChat({ id: "c", revision });
+    const startClock = s.headState("c").state.world.clock;
+    play(s, "c", "m1", "Turn 1.", 1, engine(tick(10)));
+    play(s, "c", "m2", "Turn 2.", 2, engine(tick(10)));
+    const t3 = play(s, "c", "m3", "Turn 3.", 3, engine(tick(10), tick(10), goTo(POV, "cellar")));
+    // Removing `m2` produces an unstored path `[m1, m3]` whose end node is not yet in `path_node`.
+    const altShown = shown(["m1", "Turn 1.", 1], ["m3", "Turn 3.", 3]);
+    const altSeen = altShown.map((m) => ({ id: m.id, user: m.user, hash: m.hash, ...(m.date === undefined ? {} : { date: m.date }) }));
+
+    store.dropCaches();
+    onAway = () => {
+      // Mutate `t3` BEFORE `altShown` is synced into `path_node`, so `nodesThrough(t3.id)` does not include the new `end` node,
+      // then `sync()` inserts that new `end` node into `path_node` before `away.run` resolves.
+      s.addEarlier(t3.id, engine(tick(50)));
+      s.sync("c", altShown);
+      // Clear any cache entry `sync()` left so the retry proves `foldAwayNow` did not keep the stale worker fold.
+      store.dropCaches();
+    };
+
+    const started = await store.afar(() => s.turnStart("c", altSeen, { follows: "m3" }));
+    expect(unstoredJobs).toBe(1);
+    expect(totalJobs).toBe(2);
+    // Expected clock: start + 10 (m1) + 20 (m3 original) + 50 (m3 addEarlier) = start + 80 (never stale start + 30).
+    expect(started.state.world.clock).toBe(startClock + 80);
+    expect(s.headState("c").state.world.clock).toBe(startClock + 80);
   } finally {
     store.close();
   }
