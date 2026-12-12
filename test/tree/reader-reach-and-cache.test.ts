@@ -251,6 +251,19 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
       expect(await s.port.read(scope, linkPath)).toEqual({ status: "missing", path: linkPath });
       await symlink(join(s.files, "RPE-global.yml"), join(s.chatDir, linkPath));
       expect(await s.port.read(scope, linkPath)).toMatchObject({ status: "refused", reason: "link" });
+
+      // `find(by: "list")` caches listings and invalidates cleanly on targeted write or external disk creation.
+      const listed1 = await s.port.find(scope, { by: "list", path: "persistent-workspace/notes", depth: 1, limit: Number.POSITIVE_INFINITY });
+      expect(listed1.status).toBe("found");
+      if (listed1.status === "found") expect(listed1.hits.map((h) => h.path)).toEqual(["persistent-workspace/notes/tide.md"]);
+      expect((await s.port.write(scope, "persistent-workspace/notes/harbor.md", { op: "write", text: "low tide\n" }, writer)).status).toBe("written");
+      const listed2 = await s.port.find(scope, { by: "list", path: "persistent-workspace/notes", depth: 1, limit: Number.POSITIVE_INFINITY });
+      expect(listed2.status).toBe("found");
+      if (listed2.status === "found") expect(listed2.hits.map((h) => h.path)).toEqual(["persistent-workspace/notes/harbor.md", "persistent-workspace/notes/tide.md"]);
+      await writeFile(join(s.chatDir, "persistent-workspace/notes/buoy.md"), "steady\n");
+      const listed3 = await s.port.find(scope, { by: "list", path: "persistent-workspace/notes", depth: 1, limit: Number.POSITIVE_INFINITY });
+      expect(listed3.status).toBe("found");
+      if (listed3.status === "found") expect(listed3.hits.map((h) => h.path)).toEqual(["persistent-workspace/notes/buoy.md", "persistent-workspace/notes/harbor.md", "persistent-workspace/notes/tide.md"]);
     } finally {
       await s.close();
     }

@@ -322,27 +322,69 @@ function statStamp(info: FileInfo | undefined): string | null {
   return `${info.kind}:${info.dev ?? ""}:${info.ino ?? ""}:${info.size}:${info.mtimeMs}`;
 }
 
-/** Maximum entries retained in the per-port file-read cache so long-running servers stay bounded. */
+/** Maximum entries retained in the per-port file-read and list caches so long-running servers stay bounded. */
 const MAX_READ_CACHE = 2_048;
+const MAX_LIST_CACHE = 512;
 
 type CachedRead =
   | { kind: "read"; disk: string; info: FileInfo; result: Extract<FileRead, { status: "read" }> }
   | { kind: "missing"; missingAt: string | null; result: Extract<FileRead, { status: "missing" }> };
 
+interface CachedList {
+  /** Directories (or the nearest missing path) whose existence/mtime govern this listing. */
+  dirs: { disk: string; stamp: string | null }[];
+  /** Non-shipped file entries validated on hit when small, so external in-place size edits stay fresh. */
+  files: { disk: string; stamp: string | null }[];
+  result: Found;
+}
+
+/** Whether `target` equals `ancestor` or sits beneath it on disk. */
+function isAtOrBelow(target: string, ancestor: string): boolean {
+  return target === ancestor || target.startsWith(`${ancestor}${sep}`);
+}
+
 export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   const d = deps.disk ?? hostDisk(deps.env ?? machineEnv({ cwd: deps.files }), { flushFolders: deps.flushFolders ?? false });
   /** What RPE knows of the files it has appended to or read a range of: their hash, size and lines. */
   const running = new RunningFiles(deps.hashStatesKept ?? TREE_DEFAULTS.hashStates, d);
-  /** Self-validating caches invalidated immediately on every tree write, update, or watcher event. */
+  /** Self-validating caches invalidated surgically on tree writes/updates and watcher events. */
   const readCache = new Map<string, CachedRead>();
+  const listCache = new Map<string, CachedList>();
   const settingsCache = new Map<string, { stamps: (string | null)[]; settings: TreeSettings }>();
   let movedCache: { folderStamp: string | null; fileStamps: { path: string; stamp: string | null }[]; moved: Moved } | null = null;
   let cacheGen = 0;
+  const movesFolder = join(deps.files, SHIPPED_FOLDER, MOVES_FOLDER);
   const invalidateCaches = (): void => {
     cacheGen += 1;
     readCache.clear();
+    listCache.clear();
     settingsCache.clear();
     movedCache = null;
+  };
+  /** Invalidates only cache entries that could be affected by a change at `diskPath`, preserving unrelated `@shipped/` and guidance caches across turn/session writes. */
+  const invalidateDiskPath = (diskPath: string): void => {
+    const parent = dirname(diskPath);
+    for (const [k, entry] of readCache) {
+      if (entry.kind === "read") {
+        if (isAtOrBelow(entry.disk, diskPath) || isAtOrBelow(diskPath, entry.disk)) readCache.delete(k);
+      } else if (entry.missingAt !== null) {
+        if (isAtOrBelow(diskPath, entry.missingAt) || isAtOrBelow(entry.missingAt, diskPath)) readCache.delete(k);
+      }
+    }
+    for (const [k, entry] of listCache) {
+      if (
+        entry.dirs.some((dir) => isAtOrBelow(diskPath, dir.disk) || isAtOrBelow(dir.disk, diskPath) || dir.disk === parent) ||
+        entry.files.some((f) => isAtOrBelow(f.disk, diskPath) || isAtOrBelow(diskPath, f.disk))
+      ) {
+        listCache.delete(k);
+      }
+    }
+    if (diskPath.endsWith(`${sep}${GLOBAL_CONFIG}`) || diskPath.endsWith(`${sep}${CHAT_CONFIG}`) || diskPath.endsWith(`${sep}${CHARACTER_CONFIG}`)) {
+      settingsCache.clear();
+    }
+    if (isAtOrBelow(diskPath, movesFolder)) {
+      movedCache = null;
+    }
   };
   const rememberRead = (gen: number, key: string, entry: CachedRead): void => {
     if (cacheGen !== gen) return;
@@ -351,6 +393,14 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       if (oldest !== undefined) readCache.delete(oldest);
     }
     readCache.set(key, entry);
+  };
+  const rememberList = (gen: number, key: string, entry: CachedList): void => {
+    if (cacheGen !== gen) return;
+    if (listCache.size >= MAX_LIST_CACHE) {
+      const oldest = listCache.keys().next().value;
+      if (oldest !== undefined) listCache.delete(oldest);
+    }
+    listCache.set(key, entry);
   };
   const locKeyOf = (loc: ChatLocation): string => `${loc.character ?? ""}\0${loc.chat ?? ""}\0${loc.jobs === true ? "1" : "0"}`;
   async function cachedMovedTable(): Promise<Moved> {
@@ -523,13 +573,29 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   }
 
   async function find(scope: Scope | UserScope, query: FileQuery): Promise<Found | Refused> {
+    const gen = cacheGen;
     const loc = location(scope);
+    const limit = query.limit ?? (await cachedTreeSettings(loc)).findLimit;
+    const listCacheKey =
+      query.by === "list"
+        ? `${namesChat(scope) ? "c" : "u"}\0${locKeyOf(loc)}\0${query.path ?? ""}\0${query.depth ?? 1}\0${limit}`
+        : undefined;
+    if (listCacheKey !== undefined) {
+      const cached = listCache.get(listCacheKey);
+      if (cached !== undefined) {
+        const dirStamps = await Promise.all(cached.dirs.map(async (dir) => statStamp(await d.info(dir.disk).catch(() => undefined))));
+        const dirsOk = dirStamps.every((s, i) => s === cached.dirs[i]?.stamp);
+        if (dirsOk) {
+          if (cached.files.length === 0) return cached.result;
+          const fileStamps = await Promise.all(cached.files.map(async (f) => statStamp(await d.info(f.disk).catch(() => undefined))));
+          if (fileStamps.every((s, i) => s === cached.files[i]?.stamp)) return cached.result;
+        }
+        listCache.delete(listCacheKey);
+      }
+    }
     const lookup = await lookupIn(scope, loc, query.path ?? "");
     if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, undefined);
     const at = lookup.at;
-    // A find that names no limit gives at most the user's setting; one that names a limit gets that many, `Infinity` every hit. The port can't tell an agent's find from RPE's or RPH's own, which list a turn's folder or a chat's sessions whole, and RPH holds a limit an agent names to the user's `tools.perCall` before it asks.
-    const settings = await cachedTreeSettings(loc);
-    const limit = query.limit ?? settings.findLimit;
     const hits: FileHit[] = [];
     if (limit <= 0) return { status: "found", hits };
     // One hit past the limit is looked for, so that a find stopped at its limit knows that more were there and says so.
@@ -542,23 +608,45 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     const root = at.level === "chat" && at.rest.length === 0;
     if (at.is === "none" || at.disk === null) {
       // A chat's folder not made yet still shows where the other levels are mounted.
-      if (!root || query.by !== "list") return found(hits);
+      if (!root || query.by !== "list") {
+        const empty = found(hits);
+        if (listCacheKey !== undefined) {
+          const missDisk = at.disk === null ? null : (at.missingAt ?? at.disk);
+          rememberList(gen, listCacheKey, { dirs: missDisk === null ? [] : [{ disk: missDisk, stamp: null }], files: [], result: empty });
+        }
+        return empty;
+      }
     }
 
     if (query.by === "list") {
+      const walkedDirs: { disk: string; stamp: string | null }[] = [];
+      const walkedFiles: { disk: string; stamp: string | null }[] = [];
+      const trackFiles = at.level !== "shipped";
       if (at.is === "file" && at.disk !== null) {
-        const size = at.size ?? (await d.info(at.disk))?.size;
-        return found(size === undefined ? [] : [fileHit(at.level, at.rest, size)]);
+        const info = at.info ?? (await d.info(at.disk));
+        const size = at.size ?? info?.size;
+        const res = found(size === undefined ? [] : [fileHit(at.level, at.rest, size)]);
+        if (listCacheKey !== undefined) {
+          rememberList(gen, listCacheKey, { dirs: [{ disk: at.disk, stamp: statStamp(info) }], files: [], result: res });
+        }
+        return res;
       }
       if (at.is === "folder" && at.disk !== null) {
-        for await (const e of walk(loc, at.level, at.rest, at.disk, query.depth ?? 1, d)) {
+        const depth = query.depth ?? 1;
+        walkedDirs.push({ disk: at.disk, stamp: statStamp(at.info ?? (await d.info(at.disk).catch(() => undefined))) });
+        for await (const e of walk(loc, at.level, at.rest, at.disk, depth, d)) {
           if (hits.length >= room) break;
           if (e.folder) {
+            if (depth > 1) walkedDirs.push({ disk: e.disk, stamp: statStamp(await d.info(e.disk).catch(() => undefined)) });
             hits.push({ path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf(at.level, e.rest) });
             continue;
           }
-          const size = e.bytes ?? (await d.info(e.disk))?.size;
-          if (size !== undefined) hits.push(fileHit(at.level, e.rest, size));
+          const info = e.bytes === undefined || (trackFiles && walkedFiles.length < 16) ? await d.info(e.disk).catch(() => undefined) : undefined;
+          const size = e.bytes ?? info?.size;
+          if (size !== undefined) {
+            hits.push(fileHit(at.level, e.rest, size));
+            if (trackFiles && walkedFiles.length <= 16) walkedFiles.push({ disk: e.disk, stamp: statStamp(info) });
+          }
         }
       }
       // The root shows where the other levels are mounted.
@@ -566,8 +654,13 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         for (const level of ["shipped", "global", "character"] as const) hits.push({ path: MOUNTS[level], type: "folder", level, kind: "yours" });
         hits.sort((a, b) => byPath({ name: a.path, folder: a.type === "folder" }, { name: b.path, folder: b.type === "folder" }));
       }
-      return found(hits);
+      const res = found(hits);
+      if (listCacheKey !== undefined && !root && (!trackFiles || walkedFiles.length <= 16)) {
+        rememberList(gen, listCacheKey, { dirs: walkedDirs, files: trackFiles ? walkedFiles : [], result: res });
+      }
+      return res;
     }
+    const settings = await cachedTreeSettings(loc);
     if (at.disk === null) return found(hits);
     const within = { ...at, disk: at.disk };
 
@@ -784,7 +877,11 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     return d.watch(
       mapped.map((m) => ({ path: m.disk, recursive: m.recursive, ...(m.exclude !== undefined ? { exclude: m.exclude } : {}) })),
       (change) => {
-        invalidateCaches();
+        if (change.kind === "paths") {
+          for (const p of change.paths) invalidateDiskPath(p);
+        } else {
+          invalidateCaches();
+        }
         told = told
           .then(async () => {
             if (change.kind !== "paths") return onChange(change);
@@ -925,7 +1022,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
           const inOwnCache = writerPlaces?.own !== undefined && again.at.path.startsWith(`${writerPlaces.own}${OWN_CACHE}`);
           const recorded = by !== "harness" && by !== "owner" && run !== undefined && namesChat(run) && run.turn !== undefined && !inOwnCache;
           const { result, oldBytes, afterBytes } = await apply(d, { ...again.at, disk: again.at.disk }, op, running, recorded);
-          if (result.status === "written") invalidateCaches();
+          if (result.status === "written") invalidateDiskPath(again.at.disk);
           if (result.status === "written" && again.at.level === "chat" && run !== undefined && namesChat(run)) {
             await deps.chats.grew(run.user, run.chat, areaOf(again.at.rest), result.bytes - before);
             await wroteAt(loc, again.at.rest);
@@ -971,7 +1068,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
           const before = again.at.size ?? 0;
           const { result } = await apply(d, { ...again.at, disk: again.at.disk }, { op: "write", text: change(old) }, running, false);
           if (result.status !== "written") throw new Error(`${again.at.path} could not be changed (${result.reason}).`);
-          invalidateCaches();
+          invalidateDiskPath(again.at.disk);
           await deps.chats.grew(scope.user, scope.chat, areaOf(again.at.rest), result.bytes - before);
           await wroteAt(loc, again.at.rest);
           return result;
