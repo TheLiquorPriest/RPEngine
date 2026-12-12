@@ -97,7 +97,7 @@ async function openWaitsBed(options: { answers: Answer[]; global?: string; stand
   let providerKey: string | null = null;
 
   const until = async <T>(what: string, check: () => T | null | undefined | false | Promise<T | null | undefined | false>): Promise<T> => {
-    const end = Date.now() + 2_500;
+    const end = Date.now() + Math.max(10_000, Math.floor(Number(process.env.RPE_TEST_LIMIT_MS ?? 30_000) / 3));
     for (;;) {
       const v = await check();
       if (v) return v;

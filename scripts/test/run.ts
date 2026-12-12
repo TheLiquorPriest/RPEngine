@@ -88,9 +88,10 @@ function exec(label: string, cmd: readonly string[], options: { quiet?: boolean;
 const bun = process.execPath;
 const tsc = join(ROOT, "node_modules/.bin/tsc");
 
-/** The tests in one `bun test` process; each file is told the per-test limit Bun is given, as the gate tells it (`RPE_TEST_LIMIT_MS`). */
+/** The tests in one `bun test` process; each file is told the per-test limit Bun is given, as the gate tells it (`RPE_TEST_LIMIT_MS`), leaving half the cores for worker threads and child processes. */
 function bunTest(label: string, files: readonly string[], extra: readonly string[], env: Record<string, string> = {}): Promise<Done> {
-  return exec(label, [bun, "test", "--parallel", `--timeout=${TIMEOUT_MS}`, `--timings=${TIMINGS}`, ...extra, ...files.map((f) => `./${f}`)], { env: { RPE_TEST_LIMIT_MS: String(TIMEOUT_MS), ...env } });
+  const workers = Math.max(1, Math.floor(availableParallelism() / 2));
+  return exec(label, [bun, "test", `--parallel=${workers}`, `--timeout=${TIMEOUT_MS}`, `--timings=${TIMINGS}`, ...extra, ...files.map((f) => `./${f}`)], { env: { RPE_TEST_LIMIT_MS: String(TIMEOUT_MS), ...env } });
 }
 
 /** Both typechecks and the generated files: the static half of `--check` and of the release gate. */

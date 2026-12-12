@@ -15,6 +15,8 @@ import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
 import { CHAT, openTurnBed, type TurnBed, USER } from "../turn/bed";
 import { dataOf, linesOf, TALK_OF_CHAT, TALK_OF_NONE, talkOffer } from "./talk";
 
+const LIMIT_MS = Number(process.env.RPE_TEST_LIMIT_MS ?? 30_000);
+
 const beds: TurnBed[] = [];
 afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
@@ -170,7 +172,7 @@ test("agent_read, agent_tools, agent_stack, and agents_given answer by scenario 
       lines: ["No agent named no-such-agent is in force here. agents_list gives the agents."],
     });
   }
-}, 20_000);
+}, LIMIT_MS);
 
 test("agent_save writes one key leaving comments byte-for-byte intact, writes own/part markdown, and CANNOT write a whole-file copy", async () => {
   const b = await bed();

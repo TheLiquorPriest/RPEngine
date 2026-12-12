@@ -183,7 +183,8 @@ export interface Typecheck {
 /** Runs `root`'s own typecheck (`bun run typecheck`), keeping what it says. */
 export async function typecheckOf(root: string): Promise<Typecheck> {
   const started = performance.now();
-  const child = Bun.spawn([process.execPath, "run", "typecheck"], { cwd: root, env: { ...process.env, PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter) }, stdout: "pipe", stderr: "pipe" });
+  const { FORCE_COLOR: _forceColor, ...baseEnv } = process.env;
+  const child = Bun.spawn([process.execPath, "run", "typecheck"], { cwd: root, env: { ...baseEnv, NO_COLOR: "1", PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter) }, stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return { ok: code === 0, ms: performance.now() - started, out: `${out}\n${err}`.trim() };
 }
@@ -285,7 +286,7 @@ async function runFile(root: string, file: string, o: RunOptions): Promise<FileR
     return { file, ok: false, passed: 0, failed: [], error: `it never finished: it was still running after ${o.limitMs / 1000} s, so it was stopped`, ms: performance.now() - started, left: leftIn(tmp), skipped: [] };
   }
   const [out, err, code] = done;
-  const text = `${out}\n${err}`;
+  const text = Bun.stripANSI(`${out}\n${err}`);
   // Bun writes no report for a file that broke before its tests: the console says what happened.
   const cases = existsSync(report) ? readReport(readFileSync(report, "utf8")) : null;
   const counted = /^ (\d+) pass$/m.exec(text);

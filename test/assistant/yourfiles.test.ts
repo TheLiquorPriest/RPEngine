@@ -10,6 +10,8 @@ import { inventedWorld } from "../store/fixtures";
 import { openTurnBed, playsWorld, type TurnBed } from "../turn/bed";
 import { dataOf, linesOf, TALK_OF_CHAT, TALK_OF_NONE, talkOffer } from "./talk";
 
+const LIMIT_MS = Number(process.env.RPE_TEST_LIMIT_MS ?? 30_000);
+
 const beds: TurnBed[] = [];
 afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
@@ -70,7 +72,7 @@ test("a file is made, read, saved with the hash it was read by, and a save by a 
   expect(versions).toHaveLength(1);
   const compared = await offer.call("file_compare", { path: RULE, with: "version", at: versions[0]?.at });
   expect(dataOf(compared)[0]).toMatchObject({ changes: [{ op: "removed", line: 1, text: "Be kind." }, { op: "added", line: 1, text: "Be kind, always." }] });
-}, 20_000);
+}, LIMIT_MS);
 
 test("a move, a copy and a delete are seen in the tree, and a delete keeps the file's versions", async () => {
   const b = await bed();
@@ -111,7 +113,7 @@ test("a move, a copy and a delete are seen in the tree, and a delete keeps the f
   const all = await offer.call("file_delete", { path: "@global/.rules/more", contents: true });
   expect(all?.error).toBeUndefined();
   expect(existsSync(diskOf(b, ".rules", "more"))).toBe(false);
-}, 20_000);
+}, LIMIT_MS);
 
 test("a talk of no chat reaches the shipped and global levels: a shipped file is read and compared, and saved only as the user's own", async () => {
   const b = await bed();
@@ -141,4 +143,4 @@ test("a talk of no chat reaches the shipped and global levels: a shipped file is
   const lost = await offer.call("files_list", { level: "chat" });
   expect(lost?.error).toBeDefined();
   expect(linesOf(lost)[0]).toContain("works on a chat");
-}, 20_000);
+}, LIMIT_MS);

@@ -96,7 +96,7 @@ export async function versionOf(bun: string, file: string, waitMs: number): Prom
     if (code === 0 && said?.[1] !== undefined) return { build: said[1] };
     if (proc.signalCode !== null) return { failed: `it did not say its build within ${waitMs / 1000} s` };
     // Bun ends what it writes of an error with its own version and the machine's: the error's own line says why.
-    const lines = (err.trim() || out.trim()).split("\n").map((line) => line.trim());
+    const lines = Bun.stripANSI(err.trim() || out.trim()).split("\n").map((line) => line.trim());
     const why = lines.find((line) => /^\w*error:/i.test(line)) ?? lines.at(-1) ?? "";
     return { failed: placedIn(code === 0 ? `it said "${out.trim()}" for its build` : `it exited with ${code}${why === "" ? "" : `: ${why}`}`, folders) };
   } catch (error) {
@@ -160,7 +160,7 @@ export async function startCheck(bun: string, file: string, data: string, waitMs
     if (code === 0) return null;
     if (proc.signalCode !== null) return `it did not finish checking that it starts on this RPE's data within ${waitMs / 1000} s`;
     // The command line writes its refusal first; Bun's own error line says why where it threw.
-    const lines = (err.trim() || out.trim()).split("\n").map((line) => line.trim()).filter((line) => line !== "");
+    const lines = Bun.stripANSI(err.trim() || out.trim()).split("\n").map((line) => line.trim()).filter((line) => line !== "");
     const why = lines.find((line) => /^\w*error:/i.test(line)) ?? lines[0] ?? "";
     return `it does not start on this RPE's data (its check exited with ${code}${why === "" ? "" : `: ${why}`})`;
   } catch (error) {

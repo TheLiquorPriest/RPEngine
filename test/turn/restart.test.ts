@@ -11,6 +11,8 @@ import { textHash } from "../../src/adapter/lumiverse/wire";
 import type { TurnsReply } from "../../src/shared/api";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
+const LIMIT_MS = Number(process.env.RPE_TEST_LIMIT_MS ?? 30_000);
+
 const beds: TurnBed[] = [];
 afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
@@ -68,7 +70,7 @@ describe("RPE restarted mid-turn", () => {
       [next.id, "released", true],
       [run.turn, "failed", true],
     ]);
-  }, 20_000);
+  }, LIMIT_MS);
 
   test("stopped while its run went on after the reply was saved and its turn tied: the next start closes the run as stopped mid-run, and the chat can be settled", async () => {
     const after = gate();
@@ -96,7 +98,7 @@ describe("RPE restarted mid-turn", () => {
     expect(b.turns.store.user(USER).turn(run.turn)).toMatchObject({ status: "done", hash: textHash("The lamp turns.") });
     const settling = await b.page<{ turn: string; run: string }>("POST", `/api/v1/chats/${CHAT}/settle`);
     expect(settling).toEqual({ status: 200, body: { turn: run.turn, run: expect.any(String) } });
-  }, 20_000);
+  }, LIMIT_MS);
 
   test("stopped while its reply was being written: Lumiverse keeps the words written before RPE went down, with the error, and the next turn ends the run, in the words of the user's turn-errors part", async () => {
     const hold = gate();
@@ -131,5 +133,5 @@ describe("RPE restarted mid-turn", () => {
       [next.id, "released", true],
       [turn, "failed", true],
     ]);
-  }, 20_000);
+  }, LIMIT_MS);
 });

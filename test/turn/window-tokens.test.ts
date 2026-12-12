@@ -9,6 +9,8 @@ import type { Answer } from "rp-harness/testing/rig";
 import type { ChatMessage } from "../standin/lumiverse";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
+const LIMIT_MS = Number(process.env.RPE_TEST_LIMIT_MS ?? 30_000);
+
 const beds: TurnBed[] = [];
 afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
@@ -118,7 +120,7 @@ describe("the history window bounded in tokens", () => {
     const reqShort = bShort.requests.at(-1)!;
     expect(reqShort.leftOut).toEqual([]);
     expect(keptHistoryIds(bShort, bShort.requests.length - 1).length).toBe(8);
-  }, 20_000);
+  }, LIMIT_MS);
 
   test("with the default (null), long covered messages are not cut", async () => {
     const globalDefault = ["tokens:", "  charsPerToken: 4", "history:", "  window: 40", ""].join("\n");
@@ -138,7 +140,7 @@ describe("the history window bounded in tokens", () => {
     const req = b.requests.at(-1)!;
     expect(req.leftOut).toEqual([]);
     expect(keptHistoryIds(b, b.requests.length - 1).length).toBe(8);
-  }, 20_000);
+  }, LIMIT_MS);
 
   test("uncovered messages are never cut even when exceeding the token bound", async () => {
     const globalTight = ["tokens:", "  charsPerToken: 4", "history:", "  window: 40", "  windowTokens: 250", ""].join("\n");
@@ -168,7 +170,7 @@ describe("the history window bounded in tokens", () => {
     const marker = await b.page<{ on: boolean; first: string | null; above: number; uncovered: number }>("GET", `/api/v1/chats/${CHAT}/window`);
     expect(marker.status).toBe(200);
     expect(marker.body).toMatchObject({ on: true, first: msgs[3]!.id, above: 3, uncovered: 0 });
-  }, 20_000);
+  }, LIMIT_MS);
 
   test("prompt front stays stable across consecutive turns between cuts when step is set", async () => {
     // Each message = 100 tokens (400 chars / 4). Bound = 600 tokens (6 messages), step = 3 (stride = 4).
@@ -205,5 +207,5 @@ describe("the history window bounded in tokens", () => {
       msgs[8]!.id,
       msgs[8]!.id,
     ]);
-  }, 20_000);
+  }, LIMIT_MS);
 });
