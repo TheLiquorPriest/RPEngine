@@ -6,6 +6,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentRef, FileRead, FilesPort, FileWatcher, Layer, Scope } from "rp-harness/contract";
+import { hostDisk, type HostDisk, machineEnv } from "rp-harness/helpers";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { loadGuidance } from "../../src/app/guidance";
 import { migrate, Migrations } from "../../src/app/migrations";
@@ -32,7 +33,7 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
     for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
   });
 
-  async function setup(opts: { castGroup?: (scope: Scope, plays: string) => Promise<string | null> } = {}) {
+  async function setup(opts: { castGroup?: (scope: Scope, plays: string) => Promise<string | null>; unreachedTurns?: (scope: Scope) => Promise<readonly string[]> | readonly string[]; wrapDisk?: (disk: HostDisk) => HostDisk } = {}) {
     const root = await mkdtemp(join(tmpdir(), "rpe-ws2-tree-"));
     dirs.push(root);
     const files = join(root, "files");
@@ -55,13 +56,17 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
     const chats = new TreeChats(db, writes, files);
     const folders = await chats.place(USER, CHAT, { character: { id: "char-ada", name: "Ada" }, chat: { name: "Lantern" } });
     const calls = new CharacterCalls();
+    const baseDisk = hostDisk(machineEnv({ cwd: files }), { flushFolders: false });
+    const disk = opts.wrapDisk !== undefined ? opts.wrapDisk(baseDisk) : baseDisk;
     const port = treeFiles({
       files,
       user: USER,
       chats,
+      disk,
       turnFolder: async (scope: Scope) => (scope.turn === undefined ? null : turnFolderName(1, scope.turn)),
       castCharacter: async (_scope, plays) => (plays === "Ada" ? "c-ada" : plays === "Harlow" ? "c-harlow" : null),
       ...(opts.castGroup !== undefined ? { castGroup: opts.castGroup } : {}),
+      ...(opts.unreachedTurns !== undefined ? { unreachedTurns: opts.unreachedTurns } : {}),
       characterCalls: calls,
       writes,
       now,
@@ -358,5 +363,105 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
     expect(readLog).not.toContain("tools:beta_one");
     expect(readLog).not.toContain("tools:gamma_one");
     expect(readLog).toEqual(["prompts:assistant-answers", "prompts:beta-answers", "tools:beta_shared", "prompts:target-answers", "tools:target_one"]);
+  });
+
+  test("TreeFiles.places marks off-path turn folders in unreached while keeping scope.turn and on-path turn folders reachable", async () => {
+    const activeTurnFolder = turnFolderName(1, "t-active");
+    const droppedTurnFolder = turnFolderName(1, "t-dropped");
+    const s = await setup({
+      unreachedTurns: async (scope) => [
+        `sessions/${scope.session}/turns/${droppedTurnFolder}`,
+        `sessions/st-gm/turns/${droppedTurnFolder}/`,
+        // Even if the callback mistakenly included the active turn folder, TreeFiles must never hide scope.turn itself!
+        `sessions/${scope.session}/turns/${activeTurnFolder}/`,
+      ],
+    });
+    try {
+      const scope: Scope = { user: USER, chat: CHAT, session: "s-1", turn: "t-active" };
+      const gm: AgentRef = { id: "gm-1", definition: "gm" };
+
+      const gmPlaces = await s.port.places(scope, gm);
+      expect(gmPlaces.turn).toBe(`sessions/s-1/turns/${activeTurnFolder}/`);
+      expect(gmPlaces.unreached).toContain(`sessions/s-1/turns/${droppedTurnFolder}/`);
+      expect(gmPlaces.unreached).toContain(`sessions/st-gm/turns/${droppedTurnFolder}/`);
+      expect(gmPlaces.unreached).not.toContain(`sessions/s-1/turns/${activeTurnFolder}/`);
+
+      // Without an agent (forensic HTTP routes), places has no unreached narrowing.
+      const hostPlaces = await s.port.places(scope);
+      expect(hostPlaces.unreached).toBeUndefined();
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("TreeFiles.places caches per-chat sessions/*/turns scans across repeated calls and still picks up newly created off-path turn folders", async () => {
+    const activeTurnFolder = turnFolderName(1, "t-active");
+    const drop1 = turnFolderName(1, "t-drop-one");
+    const drop2 = turnFolderName(1, "t-drop-two");
+    const drop3 = turnFolderName(1, "t-drop-three");
+    const offPath = [drop1];
+    let sessionListCalls = 0;
+
+    const s = await setup({
+      unreachedTurns: () => [...offPath, activeTurnFolder],
+      wrapDisk: (base) => ({
+        ...base,
+        list: async (dir) => {
+          if (dir.includes("/sessions")) sessionListCalls += 1;
+          return await base.list(dir);
+        },
+      }),
+    });
+
+    try {
+      const scope: Scope = { user: USER, chat: CHAT, session: "s-1", turn: "t-active" };
+      const gm: AgentRef = { id: "gm-1", definition: "gm" };
+
+      // Seed an off-path turn across two sessions on disk before the first `places()` call.
+      await put(s.chatDir, `sessions/s-1/turns/${drop1}/queries/probe.md`, "discarded");
+      await put(s.chatDir, `sessions/st-gm/turns/${drop1}/queries/probe.md`, "discarded standing");
+      await put(s.chatDir, `sessions/s-1/turns/${activeTurnFolder}/queries/live.md`, "active");
+
+      // First `places()` performs the one-time scan and resolves both sessions' copies of `drop1` without hiding `activeTurnFolder`.
+      const first = await s.port.places(scope, gm);
+      expect(first.unreached).toContain(`sessions/s-1/turns/${drop1}/`);
+      expect(first.unreached).toContain(`sessions/st-gm/turns/${drop1}/`);
+      expect(first.unreached).not.toContain(`sessions/s-1/turns/${activeTurnFolder}/`);
+      const scansAfterFirst = sessionListCalls;
+      expect(scansAfterFirst).toBeGreaterThan(0);
+
+      // Repeated `places()` calls hit the cache with ZERO additional `sessions/` directory scans!
+      for (let i = 0; i < 10; i += 1) {
+        const again = await s.port.places(scope, gm);
+        expect(again.unreached).toContain(`sessions/s-1/turns/${drop1}/`);
+        expect(again.unreached).toContain(`sessions/st-gm/turns/${drop1}/`);
+      }
+      expect(sessionListCalls).toBe(scansAfterFirst);
+
+      // A newly written off-path turn folder written through `TreeFiles.write` is picked up immediately with ZERO re-scans!
+      const drop2Scope: Scope = { user: USER, chat: CHAT, session: "st-gm", turn: "t-drop-two" };
+      const writeRes = await s.port.write(drop2Scope, `sessions/st-gm/turns/${drop2}/queries/late.md`, { op: "write", text: "late drop" }, "harness");
+      expect(writeRes.status).toBe("written");
+      offPath.push(drop2);
+      const afterWrite = await s.port.places(scope, gm);
+      expect(afterWrite.unreached).toContain(`sessions/st-gm/turns/${drop2}/`);
+      expect(sessionListCalls).toBe(scansAfterFirst);
+
+      // An externally created off-path turn folder (bypassing `TreeFiles.write`) triggers a single refresh scan and then stays cached.
+      await put(s.chatDir, `sessions/st-keeper/turns/${drop3}/queries/ext.md`, "external drop");
+      offPath.push(drop3);
+      const afterExt = await s.port.places(scope, gm);
+      expect(afterExt.unreached).toContain(`sessions/st-keeper/turns/${drop3}/`);
+      const scansAfterExt = sessionListCalls;
+      expect(scansAfterExt).toBeGreaterThan(scansAfterFirst);
+
+      for (let i = 0; i < 5; i += 1) {
+        const cachedExt = await s.port.places(scope, gm);
+        expect(cachedExt.unreached).toContain(`sessions/st-keeper/turns/${drop3}/`);
+      }
+      expect(sessionListCalls).toBe(scansAfterExt);
+    } finally {
+      await s.close();
+    }
   });
 });

@@ -759,4 +759,192 @@ describe("standing Author and turn:start (4.57)", () => {
     expect(nearRes.bears[0]?.kind === "story" && nearRes.bears[0].line.includes("astrolabe")).toBe(true);
     expect(nearRes.bears.filter((x) => x.kind === "story" && x.line.includes("number")).length).toBe(0);
   }, 20_000);
+
+  test("Patch 3.2.2.4.04 regression: renderTurnStart bounds 400 player-edit bullets, 65 ended jobs, and 5x3,000-token new lore entries under inline size while writing player-edits.md and preserving failed jobs", async () => {
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      global: `turn: { lead: ${STANDING_LEAD} }\n`,
+      answers: [replying("Wren notes the harbor tide.")],
+    });
+    await playsWorld(b, world());
+    await installStandingLead(b);
+
+    const t1 = await play(b, "normal", "I log the harbor tide.");
+    const run1 = b.turns.runs.ofTurn(USER, t1.id)[0]!;
+    const u = b.turns.store.user(USER);
+    const t2Open = await b.app.writes.run(() => u.beginTurn({ chat: CHAT, kind: "new", on: t1.node }));
+
+    // 400 player-edit items + 2 non-player-edit since items.
+    const playerEdits = Array.from({ length: 400 }, (_, i) => ({
+      kind: "player-edit" as const,
+      text: `Player adjusted lantern marker #${i + 1} along the breakwater ledger.`,
+    }));
+    const otherSince = [
+      { kind: "request" as const, text: "Keep the harbor watch note brief." },
+      { kind: "awaiting" as const, text: "Waiting on confirmation for engine staging." },
+    ];
+
+    // 65 ended jobs: 2 failed (must be preserved individually) + 63 done across character (plays ...) and indexer with huge reports.
+    const hugeJobReport = "Completed full background sweep with detailed observations. ".repeat(15);
+    const ended = [
+      ...Array.from({ length: 40 }, (_, i) => ({
+        what: `character (Harbor Guard ${i + 1})`,
+        by: `job-char-${i + 1}`,
+        state: "done",
+        report: hugeJobReport,
+        read: `\`job_read\` with job-char-${i + 1}`,
+      })),
+      {
+        what: "keeper",
+        by: "job-fail-1",
+        state: "failed",
+        report: "Upstream rate limit during keeper pass.",
+        read: "`job_read` with job-fail-1",
+      },
+      ...Array.from({ length: 23 }, (_, i) => ({
+        what: "indexer",
+        by: `job-idx-${i + 1}`,
+        state: "done",
+        report: hugeJobReport,
+        read: `\`job_read\` with job-idx-${i + 1}`,
+      })),
+      {
+        what: "character (Wren Hale)",
+        by: "job-fail-2",
+        state: "stopped",
+        report: "Stopped before reflection completed.",
+        read: "`job_read` with job-fail-2",
+      },
+    ];
+    expect(ended).toHaveLength(65);
+
+    // 5 oversized 3,000-token new lore entries (must overflow to lore.lines) + 1 small 120-token new lore entry (stays whole in lore.new).
+    const bigLoreBody = (n: number) =>
+      `Gannet Reef Chart ${n} covers the submerged shoals past the outer buoy. ` +
+      "Detailed hydrographic sounding notes and seasonal currents along the reef shelf. ".repeat(140);
+    const smallLoreBody = "The fog bell tolls every thirty seconds whenever visibility drops below two cables.";
+    const loreMap = {
+      activated: [
+        ...Array.from({ length: 5 }, (_, i) => ({
+          id: `e-big-${i + 1}`,
+          title: `Reef Chart ${i + 1}`,
+          tokens: 3_000,
+          whole: bigLoreBody(i + 1),
+          text: bigLoreBody(i + 1),
+        })),
+        {
+          id: "e-small-1",
+          title: "Fog Bell Protocol",
+          tokens: 120,
+          whole: smallLoreBody,
+          text: smallLoreBody,
+        },
+      ],
+      inPrompt: [
+        ...Array.from({ length: 5 }, (_, i) => ({
+          id: `e-big-${i + 1}`,
+          title: `Reef Chart ${i + 1}`,
+          status: "new" as const,
+          tokens: 3_000,
+          // First entry has an index gist; entries 2-5 are unindexed so they get a collapsed <=180-char preview.
+          ...(i === 0 ? { line: "Indexed gist for Reef Chart 1." } : {}),
+          ...(i === 1 ? { secrets: [{ id: "sec-reef", holders: ["Wren Hale"] }], notes: [{ turn: 1, note: "Check depth at low tide." }] } : {}),
+        })),
+        {
+          id: "e-small-1",
+          title: "Fog Bell Protocol",
+          status: "new" as const,
+          tokens: 120,
+        },
+      ],
+      notInPrompt: [],
+      unindexed: 4,
+    };
+
+    const starts = new TurnStartStore();
+    starts.set(USER, t2Open.id, {
+      kind: "new",
+      speaker: null,
+      messageRef: null,
+      storyTime: null,
+      parent: t1.id,
+      workflowAsked: null,
+      press: null,
+      regenerateWords: null,
+      asked: [],
+      message: "Check the harbor charts and recent edits.",
+      lastReply: null,
+      since: [...otherSince, ...playerEdits],
+      ended,
+      situations: [],
+      promptTokens: 400,
+      chatBeforeMessages: 0,
+      chatMessages: 4,
+      loreMap: loreMap as unknown as TurnStartSnapshot["loreMap"],
+      scene: null,
+      heldLoreTexts: [],
+    });
+
+    const scope = { user: USER, chat: CHAT, session: run1.session, turn: t2Open.id };
+    const places = await b.turns.files.places(scope);
+    expect(places.turn).toBeDefined();
+
+    const rendered = await renderTurnStart(
+      {
+        store: b.turns.store,
+        runs: b.turns.runs,
+        files: b.turns.files,
+        facts: b.turns.env.facts,
+        ledger: b.turns.ledger,
+        starts,
+        harness: () => b.turns.harness,
+        kept: async () => [],
+        now: () => Date.now(),
+        log: b.app.log,
+      },
+      scope,
+      { id: "author-cap-test", definition: STANDING_LEAD, key: STANDING_LEAD },
+      { task: "" },
+    );
+
+    expect(rendered).not.toBeNull();
+    // Stays compact and well under inline size (< 25,000 chars / < 6,500 tokens).
+    expect(rendered!.length).toBeLessThan(25_000);
+    expect(Math.ceil(rendered!.length / 3.2)).toBeLessThan(6_500);
+
+    // 1. Player edits: summary line + newest 10 inline + non-player-edit items preserved + full 400 written to player-edits.md.
+    const editsPath = `${places.turn!}player-edits.md`;
+    expect(rendered).toContain(`390 earlier player edits before this turn (400 in all): \`${editsPath}\`.`);
+    expect(rendered).toContain("Keep the harbor watch note brief.");
+    expect(rendered).toContain("Waiting on confirmation for engine staging.");
+    expect(rendered).toContain("Player adjusted lantern marker #400 along the breakwater ledger.");
+    expect(rendered).toContain("Player adjusted lantern marker #391 along the breakwater ledger.");
+    expect(rendered).not.toContain("Player adjusted lantern marker #390 along the breakwater ledger.");
+    const editsFile = await b.turns.files.read(scope, editsPath);
+    expect(editsFile.status).toBe("read");
+    if (editsFile.status === "read") {
+      expect(editsFile.text).toContain("- Player adjusted lantern marker #1 along the breakwater ledger.");
+      expect(editsFile.text).toContain("- Player adjusted lantern marker #400 along the breakwater ledger.");
+      expect(editsFile.text.trim().split("\n")).toHaveLength(400);
+    }
+
+    // 2. Ended jobs: both non-done jobs preserved individually + older done jobs grouped by base agent name without inline reports.
+    expect(rendered).toContain("keeper (job-fail-1): failed");
+    expect(rendered).toContain("character (Wren Hale) (job-fail-2): stopped");
+    expect(rendered).toContain("40 earlier character jobs: done");
+    expect(rendered).toContain("15 earlier indexer jobs: done");
+    expect(rendered).not.toContain("job-char-1");
+    expect(rendered).toContain("job-idx-23");
+
+    // 3. New lore token budget: small entry stays whole in lore.new; 5x3,000-token entries move to lore.lines with gist/preview/secrets/notes.
+    expect(rendered).toContain("### New or changed this turn, whole");
+    expect(rendered).toContain("#### [e-small-1] Fog Bell Protocol");
+    expect(rendered).toContain(smallLoreBody);
+    expect(rendered).toContain("### Every other entry in play, a line each");
+    expect(rendered).not.toContain("#### [e-big-1] Reef Chart 1");
+    expect(rendered).toContain("- [e-big-1] Reef Chart 1, 3000 tokens: Indexed gist for Reef Chart 1.");
+    expect(rendered).toContain("- [e-big-2] Reef Chart 2, 3000 tokens: Gannet Reef Chart 2 covers the submerged shoals past the outer buoy.");
+    expect(rendered).toContain("Secret sec-reef, held by Wren Hale.");
+    expect(rendered).toContain("Your note on turn 1: Check depth at low tide.");
+  }, 20_000);
 });

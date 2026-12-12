@@ -90,7 +90,36 @@ export interface HousekeepingResult {
 /** Estimated calls per session for "By each session" tidy (`4.01-crossing.md` §3: 4–5 calls per session). */
 const ASK_CALLS_PER_SESSION = 4;
 
-/** Reads the most recent update timestamp if an update carry or update marker was recorded for this user/chat. */
+/** Maximum number of newest on-path open-scene turns kept for a person session when a scene grows long or heavy. */
+const PROTECTED_OPEN_SCENE_TURNS = 2;
+
+/** Token threshold above which a person session trims open-scene protection to the newest `PROTECTED_OPEN_SCENE_TURNS`. */
+const HEAVY_PERSON_SESSION_TOKENS = 20_000;
+
+/** Core cast identity view parts kept whole during by-hand housekeeping (excluding heavy sweep/query views like `mind:all`, `take-in`, `what-comes-to-mind`, `present`). */
+const CORE_CAST_IDENTITY_PARTS: ReadonlySet<string> = new Set(["base", "growth", "role", "mind", "carried"]);
+
+/** Whether `name` is a core cast identity view (`given:cast:self`, `given:cast:members`, or those with only `CORE_CAST_IDENTITY_PARTS`). */
+function isKeptCastIdentityView(name: string): boolean {
+  const baseName = name.replace(/#\d+$/, "");
+  const match = /^given:cast:(?:self|members)(?:\(([^)]*)\))?$/.exec(baseName);
+  if (match === null) return false;
+  const inner = match[1];
+  if (inner === undefined) return true;
+  const parts = inner
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p !== "");
+  return parts.length > 0 && parts.every((part) => CORE_CAST_IDENTITY_PARTS.has(part));
+}
+
+/** Most recent tidy or by-hand housekeeping timestamp recorded on a standing session; null when neither has run. */
+export function effectiveLastTidyAt(held: Pick<StandingWindowView, "lastTidyAt" | "lastHandAt"> | undefined): number | null {
+  const effective = Math.max(held?.lastTidyAt ?? 0, held?.lastHandAt ?? 0);
+  return effective > 0 ? effective : null;
+}
+
+/** Reads the most recent update timestamp if an update carry, shipped-file update, or update marker was recorded for this user/chat. */
 export function updateTimestampOf(turns: Turns, user: string, chat: string): number | null {
   const { db } = turns.store;
   let latest: number | null = null;
@@ -105,26 +134,30 @@ export function updateTimestampOf(turns: Turns, user: string, chat: string): num
   } catch {
     // Ignore when kv does not hold a marker.
   }
-  try {
-    const hasCarried = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'tree_carried'").get()?.n === 1;
-    if (hasCarried) {
-      const row = db.query<{ at: number | null }, [string]>("SELECT MAX(at) AS at FROM tree_carried WHERE user = ?").get(user);
-      if (row !== null && typeof row.at === "number" && row.at > 0 && (latest === null || row.at > latest)) {
-        latest = row.at;
+  for (const table of ["tree_carried", "tree_default"] as const) {
+    try {
+      const hasTable = db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)?.n === 1;
+      if (hasTable) {
+        const row = db.query<{ at: number | null }, [string]>(`SELECT MAX(at) AS at FROM ${table} WHERE user = ?`).get(user);
+        if (row !== null && typeof row.at === "number" && row.at > 0 && (latest === null || row.at > latest)) {
+          latest = row.at;
+        }
       }
+    } catch {
+      // Ignore when table is absent.
     }
-  } catch {
-    // Ignore when tree_carried is absent.
   }
   return latest;
 }
 
-/** Reads the open scene id and the set of turn ids belonging to the open scene (for person housekeeping by hand). */
-function currentSceneContext(turns: Turns, user: string, chat: string): { sceneId: string | null; openSceneOpened: string | null; openSceneIsPreUpdate: boolean; openSceneTurns: Set<string>; preUpdateTurns: Set<string>; updateAt: number | null } {
+/** Reads the open scene id, active path turns, open-scene turns, and pre-update turns (for person housekeeping by hand). */
+function currentSceneContext(turns: Turns, user: string, chat: string): { sceneId: string | null; openSceneOpened: string | null; openSceneIsPreUpdate: boolean; pathTurns: Set<string>; openSceneTurns: Set<string>; recentOpenSceneTurns: Set<string>; preUpdateTurns: Set<string>; updateAt: number | null } {
   const u = turns.store.user(user);
   const updateAt = updateTimestampOf(turns, user, chat);
   const preUpdateTurns = new Set<string>();
-  const openSceneTurns = new Set<string>();
+  const pathTurnList = u.chat(chat) !== null ? u.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn])) : [];
+  const pathTurns = new Set<string>(pathTurnList);
+  const openSceneTurnList: string[] = [];
   let sceneId: string | null = null;
   let openSceneOpened: string | null = null;
 
@@ -135,12 +168,11 @@ function currentSceneContext(turns: Turns, user: string, chat: string): { sceneI
       if (current !== null && current.closedBy === null) {
         sceneId = current.id;
         openSceneOpened = current.opened ?? null;
-        // Turns from the scene's opening turn onward on the chat's path belong to the open scene.
-        const pathTurns = u.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
-        const openAt = current.opened !== null ? pathTurns.indexOf(current.opened) : -1;
+        // Turns from the scene's opening turn onward on the chat's active path belong to the open scene.
+        const openAt = current.opened !== null ? pathTurnList.indexOf(current.opened) : -1;
         if (openAt >= 0) {
-          for (let i = openAt; i < pathTurns.length; i += 1) {
-            openSceneTurns.add(pathTurns[i]!);
+          for (let i = openAt; i < pathTurnList.length; i += 1) {
+            openSceneTurnList.push(pathTurnList[i]!);
           }
         }
       }
@@ -148,6 +180,9 @@ function currentSceneContext(turns: Turns, user: string, chat: string): { sceneI
       // No story record yet.
     }
   }
+
+  const openSceneTurns = new Set<string>(openSceneTurnList);
+  const recentOpenSceneTurns = new Set<string>(openSceneTurnList.slice(-PROTECTED_OPEN_SCENE_TURNS));
 
   if (updateAt !== null) {
     try {
@@ -168,19 +203,28 @@ function currentSceneContext(turns: Turns, user: string, chat: string): { sceneI
       ? preUpdateTurns.has(openSceneOpened)
       : openSceneTurns.size > 0 && [...openSceneTurns].every((t) => preUpdateTurns.has(t)));
 
-  return { sceneId, openSceneOpened, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns, updateAt };
+  return { sceneId, openSceneOpened, openSceneIsPreUpdate, pathTurns, openSceneTurns, recentOpenSceneTurns, preUpdateTurns, updateAt };
 }
 
-/** Whether a held item is a standing window or identity block that by-hand housekeeping keeps whole. */
-function isKeptStandingItem(item: HeldWindowItem, role: StandingRole, openSceneId: string | null, openSceneIsPreUpdate: boolean, openSceneTurns: ReadonlySet<string>, preUpdateTurns: ReadonlySet<string>): boolean {
+/** Whether a held item is a standing window or core identity block that by-hand housekeeping keeps whole. */
+function isKeptStandingItem(
+  item: HeldWindowItem,
+  role: StandingRole,
+  openSceneId: string | null,
+  openSceneIsPreUpdate: boolean,
+  pathTurns: ReadonlySet<string>,
+  protectedOpenSceneTurns: ReadonlySet<string>,
+  preUpdateTurns: ReadonlySet<string>,
+): boolean {
   if (item.state !== "carried") return false;
   const name = item.name;
   // Standing windows always stay for both heads and people.
   if (name.startsWith("window:") || name.startsWith("given:window:")) return true;
   if (role === "person") {
-    // Who the person is (their cast self/members view and opening prompt slices) always stays.
-    if (name.startsWith("given:cast:self") || name.startsWith("given:cast:members") || name.startsWith("prompt:")) return true;
-    // Open scene items stay unless that specific scene or turn predates the update (`preUpdateTurns`).
+    // Who the person is (opening prompt slices and core cast identity views) always stays;
+    // transient heavy views (`mind:all`, `take-in`, `what-comes-to-mind`, `present`) re-attach fresh when needed.
+    if (name.startsWith("prompt:") || isKeptCastIdentityView(name)) return true;
+    // Open scene items stay unless that specific scene or turn predates the update (`preUpdateTurns`) or is off-path.
     if (name.startsWith("scene:")) {
       const sid = name.slice("scene:".length);
       if (openSceneId !== null && sid === openSceneId && !openSceneIsPreUpdate) return true;
@@ -188,8 +232,9 @@ function isKeptStandingItem(item: HeldWindowItem, role: StandingRole, openSceneI
     }
     if (name.startsWith("piece:")) {
       const turnId = name.slice("piece:".length).split("#")[0] ?? "";
+      if (!pathTurns.has(turnId)) return false;
       if (preUpdateTurns.has(turnId)) return false;
-      if (openSceneTurns.has(turnId)) return true;
+      if (protectedOpenSceneTurns.has(turnId)) return true;
       return false;
     }
     return false;
@@ -200,9 +245,17 @@ function isKeptStandingItem(item: HeldWindowItem, role: StandingRole, openSceneI
 }
 
 /** Whether a held item is an earlier piece/call/briefing that by-hand housekeeping should let go. */
-function isLetGoCandidate(item: HeldWindowItem, role: StandingRole, openSceneId: string | null, openSceneIsPreUpdate: boolean, openSceneTurns: ReadonlySet<string>, preUpdateTurns: ReadonlySet<string>): boolean {
+function isLetGoCandidate(
+  item: HeldWindowItem,
+  role: StandingRole,
+  openSceneId: string | null,
+  openSceneIsPreUpdate: boolean,
+  pathTurns: ReadonlySet<string>,
+  protectedOpenSceneTurns: ReadonlySet<string>,
+  preUpdateTurns: ReadonlySet<string>,
+): boolean {
   if (item.state !== "carried") return false;
-  if (isKeptStandingItem(item, role, openSceneId, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns)) return false;
+  if (isKeptStandingItem(item, role, openSceneId, openSceneIsPreUpdate, pathTurns, protectedOpenSceneTurns, preUpdateTurns)) return false;
   const name = item.name;
   if (name.startsWith("piece:") || name.startsWith("scene:") || name.startsWith("call:") || name.startsWith("briefing:") || name.startsWith("lore:") || name.startsWith("given:")) {
     return true;
@@ -224,7 +277,8 @@ function earlierPiecesOf(
   chat: string,
   standing: StandingView,
   role: StandingRole,
-  openSceneTurns: ReadonlySet<string>,
+  pathTurns: ReadonlySet<string>,
+  protectedOpenSceneTurns: ReadonlySet<string>,
   preUpdateTurns: ReadonlySet<string>,
   lastHandAt?: number,
 ): string[] {
@@ -233,8 +287,8 @@ function earlierPiecesOf(
   const addTurn = (turnId: string): void => {
     if (turnId === "" || seen.has(turnId)) return;
     if (role === "person") {
-      // Per-turn check: keep post-update open-scene turns; let go of pre-update turns and closed-scene turns.
-      if (!preUpdateTurns.has(turnId) && openSceneTurns.has(turnId)) return;
+      // Per-turn check: keep only protected post-update on-path open-scene turns; let go of off-path, pre-update, closed-scene, and older open-scene turns.
+      if (pathTurns.has(turnId) && !preUpdateTurns.has(turnId) && protectedOpenSceneTurns.has(turnId)) return;
     }
     seen.add(turnId);
     out.push(`piece:${turnId}`);
@@ -340,7 +394,7 @@ export async function listStandingSessions(turns: Turns, user: string, chat: str
         tokens,
         tellTokens: held?.tellTokens ?? null,
         largest,
-        lastTidyAt: held?.lastTidyAt ?? null,
+        lastTidyAt: effectiveLastTidyAt(held),
         stretches: view.stretches,
         waiting: view.waiting,
       };
@@ -384,16 +438,21 @@ function planHandForSession(
   hasPreUpdate: boolean;
 } {
   const items = held?.items ?? [];
+  const sessionTokens = standingTokens(held, view);
+  const protectedOpenSceneTurns =
+    ctx.openSceneTurns.size > PROTECTED_OPEN_SCENE_TURNS || sessionTokens > HEAVY_PERSON_SESSION_TOKENS
+      ? ctx.recentOpenSceneTurns
+      : ctx.openSceneTurns;
   const toLetGo: { name: string; tokens: number }[] = [];
   const toKeep: string[] = [];
   for (const item of items) {
-    if (isKeptStandingItem(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.openSceneTurns, ctx.preUpdateTurns)) {
+    if (isKeptStandingItem(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.pathTurns, protectedOpenSceneTurns, ctx.preUpdateTurns)) {
       toKeep.push(item.name);
-    } else if (isLetGoCandidate(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.openSceneTurns, ctx.preUpdateTurns)) {
+    } else if (isLetGoCandidate(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.pathTurns, protectedOpenSceneTurns, ctx.preUpdateTurns)) {
       toLetGo.push({ name: item.name, tokens: item.tokens });
     }
   }
-  const earlierPieces = earlierPiecesOf(turns, user, chat, view, role, ctx.openSceneTurns, ctx.preUpdateTurns, held?.lastHandAt);
+  const earlierPieces = earlierPiecesOf(turns, user, chat, view, role, ctx.pathTurns, protectedOpenSceneTurns, ctx.preUpdateTurns, held?.lastHandAt);
   const hasPreUpdate =
     toLetGo.some((i) => {
       if (i.name.startsWith("piece:")) return ctx.preUpdateTurns.has(i.name.slice("piece:".length).split("#")[0] ?? "");

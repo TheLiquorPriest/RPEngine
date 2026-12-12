@@ -831,4 +831,210 @@ describe("4. End-to-end rig: ledger route without trace, piece trace on demand, 
     expect(wrenPlan!.handItems.some((n) => n.startsWith(`piece:${t2.id}`))).toBe(false);
     expect(wrenPlan!.handItems).not.toContain("scene:sc-post");
   }, 30_000);
+
+  test("Patch 3.2.2.4.04 regression: tree_default updateTimestampOf, character:* By hand trims mind:all/off-path/older open-scene pieces while keeping core identity + newest 2 turns, lastHandAt surfaces in lastTidyAt, and off-path stopped swipe turn folders are unreached by agents", async () => {
+    let step = 0;
+    const answerer: Answer = (req: RecordedRequest) => {
+      const sys = req.messages.find((m) => m.role === "system")?.content ?? "";
+      const sysText = typeof sys === "string" ? sys : "";
+      if (req.tools.some((t) => t.name === "self_read") || (sysText.includes("character") && !req.tools.some((t) => t.name === "story_record"))) {
+        return { pieces: [{ text: "I watch the breakwater beacon." }] };
+      }
+      step += 1;
+      if (step % 2 === 1) {
+        return {
+          pieces: [
+            { text: "<intent>Check with Wren.</intent>" },
+            { call: "say", args: { to: "@character:Wren Hale", text: `Harbor check ${Math.ceil(step / 2)}.`, wait: true } },
+          ],
+        };
+      }
+      return {
+        pieces: [
+          { text: "<intent>Reply.</intent>" },
+          { text: `<reply>Wren answers harbor check ${step / 2}.</reply>` },
+        ],
+      };
+    };
+
+    const b = await openTurnBed({
+      contextWindow: 200_000,
+      off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
+      answers: Array.from({ length: 20 }, () => answerer),
+    });
+    beds.push(b);
+
+    const wren = await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Wren Hale", Date.now()), "seeding Wren");
+
+    // Play 3 on-path turns so we have a 3-turn open scene [t1, t2, t3].
+    b.host.send(CHAT, "Turn one on the jetty.");
+    const g1 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(g1.error).toBeNull();
+    const t1 = await settledTurn(b, g1.generationId!);
+
+    b.host.send(CHAT, "Turn two on the jetty.");
+    const g2 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(g2.error).toBeNull();
+    const t2 = await settledTurn(b, g2.generationId!);
+
+    b.host.send(CHAT, "Turn three on the jetty.");
+    const g3 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(g3.error).toBeNull();
+    const t3 = await settledTurn(b, g3.generationId!);
+
+    // Open a scene at t1 so openSceneTurns has 3 turns [t1, t2, t3] (> 2).
+    await b.app.writes.run(() => {
+      b.turns.store.user(USER).record({ kind: "turn", turn: t1.id }, [
+        { lane: "story", op: "story.write", value: { part: "scene", item: "sc-long", value: { title: "Long Jetty Watch", who: ["Wren Hale"] } }, by: "keeper" },
+      ]);
+    }, "opening 3-turn scene");
+
+    // Create a dropped off-path swipe turn (sibling of t3, NOT on path) and an active un-committed turn.
+    const u = b.turns.store.user(USER);
+    const { droppedTurn, activeTurn } = await b.app.writes.run(() => {
+      const dropped = u.beginTurn({ chat: CHAT, kind: "swipe", on: t2.node });
+      u.dropTurn(dropped.id);
+      const active = u.beginTurn({ chat: CHAT, kind: "new", on: t3.node });
+      return { droppedTurn: dropped, activeTurn: active };
+    }, "creating dropped swipe and active turn");
+
+    // Record a run and write forensic files into droppedTurn's folder under BOTH its run session and standing `st-gm`.
+    const run3 = b.turns.runs.ofTurn(USER, t3.id)[0]!;
+    const { turnFolderName } = await import("../../src/tree/layout");
+    const droppedFolder = turnFolderName(droppedTurn.depth + 1, droppedTurn.id);
+    const activeFolder = turnFolderName(activeTurn.depth + 1, activeTurn.id);
+    const t1Folder = turnFolderName(t1.depth + 1, t1.id);
+    const droppedScope = { user: USER, chat: CHAT, session: run3.session, turn: droppedTurn.id };
+    const droppedGmScope = { user: USER, chat: CHAT, session: "st-gm", turn: droppedTurn.id };
+    const activeScope = { user: USER, chat: CHAT, session: run3.session, turn: activeTurn.id };
+    await b.turns.files.write(droppedScope, `sessions/${run3.session}/turns/${droppedFolder}/queries/gm-probe.md`, { op: "write", text: "Discarded swipe probe." }, "harness");
+    await b.turns.files.write(droppedGmScope, `sessions/st-gm/turns/${droppedFolder}/queries/gm-probe.md`, { op: "write", text: "Discarded standing gm probe." }, "harness");
+
+    // --- Part 3 check: off-path dropped swipe turn folder is unreached by agents, while active turn and on-path t1 stay reachable ---
+    const gmPlaces = await b.turns.files.places(activeScope, { id: "gm-1", definition: "gm" });
+    expect(gmPlaces.unreached).toContain(`sessions/${run3.session}/turns/${droppedFolder}/`);
+    expect(gmPlaces.unreached).toContain(`sessions/st-gm/turns/${droppedFolder}/`);
+    expect(gmPlaces.unreached).not.toContain(`sessions/${run3.session}/turns/${activeFolder}/`);
+    expect(gmPlaces.unreached).not.toContain(`sessions/${run3.session}/turns/${t1Folder}/`);
+    // Without agent narrowing (forensic routes), TreeFiles reads droppedTurn's forensic files unaffected!
+    const forensicRead = await b.turns.files.read(droppedScope, `sessions/${run3.session}/turns/${droppedFolder}/queries/gm-probe.md`);
+    expect(forensicRead).toMatchObject({ status: "read", text: "Discarded swipe probe." });
+
+    // --- Part 2a check: `tree_default` shipped update timestamp makes `afterUpdate: true` ---
+    const shippedUpdateAt = Date.now() + 60_000;
+    await b.app.writes.run((db) => {
+      db.run("INSERT INTO tree_default (user, path, before, removed, added, at) VALUES (?, '.agents/gm/system-prompt.md', 'old', 0, 0, ?)", [USER, shippedUpdateAt]);
+    }, "seeding tree_default shipped update");
+    const { updateTimestampOf } = await import("../../src/turn/housekeeping");
+    expect(updateTimestampOf(b.turns, USER, CHAT)).toBe(shippedUpdateAt);
+    const afterShippedPreview = await b.page<HousekeepingPreviewReply>("GET", `/api/v1/chats/${CHAT}/sessions/housekeeping`);
+    expect(afterShippedPreview.status).toBe(200);
+    expect(afterShippedPreview.body.afterUpdate).toBe(true);
+
+    // Clear `tree_default` so we now test non-update By-hand behavior on a bloated 3-turn open-scene character session!
+    await b.app.writes.run((db) => {
+      db.run("DELETE FROM tree_default WHERE user = ?", [USER]);
+    }, "clearing tree_default");
+
+    // Spy/stub `holding` and `letGo` on `character:${wren.id}` to simulate a bloated 35k-token person session with
+    // core identity views, heavy transient views (`mind:all`, `take-in`, `what-comes-to-mind`, `present`),
+    // an off-path piece, an older open-scene piece (t1), and the newest 2 on-path open-scene pieces (t2, t3).
+    const wrenKey = `character:${wren.id}`;
+    const origHolding = b.turns.harness.sessions.holding.bind(b.turns.harness.sessions);
+    const origLetGo = b.turns.harness.sessions.letGo.bind(b.turns.harness.sessions);
+    let simulatedHandAt: number | undefined;
+    const letGoCalls: { key: string; names: string[] }[] = [];
+    const bloatedItems = [
+      { name: "prompt:system-prompt", kind: "prompt", what: "system-prompt", tokens: 900, state: "carried" as const },
+      { name: "window:wren/notes", kind: "window", what: "wren/notes", tokens: 600, state: "carried" as const },
+      { name: "given:cast:self(base, growth)", kind: "given", what: "base", tokens: 1_200, state: "carried" as const },
+      { name: "given:cast:self(mind)", kind: "given", what: "mind", tokens: 1_100, state: "carried" as const },
+      { name: "given:cast:self(carried)", kind: "given", what: "carried", tokens: 400, state: "carried" as const },
+      { name: "given:cast:self(mind:all)", kind: "given", what: "mind:all", tokens: 13_586, state: "carried" as const },
+      { name: "given:cast:self(take-in)", kind: "given", what: "take-in", tokens: 3_200, state: "carried" as const },
+      { name: "given:cast:self(what-comes-to-mind)", kind: "given", what: "what-comes-to-mind", tokens: 1_800, state: "carried" as const },
+      { name: "given:cast:self(present)", kind: "given", what: "present", tokens: 900, state: "carried" as const },
+      { name: `piece:${droppedTurn.id}#1`, kind: "piece", what: "dropped swipe", tokens: 2_500, state: "carried" as const },
+      { name: `piece:${t1.id}#1`, kind: "piece", what: "older open scene turn", tokens: 3_000, state: "carried" as const },
+      { name: `piece:${t2.id}#1`, kind: "piece", what: "recent open scene turn 2", tokens: 2_800, state: "carried" as const },
+      { name: `piece:${t3.id}#1`, kind: "piece", what: "recent open scene turn 3", tokens: 3_100, state: "carried" as const },
+    ];
+    b.turns.harness.sessions.holding = async (user, chat, key) => {
+      if (key === wrenKey) {
+        const items = bloatedItems.map((it) =>
+          simulatedHandAt !== undefined && letGoCalls.some((c) => c.key === wrenKey && c.names.includes(it.name))
+            ? { ...it, state: "let_go" as const }
+            : it,
+        );
+        const tokens = items.filter((it) => it.state === "carried").reduce((sum, it) => sum + it.tokens, 0);
+        return {
+          key: wrenKey,
+          tokens,
+          count: items.filter((it) => it.state === "carried").length,
+          tellTokens: 60_000,
+          atWork: false,
+          ...(simulatedHandAt !== undefined ? { lastHandAt: simulatedHandAt } : {}),
+          items,
+        };
+      }
+      return await origHolding(user, chat, key);
+    };
+    b.turns.harness.sessions.letGo = async (user, chat, key, items, opts) => {
+      if (key === wrenKey) {
+        const names = items.map((i) => i.name);
+        letGoCalls.push({ key, names });
+        simulatedHandAt = Date.now();
+        const freed = bloatedItems.filter((it) => names.includes(it.name)).reduce((s, it) => s + it.tokens, 0);
+        return { ok: true, key, names, tokens: freed };
+      }
+      return await origLetGo(user, chat, key, items, opts);
+    };
+
+    try {
+      // Preview: Wren MUST NOT be `handMode: "none"`; must target mind:all, take-in, what-comes-to-mind, present, droppedTurn, and older t1,
+      // while preserving prompt:*, window:*, core cast identity (base/mind/carried), and newest 2 on-path open-scene turns (t2, t3)!
+      const preview = await b.page<HousekeepingPreviewReply>("GET", `/api/v1/chats/${CHAT}/sessions/housekeeping`);
+      expect(preview.status).toBe(200);
+      const wrenPlan = preview.body.sessions.find((s) => s.key === wrenKey);
+      expect(wrenPlan).toBeDefined();
+      expect(wrenPlan!.handMode).toBe("let_go");
+      expect(wrenPlan!.handItems).toContain("given:cast:self(mind:all)");
+      expect(wrenPlan!.handItems).toContain("given:cast:self(take-in)");
+      expect(wrenPlan!.handItems).toContain("given:cast:self(what-comes-to-mind)");
+      expect(wrenPlan!.handItems).toContain("given:cast:self(present)");
+      expect(wrenPlan!.handItems).toContain(`piece:${droppedTurn.id}#1`);
+      expect(wrenPlan!.handItems).toContain(`piece:${t1.id}#1`);
+      expect(wrenPlan!.handItems).not.toContain("prompt:system-prompt");
+      expect(wrenPlan!.handItems).not.toContain("window:wren/notes");
+      expect(wrenPlan!.handItems).not.toContain("given:cast:self(base, growth)");
+      expect(wrenPlan!.handItems).not.toContain("given:cast:self(mind)");
+      expect(wrenPlan!.handItems).not.toContain("given:cast:self(carried)");
+      expect(wrenPlan!.handItems).not.toContain(`piece:${t2.id}#1`);
+      expect(wrenPlan!.handItems).not.toContain(`piece:${t3.id}#1`);
+
+      // Execute By hand (0 model calls) and verify `lastHandAt` surfaces in `lastTidyAt` on BOTH `/standing` and `/holding`!
+      const reqsBefore = b.model.requests.length;
+      const handRes = await b.page<{ how: string; results: { key: string; action: string; names?: string[] }[] }>(
+        "POST",
+        `/api/v1/chats/${CHAT}/sessions/housekeeping`,
+        { how: "hand", preview: false },
+      );
+      expect(handRes.status).toBe(200);
+      expect(b.model.requests.length).toBe(reqsBefore);
+      expect(handRes.body.results.find((r) => r.key === wrenKey)?.action).toBe("let_go");
+      expect(simulatedHandAt).toBeDefined();
+
+      const standingAfter = await b.page<{ sessions: StandingSessionSummary[] }>("GET", `/api/v1/chats/${CHAT}/sessions/standing`);
+      expect(standingAfter.status).toBe(200);
+      const wrenStanding = standingAfter.body.sessions.find((s) => s.key === wrenKey);
+      expect(wrenStanding?.lastTidyAt).toBe(simulatedHandAt);
+
+      const holdingAfter = await b.page<{ key: string; lastTidyAt?: number }>("GET", `/api/v1/chats/${CHAT}/sessions/standing/${encodeURIComponent(wrenKey)}/holding`);
+      expect(holdingAfter.status).toBe(200);
+      expect(holdingAfter.body.lastTidyAt).toBe(simulatedHandAt);
+    } finally {
+      b.turns.harness.sessions.holding = origHolding;
+      b.turns.harness.sessions.letGo = origLetGo;
+    }
+  }, 60_000);
 });
