@@ -121,6 +121,7 @@ const PRODUCT_RUNS: readonly { agent: string; run: RunAs; label: string }[] = [
     { agent, run: { ways: ["helper"], purpose: "batch" } as RunAs, label: `${agent} for batch` },
     { agent, run: { ways: ["session"], purpose: "in-order" } as RunAs, label: `${agent} for in-order` },
     { agent, run: { ways: ["session"], purpose: "weigh" } as RunAs, label: `${agent} for weigh` },
+    { agent, run: { ways: ["session"], purpose: "mend" } as RunAs, label: `${agent} for mend` },
     { agent, run: { ways: ["session"], purpose: "tidy" } as RunAs, label: `${agent} for tidy` },
   ]),
   { agent: "character", run: { ways: ["session"], purpose: "prepare" }, label: "character for prepare" },

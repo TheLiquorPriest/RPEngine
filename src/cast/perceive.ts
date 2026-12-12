@@ -26,7 +26,7 @@ import type { LedgerEvent } from "../shared/ledger";
 import { type FactId, HOLDING_BELIEFS, HOLDING_HOWS, type HoldingBelief, type HoldingHow } from "../shared/minds";
 import { isRecord } from "../shared/json";
 import { groupsOn } from "./ensemble";
-import { type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, nearIds, nearOf, readingOr, reportCastOverwrites, whoView } from "./kit";
+import { type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, nearIds, nearOf, readingOrOffThread, reportCastOverwrites, whoView } from "./kit";
 import { awayItemId, type CastItem, type CastRow, type CastWrite, type CastWriter, type Character, charactersOf, findCharacter, groupKey, writeCast } from "./record";
 import { storyTimeOf } from "./refs";
 import { LORE_STAMP, PROVENANCE_READS, readSource, sourceLines, stampOn } from "./source";
@@ -467,7 +467,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   if (rawTable === "") return reply.line("unreadable", { field: "table", value: JSON.stringify(args.table) }).fail();
   const playedToRaw = typeof args.played_to === "string" && args.played_to.trim() !== "" ? args.played_to.trim() : null;
 
-  const cast = readingOr(call, reply);
+  const cast = await readingOrOffThread(call, reply);
   if (cast === null) return reply;
   const turn = player ? null : (call.scope.turn ?? null);
   const targetTurn = turn ?? cast.record.at.turns.at(-1) ?? null;
@@ -697,7 +697,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
     return out;
   }, call.tool);
 
-  const after = readingOr(call, reply);
+  const after = await readingOrOffThread(call, reply);
   if (after === null) return reply;
 
   if (anyRetaken) reply.line("table_retaken", { beat: beatName, table: rootWin.name });
@@ -792,7 +792,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
   const rawList = args.landed;
   if (!Array.isArray(rawList)) return reply.line("unreadable", { field: "landed", value: JSON.stringify(rawList) }).fail();
 
-  const cast = readingOr(call, reply);
+  const cast = await readingOrOffThread(call, reply);
   if (cast === null) return reply;
   const turn = player ? null : (call.scope.turn ?? null);
   const explicitTurn = typeof args.turn === "string" && args.turn.trim() !== "" ? args.turn.trim() : null;
@@ -1047,7 +1047,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
     });
   }
 
-  const after = readingOr(call, reply);
+  const after = await readingOrOffThread(call, reply);
   if (after === null) return reply;
 
   const landedData: JsonObject[] = [...skippedOps];
@@ -1097,7 +1097,7 @@ async function perceiveAs(args: JsonObject, call: CastCall, player: boolean): Pr
   if (ownOnly && call.agent.plays === undefined) return reply.line("plays_none", { tool: call.tool }).fail();
   const list = args.perceptions;
   if (!Array.isArray(list) || list.length === 0) return reply.line("no_perceptions", {}).fail();
-  const cast = readingOr(call, reply);
+  const cast = await readingOrOffThread(call, reply);
   if (cast === null) return reply;
   const turn = player ? null : (call.scope.turn ?? null);
 
@@ -1162,7 +1162,7 @@ async function perceiveAs(args: JsonObject, call: CastCall, player: boolean): Pr
   }, call.tool);
   for (const name of fresh.values()) reply.line("added", { who: name });
 
-  const after = readingOr(call, reply);
+  const after = await readingOrOffThread(call, reply);
   if (after === null) return reply;
   await reportCastOverwrites(call, reply, castOverwrites);
   for (const x of reads) leftOut(reply, x, READS.reads);

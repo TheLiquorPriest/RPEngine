@@ -20,7 +20,7 @@ import { createRng } from "../../engine/rng";
 import { applyItemOp } from "../../engine/thing-ops";
 import type { Lane, StoreState } from "../../store/types";
 import { readOperation, runOperations } from "../apply";
-import { readingOr } from "../fixed";
+import { readingOrOffThread } from "../fixed";
 import { type Call, type Reply, type ToolSpec, TRIAL_WRITE_ARG } from "../kit";
 import { find, isUnread, itemOptions, minorUnits, missed, missedData, named, type OpContext, severalText, tellUnread, type Unread, WRITE_OPS_BY_NAME } from "../ops";
 import { openAuthored } from "../ops-values";
@@ -95,7 +95,7 @@ export function readTool(def: ReadDef): ToolSpec {
     example: def.example,
     async run(args, call) {
       const reply = call.reply();
-      const r = readingOr(call, reply);
+      const r = await readingOrOffThread(call, reply);
       if (r === null) return reply;
       const unread = await def.read(r, args, reply, call);
       return unread ? tellUnread(reply, unread).fail() : reply;

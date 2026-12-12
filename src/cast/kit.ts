@@ -479,6 +479,26 @@ export function readingOr(call: CastCall, reply: Reply): CastReading | null {
   };
 }
 
+/** Like `readingOr`, running cold or long folds off RPE's main thread via `store.afar` so cast tools never stall the event loop. */
+export async function readingOrOffThread(call: CastCall, reply: Reply): Promise<CastReading | null> {
+  const user = call.deps.store.user(call.scope.user);
+  if (user.chat(call.scope.chat) === null) {
+    reply.line("no_chat", { id: call.scope.chat }).fail();
+    return null;
+  }
+  const turn = call.scope.turn ?? null;
+  if (turn !== null && user.turn(turn)?.chat !== call.scope.chat) {
+    reply.line("no_turn", { id: turn }).fail();
+    return null;
+  }
+  const chats = chatLine(user, call.scope.chat);
+  const { record, clock } = await call.deps.store.afar(() => ({
+    record: CastRecord.read(call.deps.store, call.scope.user, castAt(user, call.scope.chat, turn), call.agent.job ?? null),
+    clock: castClock(call.deps.store, call.scope.user, call.scope.chat, turn),
+  }));
+  return { store: call.deps.store, user, chats, record, clock };
+}
+
 /** The nearest of `ids` to what was said, no more than an answer about a name that is not there lists (`near`, the chat's `engine.nearMatches`): offered where an id is none of the character's. */
 export function nearIds(said: string, ids: readonly string[], near: NearSettings): string[] {
   return nearestOf(said, ids, near).slice(0, near.nearMatches);

@@ -131,14 +131,19 @@ const ENTRY = "e.id, e.world_book_id, e.uid, e.key, e.keysecondary, e.content, e
 const CHARACTER = "id, name, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, tags, alternate_greetings, extensions, updated_at";
 const Q = {
   chat: "SELECT id, user_id, character_id, name, metadata, updated_at FROM chats WHERE id = ? AND user_id = ?",
+  chatExists: "SELECT 1 FROM chats WHERE id = ? AND user_id = ?",
   chats: "SELECT id, user_id, character_id, name, metadata, updated_at FROM chats WHERE user_id = ? ORDER BY updated_at DESC, rowid",
   pathCold: `SELECT ${STEP}, m.content AS raw_content, octet_length(m.swipes) AS swipes_bytes, octet_length(m.swipe_dates) AS dates_bytes, octet_length(m.extra) AS extra_bytes ${OF_CHAT} ${ORDER}`,
   // What says a message's step stands as last read, without the texts a step is read from: its showing swipe's own text (`content`,
   // which Lumiverse writes with every change of the swipe shown) and the bytes of its swipes, dates and `extra`, whose JSON is not read.
+  // `m.revision` is intentionally omitted here: in Lumiverse's `messages` schema (`db/baseline.sql`), `revision` sits after `swipes` and
+  // `extra`, so selecting `m.revision` on every warm check forces SQLite to traverse every overflow page chain of `swipes` and `extra`
+  // (hundreds of megabytes in long migrated chats) whenever `PRAGMA data_version` bumps on an unrelated table or chat. Any edit that moves
+  // `content`, `swipes`, `swipe_dates`, `extra`, `swipe_id`, or `is_user` triggers `Q.pathOf`, which reloads `m.revision` along with the step.
   // A hide writes `extra` alone, moving no revision, and its bytes say so, save in one case left open on purpose: an `extra` another
   // tool wrote with spaces or escapes, which the hide's own rewrite brings back to exactly its length. Its hidden value is not read to
   // see that, since a long chat's `extra` runs to hundreds of megabytes and reading it at every turn costs more than this read saves.
-  pathMarks: `SELECT m.id, m.index_in_chat, m.is_user, m.swipe_id, m.revision, m.content, octet_length(m.swipes) AS swipes_bytes, octet_length(m.swipe_dates) AS dates_bytes, octet_length(m.extra) AS extra_bytes ${OF_CHAT} ${ORDER}`,
+  pathMarks: `SELECT m.id, m.index_in_chat, m.is_user, m.swipe_id, m.content, octet_length(m.swipes) AS swipes_bytes, octet_length(m.swipe_dates) AS dates_bytes, octet_length(m.extra) AS extra_bytes ${OF_CHAT} ${ORDER}`,
   pathOf: `SELECT ${STEP} ${OF_CHAT} AND m.id IN (SELECT value FROM json_each(?)) ${ORDER}`,
   messages: `SELECT ${MESSAGE} ${OF_CHAT} ${ORDER} LIMIT ? OFFSET ?`,
   messagesById: `SELECT ${MESSAGE} ${OF_CHAT} AND m.id IN (SELECT value FROM json_each(?)) ${ORDER}`,
@@ -351,7 +356,9 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
    * Each chat's steps as last read, by message id, with what says each still stands (`Q.pathMarks`): a message that moved only its place
    * keeps its step; any other is read again. The chats read most recently are kept, as many as the memo keeps.
    */
-  const stepsKept = new Map<string, Map<string, { key: string; step: LvStep }>>();
+  const stepsKept = new Map<string, { byId: Map<string, { key: string; step: LvStep }>; steps: LvStep[] }>();
+  const markKey = (isUser: unknown, swipeId: unknown, swipesBytes: unknown, datesBytes: unknown, extraBytes: unknown, content: unknown): string =>
+    `${isUser}\u0000${swipeId}\u0000${swipesBytes}\u0000${datesBytes}\u0000${extraBytes}\u0000${Bun.hash(String(content))}`;
   const stepOf = (s: Record<string, unknown>): LvStep => ({
     id: String(s.id),
     chat: String(s.chat_id),
@@ -379,41 +386,62 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
         step(`chat ${chat}'s messages`, (db) => {
           // One read transaction: the chat and its messages as one moment of the file.
           return db.transaction(() => {
-            if (db.query(Q.chat).get(chat, user) === null) return null;
+            if (db.query(Q.chatExists).get(chat, user) === null) return null;
             // Cold start reads steps and mark byte lengths in one table pass; warm reads check marks and reload only moved rows.
             const had = stepsKept.get(chat);
-            const now = new Map<string, { key: string; step: LvStep }>();
-            let out: LvStep[];
+            let next: { byId: Map<string, { key: string; step: LvStep }>; steps: LvStep[] };
             if (had === undefined) {
               const rows = db.query(Q.pathCold).all(chat, user).map(row);
-              out = rows.map((r) => {
+              const byId = new Map<string, { key: string; step: LvStep }>();
+              const out = rows.map((r) => {
                 const s = stepOf(r);
-                const key = [r.is_user, r.swipe_id, r.revision, r.swipes_bytes, r.dates_bytes, r.extra_bytes, Bun.hash(String(r.raw_content))].join("\u0000");
-                now.set(s.id, { key, step: s });
+                const key = markKey(r.is_user, r.swipe_id, r.swipes_bytes, r.dates_bytes, r.extra_bytes, r.raw_content);
+                byId.set(s.id, { key, step: s });
                 return s;
               });
+              next = { byId, steps: out };
             } else {
               const marks = db.query(Q.pathMarks).all(chat, user).map(row);
-              const keys = marks.map((m) => [m.is_user, m.swipe_id, m.revision, m.swipes_bytes, m.dates_bytes, m.extra_bytes, Bun.hash(String(m.content))].join("\u0000"));
-              const moved = marks.flatMap((m, i) => (had.get(String(m.id))?.key === keys[i] ? [] : [String(m.id)]));
-              const fresh = moved.length === 0 ? [] : db.query(Q.pathOf).all(chat, user, JSON.stringify(moved));
-              const read = new Map(fresh.map((r) => [String(row(r).id), stepOf(row(r))]));
-              out = marks.flatMap((m, i): LvStep[] => {
+              const keys: string[] = new Array(marks.length);
+              const moved: string[] = [];
+              let sameOrder = marks.length === had.steps.length;
+              for (let i = 0; i < marks.length; i++) {
+                const m = marks[i]!;
                 const id = String(m.id);
-                const kept = had.get(id)?.step;
-                const s = read.get(id) ?? (kept === undefined ? undefined : { ...kept, index: Number(m.index_in_chat) });
-                if (s === undefined) return [];
-                now.set(id, { key: keys[i] as string, step: s });
-                return [s];
-              });
+                const key = markKey(m.is_user, m.swipe_id, m.swipes_bytes, m.dates_bytes, m.extra_bytes, m.content);
+                keys[i] = key;
+                if (had.byId.get(id)?.key !== key) {
+                  moved.push(id);
+                  sameOrder = false;
+                } else if (sameOrder) {
+                  const prev = had.steps[i];
+                  if (prev === undefined || prev.id !== id || prev.index !== Number(m.index_in_chat)) sameOrder = false;
+                }
+              }
+              if (moved.length === 0 && sameOrder) {
+                next = had;
+              } else {
+                const fresh = moved.length === 0 ? [] : db.query(Q.pathOf).all(chat, user, JSON.stringify(moved));
+                const read = new Map(fresh.map((r) => [String(row(r).id), stepOf(row(r))]));
+                const byId = new Map<string, { key: string; step: LvStep }>();
+                const out = marks.flatMap((m, i): LvStep[] => {
+                  const id = String(m.id);
+                  const kept = had.byId.get(id)?.step;
+                  const s = read.get(id) ?? (kept === undefined ? undefined : { ...kept, index: Number(m.index_in_chat) });
+                  if (s === undefined) return [];
+                  byId.set(id, { key: keys[i] as string, step: s });
+                  return [s];
+                });
+                next = { byId, steps: out };
+              }
             }
             stepsKept.delete(chat);
-            stepsKept.set(chat, now);
+            stepsKept.set(chat, next);
             for (const oldest of stepsKept.keys()) {
               if (stepsKept.size <= Math.max(1, deps.settings?.().kept ?? KEPT)) break;
               stepsKept.delete(oldest);
             }
-            return out;
+            return next.steps;
           })();
         }),
       );

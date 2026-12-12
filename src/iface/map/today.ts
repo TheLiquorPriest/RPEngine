@@ -14,7 +14,7 @@ import { mapSettingsOf, TRAVEL_MODES } from "../../shared/maps";
 import type { MapDoc, MapLinkDef, MapPlaceDef, MapSettings } from "../../shared/world";
 import { SIGHT_MAX } from "../../shared/grid";
 import { chatDraftOf, draftEvent, type DraftEdit } from "../../engine/world-draft";
-import { readingOr } from "../fixed";
+import { readingOrOffThread } from "../fixed";
 import { NUMBER, type Reply, type ToolSpec, TEXT, TEXTS, WHOLE, YES_NO } from "../kit";
 import { find, isUnread, notOneOf, numberArg, textArg, type OpContext, type Unread } from "../ops";
 import { textOf } from "../texts";
@@ -251,7 +251,7 @@ const keep: ToolSpec = {
   example: { maps: ["The Far Road"], settings: true },
   async run(args, call) {
     const reply = call.reply();
-    const r = readingOr(call, reply);
+    const r = await readingOrOffThread(call, reply);
     if (r === null) return reply;
     const maps = namedList(args, "maps");
     const places = namedList(args, "places");

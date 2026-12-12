@@ -18,7 +18,7 @@ import { classifyCastOp, improviseBoxFlags } from "../iface/improvise";
 import { PROVENANCE_PROPERTIES } from "../iface/source";
 import { isRecord } from "../shared/json";
 import { sessionDisplayName } from "../shared/session-name";
-import { type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, itemView, nearOf, readingOr, reportCastOverwrites } from "./kit";
+import { type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, itemView, nearOf, readingOrOffThread, reportCastOverwrites } from "./kit";
 import { type CastRow, type CastWrite, type CastWriter, MIND_KINDS, RELATIONSHIP_DIMENSIONS, relationshipItemId, writeCast } from "./record";
 import { PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { towardOf } from "./refs";
@@ -97,7 +97,7 @@ async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items:
     }
   }
   await reportCastOverwrites(call, reply, castOverwrites);
-  const after = readingOr(call, reply);
+  const after = await readingOrOffThread(call, reply);
   if (after === null) return reply;
   const sources = new Map(rows.map((r, i) => [r.item, sourceShown(writes[i])]));
   const shown = [...new Set(rows.map((r) => r.item))].flatMap((id) => {
@@ -117,7 +117,7 @@ async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
   if (denied !== null) return denied;
   const list = listOf(args.entries);
   if (list.length === 0) return reply.line("no_entries_sent", {}).fail();
-  const self = selfOr(call, reply, args.who);
+  const self = await selfOr(call, reply, args.who);
   if (self === null) return reply;
   const items: ItemRead[] = [];
   const writes: CastWrite[] = [];
@@ -218,7 +218,7 @@ async function relate(args: JsonObject, call: CastCall): Promise<Reply> {
   if (denied !== null) return denied;
   const list = listOf(args.relationships);
   if (list.length === 0) return reply.line("no_relationships_sent", {}).fail();
-  const self = selfOr(call, reply, args.who);
+  const self = await selfOr(call, reply, args.who);
   if (self === null) return reply;
   const items: ItemRead[] = [];
   const writes: CastWrite[] = [];

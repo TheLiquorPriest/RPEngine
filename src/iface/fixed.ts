@@ -84,6 +84,95 @@ const WORLD_HOWS = ["gist", "whole"] as const;
 /** Detail tiers for querying a vehicle (`world_query` `tier`, 4.74). */
 const VEHICLE_TIERS = ["details", "full"] as const;
 
+/** Maximum byte ceiling for whole-world root `world_query { at: "world", depth: "full" }` so readers fit in one inline pass. */
+const WORLD_ROOT_FULL_MAX_BYTES = 96 * 1024;
+/** Target tree-text budget when compacting whole-world root `world_query`, leaving headroom for truncation metadata. */
+const WORLD_ROOT_FULL_TREE_BUDGET = 92 * 1024;
+/** Character cap for individual value/fact bullet lines when compacting an oversized whole-world root dump. */
+const WORLD_ROOT_VALUE_MAX_CHARS = 200;
+const WORLD_ROOT_BOUNDED_NOTE =
+  'Whole-world root world_query with depth "full" exceeded 96 KB and was compacted to preserve the world hierarchy and IDs. Query a specific place or entity id with depth "full" for its complete detail.';
+
+function capWorldBulletLine(line: string): string {
+  const trimmed = line.trimStart();
+  if (!trimmed.startsWith("· ") || line.length <= WORLD_ROOT_VALUE_MAX_CHARS) return line;
+  return `${line.slice(0, WORLD_ROOT_VALUE_MAX_CHARS).trimEnd()}… [${trimmed.length} chars]`;
+}
+
+function isNestedBulletLine(line: string): boolean {
+  const indent = line.length - line.trimStart().length;
+  return indent >= 4 && line.slice(indent).startsWith("· ");
+}
+
+/**
+ * Compacts an oversized (> 96 KB) whole-world root `world_query { at: "world", depth: "full" }` tree under
+ * `WORLD_ROOT_FULL_TREE_BUDGET` while preserving the world hierarchy, place/entity IDs, and reflection lines.
+ */
+async function compactWorldRootFull(
+  printed: string,
+  originalBytes: number,
+  renderAt: (d: number) => Promise<string | null>,
+): Promise<{ text: string; originalBytes: number; shownBytes: number; omittedLines: number }> {
+  const lines = printed.split("\n");
+  // Pass 1: Cap verbose value/fact bullet lines while keeping every node and bullet line.
+  const pass1 = lines.map(capWorldBulletLine).join("\n");
+  const pass1Bytes = Buffer.byteLength(pass1, "utf8");
+  if (pass1Bytes <= WORLD_ROOT_FULL_TREE_BUDGET) {
+    return { text: pass1, originalBytes, shownBytes: pass1Bytes, omittedLines: 0 };
+  }
+
+  // Pass 2: Drop per-place / per-entity bulk bullet detail lines while keeping every place, group, and entity header line.
+  const keptPass2: string[] = [];
+  let omittedPass2 = 0;
+  for (const line of lines) {
+    if (isNestedBulletLine(line)) {
+      omittedPass2++;
+    } else {
+      keptPass2.push(capWorldBulletLine(line));
+    }
+  }
+  const pass2 = keptPass2.join("\n");
+  const pass2Bytes = Buffer.byteLength(pass2, "utf8");
+  if (pass2Bytes <= WORLD_ROOT_FULL_TREE_BUDGET) {
+    return { text: pass2, originalBytes, shownBytes: pass2Bytes, omittedLines: omittedPass2 };
+  }
+
+  // Pass 3: Step down tree depth (3 -> 2 -> 1) so the deepest intact world hierarchy fits inside the budget.
+  let smallestLines = keptPass2;
+  for (const d of [3, 2, 1]) {
+    const shallow = await renderAt(d);
+    if (shallow === null) continue;
+    const sLines = shallow.split("\n");
+    const capped = sLines.map(capWorldBulletLine).join("\n");
+    const cappedBytes = Buffer.byteLength(capped, "utf8");
+    if (cappedBytes <= WORLD_ROOT_FULL_TREE_BUDGET) {
+      return { text: capped, originalBytes, shownBytes: cappedBytes, omittedLines: Math.max(0, lines.length - sLines.length) };
+    }
+    const stripped = sLines.filter((l) => !isNestedBulletLine(l)).map(capWorldBulletLine);
+    const strippedText = stripped.join("\n");
+    const strippedBytes = Buffer.byteLength(strippedText, "utf8");
+    if (strippedBytes <= WORLD_ROOT_FULL_TREE_BUDGET) {
+      return { text: strippedText, originalBytes, shownBytes: strippedBytes, omittedLines: Math.max(0, lines.length - stripped.length) };
+    }
+    smallestLines = stripped;
+  }
+
+  // Pass 4: Hard byte ceiling at a clean line boundary.
+  const hardLimit = WORLD_ROOT_FULL_TREE_BUDGET - 160;
+  const out: string[] = [];
+  let used = 0;
+  for (const line of smallestLines) {
+    const add = Buffer.byteLength(line, "utf8") + (out.length > 0 ? 1 : 0);
+    if (used + add > hardLimit) break;
+    out.push(line);
+    used += add;
+  }
+  const omittedLines = Math.max(1, lines.length - out.length);
+  out.push(`… (${omittedLines} lines omitted; query a specific place or entity id with depth "full" for complete detail)`);
+  const text = out.join("\n");
+  return { text, originalBytes, shownBytes: Buffer.byteLength(text, "utf8"), omittedLines };
+}
+
 /** Formats a vehicle's summary or details tier cleanly for `world_query` (4.74). */
 function queryVehicle(reading: Reading, reply: Reply, at: Found, tier: "summary" | "details" | "full", fullPrinted: string | null): void {
   const ctx = reading.ctx;
@@ -323,7 +412,24 @@ export const WORLD_QUERY: ToolSpec = {
       queryVehicle(reading, reply, at, tier, fullPrinted);
     } else {
       const printed = await runOffThread(call.deps, () => view.print(at.ref, depth, call.tree, horizon, placeRecord));
-      if (printed !== null) reply.tree(printed);
+      if (printed !== null) {
+        const originalBytes = at.ref === "world" && depth === "full" ? Buffer.byteLength(printed, "utf8") : 0;
+        if (at.ref === "world" && depth === "full" && originalBytes > WORLD_ROOT_FULL_MAX_BYTES) {
+          const bounded = await compactWorldRootFull(printed, originalBytes, (d) =>
+            runOffThread(call.deps, () => view.print(at.ref, d, call.tree, horizon, placeRecord)),
+          );
+          reply.tree(bounded.text);
+          reply.data({
+            _truncated: true,
+            originalBytes: bounded.originalBytes,
+            shownBytes: bounded.shownBytes,
+            omittedLines: bounded.omittedLines,
+            note: WORLD_ROOT_BOUNDED_NOTE,
+          });
+        } else {
+          reply.tree(printed);
+        }
+      }
       // (4.74) On a person read, name how many accounts they hold and the ref that opens them.
       if (entity !== undefined && reading.isPerson(at.id)) {
         const accCount = accountsOf(reading.ctx, at.id, "sees").length;
