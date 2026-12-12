@@ -30,10 +30,19 @@ stack:
 retention:
   turnFolders: 50
 
-# The tokens an agent's fixed list of tools should come to, the tools that write the reply left out.
-# A list past it is marked on the Agents page and still runs.
+# The tokens an agent's fixed list of tools should come to, the tools that write the reply left out,
+# and how reading tools answer a question: answers up to readerMinTokens come back directly without a
+# reader; task pieces read in their own disposable window; a reader up to readerInlineTokens answers
+# in one tool-less call; larger readers take at most readerMaxCalls calls; and at most readersAtOnce
+# run together in a chat, up to readersPerStretch in one piece of work.
 tools:
   fixedTokens: 10000
+  readerMinTokens: 2500
+  readerInTasks: false
+  readerInlineTokens: 32000
+  readerMaxCalls: 6
+  readersAtOnce: 3
+  readersPerStretch: 8
 
 # How many tables off stage play at one time. As shipped, one: what a turn owes after its reply (the
 # keeper's work, the Clerk's and their helpers'), a historian's, an indexer's or a take-in job still
