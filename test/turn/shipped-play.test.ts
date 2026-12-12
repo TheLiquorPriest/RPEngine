@@ -2161,6 +2161,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     const g1 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(g1.error).toBeNull();
     const t1 = await settledTurn(b, g1.generationId!);
+    await waitOwedLanded(b, ["keeper"], t1.id);
 
     // Seed `tree_carried` crossing row strictly AFTER Turn 1 and BEFORE Turn 2!
     const updateAt = Date.now() + 1;
@@ -2177,6 +2178,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     const g2 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(g2.error).toBeNull();
     const t2 = await settledTurn(b, g2.generationId!);
+    await waitOwedLanded(b, ["keeper"], t2.id);
     await b.app.writes.run((db) => {
       db.run("UPDATE turn_run SET received = ? WHERE user = ? AND turn = ?", [updateAt + 10_000, USER, t2.id]);
       b.turns.store.user(USER).record({ kind: "turn", turn: t2.id }, [
@@ -2217,7 +2219,8 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     b.host.send(CHAT, "Wren, does the crack run through the bronze?");
     const g3 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(g3.error).toBeNull();
-    await settledTurn(b, g3.generationId!);
+    const t3 = await settledTurn(b, g3.generationId!);
+    await waitOwedLanded(b, ["keeper"], t3.id);
     expect(wrenStep).toBe(3);
     expect(narratorStep).toBe(3);
     expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
