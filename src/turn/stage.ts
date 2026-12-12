@@ -94,12 +94,66 @@ function stageOf(store: Store, state: StoreState, scene: Scene | null): Stage {
   return { who, named: asRecorded.named, place, things, how: scene !== null ? "scene" : who.length > 0 ? "owner" : "none", time };
 }
 
+/** Maximum per-store cached `scenesOf` / `stagesAt` entries before evicting the least recently used. */
+const STAGE_CACHE_LIMIT = 4096;
+
+interface StageMemo {
+  epoch: number;
+  scenes: Map<string, SceneRef | null>;
+  stages: Map<string, Stage>;
+}
+
+const stageMemos = new WeakMap<Store, StageMemo>();
+
+function stageMemo(store: Store): StageMemo {
+  const existing = stageMemos.get(store);
+  if (existing !== undefined && existing.epoch === store.cacheEpoch) return existing;
+  const fresh: StageMemo = { epoch: store.cacheEpoch, scenes: new Map(), stages: new Map() };
+  stageMemos.set(store, fresh);
+  return fresh;
+}
+
+function getBounded<V>(map: Map<string, V>, key: string): V | undefined {
+  if (!map.has(key)) return undefined;
+  const value = map.get(key) as V;
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
+
+function putBounded<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > STAGE_CACHE_LIMIT) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function cloneStage(stage: Stage): Stage {
+  return { ...stage, who: [...stage.who], named: [...stage.named], things: [...stage.things] };
+}
+
+function cloneSceneRef(ref: SceneRef | null): SceneRef | null {
+  return ref === null ? null : { ...ref };
+}
+
 /** The stage at one reading of the chat: at `turn`, or at its head when null; a chat the store does not hold has none. */
 export function stageAt(store: Store, user: string, chat: string, turn: string | null): Stage | null {
   const u = store.user(user);
   if (u.chat(chat) === null) return null;
-  const state = (turn === null ? u.headState(chat) : u.stateAt(turn)).state;
-  return stageOf(store, state, sceneOf(new StoryRecord(storyAt(u, chat, turn), storySliceOf(state))));
+  if (turn !== null) {
+    const memo = stageMemo(store);
+    const key = `${u.foldKey(turn)}\u0000${chat}\u0000${u.pathStamp(chat)}`;
+    const hit = getBounded(memo.stages, key);
+    if (hit !== undefined) return cloneStage(hit);
+    const state = u.stateAt(turn).state;
+    const stage = stageOf(store, state, sceneOf(new StoryRecord(storyAt(u, chat, turn), storySliceOf(state))));
+    putBounded(memo.stages, key, cloneStage(stage));
+    return stage;
+  }
+  const state = u.headState(chat).state;
+  return stageOf(store, state, sceneOf(new StoryRecord(storyAt(u, chat, null), storySliceOf(state))));
 }
 
 /** The name of the stretch that is the part of the open scene the prompt's window holds (`chat:history[scene-window]`, plan 3.2 §6.6). */
@@ -136,17 +190,34 @@ export function namedStretches(store: Store, user: string, chat: string, turn: s
 export function stagesAt(store: Store, user: string, chat: string, turns: readonly string[], out = new Map<string, Stage>()): Map<string, Stage> {
   const u = store.user(user);
   if (u.chat(chat) === null) return out;
+  const memo = stageMemo(store);
+  const stamp = u.pathStamp(chat);
   const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest)) continue;
     const at = storyAt(u, chat, deepest);
     for (const turn of at.turns) {
       if (!left.delete(turn)) continue;
+      const key = `${u.foldKey(turn)}\u0000${chat}\u0000${stamp}`;
+      const hit = getBounded(memo.stages, key);
+      if (hit !== undefined) {
+        out.set(turn, cloneStage(hit));
+        continue;
+      }
       const state = u.stateAt(turn).state;
-      out.set(turn, stageOf(store, state, sceneOf(new StoryRecord(at, storySliceOf(state)))));
+      const stage = stageOf(store, state, sceneOf(new StoryRecord(at, storySliceOf(state))));
+      putBounded(memo.stages, key, cloneStage(stage));
+      out.set(turn, stage);
     }
     left.delete(deepest);
   }
+  return out;
+}
+
+/** Async off-thread version of `stagesAt`: lifts progress across `store.afar` retries and reuses the per-store stage memo cache. */
+export async function stagesAtOffThread(store: Store, user: string, chat: string, turns: readonly string[]): Promise<Map<string, Stage>> {
+  const out = new Map<string, Stage>();
+  await store.afar(() => stagesAt(store, user, chat, turns, out));
   return out;
 }
 
@@ -169,17 +240,33 @@ function sceneRef(scene: { id: string; fields: Readonly<Record<string, unknown>>
 export function scenesOf(store: Store, user: string, chat: string, turns: readonly string[], out = new Map<string, SceneRef | null>()): Map<string, SceneRef | null> {
   const u = store.user(user);
   if (u.chat(chat) === null) return out;
+  const memo = stageMemo(store);
+  const stamp = u.pathStamp(chat);
   const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest)) continue;
     const at = storyAt(u, chat, deepest);
     for (const turn of at.turns) {
       if (!left.delete(turn)) continue;
+      const key = `${u.foldKey(turn)}\u0000${chat}\u0000${stamp}`;
+      if (memo.scenes.has(key)) {
+        out.set(turn, cloneSceneRef(getBounded(memo.scenes, key) ?? null));
+        continue;
+      }
       const scene = new StoryRecord(at, storySliceOf(u.stateAt(turn).state)).current("scene");
-      out.set(turn, scene === null || (scene.closedBy !== null && scene.closedBy !== turn) ? null : sceneRef(scene));
+      const ref = scene === null || (scene.closedBy !== null && scene.closedBy !== turn) ? null : sceneRef(scene);
+      putBounded(memo.scenes, key, cloneSceneRef(ref));
+      out.set(turn, ref);
     }
     left.delete(deepest);
   }
+  return out;
+}
+
+/** Async off-thread version of `scenesOf`: lifts progress across `store.afar` retries and reuses the per-store scene memo cache. */
+export async function scenesOfOffThread(store: Store, user: string, chat: string, turns: readonly string[]): Promise<Map<string, SceneRef | null>> {
+  const out = new Map<string, SceneRef | null>();
+  await store.afar(() => scenesOf(store, user, chat, turns, out));
   return out;
 }
 

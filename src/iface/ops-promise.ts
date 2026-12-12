@@ -34,7 +34,7 @@ import { namedEntries } from "../places/prepare";
 import { directOccupantsOf, evaluateStandard, livePromises, standsInOrOn } from "../places/promises";
 import { freshRouteId, parseAlong, resolveWay, splitWayRouteEvents, wayPlacement } from "../places/way-spot";
 import { factStore } from "../store/facts";
-import { readingOr } from "./fixed";
+import { readingOrOffThread } from "./fixed";
 import { type Call, QUESTION, TEXT, type ToolSpec } from "./kit";
 import { layForPlace } from "./map/lay";
 import { beside, inZone } from "./map/moves";
@@ -1167,7 +1167,7 @@ export const PROMISES: ToolSpec = {
   async run(args, call) {
     const reply = call.reply();
     const trial = typeof args.trial === "string" && args.trial.trim() !== "" ? args.trial.trim() : undefined;
-    const reading = readingOr(trial !== undefined ? { ...call, trial } : call, reply);
+    const reading = await readingOrOffThread(trial !== undefined ? { ...call, trial } : call, reply);
     if (reading === null) return reply;
 
     const view = reading.view();

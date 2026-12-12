@@ -49,7 +49,7 @@ export function readingOr(call: Call, reply: Reply): Reading | null {
 }
 
 /** Like `readingOr`, running any cold fold off RPE's main thread when `call.deps.offThread` is provided. */
-async function readingOrOffThread(call: Call, reply: Reply): Promise<Reading | null> {
+export async function readingOrOffThread(call: Call, reply: Reply): Promise<Reading | null> {
   const r = await runOffThread(call.deps, () => Reading.of(call));
   if (r instanceof Reading) return r;
   saysUnreadable(reply, r);
@@ -602,7 +602,7 @@ export const ROLL: ToolSpec = {
     if (expression !== undefined && total === null) return reply.line("unreadable", { field: "sum", value: JSON.stringify(args.sum), wants: call.lines.line("wants_sum") ?? "" }).fail();
     const sum = expression !== undefined && total !== null ? { expression, total } : null;
     if (sum !== null && args.dice === undefined && args.check === undefined) return reply.data({ sum });
-    const reading = readingOr(call, reply);
+    const reading = await readingOrOffThread(call, reply);
     if (reading === null) return reply;
     const who = foundOr(reading, reply, "who", args.who, "entity");
     if (who === null) return reply;

@@ -16,7 +16,7 @@ import { contentsOf, spotOf } from "../engine/things";
 import { accountsOf } from "../packs/economy/core/model";
 import { drawnOf, movingOf } from "../packs/space/core/grid-model";
 import { whereOf } from "../packs/space/core/grid-play";
-import { standing, type StoreState } from "../store";
+import { standing, type Store, type StoreState } from "../store";
 import { allPromises, promiseOf, type PromiseMark } from "./fold";
 import { fixturesOf } from "./record";
 
@@ -36,6 +36,28 @@ export function isPromiseLive(state: StoreState, ctx: ReadContext, mark: Promise
 /** All live outstanding Promises in `state`, sorted oldest first (struck records filtered out). */
 export function livePromises(state: StoreState, ctx: ReadContext): PromiseMark[] {
   return allPromises(state).filter((m) => isPromiseLive(state, ctx, m));
+}
+
+/**
+ * Reads all live outstanding Promises for `chat` (at `turn`, or at the chat's head when null) inside `store.offThread`,
+ * so heavy historical chats never fold synchronously on RPE's main thread.
+ */
+export function promisesRead(
+  store: Store,
+  user: string,
+  chat: string,
+  turn: string | null = null,
+  job: string | null = null,
+): Promise<{ state: StoreState; ctx: ReadContext; promises: PromiseMark[] } | null> {
+  return store.offThread(() => {
+    const u = store.user(user);
+    if (u.chat(chat) === null) return null;
+    const state = (turn === null ? u.headFor(chat, job) : u.stateFor(turn, job)).state;
+    const doc = store.env.worlds(state.world.revision);
+    if (doc === undefined) return null;
+    const ctx = store.env.registry.context(doc, state.world);
+    return { state, ctx, promises: livePromises(state, ctx) };
+  });
 }
 
 /** The live outstanding Promise on `ref`, or null when unpromised or struck. */

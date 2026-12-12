@@ -91,3 +91,75 @@ test("offThread over more than 64 distinct long-fold historical turns completes 
     store.close();
   }
 });
+
+test("foldAwayNow keeps an untouched historical node across a concurrent write on the tip turn, and rejects a stale fold of the modified turn", async () => {
+  const file = join(folder, "concurrent-write.db");
+  let onAway: (() => void) | null = null;
+  let jobs = 0;
+  const away = {
+    path: file,
+    run: async (brief: StoreBrief, job: FoldJob) => {
+      jobs++;
+      const done = foldAway({ brief, job }, [STORY_STORE_AREA]);
+      // Simulate a concurrent write committing on the main thread while the worker was folding.
+      const hook = onAway;
+      onAway = null;
+      hook?.();
+      return done;
+    },
+  };
+  const said: string[] = [];
+  const { store, s, world, revision } = testStore({
+    db: file,
+    away,
+    workerFoldAt: 2,
+    snapshotEvery: 1000,
+    turnStatesKept: 0,
+    log: (message) => said.push(message),
+  });
+  try {
+    s.putWorld(revision, world);
+    s.createChat({ id: "c", revision });
+    const turns: string[] = [];
+    for (let i = 1; i <= 10; i++) {
+      const t = play(s, "c", `m-${i}`, `Turn ${i}.`, i, engine(tick(5), tick(5), goTo(POV, i % 2 === 0 ? "common_room" : "cellar")));
+      turns.push(t.id);
+    }
+    const historical = turns[4]!;
+    const tip = turns[9]!;
+
+    // 1. Concurrent write on `tip` while worker folds `historical`: `historical` is untouched so the worker fold is accepted on the first try!
+    store.dropCaches();
+    jobs = 0;
+    said.length = 0;
+    onAway = () => {
+      // Taking back `tip`'s later changes advances `fold_mark` and marks `tip`'s node without touching `historical`.
+      s.takeBack(tip, 0);
+    };
+    const histClock = await store.afar(() => s.stateAt(historical).state.world.clock);
+    expect(histClock).toBeGreaterThan(0);
+    expect(jobs).toBe(1);
+    expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    // 2. Concurrent write on `tip` while worker folds `tip` itself: first stale fold is rejected, second fold reflects the dropped change!
+    store.dropCaches();
+    jobs = 0;
+    said.length = 0;
+    onAway = () => {
+      s.takeBack(tip, -1);
+    };
+    const tipClock = await store.afar(() => s.stateAt(tip).state.world.clock);
+    expect(jobs).toBe(2);
+    // Both 5-minute ticks on `tip` were taken back, so `tip` now sits 4 full turns (40 min) after `historical`.
+    expect(tipClock).toBe(histClock + 4 * 10);
+    expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    // 3. `prewarmStates` warms multiple turns off-thread with 0 guardLong warnings.
+    store.dropCaches();
+    said.length = 0;
+    await store.prewarmStates(s.id, turns);
+    expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
