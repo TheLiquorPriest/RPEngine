@@ -284,7 +284,7 @@ The newest turn on the chat's path in one read, as the turn's own route gives it
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat` |
-| Query | `run` (may be left out): `string`, One of the turn's runs, by RPH's own id for it (its records' `run`), that `from` counts in; the turn's first when left out. Every record of each run that began after it is given whole<br>`from` (may be left out): `number`, The named run's records are given from the one with this number; 1 when left out |
+| Query | `run` (may be left out): `string`, One of the turn's runs, by RPH's own id for it (its records' `run`), that `from` counts in; the turn's first when left out. Every record of each run that began after it is given whole<br>`from` (may be left out): `number`, The named run's records are given from the one with this number; 1 when left out<br>`trace` (may be left out): `"all" | "line" | "none"`, Which trace records to include: "all" (default) returns the full trace; "line" returns only run/agent lifecycle records needed for the chat activity line without model traffic; "none" omits trace records |
 | Body | none |
 | Reply | [`TurnReply`](#turnreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -441,7 +441,7 @@ One turn, read on from where a page has read to: its intent record, what went to
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `turn` |
-| Query | `run` (may be left out): `string`, One of the turn's runs, by RPH's own id for it (its records' `run`), that `from` counts in; the turn's first when left out. Every record of each run that began after it is given whole<br>`from` (may be left out): `number`, The named run's records are given from the one with this number; 1 when left out |
+| Query | `run` (may be left out): `string`, One of the turn's runs, by RPH's own id for it (its records' `run`), that `from` counts in; the turn's first when left out. Every record of each run that began after it is given whole<br>`from` (may be left out): `number`, The named run's records are given from the one with this number; 1 when left out<br>`trace` (may be left out): `"all" | "line" | "none"`, Which trace records to include: "all" (default) returns the full trace; "line" returns only run/agent lifecycle records needed for the chat activity line without model traffic; "none" omits trace records |
 | Body | none |
 | Reply | [`TurnReply`](#turnreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |

@@ -41,9 +41,10 @@ function opened(newest: TurnReply | null, halted: readonly HaltedTurn[] = []) {
 
 describe("the HUD's run line", () => {
   test("a turn already running when the page opens shows who is at work and its newest progress line, timed from its start", async () => {
-    const { state } = opened(turnRead("running", [record(1, 1000, { kind: "run_started", run: "turn", lead: "author" }), record(2, 1100, { kind: "agent_started", definition: "scene-writer" })], ["Weighing the bell"]));
+    const { rpe, state } = opened(turnRead("running", [record(1, 1000, { kind: "run_started", run: "turn", lead: "author" }), record(2, 1100, { kind: "agent_started", definition: "scene-writer" })], ["Weighing the bell"]));
     await settle();
     expect(state.get().activity).toMatchObject({ state: "running", turn: "turn-1", label: "Weighing the bell", since: 1000 });
+    expect(rpe.asked.find((c) => c.key === TURN)?.query).toEqual({ trace: "line" });
     state.stop();
   });
 

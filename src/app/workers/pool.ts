@@ -65,6 +65,7 @@ interface Job {
   transfer: readonly Transferable[];
   timeoutMs?: number;
   timer?: Timer;
+  thread: Thread | null;
   resolve: (output: unknown) => void;
   reject: (error: unknown) => void;
 }
@@ -114,12 +115,23 @@ export class Workers {
 
   /**
    * Runs `task` on a thread with `input`, handing over `transfer` (the input's buffers it gives up); its answer, or its failure. With
-   * `timeoutMs`, a task still running that long after it began is stopped by ending its thread, and fails as `TaskTimedOut`.
+   * `timeoutMs`, the deadline starts at enqueue: a task still queued past `timeoutMs` is cancelled from the queue without disturbing
+   * running threads, and one already running on a thread is stopped by ending its thread; either fails as `TaskTimedOut`.
    */
   run<N extends TaskName>(task: N, input: TaskInput<N>, transfer: readonly Transferable[] = [], options: { timeoutMs?: number } = {}): Promise<TaskOutput<N>> {
     if (this.#closed) return Promise.reject(new Error(`RPE is stopping, so ${this.#name} ran no ${task}.`));
     const done = Promise.withResolvers<TaskOutput<N>>();
-    this.#queue.push({ task, input, transfer, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), resolve: done.resolve as (output: unknown) => void, reject: done.reject });
+    const job: Job = {
+      task,
+      input,
+      transfer,
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      thread: null,
+      resolve: done.resolve as (output: unknown) => void,
+      reject: done.reject,
+    };
+    if (job.timeoutMs !== undefined) job.timer = setTimeout(() => this.#timedOut(job), job.timeoutMs);
+    this.#queue.push(job);
     this.#next();
     return done.promise;
   }
@@ -133,7 +145,10 @@ export class Workers {
   /** Stops every thread; a task under way or waiting fails. */
   async close(): Promise<void> {
     this.#closed = true;
-    for (const job of this.#queue.splice(0)) job.reject(new Error(`RPE is stopping, so ${this.#name} ran no ${job.task}.`));
+    for (const job of this.#queue.splice(0)) {
+      clearTimeout(job.timer);
+      job.reject(new Error(`RPE is stopping, so ${this.#name} ran no ${job.task}.`));
+    }
     const threads = [...this.#all];
     this.#all.clear();
     this.#idle.length = 0;
@@ -141,6 +156,7 @@ export class Workers {
       clearTimeout(thread.idle);
       if (thread.job !== null) {
         clearTimeout(thread.job.timer);
+        thread.job.thread = null;
         thread.job.reject(new Error(`RPE is stopping, so ${this.#name} did not finish ${thread.job.task}.`));
       }
       thread.job = null;
@@ -148,11 +164,23 @@ export class Workers {
     await Promise.all(threads.map((thread) => thread.worker.terminate()));
   }
 
-  /** A task that ran past its time: its thread is ended (a pattern in a line may never return) and the next task starts another; the caller is told. */
-  #timedOut(thread: Thread, job: Job): void {
+  /**
+   * A task that ran past its time: if still queued, it is removed from the queue and fails as `TaskTimedOut` without touching busy
+   * threads; if already dispatched, its thread is ended (a pattern in a line may never return) and the next task starts another.
+   */
+  #timedOut(job: Job): void {
+    const thread = job.thread;
+    if (thread === null) {
+      const at = this.#queue.indexOf(job);
+      if (at < 0) return;
+      this.#queue.splice(at, 1);
+      job.reject(new TaskTimedOut(job.task, job.timeoutMs ?? 0));
+      return;
+    }
     if (thread.job !== job) return;
     this.#all.delete(thread);
     thread.job = null;
+    job.thread = null;
     void thread.worker.terminate();
     job.reject(new TaskTimedOut(job.task, job.timeoutMs ?? 0));
     this.#next();
@@ -179,13 +207,15 @@ export class Workers {
       clearTimeout(thread.idle);
       const job = this.#queue.shift() as Job;
       thread.job = job;
+      job.thread = thread;
       thread.worker.ref();
       try {
         thread.worker.postMessage({ task: job.task, input: job.input }, [...job.transfer]);
-        if (job.timeoutMs !== undefined) job.timer = setTimeout(() => this.#timedOut(thread, job), job.timeoutMs);
       } catch (error) {
         // An input that cannot be sent to a thread fails its task alone.
+        clearTimeout(job.timer);
         thread.job = null;
+        job.thread = null;
         thread.worker.unref();
         this.#rest(thread);
         this.#failed(job, error);
@@ -206,6 +236,7 @@ export class Workers {
       if (this.#all.has(thread)) this.#rest(thread);
       if (job !== null) {
         clearTimeout(job.timer);
+        job.thread = null;
         if (answer.ok) job.resolve(answer.output);
         else this.#failed(job, new TaskFailed(job.task, answer.name, answer.message));
       }
@@ -220,6 +251,7 @@ export class Workers {
       thread.job = null;
       if (job !== null) {
         clearTimeout(job.timer);
+        job.thread = null;
         this.#failed(job, new Error(`${this.#name} lost the thread running ${job.task}: ${why}`));
       } else this.#log.warn("a worker thread ended", { workers: this.#name, why });
       this.#next();

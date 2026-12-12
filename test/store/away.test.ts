@@ -2,13 +2,14 @@
 // it is answered from a thread's fold, inside a write the write is rolled back, the fold made on a thread, and the write made again
 // once, landing as if it had found the state held; asked for anywhere else it runs in place, as before the bar, and the log says so.
 
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WriteQueue } from "../../src/app/database";
 import { barred, FoldAway, type FoldJob, type StoreBrief } from "../../src/store/away";
 import { foldAway } from "../../src/store/away-thread";
+import { STORE_DEFAULTS } from "../../src/store/store";
 import { STORY_STORE_AREA } from "../../src/story";
 import { engine, goTo, play, POV, shown, testStore, tick } from "./fixtures";
 
@@ -215,6 +216,83 @@ test("foldAwayNow rejects a stale unstored-path fold when addEarlier and sync la
     // Expected clock: start + 10 (m1) + 20 (m3 original) + 50 (m3 addEarlier) = start + 80 (never stale start + 30).
     expect(started.state.world.clock).toBe(startClock + 80);
     expect(s.headState("c").state.world.clock).toBe(startClock + 80);
+  } finally {
+    store.close();
+  }
+});
+
+test("cost-based cache snapshotting persists costly settled mid-interval folds, skips open turns, and raises default statesPerChat to 24", async () => {
+  expect(STORE_DEFAULTS.statesPerChat).toBe(24);
+  const file = join(folder, "costly-snap.db");
+  const { store, s, world, revision } = testStore({
+    db: file,
+    snapshotEvery: 25,
+  });
+  try {
+    s.putWorld(revision, world);
+    s.createChat({ id: "c", revision });
+    const turns: string[] = [];
+    // 8 settled turns (`steps.length = 8 >= 6`, `step.n = 8`, `8 % 25 !== 0`).
+    for (let i = 1; i <= 8; i++) {
+      const t = play(s, "c", `m-${i}`, `Turn ${i}.`, i, engine(tick(10), goTo(POV, i % 2 === 0 ? "common_room" : "cellar")));
+      turns.push(t.id);
+    }
+    const targetTurn = turns[7]!;
+    const targetNode = s.turn(targetTurn)!.node!;
+
+    // Confirm no cache snapshot exists yet for targetNode.
+    const cacheSnaps = () =>
+      store.db
+        .query<{ node: string }, [string]>("SELECT node FROM snapshot WHERE user = ?1 AND kind = 'cache'")
+        .all(s.id)
+        .map((r) => r.node);
+    expect(cacheSnaps()).not.toContain(targetNode);
+
+    // Simulate a costly fold (> LONG_FOLD_MS = 1000 ms) of targetTurn.
+    store.dropCaches();
+    let nowCall = 0;
+    const nowSpy = spyOn(performance, "now").mockImplementation(() => {
+      nowCall += 1;
+      // First call is `began = performance.now()`; subsequent calls inside foldSteps see 1,500 ms elapsed.
+      return nowCall === 1 ? 10_000 : 11_500;
+    });
+    try {
+      s.stateAt(targetTurn);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    const held = store.takeHeld(s.id);
+    expect(held.map(([node]) => node)).toContain(targetNode);
+    // Re-hold and flush into SQLite to verify the persisted cache snapshot row.
+    store.hold(s.id, held);
+    s.storeHeld();
+    expect(cacheSnaps()).toContain(targetNode);
+
+    // An open turn at depth % 25 !== 0 is NOT cached as a cache snapshot even if the fold is costly.
+    const openRow = s.beginTurn({ chat: "c", kind: "normal" });
+    s.addChanges(openRow.id, engine(tick(10)));
+    const openNode = s.turn(openRow.id)!.node!;
+    store.dropCaches();
+    let openCalls = 0;
+    const openSpy = spyOn(performance, "now").mockImplementation(() => {
+      openCalls += 1;
+      return openCalls === 1 ? 20_000 : 21_500;
+    });
+    try {
+      s.stateAt(openRow.id);
+    } finally {
+      openSpy.mockRestore();
+    }
+    expect(store.takeHeld(s.id).map(([node]) => node)).not.toContain(openNode);
+
+    // Verify `foldAway` closes its idle read-only connection cleanly after `idleCloseMs` and reopens on the next fold.
+    const brief: StoreBrief = { path: file, fingerprint: undefined, snapshotEvery: 25, statesPerChat: 24, snapshotsHeld: 32, kindChain: undefined, holderDepth: undefined, visitDepth: undefined };
+    const firstAway = foldAway({ brief, job: { user: s.id, node: targetNode } }, [STORY_STORE_AREA], 20);
+    expect(firstAway.folds.length).toBeGreaterThan(0);
+    await Bun.sleep(60);
+    const secondAway = foldAway({ brief, job: { user: s.id, node: targetNode } }, [STORY_STORE_AREA], 20);
+    expect(secondAway.folds.length).toBeGreaterThan(0);
   } finally {
     store.close();
   }

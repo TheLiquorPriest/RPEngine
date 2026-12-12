@@ -19,12 +19,34 @@ interface Open {
   logs: FoldDone["logs"];
 }
 
+/** Close the thread's read-only database connection and drop its `storedWorlds` cache once idle this long. */
+const IDLE_CLOSE_MS = 30_000;
+
 /** The store this thread folds with: one for the file and brief it was last asked for. */
 let open: Open | null = null;
+let idleTimer: Timer | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function scheduleIdleClose(ms: number): void {
+  clearIdleTimer();
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    open?.db.close();
+    open = null;
+  }, ms);
+  idleTimer.unref?.();
+}
 
 function storeFor(brief: StoreBrief, areas: readonly StoreArea[]): Open {
   const key = JSON.stringify(brief);
   if (open !== null && open.key === key) return open;
+  clearIdleTimer();
   open?.db.close();
   open = null;
   const db = new Database(brief.path, { readonly: true });
@@ -53,9 +75,11 @@ function storeFor(brief: StoreBrief, areas: readonly StoreArea[]): Open {
 
 /**
  * Runs one long fold on this thread: the states it asked for (never the chat's start or another made on the way), the snapshots it found
- * worth storing, and what it said. After it, this thread's store holds nothing but its world documents (`storedWorlds`, `store.worldsKept`).
+ * worth storing, and what it said. After it, this thread's store holds nothing but its world documents (`storedWorlds`, `store.worldsKept`),
+ * and its read-only database connection closes automatically after `idleCloseMs` (30 s by default) without another fold.
  */
-export function foldAway(input: { brief: StoreBrief; job: FoldJob }, areas: readonly StoreArea[]): FoldDone {
+export function foldAway(input: { brief: StoreBrief; job: FoldJob }, areas: readonly StoreArea[], idleCloseMs = IDLE_CLOSE_MS): FoldDone {
+  clearIdleTimer();
   const { db, store, failures, logs } = storeFor(input.brief, areas);
   failures.length = 0;
   logs.length = 0;
@@ -67,5 +91,6 @@ export function foldAway(input: { brief: StoreBrief; job: FoldJob }, areas: read
     db.run("COMMIT");
     // What this thread held is the sender's now; a state kept here would outlive the rows it was folded from.
     store.dropCaches();
+    scheduleIdleClose(idleCloseMs);
   }
 }

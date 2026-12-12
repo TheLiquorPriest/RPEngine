@@ -16,7 +16,7 @@ import type { ComponentChildren, RefObject } from "preact";
 import type { LiveRunsReply, LiveWatchSummary, RunWait, TaskGraphNodeSummary, WaitView } from "../../../shared/api";
 import { useApp, useNow } from "../../app";
 import { replyOf } from "../../client";
-import { useRead } from "../../reading";
+import { useThrottledRead } from "./throttled-read";
 import { WaitStatusList } from "../../wait-view";
 import { JOB_STATE_WORDS } from "../jobs/words";
 import { Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
@@ -268,7 +268,12 @@ export function LivePage(props: { chat: string | null }) {
     setDismissed(new Set());
     return watchChat(app.client, chat, app.timers, setWatched, () => limits.current);
   }, [chat]);
-  const liveRuns = useRead(() => app.client.call("GET /api/v1/live/runs", {}, chat === null ? {} : { query: { chat } }), [chat, watched.model.touched, watched.loading]);
+  const liveRuns = useThrottledRead(
+    () => app.client.call("GET /api/v1/live/runs", {}, chat === null ? {} : { query: { chat } }),
+    [chat],
+    [watched.model.touched, watched.loading],
+    app.timers,
+  );
   const runs = shownRuns(watched.model);
   const now = useNow(runs.some((run) => run.outcome === null));
   const follow = useFollowNewest(root, watched);

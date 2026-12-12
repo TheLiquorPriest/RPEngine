@@ -7,10 +7,11 @@ import type { FrontendToBackend } from "../../../../src/shared/protocol";
 import type { StateView } from "../../../../src/shared/state-view";
 import { type LiveListener, type RpeClient, RpeError } from "../../../../src/ui/client";
 
-/** A call the page made: its route as the route map keys it, the chat it named, and the body it sent. */
+/** A call the page made: its route as the route map keys it, the chat it named, its query, and the body it sent. */
 export interface Asked {
   key: string;
   chat: string;
+  query?: unknown;
   body: unknown;
 }
 
@@ -38,9 +39,10 @@ export function recordedRpe(chat: string, first: StateView): RecordedRpe {
   let seq = 0;
   const rpe: RecordedRpe = {
     client: {
-      call: (async (key: string, params: { chat: string }, options?: { body?: unknown }) => {
+      call: (async (key: string, params: { chat: string }, options?: { query?: unknown; body?: unknown }) => {
         const body = options?.body === undefined ? undefined : JSON.parse(JSON.stringify(options.body));
-        rpe.asked.push({ key, chat: params.chat, body });
+        const query = options?.query === undefined ? undefined : JSON.parse(JSON.stringify(options.query));
+        rpe.asked.push({ key, chat: params.chat, ...(query === undefined ? {} : { query }), body });
         if (params.chat !== chat) throw new RpeError(404, `RPE has played no chat ${params.chat}.`);
         if (key === STATE_ROUTE) {
           if (rpe.state instanceof RpeError) throw rpe.state;

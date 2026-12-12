@@ -93,6 +93,10 @@ export interface TreeFilesDeps {
   env?: ExecutionEnv;
   /** Flush a folder after a file is replaced in it (when `disk` is absent); `false` by default. */
   flushFolders?: boolean;
+  /** Maximum total bytes retained across cached file reads; defaults to `READ_CACHE_MAX_BYTES` (32 MB). */
+  readCacheMaxBytes?: number;
+  /** Single files larger than this byte size are not cached in `readCache`; defaults to `READ_CACHE_MAX_ENTRY_BYTES` (4 MB). */
+  readCacheMaxEntryBytes?: number;
 }
 
 /** RPE's file port, and where a chat's turn folder is on disk for the parts of RPE that write it. */
@@ -332,8 +336,10 @@ function statStamp(info: FileInfo | undefined): string | null {
   return `${info.kind}:${info.dev ?? ""}:${info.ino ?? ""}:${info.size}:${info.mtimeMs}`;
 }
 
-/** Maximum entries retained in the per-port file-read and list caches so long-running servers stay bounded. */
+/** Maximum entries and total bytes retained in the per-port file-read and list caches so long-running servers stay bounded. */
 const MAX_READ_CACHE = 2_048;
+export const READ_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+export const READ_CACHE_MAX_ENTRY_BYTES = 4 * 1024 * 1024;
 const MAX_LIST_CACHE = 512;
 
 type CachedRead =
@@ -361,6 +367,24 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   const running = new RunningFiles(deps.hashStatesKept ?? TREE_DEFAULTS.hashStates, d);
   /** Self-validating caches invalidated surgically on tree writes/updates and watcher events. */
   const readCache = new Map<string, CachedRead>();
+  const maxReadCacheBytes = deps.readCacheMaxBytes ?? READ_CACHE_MAX_BYTES;
+  const maxReadCacheEntryBytes = deps.readCacheMaxEntryBytes ?? READ_CACHE_MAX_ENTRY_BYTES;
+  let readCacheBytes = 0;
+  const cachedReadBytes = (entry: CachedRead): number => (entry.kind === "read" ? entry.result.bytes : 0);
+  const deleteReadCache = (key: string): void => {
+    const prev = readCache.get(key);
+    if (prev === undefined) return;
+    readCache.delete(key);
+    readCacheBytes = Math.max(0, readCacheBytes - cachedReadBytes(prev));
+  };
+  const clearReadCache = (): void => {
+    readCache.clear();
+    readCacheBytes = 0;
+  };
+  const touchReadCache = (key: string, entry: CachedRead): void => {
+    readCache.delete(key);
+    readCache.set(key, entry);
+  };
   const listCache = new Map<string, CachedList>();
   const settingsCache = new Map<string, { stamps: (string | null)[]; settings: TreeSettings }>();
   let movedCache: { folderStamp: string | null; fileStamps: { path: string; stamp: string | null }[]; moved: Moved } | null = null;
@@ -401,7 +425,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   const movesFolder = join(deps.files, SHIPPED_FOLDER, MOVES_FOLDER);
   const invalidateCaches = (): void => {
     cacheGen += 1;
-    readCache.clear();
+    clearReadCache();
     listCache.clear();
     settingsCache.clear();
     movedCache = null;
@@ -411,9 +435,9 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     const parent = dirname(diskPath);
     for (const [k, entry] of readCache) {
       if (entry.kind === "read") {
-        if (isAtOrBelow(entry.disk, diskPath) || isAtOrBelow(diskPath, entry.disk)) readCache.delete(k);
+        if (isAtOrBelow(entry.disk, diskPath) || isAtOrBelow(diskPath, entry.disk)) deleteReadCache(k);
       } else if (entry.missingAt !== null) {
-        if (isAtOrBelow(diskPath, entry.missingAt) || isAtOrBelow(entry.missingAt, diskPath)) readCache.delete(k);
+        if (isAtOrBelow(diskPath, entry.missingAt) || isAtOrBelow(entry.missingAt, diskPath)) deleteReadCache(k);
       }
     }
     for (const [k, entry] of listCache) {
@@ -433,11 +457,19 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   };
   const rememberRead = (gen: number, key: string, entry: CachedRead): void => {
     if (cacheGen !== gen) return;
-    if (readCache.size >= MAX_READ_CACHE) {
+    const bytes = cachedReadBytes(entry);
+    if (bytes > maxReadCacheEntryBytes || bytes > maxReadCacheBytes) {
+      deleteReadCache(key);
+      return;
+    }
+    deleteReadCache(key);
+    while (readCache.size >= MAX_READ_CACHE || (readCache.size > 0 && readCacheBytes + bytes > maxReadCacheBytes)) {
       const oldest = readCache.keys().next().value;
-      if (oldest !== undefined) readCache.delete(oldest);
+      if (oldest === undefined) break;
+      deleteReadCache(oldest);
     }
     readCache.set(key, entry);
+    readCacheBytes += bytes;
   };
   const rememberList = (gen: number, key: string, entry: CachedList): void => {
     if (cacheGen !== gen) return;
@@ -1077,17 +1109,27 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         const cached = readCache.get(cacheKey);
         if (cached !== undefined) {
           if (cached.kind === "missing") {
-            if (cached.missingAt === null) return cached.result;
+            if (cached.missingAt === null) {
+              touchReadCache(cacheKey, cached);
+              return cached.result;
+            }
             const now = await d.info(cached.missingAt).catch(() => undefined);
-            if (now === undefined) return cached.result;
+            if (now === undefined) {
+              touchReadCache(cacheKey, cached);
+              return cached.result;
+            }
           } else {
-            if (cached.result.level === "shipped" && isShippedPathCovered(cached.disk, false)) return cached.result;
+            if (cached.result.level === "shipped" && isShippedPathCovered(cached.disk, false)) {
+              touchReadCache(cacheKey, cached);
+              return cached.result;
+            }
             const now = await d.info(cached.disk).catch(() => undefined);
             if (now !== undefined && now.kind === "file" && sameFile(cached.info, now) && cached.info.size === now.size && cached.info.mtimeMs === now.mtimeMs) {
+              touchReadCache(cacheKey, cached);
               return cached.result;
             }
           }
-          readCache.delete(cacheKey);
+          deleteReadCache(cacheKey);
         }
       }
       const lookup = await lookupIn(scope, loc, path);

@@ -1,7 +1,8 @@
 // A pattern tested on the lines of one file's text (plan §4.1, §5.1): the grep of the agents' files. A pattern may
-// take time that grows with the cube of the text it is tested on, so line matching routes through RPH's
+// take time that grows with the cube of the text it is tested on, so on the main thread line matching routes through RPH's
 // `runPattern` (`rp-harness/helpers`) which runs the regex in a worker bounded by time and terminates it past
-// the timeout; the pool can also run this on a thread of its own so the main thread stays free.
+// the timeout. When already running on a pool worker thread (`!Bun.isMainThread`), the pool itself terminates the worker
+// on timeout, so matching executes the compiled `RegExp` directly without nested per-line worker round-trips.
 
 import { runPattern } from "rp-harness/helpers";
 
@@ -30,15 +31,22 @@ export function grepLines(ask: GrepAsk): GrepLines {
   const lines = ask.text.split("\n");
   if (lines.at(-1) === "") lines.pop();
   const hits: GrepLines["hits"] = [];
+  const onWorker = !Bun.isMainThread;
   for (const [i, whole] of lines.entries()) {
     if (hits.length >= ask.most) break;
+    const text = whole.slice(0, ask.lineChars);
+    if (onWorker) {
+      if (ask.until !== undefined && performance.now() >= ask.until) return { hits, late: true };
+      pattern.lastIndex = 0;
+      if (pattern.exec(text) !== null) hits.push({ line: i + 1, text, cut: whole.length > ask.lineChars });
+      continue;
+    }
     let ms = Number.POSITIVE_INFINITY;
     if (ask.until !== undefined) {
       const left = ask.until - performance.now();
       if (left <= 0) return { hits, late: true };
       ms = Math.max(1, Math.ceil(left));
     }
-    const text = whole.slice(0, ask.lineChars);
     const run = runPattern(pattern, text, ms);
     if ("timedOut" in run) return { hits, late: true };
     if (run.match !== null) hits.push({ line: i + 1, text, cut: whole.length > ask.lineChars });

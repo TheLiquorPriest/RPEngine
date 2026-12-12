@@ -436,4 +436,69 @@ describe("a turn's runs, its folder, and the world", () => {
     expect(listed.usage.input).toBe(expectedInput);
     expect(listed.usage.output).toBe(expectedOutput);
   });
+
+  test("pieceTrace reads only piece.run and turnRead honors trace=line and trace=none", async () => {
+    const b = await openTurnBed({ answers: [replying("The harbor lantern blinks twice.")] });
+    beds.push(b);
+
+    b.host.send(CHAT, "Watch the lantern.");
+    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    const turn = await settledTurn(b, gen.generationId!);
+
+    const ledger = await b.page<ApiRoutes["GET /api/v1/chats/:chat/turns/:turn/ledger"]["reply"]>("GET", `/api/v1/chats/${CHAT}/turns/${turn.id}/ledger`);
+    expect(ledger.status).toBe(200);
+    const piece = ledger.body.pieces[0];
+    expect(piece).toBeDefined();
+    if (piece === undefined) return;
+
+    // 1. pieceTrace passes `piece.run` to `turns.trace.records(scope, piece.run)` rather than reading all runs of the turn.
+    const recordRuns: (string | undefined)[] = [];
+    const origRecords = b.turns.trace.records;
+    const realRecordsSpy = spyOn(b.turns.trace, "records").mockImplementation(async (scope, run) => {
+      recordRuns.push(run);
+      return await origRecords(scope, run);
+    });
+    try {
+      const pt = await b.page<ApiRoutes["GET /api/v1/chats/:chat/turns/:turn/pieces/:piece/trace"]["reply"]>(
+        "GET",
+        `/api/v1/chats/${CHAT}/turns/${turn.id}/pieces/${encodeURIComponent(piece.id)}/trace`,
+      );
+      expect(pt.status).toBe(200);
+      expect(pt.body.piece).toBe(piece.id);
+      expect(pt.body.trace.length).toBeGreaterThan(0);
+      expect(recordRuns).toEqual([piece.run]);
+      expect(pt.body.trace.every((rec) => rec.run === piece.run && rec.agent?.id === piece.agent)).toBe(true);
+    } finally {
+      realRecordsSpy.mockRestore();
+    }
+
+    // 2. `trace=line` returns only lifecycle events (no `call_started`/`call_ended`/`tool_ended`) and uses `kept()` without traffic.
+    const keptRuns: (string | undefined)[] = [];
+    const origKept = b.turns.trace.kept;
+    const keptSpy = spyOn(b.turns.trace, "kept").mockImplementation(async (scope, run) => {
+      keptRuns.push(run);
+      return await origKept(scope, run);
+    });
+    const fullRecordsSpy = spyOn(b.turns.trace, "records");
+    try {
+      const lineDetail = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn.id}?trace=line`);
+      expect(lineDetail.status).toBe(200);
+      expect(replyProblems(b.app, "GET /api/v1/chats/:chat/turns/:turn", lineDetail.body)).toEqual([]);
+      expect(lineDetail.body.trace.length).toBeGreaterThan(0);
+      expect(lineDetail.body.trace.every((rec) => ["run_started", "agent_started", "paused", "resumed", "run_ended"].includes(rec.event.kind))).toBe(true);
+      expect(fullRecordsSpy).not.toHaveBeenCalled();
+      expect(keptRuns.every((run) => typeof run === "string" && run.length > 0)).toBe(true);
+
+      // 3. `trace=none` skips trace loading completely.
+      keptRuns.length = 0;
+      const noneDetail = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn.id}?trace=none`);
+      expect(noneDetail.status).toBe(200);
+      expect(noneDetail.body.trace).toEqual([]);
+      expect(keptRuns).toEqual([]);
+      expect(fullRecordsSpy).not.toHaveBeenCalled();
+    } finally {
+      keptSpy.mockRestore();
+      fullRecordsSpy.mockRestore();
+    }
+  });
 });
