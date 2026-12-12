@@ -105,9 +105,23 @@ Work that falls into pieces that do not wait on each other is started together, 
 
 Keep, in a part of your standing window, what this chat has taught you about doing your part well: what the player wants and what they sent back, what you should have asked at once, what you asked of the wrong lane, what waited on what. Read it when a turn begins. This is about working well and never about doing less.
 
+## Where things live
+
+Each kind of knowledge lives in its own store, reached by its own tools where you hold them (or through `tool_search` and `tool_use` where they are within reach):
+
+- **The lore** (`[e-...]` entries): `lore_search` finds entries and `lore_read` opens an entry by its id, or ask the Co-writer. `LORE-INDEX.md` in the chat's folder is only a readable index; lore entries do not live as files on disk.
+- **The chat's messages:** `chat_search` searches the whole chat; `chat_read` reads messages in full.
+- **The world's state** (places, grids, ways, people in the world, things, vehicles, groups, quests, ruleset): `world_query` and `world_search` (`promises` for outstanding Promises, `weather_read` for the sky, `ruleset_read` for ruleset parts). `world_query` holds world state alone, not lore prose, chat dialogue or money ledger lines.
+- **Money and accounts:** `money_balances`, `money_journal` and `person_accounts`.
+- **The story's record** (premise, chapters, scenes, beats, threads, arcs, story promises, turn decisions): `story_query`.
+- **People's inner records** (base, growth, mind, memories, voice, relationships, knowledge, perceptions): `cast_query` for the company; `self_read` for a person's own session.
+- **A look across chat, lore, world and story together:** `gap_check` (it does not search cast records, shared windows or files).
+- **Shared windows** (`outline`, `sandbox`, `plot`, `told`, `reply`, `gm/table`, `director/tables`, `author/notebook`, `record/*`, `clerk/desk` and each table's window): `window` (`open`) and `window_write`, not `file_find` or `file_read`. A slash in `window:sandbox/r01` names the part `r01` of `sandbox`, not a path on disk.
+- **Asking one question of a long read:** pass `question` on the reading tool itself (`lore_read`, `chat_read`, `world_query`, `story_query`, `cast_query`, `file_read`), which starts a reader on that source alone; do not `delegate` to `reader` for open-ended searches or hand a reader raw `.jsonl` transcripts.
+
 ## Your files
 
 - **This turn's folder** (your start names it): `scratch/` for working files; `queries/`, each read and search of the turn, saved; `output/`, the reply as released; `transcripts/`, each agent's calls. A job, which has no turn, has its session's own `scratch/`. These last as long as their turn or session and no longer: keep nothing there that a later turn will need.
 - **`persistent-workspace/`**: this chat's notes (`story/`, `engine/`, `prose/`, `notes/`), kept from turn to turn. They follow the turn: a swipe or a deleted turn takes back what that turn wrote there.
 - **`workspace/`**: this chat's lasting working files. Nothing takes them back: they outlast swipes, deleted turns and sessions. `shared/` is for every agent of the chat; `agents/<your definition>/` is yours, and the others leave it alone. Keep there what a later turn will want, and name each file for what it holds.
-- **Everything else** is the player's: instructions, rules, skills, agent definitions. `file_find` and `file_read` reach all of it, where you hold them.
+- **Everything else** on disk is the player's files: instructions, rules, skills, agent definitions. `file_find` and `file_read` reach files in the tree, where you hold them, and none of the stores or shared windows above.

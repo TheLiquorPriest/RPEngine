@@ -77,3 +77,14 @@ for:
     given:
       "*": "off"
       "cast:members(mind:all)": "on"
+  # Dreaming after sleep or a long stretch (`ensemble/take-in.md`): members' full minds and outlines.
+  dream:
+    prompt:
+      system-prompt: "on"
+      helper: "off"
+      play: "off"
+      take-in: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "cast:members(mind:all)": "on"
+      "cast:members(outline)": "on"

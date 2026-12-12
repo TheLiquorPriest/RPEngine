@@ -1,4 +1,3 @@
 # What the reader runs on. Inherits connection ("default") and toolsAs ("auto") from _all/config.yml.
+# No default call limit: work ends naturally when the question is answered (`RULES.md`).
 effort: "medium"      # Medium effort by default for accurate extraction and citation.
-limits:
-  calls: 12           # Bounded pass over the handed source so a reader never wanders the tree.

@@ -25,11 +25,13 @@ as:
       system-prompt: "on"
 
 for:
-  # Owed life off stage after a turn closes (`company-jobs.md` `owed_offstage`), inheriting general context.
+  # Owed life off stage after a turn closes (`company-jobs.md` `owed_offstage`), with owed ledger items and off-stage due state.
   owed:
     prompt:
       system-prompt: "on"
-  # Table referee (`director/referee.md`): spot with Promises, who is present, outline at hand; no director past.
+    given:
+      "turn:owed(director)": "on"
+  # Table referee (`director/referee.md`): spot with Promises, who is present, outline and GM rulings sandbox at hand; no director past.
   referee:
     prompt:
       system-prompt: "off"
@@ -40,6 +42,7 @@ for:
       "world:promises": "on"
       "cast:stage(role)": "on"
       "window:outline": "at-hand"
+      "window:sandbox": "at-hand"
   # Off-stage table job (`director/referee.md`): who is due off stage and their place.
   offscreen:
     prompt:

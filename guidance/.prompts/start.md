@@ -120,6 +120,12 @@ This turn is not an ordinary one:
 {{#story_off}}
 - The story's record is switched off by the player's own setting (the story lane's writes are at Never): nothing is recorded of this turn.
 {{/story_off}}
+{{#line_off}}
+- Direct one-person `line` replies are switched off by the player's setting (cast.line).
+{{/line_off}}
+{{#line_allowed}}
+- People on stage whose own words may go out as a `line` reply (cast.line): {{line_allowed}}.
+{{/line_allowed}}
 {{/settings}}
 {{#whole_files}}
 
@@ -201,7 +207,7 @@ These agents run this turn on a definition the player keeps whole from an earlie
 
 None of these is laid before you. Each is there when the turn needs it.
 {{#prompt}}
-- The prompt the chat application assembled, {{tokens}} tokens: `prompt` reads it by part, and your map of it names the parts.
+- The prompt the chat application assembled, {{tokens}} tokens: `prompt` reads it by part, and calling `prompt` with no part lists its parts with their sizes.
 {{/prompt}}
 {{#world}}
 - The world as it stands{{#tokens}}, {{tokens}} tokens whole{{/tokens}}: the GM answers what is true, possible and due, and `world_query` opens any point of it.

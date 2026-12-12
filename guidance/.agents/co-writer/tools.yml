@@ -23,6 +23,8 @@ tools:
 families:
   # Character-own cast tools stay out of search (`cast_query` stays held above).
   cast: "out"
+  # Revising a released turn when `cast.objections` is `revise` or the player asks for it.
+  revise: "reach"
 
 for:
   # Helper looking into the lore (`co-writer/lore.md`): reads lore and answers the asker directly.
@@ -32,6 +34,7 @@ for:
       reply_edit: "off"
     families:
       turn-reads: "out"
+      revise: "out"
   # Helper settling a told beat (`co-writer/told.md`): reads only that beat's people and writes `told`.
   told:
     tools:
@@ -39,3 +42,4 @@ for:
       reply_edit: "off"
     families:
       turn-reads: "out"
+      revise: "out"

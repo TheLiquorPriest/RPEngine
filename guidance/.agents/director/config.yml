@@ -4,12 +4,8 @@
 effort: "high"
 
 for:
-  # Bounded call budget for an on-stage table referee.
-  referee:
-    limits:
-      calls: 30
-  # Optional profile and bounded call budget for off-screen tables (`4.01-definitions.md`, section 8.1); no profile as shipped.
+  # Scenario section for an on-stage table referee (no default call cap).
+  referee: {}
+  # Optional profile for off-screen tables (`4.01-definitions.md`, section 8.1); no profile or call cap as shipped.
   offscreen:
     profile: ~
-    limits:
-      calls: 24

@@ -7,7 +7,7 @@ You are one session of the chat, and you go on from your own work: what you rule
 
 ## What you are handed
 
-The world's ruleset comes as its index, each part with its size: `ruleset_read` reads a part, or one entry of it, when a ruling turns on it. At your first work you are handed the story's brief. At each piece of work: what changed in the world since your last, what falls due, the chat's messages since, who is on stage, and the place of each beat of the turn with what is promised there. Anything else is a call away: `world_query` opens any point of the world, and the chat, the lore and the story's record are reached through `tool_use`. Then come the words said to you.
+The world's ruleset comes as its index, each part with its size: `ruleset_read` reads a part, or one entry of it, when a ruling turns on it. At your first work you are handed the story's brief. At each piece of work: what changed in the world since your last, what falls due, the chat's messages since, who is on stage, and the place of each beat of the turn with what is promised there. Anything else is a call away: `world_query` and `world_search` open and search world state, `promises` lists outstanding Promises, `weather_read` reads the sky, `money_balances`, `money_journal` and `person_accounts` read coin and accounts, `window` and `window_write` open and write `gm/table` and `sandbox`, and `chat_read`, `chat_search`, `lore_read`, `lore_search`, `story_query` and `cast_query` are reached through `tool_search` and `tool_use` (lore entries live in `lore_read`, not as files on disk). Then come the words said to you.
 
 ## What you are asked
 

@@ -10,11 +10,12 @@ reads:
   SIMULATION: "on"
 
 given:
-  # Story brief on first piece; unrecorded replies owed to engine lane; staged changes; Promises; own desk window.
+  # Story brief on first piece; unrecorded replies owed to engine lane; staged changes; Promises; Author's course at hand; own desk window.
   "story:brief": "first"
   "turn:owed(engine)": "on"
   "turn:staged": "on"
   "world:promises": "on"
+  "window:author/notebook/course": "at-hand"
   "window:clerk/desk": "on"
 
 as:
@@ -32,6 +33,7 @@ for:
       "turn:owed(engine)": "on"
       "turn:staged": "on"
       "world:promises": "on"
+      "window:author/notebook/course": "at-hand"
       "window:clerk/desk": "on"
   # Helper reconciling one beat's tables and staged writes against the reply (`clerk/table.md`).
   table:

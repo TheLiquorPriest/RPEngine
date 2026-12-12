@@ -27,8 +27,13 @@ tools:
   story_query: "held"
   story_record: "held"
   cast_query: "held"
-  # Reachable by search/use: prompt slices, swipe carry, Promises and engine friction reporting.
+  # Reachable by search/use: prompt slices, lore/chat/world/turn reads, swipe carry, Promises and engine friction reporting.
   prompt: "reach"
+  lore_read: "reach"
+  chat_read: "reach"
+  chat_search: "reach"
+  world_query: "reach"
+  turn_read: "reach"
   play_carry: "reach"
   promises: "reach"
   friction: "reach"

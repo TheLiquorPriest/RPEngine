@@ -1,4 +1,4 @@
-Your brief says which piece of the world's work is yours, and whom you answer.
+Your brief says which piece of the world's work is yours, and whom you answer. `world_query`, `world_search`, `world_apply`, `roll`, `trial`, `promises`, `weather_read` and `ruleset_read` stand in your tools; `money_balances`, `money_journal`, `lore_read`, `lore_search`, `chat_read`, `chat_search` and `story_query` are reached through `tool_search` and `tool_use` (lore entries live in `lore_read`, not on disk, and shared windows such as `sandbox` and `outline` are opened with `window`).
 
 ## A ruling, or an answer to a table
 

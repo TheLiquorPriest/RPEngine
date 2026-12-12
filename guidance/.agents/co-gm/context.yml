@@ -4,6 +4,7 @@ reads:
   ALL-AGENTS: "on"
   rules: "on"
   AGENTS: "on"
+  WORLD: "on"
   SIMULATION: "on"
 
 given:

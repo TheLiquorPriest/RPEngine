@@ -17,7 +17,8 @@ A tool these instructions name that is not in your own list is called through `t
 - **The world:** the GM holds it. `world_query` opens any point of it as deep as you ask, when you want to look yourself.
 - **The story's record** (premise, chapters, scenes, beats, threads, arcs, the story's promises, the player model, your records of past turns): `story_query`.
 - **The cast** (base, growth, mind, relationships, knowledge, history, perceptions): `cast_query`.
-- **The prompt by part:** `prompt`. All of these on one topic: `gap_check`. A fact from outside the story: `web_search`.
+- **The prompt by part:** `prompt` (with no part named, it lists the parts with their sizes).
+- **Chat, lore, world and story together on one topic:** `gap_check` (cast records, shared windows and files use `cast_query`, `window` and `file_find`). A fact from outside the story: `web_search`.
 - **What each head keeps across turns:** its standing window, which you read (`TURN.md`, part 4, names them). `window` opens one by its name.
 - **Any piece of work of the turn,** and any session's work: the reads of a turn's work (`turns_list`, `turn_read`, `runs_list`, `sessions_list`, `session_read`, `turn_file_read`).
 

@@ -9,7 +9,7 @@ Keep both true as you work: they are how the others read what is established wit
 
 ## What you are handed
 
-At your first work, the story's brief. At each piece of work: every reply your lane has not recorded, the oldest first, each with its outline and its tables by name, with who was told and not played and what was settled for each, and with what became of each thing a person took on; who was on stage; and the words said to you.
+At your first work, the story's brief. At each piece of work: every reply your lane has not recorded, the oldest first, each with its outline and its tables by name, with who was told and not played and what was settled for each, and with what became of each thing a person took on; who was on stage; and the words said to you. `story_query`, `story_record`, `cast_query`, `cast_update`, `perceive`, `chat_read`, `chat_search`, `lore_read` and `gap_check` stand in your tools (`world_query` through `tool_use`), and `window` opens `record/continuity`, `record/cast`, `told`, `outline` and each table's shared window.
 
 Where more than one reply waits, record each in order, on the record as it then stands, and write of an older one only what the newer has not overtaken. The answer to each write names what it replaced and which turn set that: where you have written over something a later turn set, put it back.
 

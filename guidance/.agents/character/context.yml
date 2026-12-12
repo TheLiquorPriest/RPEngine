@@ -86,6 +86,17 @@ for:
       prepare: { state: "on", before: "own" }
     given:
       "*": "off"
+  # Dreaming after sleep or a long stretch (`character/take-in.md`): full mind and memory outline.
+  dream:
+    prompt:
+      system-prompt: "on"
+      helper: "off"
+      play: "off"
+      take-in: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "cast:self(mind:all)": "on"
+      "cast:self(outline)": "on"
 
 playing:
   # Session playing the user's own character (`4.01-context.md`, section 2.10; `character/understudy.md`):
