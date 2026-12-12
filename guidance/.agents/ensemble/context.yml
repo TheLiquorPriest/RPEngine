@@ -67,6 +67,18 @@ for:
       "cast:members(take-in)": "on"
       "cast:members(mind:all)": "on"
       "cast:members(outline)": "on"
+  # Mending its members' minds, memories or standings when asked in quiet (`ensemble/in-order.md`).
+  mend:
+    prompt:
+      system-prompt: "on"
+      helper: "off"
+      play: "off"
+      in-order: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "cast:members(take-in)": "on"
+      "cast:members(mind:all)": "on"
+      "cast:members(outline)": "on"
   # Cast-page press "Weigh what is carried" (`ensemble/weigh.md`): members' plans and wants with their `because`.
   weigh:
     prompt:

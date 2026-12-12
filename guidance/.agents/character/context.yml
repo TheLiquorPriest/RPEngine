@@ -67,6 +67,18 @@ for:
       "cast:self(take-in)": "on"
       "cast:self(mind:all)": "on"
       "cast:self(outline)": "on"
+  # Mending their own mind, memories or standing when asked in quiet (`character/in-order.md`).
+  mend:
+    prompt:
+      system-prompt: "on"
+      helper: "off"
+      play: "off"
+      in-order: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "cast:self(take-in)": "on"
+      "cast:self(mind:all)": "on"
+      "cast:self(outline)": "on"
   # Cast-page press "Weigh what is carried" (`character/weigh.md`): plans and wants with their `because`.
   weigh:
     prompt:
