@@ -19,6 +19,14 @@ Sources are read from Lumiverse as they are now; one marked newer than the base 
 
 The base comes with the growth the Author accepted laid over it.
 
+### What those present already know of a matter
+
+- `known_about`: the matter, in a few words; `who` names the people, one or several. For each: what they have said and learned of it, a line each, with where it comes from (a memory, something they know, something that reached them). Someone it does not touch is said to hold nothing of it. An agent that plays a person is given none of it.
+
+```json
+{"who": ["Bram", "Wren"], "known_about": "the letter with the reeve's seal"}
+```
+
 ### relationships
 
 - `with`: relationships: only toward this person.
@@ -29,13 +37,17 @@ The base comes with the growth the Author accepted laid over it.
 
 ### knowledge
 
-Knowledge is what the character was given in perceptions and by the GM (kept_in cast) and what the minds' own record holds for the person it is, the secrets it holds among them, with how each was learned, who told it, whether it is believed and how sure they are (held, kept_in minds). With no character named and knowledge asked for, by words or by a secret's id, it says who in the cast knows it and how each came to.
+Knowledge is every statement of what the character knows, each with how it was learned (`how`, in words; `learned`: authored, witnessed, told, inferred or guessed), who told it (`told_by`), what they take it to be (`belief`: true, false or uncertain) and how surely (`sure`, from 0 to 1), and whom they keep it from (`kept_from`), where the record says. It is the same list the character's own agent reads. A statement with an `id` is a row, changed or struck with `cast_update`. One marked `carried` came with the character from an earlier build and has no row yet: it becomes one when the character's carried notes (`minds`) are filed, and it cannot be changed before. The lore's secrets the character holds are among them, each by the secret's id (`secret`, `held`). With no character named and knowledge asked for, by words or by a secret's id, it says who in the cast knows it and how each came to.
 
 - `secret`: knowledge: only what is known of this secret, by the id the lore map shows it with (e-112, e-112#2, w-31).
 
 ```json
 {"part": "knowledge", "secret": "e-112"}
 ```
+
+### mind
+
+What is on the character's mind now, by kind, each thing with its id: what is live in them at this moment, which their own agent keeps true, and never a record of what happened to them (that is their memories, which only they read).
 
 ### away
 
@@ -49,6 +61,16 @@ The notes kept about the character, by the owner, the Author or the keeper: each
 
 - `who`: The character, by name or id. Leave it out for who is in the cast, and as what; with part knowledge, for who knows what the words or the secret name.
 - `words`: Only entries that hold all of these words.
+- `turn`: Only entries written in one turn: `this` for the turn at hand, or a message's number for the turn of that message. With `who` left out, it answers for every character that holds such an entry, each under their name: what the whole cast perceived this turn is one call.
+
+```json
+{"part": "perceptions", "turn": "this"}
+```
+
+```json
+{"who": "Bram", "part": "mind", "turn": 412}
+```
+
 - `skip`: Skip this many entries of each part first, to see the rest of a long one.
 - `history`: true: every version of the base, and each entry with every write of it, oldest first; struck entries too.
 - `how`: gist: each entry by what the record holds that stands for it (a perception's lines of what they came to know by it; where an entry holds none, its text if that is one line, else its first line), with the size of the whole. whole, or left out: each entry whole.

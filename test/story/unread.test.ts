@@ -103,33 +103,21 @@ describe("story_record, as the Author met it live", () => {
     expect(record.of("beat").map((x) => x.fields.text)).toEqual(["The tide turns."]);
   });
 
-  test("an operation that cannot be read at all is answered in the file's words with what it reads, never with the call or the schema, and nothing is recorded", async () => {
+  test("an operation that cannot be read at all is answered in the file's words with what it reads, and schema errors are refused by RPH before the tool runs", async () => {
     const b = await bench();
     const turn = await b.t.begin();
-    const r = await b.play({ operations: [SCENE, { op: "thread", id: "th-999", state: "Still open.", mood: "uneasy" }, { op: "sing" }] }, turn.id);
+    const r = await b.play({ operations: [SCENE, { op: "thread", id: "th-999", state: "Still open.", mood: "uneasy" }] }, turn.id);
     expect(r.error).toBe(true);
     wordsFromFiles(r);
     expect(texts(r)).toEqual([
       'Operation 2 (thread): the story record on this path holds no thread "th-999". The story record holds no thread yet; story_query lists what it holds.',
-      "thread reads id, text, kind, state, stakes, who, payoff, hot, close, drop, why, and a new one needs text. It does not read mood.",
-      'Operation 3: op cannot be read, you sent "sing". It is one of: premise, chapter, scene, beat, thread, arc, player, future, canon, retcon, record, overlay.',
-      "premise reads text, tone, rules, role.",
-      "chapter reads id, new, title, place, time, summary, from, to, close, drop, why.",
-      "scene reads id, new, title, place, time, who, purpose, tension, wants, ends, summary, from, to, close, drop, why.",
-      "beat reads id, text, who, place, quests, time, message, from, to, drop, why, and a new one needs text.",
-      "thread reads id, text, kind, state, stakes, who, payoff, hot, close, drop, why, and a new one needs text.",
-      "arc reads who, began, stands, next, drop, why, and needs who.",
-      "player reads id, text, kind, drop, why, and a new one needs text.",
-      "future reads id, text, tier, due, standing, who, place, close, drop, why, and a new one needs text.",
-      "canon reads id, text, who, message, drop, why, and a new one needs text.",
-      "retcon reads id, text, why, of, drop, and a new one needs text.",
-      "record reads id, intent, decided, why, rulings, consents, next, turn.",
-      "overlay reads entry, text, and needs entry, text.",
+      "thread reads id, near, text, kind, state, stakes, who, payoff, hot, close, by, end, told, drop, why, and a new one needs text. It does not read mood.",
       "Nothing was recorded. Send the call again with that put right.",
     ]);
     expect(b.t.record(turn).items.size).toBe(0);
-    // Sent with nothing, the call reaches the tool too, and is told what it takes.
-    expect(texts(await b.play({}, turn.id))).toEqual(["operations cannot be read: send a list of operations."]);
+    // An unknown op or missing operations list is refused by RPH's schema check before the tool runs.
+    expect(() => b.play({ operations: [{ op: "sing" }] }, turn.id)).toThrow("operations.0.op: expected one of");
+    expect(() => b.play({}, turn.id)).toThrow("operations: missing");
   });
 
   test("a future due at a time given in words no date can be counted from is recorded with those words, shown as given, and said once", async () => {

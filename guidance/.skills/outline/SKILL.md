@@ -1,42 +1,56 @@
 ---
 name: outline
-description: The plan of one turn, worked backwards from where the reply must end to the player's action, each beat marked with who decides it, no gap left, then locked as the anchor of everything after it. Given whole by a workflow's outline phase.
+description: The plan of one turn, worked back from where the reply ends to what the player did. Each beat says what it is played to answer, who is in it, where and when it happens, what it stands on, what it carries and how it is filled. Then it is locked as the anchor of the play and the telling. Given whole when a workflow plans.
 ---
 # The outline
 
-An outline is the plan of one turn: how this reply gets from the player's action to where it ends, with nothing left out and nothing decided that is not yours to decide. It is not prose, not dialogue, and not what the cast will choose: those are the writing's and the play's. Once it is locked it is the anchor of every phase after it: the gm rules against it, the referee plays to it, the narrator writes from it, the editor reads against it.
+An outline is the plan of one turn: how this reply gets from what the player did to where it ends. It is not prose, it is not dialogue, and it is not what anyone will decide: those are the telling's and the people's. Locked, it is the anchor of everything after it. The director seats tables by it, the GM builds and rules by it, the Co-writer settles those who are told by it, and the narrator tells from it.
 
-It lives in the window `outline`, which you make at the start of the phase, yours, of this turn, with those the workflow names as its readers.
+It lives in the window `outline`. It is yours, of this turn, and only you write it. Make it with the heads, the narrator and the editor as its readers.
 
-## Work it backwards
+## Work it back from the end
 
-1. **The end first,** as the part `end`: the state the reply must reach. Who is where, what is now true, what is still open, and where the reply stops. Decide it before any beat, since every beat is there to reach it.
-2. **Then each beat, back to the player's action,** each a part of its own (`b01`, `b02`… in the order they happen, numbered once you have them all): what must hold at its end, who is present, and what each of them could perceive from where they stand. Ask of each beat what must be true just before it, and that is the beat before.
-3. **The first beat starts from the player's action,** as the player wrote it. Never decide for the player's character beyond it.
+Start from where the reply ends, as the part `end`: who is where, what is now true, what is still open, and where the reply stops. Then work back to what the player did, a beat at a time, each a part of its own (`b01`, `b02`… in the order they happen, numbered once you have them all). Ask of each beat what must be true just before it; that is the beat before. The first beat starts from the player's action as the player wrote it.
 
-Ask the heads for what you lack as you go, where your workflow has you ask them: what is true and possible, what the story needs, what is established. Their answers are what the beats stand on.
+Ask the lanes for what you lack as you go. Their answers come in a form you can set on a beat, and they are what the beats stand on.
 
-## Mark each beat
+## What a beat says
 
-The mark is the first line of the beat:
+- **What must hold at its end, or the question it is played to answer.**
+- **Who is in it,** each by their key: `@character:` and the id for a principal, `@ensemble:` and the group for a supporting person, with their name. Each lane is handed the people a beat names and no others.
+- **Where it happens,** with what the lore and the story say of that place, as the Co-writer answered it. No place is made blind.
+- **What it stands on:** the earlier beats whose outcome it needs. And its hour, where the turn spends time. The director seats by this, and the clock moves to each beat's hour as the play reaches it.
+- **What it carries,** for the story and for the people in it.
+- **How it is filled,** and who tells it.
 
-- **`settled`**: you decide it now, and it is so. For what is nobody else's to decide: the world's plain answer, a passage, what an extra does.
-- **`ruled`**: the gm settles it in its `sandbox`, rolling where chance decides, and the outcome comes back to you to write into the beat. For what is contested, uncertain, or the rules'.
-- **`played by`** and the keys of those who decide it (`@character:` and the name, `@ensemble:` and the group): the people named decide it at the campfire, in their own words and acts, and the referee rules what is contested between them. For any choice of a principal's, and any moment that turns on what several people do. Write what the beat is about and what must hold at its end; never what they will choose, say or feel.
-- **`written`**: texture and passage left to the narrator. Nothing is decided in it.
+It does not say what anyone will decide, and it holds no line of prose or speech.
 
-A principal's choice is never `settled`: it is theirs, and a choice planned for them is a choice taken from them. Where a principal only speaks, and nothing turns on what they choose, their words can be asked of their session and set in the beat, marked to be set down as spoken.
+## Filling a beat
 
-## No gaps
+For each beat ask what it carries. Whose moment is it? Would it come out differently if they decided it themselves? Will the story, or these people, carry it afterward? Where the answer is yes, it is theirs to play. Where the beat is a passage, tell it. Do not play a passage to be thorough, and do not tell a turning point to be done with it.
 
-Every beat's start is the end of the one before it, and the last beat's end is `end`. Read the outline through once it is whole: someone who must cross a room crosses it in a beat; time that passes passes in one; a thing that changes hands changes in one. What the reply will need and no beat gives is a gap, and a gap is filled now, not by the narrator's invention.
+Mark each beat, on its first line, with how it is filled:
+
+- **`told`**: the telling, from the outline and from what the Co-writer settles for each person in it. For what passes without anyone's choice turning on it. Someone told is still a person: the Co-writer settles what each of them does from who they are, and they are told afterward what they did.
+- **`asked`** and the person's key: one person is asked, in their own session, what they say or do in the moment.
+- **`campfire`** and the keys of those at it: a table, run lightly. For when faithful play is wanted and a full table would be more than the beat needs.
+- **`tabletop`** and the keys of those at it: a table, run in full, with the world's rules in the referee's hands.
+- **`ruled`**: the outcome is the world's to decide and no person's: a lock, a storm, a price, what falls due. The GM rules it.
+
+Where a table carries much, add `weighty` to its mark: its people are then played on the stronger profile, where the player has named one.
+
+Whether a told beat gives people's speech as lines or in the telling is yours to decide, or the narrator's where you leave it to them. Where this chat's own notes on writing say how speech is set down, they stand.
 
 A long message's moments are beats: where the player covers a stretch in one message, each moment of it is a beat or a run of beats, in order (the skill `long-input` says how a stretch is split).
 
+## No gaps
+
+Every beat's start is the end of the one before it, and the last beat's end is `end`. Read the outline through once it is whole: someone who must cross a room crosses it in a beat; time that passes passes in one; a thing that changes hands changes in one. What the reply will need and no beat gives is a gap, and it is filled now.
+
 ## The lock
 
-When the outline is whole and judged, lock it (`window` with `lock`, the window `outline`). From then it is the anchor: the narrator writes from it and the editor reads against it.
+When the outline is whole, lock it (`window` with `lock`). Nothing is seated or built from an outline that is not locked. From the lock on, the GM builds what each beat stands on and promises the rest of its place, the director seats, and the narrator may begin the first part whose beats already stand.
 
-## Amending it
+## When play goes another way
 
-Only you amend a locked outline, and only where the play went otherwise than a beat: write the beat as it now stands (`window_write`), with the reason, which is kept. Amend it to follow what happened, never to force a character back to what you planned: a character who chose otherwise chose, and the story goes on from their choice.
+It went another way. Amend the beat as it now stands (`window_write`), and say why; the reason is kept. An outline follows what happened. It is never used to bend a person back to what you planned: someone who chose otherwise chose, and the story goes on from their choice.

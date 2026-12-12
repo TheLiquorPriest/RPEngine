@@ -1,8 +1,11 @@
 // How a page reads a route and holds what came: one read that is asked again when what it depends on
 // changes, and a list read a page at a time. An answer that comes after the page asked again, or left, is
-// let go; what was read stays while the next read is out, so the page never empties while it reads.
+// let go; what was read stays while the next read is out, so the page never empties while it reads. A read
+// RPE on the server has no route for (`NoSuchRoute`: it runs an older build than the page) is thrown from the
+// page's render, so the shell's frame says so in the page's place, with the way to Runtime (frame.tsx).
 
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { NoSuchRoute } from "./client";
 import { errorWords } from "./words";
 
 export interface Reading<T> {
@@ -18,6 +21,7 @@ export interface Reading<T> {
 /** Reads what `ask` gives, again whenever `deps` change or `again()` is called; nothing is read while `ask` is null (the value is let go). */
 export function useRead<T>(ask: (() => Promise<T>) | null, deps: readonly unknown[]): Reading<T> {
   const [shown, setShown] = useState<{ value: T | null; problem: string | null; loading: boolean }>({ value: null, problem: null, loading: ask !== null });
+  const [tooOld, setTooOld] = useState<NoSuchRoute | null>(null);
   const [nth, setNth] = useState(0);
   const latest = useRef(ask);
   latest.current = ask;
@@ -34,7 +38,9 @@ export function useRead<T>(ask: (() => Promise<T>) | null, deps: readonly unknow
         if (alive) setShown({ value, problem: null, loading: false });
       },
       (error: unknown) => {
-        if (alive) setShown((held) => ({ value: held.value, problem: errorWords(error), loading: false }));
+        if (!alive) return;
+        setShown((held) => ({ value: held.value, problem: errorWords(error), loading: false }));
+        if (error instanceof NoSuchRoute) setTooOld(error);
       },
     );
     return () => {
@@ -42,6 +48,7 @@ export function useRead<T>(ask: (() => Promise<T>) | null, deps: readonly unknow
     };
   }, [...deps, nth, ask === null]);
   const again = useCallback(() => setNth((n) => n + 1), []);
+  if (tooOld !== null) throw tooOld;
   return { ...shown, again };
 }
 
@@ -65,6 +72,7 @@ export interface PagedReading<T> {
 /** Reads a list a page at a time: the first page when `deps` change, the next ones on `older()`. */
 export function usePaged<T>(ask: ((cursor: string | undefined) => Promise<PageOf<T>>) | null, deps: readonly unknown[]): PagedReading<T> {
   const [shown, setShown] = useState<{ items: readonly T[]; next: string | null; loading: boolean; problem: string | null }>({ items: [], next: null, loading: ask !== null, problem: null });
+  const [tooOld, setTooOld] = useState<NoSuchRoute | null>(null);
   const [nth, setNth] = useState(0);
   const latest = useRef(ask);
   latest.current = ask;
@@ -82,7 +90,9 @@ export function usePaged<T>(ask: ((cursor: string | undefined) => Promise<PageOf
         if (generation.current === mine) setShown({ items: page.items, next: page.next, loading: false, problem: null });
       },
       (error: unknown) => {
-        if (generation.current === mine) setShown((held) => ({ ...held, loading: false, problem: errorWords(error) }));
+        if (generation.current !== mine) return;
+        setShown((held) => ({ ...held, loading: false, problem: errorWords(error) }));
+        if (error instanceof NoSuchRoute) setTooOld(error);
       },
     );
     return () => {
@@ -99,10 +109,13 @@ export function usePaged<T>(ask: ((cursor: string | undefined) => Promise<PageOf
         if (generation.current === mine) setShown((held) => ({ items: [...held.items, ...page.items], next: page.next, loading: false, problem: null }));
       },
       (error: unknown) => {
-        if (generation.current === mine) setShown((held) => ({ ...held, loading: false, problem: errorWords(error) }));
+        if (generation.current !== mine) return;
+        setShown((held) => ({ ...held, loading: false, problem: errorWords(error) }));
+        if (error instanceof NoSuchRoute) setTooOld(error);
       },
     );
   }, [shown.next, shown.loading]);
   const again = useCallback(() => setNth((n) => n + 1), []);
+  if (tooOld !== null) throw tooOld;
   return { items: shown.items, more: shown.next !== null, loading: shown.loading, problem: shown.problem, older, again };
 }

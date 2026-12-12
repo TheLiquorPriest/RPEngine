@@ -58,14 +58,13 @@ test("the Author hands a part of its work to an author-assistant: it holds the t
   const assistant = b.model.requests.find((r) => !r.tools.some((t) => t.name === "write_reply"));
   expect(assistant).toBeDefined();
   const held = assistant!.tools.map((t) => t.name);
-  for (const tool of ["write_reply", "reply_release", "delegate", "agent_message", "job_start"]) expect({ tool, held: held.includes(tool) }).toEqual({ tool, held: false });
-  for (const tool of ["story_query", "world_query", "cast_query", "lore_read", "chat_read", "story_record", "ask_author", "task", "tool_use"]) expect({ tool, held: held.includes(tool) }).toEqual({ tool, held: true });
+  for (const tool of ["write_reply", "reply_edit", "reply_release", "workflow", "session", "agent_message", "job_start"]) expect({ tool, held: held.includes(tool) }).toEqual({ tool, held: false });
+  for (const tool of ["story_query", "cast_query", "story_record", "ask_author", "task", "tool_use"]) expect({ tool, held: held.includes(tool) }).toEqual({ tool, held: true });
   const sent = JSON.stringify(assistant!.messages);
   expect(sent).toContain(PART);
-  // What its definition names it is handed: the story brief, by RPE's own view of it.
-  const started = starts.find((record) => record.agent?.definition === "author-assistant");
-  expect(started?.event.operation).toBe("task");
-  expect(started?.event.sent?.map((item) => item.name)).toContain("story:brief");
+  // `author-assistant` moved to `co-writer` (`guidance/moves.yml`): `task` routes to `co-writer`'s standing session.
+  const started = starts.find((record) => record.agent?.definition === "co-writer");
+  expect(started?.agent?.definition).toBe("co-writer");
   // Its answer came back to the Author.
   expect(b.model.requests.some((r) => r.tools.some((t) => t.name === "write_reply") && JSON.stringify(r.messages).includes("ASSISTANT-FOUND"))).toBe(true);
 });
@@ -75,13 +74,14 @@ test("story_query asked a question starts the reader, which holds no tool and is
     author: [calling("story_query", { part: "player", question: "QUESTION-ONE What does the player enjoy?" }, "I check what the player enjoys."), { pieces: [{ text: "<reply>The quay is quiet.</reply>" }] }] as Answer[],
     reader: [{ pieces: [{ text: "READER-SAYS The record holds nothing of it yet." }] }] as Answer[],
   };
+  const isReader = (tools: readonly string[]) => tools.length === 2 && tools.includes("file_read") && tools.includes("file_find");
   // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
-  const b = await openTurnBed({ off: ["rules/unsourced"], contextWindow: 200_000, answers: routed(lists, (tools) => (tools.length === 0 ? "reader" : "author")) });
+  const b = await openTurnBed({ off: ["rules/unsourced"], contextWindow: 200_000, answers: routed(lists, (tools) => (isReader(tools) ? "reader" : "author")) });
   beds.push(b);
   const starts = await play(b, "I look along the quay.");
   expect([lists.author.length, lists.reader.length]).toEqual([0, 0]);
 
-  const reader = b.model.requests.find((r) => r.tools.length === 0);
+  const reader = b.model.requests.find((r) => isReader(r.tools.map((t) => t.name)));
   expect(reader).toBeDefined();
   const handed = JSON.stringify(reader!.messages);
   expect(handed).toContain("QUESTION-ONE What does the player enjoy?");

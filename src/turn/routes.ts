@@ -15,11 +15,15 @@
 // route is a page's: it answers only for the user this RPE belongs to. A route that is handed a turn's
 // id answers a turn joined to another (a continue's held turn) as a fact: the turn it joined (`joined`).
 
-import type { AgentRef, Scope, TraceRecord, Usage } from "rp-harness/contract";
-import { type Infer, jobRow, route, RouteError, shape } from "../app";
+import type { AgentRef, Scope, TraceRecord, Usage, UsageCost } from "rp-harness/contract";
+import type { StopTurnOptions } from "./waits";
+import { type Infer, jobRow, rawRoute, route, RouteError, shape } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import { marksOf } from "../quests/record";
 import { isRecord, type JsonValue } from "../shared/json";
+import { safePictureMime } from "../shared/picture-failures";
+import { addUsage } from "../shared/usage-sum";
+import { cleanPicturePath, collectTurnPictures } from "./pictures";
 import { type ChangeRow, JoinedTurnError, type NodeView, type ValuesShown } from "../store";
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
@@ -43,9 +47,11 @@ import { replyRoutes } from "./replies";
 import { stateRoutes } from "./state-routes";
 import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
-import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
+import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, improvisedActionAsk, improvisedActionReply, letGoReply, nextMessageAnswerAsk, nextMessageAnswerReply, nextMessageReply, objectionActionAsk, objectionActionReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, strikeFaultReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, understudySeenReply, valuesShown, wholeFilesAnswerBody, wholeFilesAnswerReply, wholeFilesWaitingReply, worldReply } from "./shapes";
+import { turnWholeFiles } from "./whole-files";
 import { haltedShownOf } from "./resume";
-import { realitiesHeld, stateIn } from "../play/realities";
+import { realitiesHeld, realitiesShown, stateIn } from "../play/realities";
+import { awayTo } from "../engine/scope";
 import { FEEDBACK_CONFIRMED, FEEDBACK_CORRECTED, FEEDBACK_TOLD, NO_SESSION } from "./turns";
 
 /** What the world's tree shows when the page names nothing: the world, one level in, each level with its own values. */
@@ -71,16 +77,41 @@ function idsOf(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
 }
 
-/** What a turn's runs spent together. */
-function spent(runs: readonly RunRecord[]): Usage {
-  const sum = { ...NO_USAGE };
-  for (const { usage } of runs) {
+interface PieceCallUsage {
+  run: string;
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  reasoning: number | null;
+  imageOutput: number;
+  cost: UsageCost | null;
+  costKnown: boolean;
+  estimated: Usage["estimated"] | null;
+}
+
+/** What a turn's runs and every standing piece's run tagged with the turn spent together (4.44). */
+function spent(runs: readonly RunRecord[], pieceCalls: readonly PieceCallUsage[] = []): Usage {
+  const sum: Usage = { ...NO_USAGE };
+  const ownRuns = new Set<string>();
+  for (const { traceRun, usage } of runs) {
+    if (traceRun !== null && usage !== null && usage.calls > 0) ownRuns.add(traceRun);
     if (usage === null) continue;
-    sum.calls += usage.calls;
-    sum.input += usage.input;
-    sum.cacheRead += usage.cacheRead;
-    sum.cacheWrite += usage.cacheWrite;
-    sum.output += usage.output;
+    addUsage(sum, usage);
+  }
+  for (const c of pieceCalls) {
+    if (ownRuns.has(c.run)) continue;
+    addUsage(sum, {
+      calls: 1,
+      input: c.input,
+      cacheRead: c.cacheRead,
+      cacheWrite: c.cacheWrite,
+      output: c.output,
+      ...(c.reasoning !== null ? { reasoning: c.reasoning } : {}),
+      ...(c.imageOutput > 0 ? { imageOutput: c.imageOutput } : {}),
+      ...(c.cost !== null ? { cost: c.cost } : {}),
+      ...(c.estimated !== null ? { estimated: c.estimated } : {}),
+    });
   }
   return sum;
 }
@@ -224,6 +255,7 @@ export function turnOps(deps: TurnRoutesDeps) {
           intentRecord: run.intentRecord,
           timings: momentsOf(run),
           usage: run.usage ?? NO_USAGE,
+          ...(run.usageCostKnown === false ? { preBuildUsage: true as const } : {}),
           reply: { text: run.reply, progress: [...run.progress] },
           saved: run.saved,
           error: run.error,
@@ -244,7 +276,7 @@ export function turnOps(deps: TurnRoutesDeps) {
    * nothing to the chat, so how it ended is its own, said among the turn's runs, and never what became of the turn's reply. With it, the
    * jobs its runs started (`jobs`, by the turn each was started under) and what the kept rows of its calls weigh (`weighed`, the same).
    */
-  const summary = (user: string, chat: string, r: RunRecord, jobs: ReadonlyMap<string, Infer<typeof jobRow>[]>, weighed: Weighed) => {
+  const summary = (user: string, chat: string, r: RunRecord, jobs: ReadonlyMap<string, Infer<typeof jobRow>[]>, weighed: Weighed, pieceCalls: ReadonlyMap<string, readonly PieceCallUsage[]> = new Map()) => {
     const store = turns.store.user(user);
     const row = store.turn(r.turn);
     const onPath = r.status === "running" || store.path(chat).some((e) => e.turn === r.turn);
@@ -252,6 +284,9 @@ export function turnOps(deps: TurnRoutesDeps) {
     const said = turns.runs.reply(user, r.turn) ?? r;
     const under = playedUnder(r.turn, all);
     const kept = under.flatMap((each) => weighed.get(each) ?? []);
+    const pieces = under.flatMap((each) => pieceCalls.get(each) ?? []);
+    const ownRuns = new Set(all.flatMap((run) => (run.traceRun !== null && run.usage !== null && run.usage.calls > 0 ? [run.traceRun] : [])));
+    const preBuildUsage = all.some((run) => run.usage !== null && run.usageCostKnown === false) || pieces.some((c) => !ownRuns.has(c.run) && !c.costKnown);
     const byJob = new Map<string, number>();
     for (const each of kept) for (const [job, weighs] of each.jobs) byJob.set(job, (byJob.get(job) ?? 0) + weighs);
     return {
@@ -262,10 +297,23 @@ export function turnOps(deps: TurnRoutesDeps) {
       status: r.status === "running" ? r.status : said.status,
       marks: turns.marks.ofTurn(user, r.turn),
       timings: momentsOf(said),
-      usage: spent(all),
+      usage: spent(all, pieces),
+      ...(preBuildUsage ? { preBuildUsage: true as const } : {}),
       jobs: under.flatMap((each) => jobs.get(each) ?? []).sort((a, b) => a.started - b.started || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
       weighted: kept.length === 0 ? null : { runs: Math.round(kept.reduce((sum, each) => sum + each.runs, 0)), jobs: Object.fromEntries([...byJob].map(([job, weighs]) => [job, Math.round(weighs)])) },
     };
+  };
+
+  /** Calls recorded under these turns by non-job runs (the turn's own runs and standing pieces tagged with the turn), grouped by turn. */
+  const callsByTurn = (user: string, under: readonly string[]) => {
+    const by = new Map<string, PieceCallUsage[]>();
+    for (const c of turns.calls.ofTurns(user, under)) {
+      if (c.job !== null || c.turn === null) continue;
+      const of = by.get(c.turn);
+      if (of === undefined) by.set(c.turn, [c]);
+      else of.push(c);
+    }
+    return by;
   };
 
   /**
@@ -366,8 +414,16 @@ export function turnOps(deps: TurnRoutesDeps) {
     const within = readFrom(r.turn, runs, run, turns.runs.ofTurn(user, r.turn).find((each) => each.traceRun !== null)?.traceRun ?? undefined, from);
     // What went to the chat is the reply's: a Settle now run writes nothing there.
     const said = turns.runs.reply(user, r.turn) ?? r;
+    const weighed = await weighedUnder(user, folders);
+    const { scope, folder } = await folderOf(r);
+    const toldRows = toldOf(turns.store.db, user, r.turn);
+    const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows, files: turns.files, verifyFiles: true });
+    const ledgerSnap = await turns.ledger.read(user, r.chat, r.turn).catch(() => null);
+    const enginePermission =
+      ledgerSnap?.enginePermission ??
+      (await turnSettings(turns.files, { user, chat: r.chat, session: r.session, turn: r.turn }, turns.env.log).then((s) => s.permissions.engine).catch(() => undefined));
     return {
-      ...summary(user, chat, r, jobsUnder(user, folders), await weighedUnder(user, folders)),
+      ...summary(user, chat, r, jobsUnder(user, folders), weighed, callsByTurn(user, folders)),
       chat: r.chat,
       intent: turns.store.user(user).turn(r.turn)?.intent ?? null,
       reply: { text: said.reply, progress: [...said.progress] },
@@ -388,6 +444,27 @@ export function turnOps(deps: TurnRoutesDeps) {
       card: `/api/v1/chats/${encodeURIComponent(r.chat)}/turns/${encodeURIComponent(r.turn)}/card`,
       quests: questsTouched(user, r.chat, r.turn),
       threads: threadsTouched(user, r.chat, r.turn),
+      pictures: {
+        kept: inventory.kept.map(({ path, route, mimeType, bytes, width, height, connection, model, prompt, said: pictureSaid, by, forReply, missing }) => ({
+          path,
+          route,
+          mimeType,
+          bytes,
+          ...(width !== undefined ? { width } : {}),
+          ...(height !== undefined ? { height } : {}),
+          ...(connection !== undefined ? { connection } : {}),
+          ...(model !== undefined ? { model } : {}),
+          ...(prompt !== undefined ? { prompt } : {}),
+          ...(pictureSaid !== undefined ? { said: pictureSaid } : {}),
+          ...(by !== undefined ? { by } : {}),
+          forReply,
+          missing,
+        })),
+        lost: inventory.lost,
+      },
+      wholeFiles: turnWholeFiles(turns.store.db, user, r.turn),
+      ...(enginePermission !== undefined ? { enginePermission } : {}),
+      promises: ledgerSnap?.promises ?? [],
     };
   };
 
@@ -429,10 +506,11 @@ export function turnOps(deps: TurnRoutesDeps) {
       const under = listed.flatMap((r) => playedUnder(r.turn, turns.runs.ofTurn(user, r.turn)));
       const jobs = jobsUnder(user, under);
       const weighed = await weighedUnder(user, under);
+      const pieces = callsByTurn(user, under);
       // Each turn with its runs one by one: the list says what a turn is and what became of its reply from the run that answered, and what a later run did beside it.
       const rowOf = (r: RunRecord) => ({
-        ...summary(user, chat, r, jobs, weighed),
-        runs: turns.runs.ofTurn(user, r.turn).map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE })),
+        ...summary(user, chat, r, jobs, weighed, pieces),
+        runs: turns.runs.ofTurn(user, r.turn).map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE, ...(run.usageCostKnown === false ? { preBuildUsage: true as const } : {}) })),
       });
       const s = turns.store.user(user);
       const held = s.chat(chat)?.world == null ? undefined : realitiesHeld(s.headState(chat).state);
@@ -451,10 +529,10 @@ export function turnOps(deps: TurnRoutesDeps) {
       const files: TurnFileEntry[] = listed.map((e) => (e.folder ? { ...e, bytes: listed.filter((f) => !f.folder && f.name.startsWith(`${e.name}/`)).reduce((n, f) => n + f.bytes, 0) } : e));
       return { files, ...(found.status === "found" && found.stopped !== undefined ? { stopped: found.stopped } : {}) };
     },
-    /** Stops a turn going on now; says whether it was running. */
-    async stop(user: string, chat: string, turn: string) {
+    /** Stops a turn going on now (or, with `{ only: "owed" }`, only its post-reply owed pieces); says whether anything was stopped. */
+    async stop(user: string, chat: string, turn: string, options?: StopTurnOptions) {
       turnOf(user, chat, turn);
-      return { stopped: await turns.lane.stop(user, turn) };
+      return { stopped: await turns.lane.stop(user, turn, options) };
     },
     /** Settle now: a run on the chat's newest turn that writes nothing into the chat; the turn and the run begun, or a refusal in the turn-errors part's words (409). */
     async settle(user: string, chat: string) {
@@ -492,6 +570,56 @@ export function turnOps(deps: TurnRoutesDeps) {
       const rebuilt = folder === null ? undefined : await turns.harness.rebuildRequest(scope, `${folder}${name}`);
       if (rebuilt === undefined) throw new RouteError(404, `Turn ${turn}'s folder has no request ${name}.`);
       return rebuilt.same ? { name, same: true, messages: rebuilt.messages, tools: rebuilt.tools } : { name, same: false, messages: [], tools: [] };
+    },
+    /** The structured ledger for one turn, with no trace embedded (4.56). */
+    async ledger(user: string, chat: string, turn: string) {
+      turnOf(user, chat, turn);
+      return await turns.ledger.read(user, chat, turn);
+    },
+    /** Strikes one `friction` fault line from `turn`'s ledger on the user's word (§4.11, task 4.70 (c)). */
+    async strikeFault(user: string, chat: string, turn: string, faultId: string) {
+      turnOf(user, chat, turn);
+      const struck = await turns.ledger.strikeFriction(user, turn, faultId);
+      if (!struck) throw new RouteError(404, `Turn ${turn} has no engine fault ${faultId}.`);
+      return { struck, fault: faultId };
+    },
+    /** One piece's trace records alone, read on demand by piece id (4.56 (e)). */
+    async pieceTrace(user: string, chat: string, turn: string, pieceId: string) {
+      const r = turnOf(user, chat, turn);
+      const piece = turns.ledger.pieceOf(user, turn, pieceId);
+      if (piece === null) throw new RouteError(404, `Turn ${turn} has no piece ${pieceId}.`);
+      const folders = playedUnder(r.turn, turns.runs.ofTurn(user, r.turn));
+      const records =
+        r.session === CARRIED_SESSION
+          ? []
+          : (await Promise.all(folders.map((each) => turns.trace.records({ user, chat: r.chat, session: r.session, turn: each }))))
+              .flat()
+              .filter((rec) => rec.run === piece.run && rec.agent?.id === piece.agent)
+              .sort((a, b) => a.at - b.at || a.seq - b.seq);
+      return { piece: piece.id, run: piece.run, agent: piece.agent, trace: records };
+    },
+    /** Reads bytes of a kept picture belonging to `turn`, verifying ownership, picture membership, and allowed picture MIME type. */
+    async picture(user: string, chat: string, turn: string, path: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
+      const sub = cleanPicturePath(path);
+      if (sub === null) throw new RouteError(400, "A picture path stays inside the turn's output or session folder and cannot leave it.");
+      const r = turnOf(user, chat, turn);
+      if (r.session === CARRIED_SESSION) throw new RouteError(404, `Turn ${turn} has no kept picture ${sub}.`);
+      const folders = playedUnder(r.turn, turns.runs.ofTurn(user, r.turn));
+      const records = (await Promise.all(folders.map((each) => turns.trace.records({ user, chat: r.chat, session: r.session, turn: each })))).flat().sort((a, b) => a.at - b.at || a.seq - b.seq);
+      const { scope, folder } = await folderOf(r);
+      const toldRows = toldOf(turns.store.db, user, r.turn);
+      const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows, verifyFiles: false });
+      const matched = inventory.kept.find((k) => k.sub === sub || k.path === sub);
+      if (matched === undefined) throw new RouteError(404, `Turn ${turn} has no kept picture ${sub}.`);
+      const places = await turns.files.places(scope);
+      const inTurn = places.turn !== undefined && matched.path.startsWith(`${places.turn}output/`);
+      const inSession = places.session !== undefined && matched.path.startsWith(places.session);
+      if (!inTurn && !inSession) throw new RouteError(404, `Turn ${turn} has no kept picture ${sub}.`);
+      const read = await turns.files.readBytes(scope, matched.path);
+      if (read.status !== "bytes") throw new RouteError(404, `Turn ${turn}'s kept picture ${sub} is missing from storage.`);
+      const mimeType = safePictureMime(read.data, matched.mimeType);
+      if (mimeType === null) throw new RouteError(415, "That file is not a supported picture.");
+      return { bytes: read.data, mimeType };
     },
   };
 }
@@ -547,6 +675,92 @@ export function turnRoutes(deps: TurnRoutesDeps) {
     }),
     route({
       method: "GET",
+      path: "/api/v1/chats/:chat/turns/:turn/ledger",
+      access: "page",
+      group: "turns",
+      does: "One turn's structured ledger alone, with no trace embedded: message, outline from `turn.outlineWindow`, pieces tagged with the turn, deduplicated usage, inter-session speech, reply parts, beat hours and spots, owed items resolved against the chat's path, promises read from the store, and engine fault lines.",
+      reply: turnLedgerReply,
+      joined: true,
+      handle: ({ user, params }) => ops.ledger(user, params.chat, params.turn),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/turns/:turn/faults/:fault/strike",
+      access: "page",
+      group: "turns",
+      does: "Strikes one engine fault line recorded via `friction` from a turn's ledger on the user's word.",
+      reply: strikeFaultReply,
+      joined: true,
+      handle: ({ user, params }) => ops.strikeFault(user, params.chat, params.turn, params.fault),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/turns/:turn/pieces/:piece/trace",
+      access: "page",
+      group: "turns",
+      does: "One piece's trace records alone, read on demand by the piece id shown on the turn's ledger.",
+      reply: pieceTraceReply,
+      joined: true,
+      handle: ({ user, params }) => ops.pieceTrace(user, params.chat, params.turn, params.piece),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/turns/:turn/improvised/:id",
+      access: "page",
+      group: "turns",
+      does: "Accepts, mends, or strikes an improvised item recorded during a turn (or from its chat chip): accept clears the improvised mark, mend updates its fields and clears the mark, and strike removes or drops the improvised record from state.",
+      body: improvisedActionAsk,
+      reply: improvisedActionReply,
+      joined: true,
+      handle: async ({ user, params, body }) => {
+        const store = turns.store.user(user);
+        const turnId = params.turn === "-" ? "" : params.turn;
+        if (turnId !== "" && store.turn(turnId)?.chat === params.chat) notJoined(user, params.chat, turnId);
+        const id = Number(params.id);
+        if (!Number.isInteger(id) || id < 0) throw new RouteError(400, `Invalid improvised item id ${params.id}.`);
+        const result = await turns.improvised.act(user, params.chat, turnId, id, {
+          action: body.action,
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.description !== undefined ? { description: body.description } : {}),
+          ...(body.text !== undefined ? { text: body.text } : {}),
+          ...(body.value !== undefined ? { value: body.value } : {}),
+          ...(body.fields !== undefined ? { fields: body.fields as Record<string, JsonValue> } : {}),
+        });
+        if (result === null) throw new RouteError(404, `No improvised item ${id} was found on turn ${params.turn} of chat ${params.chat}.`);
+        return result;
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/turns/:turn/objections/:id",
+      access: "page",
+      group: "turns",
+      does: "Answers a person's objection when `cast.objections` is `ask`: keeps it as theirs (`keep`) or asks the Co-writer to have that part written again (`revise`).",
+      body: objectionActionAsk,
+      reply: objectionActionReply,
+      joined: true,
+      handle: async ({ user, params, body }) => {
+        const turnId = params.turn === "-" ? "" : params.turn;
+        if (turnId !== "" && turns.store.user(user).turn(turnId)?.chat === params.chat) notJoined(user, params.chat, turnId);
+        const resolved = await turns.ledger.resolveObjection(user, params.chat, turnId, params.id, body.action);
+        if (resolved === null) throw new RouteError(404, `No objection ${params.id} was found on chat ${params.chat}.`);
+        return { id: resolved.id, who: resolved.who, words: resolved.words, status: resolved.status };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/understudy/seen",
+      access: "page",
+      group: "turns",
+      does: "Marks the chat's first-turn understudy notice chip as seen.",
+      reply: understudySeenReply,
+      handle: async ({ user, params }) => {
+        await turns.ledger.markUnderstudyNoticeSeen(user, params.chat);
+        return { seen: true };
+      },
+    }),
+    route({
+      method: "GET",
       path: "/api/v1/chats/:chat/newest",
       access: "page",
       group: "turns",
@@ -566,20 +780,59 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       path: "/api/v1/chats/:chat/turns/:turn/stop",
       access: "page",
       group: "turns",
-      does: "Stops a turn going on now; says whether it was running.",
+      does: "Stops a turn going on now (or, with only=owed, only its post-reply owed work); says whether anything was stopped.",
+      query: {
+        only: shape.optional(shape.oneOf("owed"), 'When "owed", stops only post-reply owed pieces tagged with this turn.'),
+        atNextRequest: shape.optional(shape.yesNo(), "When true, stops each piece before its next model request, keeping the call in flight."),
+      },
       reply: stopReply,
       joined: true,
-      handle: ({ user, params }) => ops.stop(user, params.chat, params.turn),
+      handle: ({ user, params, query }) =>
+        ops.stop(
+          user,
+          params.chat,
+          params.turn,
+          query.only !== undefined || query.atNextRequest !== undefined
+            ? { ...(query.only !== undefined ? { only: query.only } : {}), ...(query.atNextRequest !== undefined ? { atNextRequest: query.atNextRequest } : {}) }
+            : undefined,
+        ),
     }),
     route({
       method: "POST",
       path: "/api/v1/chats/:chat/settle",
       access: "page",
       group: "turns",
-      does: "Settle now: a run on the chat's newest turn that writes nothing into the chat; answers the turn and the run begun, or a refusal in the turn-errors part's words.",
+      does: "Record now: begins whatever the chat's newest turn still owes (or on legacy whole-file definitions, runs a settle run on the newest turn that writes nothing into the chat); answers the turn and the run begun, or a refusal in the turn-errors part's words.",
       reply: settleReply,
       // The run begins and goes on after the answer, which names it; a refusal is told in the turn-errors part's words.
       handle: ({ user, params }) => ops.settle(user, params.chat),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/next-message",
+      access: "page",
+      group: "turns",
+      does: "The chat's current next-message gate when a message arrived while an earlier turn's owed work was still being recorded, or null when none is waiting.",
+      reply: nextMessageReply,
+      handle: ({ user, params }) => {
+        const p = turns.nextMessage.pending(user, params.chat);
+        return {
+          pending:
+            p === null
+              ? null
+              : { id: p.id, state: p.state, owed: p.owed, behind: p.behind, turns: p.turns, askedAt: p.askedAt },
+        };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/next-message/answer",
+      access: "page",
+      group: "turns",
+      does: "Delivers the player's answer (wait or go on, optionally saving turn.onNextMessage) to a waiting next-message chip.",
+      body: nextMessageAnswerAsk,
+      reply: nextMessageAnswerReply,
+      handle: ({ user, params, body }) => turns.nextMessage.answer(user, params.chat, body.choice, body.remember === true),
     }),
     route({
       method: "GET",
@@ -651,6 +904,21 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       joined: true,
       handle: ({ user, params }) => ops.request(user, params.chat, params.turn, params["*"]),
     }),
+    rawRoute({
+      method: "GET",
+      path: "/api/v1/chats/:chat/turns/:turn/pictures/*",
+      access: "page",
+      group: "turns",
+      does: "Reads bytes of a picture kept during a turn of the chat.",
+      answers: "the picture's bytes with verified image content-type and nosniff; 400 for an unsafe path, 404 when not kept for this turn or missing",
+      joined: true,
+      raw: async (_request, { user, params }) => {
+        const pic = await ops.picture(user, params.chat, params.turn, params["*"]);
+        return new Response(new Uint8Array(pic.bytes), {
+          headers: { "content-type": pic.mimeType, "x-content-type-options": "nosniff", "cache-control": "private, no-store" },
+        });
+      },
+    }),
     route({
       method: "GET",
       path: "/api/v1/chats/:chat/world",
@@ -677,17 +945,47 @@ export function turnRoutes(deps: TurnRoutesDeps) {
         const at = query.at ?? WORLD_VIEW.at;
         const ref = view.resolve(at);
         if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
-        // The level asked for, then each level below it to the depth asked for, each with the values asked for.
-        const nodes: NodeView[] = [];
+        // The level asked for, then each level below it to the depth asked for, each with the values asked for. One who travelled from the
+        // reality the tree is of is away there, named with the reality they went to, as Browse's row names it.
+        let names: ReadonlyMap<string, string> | null = null;
+        const awayOf = (node: NodeView): { away?: string } => {
+          const went = node.kind === "entity" ? awayTo(view.state.world.entities[node.ref.slice("entity:".length)]) : null;
+          if (went === null) return {};
+          names ??= new Map(realitiesShown(view.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
+          return { away: names.get(went) ?? went };
+        };
+        const nodes: (NodeView & { away?: string })[] = [];
         const walk = (level: string, down: number): void => {
           const node = view.node(level);
           if (node === null) return;
-          nodes.push({ ...node, values: values === "none" ? [] : view.values(level, values === "all") });
+          nodes.push({ ...node, values: values === "none" ? [] : view.values(level, values === "all"), ...awayOf(node) });
           if (down < depth) for (const child of node.children) walk(child, down + 1);
         };
         walk(ref, 0);
         return { at: ref, nodes };
       },
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/whole-files",
+      access: "page",
+      group: "turns",
+      does: "Whether a chat's turn is currently waiting on the user's choice about whole-file definitions from an earlier build.",
+      reply: wholeFilesWaitingReply,
+      handle: ({ user, params }) => {
+        const w = turns.wholeFiles.waiting(user, params.chat);
+        return w === null ? { waiting: false, names: [], items: [] } : { waiting: true, names: w.names, items: w.items };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/whole-files/answer",
+      access: "page",
+      group: "turns",
+      does: "Answers the first-message whole-file definition question for a chat: bring clean files up to date, or play as they are.",
+      body: wholeFilesAnswerBody,
+      reply: wholeFilesAnswerReply,
+      handle: async ({ user, params, body }) => await turns.wholeFiles.answer(user, params.chat, body.choice),
     }),
     ...requestRoutes(turns),
     ...promptRoutes(turns),

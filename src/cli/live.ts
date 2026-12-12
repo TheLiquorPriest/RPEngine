@@ -170,9 +170,9 @@ export async function worldsTool(live: Live): Promise<ToolResult> {
   };
 }
 
-export async function worldTool(live: Live, args: Args): Promise<ToolResult> {
+export async function worldTool(live: Live, args: Args, bodyLimit = BODY_LIMIT): Promise<ToolResult> {
   const source = await live.source(worldIdOf(args), textArg(args, "source") ?? "draft");
-  const read = readAt(source.world, { what: source.label, pointer: textArg(args, "pointer") ?? "", offset: intArg(args, "offset", 0, MAX_OFFSET) });
+  const read = readAt(source.world, { what: source.label, pointer: textArg(args, "pointer") ?? "", offset: intArg(args, "offset", 0, MAX_OFFSET), bodyLimit });
   return read.ok ? { text: read.text } : { text: read.text, isError: true };
 }
 
@@ -471,13 +471,13 @@ export async function historyTool(live: Live, args: Args): Promise<ToolResult> {
   };
 }
 
-export async function diffTool(live: Live, args: Args): Promise<ToolResult> {
+export async function diffTool(live: Live, args: Args, bodyLimit = BODY_LIMIT): Promise<ToolResult> {
   const worldId = worldIdOf(args);
   const [from, to] = await Promise.all([live.source(worldId, textArg(args, "from") ?? "head"), live.source(worldId, textArg(args, "to") ?? "draft")]);
   const changes = changesBetween(from.world, to.world);
   type Shown = Change & { fields?: FieldChange[]; moreFields?: number };
   const shown: Shown[] = [];
-  let room = BODY_LIMIT - 2000;
+  let room = bodyLimit - 2000;
   for (const change of changes) {
     const entry: Shown = { ...change };
     if (change.kind === "changed") {
@@ -553,14 +553,14 @@ export function deleteTool(live: Live, args: Args, serialize: Serialize): Promis
   });
 }
 
-export async function exportTool(live: Live, args: Args): Promise<ToolResult> {
+export async function exportTool(live: Live, args: Args, bodyLimit = BODY_LIMIT): Promise<ToolResult> {
   const worldId = worldIdOf(args);
   const index = await live.index(worldId);
   const given = textArg(args, "revision");
   const revision = given === undefined ? index.head : resolveRevision(index, given);
   const file = await live.exportFile(worldId, revision);
-  const whole = jsonText(file, true).length <= BODY_LIMIT;
-  const read = readAt(file, { what: `the export file of “${index.name}” (${worldId}), revision ${revision}`, offset: intArg(args, "offset", 0, MAX_OFFSET) ?? (whole ? undefined : 0), compact: true });
+  const whole = jsonText(file, true).length <= bodyLimit;
+  const read = readAt(file, { what: `the export file of “${index.name}” (${worldId}), revision ${revision}`, offset: intArg(args, "offset", 0, MAX_OFFSET) ?? (whole ? undefined : 0), compact: true, bodyLimit });
   if (!read.ok) return { text: read.text, isError: true };
   return { text: whole ? read.text : `${read.text}\n\nThe pages together, in order, are the file. To save it in one go: lumirpengine export ${worldId} --out <file>` };
 }

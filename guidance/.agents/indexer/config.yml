@@ -1,0 +1,3 @@
+# The indexing job is meant for a small model: it reads many entries and writes one short line for each.
+# Inherits connection ("default") and toolsAs ("auto") from _all/config.yml; name a smaller connection here to run it there.
+effort: "low"         # Low effort suits batch lore indexing.

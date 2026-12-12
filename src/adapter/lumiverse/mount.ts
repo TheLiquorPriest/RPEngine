@@ -79,7 +79,7 @@ export interface AdapterLanes {
   /** The connection a request with no tag goes on; null for RPH's default (a user's choice, kept with RPE's global settings). */
   passConnection(): string | null;
   /** The turn lane, which reads the shipped files: a passed request's failure in `guidance/.prompts/reply-errors.md`'s words (key `pass-<code>`), its key alone where the file has no line for it. */
-  passWords(key: string, fields: { detail?: string }): Promise<string>;
+  passWords(key: string, fields: { detail?: string; is?: Record<string, true> }): Promise<string>;
   /** The turn lane, which reads the shipped files: one line on what a store of Lumiverse's holds (`databank`, `memory`), for `archive_search`'s list of them; the store's name where the file has none. */
   storeLine(store: string): Promise<string>;
   /**

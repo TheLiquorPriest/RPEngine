@@ -33,6 +33,7 @@ export const family: AssistantFamily = {
     {
       name: "rules_list",
       tier: "read",
+      replay: "safe",
       at: "level",
       properties: {},
       required: [],
@@ -47,6 +48,7 @@ export const family: AssistantFamily = {
     {
       name: "rule_facts",
       tier: "read",
+      replay: "safe",
       at: "level",
       properties: {},
       required: [],
@@ -60,6 +62,7 @@ export const family: AssistantFamily = {
     {
       name: "rule_firings",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { rule: TEXT, limit: WHOLE, cursor: TEXT },
       required: [],

@@ -37,10 +37,13 @@ function shown(value: JsonValue): string {
   return `\`${typeof value === "string" ? value : JSON.stringify(value)}\``;
 }
 
-/** A setting's default as its row writes it: the value in its unit, or none with what none means. */
+/** A setting's default as its row writes it: the value in its unit, or none with what none means, plus per-name defaults where declared. */
 export function defaultCell(def: Setting): string {
   const unit = unitOf(def);
-  return def.default === null ? `none (${def.none ?? ""})` : `${shown(def.default)}${unit === null ? "" : ` ${unit}`}`;
+  const base = def.default === null ? `none (${def.none ?? ""})` : `${shown(def.default)}${unit === null ? "" : ` ${unit}`}`;
+  if (def.defaults === undefined) return base;
+  const entries = Object.entries(def.defaults).map(([name, value]) => `${name}: ${value === null ? "none" : `${shown(value)}${unit === null ? "" : ` ${unit}`}`}`);
+  return entries.length === 0 ? base : `${base}; ${entries.join(", ")}`;
 }
 
 /** Where a setting is changed: the user's RPE-global.yml, and the RPE.yml of a character and of a chat where it is read at those levels. */

@@ -12,7 +12,7 @@ import { join } from "node:path";
 import type { JsonObject } from "rp-harness/contract";
 import type { Answer, RecordedRequest, Reply } from "rp-harness/testing/rig";
 import { id8, type TreeFileEntry, type TreeFileText } from "../../src/tree";
-import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
+import { acceptWholeFiles, CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -58,6 +58,7 @@ test("the agent that plays a character keeps its own folder from turn to turn an
   const delegate = (plays: string): Answer => calls(["delegate", { agent: "character", brief: "The player waits on the pier.", plays }]);
   const readsDiary = (): Answer => () => calls(["file_read", { path: wren() }]);
   b = await openTurnBed({
+    legacyAuthor: true,
     // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
     contextWindow: 200_000,
     off: ["rules/unsourced", "rules/perceptions-owed"],
@@ -98,6 +99,7 @@ test("the agent that plays a character keeps its own folder from turn to turn an
   beds.push(b);
   await mkdir(join(b.app.paths.files, ".agents"), { recursive: true });
   await writeFile(join(b.app.paths.files, ".agents", "character.md"), OWN_CHARACTER, "utf8");
+  await acceptWholeFiles(b);
   const play = async (type: "normal" | "swipe", said?: string): Promise<void> => {
     if (said !== undefined) b.host.send(CHAT, said);
     const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET, type });

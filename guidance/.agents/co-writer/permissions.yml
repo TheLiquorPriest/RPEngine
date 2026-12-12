@@ -1,0 +1,37 @@
+# Rights for the Co-writer (`4.01.md`, sections 2.5 and 2.6; inherits baseline from `_all/permissions.yml`).
+
+windows:
+  # May write or mend a part of the reply where the Author lends it.
+  reply: "lent"
+
+reply:
+  mend: "lent"
+
+sessions:
+  # Lane head reaches `turn-reads` to look in on any piece of work of the turn.
+  read: "yes"
+
+records:
+  # Story lane owns writes to the story's record (arcs, threads, commitments, promises).
+  story: "yes"
+
+for:
+  # Lore and told helpers do not mend the reply, write the story record, or inspect other sessions.
+  lore:
+    windows:
+      reply: "read"
+    reply:
+      mend: "no"
+    sessions:
+      read: "no"
+    records:
+      story: "no"
+  told:
+    windows:
+      reply: "read"
+    reply:
+      mend: "no"
+    sessions:
+      read: "no"
+    records:
+      story: "no"

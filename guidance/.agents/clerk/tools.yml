@@ -1,0 +1,36 @@
+# Tool reach for the Clerk (`4.01.md`, section 2.5).
+# Inherits full session machinery from `_tier.head/tools.yml`, and core world tools
+# (`world_query`, `world_search`, `world_apply`, `trial`, `promises`, `cast_query`, `gap_check`)
+# plus `reply: "out"` and `cast: "out"` from `_lane.gm/tools.yml`.
+# Search reaches every world tool (`money_journal`, `money_move`, `order`, `calc`, places, maps, vehicles, etc.)
+# and `turn-reads` for inspecting a turn's work.
+
+tools:
+  # Starting background `build-further` jobs and asking the Author when a reply leaves something open.
+  job_start: "held"
+  ask_author: "held"
+  # Engine friction reporting stays within reach (`clerk/system-prompt.md`).
+  friction: "reach"
+
+for:
+  # Clerk's helpers and jobs do not start further jobs or inspect other sessions' work.
+  table:
+    tools:
+      job_start: "off"
+    families:
+      turn-reads: "out"
+  deliver:
+    tools:
+      job_start: "off"
+    families:
+      turn-reads: "out"
+  build-further:
+    tools:
+      job_start: "off"
+    families:
+      turn-reads: "out"
+  books:
+    tools:
+      job_start: "off"
+    families:
+      turn-reads: "out"

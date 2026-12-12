@@ -158,7 +158,7 @@ describe("the cast of a chat", () => {
   test("lists every character the chat knows, with its casting, where its record came from, what it holds by kind and what waits for its own agent", async () => {
     const { page, bram, wren, odile } = await played();
     // Wren's one perception came into a memory of hers: nothing waits for anyone, and nobody has dreamt.
-    const idle = { perceptions: 0, since: null, turns: 0, dreamt: null };
+    const idle = { perceptions: 0, since: null, turns: 0, dreamt: null, files: [], mind: { count: 0, whole: true, grown: false }, played: false, own: false, inOrder: false };
     expect(await page.list()).toEqual({
       chat: CHAT,
       turn: null,
@@ -172,7 +172,8 @@ describe("the cast of a chat", () => {
           // The migration carried his casting and files; marking a file filed was played on RPE.
           from: { carried: true, played: true },
           counts: { growth: none, mind: none, memories: none, relationships: none, knowledge: none, history: none, perceptions: none, files: { held: 2, struck: 0, filed: 1 } },
-          waits: idle,
+          // A supporting character with no group: a session of its own plays it, and its unfiled file waits to be put in order.
+          waits: { ...idle, files: ["plans.md"], played: true, own: true, inOrder: true },
         },
         {
           id: wren,
@@ -182,7 +183,7 @@ describe("the cast of a chat", () => {
           casting: { as: "principal", pinned: false, line: "A courier with a sealed letter." },
           from: { carried: false, played: true },
           counts: { growth: { held: 1, struck: 0 }, mind: { held: 1, struck: 0 }, memories: { held: 1, struck: 0 }, relationships: { held: 1, struck: 0 }, knowledge: { held: 1, struck: 1 }, history: none, perceptions: { held: 1, struck: 0 }, files: { ...none, filed: 0 } },
-          waits: idle,
+          waits: { ...idle, mind: { count: 1, whole: true, grown: false }, played: true, own: true },
         },
         { id: odile, name: "Odile", chat: CHAT, person: null, casting: null, from: { carried: false, played: false }, counts: { growth: none, mind: none, memories: none, relationships: none, knowledge: none, history: none, perceptions: none, files: { ...none, filed: 0 } }, waits: idle },
       ],

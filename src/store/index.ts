@@ -21,6 +21,9 @@ export {
   type TimeAt,
   WORLD_STATE_DEFAULTS,
   WORLD_STATE_SECTIONS,
+  BUILD_FURTHER_MODES,
+  type BuildFurtherMode,
+  parseSpotGridSize,
   type DueEntry,
   type DueSource,
   type MapText,
@@ -30,7 +33,9 @@ export {
   type WorldStateSettings,
   type SceneReality,
 } from "./world-state";
+export { worldSpot, type SpotTarget, type WorldSpotBlock, type WorldSpotInput } from "./spot";
 export { matchTurn, nodeKey, swipeIndex } from "./path";
 export { firstMeta, inReality, realitiesOf, sceneOf, type RealityListed } from "./realities";
 export { migrateStore, STORE_MIGRATIONS } from "./schema";
+export { TrialStore, type OpenTrialInput, type TrialAgentRef, type TrialCallRecord, type TrialDraw, type TrialRow, type TrialStatus } from "./trials";
 export * from "./types";

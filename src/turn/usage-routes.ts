@@ -11,8 +11,8 @@
 // weighed, never money.
 
 import type { Database } from "bun:sqlite";
-import type { JobView, Log, RunScope, TraceRecord } from "rp-harness/contract";
-import { agentOperation, callCache, effort, type Exactly, type Holds, type Infer, jobRow, requestPart, requestPartKind, route, RouteError, sentItem, shape } from "../app";
+import type { JobView, Log, RunScope, TraceRecord, Usage } from "rp-harness/contract";
+import { agentOperation, callCache, effort, type Exactly, type Holds, type Infer, jobRow, partSpend, requestPart, requestPartKind, route, RouteError, sentItem, shape, usage, usageCost } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import { JoinedTurnError } from "../store";
 import { jobRowOf, jobsOfTurns, jobsShortOfCalls } from "./jobs";
@@ -26,9 +26,29 @@ const opt = shape.optional;
 const field = shape.field;
 const nullable = shape.nullable;
 
+const costBreakdown = shape.named(
+  "CostBreakdown",
+  "Dollar cost summary in US dollars across calls: total, uncached and cached sums, component breakdown, provider-billed vs price-reckoned sums, and unpriced, pre-build and cut-short call counts.",
+  shape.object({
+    total: nullable(N),
+    uncached: nullable(N),
+    cached: nullable(N),
+    input: N,
+    output: N,
+    cacheRead: N,
+    cacheWrite: N,
+    billed: shape.object({ calls: N, total: N }),
+    reckoned: shape.object({ calls: N, total: N }),
+    pricedCalls: N,
+    unpricedCalls: N,
+    preBuildCalls: N,
+    cutShortCalls: N,
+  }),
+);
+
 const spent = shape.named(
   "CallsSpent",
-  "What a set of model calls spent together: how many; the tokens sent, those read from the provider's cache and written to it among them; of those, the tokens read from the cache and the tokens written to it, and of the written ones those of the calls that asked the cache's long lifetime; the tokens the model wrote, its reasoning among them; and its reasoning, where the provider reported it. No figure adds a cached token twice: input already holds them. And the same as one weighted figure.",
+  "What a set of model calls spent together: calls, tokens (with reasoning and image output), the weighted figure, and the dollar cost breakdown.",
   shape.object({
     calls: N,
     input: N,
@@ -37,7 +57,9 @@ const spent = shape.named(
     cacheWriteLong: N,
     output: N,
     reasoning: N,
+    imageOutput: N,
     weighted: field(N, "The weighted figure, a whole number: each token sent fresh counted 1, and each read from the cache, written to it (at its long lifetime, or not) and written by the model counted by its weight, each call by the weights of its connection as the settings stood when this was read. Tokens weighed, never money."),
+    cost: costBreakdown,
   }),
 );
 type SpentMirrored = Holds<Exactly<Infer<typeof spent>, Spent>>;
@@ -70,6 +92,13 @@ const callShown = shape.named(
     cacheWrite: N,
     output: field(N, "Tokens written, reasoning among them."),
     reasoning: nullable(N),
+    imageOutput: field(N, "Tokens of pictures drawn among `output`."),
+    cost: field(nullable(usageCost), "What this call cost in US dollars; null when unpriced or kept before money was recorded (`costKnown: false`)."),
+    costKnown: field(shape.yesNo(), "False when kept before RPE recorded money (`4.97`); true otherwise (even if the model was unpriced)."),
+    partsSpent: field(nullable(shape.list(partSpend)), "Provider-scaled request parts with per-part cache and dollar share (`call_ended.parts`); null when unrecorded."),
+    answerCost: field(nullable(N), "Dollar share attributed to the model's answer (`call_ended.answerCost`); null when unrecorded."),
+    cutShort: field(shape.yesNo(), "True when stopped before finishing cleanly, so cost/tokens are 'at least'."),
+    estimated: field(nullable(shape.object({ calls: N, input: N, output: N })), "Harness estimate when provider reported no usage."),
     weighted: field(N, "What it weighs: its tokens as one figure, by the weights of its connection as the settings stood when this was read."),
     parts: field(nullable(shape.list(requestPart)), "Its request by part; null for a call of a turn played before RPH told them, whose row carries its totals alone."),
     cache: field(nullable(callCache), "What it asked of its provider's cache and what came of it; null where its record gave none."),
@@ -83,7 +112,7 @@ const windowChange = shape.named(
   "What an agent did to its own window once (plan 3.2 §7.2), as the trace its folder keeps tells it: when; whether it let things go, put a note of its own in their place, brought them back whole, or went on in a fresh window with what it kept; each thing by its name in the window with its size; and what the change spares on each later call and takes once, in tokens by RPH's own estimate.",
   shape.object({
     at: field(N, "When, in milliseconds since 1970."),
-    action: shape.oneOf("let_go", "note", "restore", "handoff"),
+    action: shape.oneOf("let_go", "note", "restore", "handoff", "replaced", "rescued"),
     items: field(shape.list(shape.object({ id: T, tokens: N })), "Each thing by its name in the window's ledger, with its size in tokens."),
     spared: field(N, "The tokens the change spares on each later call."),
     once: field(N, "The tokens it takes once, on the next call."),
@@ -133,14 +162,16 @@ export const usageReply = shape.named(
     turns: field(nullable(N), "For a span of turns: how many turns it holds, fewer than asked where no more were played; null for a span of time."),
     total: spent,
     withParts: field(N, "How many of its calls carry their request by part: the sums by part are of those alone. A call of a turn read in from a trace kept before RPH told the parts carries none."),
+    answerCost: field(shape.object({ total: nullable(N), calls: N }), "Total dollar share attributed to model answers across calls in the span."),
     byDefinition: field(shape.list(shape.object({ definition: T, spent })), "By the agent definition that made the calls, the one that weighs most first."),
     byOperation: field(shape.list(shape.object({ operation: nullable(agentOperation), spent })), "By what the calls were for, the operation that weighs most first; null gathers the calls kept before RPH named it."),
     byPart: field(
-      shape.list(shape.object({ part: requestPartKind, name: nullable(T), calls: N, chars: N, tokens: N })),
-      "By the part of the requests, and its name where it has one, the largest first: the calls that carried it, and its characters and its tokens by RPH's own estimate, added up over them.",
+      shape.list(shape.object({ part: requestPartKind, name: nullable(T), calls: N, chars: N, tokens: N, cacheRead: N, cacheWrite: N, cost: nullable(N) })),
+      "By the part of the requests, and its name where it has one, the largest first: calls, chars, estimated tokens, cached tokens, and dollar share where recorded.",
     ),
     byChat: field(shape.list(shape.object({ chat: nullable(T), spent })), "By chat, the one that weighs most first; null gathers the jobs of no chat."),
     byDay: field(shape.list(shape.object({ day: T, spent })), "By the day each call began, as YYYY-MM-DD, the earliest first, counted in the offset asked."),
+    embeddings: field(nullable(usage), "Embeddings usage and cost for the user's current day (`UsageApi.day(user, 'embeddings')`), when available."),
     weights: field(weightsShown, "The weights every weighted figure here was worked out by."),
     kept: field(
       nullable(shape.object({ setting: field(T, "The setting's key."), name: field(T, "What the Settings page calls it."), days: N })),
@@ -164,12 +195,14 @@ export interface UsageRoutesDeps {
   db: Database;
   /** A turn as the store holds it: its chat and the turn it was joined to; null where the store holds none by the id. */
   turn(user: string, turn: string): { chat: string; joined: string | null } | null;
-  /** The records a scope's folder keeps, without what the transcripts hold (`TurnTrace.kept`). */
-  kept(scope: RunScope): Promise<TraceRecord[]>;
+  /** The records kept for a scope (or named `run`), without traffic payloads (`TurnTrace.kept`). */
+  kept(scope: RunScope, run?: string): Promise<TraceRecord[]>;
   /** The levels every chat shares, read now: how much of a job's brief its row shows, and how long the rows are kept. */
   shared(): ConfigRead;
   /** The weights of the weighted figure as the settings hold them now, for the user's connections. */
   weights(user: string): Promise<UsageWeights>;
+  /** The user's embeddings usage and money for the current day. */
+  embeddings?(user: string): Promise<Usage>;
   log: Log;
 }
 
@@ -218,7 +251,35 @@ function agentsOf(calls: readonly CallRow[], sent: readonly SentRow[], weights: 
     const held = of(c, c.started, c.plays);
     held.use.plays ??= c.plays;
     held.rows.push(c);
-    held.use.calls.push({ n: c.n, operation: c.operation, purpose: c.purpose, model: c.model, connection: c.connection, api: c.api, effort: c.effort, started: c.started, ended: c.ended, sinceLast: c.sinceLast, input: c.input, cacheRead: c.cacheRead, cacheWrite: c.cacheWrite, output: c.output, reasoning: c.reasoning, weighted: weighedCall(c, weights), parts: c.parts, cache: c.cache, stop: c.stop, error: c.error });
+    held.use.calls.push({
+      n: c.n,
+      operation: c.operation,
+      purpose: c.purpose,
+      model: c.model,
+      connection: c.connection,
+      api: c.api,
+      effort: c.effort,
+      started: c.started,
+      ended: c.ended,
+      sinceLast: c.sinceLast,
+      input: c.input,
+      cacheRead: c.cacheRead,
+      cacheWrite: c.cacheWrite,
+      output: c.output,
+      reasoning: c.reasoning,
+      imageOutput: c.imageOutput,
+      cost: c.cost,
+      costKnown: c.costKnown,
+      partsSpent: c.partsSpent,
+      answerCost: c.answerCost,
+      cutShort: c.cutShort,
+      estimated: c.estimated,
+      weighted: weighedCall(c, weights),
+      parts: c.parts,
+      cache: c.cache,
+      stop: c.stop,
+      error: c.error,
+    });
   }
   return [...agents.values()].sort((a, b) => a.first - b.first).map(({ use, rows }) => ({ ...use, spent: spentBy(rows, weights) }));
 }
@@ -274,7 +335,7 @@ export function usageOps(deps: UsageRoutesDeps) {
             const of = rows.filter((c) => c.job === id);
             const record = records.get(id);
             // A job's own trace is under its own session: its run's records are those that name it.
-            const jobChanges = record === undefined ? new Map<string, WindowChange[]>() : await traced({ job: id }, async () => (await deps.kept(record.scope)).filter((r) => r.run === id));
+            const jobChanges = record === undefined ? new Map<string, WindowChange[]>() : await traced({ job: id }, async () => (await deps.kept(record.scope, id)).filter((r) => r.run === id));
             return {
               id,
               job: record === undefined ? null : jobRowOf(record, shared),
@@ -298,7 +359,11 @@ export function usageOps(deps: UsageRoutesDeps) {
       const offset = Math.round(ask.offset ?? 0);
       const { chat, from, to } = ask;
       const days = usageRowsKeptDays(deps.shared());
-      const beside = { weights: weightsView(weights), kept: days === null ? null : { setting: USAGE_ROWS_KEPT.key, name: USAGE_ROWS_KEPT.name, days } };
+      const beside = {
+        weights: weightsView(weights),
+        embeddings: deps.embeddings === undefined ? null : await deps.embeddings(user).catch(() => null),
+        kept: days === null ? null : { setting: USAGE_ROWS_KEPT.key, name: USAGE_ROWS_KEPT.name, days },
+      };
       if (ask.turns !== undefined) {
         const played = runs.newestPlayed(user, ask.turns, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) });
         const sums = calls.sums(user, { turns: played.flatMap((p) => p.under) }, offset, weights);
@@ -329,7 +394,7 @@ export function usageOps(deps: UsageRoutesDeps) {
         await take("turns", { chat: folder.chat, turn: folder.turn }, () => deps.kept({ user, chat: folder.chat, session: folder.session, turn: folder.turn }));
       }
       // The jobs, each under its own session: its run's records are those that name it.
-      for (const job of jobsShortOfCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope)).filter((record) => record.run === job.id));
+      for (const job of jobsShortOfCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope, job.id)).filter((record) => record.run === job.id));
       return read;
     },
   };

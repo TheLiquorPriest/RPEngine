@@ -6,14 +6,14 @@
 // One page for both shells: the tables lay themselves out by the room they have (`figures.tsx`).
 
 import { useState } from "preact/hooks";
-import type { CallsSpent, UsageReadInReply, UsageReply } from "../../../shared/api";
+import type { CallsSpent, CostBreakdown, UsageReadInReply, UsageReply } from "../../../shared/api";
 import { useApp } from "../../app";
 import type { RpeClient } from "../../client";
 import { Banner, Button, Empty, PageHeader, Row, Section, Seg } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
-import { counted, errorWords, num, when } from "../../words";
+import { breakdownCostWords, counted, errorWords, num, usageCostWords, usd, when } from "../../words";
 import { type FigureColumn, type FigureRow, Figures } from "./figures";
 import { changeWords, operationWords, partWords, shareWords, WeightsNote } from "./words";
 
@@ -97,12 +97,41 @@ const SPENT_COLUMNS: readonly FigureColumn[] = [
   { id: "cacheWrite", head: "Written to cache" },
   { id: "output", head: "Out" },
   { id: "weighted", head: "Weighs" },
+  { id: "cost", head: "Cost" },
+  { id: "uncachedCost", head: "Uncached" },
+  { id: "cachedCost", head: "Cached" },
   { id: "share", head: "Share" },
 ];
 const AGAINST: FigureColumn = { id: "against", head: "Against before" };
 
+function cellCost(cost: CostBreakdown, calls: number): [string, string, string] {
+  if (calls === 0) return ["", "", ""];
+  if (cost.total === null) {
+    if (cost.preBuildCalls > 0 && cost.unpricedCalls > 0) return ["Pre-build & unpriced", "—", "—"];
+    if (cost.preBuildCalls > 0) return ["Pre-build", "—", "—"];
+    return ["Unpriced", "—", "—"];
+  }
+  const atLeast = cost.cutShortCalls > 0 ? "at least " : "";
+  const provenance =
+    cost.billed.calls > 0 && cost.reckoned.calls > 0
+      ? ` (billed ${usd(cost.billed.total)}, reckoned ${usd(cost.reckoned.total)})`
+      : cost.billed.calls > 0
+        ? " (billed)"
+        : "";
+  return [`${atLeast}${usd(cost.total)}${provenance}`, usd(cost.uncached ?? 0), usd(cost.cached ?? 0)];
+}
+
 /** A sum's cells, one for each of `SPENT_COLUMNS`; a row the span holds no call of is there for what it was before, and has no share of this span. */
-const spentCells = (spent: CallsSpent, total: CallsSpent): string[] => [num(spent.calls), num(spent.input), num(spent.cacheRead), num(spent.cacheWrite), num(spent.output), num(spent.weighted), spent.calls === 0 ? "" : shareWords(spent.weighted, total.weighted)];
+const spentCells = (spent: CallsSpent, total: CallsSpent): string[] => [
+  num(spent.calls),
+  num(spent.input),
+  num(spent.cacheRead),
+  num(spent.cacheWrite),
+  num(spent.output),
+  num(spent.weighted),
+  ...cellCost(spent.cost, spent.calls),
+  spent.calls === 0 ? "" : shareWords(spent.weighted, total.weighted),
+];
 
 /** One cut of a span as rows: each key with what it spent, and what the same key spent in the span before. */
 interface Cut {
@@ -112,7 +141,32 @@ interface Cut {
   before: CallsSpent | null;
 }
 
-const NOTHING: CallsSpent = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, reasoning: 0, weighted: 0 };
+const NOTHING: CallsSpent = {
+  calls: 0,
+  input: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  cacheWriteLong: 0,
+  output: 0,
+  reasoning: 0,
+  imageOutput: 0,
+  weighted: 0,
+  cost: {
+    total: null,
+    uncached: null,
+    cached: null,
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    billed: { calls: 0, total: 0 },
+    reckoned: { calls: 0, total: 0 },
+    pricedCalls: 0,
+    unpricedCalls: 0,
+    preBuildCalls: 0,
+    cutShortCalls: 0,
+  },
+};
 
 /** The rows of a cut, those of the span shown first as the route orders them, then those the span before had and this one has not. */
 function cutOf<T extends { spent: CallsSpent }>(now: readonly T[], before: readonly T[] | null, keyOf: (item: T) => string, nameOf: (item: T) => string): Cut[] {
@@ -154,6 +208,7 @@ const PART_COLUMNS: readonly FigureColumn[] = [
   { id: "calls", head: "Calls" },
   { id: "chars", head: "Characters" },
   { id: "tokens", head: "Tokens" },
+  { id: "cost", head: "Cost" },
   { id: "share", head: "Share" },
 ];
 
@@ -170,15 +225,27 @@ function PartsTable(props: { now: UsageReply; before: UsageReply | null; against
     ...now.byPart.map((part) => ({
       id: partKey(part),
       name: partWords(part.part, part.name),
-      cells: [num(part.calls), num(part.chars), num(part.tokens), shareWords(part.tokens, all), ...(against ? [changeWords(part.tokens, was.get(partKey(part))?.tokens ?? 0)] : [])],
+      cells: [
+        num(part.calls),
+        num(part.chars),
+        num(part.tokens),
+        part.cost === null ? "—" : usd(part.cost),
+        shareWords(part.tokens, all),
+        ...(against ? [changeWords(part.tokens, was.get(partKey(part))?.tokens ?? 0)] : []),
+      ],
     })),
-    ...gone.map((part) => ({ id: partKey(part), name: partWords(part.part, part.name), gone: true, cells: ["0", "0", "0", "", changeWords(0, part.tokens)] })),
+    ...gone.map((part) => ({ id: partKey(part), name: partWords(part.part, part.name), gone: true, cells: ["0", "0", "0", "", "", changeWords(0, part.tokens)] })),
   ];
   const movers = against ? moversWords([...now.byPart.map((part) => ({ name: partWords(part.part, part.name), now: part.tokens, before: was.get(partKey(part))?.tokens ?? 0 })), ...gone.map((part) => ({ name: partWords(part.part, part.name), now: 0, before: part.tokens }))], "tokens") : null;
   const without = now.total.calls - now.withParts;
   return (
     <>
-      <p class="rpe-meta rpe-line">Each part's characters and its tokens by RPH's own estimate, added up over the calls that carried it; the share is of all the parts here.</p>
+      <p class="rpe-meta rpe-line">Each part's characters, estimated tokens, and cost share added up over the calls that carried it; the share is of all the parts here.</p>
+      {now.answerCost.calls === 0 || now.answerCost.total === null ? null : (
+        <p class="rpe-meta rpe-line" data-answer-cost>
+          {`Model answer share across ${counted(now.answerCost.calls, "call")}: ${usd(now.answerCost.total)}.`}
+        </p>
+      )}
       {without === 0 ? null : (
         <p class="rpe-meta rpe-line" data-totals-only={without}>
           {now.withParts === 0
@@ -274,7 +341,7 @@ export function UsageView(props: UsageViewProps) {
     <div class="lre-stack rpe-page" data-page="usage" aria-busy={props.loading ? "true" : undefined}>
       <PageHeader
         title="Usage"
-        subtitle="Where the tokens went: tokens, and what they weigh. Never money."
+        subtitle="Where the money and tokens went: cost, tokens, and what they weigh."
         actions={
           <Button size="sm" variant="ghost" onClick={props.onAgain}>
             Read again
@@ -337,6 +404,37 @@ export function UsageView(props: UsageViewProps) {
                 />
                 <Whole of="output" k="Tokens written" now={now.total.output} before={was?.total.output ?? null} {...(now.total.reasoning === 0 ? {} : { sub: `${num(now.total.reasoning)} of them reasoning.` })} />
                 <Whole of="weighted" k="Weighs" now={now.total.weighted} before={was?.total.weighted ?? null} />
+                <Row
+                  k="Cost"
+                  v={
+                    <span class="lre-num" data-whole="cost">
+                      {now.total.cost.total !== null
+                        ? `${now.total.cost.cutShortCalls > 0 ? "at least " : ""}${usd(now.total.cost.total)}`
+                        : now.total.cost.preBuildCalls > 0
+                          ? "Pre-build"
+                          : "Unpriced"}
+                    </span>
+                  }
+                  sub={[
+                    breakdownCostWords(now.total.cost),
+                    was !== null && now.total.cost.total !== null && was.total.cost.total !== null
+                      ? `Against the span before: ${now.total.cost.total - was.total.cost.total >= 0 ? "+" : "−"}${usd(Math.abs(now.total.cost.total - was.total.cost.total))}.`
+                      : null,
+                  ]
+                    .filter((part) => part !== null)
+                    .join(" ")}
+                />
+                {now.embeddings == null || (now.embeddings.calls === 0 && now.embeddings.cost === undefined) ? null : (
+                  <Row
+                    k="Embeddings (today)"
+                    v={
+                      <span class="lre-num" data-whole="embeddings">
+                        {now.embeddings.cost === undefined ? "Unpriced" : usd(now.embeddings.cost.total)}
+                      </span>
+                    }
+                    sub={`${counted(now.embeddings.calls, "call")} · ${num(now.embeddings.input)} in · ${usageCostWords(now.embeddings)}`}
+                  />
+                )}
                 <WeightsNote weights={now.weights} onOpenSetting={props.onOpenSetting} />
               </Section>
               <Section id="by-agent" title="By agent">

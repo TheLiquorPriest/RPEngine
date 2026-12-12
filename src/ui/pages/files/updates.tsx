@@ -9,11 +9,12 @@
 // names carried, the copy taken away and kept as an earlier version), kept where it is, or taken away; where a file of his stands at
 // the new name already, carrying is not offered and the row says why. A copy of a file whose parts went to other files says where.
 
-import type { FileUpdate, MovedSettings, MoveProblem, SettledFile } from "../../../shared/api";
+import { useState } from "preact/hooks";
+import type { FileUpdate, MovedSettings, MoveProblem, SettledFile, WholeFileSplitPreview } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Empty } from "../../../frontend/components";
 import { inViewOf, updateKey } from "../../updates";
 import { counted, when } from "../../words";
-import { appliesCleanly, type UpdateDone, type UpdatePress, type UpdatesShown } from "./model";
+import { appliesCleanly, type UpdateDone, type UpdatePress, type UpdatesShown, type WriteLevel } from "./model";
 import { DiffLines } from "./open";
 
 /** What he can choose for an update that waits. */
@@ -30,6 +31,10 @@ export interface UpdateActions {
   onUpdatesClean(): void;
   /** Puts a file back as it was before what was done with its update. */
   onUpdateBack(key: string): void;
+  /** Splits a whole-file definition from an earlier build into its own folder. */
+  onSplitDefinition?(path: string, level: WriteLevel, chat: string | null, expect: string, carry?: readonly string[]): void;
+  /** "Bring all up to date": applies every clean waiting update and every clean whole-file split. */
+  onBringAllUpToDate?(): void;
 }
 
 /** Where a file is, as its row says it: by the chat the page is on where it is that chat's or its character's, else by the folders the tree names. */
@@ -365,6 +370,62 @@ function SettledItem(props: { file: SettledFile; chat: string | null; onOpen(pat
   );
 }
 
+/** One whole-file definition from an earlier build waiting to be split (`4.01-definitions.md` §8.2 & §8.3, `4.01-tasks.md` §5.5). */
+export function WholeFileSplitItem(props: {
+  split: WholeFileSplitPreview;
+  chat: string | null;
+  busy: boolean;
+  refused: string | undefined;
+  onSplit(carry: readonly string[]): void;
+  onOpen?(path: string): void;
+}) {
+  const { split } = props;
+  const [chosen, setChosen] = useState<string[]>([]);
+  const toggle = (key: string): void => setChosen((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  return (
+    <li class="lre-stack rpe-suggestion" data-whole-file-split={split.path} data-split-level={split.level}>
+      <p class="rpe-line">
+        <code class="lre-id rpe-strong">{split.path}</code> <Badge tone="warn">A definition from an earlier build</Badge> <Badge>{whereWords(split, props.chat)}</Badge>
+      </p>
+      <p class="rpe-line" data-split-summary>
+        {split.summary}
+      </p>
+      {split.bodyDiffers && split.known ? (
+        <p class="rpe-meta">
+          Its body differs from the shipped text and will be kept whole as <code class="lre-id">{`${split.targetName}/system-prompt.md`}</code> with <code class="lre-id">prompt.identity: off</code>
+          {split.shippedParts.length > 0 ? ` beside the shipped parts (${split.shippedParts.join(", ")}).` : "."}
+        </p>
+      ) : null}
+      {split.overridden.length === 0 ? null : (
+        <div class="lre-stack" data-split-overridden>
+          {split.overridden.map((ov) => (
+            <label key={ov.key} class="lre-inline rpe-line">
+              <input type="checkbox" checked={chosen.includes(ov.key)} onChange={() => toggle(ov.key)} />
+              <span>{ov.warning}</span>
+            </label>
+          ))}
+        </div>
+      )}
+      {props.refused === undefined ? null : (
+        <Banner tone="neg" icon="alert" title="RPE did not do that">
+          <span>{props.refused}</span>
+        </Banner>
+      )}
+      <div class="lre-inline rpe-wrap">
+        <Button size="sm" variant="primary" busy={props.busy} onClick={() => props.onSplit(chosen)}>
+          Split into its own files
+        </Button>
+        {props.onOpen !== undefined && inViewOf(split, props.chat) ? (
+          <Button size="sm" variant="ghost" onClick={() => props.onOpen?.(split.path)}>
+            Open my file
+          </Button>
+        ) : null}
+      </div>
+      <p class="rpe-meta">Splitting writes only your changes into the agent's folder and removes the whole file, keeping it as an earlier version.</p>
+    </li>
+  );
+}
+
 /** The list: the files an update waits for, what was done since the last update, and the files he settled that still stand behind. */
 export function UpdatesList(props: UpdateActions & { chat: string | null; updates: UpdatesShown; onOpen(path: string): void }) {
   const { updates } = props;
@@ -378,9 +439,13 @@ export function UpdatesList(props: UpdateActions & { chat: string | null; update
   const clean = waiting.filter(appliesCleanly);
   const named = updates.settings.filter((c) => updates.settingsDone[updateKey(c)] === undefined);
   const carried = Object.entries(updates.settingsDone);
+  const splits = (updates.splits ?? []).filter((s) => updates.splitsDone?.[updateKey(s)] === undefined);
+  const splitsDone = Object.entries(updates.splitsDone ?? {});
   const presses = clean.length + named.length;
+  const applyAll = updates.applyAll;
+  const anyWaiting = waiting.length > 0 || named.length > 0 || splits.length > 0;
   return (
-    <div class="lre-stack" data-updates={waiting.length}>
+    <div class="lre-stack" data-updates={waiting.length + splits.length}>
       <div class="lre-spread">
         <span class="rpe-caption">Updates under your own files</span>
         <span class="lre-inline rpe-wrap">
@@ -412,10 +477,41 @@ export function UpdatesList(props: UpdateActions & { chat: string | null; update
         </Banner>
       )}
       {updates.files === null && updates.problem === null ? <p class="lre-muted rpe-line">Reading your files against the shipped ones…</p> : null}
-      {updates.files !== null && waiting.length === 0 && done.length === 0 && kept.length === 0 && settled.length === 0 && named.length === 0 && carried.length === 0 ? (
+      {updates.files !== null && waiting.length === 0 && done.length === 0 && kept.length === 0 && settled.length === 0 && named.length === 0 && carried.length === 0 && splits.length === 0 && splitsDone.length === 0 ? (
         <Empty icon="check" title="Nothing waits">
           <span>No file of your own stands behind a shipped file an update changed.</span>
         </Empty>
+      ) : null}
+      {props.onBringAllUpToDate !== undefined && anyWaiting ? (
+        <div class="lre-stack" data-bring-all-up-to-date>
+          <div class="lre-inline rpe-wrap">
+            <Button variant="primary" busy={applyAll?.busy === true} onClick={props.onBringAllUpToDate}>
+              Bring all up to date
+            </Button>
+          </div>
+          <p class="rpe-meta">Applies every update and every split that is clean, and lists the rest.</p>
+          {applyAll?.problem !== null && applyAll?.problem !== undefined ? (
+            <Banner tone="neg" icon="alert" title="Could not bring all up to date">
+              <span>{applyAll.problem}</span>
+            </Banner>
+          ) : null}
+          {applyAll?.result !== null && applyAll?.result !== undefined ? (
+            <Banner tone="info" icon="check" title={`Applied ${applyAll.result.applied.length}; ${applyAll.result.remaining.length} left for your choice`}>
+              {applyAll.result.remaining.length === 0 ? (
+                <span>Every waiting update and whole-file split was applied cleanly.</span>
+              ) : (
+                <ul class="rpe-plain">
+                  {applyAll.result.remaining.map((item) => (
+                    <li key={`${item.kind}:${item.level}:${item.path}`}>
+                      <code class="lre-id">{item.path}</code>
+                      {item.reason !== undefined ? `: ${item.reason}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Banner>
+          ) : null}
+        </div>
       ) : null}
       {presses === 0 ? null : (
         <div class="lre-stack" data-updates-clean={presses}>
@@ -425,6 +521,24 @@ export function UpdatesList(props: UpdateActions & { chat: string | null; update
             </Button>
           </div>
           <p class="rpe-meta">Each is written with the update's changes and your own, a copy of a file that moved written at its new name and taken away where it stood; a copy you changed nothing in is taken away for the shipped file, since nothing in it is yours; settings that name a file that moved are carried to its new name. The text each held is kept as an earlier version.</p>
+        </div>
+      )}
+      {splits.length === 0 ? null : (
+        <div class="lre-stack" data-whole-file-splits={splits.length}>
+          <span class="rpe-caption">Definitions from an earlier build</span>
+          <ul class="lre-stack rpe-plain">
+            {splits.map((sp) => (
+              <WholeFileSplitItem
+                key={updateKey(sp)}
+                split={sp}
+                chat={props.chat}
+                busy={updates.busy.includes(updateKey(sp))}
+                refused={updates.refused[updateKey(sp)]}
+                onSplit={(carry) => props.onSplitDefinition?.(sp.path, sp.level, sp.chat, sp.hash, carry)}
+                onOpen={props.onOpen}
+              />
+            ))}
+          </ul>
         </div>
       )}
       {waiting.length === 0 ? null : (
@@ -472,6 +586,15 @@ export function UpdatesList(props: UpdateActions & { chat: string | null; update
         </Disclosure>
       )}
     </div>
+  );
+}
+
+/** Beside an open whole-file definition from an earlier build: shows what splitting would carry and leave, and the split press. */
+export function SplitNote(props: { split: WholeFileSplitPreview; chat: string | null; busy: boolean; refused: string | undefined; onSplit(carry: readonly string[]): void }) {
+  return (
+    <ul class="lre-stack rpe-plain" data-split-note={props.split.path}>
+      <WholeFileSplitItem split={props.split} chat={props.chat} busy={props.busy} refused={props.refused} onSplit={props.onSplit} />
+    </ul>
   );
 }
 

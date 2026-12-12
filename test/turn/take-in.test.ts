@@ -18,7 +18,7 @@ import { CastRecord, chatLine, findCharacter } from "../../src/cast";
 import { untakenPerceptions } from "../../src/cast/memory";
 import { castAt } from "../../src/cast/path";
 import { NO_SESSION } from "../../src/turn/turns";
-import { CHAT, CONNECTION, openTurnBed, PRESET, settledTurn, type TurnBed, USER } from "./bed";
+import { acceptWholeFiles, CHAT, CONNECTION, openTurnBed, PRESET, settledTurn, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -115,6 +115,7 @@ test("a backlog larger than one batch: her agent is given the batches by name an
     return { pieces: [{ text: "Taken in." }] };
   };
   const b = await openTurnBed({
+    legacyAuthor: true,
     off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
     // A batch holds two of her perceptions at most.
     global: "cast:\n  takeInTokens: 24\n",
@@ -174,7 +175,7 @@ test("what fits one batch is given whole, and she takes it in herself", async ()
     seen.push(text);
     return { pieces: [{ call: "remember", args: { memories: [{ text: "A stranger came and went in the storm.", gist: "A stranger came and went.", weight: 2, from: held(text), source: "character" }] } }] };
   };
-  const b = await openTurnBed({ off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: routed([...VOICED], hers, 20) });
+  const b = await openTurnBed({ legacyAuthor: true, off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: routed([...VOICED], hers, 20) });
   beds.push(b);
   await play(b, "I ask whether the boat came.");
   await b.page("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [WREN] });
@@ -202,7 +203,7 @@ test("the press starts one job for each character the cast holds, however its na
     await release.promise;
     return { pieces: [{ call: "remember", args: { memories: [{ text: "A stranger came and went in the storm.", gist: "A stranger came and went.", weight: 2, from: held(text), source: "character" }] } }] };
   };
-  const b = await openTurnBed({ off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: routed([...VOICED], hers, 20) });
+  const b = await openTurnBed({ legacyAuthor: true, off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: routed([...VOICED], hers, 20) });
   beds.push(b);
   await play(b, "I ask whether the boat came.");
   const waits = async (): Promise<number | undefined> => (await b.page<{ characters: { name: string; waits: { perceptions: number } }[] }>("GET", `/api/v1/chats/${CHAT}/cast`)).body.characters.find((c) => c.name === WREN)?.waits.perceptions;
@@ -219,7 +220,7 @@ test("the press starts one job for each character the cast holds, however its na
 
   // While her agent is at work, what its job was given is in its hands: the Cast page counts none of it, and a second press starts no second job, naming the one at work.
   expect(await waits()).toBe(0);
-  expect(await press([WREN])).toEqual({ jobs: [], refused: [{ character: WREN, why: `${WREN}'s own agent is at work already in job ${job}, which has what waits for it in hand, so no second job was started.` }] });
+  expect(await press([WREN])).toEqual({ jobs: [], refused: [{ character: WREN, why: `What ${WREN} has perceived is being taken in already in job ${job}, which has what waits in hand, so no second job was started.` }] });
   expect((await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs.map((j) => j.id)).toEqual([job]);
 
   // Let go, it takes in every perception once, in one memory.
@@ -238,7 +239,7 @@ test("a job of her own agent that is no take-in does not hold the press back: he
     await release.promise;
     return { pieces: [{ text: "Nothing more." }] };
   };
-  const b = await openTurnBed({ off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: routed([...VOICED], hers, 20) });
+  const b = await openTurnBed({ legacyAuthor: true, off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: routed([...VOICED], hers, 20) });
   beds.push(b);
   await play(b, "I ask whether the boat came.");
   const other = await b.turns.harness.jobs.start({ user: USER, chat: CHAT, session: NO_SESSION }, { agent: "character", brief: "Dream of the storm.", plays: WREN });
@@ -282,10 +283,11 @@ test("a character definition of the user's own that holds no self_read is handed
       if (seen.length === 0) seen.push({ text: sent(request), tools: request.tools.map((t) => t.name) });
       return { pieces: [{ text: "Nothing to take in now." }] };
     };
-    const b = await openTurnBed({ off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], global: "cast:\n  newlyPerceivedTokens: 10\n", answers: routed([...VOICED], hers, 20) });
+    const b = await openTurnBed({ legacyAuthor: true, off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], global: "cast:\n  newlyPerceivedTokens: 10\n", answers: routed([...VOICED], hers, 20) });
     beds.push(b);
     mkdirSync(join(b.app.paths.files, ".agents"), { recursive: true });
     writeFileSync(join(b.app.paths.files, ".agents", "character.md"), ownCharacter(tools));
+    await acceptWholeFiles(b);
     await play(b, "I ask whether the boat came.");
     expect((await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [WREN] })).body.jobs).toHaveLength(1);
     await jobDone(b);
@@ -302,4 +304,35 @@ test("a character definition of the user's own that holds no self_read is handed
   expect(zoomed.tools).toContain("self_read");
   expect(zoomed.text).toContain(`Not shown here: ${REACHED.length} perceptions`);
   for (const content of REACHED) expect(zoomed.text).not.toContain(content);
+});
+
+test("a supporting character in a group is taken in by its group's session: one job of the ensemble, playing the group, briefed with the member's name; no session of the character's own is made", async () => {
+  const ASH = "Ash Corran";
+  const briefs: string[] = [];
+  const theirs: Answer = (request) => {
+    const text = sent(request);
+    if (request.messages.some((m) => m.role === "toolResult")) return { pieces: [{ text: "Taken in." }] };
+    briefs.push(text);
+    return { pieces: [{ call: "remember", args: { who: ASH, memories: [{ text: "A stranger came and went in the storm.", gist: "A stranger came and went.", weight: 2, from: held(text), source: "character" }] } }] };
+  };
+  const cast: Answer[] = [
+    calling("cast_update", { operations: [{ op: "cast", who: ASH, as: "supporting", group: "The Lamp", line: "Keeps the lamp's oil." }] }, "Ash answers; the group plays him."),
+    { pieces: [{ text: '<reply>Ash shrugs at the sea. "Late again."</reply>' }, { call: "perceive", args: { perceptions: REACHED.slice(0, 2).map((content) => ({ who: ASH, reach: "whole", content })) } }] },
+    { pieces: [{ text: "Nothing more." }] },
+  ];
+  const b = await openTurnBed({ legacyAuthor: true, off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: routed(cast, theirs, 20) });
+  beds.push(b);
+  await play(b, "I ask whether the boat came.");
+  const pressed = (await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [ASH] })).body;
+  expect(pressed.refused).toEqual([]);
+  expect(pressed.jobs.map((j) => j.character)).toEqual([ASH]);
+  await jobDone(b);
+
+  const [job] = (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs;
+  expect([job?.agent, job?.plays, job?.for, job?.brief]).toEqual(["ensemble", "the-lamp", "take-in", `Take in what these members of your group have perceived and not yet taken in: ${ASH}. Do it one member at a time, as your instructions on taking in say. There is no scene to act in: this is their memory work.`]);
+  expect(briefs).toHaveLength(1);
+  const u = b.turns.store.user(USER);
+  const ash = findCharacter(b.turns.store.db, USER, chatLine(u, CHAT), ASH)!;
+  expect(untakenPerceptions(CastRecord.read(b.turns.store, USER, castAt(u, CHAT, null)), ash.id)).toEqual([]);
+  expect((await b.turns.harness.sessions.standing(USER, CHAT)).map((s) => s.key)).toEqual(["ensemble:the-lamp"]);
 });

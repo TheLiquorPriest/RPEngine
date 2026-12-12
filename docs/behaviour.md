@@ -13,31 +13,33 @@ There are four levels, from far to near:
 | Level | Folder | What it is |
 |---|---|---|
 | Shipped | `files/defaults/` | Every file RPE ships. Read-only, and laid out again at every start, so an update's defaults arrive by themselves. Read and copy from it. |
-| Yours | `files/` | Your own files for every chat: `.agents/`, `.rules/`, `.skills/`, `.workflows/`, `.prompts/`, `.tools/` and the rest, under the same names as the shipped ones. |
+| Yours | `files/` | Your own files for every chat: `.agents/`, `.profiles/`, `.rules/`, `.skills/`, `.workflows/`, `.prompts/`, `.tools/` and the rest, under the same names as the shipped ones. |
 | A character's | `files/chats/<character>-<id>/` | Your files for every chat with one character or group: `AGENTS.md`, `agents/`, `rules/`, `skills/`, `workflows/`, and its config file `RPE.yml`, the settings for every chat of that character. The folder is named for the character in lower-case letters, digits and hyphens, then a dash and the first eight letters and digits of its id; a character renamed later keeps its folder. |
 | A chat's | `files/chats/<character>-<id>/<chat>-<id>/` | Your files for one chat (`agents/`, `rules/`, `skills/`, `workflows/`, `hooks/`, and a prompt part in `prompts/` or a tool's description in `tools/` for this chat alone), and its config file `RPE.yml`. Named the same way, for the chat. |
 
 The shipped files come from this repository's `guidance/` folder and from the harness's own. The instruction files in `guidance/chat-defaults/` are laid at the root of `files/defaults/`, beside `ALL-AGENTS.md`, and its workflows in `files/defaults/workflows/`.
 
-**A file at a nearer level replaces the file of the same name at a farther one.** Your `files/.rules/consent.md` replaces the shipped one, and a chat's `rules/consent.md` replaces yours for that chat. The one exception is `AGENTS.md`: a character's and a chat's both apply (the `stack.layered` list in `guidance/RPE-global.yml`).
+**A file at a nearer level replaces the file of the same name at a farther one.** Your `files/.rules/improvising.md` replaces the shipped one, and a chat's `rules/improvising.md` replaces yours for that chat. Two things layer across levels instead of replacing: `AGENTS.md` (the `stack.layered` list in `guidance/RPE-global.yml`), where a character's and a chat's both apply, and an agent's own folder files — YAML files override key by key across levels, and `<name>.md` in an agent's folder lays your own words after ours from every level that has one, farther first.
 
 **A shipped file can be switched off** without replacing it: name it in the `stack.off` list of your `files/RPE-global.yml`, or of a chat's `RPE.yml`. An instruction file is named by its own name (`WORLD`); anything else by its folder and name (`rules/perceptions-owed`, `workflows/swipe`). "Delete" on a shipped file in the Files page writes that entry for you.
 
-When an update changes a shipped file you have replaced, your file is kept. The Files page says the default changed and shows the difference. When an update moves a shipped file to a new name, as `SWIPE.md` and `DELETE.md` moved into the workflows, your copy stays where it was and is offered carried to the new name, with the update's changes merged in, at your press alone; so are the settings of yours that name it. The update's moves are listed in `files/defaults/moves/` ([Shipped files that moved](USER-GUIDE.md#shipped-files-that-moved)).
+**Updates and files that moved.** When an update changes a shipped file you have replaced — an instruction file, rule, skill, workflow, prompt part, tool description, or a markdown part of an agent's folder (`identity.md`, `system-prompt.md`, `play.md` and the rest) — your file is kept and waits under **Updates under your own files** on the Files page, which shows the difference and offers to merge it. An agent folder's YAML files (`agent.yml`, `config.yml`, `context.yml`, `tools.yml`, `permissions.yml`, `skills.yml`) and your own additive `<name>.md` never wait: your keys stand over ours key by key while our new keys and prose updates arrive beneath them.
+
+Whole-file agent definitions from earlier builds (`<name>.md` with a YAML header) continue to run as they stand until you split them with **Split into its own files** or **Bring all up to date** on the Files or Agents page (or **Bring the files up to date** at the first-message gate in a chat). When an update moves a shipped file or renames a definition, skill, window, tool family, source kind or argument, `guidance/moves/rpe.yml` (`files/defaults/moves/rpe.yml`) maps every old name to its new one — `author-assistant` to `co-writer`, `gm-assistant` to `co-gm`, `skills/campfire` to `skills/table`, `rules/consent` to `rules/improvising`, `SWIPE.md` to `workflows/swipe.md`, `DELETE.md` to `workflows/delete.md`, `invented` to `improvised`, and `near` naming someone to `beside` — so existing files, settings, standing sessions and working folders keep working until you choose to carry them ([Shipped files that moved](USER-GUIDE.md#shipped-files-that-moved)).
 
 ## The kinds of file
 
 ### Instruction files
 
-Plain markdown, with no header. Each agent reads the ones its definition names, in this order, general first:
+Plain markdown, with no header. Each agent reads the ones its `context.yml` (`reads:`) names, in this order, general first:
 
 1. `ALL-AGENTS.md`: for every agent. ([shipped](../guidance/ALL-AGENTS.md))
 2. The rules that are always on (see below).
-3. `AGENTS.md`: the character's, then the chat's. None ships; write one to speak to the agents of one character or chat. As shipped, every agent reads it but the narrator, which reads `WRITING.md` alone, and Build's five model jobs, which read no file.
+3. `AGENTS.md`: the character's, then the chat's. None ships; write one to speak to the agents of one character or chat. As shipped, every agent reads it except the narrator (which reads `WRITING.md` alone), the reader, and Build's five model jobs (which read no instruction file).
 4. `WORLD.md`, `SIMULATION.md` and `WRITING.md`: this story's world, how its game side is run, and how its reply is written.
-5. The agent's own definition.
-6. `TURN.md` and `PRESET.md`: how a turn is run, and how the preset's prompt is used. As shipped, the Author reads both every turn. `TURN.md` holds what holds on every turn; how each depth is run is a workflow the Author chooses from the list in its opening (below).
-7. For the turn at hand: each workflow whose `situations:` the turn holds, handed to the briefing whole (`workflows/swipe.md` on a swipe or a regenerate, `workflows/delete.md` when turns were deleted since the last one, and the rest), with any files the `stack.added` list of your config adds for that situation, which ships empty. They are read with `TURN.md`, not in place of it.
+5. The agent's own definition (its markdown parts from its folder, in order: `identity.md`, `system-prompt.md` or the scenario's part, and any `<name>.md` you added).
+6. `TURN.md` and `PRESET.md`: how a turn is run, and how the preset's prompt is used. As shipped, the standing Author reads both; `TURN.md` holds what holds on every turn (who in the company owns what, how they speak to one another, the windows they share), while how each kind of turn is played is a workflow the Author chooses from the list in its opening (below).
+7. For the turn at hand: each workflow whose `situations:` the turn holds (`workflows/swipe.md` on a swipe or a regenerate, `workflows/delete.md` when turns were deleted since the last one, and the rest), named in the Author's turn start (or handed whole to the briefing for a lead kept as a whole file from an earlier build), alongside any files the `stack.added` list of your config adds for that situation, which ships empty. They are read with `TURN.md`, not in place of it.
 
 The turn's process is written in `TURN.md` ([shipped](../guidance/chat-defaults/TURN.md)) and in the workflows ([shipped](../guidance/chat-defaults/workflows/)). Change them and the turn runs differently.
 
@@ -45,10 +47,10 @@ The turn's process is written in `TURN.md` ([shipped](../guidance/chat-defaults/
 
 A workflow is a turn's instructions for one way of running it, or for one kind of turn, in a file of its own, `<name>.md`: in `.workflows/` among yours, in `workflows/` in a character's or a chat's folder, and in `workflows/` among the shipped files. The nearest file of a name is in force. Its header says how it reaches the Author:
 
-- `when:`, one line on when it fits. Every workflow with one is listed in the Author's opening with that line and its phases; the Author chooses one for the turn, loads it with the tool `workflow`, and marks each phase with the same tool as it enters it. The composer's **Depth** offers these by name, each with its `when:` line, and the player's pick is told to the Author in its briefing. Shipped: `direct`, `assisted` and `full` ([shipped](../guidance/chat-defaults/workflows/full.md)).
-- `phases:`, its phases in order, each a name and one line, or a name with a `line:` and the `skills:` it gives the Author whole as it is entered (`full`'s `moment` gives `sandbox`).
-- `situations:`, the situations that hand it whole to the Author's briefing: the kind of turn (`swipe`, `regenerate`, `continue`, `impersonate`), what happened since the last (`edit`, `delete`, `unplayed`, `restacked`, `saved-differs`, `cut-short`, `migrated`), and those RPE names for a turn (`group`, `request`, `prefill`, `no-premise`, `base-older`, `growth`). Shipped: one for each turn that is not an ordinary one, from `swipe` and `delete` to `growth`.
-- `modes:`, in the workflow `swipe` alone: the ways a swipe can be played, which the composer's **Swipe** offers.
+- `when:`, one line on when it fits. Every workflow with one is listed in the Author's opening with that line and its phases; the Author chooses one for the turn, loads it with the tool `workflow`, and marks each phase with the same tool as it enters it. The composer's **Depth** offers these by name, each with its `when:` line, and the player's pick is told to the Author at the turn's start. Shipped: `line`, `scene`, `production` ([shipped](../guidance/chat-defaults/workflows/production.md)), `skip` and `ruling` ([How a turn is played](USER-GUIDE.md#how-a-turn-is-played)). The three depths an earlier update shipped (`direct`, `assisted` and `full`) and the skill `sandbox` are withdrawn; a copy of yours stays yours, and the Files page lists it with the shipped files its parts went to ([Shipped files that moved](USER-GUIDE.md#shipped-files-that-moved)).
+- `phases:`, its phases in order, each a name and one line, or a name with a `line:` and the `skills:` it gives the Author whole as it is entered (`scene`, `production` and `skip` give `outline` on entering `plan`, and `production` and `skip` give `table` on entering `play`).
+- `situations:`, the situations for which the workflow reaches the Author automatically: the kind of turn (`swipe`, `regenerate`, `continue`, `impersonate`), what happened since the last (`edit`, `delete`, `unplayed`, `restacked`, `saved-differs`, `cut-short`, `migrated`), and those RPE names for a turn (`group`, `request`, `prefill`, `no-premise`, `base-older`, `growth`, and `revise` in a revision of a past turn). Shipped: one for each turn that is not an ordinary one, from `swipe` and `delete` to `growth`, and `revise`, which has no `when:` and is never chosen, only handed ([Revising a past turn](USER-GUIDE.md#revising-a-past-turn)).
+- `modes:`, in the workflow `swipe` alone: the ways a swipe can be played, which the composer's **Swipe** offers (`another-telling` and `afresh`).
 
 A workflow is switched off as any file, by `workflows/<name>`, and a rule's `needs:` can name one. The Turn page and Live show the workflow the Author chose, each phase it entered, and each workflow handed for a situation.
 
@@ -56,68 +58,103 @@ A workflow is switched off as any file, by `workflows/<name>`, and a rule's `nee
 
 A rule is a file in `.rules/` (yours and the shipped ones) or `rules/` (a character's or a chat's), with a header and a text. A rule is one of two kinds:
 
-- **Always on.** Its text is part of the instructions of the agents its header names (`agents:`). The shipped `guidance/.rules/consent.md` and `guidance/.rules/perceptions.md` are of this kind.
-- **Triggered.** Its header adds a condition. It costs nothing until the condition holds; then its text is put in front of the agent. A condition is a moment (`at:`: `turn-start`, `run-end`, `before-compaction`, or `after-message`, which is after each message of the agent that made tool calls), alone or with a fact drawn from the records (`fact:`); a pattern in what the agent writes (`condition:`); a yes-or-no question a small model answers (`question:`); or a count of turns (`every:`). `repeat:` says how often it may fire, once per turn unless it says otherwise. `needs:` ties it to another file: while that file is off, so is the rule. The example `rule-fields.md` in `.rules/examples/` names every field a rule's header takes.
+- **Always on.** Its text is part of the instructions of the agents its header names (`agents:`). `guidance/.rules/improvising.md` and `guidance/.rules/perceptions.md` are of this kind.
+- **Triggered.** Its header adds a condition. It costs nothing until the condition holds; then its text is put in front of the agent. A condition is a moment (`at:`: `turn-start`, `run-start` and `run-end` — as a run of the agent, a standing session's piece among them, begins and ends — `before-compaction`, or `after-message`, which is after each message of the agent that made tool calls), alone or with a fact drawn from the records (`fact:`); a pattern in what the agent writes (`condition:`); a yes-or-no question a small model or a classifier (`rules.classifier.connection`) answers (`question:`); or a count of turns (`every:`). `repeat:` says how often it may fire, once per turn unless it says otherwise. `needs:` ties it to another file: while that file is off, so is the rule. A rule's `skills:` puts those skills before the agent when it fires. The example `rule-fields.md` in `.rules/examples/` names every field a rule's header takes.
 
-A fact is a plain count from the records, such as who was on stage this turn and has no perception recorded. It takes no side. The rule's header says what counts.
+A fact is a plain count from the records, such as who was on stage this turn and has no perception recorded, or whether a session's window has passed its size threshold (`window.over`). It takes no side. The rule's header says what counts.
 
-Shipped rules in force:
+All 32 shipped rules in force (`agents:` in each header says whom it is for):
 
 | Rule | What it does |
 |---|---|
-| `guidance/.rules/consent.md` | No agent improvises without the Author's consent, and only where no lore or continuity covers the gap. |
-| `guidance/.rules/perceptions.md` | Why perceptions matter, who gets one, what goes in it, what is kept from a character even when the line only says it does not know, and when it is written. |
-| `guidance/.rules/perceptions-owed.md` | Reminds the Author when someone on stage has no perception for this turn. |
-| `guidance/.rules/perceptions-missing.md` | Tells the Author at a turn's start when someone on stage in an earlier turn has no perception for it, naming each such turn by its message, its story time and its place. On stage is the open scene's own list of who is in it, as the Author recorded it; with no scene recorded, who the world places where your character stands. A perception of the same moment (the same story time and place) under another turn counts, and one that says nothing reached them settles the turn. |
-| `guidance/.rules/memory-owed.md` | Reminds the Author, as its run ends, when a principal on stage this turn holds perceptions its own agent has not taken in, and asks for what the perceptions rule asks. |
-| `guidance/.rules/memory-late.md` | Tells the Author at a turn's start when a principal has held such perceptions for as many turns as its header says (one, as shipped). |
-| `guidance/.rules/memory-scene-end.md` | Tells the Author at a turn's start when a scene has closed and a principal still holds perceptions of it its own agent has not taken in. |
-| `guidance/.rules/dream-due.md` | Reminds the Author, as its run ends, when a principal has begun a sleep, or lived the story hours of `cast.dreamAfterHours`, since it last dreamt. |
-| `guidance/.rules/engine-silent.md` | Notices when nothing has been recorded in the engine lane for a while. |
-| `guidance/.rules/history-leaving.md` | Warns the Author when messages are about to leave the prompt and the story record does not cover them. |
-| `guidance/.rules/window-open.md` | Tells the Author, once in a turn and as its first calls come back, when its window is larger than the size its header names (100,000 tokens, as shipped), so that it trims to what the turn needs before the turn's work piles on top of it. `TURN.md`, step 4, is the home of what a turn keeps and lets go. |
-| `guidance/.rules/window-heavy.md` | Tells the Author, once in a turn, when the answers to its calls have grown past the size its header names (30,000 tokens, as shipped), with how large its window now is: the answers it has taken what it needed from go with a note, and a stage that is done and written down can be gone on from in a fresh window. |
-| `guidance/.rules/window-working.md` | Tells the game master, the Author's assistant, the keeper, the historian or the assistant, once in a turn, when the answers to its own calls have grown past the size its header names (15,000 tokens, as shipped), so that it lets go of what it has taken what it needed from. `ALL-AGENTS.md` is the home of what a window is and how it is kept. |
+| `guidance/.rules/improvising.md` | Always on for the company: how anything is made up — look before making, let lore guide what it does not define, and record what is made in the world as well as in the story. Replaces the retired `consent` and `unsourced` rules. |
+| `guidance/.rules/character/improvising.md` | Always on for `character`: the improvising rule in a person's own terms — what they know, what they may say of their own past, and what they do when they do not know. |
+| `guidance/.rules/ensemble/improvising.md` | Always on for `ensemble`: the same, for each person a group plays. |
+| `guidance/.rules/assistant/improvising.md` | Always on for `assistant`: adds nothing to the user's story or world without the user's word. |
+| `guidance/.rules/improvising-bounds.md` | Once per session at `run-start` when `improvise.set > 0`: lays this chat's own `improvise.*` bounds before the Author, heads and staff where you changed any box from its default. |
+| `guidance/.rules/raised.md` | Tells the Author (`raised.waiting > 0`), once the reply's draft stands and before release, when something raised to the Co-writer has not been weighed, or something a person took on waits on the Author's word. |
+| `guidance/.rules/owed.md` | Reminds the Author (`turn.owed.untold > 0`) when a turn closed with owed post-reply work still untold to the keeper, the Clerk or the director. |
+| `guidance/.rules/carried.md` | Tells `character` or `ensemble` (`scene.opened.carried > 0`) when a scene opens with people its person carries something toward, so it goes over what it carries before speaking. |
+| `guidance/.rules/window-size.md` | Tells any session (`window.over > 0`), once in a turn, when what it holds has passed its definition's `sizes.tellTokens`, listing its largest things so it can tidy its window. Replaces the retired `window-open`, `window-heavy` and `window-working` rules. |
+| `guidance/.rules/perceptions.md` | Always on for `keeper` and `director`: why perceptions matter, who gets one, what goes in it, what is kept from a person, who writes it and when (the keeper after reply, a referee for a table off stage), and that it reaches its character at its next piece without waking it. |
+| `guidance/.rules/perceptions-owed.md` | Reminds the keeper, as a piece of its work ends, when someone on stage has no perception for this turn. |
+| `guidance/.rules/perceptions-missing.md` | Tells the keeper, as a piece of its work starts, when someone on stage in an earlier turn has no perception for it, naming each such turn by its message, its story time and its place. |
+| `guidance/.rules/memory-owed.md` | Reminds the keeper, as a piece of its work ends, when a principal on stage this turn holds perceptions the session that plays it has not taken in, with how many and how large they are, and which session plays each. |
+| `guidance/.rules/memory-late.md` | Tells the keeper, as a piece of its work starts, when a principal has held such perceptions for as many turns as its header says (one, as shipped). |
+| `guidance/.rules/memory-scene-end.md` | Tells the keeper, as a piece of its work starts, when a scene has closed and a principal or a supporting character still holds perceptions of it that the session that plays it has not taken in. |
+| `guidance/.rules/history-owed.md` | Reminds the keeper, as a piece of its work ends, when the turn closed a scene and a principal who was in it has no entry in their history for it. |
+| `guidance/.rules/dream-due.md` | Reminds the keeper, as a piece of its work ends, when a principal has begun a sleep, or lived the story hours of `cast.dreamAfterHours`, since it last dreamt. |
+| `guidance/.rules/base-lacking.md` | Tells the keeper, as a piece of its work starts, when a principal or a supporting character on stage has a base that lacks one or more of its six parts, naming who and which parts. |
+| `guidance/.rules/style-at-hand.md` | Tells `character` or `ensemble`, once in the session's life, that the teller's guidance on how the story is written is at hand in its window, and that the parts on how people speak are read whole before its first words. |
+| `guidance/.rules/engine-silent.md` | Tells the Clerk, as a piece of its work starts, when nothing has been recorded in the engine lane for six turns. |
+| `guidance/.rules/aboard.md` | While someone in the scene is aboard a vehicle, puts the skill `vehicles` before `gm`, `co-gm` and `director` at the start of each of their runs. |
+| `guidance/.rules/fight-open.md` | While a fight is under way in the chat's world, puts the skill `combat` before `gm`, `co-gm` and `director` at the start of each of their runs. |
+| `guidance/.rules/history-leaving.md` | Warns the keeper, as a piece of its work starts, when messages are about to leave the prompt and the story record does not cover them, so that what they hold is recorded before they go. |
 | `guidance/.rules/intent-owed.md` | Reminds the Author, as the calls of a message come back, when it has written no intent record for the turn and its reply has not gone out; it says too how many turns before went without one. |
-| `guidance/.rules/intent-owed-end.md` | The same, as the Author's run is about to end, with the other reminders of that moment, so that the one more call it is given can write the record; where the reply has gone out, it asks for the record alone. Whichever of the two says it first in a run, the other keeps quiet. |
-| `guidance/.rules/press-owed.md` | Reminds the Author, as its run is about to end, of each press of one of the world's actions you made from a panel for this turn that no `act` has carried out or had refused, by what you pressed. |
-| `guidance/.rules/growth-waiting.md` | Tells the Author at a turn's start when growth a character's own reflection proposed has waited for its decision for as many turns as its header says (one, as shipped), naming each proposal: who, its words, what caused it and since when. |
-| `guidance/.rules/unsourced.md` | Points out a write that named no source. |
+| `guidance/.rules/intent-owed-end.md` | The same, as the Author's run is about to end, so that the one more call it is given can write the record; whichever of the two fires first in a run, the other keeps quiet. |
+| `guidance/.rules/press-owed.md` | Reminds the Author, as its run is about to end, of each press of one of the world's actions you made from a panel for this turn that no `act` or `pass_time` has carried out or had refused. |
+| `guidance/.rules/growth-waiting.md` | Tells the Author at a turn's start when growth a character's own reflection proposed has waited for its decision for as many turns as its header says (one, as shipped). |
+| `guidance/.rules/verse-in-brief.md` | When the Author's call to `write_reply` asks for a song, a poem or a rhyme, holds the call and puts the skill `verse` before the Author, so that the verse's words are in the brief before the narrator tells it. |
 | `guidance/.rules/reply-missing.md` | Catches a turn that is about to end without a reply. |
-| `guidance/.rules/skills-due.md` | Reminds the Author, once in a turn and as its first calls come back, to read the list of skills against the turn it has just weighed and to load each whose moment the turn holds, before the turn's work goes on. |
-| `guidance/.rules/skills-at-start.md` | Reminds the game master, the Author's assistant and the keeper, with the first call of each of its runs, to read its task against the skills listed for it and to load each whose moment the work holds. |
-| `guidance/.rules/save-before-compaction.md` | Gives the Author the chance to save what matters before a session's earlier turns are summarized. |
+| `guidance/.rules/skills-due.md` | Reminds the Author, once in a turn and as its first calls come back, to read the list of skills against the turn it has just weighed and to load each whose moment the turn holds. |
+| `guidance/.rules/skills-at-start.md` | Reminds `co-writer`, `gm`, `co-gm`, `director`, `keeper` and `clerk`, with the first call of each turn's work, to read their task against the skills listed for them and load each whose moment the work holds. |
+| `guidance/.rules/save-before-compaction.md` | Gives any session (`agents: all`) the chance to save what matters before its older work is summarized. |
 
-Examples to copy from are in `guidance/.rules/examples/`. Nothing there is in force: `no-player-voice`, `banned-phrases`, `memory-nudge`, `scene-too-long`, and three the build added, `intent-missing` (the last reply went out with no intent record before it), `turn-unrecorded` (a turn is about to end with nothing recorded) and `limits-left` (the Author has two or fewer calls or tool rounds left, a limit the player set; it is told so with its next call, and the rule names the fact `limits.left`). `TURN.md` is the one home of what `intent-missing` and `turn-unrecorded` remind of.
+Examples to copy from are in `guidance/.rules/examples/`. Nothing there is in force: `no-player-voice`, `banned-phrases`, `memory-nudge`, `scene-too-long`, `intent-missing`, `turn-unrecorded` and `limits-left` (naming the fact `limits.left`). `TURN.md` is the one home of what `intent-missing` and `turn-unrecorded` remind of.
 
 ### Skills
 
-A skill is a folder in `.skills/` with a `SKILL.md`: a name, a description, and a body, and, where it has one, a brief (`brief:`): a few lines of what the skill holds and when its whole text is wanted. Every agent that holds `skill_load` is shown the list of skills in force, each by its name and description: the lead at the end of its opening block, any other agent at the end of its instructions. A skill switched off is not listed, and one replaced at a nearer level is listed as that file has it. When the list changes during a session, the next briefing says so and gives the list as it stands. The list is laid out by `files/defaults/.prompts/skills.md`; take it out and no list is given. An agent loads a skill's body when it needs it (`skill_load`); a skill a definition sets out whole in front of its agent (the Author's `scene-craft`, `player-agency` and `prose-craft`, for one) is already before it and is not loaded again. A skill a definition puts **in brief** stands before its agent by its brief on every call, and `skill_load` gives its whole text; one with no brief stands by its description. As shipped, the GM has `ruleset-and-sheets` and `places-and-maps` in brief, the keeper `continuity` and the narrator `player-agency`. A workflow's phase can give a skill whole to the Author as it enters it. As shipped, the Author, the game master, a character, the keeper, the narrator, the Author's assistant and the assistant hold `skill_load`. The shipped skills cover combat, time, economy, places and maps, quests, casting and more: see `guidance/.skills/`. For example, `guidance/.skills/time/SKILL.md` says how to let time pass.
+A skill is a folder in `.skills/` with a `SKILL.md`: a name, a description, and a body, and, where it has one, a brief (`brief:`): a few lines of what the skill holds and when its whole text is wanted. Every agent that holds `skill_load` is shown the list of skills in force for it, each by its name and description. A skill switched off is not listed, and one replaced at a nearer level is listed as that file has it. When the list changes during a session, the next start says so and gives the list as it stands. The list is laid out by `files/defaults/.prompts/skills.md`; take it out and no list is given.
+
+An agent loads a skill's body when it needs it (`skill_load`). A skill set to `always` in an agent's `skills.yml` stands whole in its opening on every call; one set to `brief` stands by its brief on every call and loads whole on `skill_load`. As shipped:
+
+- the Author has `scene-craft`, `player-agency` and `prose-craft` always;
+- the narrator has `prose-craft` and `voice` always, and `player-agency` in brief; the editor has `prose-craft` always;
+- `gm`, `co-gm` (through `_lane.gm`) and `director` have `ruleset-and-sheets` and `places-and-maps` in brief;
+- the keeper has `continuity` in brief (and `scene-end` or `chapter-pass` always in those purposes), and the Clerk loads `economy` always when started for `books`;
+- `character` and `ensemble` (through `_tier.cast`) have `voice` always.
+
+A workflow's phase can give a skill whole to the Author as it enters it (`outline` in `plan`, `table` in `play`). The shipped skills cover combat, time, weather (`guidance/.skills/weather/SKILL.md`), economy, places and maps, quests, casting, a turn's outline, played tables (`guidance/.skills/table/SKILL.md`, which replaced `campfire`), off-screen life, realities and more: see `guidance/.skills/`. For example, `guidance/.skills/time/SKILL.md` says how to let time pass.
 
 ### Agent definitions
 
-Each agent is a file in `.agents/` (yours and the shipped ones) or `agents/` (a character's or a chat's). Its header says:
+Each shipped agent is a **folder** under `guidance/.agents/` (at your levels: `files/.agents/<name>/`, `files/chats/<character>-<id>/agents/<name>/`, and `files/chats/<character>-<id>/<chat>-<id>/agents/<name>/`). Splitting a definition into small files means changing one setting or adding your own note never forks the whole definition or blocks future updates.
 
-- `model`: the connection it uses, by name, or `default`;
-- `tier` and `lane`: where it stands in the company (`top`, `head`, `staff`, `cast`, or `none` outside it) and the lane of its work (`gm`, `record`, `reply`, `cast`, `build`, `none`). A profile's `tier:` and `lane:` rows select agents by them, and the Agents page groups its table by them;
-- `effort`: how hard its model thinks, from `off` to `max`; a level its model does not have is the nearest it has. The shipped Author is at `max`; the other shipped agents' efforts are in their files;
-- `tools`: the tools it holds, whose descriptions go with every call; with `tool_search` and `tool_use` it can reach the rest, but for the families its `out_of_reach` names. Each shipped definition holds the tools its role uses in most turns and reaches the rest by search;
-- `skills`: how each skill stands before it, by name (`"*"` for every skill not named): `off`, `listed`, `brief`, `always` or `when` (when a rule puts it). Your own choices, set on the Agents page's Skills grid (`agents.<definition>.skills`), stand over these;
-- `reads`: which instruction files it reads;
-- `given`: what it is handed at the start of a run (the prompt or parts of it, the briefing, ranges of the chat, views of the world and of its character). The lead's names are found the same way a sub-agent's are, and laid out after its briefing by `files/defaults/.prompts/given.md`; a name nothing could be found for gets one line saying so. An item written `first:<name>` is handed on a standing session's first stretch alone, its own work holding it after; any other run is handed it as any item;
-- `opening`: what it is handed once, as its session opens, by the same names. A standing session's opening is made again at each stretch, from what the names find then, so it holds what changes seldom;
-- `standing`: `true` makes each agent of the definition a session of the chat that lasts across turns, one for each character it plays: it goes on from its own work, and each of its stretches is handed its `given:` list, what is new since it last worked. The shipped character definition stands ([Characters' own sessions](USER-GUIDE.md#characters-own-sessions));
-- `limits`: what it may spend, as `limits: { toolRounds: 12, calls: 12 }`, with any of `calls`, `toolRounds` (answers that call tools), `toolsPerAnswer`, `toolsAtOnce`, `messages` (a sub-agent's, after its first answer), `tokensIn`, `tokensOut`, `time`, `callTokensIn`, `callTokensOut` and `callTime` (times in seconds). No shipped agent sets one, the narrator included: it loads what the brief calls for, then writes the reply or one part of it, and is asked again for each further part. No agent's work is cut short unless you set a limit. Each limit, and the effort, is a setting of the agent's too, set on the Agents page for every chat or for one: `agents.<definition>.effort` and `agents.<definition>.limits.<limit>`, with `seconds` and `callSeconds` for `time` and `callTime`. A value set there stands over the header's, and `~` lifts the header's limit.
+There are **21 agent folders** and **5 shared folders** (`_all`, `_tier.head`, `_tier.cast`, `_lane.gm`, `_lane.build`):
 
-Its text is its instructions. The shipped agents are the Author, who leads (`guidance/.agents/author.md`); the game master (`guidance/.agents/gm.md`); a character, a session of the chat for each principal character, which goes on from its own work and lasts as long as the chat (`guidance/.agents/character.md`); the narrator (`guidance/.agents/narrator.md`); the keeper, for bookkeeping after the reply (`guidance/.agents/keeper.md`); the historian, the indexer and the mapper, which the Author starts as jobs; the Author's assistant (`guidance/.agents/author-assistant.md`), the Author's own kind for one part of its work, which holds the tools that read and record and none that writes to the player; the reader (`guidance/.agents/reader.md`), which answers a question a reading tool was asked with (`lore_read`, `chat_read`, `file_read`, `story_query`, `cast_query` and `world_query` each take `question`) from what the tool read, so that only its answer reaches whoever asked: it holds no tool, and the setting `tools.reader` names the definition that does this; and the assistant (`guidance/.agents/assistant.md`), your own agent outside the story, on the Assistant page and in the jobs you give it. The indexing job is meant for a small model: the indexer's `model:` is `default`, and naming your smaller connection there runs it on that. The agent that leads a turn is the setting `turn.lead`.
+- **Six YAML files** hold everything structured (shared folders hold YAML only, never markdown):
+  - `agent.yml`: what the agent is (`description`, `tier`, `lane`, `standing`, `hearsAtWork`, `enabled`). `agent.yml` takes no scenario sections, and `tier` and `lane` come from the agent's own folder alone.
+  - `config.yml`: what it runs on (`connection`, `model`, `effort`, `toolsAs`, `cacheRetention`, `deferred`, `profile`, `weightyProfile`, `sampling.*`, `limits.*`, `jobs.*`).
+  - `context.yml`: what it reads and is laid before it (`reads`, `opening`, `given`, `prompt`, and context `sizes`: `thinkingCrosses`, `tellTokens`, `tellAtSceneEnd`, `compactAtCloseTokens`, `compactAtWorkTokens`).
+  - `tools.yml`: which tools are `"held"`, `"reach"` (found via `tool_search`) or `"off"`, and which `families` are `"reach"` or `"out"`.
+  - `permissions.yml`: explicit rights — `speak`, `start`, `windows`, `reply` (`mend`, `release`), `sessions` (`read`, `pause`, `stop`, `tidy`), `records` (`world`, `story`, `cast`), and `draw` (`"no"`, `"yes"`, or `"reply"`). Every tool that writes names the right it asks for; closing a right removes those tools from reach.
+  - `skills.yml`: how each skill stands before the agent (`"off"`, `"listed"`, `"brief"`, `"always"`, `"when"`, with `"*"` as the catch-all).
+- **Markdown parts** (plain prose with no YAML header) hold the agent's instructions: `identity.md`, `system-prompt.md`, scenario-specific parts (`helper.md`, `play.md`, `understudy.md`, `take-in.md`, `table.md`, `deliver.md`, `build-further.md`, `books.md`, `referee.md`, `lore.md`, `told.md`, `bootstrap.md`, and the rest), and your own `<name>.md`, which layers after ours from every level without replacing ours.
 
-An agent that asks another with `delegate` or `agent_message` gets a long answer as a receipt: past **An agent's receipt** (`tools.answerReceiptTokens`) it is given that much with a line naming the file that keeps the whole, as a piece of `task` answers within **A piece's receipt** (`tools.taskReceiptTokens`). Where the caller cannot read that file, it is given the whole.
+**Scenario sections and resolution order.** Every YAML file except `agent.yml` accepts scenario sections that apply only when an agent is run that way:
 
-Build's five model jobs run as agents of their own: Import from lore (`guidance/.agents/build-import-lore.md`), Index this text (`build-index-text.md`), Refine with AI (`build-refine.md`), Describe a map (`build-describe-map.md`) and Propose routines (`build-propose-routines.md`). Each holds the world's reads, `world_propose` and `task`, and no tool that writes: it proposes, and you apply what you want in Build. With more input than one agent goes through well, it first sets the names the work will use, then gives the batches to pieces of itself (`task`), each proposing under those names, and settles what they return; Describe a map keeps its map one agent's drawing and has a piece check it. The mapper works the same way on a long preset. The brief each is started with is a line of `guidance/.prompts/build-jobs.md`, and `propose_replaced` there is what a piece is told when its proposal stood over another agent's of the same job.
+- `as.<way>`: how the run was started (`session`, `helper`, `fork`, `job`, `job-helper`, `reader`, `talk`);
+- `for.<purpose>`: what the run was started for (such as `table`, `asked`, `take-in`, `batch`, `in-order`, `weigh`, `prepare`, `owed`, `referee`, `offscreen`, `lore`, `told`, `ruling`, `spot`, `deliver`, `build-further`, `books`, `map`, `part`, `scene-end`, `chapter`, `known`, `bootstrap`, `tidy`, `mend-turn`);
+- `playing.user`: a run of the session that plays your own character (the understudy);
+- `session.<key>` (in `config.yml` alone): overrides for one standing session by key.
+
+For any key in a run, the nearest match wins in one order: the narrowest scenario section, then an exact entry over `"*"`, then the nearer level (chat → character → yours → shipped), then the narrower folder (agent's own → `_lane.<lane>` → `_tier.<tier>` → `_all`). A single-key file at a nearer level — for example `files/chats/<character>-<id>/<chat>-<id>/agents/narrator/config.yml` with just `effort: "high"` — overrides only that key, leaving every other key inherited from farther levels. Writing `~` lifts a value or limit. Profile folders (`.profiles/<slug>/` with `profile.yml` and `config.yml` files under `<name>/`, `_lane.<lane>/`, `_tier.<tier>/`, `_all/`) set `connection`, `model` and `effort` across many agents at once.
+
+**Whole-file definitions from earlier builds.** A single-file `<name>.md` with a YAML header at any user level still runs as it stood before this build: it takes the place of our folder for that agent, your settings override what was a setting before, and tools or families listed under `added:` in `guidance/moves/rpe.yml` stay out of its reach unless its own `tools:` names them. Nothing is split until you press **Split into its own files** or **Bring all up to date** on the Files or Agents page, or **Bring the files up to date** at the first-message gate.
+
+**The 21 shipped definitions:**
+
+- **Top (`tier: "top"`):** the **Author** (`guidance/.agents/author/`, standing), leading every turn.
+- **Six standing heads (`tier: "head"`):** the **Co-writer** (`guidance/.agents/co-writer/`, lane `story`), keeping the story's shape, arcs, lore and told beats; the **GM** (`guidance/.agents/gm/`, lane `gm`), keeping simulation, rulings, the clock and realities; the **director** (`guidance/.agents/director/`, lane `roleplay`), seating played tables and running life off stage; the **narrator** (`guidance/.agents/narrator/`, lane `reply`), writing the reply's prose in one voice; the **keeper** (`guidance/.agents/keeper/`, lane `record`), settling the story and cast record after reply; and the **Clerk** (`guidance/.agents/clerk/`, lane `gm`), settling the world record, delivering Promises, checking the books and building places further after reply.
+- **Cast (`tier: "cast"`, lane `cast`):** a **character** (`guidance/.agents/character/`, standing, one session per principal — and your character's understudy under `playing.user`) and an **ensemble** (`guidance/.agents/ensemble/`, standing, one session per group of supporting characters).
+- **Staff (`tier: "staff"`):** the **Co-GM** (`guidance/.agents/co-gm/`, lane `gm`), the GM's second for rulings, spots, deliveries and maps; the **editor** (`guidance/.agents/editor/`, lane `reply`), reading a draft before release; the **historian** (`guidance/.agents/historian/`, lane `record`), **indexer** (`guidance/.agents/indexer/`), **mapper** (`guidance/.agents/mapper/`), and **reader** (`guidance/.agents/reader/`), which answers a question a reading tool was asked with (`tools.reader`) — holding `file_read` and `file_find` so it reads a source past the door a part at a time.
+- **Outside the company (`tier: "none"`):** the **assistant** (`guidance/.agents/assistant/`), your own agent on the Assistant page and in jobs you start; and **Build's five model jobs** (`lane: "build"`): Import from lore (`guidance/.agents/build-import-lore/`), Index this text (`guidance/.agents/build-index-text/`), Refine with AI (`guidance/.agents/build-refine/`), Describe a map (`guidance/.agents/build-describe-map/`) and Propose routines (`guidance/.agents/build-propose-routines/`). Each Build job holds the world's reads, `world_propose` and `task`, and writes nothing until you apply its proposals in Build; their briefs live in `guidance/.prompts/build-jobs.md`.
+
+The agent that leads a turn is the setting `turn.lead`. An agent that asks another with `delegate` or `agent_message` gets a long answer as a receipt past `tools.answerReceiptTokens`, and a piece of `task` within `tools.taskReceiptTokens`; any tool answer past **The door** (`results.doorTokens`, 6,000 tokens as shipped) arrives as one line and a short outline with its whole text kept in `cache/results/`.
 
 ### Tool descriptions
 
-What each tool is said to do, and what each of its arguments means, is a file in `.tools/`, named after the tool. For example `guidance/.tools/roll.md`. Replace one to change how a tool is described to the agents, for every chat among yours, or for one chat in its own `tools/` folder. [The engine's operations](operations.md) lists them all. A file named after a family of tools (`guidance/.tools/things.md`, `world.md`, `cast.md`) is that family's guide: how its tools are called, with a worked call. An agent is given it beside the tools of that family it holds, or when `tool_search` finds them; delete it and none is given.
+What each tool is said to do, and what each of its arguments means, is a file in `.tools/`, named after the tool. For example `guidance/.tools/roll.md`. Replace one to change how a tool is described to the agents, for every chat among yours, or for one chat in its own `tools/` folder. [The engine's operations](operations.md) lists them all. A file named after a family of tools (`guidance/.tools/things.md`, `world.md`, `cast.md`, `turn-reads.md`) is that family's guide: how its tools are called, with a worked call. An agent is given it beside the tools of that family it holds, or when `tool_search` finds them; delete it and none is given.
 
 A long description is cut to what a call needs and ends by naming its own guide, `<tool>.guide.md` beside it: every word the description leaves out, by operation or part, with worked calls. An agent reads it whole with `tool_search` and `guide` (a tool's name or a family's) before a call it has not made; it is never in an opening. RPE ships guides for `world_apply`, `world_query`, `cast_query`, `cast_update`, `story_query`, `story_record`, `perceive` and `realities`, which `reality_open` and `travel` name too (`guidance/.tools/world_apply.guide.md` and the rest), and the harness for `delegate`, `prompt`, `lore_read`, `file_write`, `task` and `window` (`files/defaults/.tools/task.guide.md` and the rest).
 
@@ -127,25 +164,27 @@ The files in `.prompts/` lay out what the agents are given, and word what RPE an
 
 | File | What it holds |
 |---|---|
-| `guidance/.prompts/briefing.md` | The briefing the Author is given at the start of every turn. Take a part out of its layout and it is no longer shown. Its header's `on_stage_views` names which views of the characters on stage it shows (see the fourth example below). |
-| `guidance/.prompts/world-state.md` | The world state, and the words of each line of the world's tree. |
+| `guidance/.prompts/start.md` | The standing Author's turn start (`turn:start`): the message, the last reply where needed, what changed since, new or changed lore whole, unchanged lore as lines, and lines with sizes for everything else. |
+| `guidance/.prompts/briefing.md` | The full briefing laid before a lead kept as a whole file from an earlier build; its header's `on_stage_views` chooses which views of characters on stage it shows (see the fourth example below). |
+| `guidance/.prompts/turn-owed.md`, `guidance/.prompts/turn-staged.md` | What post-reply owed work is laid (`turn:owed(<lane>)` and `turn:staged`): every unrecorded reply oldest first, its outline and tables by name, told beats, what was staged and what a later turn changed. |
+| `guidance/.prompts/part-given.md` | What the narrator is laid for each part of a reply (`reply:part(<part>)`): its beats from the outline, each beat's hour, its tables by name, told beats, Promises on its places, how each person speaks and what was played for your character. |
+| `guidance/.prompts/company-jobs.md` | The briefs for company jobs: post-reply owed work (`owed_story`, `owed_engine`, `owed_offstage`), delivering a Promise, building a place further, checking the books, going over what is known, and housekeeping. |
+| `guidance/.prompts/world-state.md`, `guidance/.prompts/world-promises.md` | The world state, spots (`world:spot`), the GM's due list, and outstanding Promises (`world:promises`). |
+| `guidance/.prompts/cast-beat.md`, `guidance/.prompts/cast-carried.md` | The cast view for a beat's named people (`cast:beat`) and what a person carries toward those present when a scene opens (`cast:self(carried)`). |
+| `guidance/.prompts/offscreen-due.md` | Who is out of the scene, where, how far their time was played, how your dials play each, and which tables off stage are under way (`offscreen:due`). |
 | `guidance/.prompts/reply-contract.md` | How a reply and an intent record are marked, and what ends a run. |
-| `guidance/.prompts/delegate-brief.md` | The frame around every brief a sub-agent is sent. |
-| `guidance/.prompts/compaction.md` | What a summary of a session's earlier turns keeps and drops. |
-| `guidance/.prompts/notices.md` | Every notice an agent can be shown. |
-| `guidance/.prompts/engine-answers.md`, `guidance/.prompts/cast-answers.md`, `guidance/.prompts/story-answers.md`, `guidance/.prompts/lore-answers.md`, `guidance/.prompts/map-answers.md` | The sentences the engine's, the cast's, the story record's, the lore's and the map's tools answer agents with. The Cast and Story pages answer you in the words of the cast's and the story's files too. |
-| `guidance/.prompts/lore-map.md`, `guidance/.prompts/activated-lore.md`, `guidance/.prompts/turn-lore.md` | The lore map of the briefing, each entry with its size and how it stands against the turn before; the scene's list of the lore its prompts have held, `ACTIVATED-LORE.md` in the session's cache folder; and a turn folder's own list of what activated, `active-wi-content.md`. |
-| `guidance/.prompts/reply-errors.md` | The plain line the chat shows when a turn ends without a reply. Where the turn had already shown its progress or its agents' thinking in the message's thinking block, the line goes there too, so that the message Lumiverse keeps says why. |
-| `guidance/.prompts/progress.md` | The lines the chat's thinking block shows while a turn is worked on (the chat read for the briefing, each tool and agent at work, a call made again, the line that keeps a long turn alive), and the line that heads each stretch of an agent's thinking there, by whose it is. Whose thinking goes there at all is the setting `progress.thinking`. |
-| `guidance/.prompts/turn-errors.md` | The words a turn gives when it cannot be played, when it is stopped, when an agent's read of Lumiverse cannot be made, and when a Settle now is refused. |
-| `guidance/.prompts/play-answers.md` | What the Play page's panels are told when RPE does not do what they asked, or leaves something as it was. |
-| `guidance/.prompts/build-jobs.md` | The words of Build's model jobs: the brief each job's agent is started with, what it is told of each proposal it makes, and how a job that was refused, stopped at a limit, failed or was cancelled is said. |
-| `guidance/.prompts/cast-jobs.md` | The brief of the job you start from the Cast page ("Have its agent take them in now"), in which a character's own agent takes in what it has perceived and not yet taken in. |
-| `guidance/.prompts/cast-take-in.md` | What a character's agent is given when it is started to take in a backlog (`for: take-in`): how much waits, and either the perceptions in full or the batches by name with their sizes. How it hands the batches to instances of itself is in `guidance/.agents/character.md`, under "When a great deal waits". |
-| `guidance/.prompts/request-answers.md` | What the panels show when a request from a panel cannot be kept or taken back. |
-| `guidance/.prompts/history-*.md` | The sentences the engine itself writes into what the agents and you read: why a change was refused (`history-refusals.md`), what a check of a world or a map finds wrong (`history-lint.md`), the player's journal (`history-journal.md`), the money's notices and what its books record (`history-money.md`), an organization's History (`history-orgs.md`), the narrator's own sections (`history-narrator.md`), a fight's lines, the names and descriptions of actions, and the single words the other lines are filled with. Each file is one family. A line is a name, a colon and its text, with `{{field}}` where the engine puts in what it knows; delete a line and the engine says nothing in its place. |
+| `guidance/.prompts/delegate-brief.md` | The frame around every brief a helper or sub-agent is sent. |
+| `guidance/.prompts/compaction.md` | What a summary of a session's earlier work keeps and drops. |
+| `guidance/.prompts/notices.md` | Every notice an agent or the chat can be shown. |
+| `guidance/.prompts/engine-answers.md`, `guidance/.prompts/cast-answers.md`, `guidance/.prompts/story-answers.md`, `guidance/.prompts/lore-answers.md`, `guidance/.prompts/map-answers.md` | The sentences the engine's, cast's, story record's, lore's and map's tools answer agents with. |
+| `guidance/.prompts/lore-map.md`, `guidance/.prompts/activated-lore.md`, `guidance/.prompts/turn-lore.md` | The lore map, the scene's list of activated lore (`ACTIVATED-LORE.md`), and a turn folder's `active-wi-content.md`. |
+| `guidance/.prompts/reply-errors.md`, `guidance/.prompts/turn-errors.md` | Plain lines shown when a turn ends without a reply, cannot be played, is stopped, or is held past `reply.wholeHoldSeconds`. |
+| `guidance/.prompts/progress.md` | Progress lines and thinking headings shown in the chat's thinking block while a turn runs (`progress.thinking`). |
+| `guidance/.prompts/play-answers.md`, `guidance/.prompts/request-answers.md` | What the Play page's panels show when a press cannot be carried out, kept or taken back. |
+| `guidance/.prompts/build-jobs.md`, `guidance/.prompts/cast-jobs.md`, `guidance/.prompts/cast-take-in.md` | Briefs and layouts for Build's model jobs and the Cast page's jobs (taking in perceptions, weighing what is carried, preparing the understudy). |
+| `guidance/.prompts/history-*.md` | Sentences the engine writes into what agents and you read: refusals (`history-refusals.md`), lint (`history-lint.md`), the player's journal (`history-journal.md`), money (`history-money.md`), organizations (`history-orgs.md`), the narrator (`history-narrator.md`), fights, actions, vehicles, routines and single words. |
 
-A chat with no world plays on a blank world. Its clock starts at a date nobody set, so no date is shown (in the briefing, the world state, the engine's answers, the cast's views and the story record) until a change in the story sets the clock to a date and a time. A span or a time of day only moves the clock, and until it is set the engine's answers give a time as how long from now. Memories are still timed, and fade all the same. The time skill tells the agents how a date is set.
+A chat with no world plays on a blank world. Its clock starts at a date nobody set, so no date is shown until a change in the story sets the clock to a date and a time. Memories are still timed, and fade all the same. The `time` skill tells the agents how a date is set.
 
 ### Notes, and what the agents may write
 
@@ -155,9 +194,9 @@ The agents read your files and never write them. They write their notes in the c
 
 ### Hand the prose to the narrator
 
-As shipped, who writes a reply is the Author's call, reply by reply: by what the reply carries for the story, then by its length. A reply the story turns on is written by the narrator, a part at a time, with the Author directing and editing; a reply in which something had to be right is written by the Author when it can hold it in one piece, and handed to the narrator when it is long or the turn's working has grown large; a reply that carries the moment on is the Author's own. Wherever this chat's notes on writing ask for a separate voice or a different model for the prose, the narrator writes it. That is written in `WRITING.md` ([shipped](../guidance/chat-defaults/WRITING.md)), under "For the Author: who writes".
+As shipped, who writes a reply is the Author's call, reply by reply, and the workflow it plays mostly decides it: in `line` the trusted character writes its own words, and nothing else; in `ruling` the Author writes the answer; in `scene` the Author writes it from the outline when it can hold it in one piece, and hands it to the narrator when it is long or the turn's working has grown large; in `production` and `skip` the narrator writes it, a part at a time, with the Author directing, and the editor reads it before it goes. Wherever this chat's notes on writing ask for a separate voice or a different model for the prose, the narrator writes it. That is written in `WRITING.md` ([shipped](../guidance/chat-defaults/WRITING.md)), under "For the Author: who writes".
 
-A reply written a part at a time goes into the turn's draft through `write_reply`, each part under its name. The Author reads the draft, has a part written again in its place, or mends a passage with `reply_edit`; an Author's assistant it has read the draft can mend what it finds the same way, where its brief says so. `reply_release` sends the whole draft out as one reply. How the parts are joined is the setting `reply.partsJoin`.
+A reply written a part at a time goes into the turn's draft through `write_reply`, each part under its name and naming the `beats` it tells. The Author reads the draft, has a part written again in its place, or mends a part with `reply_edit`; the editor mends a part in place the same way where its brief asks. `reply_release` sends the draft out (whole, or part by part when `reply.releaseParts` is on). How the parts are joined is `reply.partsJoin`, and how many parts may be written at once is `reply.partsAtOnce`. The narrator is a standing session: it keeps the chat's voice, and the names it gave things, from reply to reply.
 
 To have the narrator write every reply of one chat:
 
@@ -166,11 +205,18 @@ To have the narrator write every reply of one chat:
 
 For every chat, put the copy in `files/` instead, or change the list of who writes under "For the Author: who writes" itself.
 
-To give the narrator another model, copy `files/defaults/.agents/narrator.md` to `files/.agents/narrator.md` and set its `model:` to the name of one of your connections.
+To give the narrator another connection, model or effort across all chats, write only the keys you want to change in `files/.agents/narrator/config.yml` (or set them on the Agents page, which writes the same file):
+
+```yaml
+connection: "prose"
+effort: "high"
+```
+
+Every other key of `guidance/.agents/narrator/config.yml` and `_all/config.yml` stays inherited, and updates to the narrator's prose parts arrive untouched. You can also give its session a profile of its own (`standing.narrator.profile`, [A session's own profile](settings.md#a-sessions-own-profile)), or set `session.narrator.profile` in `config.yml`.
 
 ### Change when perceptions are owed
 
-As a turn's run ends, the Author is reminded of each principal and supporting character who was on stage and has no perception recorded, so that it can write them before the turn is over. The reminder is the rule `perceptions-owed` ([shipped](../guidance/.rules/perceptions-owed.md)). Its header holds the condition:
+As a piece of the keeper's work ends, the keeper is reminded of each principal and supporting character who was on stage and has no perception recorded, so that it writes them before its work on the turn is over. The reminder is the rule `perceptions-owed` ([shipped](../guidance/.rules/perceptions-owed.md)). Its header holds the condition:
 
 ```
 fact: stage.unperceived(principal, supporting) > 0
@@ -182,11 +228,11 @@ To be reminded only for principal characters, copy it to `files/.rules/perceptio
 fact: stage.unperceived(principal) > 0
 ```
 
-The same goes for `perceptions-missing.md`, which reminds at the next turn's start. Who is owed a perception at all is written in the rule `perceptions` ([shipped](../guidance/.rules/perceptions.md)), under "For whom": change that, and the agents write them for whom you say.
+The same goes for `perceptions-missing.md`, which reminds the keeper as its next piece starts. Who is owed a perception at all is written in the rule `perceptions` ([shipped](../guidance/.rules/perceptions.md)), under "For whom": change that, and the agents write them for whom you say.
 
 ### Switch off a shipped rule
 
-The rule `engine-silent` notices when nothing has been recorded in the engine lane for a while. To switch it off for every chat, add it to the `stack.off` list of your `files/RPE-global.yml`:
+The rule `engine-silent` tells the Clerk when nothing has been recorded in the engine lane for a while. To switch it off for every chat, add it to the `stack.off` list of your `files/RPE-global.yml`:
 
 ```yaml
 stack:
@@ -195,9 +241,9 @@ stack:
 
 For one chat only, put the same line in that chat's `RPE.yml`. Take the name out of the list to switch it on again. A rule tied to a file with `needs:` goes off with that file: switch off `rules/perceptions` and `perceptions-owed`, `perceptions-missing`, `memory-owed`, `memory-late`, `memory-scene-end` and `dream-due` go off with it.
 
-### Change what the Author is shown of the characters on stage
+### Change what an agent is shown of the characters on stage
 
-At the start of every turn, the Author's briefing has an **On stage** part: views of the characters on stage, from the cast's records. Which views, of which characters, is the `on_stage_views` list in the header of `briefing.md` ([shipped](../guidance/.prompts/briefing.md)):
+The standing Author starts each turn from `guidance/.prompts/start.md` (`turn:start`) and opens a beat's or character's record when it needs it (`cast_query`, `cast:beat`). For a lead kept as a whole file from an earlier build, its briefing (`guidance/.prompts/briefing.md`) has an **On stage** part governed by `on_stage_views` in its header:
 
 ```
 on_stage_views:
@@ -205,9 +251,9 @@ on_stage_views:
   - imported-outline:supporting
 ```
 
-As shipped, that is the history of each principal character on stage, newest first up to a size (`cast.outlineTokens`) with the earlier entries counted, and a list, by name and size, of the old mind files of each supporting one that were carried from the previous build and are not yet filed. Their whole forms are the views `history` and `imported`. A name alone (`history`) gives that view of everyone on stage the cast holds; a name and a casting (`history:principal`) gives it of those cast so (`principal`, `supporting` or `extra`).
+As shipped, that is the history of each principal character on stage, newest first up to a size (`cast.outlineTokens`) with the earlier entries counted, and a list, by name and size, of the old mind files of each supporting one carried from the previous build and not yet filed. Their whole forms are `history` and `imported`. A name alone (`history`) gives that view of everyone on stage the cast holds; a name and a casting (`history:principal`) gives it of those cast so (`principal`, `supporting` or `extra`).
 
-To be shown the whole history of principal and supporting characters, what is on a principal's mind now, and the old mind files word for word, copy `files/defaults/.prompts/briefing.md` to `files/.prompts/briefing.md` and change the list to:
+To show the whole history of principal and supporting characters, what is on a principal's mind now, and the old mind files word for word, copy `files/defaults/.prompts/briefing.md` to `files/.prompts/briefing.md` and change the list to:
 
 ```
 on_stage_views:
@@ -217,6 +263,11 @@ on_stage_views:
   - imported:supporting
 ```
 
-The views it can name are the cast's: `base`, `growth`, `mind`, `what-comes-to-mind`, `relationships:present`, `unprocessed-perceptions`, `imported`, `game-side`, `history`, `history-outline` and `imported-outline`, each laid out by its own file in `.prompts/` (`guidance/.prompts/cast-mind.md` for `mind`, and so on). A name that is none of these is passed over. Take a name out and that view is no longer given. The cast has one more view, `outline`: the rest of a character's record in outline, written for the agent that plays the character, which `guidance/.agents/character.md` gives it. Its lines name `self_read`, the tool only that agent holds; the Author reads the same record with `cast_query`.
+The views it can name are the cast's: `base`, `growth`, `mind`, `what-comes-to-mind`, `relationships:present`, `unprocessed-perceptions`, `imported`, `game-side`, `history`, `history-outline` and `imported-outline`, each laid out by its own file in `.prompts/` (`guidance/.prompts/cast-mind.md` for `mind`, and so on). A name that is none of these is passed over. The cast has one more view, `outline`: the rest of a character's record in outline, written for the agent that plays the character, which `guidance/.agents/character/context.yml` gives it at its first piece.
 
-A definition's own `cast:self(…)` takes five more, which are for a character's own agent: `perceived-since`, what has reached it since the stretch its session goes on from, or, on its first stretch, all it has perceived and not yet taken in (`guidance/.prompts/cast-perceived-since.md`); `present`, who is with it now, as it can see them, a stranger by what can be seen of them (`guidance/.prompts/cast-present.md`); `take-in`, what waits for it as work (`guidance/.prompts/cast-take-in.md`); `unprocessed-perceptions[<from>..<to>]`, the perceptions from one id to another that it has still not taken in; and `imported[<name>]`, one of its old mind files. The shipped character definition hands it `perceived-since` and `present` at every stretch, names `take-in` under `purposes:`, for a start `for: take-in`, and hands the last two to instances of itself.
+A character folder's `context.yml` (`cast:self(…)`) takes six more views for a character's own session: `perceived-since` (`guidance/.prompts/cast-perceived-since.md`), `present` (`guidance/.prompts/cast-present.md`), `carried` (`guidance/.prompts/cast-carried.md`, laid when a scene opens with people the character carries plans or regards toward), `take-in` (`guidance/.prompts/cast-take-in.md`, laid under `for: take-in` and `for: in-order`), `unprocessed-perceptions[<from>..<to>]`, and `imported[<name>]`. To turn one off or change when it is laid, put only that key in `files/.agents/character/context.yml`:
+
+```yaml
+given:
+  "cast:self(carried)": "off"
+```

@@ -7,8 +7,8 @@ import { PLACES_DEFAULTS } from "../../src/places/settings";
 import { accessOf, featuresOf, type PlaceAt, placeAt, sinceOf } from "../../src/places/record";
 import { factStore } from "../../src/store/facts";
 import type { ChangeInput } from "../../src/store";
-import { CHAT as IFACE_CHAT, rig, texts } from "../iface/rig";
-import { placesRig } from "./rig";
+import { CHAT as IFACE_CHAT, rig, texts, world } from "../iface/rig";
+import { inventedLore, placesRig } from "./rig";
 import { CHAT, openTable, USER } from "../story/rig";
 
 const INN = "lamp_ladle";
@@ -130,5 +130,23 @@ describe("a place's base", () => {
     const redrawn = baseOf(placeSliceOf(t.s.stateAt(t.turn.id).state), "common_room");
     expect((await sourcesNow(t.lore, { user: USER, chat: IFACE_CHAT }, "common_room", redrawn)).older).toBe(false);
     expect(redrawn?.versions.map((v) => v.text)).toEqual(["A low room of black beams and a wide hearth.", "A low room, the hearth always lit."]);
+  });
+
+  test("placeLines caps adjoining siblings at max(settings.features, 12) with place_more while keeping place_way uncapped", async () => {
+    const doc = world();
+    for (let i = 1; i <= 25; i++) {
+      doc.places[`stall_${i}`] = { id: `stall_${i}`, name: `Stall ${i}`, parent: "thornbury", fields: {} };
+    }
+    const lore = inventedLore();
+    const t = await rig({ placeSources: lore }, doc);
+    const at = placeAt(t.store, USER, IFACE_CHAT, t.turn.id)!;
+    const sources = await sourcesNow(lore, { user: USER, chat: IFACE_CHAT }, "lamp_ladle", null);
+    const lines = placeLines({ at, place: "lamp_ladle", settings: PLACES_DEFAULTS, depth: 1, sources });
+    const adjLines = lines.filter((l) => l.kind === "place_adjoining");
+    const moreAdj = lines.find((l) => l.kind === "place_more" && l.fields.part === "adjoining places");
+    const cap = Math.max(PLACES_DEFAULTS.features, 12);
+    expect(adjLines).toHaveLength(cap);
+    expect(moreAdj?.fields.n).toBe(26 - cap);
+    expect(moreAdj?.fields.ask).toBe("world_query at place:thornbury");
   });
 });

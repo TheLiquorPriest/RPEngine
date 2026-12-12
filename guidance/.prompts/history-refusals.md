@@ -1000,7 +1000,7 @@ why_regard_values_must_be_numbers: regard values must be numbers
 why_no_regard_axis_axis: no regard axis {{axis}}
 why_regard_needs_two_known_people: regard needs two known people
 why_regard_needs_a_non_zero_delta: regard needs a non-zero delta
-why_this_answer_needs_a_judgement: this answer needs a judgement
+why_this_answer_needs_a_judgement: this answer needs a judgment
 why_there_is_nothing_to_answer_here: there is nothing to answer here
 why_a_flag_needs_a_name: a flag needs a name
 why_story_answers_track_names_nothing_id_is: story.answer's track {{#id2}}names nothing{{/id2}}{{^id2}}"{{id}}" is no puzzle{{/id2}}

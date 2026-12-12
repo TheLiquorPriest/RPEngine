@@ -108,7 +108,7 @@ test("owner_job_start starts the user's own job, owner_jobs_list and owner_job_r
   // Cancelled as the page cancels it; one that has ended is given as it ended; none by that id is refused in the page's words.
   const cancelled = await offer.call("owner_job_cancel", { job: job.id });
   expect(cancelled?.error).toBeUndefined();
-  expect(linesOf(cancelled)).toEqual([`The job ${job.id} is cancelled; it is cancelled. What it recorded stays.`]);
+  expect(linesOf(cancelled)).toEqual([`The job ${job.id} is canceled; it is cancelled. What it recorded stays.`]);
   expect(receiptOf(cancelled)).toEqual({ changed: [`job:${job.id}`], changes: [] });
   expect(await stateOf(b, job.id)).toBe("cancelled");
   expect(jobOf(await offer.call("owner_job_cancel", { job: job.id })).state).toBe("cancelled");
@@ -168,7 +168,8 @@ test("owner_job_answer answers a job that asks whether to go on: it goes on to t
 });
 
 test("owner_job_change_undo undoes one change a job recorded, or all it recorded, as the user's own, and refuses what the page refuses", async () => {
-  const recording: Answer = { pieces: [{ text: "<intent>Open the scene.</intent>" }, { call: "story_record", args: { operations: [{ op: "scene", new: true, title: "Night watch", place: "the lamp room", who: [] }] } }] };
+  // The keeper records the scene on the user's word and says so: a write of a job that names no source is reminded of at the job's end.
+  const recording: Answer = { pieces: [{ text: "<intent>Open the scene.</intent>" }, { call: "story_record", args: { operations: [{ op: "scene", new: true, title: "Night watch", place: "the lamp room", who: [], source: "player" }] } }] };
   const b = await bed([recording, { pieces: [{ text: "The scene is recorded." }] }]);
   const offer = await talkOffer(b, TALK_OF_CHAT);
   const job = jobOf(await offer.call("owner_job_start", { agent: "keeper", brief: "Record the night watch as a scene." }));

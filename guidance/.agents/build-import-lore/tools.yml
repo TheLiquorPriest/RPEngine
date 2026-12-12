@@ -1,0 +1,5 @@
+# Extends _lane.build/tools.yml (world_propose, world_read, world_shape, window, task, tool_search, "*": "off", reply: "out")
+# with the two extra read tools for inspecting a stored world's status and history during lore import.
+tools:
+  world_status: "held"   # Reads the world draft's summary status before proposing imported records.
+  world_history: "held"  # Reads the world draft's history so imported lore fits what already stands.

@@ -10,6 +10,7 @@ import type { GoOnAnswer } from "./turns";
 import type { NodeView, ValuesShown } from "../store";
 import type { AskedLine } from "./requests";
 import type { NotGiven, RunKind, RunState, StoppedBy } from "./runs";
+import type { TurnLedger } from "./ledger";
 import { realitiesHeldShape } from "../play/realities";
 
 const T = shape.text();
@@ -76,7 +77,8 @@ const rowFields = {
   status: field(runState, "Running while a run of it goes on; else how its reply's run ended (its latest run that is not a Settle now run, which writes nothing to the chat and is listed among its runs with its own end)."),
   marks: field(shape.list(turnMark), "Its marks, in the order they were set; none for a turn that carries none."),
   timings: moments,
-  usage: field(usage, "Every agent of its runs together: model calls and tokens. The jobs it started are not among them: each has its own."),
+  usage: field(usage, "Every agent of its runs together: model calls, tokens, and money spent. The jobs it started are not among them: each has its own."),
+  preBuildUsage: opt(shape.literal(true), "True when any of the turn's runs carries a pre-build usage row recorded before money was stored."),
   jobs: field(shape.list(jobRow), "The jobs its runs started, the first started first, each by its row as a list of jobs shows it, with what it spent as RPH counts it; none for a turn that started none, or whose jobs' records are no longer kept."),
   weighted: field(
     nullable(shape.object({ runs: field(N, "Its own runs' calls together."), jobs: field(shape.record(N), "Each of its jobs whose calls are kept, by the job's id.") })),
@@ -114,7 +116,8 @@ const turnRunRow = shape.named(
     status: runState,
     error: field(nullable(replyError), "Why the reply failed, when it did."),
     timings: moments,
-    usage: field(usage, "What this run alone spent: model calls and tokens."),
+    usage: field(usage, "What this run alone spent: model calls, tokens, and money."),
+    preBuildUsage: opt(shape.literal(true), "True when this run's usage row was recorded before money was stored."),
   }),
 );
 
@@ -152,6 +155,7 @@ const runShown = shape.named(
     intentRecord: field(nullable(T), "A continue's own intent record, kept with its run, never over the intent record of the turn it extended (the turn's `intent`). Null for any other run, whose intent record is its turn's."),
     timings: moments,
     usage,
+    preBuildUsage: opt(shape.literal(true), "True when this run's usage row was recorded before money was stored."),
     reply: field(replySoFar, "What this run sent to the chat."),
     saved: field(nullable(T), "What Lumiverse saved for it where that is not what was released (beyond the prefill in front and a continue's join): the saved text whole, beside `reply`; null where it is the same, or nothing is saved yet."),
     error: field(nullable(replyError), "Why the reply failed, when it did."),
@@ -169,7 +173,7 @@ export type RunView = Infer<typeof runShown>;
 
 const precision = shape.named("FactPrecision", "How exact a value or a fact is.", shape.oneOf("exact", "approximate", "vague", "unknown"));
 const standing = shape.named("FactStanding", "How sure a value or a fact is.", shape.oneOf("established", "proposed", "assumed"));
-const source = shape.named("FactSource", "Where a value or a fact came from.", shape.oneOf("prose", "lore", "author", "gm", "character", "player", "import", "default", "invented"));
+const source = shape.named("FactSource", "Where a value or a fact came from.", shape.oneOf("prose", "lore", "author", "gm", "character", "player", "import", "default", "improvised"));
 
 const panelAsk = shape.object({
   action: field(nullable(T), "The panel action's id; null where the tap names none."),
@@ -340,6 +344,44 @@ const consentGrant = shape.named(
 );
 type ConsentMirrored = Holds<Mutually<Infer<typeof consentGrant>, ConsentGrant>>;
 
+export const turnPicture = shape.named(
+  "TurnPicture",
+  "One picture kept during a turn: its path in files, the authenticated route serving its bytes, its media type, byte size and pixel size where known, which connection and model drew it, the prompt it asked for, any words the model wrote beside it, who asked for it, whether it went out with the reply, and whether its file is missing.",
+  shape.object({
+    path: T,
+    route: T,
+    mimeType: T,
+    bytes: N,
+    width: opt(N),
+    height: opt(N),
+    connection: opt(T),
+    model: opt(T),
+    prompt: opt(T),
+    said: opt(T),
+    by: opt(agentRef),
+    forReply: shape.yesNo(),
+    missing: shape.yesNo(),
+  }),
+);
+export const turnLostPicture = shape.named(
+  "TurnLostPicture",
+  "A picture drawn and paid for during a turn, or recorded kept, that was lost (no `picture_kept` after `picture_drawn`, an unkept report, or a kept file no longer readable).",
+  shape.object({
+    callId: T,
+    connection: T,
+    model: T,
+    count: N,
+    reason: shape.oneOf("not_kept", "unkept", "missing_file"),
+    detail: opt(T),
+    path: opt(T),
+    at: N,
+  }),
+);
+export const turnPictures = shape.named(
+  "TurnPictures",
+  "Every picture of a turn: those kept (and whether each went with the reply) and any paid-for draw or kept picture that was lost.",
+  shape.object({ kept: shape.list(turnPicture), lost: shape.list(turnLostPicture) }),
+);
 export const toldShown = shape.named(
   "TurnTold",
   "What a turn, or a job he started, was told as it went: each gap check, each consent, each rule that fired with what the agent did next, the attachments each agent was given by name, and each sub-agent's writes the lead dropped, in the order told.",
@@ -384,10 +426,10 @@ export const turnReply = shape.named(
           lane: T,
           turn: field(nullable(T), "The turn it is of; null for one of his own, or a job's, placed after the turn before the next."),
           about: field(shape.list(T), "The things it is about, by tree ref."),
-          why: field(shape.list(shape.oneOf("reported", "not_applied", "unsourced", "unchecked")), "Why it is listed: it carries a report, did not apply, has no source, or is an invention with no gap check or consent."),
+          why: field(shape.list(shape.oneOf("reported", "not_applied")), "Why it is listed: it carries a report, or did not apply."),
         }),
       ),
-      "The Unsettled list: each change of the turn, and each placed after it before the next turn, that carries a report, did not apply, has no source, or is an invention with no gap check or consent.",
+      "The Unsettled list: each change of the turn, and each placed after it before the next turn, that carries a report or did not apply.",
     ),
     told: toldShown,
     carried: field(nullable(shape.object({ message: T, swipe: N, record: shape.json() })), "For a turn a migration carried: its message and swipe, and the old engine's record of it as kept; null for any other."),
@@ -397,6 +439,52 @@ export const turnReply = shape.named(
       shape.list(shape.object({ id: T, text: nullable(T), state: nullable(T), stakes: nullable(T) })),
       "The threads the turn opened or wrote anything of that stay open, each with its words, its state and its stakes as the story record holds them at the turn.",
     ),
+    pictures: field(turnPictures, "Every picture drawn in the turn: those kept (with which went with the reply) and any paid-for draw or kept file that was lost."),
+    wholeFiles: opt(shape.list(T), "Definitions from an earlier build kept whole (or keeping a custom system-prompt.md) that ran this turn, people's definitions first."),
+    enginePermission: opt(shape.oneOf("auto", "confirm", "never"), "Effective write permission for the engine lane on this chat; when `never`, the Turn page explains why nothing is staged, promised, or delivered."),
+    promises: opt(shape.list(shape.object({ ref: T, name: T, kind: T, settled: nullable(T), owed: shape.list(T), delivered: shape.yesNo(), at: opt(N), begun: opt(shape.yesNo()), waitingConfirm: opt(shape.yesNo()), error: opt(T) })), "Promises made by this turn, read directly from the store record."),
+  }),
+);
+
+export const wholeFileInForceShape = shape.named(
+  "WholeFileInForce",
+  "One definition from an earlier build still in force for a chat.",
+  shape.object({
+    name: T,
+    path: T,
+    level: shape.oneOf("global", "character", "chat"),
+    kind: shape.oneOf("whole-file", "kept-body"),
+    holdsBack: nullable(T),
+  }),
+);
+
+export const wholeFilesWaitingReply = shape.named(
+  "WholeFilesWaitingReply",
+  "Whether a chat's turn is waiting on the user's choice about whole-file definitions from an earlier build.",
+  shape.object({
+    waiting: shape.yesNo(),
+    names: shape.list(T),
+    items: shape.list(wholeFileInForceShape),
+  }),
+);
+
+export const wholeFilesAnswerBody = shape.named(
+  "WholeFilesAnswerAsk",
+  "The user's answer to the first-message whole-file definition question.",
+  shape.object({
+    choice: shape.oneOf("bring_up_to_date", "play_as_is"),
+  }),
+);
+
+export const wholeFilesAnswerReply = shape.named(
+  "WholeFilesAnswerReply",
+  "Result of answering the first-message whole-file definition question.",
+  shape.object({
+    answered: shape.yesNo(),
+    choice: shape.oneOf("bring_up_to_date", "play_as_is"),
+    applied: shape.list(T),
+    remaining: shape.list(wholeFileInForceShape),
+    openFiles: shape.yesNo(),
   }),
 );
 
@@ -441,6 +529,268 @@ export const requestReply = shape.named(
 
 export const settleReply = shape.named("SettleReply", "The newest turn, and the Settle now run begun on it.", shape.object({ turn: shape.turnId(), run: T }));
 
+// ---------------------------------------------------------------- the turn ledger (patch 4.01 §4.1, task 4.56)
+
+const ledgerTurnState = shape.named("LedgerTurnState", "A turn's lifecycle state on its ledger: open until its reply is released, replied while anything is owed, settled when nothing is owed.", shape.oneOf("open", "replied", "settled"));
+const ledgerPieceState = shape.named("LedgerPieceState", "Where a piece of work tagged with a turn stands.", shape.oneOf("working", "waiting", "done", "failed", "stopped"));
+const beatMode = shape.named("BeatMode", "A beat's fill mark from its first line in the outline window.", shape.oneOf("told", "asked", "campfire", "tabletop", "ruled"));
+const agentOperation = shape.named("AgentOperation", "What kind of work a piece ran as.", shape.oneOf("lead", "sub", "task", "writer", "job", "compaction", "save", "judge", "tag-check", "reader", "warm", "stretch"));
+
+const ledgerMessage = shape.named(
+  "LedgerMessage",
+  "The message that opened a turn and how the host sent it.",
+  shape.object({
+    text: field(nullable(T), "The player's message text; null where none was present."),
+    id: field(nullable(T), "The host's message id once tied; null before."),
+    kind: runKind,
+    whole: field(shape.yesNo(), "Whether the host asked for the reply whole rather than streamed."),
+    speaker: field(nullable(T), "Who sent the message (name or id), as the host tagged it."),
+    target: field(nullable(T), "The host message id targeted by a swipe, regenerate, or continue."),
+    swipe: field(nullable(N), "The swipe index targeted, where the host named one."),
+    workflow: field(nullable(T), "The workflow or depth choice asked alongside the message, if any."),
+    feedback: field(nullable(T), "Feedback typed in the host's regenerate dialog, where separated."),
+    received: field(N, "When the request reached RPE, in milliseconds since 1970."),
+  }),
+);
+
+const ledgerBeat = shape.named(
+  "LedgerBeat",
+  "One beat (or `end`) of a turn's outline, read from the window `turn.outlineWindow` names: its part name, first line as written, beat mark, weighty flag, people keys only, lock/version, hour and spot.",
+  shape.object({
+    part: T,
+    order: N,
+    firstLine: T,
+    mode: nullable(beatMode),
+    weighty: shape.yesNo(),
+    people: shape.list(T),
+    locked: shape.yesNo(),
+    version: N,
+    hour: nullable(T),
+    spot: nullable(T),
+  }),
+);
+
+const ledgerOutline = shape.named(
+  "LedgerOutline",
+  "The turn's outline read from the shared window `turn.outlineWindow` names.",
+  shape.object({ window: T, present: shape.yesNo(), locked: shape.yesNo(), beats: shape.list(ledgerBeat) }),
+);
+
+const ledgerPiece = shape.named(
+  "LedgerPiece",
+  "One piece of work tagged with a turn: whose, woken by whom, state, who waits on it, deduplicated calls/tokens/spend/estimates, and time. Never carries trace records.",
+  shape.object({
+    id: T,
+    run: T,
+    agent: T,
+    definition: T,
+    key: nullable(T),
+    plays: nullable(T),
+    operation: nullable(agentOperation),
+    purpose: nullable(T),
+    job: nullable(T),
+    owed: shape.yesNo(),
+    wokenBy: nullable(T),
+    window: nullable(T),
+    state: ledgerPieceState,
+    waitingOn: shape.list(T),
+    waitedOnBy: shape.list(T),
+    usage,
+    cutShort: N,
+    started: N,
+    ended: nullable(N),
+    ms: N,
+    error: nullable(T),
+  }),
+);
+
+const ledgerSpeech = shape.named(
+  "LedgerSpeech",
+  "Words said between sessions (or into a shared window) during a turn.",
+  shape.object({ from: T, to: T, window: shape.yesNo(), text: T, wait: shape.yesNo(), wake: shape.yesNo(), at: N, run: T }),
+);
+
+const ledgerReplyPart = shape.named(
+  "LedgerReplyPart",
+  "One part of a turn's reply: who wrote it, which beats it tells, when it went out, its length, the words its writer ended with, and what was played for the user's character.",
+  shape.object({ part: T, order: N, by: nullable(agentRef), beats: shape.list(T), releasedAt: nullable(N), length: N, writerWords: nullable(T), playedForUser: nullable(T) }),
+);
+
+const ledgerHour = shape.named("LedgerHour", "A beat's hour read from `turn.hoursWindow` or recorded on the ledger.", shape.object({ beat: T, hour: T, window: nullable(T) }));
+const ledgerSpot = shape.named("LedgerSpot", "A beat's or table's spot recorded on the ledger.", shape.object({ kind: shape.oneOf("beat", "table"), key: T, spot: T, beat: nullable(T) }));
+
+const ledgerOwedClosure = shape.named(
+  "LedgerOwedClosure",
+  "The piece that closed an owed item, with the turn that piece belongs to.",
+  shape.object({ piece: T, run: T, agent: T, turn: T, at: N }),
+);
+
+const ledgerOwedItem = shape.named(
+  "LedgerOwedItem",
+  "One item owed after a reply goes out, resolved against the chat's current path: an item closed by a turn that later leaves the path becomes open again.",
+  shape.object({ item: T, lane: T, person: nullable(T), status: shape.oneOf("open", "begun", "closed"), closedBy: nullable(ledgerOwedClosure) }),
+);
+
+const ledgerPromise = shape.named(
+  "LedgerPromise",
+  "A Promise made by a turn, read directly from the store record and held nowhere in the ledger.",
+  shape.object({
+    ref: T,
+    name: T,
+    kind: T,
+    settled: nullable(T),
+    owed: shape.list(T),
+    delivered: shape.yesNo(),
+    at: opt(N),
+    begun: opt(shape.yesNo()),
+    waitingConfirm: opt(shape.yesNo()),
+    error: opt(T),
+  }),
+);
+
+const ledgerTrialDraw = shape.named(
+  "LedgerTrialDraw",
+  "One draw or chance outcome recorded inside a turn's trial, kept on the ledger whether the trial was kept or dropped.",
+  shape.object({ op: T, what: T, result: T, at: opt(T) }),
+);
+
+const ledgerTrial = shape.named(
+  "LedgerTrial",
+  "One named trial opened during a turn, with its owner, status (open, kept, or dropped), starting hour, purpose, whether it belongs to a table, and what it drew.",
+  shape.object({
+    name: T,
+    who: T,
+    status: shape.oneOf("open", "kept", "dropped"),
+    at: nullable(T),
+    for: nullable(T),
+    table: shape.yesNo(),
+    draws: shape.list(ledgerTrialDraw),
+  }),
+);
+
+const ledgerImprovised = shape.named(
+  "LedgerImprovised",
+  "One improvised change recorded during a turn, with who made it, what stood near, its box, its kind, and its review status (4.67).",
+  shape.object({
+    id: N,
+    op: T,
+    lane: T,
+    what: T,
+    who: T,
+    near: nullable(T),
+    box: nullable(T),
+    kind: opt(nullable(shape.oneOf("detail", "things", "past", "lore", "commitments", "facts"))),
+    status: opt(shape.oneOf("open", "accepted", "mended", "struck")),
+  }),
+);
+
+const ledgerSaidToPerson = shape.named(
+  "LedgerSaidToPerson",
+  "One line said by a lane to a person during a turn.",
+  shape.object({ personKey: T, personName: T, characterId: opt(T), fromKey: T, fromName: T, text: T, at: N }),
+);
+
+const ledgerObjection = shape.named(
+  "LedgerObjection",
+  "A person's objection to what was settled for them (`cast.objections`, task 4.73 (d)).",
+  shape.object({
+    id: opt(T),
+    who: T,
+    characterId: opt(T),
+    words: T,
+    status: opt(shape.oneOf("open", "kept", "revised")),
+    mode: opt(shape.oneOf("kept", "ask", "revise")),
+  }),
+);
+
+export const objectionActionAsk = shape.named(
+  "ObjectionActionAsk",
+  "The player's decision on a person's objection when `cast.objections` is `ask`: keep it as theirs (`keep`) or have that part written again (`revise`).",
+  shape.object({ action: shape.oneOf("keep", "revise") }),
+);
+
+export const objectionActionReply = shape.named(
+  "ObjectionActionReply",
+  "The settled state of a person's objection after the player's decision.",
+  shape.object({ id: T, who: T, words: T, status: shape.oneOf("open", "kept", "revised") }),
+);
+
+export const understudySeenReply = shape.named(
+  "UnderstudySeenReply",
+  "Confirms the chat's first-turn understudy notice has been dismissed.",
+  shape.object({ seen: shape.yesNo() }),
+);
+
+const ledgerLandedOtherwise = shape.named(
+  "LedgerLandedOtherwise",
+  "What a person was told had landed otherwise than they played it (seam for 4.72).",
+  shape.object({ who: T, characterId: opt(T), what: T }),
+);
+
+const ledgerOverwrittenLater = shape.named(
+  "LedgerOverwrittenLater",
+  "A write that replaced a value a later turn had set (seam for 4.72).",
+  shape.object({ who: T, turn: T, what: T }),
+);
+
+const ledgerFault = shape.named(
+  "LedgerFault",
+  "One engine fault line recorded via `friction` (`4.01-means.md` §4.11, task 4.70 (c)).",
+  shape.object({ id: opt(T), surface: T, needed: T, instead: opt(T), doneInPlace: T, by: T, at: opt(N) }),
+);
+
+export const strikeFaultReply = shape.named(
+  "StrikeFaultReply",
+  "Result of striking one engine fault line from a turn's ledger.",
+  shape.object({ struck: shape.yesNo(), fault: T }),
+);
+
+const ledgerNameEntry = shape.named(
+  "LedgerNameEntry",
+  "Pre-resolved display name and optional Cast sheet link for a session or agent key appearing on the ledger.",
+  shape.object({ displayName: T, characterId: opt(T), isUnderstudy: opt(shape.yesNo()) }),
+);
+
+export const turnLedgerReply = shape.named(
+  "TurnLedgerReply",
+  "One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, lane-to-person speech, reply parts, hours, spots, owed items, promises read from the record, named trials, improvised items, and seams for 4.70/4.72/4.73.",
+  shape.object({
+    turn: shape.turnId(),
+    chat: T,
+    state: ledgerTurnState,
+    active: opt(shape.yesNo(), "Whether any piece or standing stretch belonging to this turn is still active (working or waiting)."),
+    releasedAt: nullable(N),
+    wholeFiles: shape.list(T),
+    engineOff: shape.yesNo(),
+    message: ledgerMessage,
+    outline: ledgerOutline,
+    pieces: shape.list(ledgerPiece),
+    usage,
+    said: shape.list(ledgerSpeech),
+    saidToPeople: shape.list(ledgerSaidToPerson),
+    parts: shape.list(ledgerReplyPart),
+    hours: shape.list(ledgerHour),
+    spots: shape.list(ledgerSpot),
+    owed: shape.list(ledgerOwedItem),
+    objections: shape.list(ledgerObjection),
+    promises: shape.list(ledgerPromise),
+    trials: shape.list(ledgerTrial),
+    improvised: shape.list(ledgerImprovised),
+    landedOtherwise: shape.list(ledgerLandedOtherwise),
+    overwrittenLater: shape.list(ledgerOverwrittenLater),
+    faults: shape.list(ledgerFault),
+    names: shape.record(ledgerNameEntry),
+    enginePermission: opt(shape.oneOf("auto", "confirm", "never")),
+  }),
+);
+type TurnLedgerMirrored = Holds<Mutually<Infer<typeof turnLedgerReply>, TurnLedger>>;
+
+export const pieceTraceReply = shape.named(
+  "PieceTraceReply",
+  "One piece's trace records alone, read on demand by piece id.",
+  shape.object({ piece: T, run: T, agent: T, trace: shape.list(traceRecord) }),
+);
+
 // ---------------------------------------------------------------- going on with a stopped turn (`resume.ts`, `TurnLane.goOn`)
 
 const haltCause = shape.named("HaltCause", "Why a turn's run ended without finishing its work: a failure after its tries (a provider's refusal among them), a stop, one of the turn's limits, a restart that cut it off.", shape.oneOf("failed", "stopped", "limit", "restart"));
@@ -465,6 +815,7 @@ export const haltedShown = shape.named(
     lead: shape.object({ definition: T, connection: T, model: T, effort: opt(effort) }),
     points: shape.list(resumePoint),
     whole: shape.yesNo(),
+    parked: shape.yesNo(),
     tried: nullable(T),
   }),
 );
@@ -494,6 +845,71 @@ export const goOnReply = shape.named(
 type GoOnMirrored = Holds<Mutually<Infer<typeof goOnReply>, GoOnAnswer>>;
 
 export const letGoReply = shape.named("LetGoReply", "Whether the turn was kept to go on with and is let go now: an attempt that saved nothing is dropped with its changes, and one whose reply went out in part keeps that reply.", shape.object({ let: shape.yesNo() }));
+
+// ---------------------------------------------------------------- the next-message gate (patch 4.01 §4.6, task 4.58 (d))
+
+export const nextMessagePendingShown = shape.named(
+  "NextMessagePendingShown",
+  "A chat's pending next-message gate while an earlier turn's owed work is still being recorded.",
+  shape.object({
+    id: field(T, "The gate's identifier."),
+    state: field(shape.oneOf("asking", "waiting"), "Whether the gate is asking the player or holding the message until owed work finishes."),
+    owed: field(shape.list(T), "What is still owed, by lane."),
+    behind: field(N, "How many unrecorded replies the record is behind."),
+    turns: field(shape.list(shape.turnId()), "Turns with active owed work."),
+    askedAt: field(N, "When the gate opened, in milliseconds since 1970."),
+  }),
+);
+
+export const nextMessageReply = shape.named(
+  "NextMessageReply",
+  "The chat's current next-message gate, or null when no message is waiting on owed work.",
+  shape.object({ pending: nullable(nextMessagePendingShown) }),
+);
+
+export const nextMessageAnswerAsk = shape.named(
+  "NextMessageAnswerAsk",
+  "The player's answer to the next-message chip: wait for owed work to finish, or go on now (stopping active owed pieces at their next request), optionally saving the choice as turn.onNextMessage.",
+  shape.object({
+    choice: field(shape.oneOf("wait", "go on"), "Whether to wait until owed work finishes or go on now."),
+    remember: opt(shape.yesNo(), "When true, writes turn.onNextMessage at the chat level so this choice runs every time."),
+  }),
+);
+
+export const nextMessageAnswerReply = shape.named(
+  "NextMessageAnswerReply",
+  "Whether the answer reached a waiting next-message gate.",
+  shape.object({
+    answered: shape.yesNo(),
+    state: shape.oneOf("answered", "none"),
+  }),
+);
+
+// ---------------------------------------------------------------- improvised item actions (task 4.67 (e), §5.1–§5.2)
+
+export const improvisedActionAsk = shape.named(
+  "ImprovisedActionAsk",
+  "The player's action on an improvised item: accept (clear the improvised mark), mend (update its fields and accept), or strike (remove/drop it from state).",
+  shape.object({
+    action: field(shape.oneOf("accept", "mend", "strike"), "Which action to take on the improvised item."),
+    name: opt(T, "Mended name (for an entity, place, or quest)."),
+    description: opt(T, "Mended description (for an entity or place)."),
+    text: opt(T, "Mended text or single-field replacement (from the chat chip or Turn page)."),
+    value: opt(T, "Mended value (for a world fact)."),
+    fields: opt(shape.record(shape.json()), "Additional mended fields to apply to the item."),
+  }),
+);
+
+export const improvisedActionReply = shape.named(
+  "ImprovisedActionReply",
+  "Outcome of Accept, Mend, or Strike on an improvised item.",
+  shape.object({
+    id: N,
+    action: shape.oneOf("accept", "mend", "strike"),
+    status: shape.oneOf("accepted", "mended", "struck"),
+    what: T,
+  }),
+);
 
 // ---------------------------------------------------------------- the world (the store's tree, plan §6.4, §6.6)
 
@@ -545,10 +961,13 @@ const levelNode = shape.named(
     facts: shape.list(levelFact),
     children: shape.list(T),
     parent: nullable(T),
+    promise: opt(shape.object({ for: nullable(T), settled: shape.list(T), owed: shape.list(T), turn: shape.turnId(), n: N })),
+    away: opt(T, "Where an entity is gone to another reality the chat holds, having travelled there from the one the tree is of: that reality's name. Left out where it is not away."),
   }),
 );
 // The store's node is made of intersections (`Mark` is `Touched` and more), which `Exactly` tells from the flat object the declaration makes.
-type NodeMirrored = Holds<Mutually<Infer<typeof levelNode>, NodeView>>;
+// `away` is the route's, beside the store's node.
+type NodeMirrored = Holds<Mutually<Omit<Infer<typeof levelNode>, "away">, NodeView>>;
 
 export const worldReply = shape.named("WorldReply", "The level asked for, then each level below it to the depth asked for, at the chat's head or as it stood at a turn.", shape.object({ at: T, nodes: shape.list(levelNode) }));
 
@@ -557,4 +976,4 @@ export const valuesShown = shape.oneOf("none", "own", "all");
 type ValuesMirrored = Holds<Exactly<Infer<typeof valuesShown>, ValuesShown>>;
 
 /** The checks above hold, and are read by no one. */
-export type Mirrors = [RunKindMirrored, RunStateMirrored, RequestMirrored, NodeMirrored, ValuesMirrored, LocatedMirrored, GapMirrored, ConsentMirrored];
+export type Mirrors = [RunKindMirrored, RunStateMirrored, RequestMirrored, NodeMirrored, ValuesMirrored, LocatedMirrored, GapMirrored, ConsentMirrored, TurnLedgerMirrored];

@@ -6,15 +6,15 @@ description: Shaping a story over many turns, and keeping that shape in the stor
 
 A long roleplay has no outline of its whole: each turn is planned, but the story is found as it is played. The player brings the moves, and the table brings a world that pushes back and remembers. This skill keeps the shape that makes a long story more than a run of scenes: arcs that move, setups that are paid, pressure that rises and rests.
 
-It is the director's work: the director keeps the arcs, threads and promises in the story record and in its window `plot`, across turns, and answers the Author, when the Author outlines a turn, with what the story needs now. The Author reads `plot` and weighs that answer; the turn stays the Author's.
+It is the Co-writer's work: the Co-writer keeps the arcs, threads and promises in the story record and in its window `plot`, across turns, and answers the Author, when the Author plans a turn, with what the story needs now. The Author reads `plot` and weighs that answer; the turn stays the Author's.
 
 ## Where the long story is kept
 
 - **The premise** (`story_record`, `premise`): what this story is, its tone, its rules, the player's role. The rest is weighed against it.
 - **Arcs** (`arc`): one for the plot (`who`: `plot`) and one for each principal the story follows, each with where it `began`, where it `stands`, and where it may go (`next`).
 - **Threads** (`thread`): each open question, promise or setup, with its `stakes`, its `state` and the `payoff` you intend. The few you hold `hot` are in front of you every turn.
-- **Futures** (`future`): what is to happen, when it falls due (`due`), how sure it is (`standing`), and how it is played when it comes (`tier`).
-- **The horizon** (`world_apply`, `horizon`): what the next turn needs in front of it.
+- **Futures** (`future`): what is to happen, when it falls due (`due`), how sure it is (`standing`), and how it is filled when it comes (`tier`).
+- **Where the story is going,** in the Author's own words: the part `course` of the Author's notebook (`author/notebook`), which you are given at each piece of your work.
 - **The player model** (`player`): what the player enjoys and avoids, and how they like the pace.
 
 `story_query` reads each by part, and narrows them with `open`, `hot`, `due` and `who`.
@@ -53,7 +53,7 @@ You do not know where the story is going, and need not pretend to. The player's 
 
 - **A kernel.** A story can start from a few lines: someone in an unsteady place, what they want, what stands in the way, and its register (dread, farce, wonder). The premise holds them. Arcs and threads come out of play.
 - **The question of what would be most alive next,** given who these people are and what the player just did. Not what suits your plan best.
-- **Reading back.** A reply invents more than you decided: a name, a habit, a hint of something hidden. Read it as it went out and decide of each new thing whether it belongs in the record or is only texture, and of each new hint whether it is a setup that needs a thread. Where the turn and the record disagree, mend one of them, never neither.
+- **Reading back.** A reply makes real more than was planned: a name, a habit, a hint of something hidden. The narrator says with each part what it made real, and the keeper and the Clerk record it after the reply. Of each new hint, decide whether it is a setup that needs a thread. Where the reply and the record disagree, the record is mended to the reply.
 - **Plans held lightly.** An arc's `next`, a thread's `payoff` and a future's `due` are guesses. When the player goes elsewhere, rewrite them; do not steer the player back.
 
 ### Dead ends

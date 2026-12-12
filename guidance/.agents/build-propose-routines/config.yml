@@ -1,0 +1,2 @@
+# Inherits connection ("default") and toolsAs ("auto") from _all/config.yml, and effort ("medium") from _lane.build/config.yml.
+# Name another connection or effort here and this Build job runs on it.

@@ -94,17 +94,18 @@ describe("offscreen:due", () => {
     const text = (await offscreenView(deps(p), scopeAt(p.now), GM, OFFSCREEN_VIEW)) ?? "";
     expect(text).toContain("The scene's clock:");
     expect(text).toContain("#### At Market Square: principals together");
-    expect(text).toContain(`- Bram (principal, session character:${idOf(p, "Bram")}): played by their session.`);
-    expect(text).toContain(`- Tam (principal, session character:${idOf(p, "Tam")}): played by their session.`);
+    expect(text).toContain(`- Bram (principal, session character:${idOf(p, "Bram")}): played by their session, at a table.`);
+    expect(text).toContain(`- Tam (principal, session character:${idOf(p, "Tam")}): played by their session, at a table.`);
     expect(text).toContain("  - Meaning to: Find a buyer for the satchel. (by Mon 3 Mar 2031, 8:00 AM)");
     expect(text).toContain("  - Whereabouts: At the fish stall.");
     expect(text).toContain("#### At The Cellar");
-    expect(text).toContain(`- Odile (supporting, session character:${idOf(p, "Odile")}): told in a few lines.`);
+    expect(text).toContain(`- Odile (supporting, session character:${idOf(p, "Odile")}): told: the Co-writer settles it in a few lines.`);
     // They left as the first turn's clock stood; the second passed two hours.
     expect(text.match(/120 story minutes not yet played/g)).toHaveLength(3);
     expect(text).not.toContain("Nell");
     expect(text).not.toContain("Wren");
-    expect(text).toContain("The world's own step is taken");
+    // The world's own step and resting realities now belong to the GM's `world:due` view (task 4.68 (g)).
+    expect(text).not.toContain("The world's own step is taken");
     // Read again with nothing changed, the text is the same: a session is handed nothing new.
     expect(await offscreenView(deps(p), scopeAt(p.now), GM, OFFSCREEN_VIEW)).toBe(text);
   });
@@ -117,8 +118,8 @@ describe("offscreen:due", () => {
     const text = (await offscreenView(deps(p), scopeAt(p.now), GM, OFFSCREEN_VIEW)) ?? "";
     expect(text).not.toContain("Tam");
     expect(text).not.toContain("principals together");
-    expect(text).toContain(`- Bram (principal, session character:${idOf(p, "Bram")}): told in a few lines.`);
-    expect(text).toContain("the world's step alone, as their sheet says.");
+    expect(text).toContain(`- Bram (principal, session character:${idOf(p, "Bram")}): told: the Co-writer settles it in a few lines.`);
+    expect(text).toContain("the world's own step alone, which the GM takes with the clock, as their sheet says.");
   });
 
   test("played to a time, the span runs from there; short of the shortest it is marked; past the longest, the scenes it takes are counted", async () => {
@@ -126,27 +127,27 @@ describe("offscreen:due", () => {
     const wrote = await p.b.call("cast_update", { operations: [{ op: "away", who: "Tam", played_to: "2031-03-01T09:30" }] }, p.now.id);
     expect(wrote.error).toBeUndefined();
     const text = (await offscreenView(deps(p, { longestMinutes: 50 }), scopeAt(p.now), GM, OFFSCREEN_VIEW)) ?? "";
-    expect(text).toContain("A span shorter than 60 story minutes waits and grows; one longer than 50 is played as several scenes");
+    expect(text).toContain("A span shorter than 60 story minutes waits and grows; one longer than 50 is played as several tables");
     expect(text).toMatch(/Played to [^\n]*: 30 story minutes not yet played, short of the shortest worth playing\./);
-    expect(text).toMatch(/Left the scene at [^\n]*, never played since: 120 story minutes not yet played, past the longest one scene plays: 3 scenes in order\./);
+    expect(text).toMatch(/Left the scene at [^\n]*, never played since: 120 story minutes not yet played, past the longest one table plays: 3 tables in order\./);
   });
 
   test("an extra is listed where its dial plays it, with nothing recorded of where it is; the scenes under way are listed, other jobs not", async () => {
     const p = await played();
-    const job = (id: string, purpose: string): JobView => ({ id, agent: "gm-assistant", for: purpose, brief: "Bram and Tam at the market.\nPlay two hours.", state: "running", scope: { user: USER, chat: CHAT, session: "j", turn: p.two.id }, startedBy: GM, started: 1, usage: { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } }) as JobView;
+    const job = (id: string, purpose: string): JobView => ({ id, agent: "director", for: purpose, brief: "Bram and Tam at the market.\nPlay two hours.", state: "running", scope: { user: USER, chat: CHAT, session: "j", turn: p.two.id }, startedBy: GM, started: 1, usage: { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } }) as JobView;
     const text = (await offscreenView(deps(p, { extras: "told" }, [job("j-1", "offscreen"), job("j-2", "index")]), scopeAt(p.now), GM, OFFSCREEN_VIEW)) ?? "";
     expect(text).toContain("#### Somewhere not recorded");
-    expect(text).toContain("- Nell (extra): told in a few lines.");
+    expect(text).toContain("- Nell (extra): told: the Co-writer settles it in a few lines.");
     expect(text).toContain("Nothing is recorded of where they are or since when");
-    expect(text).toContain("#### Off-screen scenes under way");
-    expect(text).toMatch(/- Job j-1 \(running, gm-assistant\), started at message \d+: Bram and Tam at the market\./);
+    expect(text).toContain("#### Tables off stage under way");
+    expect(text).toMatch(/- Job j-1 \(running, director\), started at message \d+: Bram and Tam at the market\./);
     expect(text).not.toContain("j-2");
   });
 
   test("with off-screen life off the view says so and lists nobody; an agent that plays a character is given nothing", async () => {
     const p = await played();
     const off = (await offscreenView(deps(p, { on: false }), scopeAt(p.now), GM, OFFSCREEN_VIEW)) ?? "";
-    expect(off).toContain("Off-screen life is off");
+    expect(off).toContain("Life off stage is off");
     expect(off).not.toContain("Bram");
     expect(await offscreenView(deps(p), scopeAt(p.now), { id: "c-1", definition: "character", plays: "Bram" }, OFFSCREEN_VIEW)).toBeNull();
     expect(await offscreenView(deps(p), scopeAt(p.now), GM, "world:since")).toBeNull();

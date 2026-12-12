@@ -1,0 +1,6 @@
+# Rights for the GM (`4.01.md`, sections 2.5 and 2.6).
+# Inherits `records.world: "yes"` from `_lane.gm/permissions.yml` and baseline rights from `_all/permissions.yml`.
+
+sessions:
+  # Lane head reaches `turn-reads` to look in on any piece of work of the turn.
+  read: "yes"

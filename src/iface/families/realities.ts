@@ -5,6 +5,7 @@
 // reach is `reachable`'s: an agent that plays a character is told only of the realities that character stands in.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import type { EntityId } from "../../shared/ids";
 import { isRecord } from "../../shared/json";
 import { tierBand } from "../../shared/tiers";
@@ -69,6 +70,7 @@ function realityRow(r: Reading, listed: RealityListed): JsonObject {
 const realities = readTool({
   name: "realities",
   family: FAMILY,
+  replay: "safe",
   properties: {},
   required: [],
   example: {},
@@ -136,6 +138,7 @@ const realityOpen: ToolSpec = {
   family: FAMILY,
   tier: "write",
   lane: "engine",
+  right: "records.world",
   properties: { name: TEXT, world: TEXT, from: { type: "object", properties: { reality: TEXT, turn: TEXT } }, scene: YES_NO, ...PROVENANCE_PROPERTIES },
   required: ["name"],
   example: { name: "The Mirror Vale", world: "The Mirror Vale", scene: false, source: { from: "prose", message: "m-0040" } },
@@ -177,6 +180,7 @@ const realityLink: ToolSpec = {
   family: FAMILY,
   tier: "write",
   lane: "engine",
+  right: "records.world",
   properties: { world: TEXT, revision: TEXT, ...PROVENANCE_PROPERTIES },
   required: ["reality", "world"],
   example: { reality: "As it was", world: "The Hollow Vale", source: { from: "prose", message: "m-0044" } },
@@ -234,10 +238,12 @@ const realityLink: ToolSpec = {
 
 // ---------------------------------------------------------------- travel
 
-/** The names `who` gives: one, or a list. */
+/** The names `who` gives: one, or a list (including a JSON list passed as text). */
 function namesOf(said: JsonValue | undefined): string[] {
+  const parsed = readList(said);
+  if (parsed !== undefined) return parsed.filter((s): s is string => typeof s === "string" && s.trim() !== "");
   if (typeof said === "string") return said.trim() === "" ? [] : [said];
-  return Array.isArray(said) ? said.filter((s): s is string => typeof s === "string" && s.trim() !== "") : [];
+  return [];
 }
 
 /** The engine's refusal of an act of travel, as the answer says it: the line named `store_<code>`, the store's own for the same refusal. */

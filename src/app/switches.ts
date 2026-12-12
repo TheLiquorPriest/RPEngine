@@ -94,33 +94,45 @@ export function namedKey(kind: string, name: string): string {
  * by this RPE's files. Where the files were not looked at (`named` null), everything the registry holds is listed.
  */
 export function isNamed(row: Pick<SwitchEntry, "user" | "kind" | "name">, named: NamedNow | null): boolean {
-  return named === null || row.user !== named.user || row.kind === "connection" || named.names.has(namedKey(row.kind, row.name));
+  return named === null || row.user !== named.user || row.kind === "connection" || row.kind === "code-mode" || row.kind === "mcp-sign-in" || named.names.has(namedKey(row.kind, row.name));
+}
+
+/** How two listed rows are kept apart: a server's sign-in origins (`mcp-sign-in`) stand beside the server itself and beside each other. */
+function listedKey(row: Pick<SwitchEntry, "kind" | "name" | "what">): string {
+  return row.kind === "mcp-sign-in" ? `${row.kind}\n${row.name}\n${row.what}` : `${row.kind}\n${row.name}`;
 }
 
 /** Each name's newest definition listed for `user`, by name, those the files name now (every one where `named` is null). */
 export function listSwitches(db: Database, user: string, named: NamedNow | null = null): SwitchEntry[] {
   const newest = new Map<string, SwitchEntry>();
-  for (const row of db.query<SwitchEntry, [string]>("SELECT user, name, kind, what, state, listed, changed FROM switch WHERE user = ? ORDER BY name, listed, rowid").all(user)) newest.set(row.name, row);
+  for (const row of db.query<SwitchEntry, [string]>("SELECT user, name, kind, what, state, listed, changed FROM switch WHERE user = ? ORDER BY name, listed, rowid").all(user)) newest.set(listedKey(row), row);
   return [...newest.values()].filter((row) => isNamed(row, named));
 }
 
 /** Each user's own: every name's newest definition for each user the registry lists a thing for, by user and name, those the files name now (every one where `named` is null). */
 export function listAllSwitches(db: Database, named: NamedNow | null = null): SwitchEntry[] {
   const newest = new Map<string, SwitchEntry>();
-  for (const row of db.query<SwitchEntry, []>("SELECT user, name, kind, what, state, listed, changed FROM switch ORDER BY user, name, listed, rowid").all()) newest.set(JSON.stringify([row.user, row.name]), row);
+  for (const row of db.query<SwitchEntry, []>("SELECT user, name, kind, what, state, listed, changed FROM switch ORDER BY user, name, listed, rowid").all()) newest.set(JSON.stringify([row.user, listedKey(row)]), row);
   return [...newest.values()].filter((row) => isNamed(row, named));
 }
 
 /**
- * The command line's switch: sets the newest definition listed for `user` under `name` on or off and
- * returns it; null when nothing of that name is listed for him (a thing the files no longer name is not listed). For the command line's own
- * connection: on the server's, the guard refuses it.
+ * The command line's switch: sets every current definition listed for `user` under `name` on or off
+ * (a server's `mcp-server` and each of its `mcp-sign-in` origins share one name) and returns the row
+ * that moved (or the newest one); null when nothing of that name is listed for him (a thing the
+ * files no longer name is not listed). For the command line's own connection: on the server's, the
+ * guard refuses it.
  */
 export function setSwitch(db: Database, user: string, name: string, state: "on" | "off", now: number, named: NamedNow | null = null): SwitchEntry | null {
-  const row = db.query<SwitchEntry & { id: number }, [string, string]>("SELECT rowid AS id, user, name, kind, what, state, listed, changed FROM switch WHERE user = ? AND name = ? ORDER BY listed DESC, rowid DESC LIMIT 1").get(user, name);
-  if (row === null || !isNamed(row, named)) return null;
-  db.run("UPDATE switch SET state = ?, changed = ? WHERE rowid = ?", [state, now, row.id]);
-  const { id: _id, ...entry } = row;
+  const newest = new Map<string, SwitchEntry & { id: number }>();
+  for (const row of db.query<SwitchEntry & { id: number }, [string, string]>("SELECT rowid AS id, user, name, kind, what, state, listed, changed FROM switch WHERE user = ? AND name = ? ORDER BY listed, rowid").all(user, name)) {
+    newest.set(listedKey(row), row);
+  }
+  const active = [...newest.values()].filter((row) => isNamed(row, named));
+  if (active.length === 0) return null;
+  for (const row of active) db.run("UPDATE switch SET state = ?, changed = ? WHERE rowid = ?", [state, now, row.id]);
+  const picked = active.findLast((row) => row.state !== state) ?? active.at(-1)!;
+  const { id: _id, ...entry } = picked;
   return { ...entry, state, changed: now };
 }
 

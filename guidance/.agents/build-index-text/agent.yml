@@ -1,0 +1,7 @@
+# What kind of agent build-index-text is: outside the company, in Build's model-jobs lane.
+description: "Writes lore entries for one of the player's worlds from a text the player pasted, in the text's own words, proposed for the player's review. Started from Build as Index this text."
+tier: "none"          # Outside the company, which a profile's tier row selects it by.
+lane: "build"         # In the line of Build's model jobs, which one profile row reaches all five by.
+standing: false       # Started as a Build job of no chat.
+hearsAtWork: false    # Job agent; nobody wakes it mid-work.
+enabled: true

@@ -2,6 +2,7 @@
 // apply is never refused here; it is recorded with a report.
 
 import { isRecord } from "../shared/json";
+import { normalizeSourceKind } from "../shared/moves";
 import { validMarkerBody } from "../engine/events";
 import { FACT_ABOUT } from "./facts";
 import { LANES, PRECISIONS, SOURCES, STANDINGS, STORE_OPS, StoreInputError, type ChangeInput } from "./types";
@@ -19,7 +20,8 @@ export function checkChange(c: ChangeInput, index: number, areas?: Areas): void 
   if (typeof c.op !== "string" || c.op === "") throw new StoreInputError(`${at}: op must name an operation`);
   if (!oneOf(STANDINGS, c.standing)) throw new StoreInputError(`${at}: standing must be one of ${STANDINGS.join(", ")}`);
   if (!oneOf(PRECISIONS, c.precision)) throw new StoreInputError(`${at}: precision must be one of ${PRECISIONS.join(", ")}`);
-  if (!oneOf(SOURCES, c.source)) throw new StoreInputError(`${at}: source must be one of ${SOURCES.join(", ")}, or none`);
+  const source = typeof c.source === "string" ? normalizeSourceKind(c.source) : c.source;
+  if (!oneOf(SOURCES, source)) throw new StoreInputError(`${at}: source must be one of ${SOURCES.join(", ")}, or none`);
   if (!text(c.by) || !text(c.handle) || !text(c.job)) throw new StoreInputError(`${at}: by, handle and job are text`);
   if (JSON.stringify(c.value) === undefined) throw new StoreInputError(`${at}: value is not JSON`);
   if (c.cite !== undefined && c.cite !== null && JSON.stringify(c.cite) === undefined) throw new StoreInputError(`${at}: cite is not JSON`);

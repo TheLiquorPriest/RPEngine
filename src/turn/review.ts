@@ -158,7 +158,9 @@ export function reviewOps(turns: Turns) {
       const word = answerOf(body);
       if (word === null) throw new RouteError(400, "Your word is go, true or false, and with false a reason.");
       const done = await turns.approvals.answer(user, approval, word);
-      return done.ok ? { answered: true, state: "answered" as const } : { answered: false, state: done.why };
+      if (done.ok) return { answered: true, state: "answered" as const };
+      if (done.why === "closed") throw new RouteError(503, "RPE is stopping in order, so the question stays waiting until it starts again.");
+      return { answered: false, state: done.why };
     },
     /** The questions that wait for the user's word now, in whichever chat or talk they were asked, each with the chat and the turn it was asked in (none for work tied to no turn). */
     waiting(user: string) {

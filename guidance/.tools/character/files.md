@@ -7,4 +7,4 @@ Your own place is a folder that is yours alone, and the start of what you are gi
     file_write {"path": "<your own place>journal.md", "op": "append", "text": "The ferryman would not take my coin. Why?\n"}
     file_read {"path": "<your own place>journal.md", "how": "part", "start": 1}
 
-`file_write` takes `op`: write (the whole thing, new or again), append (add to its end), edit (`old`, the words exactly as they stand, and `new`, what replaces them) or delete. Its answer shows what the thing now says, so you need not read it again.
+`file_write` takes `op`: write (the whole thing, new or again), append (add to its end), edit (`old`, the words exactly as they stand, and `new`, what replaces them; or `edits`, several such pairs in one call with no overlap) or delete. Its answer shows what the thing now says, so you need not read it again.

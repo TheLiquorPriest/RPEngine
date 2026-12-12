@@ -91,14 +91,14 @@ describe("the Turn page's sections", () => {
     expect(view(turnAt())).not.toContain("Threads it left open");
   });
 
-  test("the changes stand lane by lane, an ignored engine says so, and a report, an unsourced write and an unapplied one are listed unsettled", () => {
-    const unsourced = change(1, "beat", { source: null });
+  test("the changes stand lane by lane, an ignored engine says so, and a report and an unapplied write are listed unsettled", () => {
+    const reported = change(1, "beat", { source: "improvised", reports: [{ code: "note" }] });
     const unapplied = change(2, "pay", { applied: false, reports: [{ code: "unbalanced" }] });
     const turn: TurnReply = {
       ...turnAt(),
-      changes: [{ lane: "story", changes: [unsourced] }, { lane: "engine", changes: [unapplied] }],
+      changes: [{ lane: "story", changes: [reported] }, { lane: "engine", changes: [unapplied] }],
       unsettled: [
-        { change: unsourced, lane: "story", turn: turnAt().id, about: [], why: ["unsourced"] },
+        { change: reported, lane: "story", turn: turnAt().id, about: [], why: ["reported"] },
         { change: unapplied, lane: "engine", turn: turnAt().id, about: ["entity:wren"], why: ["reported", "not_applied"] },
       ],
       todos: [{ agent: "gm", open: ["settle the purse"] }],
@@ -107,7 +107,7 @@ describe("the Turn page's sections", () => {
     expect(text).toContain("The story lane");
     expect(text).toContain("The engine lane");
     expect(text).toContain("Listed because it carries a report, and was not applied");
-    expect(text).toContain("Listed because it has no source");
+    expect(text).toContain("Listed because it carries a report");
     expect(text).toContain("unbalanced");
     expect(text).toContain("settle the purse");
     expect(view(turnAt())).toContain("nothing changed in the engine");
@@ -191,7 +191,7 @@ describe("who perceived the turn", () => {
 });
 
 describe("a turn that stopped and was gone on with", () => {
-  const halted: HaltedTurn = { turn: "turn-28", message: "msg-0408", cause: "stopped", at: T0, calls: 2, usage: { calls: 2, input: 11_920, cacheRead: 8_192, cacheWrite: 301, output: 64 }, ms: 7_760, shown: "", lead: { definition: "author", connection: "Main", model: "m1" }, points: [], whole: true, tried: null };
+  const halted: HaltedTurn = { turn: "turn-28", message: "msg-0408", cause: "stopped", at: T0, calls: 2, usage: { calls: 2, input: 11_920, cacheRead: 8_192, cacheWrite: 301, output: 64 }, ms: 7_760, shown: "", lead: { definition: "author", connection: "Main", model: "m1" }, points: [], whole: true, parked: false, tried: null };
 
   test("its heading names the message the halted record keeps where its run's record holds none", () => {
     const stopped = earlierTurn("turn-28");

@@ -171,6 +171,7 @@ export const EVERY_TYPE: LedgerEvent[] = [
   { type: "economy.timesheet", data: { job: "job_dev", minutes: 480, days: [0], since: 0 } },
   { type: "economy.commission", data: { job: "job_dev", cents: 5000, since: 0 } },
   { type: "economy.sale", data: { business: "shop", cents: 1000, tax: 60, cogs: 400, takings: 1060, payer: "you", memo: "Ale", category: "drinks" } },
+  { type: "economy.order", data: { id: "ord-1", who: "dev", what: "Lantern oil", due: 1440, cents: 800 } },
   { type: "economy.remit", data: { business: "shop", what: "sales_tax", cents: 60 } },
   { type: "economy.invoice_paid", data: { invoice: "inv", business: "shop", customer: "you", cents: 1000 } },
   { type: "economy.payout", data: { business: "shop", cents: 5000, kind: "draw", party: "dev" } },

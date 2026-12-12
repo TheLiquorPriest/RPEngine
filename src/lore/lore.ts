@@ -23,6 +23,7 @@
 import type { LinesPart } from "../app/guidance";
 import type { ActivatedLore, LoreEntry, LoreHit, LoreKnowing, LoreQuery, LoreSecret } from "rp-harness/contract";
 import { blankWorld } from "../engine/authoring";
+import { leavesOutSecrets } from "../engine/feed";
 import { loreReadable, loreSearch, SEARCH_LIMITS, type SearchLimits, STEM_FROM, tableLeads, wordsOf } from "../engine/lore";
 import { kindIs } from "../engine/scope";
 import { loreGateReader } from "../engine/visibility";
@@ -31,7 +32,8 @@ import { hashJson } from "../shared/hash";
 import type { EntityId } from "../shared/ids";
 import { hasOwn } from "../shared/json";
 import { bookLoreFieldsOf, engineWroteEntry, loreBooksOf, loreIsSecret, loreSourceOf, withoutOldSecrecy } from "../shared/lore";
-import { hasSecretMarks, publicText, unreadableMarks } from "../shared/secret-marks";
+import { hasSecretMarks, publicText, renderSecretMarks, unreadableMarks, wholeEntrySecret } from "../shared/secret-marks";
+import type { NarratorView } from "../shared/narrator-view";
 import type { LoreEntryDef, StepPurpose, WorldDoc } from "../shared/world";
 import type { LoreScope, LoreSettingsFor } from "./chat-settings";
 import { bookEntryId, type EntryNumbers, worldEntryId } from "./ids";
@@ -413,6 +415,25 @@ export class Lore {
   }
 
   /**
+   * Reads entries under the chat's narrator secret rules (`secrets.narrator.knowledge`,
+   * `secrets.narrator.secrets`, patch 4.01 task 4.59 (f)) for any writer of the telling — the
+   * narrator, or the Author or a played character/ensemble when writing the reply.
+   */
+  readAsNarrator(at: LoreAt, ids: readonly string[], view: NarratorView, plays?: string): Promise<LoreEntry[]> {
+    if (!leavesOutSecrets(view)) return plays === undefined ? this.read(at, ids) : this.readAs(at, plays, ids);
+    return this.entries(at, ids, plays, view);
+  }
+
+  /**
+   * Searches lore under the chat's narrator secret rules (`4.59 (f)`), filtering hidden entries and
+   * secrets BEFORE ranking and semantic search so nothing hidden leaks through hits or snippets.
+   */
+  searchAsNarrator(at: LoreAt, query: LoreQuery, view: NarratorView, plays?: string): Promise<LoreHit[]> {
+    if (!leavesOutSecrets(view)) return plays === undefined ? this.search(at, query) : this.searchAs(at, plays, query);
+    return this.find(at, query, plays, view);
+  }
+
+  /**
    * The world's person a reader plays, by `plays` as the agent was started, found as the cast finds a
    * secret's holder: the person of the chat's world it names by id or by name; else the one named as
    * the cast's character it names is (`LoreWorlds.castName`). Null when it names no one there, or several.
@@ -488,14 +509,81 @@ export class Lore {
     return text === "" ? null : text;
   }
 
-  private async entries(at: LoreAt, ids: readonly string[], plays?: string): Promise<LoreEntry[]> {
+  /**
+   * Filters a book entry's text for a writer of the telling when `leavesOutSecrets(view)` is true:
+   * - `knowledge === "pov"`: only what `world.pov` (and `asBookReads` when a played character writes) may read;
+   * - `knowledge === "scene"` with `secrets === "omit"`: public text stands, while whole-entry secrets,
+   *   inline secret marks, and legacy secret entries kept from `world.pov` are omitted (intersected with `asBookReads`).
+   * Fails closed when the chat has no world: strips all secret marks and omits whole-entry/legacy secrets.
+   */
+  private narratorBookText(row: LoreBookEntry, view: NarratorView, povBookReads: CharacterReads | null, asBookReads: CharacterReads | null): string | null {
+    const whole = wholeEntrySecret(row.content);
+    const hasMarks = hasSecretMarks(row.content) || unreadableMarks(row.content).length > 0;
+    const own = bookLoreFieldsOf(row.extensions);
+    const legacySecret = !hasMarks && own !== null && loreIsSecret(own);
+    if (povBookReads === null) {
+      if (whole !== null || legacySecret) return null;
+      const pub = publicText(row.content).trim();
+      return pub === "" ? null : pub;
+    }
+    if (whole !== null) {
+      if (povBookReads.bookText(row) === null) return null;
+      if (asBookReads !== null && asBookReads.bookText(row) === null) return null;
+      return whole.text;
+    }
+    if (view.knowledge === "pov") {
+      if (asBookReads === null) return povBookReads.bookText(row);
+      if (!hasMarks) return povBookReads.bookText(row) !== null ? asBookReads.bookText(row) : null;
+      const kept = new Map<number, string>();
+      renderSecretMarks(row.content, (mark, n) => {
+        if (povBookReads.readableMark(row, n) && asBookReads.readableMark(row, n)) kept.set(n, mark.text);
+        return "";
+      });
+      if (povBookReads.readableOwn(row) && asBookReads.readableOwn(row)) {
+        const rendered = renderSecretMarks(row.content, (_m, n) => kept.get(n) ?? "");
+        return rendered.trim() === "" ? null : rendered;
+      }
+      return kept.size === 0 ? null : [...kept.values()].join("\n\n");
+    }
+    // `knowledge === "scene"` and `secrets === "omit"`: public text stands; secrets kept from `world.pov` are omitted.
+    if (hasMarks) {
+      const kept = new Map<number, string>();
+      renderSecretMarks(row.content, (mark, n) => {
+        if (povBookReads.readableMark(row, n) && (asBookReads === null || asBookReads.readableMark(row, n))) kept.set(n, mark.text);
+        return "";
+      });
+      const ownAllowed = asBookReads === null || asBookReads.readableOwn(row);
+      if (ownAllowed) {
+        const rendered = renderSecretMarks(row.content, (_m, n) => kept.get(n) ?? "");
+        return rendered.trim() === "" ? null : rendered;
+      }
+      return kept.size === 0 ? null : [...kept.values()].join("\n\n");
+    }
+    if (legacySecret) {
+      if (povBookReads.bookText(row) === null) return null;
+      return asBookReads === null ? povBookReads.bookText(row) : asBookReads.bookText(row);
+    }
+    return asBookReads === null ? publicText(row.content) : asBookReads.bookText(row);
+  }
+
+  /** Whether a world lore entry is readable by a telling writer under `view` (with `leavesOutSecrets(view)` true). */
+  private narratorWorldReadable(key: string, entry: LoreEntryDef, view: NarratorView, povReads: CharacterReads | null, asReads: CharacterReads | null): boolean {
+    if (asReads !== null && !asReads.readable(key, entry)) return false;
+    if (view.knowledge === "pov") return povReads !== null && povReads.readable(key, entry);
+    if (loreIsSecret(entry)) return povReads !== null && povReads.readable(key, entry);
+    return true;
+  }
+
+  private async entries(at: LoreAt, ids: readonly string[], plays?: string, narrator?: NarratorView): Promise<LoreEntry[]> {
     const s = await this.settingsOf(at);
     const refs = await Promise.all(ids.map((id) => this.numbers.refOf(at.user, id)));
     // The book entries a reader names are the ones bound to a character or attached for it: read as it may know them, switched off or not.
     const named = new Set(refs.flatMap((ref) => (ref?.kind === "book" ? [this.numbers.entry(at.user, ref.n)] : [])).filter((id): id is string => id !== null));
-    const world = plays !== undefined || refs.some((ref) => ref !== null) ? this.worlds.at(at.user, at.chat, at.turn) : null;
+    const omitSecrets = narrator !== undefined && leavesOutSecrets(narrator);
+    const world = plays !== undefined || omitSecrets || refs.some((ref) => ref !== null) ? this.worlds.at(at.user, at.chat, at.turn) : null;
     const as = plays === undefined || world === null ? undefined : this.personIn(at, world, plays)?.id;
     if (plays !== undefined && as === undefined) return [];
+    const pov = world?.world.pov ?? null;
     const open = world === null ? null : loreGateReader(world.registry, world.world, world.state);
     // A book entry is read only from a book the chat reads, as its search reads them: the chat's books are read once a call, each with
     // its entries (as the host holds them while the book stands), and an entry is found among them by its id.
@@ -504,7 +592,9 @@ export class Lore {
     // What a character reads: the world's own entries as it may know them, and its books' as lore.
     let holders: HoldersAt | null | undefined;
     let reads: CharacterReads | undefined;
+    let povReads: CharacterReads | null | undefined;
     let bookReads: Promise<CharacterReads> | undefined;
+    let povBookReads: Promise<CharacterReads> | undefined;
     // What the lead reads of a book entry's secrets: how a secret is worded in a text.
     let words: SecretWords | undefined;
     const out: LoreEntry[] = [];
@@ -515,7 +605,12 @@ export class Lore {
         const key = world !== null && numbered?.world === world.world.id ? numbered.key : null;
         const entry = world !== null && key !== null && hasOwn(world.world.lore, key) ? world.world.lore[key] : undefined;
         if (world === null || open === null || key === null || entry === undefined || isCopy(entry)) continue;
-        if (as === undefined) {
+        if (omitSecrets && narrator !== undefined) {
+          holders ??= new HoldersAt(world);
+          if (povReads === undefined) povReads = pov === null ? null : new CharacterReads(world, world.world, pov, holders);
+          if (as !== undefined && reads === undefined) reads = new CharacterReads(world, world.world, as, holders);
+          if (this.narratorWorldReadable(key, entry, narrator, povReads, reads ?? null)) out.push(worldEntry(world, ref.n, key, entry));
+        } else if (as === undefined) {
           people ??= peopleOf(world);
           out.push(worldEntry(world, ref.n, key, entry, knowingOf(world, entry, open, people)));
         } else {
@@ -533,6 +628,24 @@ export class Lore {
         const row = id === null ? undefined : chat.rows.get(id);
         const book = row === undefined ? undefined : chat.books.get(row.book);
         if (row === undefined || book === undefined) continue;
+        if (omitSecrets && narrator !== undefined) {
+          let resolvedPovBooks: CharacterReads | null = null;
+          let resolvedAsBooks: CharacterReads | null = null;
+          if (world !== null) {
+            holders ??= new HoldersAt(world);
+            if (pov !== null) {
+              povBookReads ??= this.bookReads(at, world, s, pov, holders, undefined, named);
+              resolvedPovBooks = await povBookReads;
+            }
+            if (as !== undefined) {
+              bookReads ??= this.bookReads(at, world, s, as, holders, undefined, named);
+              resolvedAsBooks = await bookReads;
+            }
+          }
+          const text = this.narratorBookText(row, narrator, resolvedPovBooks, resolvedAsBooks);
+          if (text !== null) out.push(bookEntry(ref.n, row, book, bookTitle(row, s.lore.titleWords, text), { text, secrets: [] }));
+          continue;
+        }
         if (as !== undefined) {
           if (world === null) continue;
           holders ??= new HoldersAt(world);
@@ -551,32 +664,49 @@ export class Lore {
     return out;
   }
 
-  private async find(at: LoreAt, query: LoreQuery, plays?: string): Promise<LoreHit[]> {
+  private async find(at: LoreAt, query: LoreQuery, plays?: string, narrator?: NarratorView): Promise<LoreHit[]> {
     const s = await this.settingsOf(at);
     const limit = Math.max(0, Math.floor(query.limit ?? s.lore.searchLimit));
     const world = this.worlds.at(at.user, at.chat, at.turn);
     const as = plays === undefined || world === null ? undefined : this.personIn(at, world, plays)?.id;
     if (limit === 0 || (plays !== undefined && as === undefined)) return [];
+    const omitSecrets = narrator !== undefined && leavesOutSecrets(narrator);
+    const pov = world?.world.pov ?? null;
     const asked = (source: string): boolean => query.sources === undefined || query.sources.includes(source);
     const lore: Record<string, LoreEntryDef> = {};
     const found = new Map<string, Found>();
     // A character reads the world's entries as it may know them, with the secrets the story made it a holder of, and its books' as lore.
-    const holders = as === undefined || world === null ? null : new HoldersAt(world);
+    const holders = (as === undefined && !omitSecrets) || world === null ? null : new HoldersAt(world);
     const reads = as === undefined || world === null || holders === null ? null : new CharacterReads(world, world.world, as, holders);
+    const povReads = !omitSecrets || pov === null || world === null || holders === null ? null : new CharacterReads(world, world.world, pov, holders);
     const gathered = await this.gather(at, world, asked, s, query.text);
     // Where the index found the books' entries, a character reads them as lore among those alone.
     const rows = this.books.found === undefined ? undefined : gathered.flatMap((g) => (g.kind === "book" ? [g.row] : []));
     const bookReads = as === undefined || world === null || holders === null ? null : await this.bookReads(at, world, s, as, holders, rows);
+    const povBookReads = !omitSecrets || pov === null || world === null || holders === null ? null : await this.bookReads(at, world, s, pov, holders, rows);
     for (const g of gathered) {
       if (g.kind === "world") {
+        if (omitSecrets && narrator !== undefined) {
+          if (!this.narratorWorldReadable(g.key, g.entry, narrator, povReads, reads)) continue;
+          const entry = povReads !== null && narrator.knowledge === "pov" ? povReads.view(g.key, g.entry) : reads !== null ? reads.view(g.key, g.entry) : g.entry;
+          const cleaned: LoreEntryDef = { ...entry, content: g.text, secret: false };
+          lore[g.key] = cleaned;
+          found.set(g.key, { kind: "world", key: g.key, source: g.source, title: g.title, text: g.text });
+          continue;
+        }
         const entry = reads === null ? g.entry : reads.view(g.key, g.entry);
         lore[g.key] = g.text === g.entry.content ? entry : { ...entry, content: g.text };
         found.set(g.key, { kind: "world", key: g.key, source: g.source, title: g.title, text: g.text });
       } else {
-        // What the reader may read of it: all that anyone may, or, for a character, as it reads it (none where it may know none of it).
-        const text = bookReads === null ? g.text : bookReads.bookText(g.row);
+        // What the reader may read of it: all that anyone may, or, for a character / telling writer, as it reads it.
+        const text =
+          omitSecrets && narrator !== undefined
+            ? this.narratorBookText(g.row, narrator, povBookReads, bookReads)
+            : bookReads === null
+              ? g.text
+              : bookReads.bookText(g.row);
         if (text === null) continue;
-        const title = bookReads === null ? g.title : bookTitle(g.row, s.lore.titleWords, text);
+        const title = omitSecrets || bookReads !== null ? bookTitle(g.row, s.lore.titleWords, text) : g.title;
         // Today's id of a book entry read as lore (`backend/book-lore.ts:42`): the world's lookup table may lead a term to one by it.
         const key = `book:${g.book.id}/${g.row.id}`;
         lore[key] = searchDef(key, g.row, title, text);
@@ -585,7 +715,8 @@ export class Lore {
     }
     const base = world ?? this.noWorld();
     // No snippet is cut by the search itself: none costs a token, as today's lore tools ask (`backend/agents/tools/lore.ts:361-362`).
-    const { hits } = loreSearch({ reg: base.registry, world: { ...base.world, lore }, state: base.state, tokens: () => 0 }, { query: query.text, purpose: as === undefined ? "gm" : AS_CHARACTER, ...(as === undefined ? {} : { as }), tokenBudget: 0, limit, limits: s.limits });
+    const searchPurpose = as === undefined || omitSecrets ? ("gm" as const) : AS_CHARACTER;
+    const { hits } = loreSearch({ reg: base.registry, world: { ...base.world, lore }, state: base.state, tokens: () => 0 }, { query: query.text, purpose: searchPurpose, ...(searchPurpose === AS_CHARACTER && as !== undefined ? { as } : {}), tokenBudget: 0, limit, limits: s.limits });
     const hit = hits.flatMap((h) => found.get(h.id) ?? []);
     const numbers = await this.numbers.of(at.user, hit.flatMap((f) => (f.kind === "book" ? [f.entry] : [])));
     const worldNumbers = world === null ? new Map<string, number>() : await this.numbers.ofWorld(at.user, world.world.id, hit.flatMap((f) => (f.kind === "world" ? [f.key] : [])));
@@ -595,21 +726,21 @@ export class Lore {
       const id = n === undefined ? null : f.kind === "book" ? bookEntryId(n) : worldEntryId(n);
       return id === null ? [] : [{ id, source: f.source, title: f.title, snippet: snippetOf(f.text, words, s.lore.snippetChars) || f.title, how: "words" }];
     });
-    return [...byWords, ...(await this.byMeaning(at, query, plays, s, limit, byWords))];
+    return [...byWords, ...(await this.byMeaning(at, query, plays, s, limit, byWords, narrator))];
   }
 
   /**
    * The entries a search by meaning finds beyond those the words found, each marked `meaning`, within the search's limit (plan §9.4, §10.5): asked
    * of `LoreOptions.meaning`, which answers nothing while no embedding connection is set, so with none every hit is by words and nothing calls out.
-   * What a character may not know is left out as in a read: each entry is read as that character reads it.
+   * What a character or telling writer may not know is left out as in a read: each entry is read under the same rules.
    */
-  private async byMeaning(at: LoreAt, query: LoreQuery, plays: string | undefined, s: Chosen, limit: number, words: readonly LoreHit[]): Promise<LoreHit[]> {
+  private async byMeaning(at: LoreAt, query: LoreQuery, plays: string | undefined, s: Chosen, limit: number, words: readonly LoreHit[], narrator?: NarratorView): Promise<LoreHit[]> {
     const room = limit - words.length;
     if (this.meaning === undefined || room <= 0) return [];
     const near = await this.meaning.find(at, query.text, limit);
     if (near === null) return [];
     const taken = new Set(words.map((h) => h.id));
-    const read = await this.entries(at, near.filter((id) => !taken.has(id)), plays);
+    const read = await this.entries(at, near.filter((id) => !taken.has(id)), plays, narrator);
     return read
       .filter((e) => query.sources === undefined || query.sources.includes(e.source))
       .slice(0, room)

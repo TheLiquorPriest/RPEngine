@@ -29,7 +29,13 @@ export interface JobRun {
   user: UserId;
   world: WorldId;
   input: JsonObject;
-  /** Aborted by a cancel: the runner stops where it is and answers nothing. */
+  /** The result stored from before a restart when this run reattaches, else null. */
+  partial?: JobResult | null;
+  /** The harness job id persisted from before a restart when this run reattaches, else null. */
+  harnessJob?: string | null;
+  /** Persists the harness job id on `build_job` so a restart can reattach to it. */
+  keepHarnessJob?(id: string): Promise<void>;
+  /** Aborted by a cancel (`"cancel"`) or a stop (`"stop"`): the runner stops where it is and answers nothing. */
   signal: AbortSignal;
   /** Tells how far it is (0..1), with the result so far where a restart should keep it, and a message. */
   report(progress: number, partial?: JobResult, message?: string): void;
@@ -37,6 +43,8 @@ export interface JobRun {
 
 /** One kind of job: what its input is kept as, and its work. */
 export interface JobRunner {
+  /** Whether a restart reattaches running jobs of this kind to their harness job rather than marking them interrupted. */
+  resumeOnRestart?: boolean;
   /** The input as it is kept and run: only what the kind reads, each value cut to its limit; a request the kind cannot take is refused with a `JobError`. */
   bound(input: JsonObject, limits: JobLimits): JsonObject;
   /** The work. Its answer is the job's result, and its message (a note on what was left out) is kept beside it; a throw fails the job with its words. */
@@ -64,9 +72,10 @@ interface Row {
   input: string;
   result: string | null;
   at: number;
+  rph_job: string | null;
 }
 
-const COLUMNS = "id, kind, world, status, progress, message, input, result, at";
+const COLUMNS = "id, kind, world, status, progress, message, input, result, at, rph_job";
 
 function summaryOf(row: Row): JobSummary {
   return {
@@ -100,6 +109,17 @@ export class JobHome {
     this.now = deps.now ?? Date.now;
   }
 
+  /** Reattaches running jobs whose kind supports `resumeOnRestart` and kept a harness job id before the restart. */
+  takeUp(): Promise<void> {
+    const stale = (this.deps.db.query(`SELECT user, ${COLUMNS} FROM build_job WHERE status = 'running'`).all() as (Row & { user: string })[]).filter((row) => !this.running.has(row.id));
+    for (const row of stale) {
+      const runner = this.deps.runners[row.kind as JobKind];
+      if (runner?.resumeOnRestart !== true || row.rph_job === null) continue;
+      this.#launch(row.user, row.id, row.kind as JobKind, row.world, JSON.parse(row.input) as JsonObject, row.result === null ? null : (JSON.parse(row.result) as JobResult), row.rph_job, runner);
+    }
+    return Promise.resolve();
+  }
+
   /** Reads every job stored as running, which this process does not run, as interrupted (the extension stopped while it ran). */
   interruptStale(): Promise<void> {
     return this.deps.writes.run((db) => {
@@ -123,17 +143,34 @@ export class JobHome {
     if (live >= limits.running) throw new JobError("unavailable", `at most ${limits.running} jobs run at once (Settings: build.jobs.atOnce); wait for one to finish or cancel it`);
     const bounded = runner.bound(input, limits);
     const id = `job${this.now().toString(36)}${(++this.seq).toString(36)}`;
+    await this.deps.writes.run((db) => db.query("INSERT INTO build_job (user, id, kind, world, status, progress, input, at) VALUES (?, ?, ?, ?, 'running', 0, ?, ?)").run(user, id, kind, world, JSON.stringify(bounded), this.now()), "a job started");
+    this.#launch(user, id, kind, world, bounded, null, null, runner);
+    await this.told(user, id);
+    return id;
+  }
+
+  #launch(user: UserId, id: string, kind: JobKind, world: WorldId, bounded: JsonObject, partial: JobResult | null, harnessJob: string | null, runner: JobRunner): void {
     const controller = new AbortController();
     this.running.set(id, controller);
-    await this.deps.writes.run((db) => db.query("INSERT INTO build_job (user, id, kind, world, status, progress, input, at) VALUES (?, ?, ?, ?, 'running', 0, ?, ?)").run(user, id, kind, world, JSON.stringify(bounded), this.now()), "a job started");
-    await this.told(user, id);
     const job: JobRun = {
       id,
       user,
       world,
       input: bounded,
+      partial,
+      harnessJob,
+      keepHarnessJob: async (rphJob) => {
+        await this.deps.writes.run(
+          (db) => db.query("UPDATE build_job SET rph_job = ? WHERE user = ? AND id = ? AND status = 'running'").run(rphJob, user, id),
+          "keeping a model job's harness job id",
+        );
+      },
       signal: controller.signal,
-      report: (progress, partial, message) => void this.change(user, id, { status: "running", progress: Math.max(0, Math.min(1, progress)), ...(partial === undefined ? {} : { result: partial }), ...(message === undefined ? {} : { message }) }),
+      report: (progress, nextPartial, message) => {
+        if (!controller.signal.aborted) {
+          void this.change(user, id, { status: "running", progress: Math.max(0, Math.min(1, progress)), ...(nextPartial === undefined ? {} : { result: nextPartial }), ...(message === undefined ? {} : { message }) });
+        }
+      },
     };
     const work = runner
       .run(job)
@@ -154,7 +191,6 @@ export class JobHome {
         this.work.delete(work);
       });
     this.work.add(work);
-    return id;
   }
 
   /** Cancels the user's own running job; another user's job id is unknown to them. */
@@ -162,7 +198,7 @@ export class JobHome {
     const found = this.deps.db.query("SELECT status FROM build_job WHERE user = ? AND id = ?").get(user, id) as { status: string } | null;
     if (!found) throw new JobError("not_found", "no such job");
     if (found.status !== "running") throw new JobError("bad_request", "the job has ended already");
-    this.running.get(id)?.abort();
+    this.running.get(id)?.abort("cancel");
     await this.change(user, id, { status: "cancelled", progress: 1 });
   }
 
@@ -179,9 +215,9 @@ export class JobHome {
     while (this.work.size > 0) await Promise.all([...this.work]);
   }
 
-  /** Cancels what runs here, at close. */
+  /** Aborts what runs here at close so process shutdown does not cancel recoverable harness jobs. */
   stop(): void {
-    for (const controller of this.running.values()) controller.abort();
+    for (const controller of this.running.values()) controller.abort("stop");
   }
 
   /**

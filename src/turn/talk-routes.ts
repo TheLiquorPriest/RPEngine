@@ -5,7 +5,7 @@
 // there. The work is RPH's (`harness.talk`, `harness.talks`); what RPE keeps of it is `talk.ts`'s.
 
 import type { RunScope, TalkEntry, TalkView } from "rp-harness/contract";
-import { type Infer, route, RouteError, shape } from "../app";
+import { type Exactly, type Holds, type Infer, type Mutually, route, RouteError, shape } from "../app";
 import { agentRef } from "../app/live";
 import type { Turns } from "./lane";
 import { undoAnswer, undoReply } from "./review";
@@ -31,13 +31,15 @@ const wordedShape = shape.named(
 
 const entryShape = shape.named(
   "TalkEntryShown",
-  "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words.",
+  "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first; `tooLarge` where its size exceeded the window's remaining room), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words.",
   shape.union(
-    shape.object({ kind: shape.literal("user"), id: T, at: N, text: T, steer: opt(shape.literal(true)), followUp: opt(shape.literal(true)), unanswered: opt(shape.literal(true)) }),
+    shape.object({ kind: shape.literal("user"), id: T, at: N, text: T, steer: opt(shape.literal(true)), followUp: opt(shape.literal(true)), unanswered: opt(shape.literal(true)), tooLarge: opt(shape.object({ size: N, room: N })) }),
     shape.object({ kind: shape.literal("agent"), id: T, at: N, agent: agentRef, text: T, thinking: opt(T), error: opt(shape.literal(true)) }),
     shape.object({ kind: shape.literal("tool"), id: T, at: N, agent: agentRef, call: T, tool: T, arguments: shape.json(), answer: T, error: opt(shape.literal(true)), changes: shape.list(N), undone: shape.list(N), worded: shape.list(wordedShape) }),
   ),
 );
+type UserTalkEntryMirrored = Holds<Mutually<Extract<Infer<typeof entryShape>, { kind: "user" }>, Extract<TalkEntry, { kind: "user" }>>>;
+type AgentTalkEntryMirrored = Holds<Mutually<Extract<Infer<typeof entryShape>, { kind: "agent" }>, Extract<TalkEntry, { kind: "agent" }>>>;
 
 const talkReply = shape.named("TalkReply", "A thread as it stands.", shape.object({ talk: talkShape }));
 const talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable(T) }));

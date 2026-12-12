@@ -8,4 +8,4 @@ at: turn-start
 repeat: once per turn
 ---
 Your last turn's reply went out with no intent record written before it.
-See `TURN.md`, "Intent first".
+See `TURN.md`, part 1.

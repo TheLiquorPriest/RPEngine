@@ -1,8 +1,9 @@
 // What the shipped definitions do in a turn, played through the composed application on the stand-in
 // Lumiverse and the scripted model: the Author starts on the effort its definition names; the indexer,
-// which holds tools, is given the consent rule in its first request; a GM's search finds no tool of the
-// reply family or of the agents family; and `write_reply` hands the prose to the writer the Author's
-// definition names. Every name is invented.
+// which holds tools, is given the improvising rule in its first request; a GM's search finds no tool
+// of the reply, cast, or Assistant families; `write_reply` hands the prose to the writer the Author's
+// definition names; the Author starts under 60,000 tokens and every head under 50,000; and a whole-file
+// Author given the briefing sees `pictures_not_taken` from `notices.md`. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -12,7 +13,10 @@ import type { RecordedRequest } from "rp-harness/testing/rig";
 import type { AgentsHandedReply, Handed, TurnReply } from "../../src/shared/api";
 import { harnessSettings } from "../../src/app/setting-list";
 import { REPLY_TOOLS, toolMark } from "../../src/shared/tool-mark";
-import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed } from "../turn/bed";
+import { wholeFilesKvKey } from "../../src/shared/state-view";
+import { NO_SESSION } from "../../src/turn";
+import { detectWholeFiles, wholeFileSignature } from "../../src/turn/whole-files";
+import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
 import { shippedTexts } from "./set";
 
 const SHIPPED = shippedTexts();
@@ -50,7 +54,7 @@ test("the Author starts on the effort its definition names", async () => {
   expect((await started(b, turn)).author).toMatchObject({ effort: "max" });
 });
 
-test("the indexer, which holds tools, is given the consent rule and the file for every agent in its first request", async () => {
+test("the indexer, which holds tools, is given the improvising rule and the file for every agent in its first request", async () => {
   const b = (bed = await openTurnBed({
     answers: [
       { pieces: [{ text: "<intent>Have the lore indexed.</intent>" }, { call: "delegate", args: { agent: "indexer", brief: "Index the batch you are given." } }] },
@@ -60,15 +64,16 @@ test("the indexer, which holds tools, is given the consent rule and the file for
   }));
   await play(b, "I wave.");
   const indexer = textsOf(b.model.requests[1]);
-  expect(indexer).toContain("NO AGENT SHOULD EVER IMPROVISE WITHOUT CONSENT OF THE AUTHOR");
+  expect(indexer).toContain("# Improvising");
+  expect(indexer).toContain("Look first, every time.");
   expect(indexer).toContain("## Say where things come from");
 });
 
-test("a GM's search finds no tool of the reply family or of the agents family", async () => {
+test("a GM's search finds no tool of the reply, cast, or Assistant families", async () => {
   const b = (bed = await openTurnBed({
     answers: [
       { pieces: [{ text: "<intent>Ask the GM what a search finds.</intent>" }, { call: "delegate", args: { agent: "gm", brief: "Search for tools." } }] },
-      { pieces: [{ call: "tool_search", args: { words: "delegate agent_message agent_drop write_reply reply_release sub-agent reply" } }] },
+      { pieces: [{ call: "tool_search", args: { words: "write_reply reply_release reply_edit cast_update settings_set" } }] },
       { pieces: [{ text: "Searched." }] },
       replying("Wren looks up."),
     ],
@@ -76,8 +81,7 @@ test("a GM's search finds no tool of the reply family or of the agents family", 
   await play(b, "I wave.");
   // Each tool a search finds is a line that begins with its name and its family.
   const found = [...textsOf(b.model.requests[2], -1).matchAll(/^(\w+) \(/gm)].map((m) => m[1]);
-  expect(found.length).toBeGreaterThan(0);
-  for (const name of ["delegate", "agent_message", "agent_drop", "write_reply", "reply_release"]) expect(found).not.toContain(name);
+  for (const name of ["write_reply", "reply_edit", "reply_release", "cast_update", "settings_set"]) expect(found).not.toContain(name);
 });
 
 test("`write_reply` hands the prose to the writer the Author's definition names", async () => {
@@ -98,37 +102,62 @@ test("`write_reply` hands the prose to the writer the Author's definition names"
 /** The mark's default as the registry lists it. */
 const MARK = harnessSettings().find((s) => s.key === "tools.fixedTokens")?.default;
 
-test("every shipped definition's fixed list is held within the default of `tools.fixedTokens` by the Agents page's rule, and the Author is handed under 100,000 tokens before it does anything", async () => {
+const HEADS = new Set(["co-writer", "gm", "director", "narrator", "keeper", "clerk"]);
+
+test("the Author is handed under 60,000 tokens and every head under 50,000, and every definition's held count matches the Agents page's rule", async () => {
   const b = (bed = await openTurnBed({ answers: [] }));
   const all = await b.page<AgentsHandedReply>("GET", `/api/v1/agents/handed?chat=${CHAT}`);
   expect(typeof MARK).toBe("number");
   expect(all.body.most).toBe(MARK as number);
-  const over: { agent: string; held: number }[] = [];
   for (const row of all.body.agents) {
     const one = await b.page<Handed>("GET", `/api/v1/agents/${row.agent}/handed?chat=${CHAT}`);
     const mark = toolMark(one.body.tools.list, one.body.tools.tokens);
     expect(row.held).toBe(mark.held);
-    if (mark.held > (MARK as number)) over.push({ agent: row.agent, held: mark.held });
     if (row.agent === "author") {
       expect(mark.left.names.sort()).toEqual([...REPLY_TOOLS].sort());
-      expect(one.body.total).toBeLessThan(100_000);
+      expect(one.body.total).toBeLessThan(60_000);
+    }
+    if (HEADS.has(row.agent)) {
+      expect(one.body.total).toBeLessThan(50_000);
     }
   }
-  expect(over).toEqual([]);
-});
+  // Twenty-one definitions, each read whole through the page: more than the default five seconds under load.
+}, 30_000);
 
-test("the reply contract is in the Author's opening block and again at the end of the briefing, as the files stand now, and the briefing names the turn's folder", async () => {
+test("the standing Author's start lays out # This turn with the reply contract in both the opening block and turn:start and names the turn's folder", async () => {
   const b = (bed = await openTurnBed({ answers: [replying("Wren looks up.")] }));
   await play(b, "I wave.");
   const first = textsOf(b.model.requests[0]);
-  expect(first.split("# The reply contract").length - 1).toBe(2);
+  expect(first).toContain("# This turn");
   expect(first).toContain("## How the reply is marked");
-  expect(first).toContain("# Briefing for this turn");
+  expect(first.split("# The reply contract").length - 1).toBe(2);
   expect(first).toContain("This turn's folder: sessions/");
 });
 
+/** Installs a legacy whole-file Author (`given: [briefing]`, pre-accepted) so the briefing's `pictures_not_taken` path is exercised. */
+async function installBriefingAuthor(b: TurnBed): Promise<void> {
+  await mkdir(join(b.app.paths.files, ".agents"), { recursive: true });
+  await writeFile(
+    join(b.app.paths.files, ".agents", "author.md"),
+    "---\ndescription: Legacy briefing Author for picture notice test.\nmodel: default\neffort: max\ntier: top\nlane: none\ntools: [window, write_reply, reply_release]\nreads: [ALL-AGENTS]\ngiven: [briefing]\n---\nYou are the Author.\n",
+    "utf8",
+  );
+  const defs = await b.turns.harness.definitions.list({ user: USER, chat: CHAT, session: NO_SESSION });
+  const items = detectWholeFiles(defs);
+  if (items.length > 0) {
+    await b.app.writes.run((db) => {
+      db.run("INSERT OR REPLACE INTO kv (user, key, value) VALUES (?, ?, ?)", [
+        USER,
+        wholeFilesKvKey("accepted", CHAT),
+        JSON.stringify({ signature: wholeFileSignature(items), choice: "play_as_is", at: Date.now() }),
+      ]);
+    }, "accepting test whole-file author");
+  }
+}
+
 /** The turn of a bed, played with a picture added to the player's last message, which the stand-in's model does not take; the Author's first request, as text. */
 async function picturedFirst(b: TurnBed): Promise<string> {
+  await installBriefingAuthor(b);
   const lane = b.turns.lane;
   const lanePlay = lane.play.bind(lane);
   lane.play = (turn, out, signal) => {

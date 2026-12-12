@@ -15,4 +15,4 @@ arguments:
   "more.time": "Seconds."
   "more.askAt": "The tokens at which it is held and the user is asked whether to go on."
 ---
-Resumes a job a restart interrupted, or one that failed or was cancelled, as the Jobs page's Resume does, from its own session, with what it had done and spent; on another connection, model or effort, or from an earlier point, where the arguments say. It spends tokens on the user's account, so ask the user first.
+Resumes a job a restart interrupted, or one that failed or was canceled, as the Jobs page's Resume does, from its own session, with what it had done and spent; on another connection, model or effort, or from an earlier point, where the arguments say. It spends tokens on the user's account, so ask the user first.

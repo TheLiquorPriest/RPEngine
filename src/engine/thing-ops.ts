@@ -433,7 +433,7 @@ function makeVehicle(w: Working, op: Extract<ItemOp, { do: "make" }>, vehicleCla
   const same = name === "" || place === null ? [] : findThings(ctx, name, { actor: viewer, viewer, scope: "all" }).filter((c) => c.full && sizeOf(ctx, c.id).size === "vehicle" && placeOfEntity(ctx.state, c.id) === place);
   const seen = same.find((c) => !c.secret);
   if (seen && !advising) return { ...reject("exists", say("why_id_is_already_there", { id: labelOf(ctx, seen.id) })), exists: seen.id };
-  if (advising && same.length > 0) advice.push({ code: "same_name", values: { name, same: same.map((c) => ref(ctx, c.id)).join(", ") } });
+  if (advising && same.length > 0) advice.push({ code: "same_name", values: { name, same: same.map((c) => ref(ctx, c.id)).join(", "), existing: same[0]!.id } });
   const fields: JsonObject = { made: { by: opts.by, ...(at !== undefined ? { at } : {}) } as unknown as JsonValue };
   const description = op.description?.trim() ?? "";
   if (description !== "") fields.description = description;
@@ -472,7 +472,7 @@ function make(w: Working, op: Extract<ItemOp, { do: "make" }>, opts: ItemOpOptio
   const seen = found.find((c) => !c.secret);
   if (seen && !advising) return { ...reject("exists", say("why_id_is_already_there", { id: labelOf(ctx, seen.id) })), exists: seen.id };
   const advice: Advice[] = [];
-  if (advising && found.length > 0) advice.push({ code: "same_name", values: { name, same: found.map((c) => ref(ctx, c.id)).join(", ") } });
+  if (advising && found.length > 0) advice.push({ code: "same_name", values: { name, same: found.map((c) => ref(ctx, c.id)).join(", "), existing: found[0]!.id } });
   // A type is the caller's to give: none is read from the words of a name.
   const row = op.type !== undefined ? typeRowOf(ctx, { catalog: op.type }) : null;
   if (op.type !== undefined && !row) return reject("missing_type", say("why_no_type_type_in_the_catalogs", { type: op.type }));
@@ -647,9 +647,46 @@ function merge(w: Working, op: Extract<ItemOp, { do: "merge" }>, opts: ItemOpOpt
   if (!drop || !keep) return reject("missing_entity", say("why_no_thing_thing", { thing: labelOf(ctx, op.drop) }));
   // What is inside the dropped one goes into the one kept, so the kept one may not be among it.
   if (holdersOf(ctx.state, op.keep).includes(op.drop)) return reject("cycle", say("why_name_holds_name2_so_it_cant_merge", { name: drop.name, name2: keep.name }));
-  // Its quantity, its grants and what is inside it go to the one kept.
-  const qty = typeof drop.fields.qty === "number" ? drop.fields.qty : 1;
-  const events: LedgerEvent[] = [typeof keep.fields.qty === "number" ? { type: "add", entity: op.keep, field: "qty", delta: qty } : { type: "set", entity: op.keep, field: "qty", value: 1 + qty }];
+  const keepIsVehicle = kindIs(ctx.registry, ctx.world, keep.kind, "vehicle");
+  const dropIsVehicle = kindIs(ctx.registry, ctx.world, drop.kind, "vehicle");
+  const isVehicleMerge = keepIsVehicle || dropIsVehicle || keep.fields.vehicle_class !== undefined || drop.fields.vehicle_class !== undefined;
+  const events: LedgerEvent[] = [];
+  if (isVehicleMerge) {
+    // Merging two records of one vehicle never sums quantity to 2 (4.74): carry over vehicle kind and fields.
+    if (!keepIsVehicle && dropIsVehicle) {
+      events.push({ type: ENGINE_EVENTS.put, data: { path: ["entities", op.keep, "kind"], value: drop.kind } });
+    }
+    const vehicleKeys = ["class", "make", "model", "year", "color", "plate", "driver", "status", "fuel_pct", "odometer_mi", "engine_hours", "home", "last_service", "value", "condition", "tires", "fluids", "description", "owner"] as const;
+    for (const k of vehicleKeys) {
+      const hasKeep = k === "color" ? (keep.fields.color !== undefined && keep.fields.color !== null && keep.fields.color !== "") || (keep.fields.colour !== undefined && keep.fields.colour !== null && keep.fields.colour !== "") : keep.fields[k] !== undefined && keep.fields[k] !== null && keep.fields[k] !== "";
+      if (hasKeep) continue;
+      const dropVal = k === "color" ? (drop.fields.color ?? drop.fields.colour) : drop.fields[k];
+      if (dropVal !== undefined && dropVal !== null && dropVal !== "") {
+        events.push({ type: "set", entity: op.keep, field: k, value: dropVal });
+      }
+    }
+    // Normalize legacy `colour` on keep if present without `color`.
+    if ((keep.fields.color === undefined || keep.fields.color === null || keep.fields.color === "") && typeof keep.fields.colour === "string" && keep.fields.colour !== "") {
+      events.push({ type: "set", entity: op.keep, field: "color", value: keep.fields.colour });
+    }
+    // Merge list fields (`specs`, `service`, `aliases`) without losing entries from either record.
+    for (const listKey of ["specs", "service", "aliases"] as const) {
+      const dropArr = Array.isArray(drop.fields[listKey]) ? drop.fields[listKey] : [];
+      if (dropArr.length === 0) continue;
+      const keepArr = Array.isArray(keep.fields[listKey]) ? keep.fields[listKey] : [];
+      const seen = new Set(keepArr.map((x) => JSON.stringify(x)));
+      const merged = [...keepArr, ...dropArr.filter((x) => !seen.has(JSON.stringify(x)))];
+      if (merged.length > keepArr.length) events.push({ type: "set", entity: op.keep, field: listKey, value: merged });
+    }
+    // Keep vehicle quantity at 1 (never 2).
+    if (typeof keep.fields.qty === "number" && keep.fields.qty !== 1) {
+      events.push({ type: "set", entity: op.keep, field: "qty", value: 1 });
+    }
+  } else {
+    // Its quantity, its grants and what is inside it go to the one kept.
+    const qty = typeof drop.fields.qty === "number" ? drop.fields.qty : 1;
+    events.push(typeof keep.fields.qty === "number" ? { type: "add", entity: op.keep, field: "qty", delta: qty } : { type: "set", entity: op.keep, field: "qty", value: 1 + qty });
+  }
   for (const id of Object.keys(ctx.state.entities).sort()) {
     for (const r of own(ctx.state.entities, id)?.relations ?? []) {
       if (r.type === "uses" && r.to === op.drop) events.push({ type: "unlink", rel: "uses", from: id, to: op.drop }, { type: "link", rel: "uses", from: id, to: op.keep, ...(r.fields ? { fields: r.fields } : {}), ...(r.until !== undefined ? { until: r.until } : {}) });

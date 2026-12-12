@@ -7,7 +7,7 @@ import type { JobRow, JobState } from "../../../shared/api";
 import { Button } from "../../../frontend/components";
 import { useApp } from "../../app";
 import { type JobRef, jobEnded, type JobWatched, watchJob } from "../../job-watch";
-import { counted, limitCount, limitName, tokenWords } from "../../words";
+import { counted, limitCount, limitName, tokenWords, usageCostWords } from "../../words";
 import { logAt } from "../runtime/logs";
 
 export type { JobRef } from "../../job-watch";
@@ -76,7 +76,7 @@ export function JobFollowLine(props: JobFollowProps & { watched: JobWatched | nu
   return (
     <p class="rpe-line" data-job-follow={id} data-state={job?.state ?? "unread"}>
       {`${props.what} ${jobStands(watched)}`}
-      {spent === null || spent.calls === 0 ? "" : ` · ${counted(spent.calls, "call")}, ${tokenWords(spent)}${ended ? "" : " so far"}`}.
+      {spent === null || spent.calls === 0 ? "" : ` · ${counted(spent.calls, "call")}, ${tokenWords(spent)} · ${usageCostWords(spent)}${ended ? "" : " so far"}`}.
       {job?.state === "done" && props.afterDone !== undefined ? ` ${props.afterDone}` : ""}{" "}
       <Button size="sm" variant="ghost" onClick={() => app.go({ page: "jobs", chat, at: [id] })}>
         Its page on Jobs

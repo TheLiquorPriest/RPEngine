@@ -15,7 +15,7 @@ import { baseWorld, findPlaces, madeOf, placeOp } from "../../engine/places-in-p
 import { placeOfEntity, placeWithin } from "../../engine/scope";
 import { chatDraftOf, draftEvent } from "../../engine/world-draft";
 import { oneOf, TEXT, TEXTS, YES_NO } from "../kit";
-import { find, isUnread, notAs, notOneOf, type OpContext, refusedAs, textArg, type Unread } from "../ops";
+import { find, isUnread, notAs, notOneOf, type OpContext, protectedByBuildFurther, refusedAs, textArg, type Unread } from "../ops";
 import { isAlready, notApplicable, type WriteDef, writeTool } from "./run";
 import { say } from "../../shared/lines";
 
@@ -86,6 +86,8 @@ const remove: WriteDef = {
   required: ["place"],
   example: { place: "The Loft" },
   run(o) {
+    const guarded = protectedByBuildFurther(o);
+    if (guarded) return guarded;
     const place = find(o, "place", "place");
     if (isUnread(place)) return place;
     const w = o.draft.w;

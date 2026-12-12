@@ -69,6 +69,7 @@ export const family: AssistantFamily = {
     {
       name: "storage_read",
       tier: "read",
+      replay: "safe",
       properties: { by: oneOf(BY), chat: TEXT, limit: WHOLE, after: TEXT },
       required: [],
       example: { by: "kinds" },
@@ -99,6 +100,7 @@ export const family: AssistantFamily = {
     {
       name: "storage_plan",
       tier: "read",
+      replay: "safe",
       properties: { what: oneOf(PRUNE_WHATS), chat: TEXT, name: TEXT },
       required: ["what"],
       example: { what: "tidy" },
@@ -151,6 +153,7 @@ export const family: AssistantFamily = {
     {
       name: "backups_list",
       tier: "read",
+      replay: "safe",
       properties: {},
       required: [],
       example: {},

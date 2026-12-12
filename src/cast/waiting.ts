@@ -9,10 +9,13 @@
 
 import type { Database } from "bun:sqlite";
 import type { JobState } from "rp-harness/contract";
+import { fileName, importedFiles, isFiled } from "./imported";
+import type { CastClock } from "./kit";
 import { type CastAt } from "./path";
 import { untakenPerceptions } from "./memory";
 import { perceivedTurn } from "./perceive";
 import { type CastItem, type CastRecord, type Character, dreamItemId, findCharacter } from "./record";
+import { mindSized, type Tokens } from "./zoom";
 
 /**
  * A perception its own agent has not taken in: the turn it is of (`of`), and the turn it came into the record in (`turn`, the turn it
@@ -35,10 +38,20 @@ export interface InHand {
   turn: string | null;
 }
 
-/** A job of the chat, as what waits reads it: its id, whom its agent plays (by name; null: no one), the purpose its start named (absent: none), its state, when it started and ended, and the turn that started it (null: none). */
+/** The purpose the session that plays a character is started for to put its record in order (plan 3.2.2 §10.1). */
+export const IN_ORDER_PURPOSE = "in-order";
+
+/**
+ * A job of the chat, as what waits reads it: its id, whom its agent plays (by name; null: no one), for a group's session the group it
+ * plays and the ids of the members it is for (absent where they cannot be known), the purpose its start named (absent: none), its
+ * state, when it started and ended (milliseconds, by RPE's clock, as the record's writes are timed), and the turn that started it
+ * (null: none).
+ */
 export interface JobRead {
   id: string;
   plays: string | null;
+  group?: string;
+  members?: string[];
   for?: string;
   state: JobState;
   started: number;
@@ -74,10 +87,19 @@ export function playedByIn(db: Database, user: string, chats: readonly string[])
 export function inHandOf(jobs: readonly JobRead[], at: CastAt, began: number, playedBy: (plays: string) => string | null): (character: Character) => InHand[] {
   return (character) =>
     jobs.flatMap((j) =>
-      j.plays !== null && playedBy(j.plays) === character.id && (isGoing(j) || (j.state === "done" && j.ended !== null && j.ended >= began)) && (j.turn === null || at.order.has(j.turn))
-        ? [{ started: j.started, turn: j.turn }]
-        : [],
+      j.for !== "weigh" && j.for !== "prepare" && isFor(j, character, playedBy) && (isGoing(j) || (j.state === "done" && j.ended !== null && j.ended >= began)) && (j.turn === null || at.order.has(j.turn)) ? [{ started: j.started, turn: j.turn }] : [],
     );
+}
+
+/** Whether a job is for a character: its own session's, playing it, or its group's, for the members its brief names. */
+export function isFor(job: JobRead, character: Character, playedBy: (plays: string) => string | null): boolean {
+  return job.plays !== null ? playedBy(job.plays) === character.id : (job.members?.includes(character.id) ?? false);
+}
+
+/** When the latest job that put each character's record in order and ended done ended (milliseconds; null: none whose record is kept). */
+export function lastInOrderOf(jobs: readonly JobRead[], playedBy: (plays: string) => string | null): (character: Character) => number | null {
+  const done = jobs.filter((j) => j.for === IN_ORDER_PURPOSE && j.state === "done" && j.ended !== null);
+  return (character) => done.reduce<number | null>((last, j) => (isFor(j, character, playedBy) && (last === null || (j.ended as number) > last) ? j.ended : last), null);
 }
 
 /** What waits for one character's own agent at a reading. */
@@ -120,4 +142,66 @@ export function waitingOf(record: CastRecord, characters: readonly Character[], 
 /** The turns RPE played on the reading's path after the one at `index`, the turn read included. */
 export function turnsSince(at: CastAt, played: ReadonlySet<string>, index: number): number {
   return at.turns.filter((t, i) => i > index && played.has(t)).length;
+}
+
+/** What one reading of the chat's jobs says of each character at a reading: the jobs that have what waits for it in hand (`inHandOf`), and when the latest that put its record in order ended (`lastInOrderOf`). */
+export interface JobsAt {
+  inHand: (character: Character) => InHand[];
+  lastInOrder: (character: Character) => number | null;
+}
+
+/** `JobsAt` from `jobs`, the chat's jobs read once (every one ended done included), at the reading `at` of a turn that began at `began` (milliseconds; at the chat's head, none). */
+export function jobsAt(jobs: readonly JobRead[], at: CastAt, began: number, playedBy: (plays: string) => string | null): JobsAt {
+  return { inHand: inHandOf(jobs, at, began, playedBy), lastInOrder: lastInOrderOf(jobs, playedBy) };
+}
+
+/** What a record holds that its own agent is to put in order: what waits to be taken in (`Waiting`), the carried files not filed, and how much is on its mind. */
+export interface RecordWaits extends Waiting {
+  /** The names of its carried files not yet filed (the `minds` notes among them while filing them would still carry or close anything). */
+  files: string[];
+  /**
+   * What is on its mind: how many things, their size in tokens as the chat counts them (absent where no count is at hand), whether
+   * `cast.mindTokens` holds all of it whole, and whether it has grown: past that, and since its record was last put in order (no job
+   * that did it ended done, or a thing on its mind was written after the latest such job ended).
+   */
+  mind: { count: number; tokens?: number; whole: boolean; grown: boolean };
+}
+
+/** How what is on a mind is sized: the chat's count of tokens, the size of a mind its own agent is handed whole (`cast.mindTokens`; null: all of it), and the clock its dates are written by. */
+export interface MindSize {
+  tokens: Tokens;
+  mindTokens: number | null;
+  clock: CastClock | null;
+}
+
+/**
+ * What waits on each of `characters`' records at the record's reading, the one count of it the route that starts the jobs, the Cast
+ * page, the Assistant's tool and `cast_query` read: what waits to be taken in, as `waitingOf` counts it; the carried files not filed;
+ * and what is on its mind, sized by `size` (null: no count at hand, and no mind is counted as grown). A mind is whole where all of it
+ * fits `cast.mindTokens`, each thing sized as its own agent is handed it (`mindSized`).
+ */
+export function recordWaits(record: CastRecord, characters: readonly Character[], played: ReadonlySet<string>, jobs: JobsAt, size: MindSize | null): RecordWaits[] {
+  const { lastInOrder } = jobs;
+  return waitingOf(record, characters, played, jobs.inHand).map((w) => {
+    const files = importedFiles(record, w.character.id).filter((f) => !isFiled(f)).map(fileName);
+    const mind = mindSized({ record, clock: size?.clock ?? null }, w.character.id, size?.tokens ?? (() => 0));
+    const tokens = mind.reduce((n, m) => n + m.tokens, 0);
+    const whole = size === null || size.mindTokens === null || tokens <= size.mindTokens;
+    // Grown since its record was last put in order: a write of a thing on its mind made no earlier than that job ended, the write's own
+    // time (`when`, its writer's moment) against the job's end, both milliseconds of RPE's clock. A write in the very millisecond the
+    // job ended counts as after it: the job's own last write comes a model call before its end.
+    const last = whole ? null : lastInOrder(w.character);
+    const grown = !whole && (last === null || mind.some((m) => m.item.rows.some((r) => r.when !== null && r.when >= last)));
+    return { ...w, files, mind: { count: mind.length, ...(size === null ? {} : { tokens }), whole, grown } };
+  });
+}
+
+/** Whether anything waits on a record named for its order to be put: a perception not taken in, a carried file not filed, or a mind larger than is handed whole. */
+export function anyWaits(w: Pick<RecordWaits, "untaken" | "files" | "mind">): boolean {
+  return w.untaken.length > 0 || w.files.length > 0 || !w.mind.whole;
+}
+
+/** Whether a record waits to be put in order where nobody named it (the press over all, the page's count): as `anyWaits`, but a large mind only where it has grown since its record was last put in order. */
+export function waitsUnasked(w: Pick<RecordWaits, "untaken" | "files" | "mind">): boolean {
+  return w.untaken.length > 0 || w.files.length > 0 || w.mind.grown;
 }

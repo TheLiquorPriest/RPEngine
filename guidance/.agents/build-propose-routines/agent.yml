@@ -1,0 +1,7 @@
+# What kind of agent build-propose-routines is: outside the company, in Build's model-jobs lane.
+description: "Proposes the routines and schedules of the people and groups of the player's world, each resting on a line of their lore or sheet quoted word for word, for the player's review. Started from Build as Propose routines."
+tier: "none"          # Outside the company, which a profile's tier row selects it by.
+lane: "build"         # In the line of Build's model jobs, which one profile row reaches all five by.
+standing: false       # Started as a Build job of no chat.
+hearsAtWork: false    # Job agent; nobody wakes it mid-work.
+enabled: true

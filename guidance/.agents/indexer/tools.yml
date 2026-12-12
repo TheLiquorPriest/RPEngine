@@ -1,0 +1,14 @@
+# The tools the indexer holds from its first call.
+# lore_index_write is held explicitly even though _all/tools.yml keeps the lore-index family out of reach of other agents.
+# tool_search is held for tool guides (task's among them); it holds no tool_use, so it calls nothing beyond this list.
+tools:
+  lore_read: "held"         # Reads full lore entries when a batch needs closer inspection.
+  lore_index_write: "held"  # Writes each entry's one-line index record.
+  window: "held"            # Manages its own context across batches.
+  task: "held"              # Hands each numbered batch of the job's plan to an instance of itself (for: batch).
+  tool_search: "held"       # Reads guides such as task's guide; holds no tool_use.
+  "*": "off"                # Calls nothing beyond its held list.
+
+# Keeps reply out alongside _all/tools.yml's families (Assistant's 27, workflow, revise, lore-index).
+families:
+  reply: "out"              # Never writes or releases the story's reply.

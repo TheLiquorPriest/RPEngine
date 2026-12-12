@@ -14,9 +14,9 @@ stack:
   layered:
     - AGENTS
 
-  # Instruction files added to the briefing for a situation of a turn (its kind, such as swipe or
-  # delete, or what happened since), each situation with its list. They are read with TURN.md, not in
-  # place of it. Add a file, several, or none. Nothing ships here: a workflow names the situations it
+  # Instruction files added to the Author's start for a situation of a turn (its kind, such as swipe
+  # or delete, or what happened since), each situation with its list: a line for each, which the
+  # Author opens. They are read with TURN.md, not in place of it. Add a file, several, or none. Nothing ships here: a workflow names the situations it
   # is handed for in its own header (workflows/swipe.md, workflows/delete.md).
   added: {}
 
@@ -33,4 +33,10 @@ retention:
 # The tokens an agent's fixed list of tools should come to, the tools that write the reply left out.
 # A list past it is marked on the Agents page and still runs.
 tools:
-  fixedTokens: 9500
+  fixedTokens: 10000
+
+# How many tables off stage play at one time. As shipped, one: what a turn owes after its reply (the
+# keeper's work, the Clerk's and their helpers'), a historian's, an indexer's or a take-in job still
+# runs beside it, up to jobs.atOnce.
+offscreen:
+  atOnce: 1

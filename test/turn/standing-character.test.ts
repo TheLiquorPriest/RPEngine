@@ -73,7 +73,7 @@ test("a character's session answers from what she perceived, goes on from its ow
   };
   /** What an area's view was asked with, for her own views. */
   const moments: { key: string | undefined; stretch: AttachMoment["stretch"] }[] = [];
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     contextWindow: 200_000,
     off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
     answers: Array.from({ length: 60 }, () => route),
@@ -166,7 +166,7 @@ test("a character's session is handed its own tools without who, its words with 
     }
     return author.shift() ?? { pieces: [{ text: "Done." }] };
   };
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     contextWindow: 200_000,
     off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
     answers: Array.from({ length: 20 }, () => route),

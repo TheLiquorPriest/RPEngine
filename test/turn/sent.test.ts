@@ -57,7 +57,7 @@ test("the one means, for the Author's prompt and a narrator's: every picture, by
 
 /** A bed whose turns are handed the prompt with a picture added to its last message of the player's, in the user's own notices. */
 async function picturedBed(answers: Parameters<typeof openTurnBed>[0]["answers"]): Promise<TurnBed> {
-  const b = await openTurnBed({ answers });
+  const b = await openTurnBed({ legacyAuthor: true,  answers });
   beds.push(b);
   await mkdir(join(b.app.paths.files, ".prompts"), { recursive: true });
   await writeFile(join(b.app.paths.files, ".prompts", "notices.md"), NOTICES, "utf8");

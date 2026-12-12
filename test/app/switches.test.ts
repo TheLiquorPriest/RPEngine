@@ -189,4 +189,23 @@ describe("the switches", () => {
     const longer = new Switches(app.db, app.writes, app.now, OWNER, 11);
     expect(await longer.state(OWNER, thing)).toBe("waiting");
   });
+
+  test("rpe allow and rpe deny switch an MCP server and every current mcp-sign-in origin of its name without touching superseded rows", async () => {
+    await app.switches.state(OWNER, { kind: "mcp-server", name: "vault", target: "https://vault.example/old" });
+    await app.switches.state(OWNER, { kind: "mcp-server", name: "vault", target: "https://vault.example/mcp" });
+    await app.switches.state(OWNER, { kind: "mcp-sign-in", name: "vault", target: "https://auth.example" });
+    await app.switches.state(OWNER, { kind: "mcp-sign-in", name: "vault", target: "https://token.example" });
+    const allowed = await rpe("allow", "vault");
+    expect(allowed.code).toBe(0);
+    expect(await app.switches.state(OWNER, { kind: "mcp-server", name: "vault", target: "https://vault.example/mcp" })).toBe("on");
+    expect(await app.switches.state(OWNER, { kind: "mcp-sign-in", name: "vault", target: "https://auth.example" })).toBe("on");
+    expect(await app.switches.state(OWNER, { kind: "mcp-sign-in", name: "vault", target: "https://token.example" })).toBe("on");
+    // The superseded server address stays waiting.
+    expect(await app.switches.state(OWNER, { kind: "mcp-server", name: "vault", target: "https://vault.example/old" })).toBe("waiting");
+    const denied = await rpe("deny", "vault");
+    expect(denied.code).toBe(0);
+    expect(await app.switches.state(OWNER, { kind: "mcp-server", name: "vault", target: "https://vault.example/mcp" })).toBe("off");
+    expect(await app.switches.state(OWNER, { kind: "mcp-sign-in", name: "vault", target: "https://auth.example" })).toBe("off");
+    expect(await app.switches.state(OWNER, { kind: "mcp-sign-in", name: "vault", target: "https://token.example" })).toBe("off");
+  });
 });

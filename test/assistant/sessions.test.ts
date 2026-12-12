@@ -66,13 +66,17 @@ const pageSessions = async (b: TurnBed, query = ""): Promise<{ items: SessionRow
 
 const pageSession = async (b: TurnBed, id: string): Promise<SessionRow> => (await b.page<{ session: SessionRow }>("GET", `/api/v1/chats/${CHAT}/sessions/${id}`)).body.session;
 
-test("a talk of a chat and a talk of no chat each find the six tools in the sessions family", async () => {
+test("a talk of a chat and a talk of no chat each find the sessions tools and turn-reads in their right families", async () => {
   const b = await sceneBed();
+  const sessionTools = ["session_close", "session_reopen", "session_compact", "session_uncompact", "session_say", "session_tidy", "session_let_go", "session_pause", "session_stop", "sessions_housekeeping"];
   for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
     const offer = await talkOffer(b, scope);
-    for (const name of ["sessions_list", "session_read", "session_close", "session_reopen", "session_compact", "session_uncompact"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "sessions" });
+    for (const name of ["sessions_list", "session_read"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turn-reads" });
+    for (const name of sessionTools) expect({ name, family: offer.family(name) }).toEqual({ name, family: "sessions" });
   }
-  expect((await talkOffer(b, { user: USER, chat: CHAT, session: "turn-session" })).names).not.toContain("session_close");
+  const companyOffer = await talkOffer(b, { user: USER, chat: CHAT, session: "turn-session" });
+  for (const name of sessionTools) expect(companyOffer.names).not.toContain(name);
+  for (const name of ["sessions_list", "session_read"]) expect(companyOffer.family(name)).toBe("turn-reads");
 });
 
 test("sessions_list and session_read give what the Sessions page's routes give, a page at a time and in each carry mode", async () => {
@@ -80,21 +84,22 @@ test("sessions_list and session_read give what the Sessions page's routes give, 
   await play(b, "I light the lamp.");
   await play(b, "The lamp throws its light.");
   const page = await pageSessions(b);
-  expect(page.items.map((s) => [s.kind, s.state])).toEqual([["scene", "closed"], ["scene", "open"]]);
+  const scenes = page.items.filter((s) => s.kind === "scene");
+  expect(scenes.map((s) => [s.kind, s.state])).toEqual([["scene", "closed"], ["scene", "open"]]);
   const offer = await talkOffer(b, TALK_OF_CHAT);
 
   const listed = await offer.call("sessions_list");
   expect(listed?.error).toBeUndefined();
-  expect(linesOf(listed)).toEqual(["2 sessions, in the order they were opened."]);
+  expect(linesOf(listed)).toEqual([`${page.items.length} sessions, in the order they were opened.`]);
   expect(held(listed)).toEqual({ chat: CHAT, items: page.items as never, next: null });
   const first = await offer.call("sessions_list", { limit: 1 });
   expect(linesOf(first)).toEqual(["1 session, in the order they were opened; `next` is the id to give as `after` for the rest."]);
   const afterFirst = await pageSessions(b, "?limit=1");
   expect(held(first)).toEqual({ chat: CHAT, items: afterFirst.items as never, next: afterFirst.items[0]?.id ?? null });
   const second = await offer.call("sessions_list", { limit: 1, after: afterFirst.items[0]?.id ?? "" });
-  expect(held(second)).toMatchObject({ items: [expect.objectContaining({ id: page.items[1]?.id })], next: null });
+  expect(held(second)).toMatchObject({ items: [expect.objectContaining({ id: page.items[1]?.id })], next: page.items.length > 2 ? page.items[1]?.id : null });
 
-  const open = page.items[1];
+  const open = scenes[1];
   for (const carry of ["continuing", "records", "nothing"] as const) {
     const read = await offer.call("session_read", { session: open?.id ?? "", carry });
     expect(read?.error).toBeUndefined();
@@ -118,7 +123,7 @@ test("sessions_list and session_read give what the Sessions page's routes give, 
 test("session_close closes the Author's open scene as the user's own change and session_reopen takes it back with the change the close gave; the page's refusals are RPE's words", async () => {
   const b = await sceneBed();
   await play(b, "I light the lamp.");
-  const [closedBefore, open] = (await pageSessions(b)).items;
+  const [closedBefore, open] = (await pageSessions(b)).items.filter((s) => s.kind === "scene");
   expect(open).toMatchObject({ state: "open" });
   expect(typeof open?.scene).toBe("string");
   const offer = await talkOffer(b, TALK_OF_CHAT);
@@ -161,7 +166,7 @@ test("session_compact asks for a compaction as the page does, says when there is
   const b = await sceneBed();
   await play(b, "I light the lamp.");
   await play(b, "The lamp throws its light.");
-  const open = (await pageSessions(b)).items[1];
+  const open = (await pageSessions(b)).items.filter((s) => s.kind === "scene")[1];
   const offer = await talkOffer(b, TALK_OF_CHAT);
 
   // RPH keeps the newest 3 turns whole by default: with 1 turn played there is nothing to fold, and nothing is changed.

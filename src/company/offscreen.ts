@@ -19,11 +19,10 @@ import { castClock } from "../cast/kit";
 import { castAt } from "../cast/path";
 import { awayItemId, type CastItem, type CastingInForce, castingInForce, CastRecord, type Character, charactersOf, chatLine, findCharacter, type OffscreenMode, sheetSettings } from "../cast/record";
 import { sessionKeyOf } from "../cast/views";
-import { calendarOf, formatClock } from "../engine/calendar";
 import { awayTo, isGone, placeOfEntity } from "../engine/scope";
+import { canonicalDefinitionName } from "../shared/session-name";
 import type { WorldDoc } from "../shared/world";
 import { inReality, type RealityListed, realitiesOf, type Store, type StoreState } from "../store";
-import { clockRecorded } from "../store/blank";
 import { storyAt } from "../story/path";
 import { countedOn, stageAt } from "../turn/stage";
 import type { OffscreenSettings } from "./settings";
@@ -53,13 +52,6 @@ export interface OffscreenDeps {
   /** The chat's jobs still under way, as the harness keeps them; none where no harness is at hand. */
   jobs(user: string, chat: string): Promise<readonly JobView[]>;
   log: Log;
-}
-
-/** A state's clock as the world's calendar writes it, where play has set it; null where it has not, or its world is not found. */
-function clockText(store: Store, state: StoreState): string | null {
-  const doc = store.env.worlds(state.world.revision);
-  if (doc === undefined || !clockRecorded(state)) return null;
-  return formatClock(calendarOf(store.env.registry.context(doc, state.world).world), state.world.clock);
 }
 
 /** The reality a person stands in, present and not gone: the first that holds them so; else the one the scene's reality marks them away to; null where none does. */
@@ -108,11 +100,13 @@ function playedAs(o: Out, s: OffscreenSettings, together: boolean): { mode: Offs
 }
 
 /**
- * The text of `offscreen:due` at the scope: null for a name that is not it, for a run of no chat, for an agent that plays a character
- * or a group (the view is the gm lane's), and where its part is off.
+ * The text of `offscreen:due` at the scope: null for a name that is not it, for a run of no chat, for a played-person definition
+ * (`character` or `ensemble` — the view is the omniscient side's, while `director` off-stage jobs may still read it even when
+ * started with `plays`), and where its part is off.
  */
 export async function offscreenView(deps: OffscreenDeps, scope: Scope, agent: AgentRef, ref: string): Promise<string | null> {
-  if (ref !== OFFSCREEN_VIEW || agent.plays !== undefined) return null;
+  const def = canonicalDefinitionName(agent.definition);
+  if (ref !== OFFSCREEN_VIEW || def === "character" || def === "ensemble") return null;
   const layout = await deps.parts(scope).part(OFFSCREEN_PART);
   if (layout?.format !== "template") return null;
   const fields = await dueFields(deps, scope, agent.job ?? null);
@@ -128,88 +122,82 @@ async function dueFields(deps: OffscreenDeps, scope: Scope, job: string | null):
   const u = store.user(user);
   if (u.chat(chat) === null) return { none: true };
   const s = await deps.settings(scope);
-  const clock = castClock(store, user, chat, turn);
-  const head: JsonObject = { ...(clock !== null && clock.text(clock.now) !== null ? { clock: clock.text(clock.now) } : {}) };
-  if (!s.on) return { ...head, off: true };
+  const read = await store.offThread((): { done: JsonObject } | { done: null; head: JsonObject; many: boolean; places: { key: string | null; where: string | null; reality: RealityListed | null; together: boolean; people: JsonObject[] }[]; path: ReturnType<typeof storyAt> } => {
+    const clock = castClock(store, user, chat, turn);
+    const head: JsonObject = { ...(clock !== null && clock.text(clock.now) !== null ? { clock: clock.text(clock.now) } : {}) };
+    if (!s.on) return { done: { ...head, off: true } };
 
-  const chats = chatLine(u, chat);
-  const record = CastRecord.read(store, user, castAt(u, chat, turn), job);
-  const state = (turn === null ? u.headFor(chat, job) : job === null ? u.stateAt(turn) : u.stateFor(turn, job)).state;
-  const doc = store.env.worlds(state.world.revision);
-  const realities = realitiesOf(state, store.env.worlds);
-  const many = realities.length > 1;
-  const stage = stageAt(store, user, chat, turn);
-  const onStage = new Set((stage === null ? [] : countedOn(stage).who).flatMap((said) => findCharacter(store.db, user, chats, said)?.id ?? []));
+    const chats = chatLine(u, chat);
+    const record = CastRecord.read(store, user, castAt(u, chat, turn), job);
+    const state = (turn === null ? u.headFor(chat, job) : job === null ? u.stateAt(turn) : u.stateFor(turn, job)).state;
+    const doc = store.env.worlds(state.world.revision);
+    const realities = realitiesOf(state, store.env.worlds);
+    const many = realities.length > 1;
+    const stage = stageAt(store, user, chat, turn);
+    const onStage = new Set((stage === null ? [] : countedOn(stage).who).flatMap((said) => findCharacter(store.db, user, chats, said)?.id ?? []));
 
-  const out: Out[] = [];
-  /** The realities a principal stands in, parked or not, on stage or not. */
-  const withPrincipal = new Set<string>();
-  for (const character of charactersOf(store.db, user, chats)) {
-    const casting = castingInForce(record, character);
-    if (casting === null) continue;
-    const there = character.person === null ? null : realityOfPerson(state, realities, character.person);
-    if (casting.as === "principal") withPrincipal.add(there?.listed.id ?? realities[0]?.id ?? "");
-    // The owner's character is never played off-screen: the player plays it.
-    if (casting.parked || onStage.has(character.id) || (doc !== undefined && character.person === doc.pov)) continue;
-    const away = awayOf(record.items.get(awayItemId(character.id)));
-    const placeDoc: WorldDoc | undefined = there === null ? doc : (store.env.worlds(there.state.world.revision) ?? doc);
-    // Where they are: the place their away item names by ref, else where the world places them in their reality.
-    const placeRef = textOf(away?.fields.place_ref)?.replace(/^place:/, "") ?? (there === null || character.person === null ? null : placeOfEntity(there.state.world, character.person));
-    const realityKey = there?.listed.id ?? "";
-    const named = placeRef === null ? undefined : placeDoc?.places[placeRef]?.name;
-    const where = named ?? textOf(away?.fields.place) ?? textOf(away?.fields.whereabouts);
-    const playedTo = typeof away?.fields.played_to_at === "number" ? away.fields.played_to_at : null;
-    const from = playedTo ?? away?.left ?? null;
-    const minutes = clock === null || from === null ? null : Math.max(0, clock.now - from);
-    // The time their intention is meant for, as the clock writes it where the write read one, else in the words it was given.
-    const until = (typeof away?.fields.until_at === "number" ? clock?.text(away.fields.until_at) : null) ?? textOf(away?.fields.until);
-    const fields: JsonObject = {
-      name: character.name,
-      id: character.id,
-      casting: casting.as,
-      ...(casting.group !== null ? { group: casting.group } : {}),
-      ...(casting.as !== "extra" ? { session: sessionKeyOf(character, casting).key } : {}),
-      ...(away === null ? { unrecorded: true } : {}),
-      ...(textOf(away?.fields.whereabouts) !== null ? { whereabouts: textOf(away?.fields.whereabouts) } : {}),
-      ...(textOf(away?.fields.intention) !== null ? { intention: textOf(away?.fields.intention) } : {}),
-      ...(until !== null ? { until } : {}),
-      ...(from !== null ? { from: clock?.text(from) ?? String(from), ...(playedTo !== null ? { played_to: true } : { left: true }) } : {}),
-      ...(minutes !== null ? { minutes } : {}),
-      ...(minutes !== null && minutes < s.shortestMinutes ? { short: true } : {}),
-      ...(minutes !== null && s.longestMinutes !== null && minutes > s.longestMinutes ? { long: true, scenes: Math.ceil(minutes / s.longestMinutes) } : {}),
-    };
-    out.push({ character, casting, sheet: sheetSettings(store.db, user, chats, character.id).offscreen, key: placeRef === null ? null : `${realityKey}\u0000${placeRef}`, where, reality: there?.listed ?? null, fields });
-  }
+    const out: Out[] = [];
+    for (const character of charactersOf(store.db, user, chats)) {
+      const casting = castingInForce(record, character);
+      if (casting === null) continue;
+      const there = character.person === null ? null : realityOfPerson(state, realities, character.person);
+      // The owner's character is never played off-screen: the player plays it.
+      if (casting.parked || onStage.has(character.id) || (doc !== undefined && character.person === doc.pov)) continue;
+      const away = awayOf(record.items.get(awayItemId(character.id)));
+      const placeDoc: WorldDoc | undefined = there === null ? doc : (store.env.worlds(there.state.world.revision) ?? doc);
+      // Where they are: the place their away item names by ref, else where the world places them in their reality.
+      const placeRef = textOf(away?.fields.place_ref)?.replace(/^place:/, "") ?? (there === null || character.person === null ? null : placeOfEntity(there.state.world, character.person));
+      const realityKey = there?.listed.id ?? "";
+      const named = placeRef === null ? undefined : placeDoc?.places[placeRef]?.name;
+      const where = named ?? textOf(away?.fields.place) ?? textOf(away?.fields.whereabouts);
+      const playedTo = typeof away?.fields.played_to_at === "number" ? away.fields.played_to_at : null;
+      const from = playedTo ?? away?.left ?? null;
+      const minutes = clock === null || from === null ? null : Math.max(0, clock.now - from);
+      // The time their intention is meant for, as the clock writes it where the write read one, else in the words it was given.
+      const until = (typeof away?.fields.until_at === "number" ? clock?.text(away.fields.until_at) : null) ?? textOf(away?.fields.until);
+      const fields: JsonObject = {
+        name: character.name,
+        id: character.id,
+        casting: casting.as,
+        ...(casting.group !== null ? { group: casting.group } : {}),
+        ...(casting.as !== "extra" ? { session: sessionKeyOf(character, casting).key } : {}),
+        ...(away === null ? { unrecorded: true } : {}),
+        ...(textOf(away?.fields.whereabouts) !== null ? { whereabouts: textOf(away?.fields.whereabouts) } : {}),
+        ...(textOf(away?.fields.intention) !== null ? { intention: textOf(away?.fields.intention) } : {}),
+        ...(until !== null ? { until } : {}),
+        ...(from !== null ? { from: clock?.text(from) ?? String(from), ...(playedTo !== null ? { played_to: true } : { left: true }) } : {}),
+        ...(minutes !== null ? { minutes } : {}),
+        ...(minutes !== null && minutes < s.shortestMinutes ? { short: true } : {}),
+        ...(minutes !== null && s.longestMinutes !== null && minutes > s.longestMinutes ? { long: true, scenes: Math.ceil(minutes / s.longestMinutes) } : {}),
+      };
+      out.push({ character, casting, sheet: sheetSettings(store.db, user, chats, character.id).offscreen, key: placeRef === null ? null : `${realityKey}\u0000${placeRef}`, where, reality: there?.listed ?? null, fields });
+    }
 
-  // Principals together are those at one place with another principal out of the scene; each place's people listed together, in the order the cast holds them.
-  const principalsAt = new Map<string, number>();
-  for (const o of out) if (o.key !== null && o.casting.as === "principal") principalsAt.set(o.key, (principalsAt.get(o.key) ?? 0) + 1);
-  const places: { key: string | null; where: string | null; reality: RealityListed | null; together: boolean; people: JsonObject[] }[] = [];
-  for (const o of out) {
-    const together = o.key !== null && (principalsAt.get(o.key) ?? 0) > 1;
-    const played = playedAs(o, s, together);
-    // An extra is listed only where it is played: the rest are not looked at once they leave.
-    if (o.casting.as === "extra" && played.mode === "off") continue;
-    const person = { ...o.fields, mode: played.mode, [played.mode]: true, ...(played.sheet ? { by_sheet: true } : {}) };
-    const at = o.key === null ? undefined : places.find((p) => p.key === o.key);
-    if (at !== undefined) at.people.push(person);
-    else places.push({ key: o.key, where: o.where, reality: o.reality, together: false, people: [person] });
-  }
-  for (const p of places) p.together = p.key !== null && (principalsAt.get(p.key) ?? 0) > 1;
+    // Principals together are those at one place with another principal out of the scene; each place's people listed together, in the order the cast holds them.
+    const principalsAt = new Map<string, number>();
+    for (const o of out) if (o.key !== null && o.casting.as === "principal") principalsAt.set(o.key, (principalsAt.get(o.key) ?? 0) + 1);
+    const places: { key: string | null; where: string | null; reality: RealityListed | null; together: boolean; people: JsonObject[] }[] = [];
+    for (const o of out) {
+      const together = o.key !== null && (principalsAt.get(o.key) ?? 0) > 1;
+      const played = playedAs(o, s, together);
+      // An extra is listed only where it is played: the rest are not looked at once they leave.
+      if (o.casting.as === "extra" && played.mode === "off") continue;
+      const person = { ...o.fields, mode: played.mode, [played.mode]: true, ...(played.sheet ? { by_sheet: true } : {}) };
+      const at = o.key === null ? undefined : places.find((p) => p.key === o.key);
+      if (at !== undefined) at.people.push(person);
+      else places.push({ key: o.key, where: o.where, reality: o.reality, together: false, people: [person] });
+    }
+    for (const p of places) p.together = p.key !== null && (principalsAt.get(p.key) ?? 0) > 1;
 
-  const path = storyAt(u, chat, null);
+    return { done: null, head, many, places, path: storyAt(u, chat, null) };
+  });
+  if (read.done !== null) return read.done;
+  const { head, many, places, path } = read;
   const scenes = (await deps.jobs(user, chat)).filter(offscreenUnderWay).map((j) => {
     const message = j.scope.turn === undefined ? null : path.replyOf(j.scope.turn);
     const brief = j.brief.split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
     return { job: j.id, state: j.state, agent: j.agent, ...(j.scope.turn !== undefined ? { turn: j.scope.turn } : {}), ...(message !== null ? { message } : {}), ...(brief !== "" ? { brief } : {}) };
   });
-  const resting = realities
-    .filter((r) => !r.scene && !withPrincipal.has(r.id))
-    .map((r) => {
-      const there = inReality(state, r.id);
-      const text = there === undefined ? null : clockText(store, there);
-      return { reality: r.id, name: r.name, ...(text !== null ? { reality_clock: text } : {}), [s.realities]: true };
-    });
 
   return {
     ...head,
@@ -227,7 +215,5 @@ async function dueFields(deps: OffscreenDeps, scope: Scope, job: string | null):
         }
       : {}),
     ...(scenes.length > 0 ? { scenes: { items: scenes } } : {}),
-    ...(resting.length > 0 ? { realities: { items: resting } } : {}),
-    [`world_${s.world}`]: true,
   };
 }

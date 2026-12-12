@@ -1,0 +1,5 @@
+# Rights for a principal character (`4.01.md`, section 2.5).
+# Inherits `windows.reply: "lent"` and `records.cast: "own"` from `_tier.cast/permissions.yml`,
+# and `speak`, `start`, `windows.outline: "lent"`, `windows.*: "write"`, `reply`, `sessions`,
+# `records.world: "no"`, `records.story: "no"` and `draw: "no"` from `_all/permissions.yml`.
+# Played-person read bounds and helper identity bounds are additionally enforced in code (D105).

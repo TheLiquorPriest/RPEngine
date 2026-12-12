@@ -9,12 +9,16 @@ import { join } from "node:path";
 import type { AgentRef, AttachMoment, ChatMessage, HistoryRange, Scope } from "rp-harness/contract";
 import { createFolderHost } from "rp-harness/hosts/folder";
 import { loadGuidance } from "../../src/app/guidance";
-import { SINCE_VIEWS, type SinceDeps, sinceView } from "../../src/company/since";
+import { SINCE_VIEWS } from "../../src/cast/since";
+import { type SinceDeps, sinceView } from "../../src/company/since";
 import { SHIPPED_GUIDANCE } from "../../src/iface/texts";
 import type { TurnRow } from "../../src/store";
+import type { FoldJob, StoreBrief } from "../../src/store/away";
+import { foldAway } from "../../src/store/away-thread";
+import { STORY_STORE_AREA } from "../../src/story";
 import { writeStory } from "../../src/story/record";
 import { CHAT, openTable, type Table, tokensOf, USER } from "../cast/rig";
-import { engine, goTo, POV } from "../store/fixtures";
+import { engine, goTo, play, POV, testStore, tick } from "../store/fixtures";
 
 const GM: AgentRef = { id: "gm-1", definition: "gm", key: "gm" };
 const DIRECTOR: AgentRef = { id: "director-1", definition: "director", key: "director" };
@@ -141,6 +145,55 @@ describe("world:since", () => {
   test("an agent that plays a character is given none of a head's views", async () => {
     const p = await played();
     for (const ref of Object.keys(SINCE_VIEWS)) expect(await sinceView(deps(p), scopeAt(p.turns[4] as TurnRow), { id: "c-1", definition: "character", plays: "Bram", key: "character:bram" }, ref, stretchFrom(p))).toBeNull();
+  });
+
+  test("world:since over a >500-change chain under store.guarding = true resolves off-thread with zero guardLong warnings", async () => {
+    const file = join(dir, "long-since.db");
+    const away = { path: file, run: async (brief: StoreBrief, job: FoldJob) => foldAway({ brief, job }, [STORY_STORE_AREA]) };
+    const said: string[] = [];
+    const { store, s, world, revision } = testStore({
+      db: file,
+      away,
+      workerFoldAt: 100,
+      snapshotEvery: 10_000,
+      turnStatesKept: 0,
+      log: (message) => said.push(message),
+    });
+    try {
+      s.putWorld(revision, world);
+      s.createChat({ id: CHAT, revision });
+      let last!: TurnRow;
+      // 260 turns x 2 changes = 520 changes (>500) along one chain with no snapshots.
+      for (let i = 1; i <= 260; i++) {
+        last = play(s, CHAT, `m-${i}`, `Turn ${i}.`, i, engine(tick(5), goTo(POV, i % 2 === 0 ? "common_room" : "cellar")));
+      }
+      const prev = s.path(CHAT).at(-2)!.turn!;
+      store.dropCaches();
+      store.guarding = true;
+      try {
+        const text = await sinceView(
+          {
+            store,
+            parts,
+            sizes: async () => ({ tokens: tokensOf, most: null, dueItems: 10 }),
+            reply: () => null,
+            chat: () => null,
+            log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+          },
+          { user: USER, chat: CHAT, session: "s-long", turn: last.id },
+          GM,
+          "world:since",
+          { task: "Inspect world:since.", stretch: { key: "gm", first: false, since: prev, sinceAt: 0 } },
+        );
+        expect(text).toBeString();
+        expect(text).toContain(last.id);
+        expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
+      } finally {
+        store.guarding = false;
+      }
+    } finally {
+      store.close();
+    }
   });
 });
 

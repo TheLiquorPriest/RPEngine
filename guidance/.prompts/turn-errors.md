@@ -22,7 +22,7 @@ revise_no_prompt: Turn {{turn}} cannot be revised: its own prompt was pruned fro
 revise_store: Turn {{turn}} cannot be revised now: {{why}}
 revise_none: This chat has no revision {{revision}}.
 revise_going_on: The revision {{revision}} is still running. Wait for it to end, or discard it.
-revise_many: Lumiverse never answered when the revision {{revision}} asked to add its swipe, and message {{message}} now has {{count}} new swipes from that time on, so RPE cannot tell which is the revision's. Nothing more was added: its text waits for you to paste, or flip to the swipe that is it.
+revise_many: Lumiverse never answered when the revision {{revision}} asked to add its swipe, and message {{message}} now has {{count}} new swipes from that time on, so RPE cannot tell which is the revision's. Nothing more was added: its text waits in the data for the user to paste, or the user flips to the swipe that is the revision's.
 revise_applied: The revision {{revision}} already stands as a swipe of its reply.
 revise_discarded: The revision {{revision}} was discarded.
 revise_no_text: The revision {{revision}} ended with no reply{{#status}} (its run ended {{status}}){{/status}}, so there is nothing to add as a swipe. Discard it, or ask for the revision again.

@@ -8,21 +8,21 @@ A world grows as it is played. A turn reaches a street the lore never named, a g
 
 ## Look first
 
-Before you invent anything of the world, look for it: in the lore (`lore_search`), in the world (`world_search`, `world_query`), and in everything at once with `gap_check`. Only when that comes back empty may it be invented, as the consent rule says, and it is recorded as invented with the gap check it rests on.
+Before you make anything of the world, look for it. The call that makes a thing, asked with `near`, makes nothing and answers what already stands near it and what the lore and the story say that bears on it. `gap_check` searches the lore, the chat and the records together, and the Co-writer answers what the lore says. What is there, stands. Where the lore does not define the thing, the lore still guides it: make it from what the lore says of this place, these people and things of its kind, so that it could only belong to this world. The improvising rule is the home of this.
 
 ## Invent what the turn needs
 
-Invent what the turn needs, and a little beneath it, not a whole history. A place gets what the people in it will touch; a law gets the part that bites today. What you leave undecided stays open, for later and for the player.
+Invent what the turn needs, and a little beneath it, not a whole history: a law gets the part that bites today, a faith the rite that is seen. What you leave undecided of the world's past and its workings stays open, for later and for the player. A place is another matter: wherever a moment happens is built whole, or promised and then built in full after the reply (the skill `places-and-maps`).
 
 Make it fit:
 
 - **The world's tone and level of things.** No glass windows where nobody blows glass; no wit in a world played grim unless someone in it is witty.
-- **What is already there.** A new town on a river the lore names lies somewhere along it, trades with its neighbours, and fears what they fear.
+- **What is already there.** A new town on a river the lore names lies somewhere along it, trades with its neighbors, and fears what they fear.
 - **Its own consequences.** What exists changes the world around it. If anyone can buy a draught that cures fever, nobody dreads a fever, and someone grows rich selling it.
 
 ## Kinds of thing
 
-**A place** is what its people do in it. Give what someone arriving sees, who is there and why, what can be used or met, what state it is in, and how one gets there and how long it takes. Make it with `world_apply` (`place`, with its `name`, its `base`, and the lore entries it is drawn from in `sources`). What the story later changes there is a `fact` on it of the part `since`; who may enter and how, the part `access`; a feature, the part `feature`. A place that travel needs on the larger map is joined to its neighbours by how long each way takes, with the tools the skill `places-and-maps` names.
+**A place** is what its people do in it. Give what someone arriving sees, who is there and why, what can be used or met, what state it is in, and how one gets there and how long it takes. Make it with `world_apply` (`place`, with its `name`, its `base`, and the lore entries it is drawn from in `sources`). What the story later changes there is a `fact` on it of the part `since`; who may enter and how, the part `access`; a feature, the part `feature`. A place that travel needs on the larger map is joined to its neighbors by how long each way takes, with the tools the skill `places-and-maps` names. That skill also says how the place of a moment is built whole in one call (`stage`).
 
 **A power, a craft or a system** (a magic, a machine, a law, a faith, a trade): where it comes from, who can use it, what it costs, what it cannot do, and how people regard those who use it. Its limits and its cost matter more than its reach. A rule once stated is kept.
 
@@ -30,16 +30,16 @@ Make it fit:
 
 **A thing that matters:** how it is known on sight, what it does, what using it costs, and who holds it now (`spawn`, with its `owner`).
 
-**A word of the world's own** (a title, a rank, a coin, a rite): what it means, how it is spelt, who uses it, and what it never means. Ration them: a new word only where the world's own word matters, and clear from how it is used. Names follow the patterns of the people who give them, and no two names in a cast should be easy to confuse.
+**A word of the world's own** (a title, a rank, a coin, a rite): what it means, how it is spelled, who uses it, and what it never means. Ration them: a new word only where the world's own word matters, and clear from how it is used. Names follow the patterns of the people who give them, and no two names in a cast should be easy to confuse.
 
 **Time and distance:** a journey takes what the ways between places say, the world keeps its own calendar, and nothing assumes our world's unless the story is set in it.
 
 ## Recording it
 
-- People, things, places and groups go in the world (`world_apply`: `spawn`, `place`), each with its source.
+- People, things, places and groups go in the world (`world_apply`: `spawn`, `place`, `stage`), each saying where it comes from.
 - A statement about one of them is a `fact` on it.
 - What was established of the world at large (a custom, a law, a word, how a power works) is canon (`story_record`, `canon`).
-- Every invention names its source as `invented`, citing its gap check, and, if you are not the Author, the Author's consent.
+- What you made up is marked improvised (its source is `improvised`), with what it was made from. Something that bears on the lore or on where the story is going, say to the Co-writer in a line.
 - What would be worth keeping beyond this chat can be offered to the player's lore with `suggest`, as the skill `lore-proposals` says. The player decides.
 
 ## Keeping it the same

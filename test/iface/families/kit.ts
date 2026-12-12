@@ -36,7 +36,7 @@ export async function familyRig(edit: (w: WorldDoc) => void = () => undefined): 
     const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, onUpdate: () => undefined };
     return tool.run(args, ctx);
   };
-  return { s, writes, turn, tools, deps, call };
+  return { store, s, writes, turn, tools, deps, call };
 }
 
 const words = (text: string): Set<string> => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w !== ""));

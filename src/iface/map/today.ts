@@ -245,6 +245,7 @@ const keep: ToolSpec = {
   family: FAMILY,
   tier: "write",
   lane: "engine",
+  right: "records.world",
   properties: { maps: TEXTS, places: TEXTS, paths: TEXTS, settings: YES_NO },
   required: [],
   example: { maps: ["The Far Road"], settings: true },

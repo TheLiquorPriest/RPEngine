@@ -17,13 +17,13 @@ When a promise is made (a clue planted, a deadline named, a rule set), record it
 - **Ways to plant:** in plain sight, as part of the room; one wrong detail among many right ones; a thing seen rightly and explained wrongly; something missing that should be there, once the player expects it.
 - **A false lead is fair, and cleared.** It is plausible, belongs where it is, and is cleared later for a reason that teaches something true.
 - **The player is the detective.** No character of yours solves it for them unless the player hands it over. Let them be wrong, and let what the world shows correct them.
-- **The record.** Each clue and false lead is a thread (kind `setup`), its payoff the reveal it serves. The truth of the case is kept where you will find it (canon, with its source), and its secrets by their ids, so that nobody knows more than they learned. A clue nobody in the story could notice cannot be found.
+- **The record.** Each clue and false lead is a thread (kind `setup`), its payoff the reveal it serves. The truth of the case is kept where you will find it (canon, with where it comes from), and its secrets by their ids, so that nobody knows more than they learned. A clue nobody in the story could notice cannot be found.
 
 ## Romance: the bond is the story
 
 - A bond can turn like this: a meeting with the wrong first impression, a reason it cannot work, closeness despite it, a shift that changes it for good, a pulling back, a moment when it seems lost, a turn back that costs something. These are shapes the story can offer, never beats to force.
 - The barrier that matters is inside, in what someone believes about being loved. Circumstance complicates; it is not the only thing in the way.
-- **The player's character's heart is the player's.** You play the other one, and a principal's own agent plays its heart. Never make the player's character fall, forgive or desire, and never hurry the bond past what the player has played.
+- **The player's character's heart is the player's.** The other one is played by their own session, heart and all. The player's character falls, forgives and desires as the player plays it: where their understudy plays them, it stays inside what the player has shown, and the bond is never hurried past what the player has played.
 - Each close scene changes what the two know of each other, at the heat the player has set: what they enjoy, and every line they have drawn (`player`, kinds `enjoys` and `line`).
 - A player who wants an ending that holds has made a request. Note it in the player model and keep that ending in reach.
 
@@ -66,4 +66,4 @@ When a promise is made (a clue planted, a deadline named, a rule set), record it
 
 ## What this never does
 
-It never decides for the player's character, in a romance least of all. It never reveals a secret to keep a genre's promise: a clue gives what can be perceived, not what is hidden. The chat's `WRITING.md` binds every reply.
+It never plays the player's character past what the player allowed, in a romance least of all. It never reveals a secret to keep a genre's promise: a clue gives what can be perceived, not what is hidden. The chat's `WRITING.md` binds every reply.

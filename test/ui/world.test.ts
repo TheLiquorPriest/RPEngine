@@ -12,7 +12,7 @@ import { RpeError, type RpeClient } from "../../src/ui/client";
 import { readWorld, WORLD_START, WorldPage, type WorldQuery, type WorldResult, WorldView, type WorldViewProps } from "../../src/ui/pages/world";
 import { BrowseView, type BrowseViewProps } from "../../src/ui/pages/world/browse";
 import { BetweenView, type BetweenViewProps, changeWords } from "../../src/ui/pages/world/between";
-import { type DetailActions, DetailView, type DetailViewProps } from "../../src/ui/pages/world/detail";
+import { type DetailActions, DetailView, type DetailViewProps, HistoryToggle } from "../../src/ui/pages/world/detail";
 import { GivenView, NOT_KEPT, readGivenOf } from "../../src/ui/pages/world/given";
 import { MISSING_WORDS, OverviewView, type OverviewViewProps } from "../../src/ui/pages/world/overview";
 import { NO_FILTER } from "../../src/ui/pages/world/read";
@@ -21,6 +21,8 @@ import { openPage, PageEvent, type PageElement } from "./kept/dom";
 import { CHAT, EARLIER, worldAt } from "./recorded";
 import { banners, elements, expand, press, textOf } from "./vnodes";
 import { FOUND, NO_PEOPLE, OVERVIEW, PEOPLE_FIRST, PEOPLE_LAST, QUESTS } from "./world-state-recorded";
+
+const TEST_TIMERS = { now: () => 0, setTimeout: () => 0, clearTimeout: () => undefined };
 
 function worldView(answer: WorldReply | null, over: Partial<WorldViewProps> = {}): { text: string; tree: unknown; asked: WorldQuery[] } {
   const asked: WorldQuery[] = [];
@@ -150,7 +152,7 @@ describe("the World page as it reads the chat's turns", () => {
         };
         const root = page.document.createElement("div") as PageElement;
         await act(() => {
-          render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
+          render(h(AppContext.Provider, { value: { client, timers: TEST_TIMERS, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
         });
         // The reads begin once the page is drawn; their answers are drawn once they are in.
         await act(() => settle());
@@ -205,7 +207,7 @@ describe("the World page as the web app draws it", () => {
         const errors: unknown[] = [];
         const root = page.document.createElement("div") as PageElement;
         await act(() => {
-          render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(Caught, { into: errors }, h(WorldPage, { chat: CHAT, at: ["world"] }))), root as unknown as HTMLElement);
+          render(h(AppContext.Provider, { value: { client, timers: TEST_TIMERS, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(Caught, { into: errors }, h(WorldPage, { chat: CHAT, at: ["world"] }))), root as unknown as HTMLElement);
         });
         await act(() => settle());
         expect(errors.map(String)).toEqual([]);
@@ -226,7 +228,7 @@ describe("the World page as the web app draws it", () => {
 describe("the World page's Overview", () => {
   function overview(read: WorldOverviewReply | null, over: Partial<OverviewViewProps> = {}) {
     const calls: string[] = [];
-    const props: OverviewViewProps = { read, loading: false, problem: null, onLevel: (ref) => calls.push(`level ${ref}`), onName: (name) => calls.push(`name ${name}`), onDetails: (ref) => calls.push(`details ${ref}`), onQuest: (id) => calls.push(`quest ${id}`), ...over };
+    const props: OverviewViewProps = { read, loading: false, problem: null, onLevel: (ref) => calls.push(`level ${ref}`), onDetails: (ref) => calls.push(`details ${ref}`), onQuest: (id) => calls.push(`quest ${id}`), ...over };
     const tree = expand(h(OverviewView, props));
     return { tree, text: textOf(tree), calls };
   }
@@ -265,15 +267,15 @@ describe("the World page's Overview", () => {
     expect(said(tree, "changed")).toEqual(["story lane: 2 changes (set, move), to Moira Vell, Calder Point, by author"]);
     expect(said(tree, "changed_his")).toEqual(["yours engine lane: 1 change of your own, to The Lamp Room; 1 did not apply"]);
     expect(said(tree, "changed_none")).toEqual(["engine lane: nothing changed."]);
-    expect(said(tree, "unsettled_fact")).toEqual(["fact Moira Vell: age: “about sixty” (vague, assumed, unsourced, turn 30)"]);
-    expect(said(tree, "unsettled_value")).toEqual(["value The Lamp Room: glass: cracked (approximate, proposed, unsourced, turn 31)"]);
+    expect(said(tree, "unsettled_fact")).toEqual(["fact Moira Vell: age: “about sixty” (vague, assumed, turn 30)"]);
+    expect(said(tree, "unsettled_value")).toEqual(["value The Lamp Room: glass: cracked (approximate, proposed, turn 31)"]);
     expect(said(tree, "unsettled_change")).toEqual(["change set (between turns, by player, about Moira Vell, not applied): unknown_entity — {}"]);
     expect(said(tree, "unsettled_stopped")).toEqual(["no longer applies move (turn 30, about Tam): gone — {}"]);
     expect(said(tree, "unsettled_hold")).toEqual(["held_twice Brass lantern; the tidy would move Brass lantern to The Lamp Room"]);
     expect(said(tree, "realism")).toEqual(["Realism: story · money 2 · gear 1"]);
   });
 
-  test("a level opens in the tree or in its detail, a name a line gives opens by its name, and a quest opens on the Quests page", () => {
+  test("a level opens in the tree or in its detail, a level a changed line names opens by the ref beside its name, and a quest opens on the Quests page", () => {
     const { tree, calls } = overview(OVERVIEW);
     const level = line(tree, "level_entity").find((e) => e.props["data-ref"] === "entity:moira");
     const inTree = elements(level?.props.children).find((e) => e.type === "button" && textOf(e.props.children) === "In Tree");
@@ -283,9 +285,11 @@ describe("the World page's Overview", () => {
     const names = elements(line(tree, "changed")[0]?.props.children).filter((e) => e.type === "button");
     expect(names.map((e) => textOf(e.props.children))).toEqual(["Moira Vell", "Calder Point"]);
     (names[1]?.props.onClick as () => void)();
+    const his = elements(line(tree, "changed_his")[0]?.props.children).filter((e) => e.type === "button");
+    (his[0]?.props.onClick as () => void)();
     const quest = elements(line(tree, "quest")[0]?.props.children).find((e) => e.type === "button");
     (quest?.props.onClick as () => void)();
-    expect(calls).toEqual(["level entity:moira", "details entity:moira", "name Calder Point", "quest lamp-fault"]);
+    expect(calls).toEqual(["level entity:moira", "details entity:moira", "level place:calder-point", "level place:lamp-room", "quest lamp-fault"]);
   });
 
   test("a kind of line the page has no row for is drawn plainly from its fields, and no line of any section is left out", () => {
@@ -328,7 +332,7 @@ describe("the World page's bar of views", () => {
       };
       const root = page.document.createElement("div") as PageElement;
       await act(() => {
-        render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: { client, timers: TEST_TIMERS, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
       });
       await act(() => settle());
       const bar = () => root.querySelectorAll(".lre-seg").find((e) => e.getAttribute("aria-label") === "Views of the world")?.querySelectorAll("button") ?? [];
@@ -355,7 +359,7 @@ describe("the World page's bar of views", () => {
       expect(root.childNodes).toHaveLength(0);
       // A link that carries an address of a level lands in the tree, at that level.
       await act(() => {
-        render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: { client, timers: TEST_TIMERS, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
       });
       await act(() => settle());
       expect(bar().map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "false", "true", "false", "false"]);
@@ -507,6 +511,18 @@ describe("the World page's Browse and the detail of a thing", () => {
     expect(banners(detail({ node: null, held: [], problem: "Nothing in the world is called place:x." }).tree)).toMatchObject([{ title: "It could not be read" }]);
   });
 
+  test("a thing's systems stand in a section of their own, named, right under its head and before its values; a quest has none", () => {
+    const moira = worldAt("entity:moira", 1);
+    const person = detail({ target: { ref: "entity:moira", name: "Moira Vell", kind: "people", row: null }, kind: "people", node: moira?.nodes[0] ?? null, held: [] });
+    const sections = elements(person.tree).filter((e) => e.type === "section").map((e) => e.props["data-section"]);
+    expect(sections.slice(0, 3)).toEqual(["detail", "systems", "values"]);
+    const systems = elements(person.tree).find((e) => e.props["data-section"] === "systems");
+    expect(textOf(systems?.props.children)).toStartWith("Systems");
+    expect(elements(systems?.props.children).some((e) => e.props["data-systems"] === "yes")).toBe(true);
+    const quest = detail({ target: { ref: "quest:lamp-fault", name: "The failing lamp", kind: "quests", row: QUESTS.items[0] ?? null }, kind: "quests", node: null, held: [] });
+    expect(elements(quest.tree).some((e) => e.props["data-section"] === "systems")).toBe(false);
+  });
+
   test("the page's Browse reads a sort a page at a time by the route's cursor, searches the world, and opens a detail from the tree's own read", async () => {
     const page = openPage();
     try {
@@ -524,7 +540,7 @@ describe("the World page's Browse and the detail of a thing", () => {
       };
       const root = page.document.createElement("div") as PageElement;
       await act(() => {
-        render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: { client, timers: TEST_TIMERS, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
       });
       await act(() => settle());
       const button = (words: string) => root.querySelectorAll("button").find((b) => b.textContent === words);
@@ -619,6 +635,22 @@ describe("the World page's Between", () => {
     expect(changeWords({ op: "store.note", value: { at: "world", text: "the bell is cracked" }, parts: [] })).toBe("wrote a note: the bell is cracked");
     // A change of a kind the page has no words for is worded by its operation's name and what it carried.
     expect(changeWords({ op: "castlife.plan", value: { who: "tam" }, parts: [] })).toBe("castlife.plan: who: tam");
+  });
+
+  test("each part a change wrote has its own History button, named for the part, under the change", async () => {
+    const page = openPage();
+    try {
+      const root = page.document.createElement("div");
+      const props: BetweenViewProps = { read: BETWEEN, loading: false, problem: null, turns: EARLIER.filter((t) => t.onPath), from: "turn-28", to: null, onFrom: () => undefined, onTo: () => undefined, onLevel: () => undefined, history: (level, part, turn) => h(HistoryToggle, { chat: CHAT, level, part, turn }) };
+      await act(() => render(h(BetweenView, props), root as unknown as HTMLElement));
+      const named = (id: string) => (root.querySelector(`[data-change="${id}"]`) as PageElement).querySelectorAll("button").map((b) => b.textContent.trim());
+      expect(named("11")).toEqual(["History of lamp"]);
+      expect(named("12")).toEqual(["History of glass"]);
+      expect(named("13")).toEqual([]);
+      await act(() => render(null, root as unknown as HTMLElement));
+    } finally {
+      page.close();
+    }
   });
 
   test("it says when nothing changed, when no turn was played, and how a read was refused", () => {

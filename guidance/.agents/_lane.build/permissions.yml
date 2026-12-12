@@ -1,0 +1,22 @@
+# Shared permissions for Build's five model jobs (lane: "build"). Every right is set explicitly (4.54, 4.107).
+speak:
+  "*": "yes"          # Open as shipped (D93); Build jobs hold no say tool and run outside any chat.
+start:
+  "*": "yes"          # Open as shipped (D93); Build jobs start forks of themselves with task.
+windows:
+  outline: "read"     # Build jobs run outside any turn and never write an outline.
+  reply: "read"       # Build jobs run outside any turn and never write a reply.
+  "*": "write"        # Writes its own working windows freely.
+reply:
+  mend: "no"          # Never mends a story reply.
+  release: "no"       # Never releases a story reply.
+sessions:
+  read: "no"          # Runs outside any chat and never inspects chat sessions.
+  pause: "no"         # Never pauses chat sessions.
+  stop: "no"          # Never stops chat sessions.
+  tidy: "no"          # Never tidies chat sessions.
+records:
+  world: "no"         # world_propose only proposes into Build's review draft (tier: read); it never writes a chat's world record.
+  story: "no"         # Writes no story record.
+  cast: "no"          # Writes no cast record.
+draw: "no"            # Drawing pictures is closed as shipped (4.107).

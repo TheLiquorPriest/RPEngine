@@ -1,0 +1,4 @@
+# Runtime settings for the GM (inheriting `connection` and `toolsAs` from `_all/config.yml`).
+
+# High effort for world rulings, span trials, staging rooms and managing what falls due.
+effort: "high"

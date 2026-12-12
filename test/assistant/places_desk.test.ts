@@ -113,7 +113,7 @@ test("place_base_write writes the user's own words as a place's base, and refuse
 
   const written = await offer.call("place_base_write", { place: "rusty_anchor", text: "  A low tavern that smells of tar and fried onions.  " });
   expect(written?.error).toBeUndefined();
-  expect(linesOf(written)).toEqual(["The base of rusty_anchor is written as the user's own change; the next briefing tells the Author. The data gives the change and the base as it now reads."]);
+  expect(linesOf(written)).toEqual(["The base of rusty_anchor is written as the user's own change; the Author is told at its next start. The data gives the change and the base as it now reads."]);
   expect(receiptOf(written)).toEqual({ changed: [`chat:${CHAT}:place:rusty_anchor`], changes: [] });
   const after = (await b.page<Place>("GET", `/api/v1/chats/${CHAT}/places/rusty_anchor`)).body.base;
   expect(after).toMatchObject({ text: "A low tavern that smells of tar and fried onions.", world: false, by: "player" });

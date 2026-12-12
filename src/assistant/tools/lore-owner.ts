@@ -68,6 +68,7 @@ function pageOf<T>(items: readonly T[], from: number | undefined, limit: number 
 const loreBooksList: AssistantSpec = {
   name: "lore_books_list",
   tier: "read",
+  replay: "safe",
   properties: { chat: TEXT },
   required: [],
   example: {},
@@ -84,6 +85,7 @@ const loreBooksList: AssistantSpec = {
 const loreEntriesList: AssistantSpec = {
   name: "lore_entries_list",
   tier: "read",
+  replay: "safe",
   properties: { book: TEXT, from: WHOLE, limit: WHOLE },
   required: ["book"],
   example: { book: "b-notes", limit: 50 },
@@ -102,6 +104,7 @@ const loreEntriesList: AssistantSpec = {
 const loreEntryRead: AssistantSpec = {
   name: "lore_entry_read",
   tier: "read",
+  replay: "safe",
   properties: { book: TEXT, entry: TEXT },
   required: ["book", "entry"],
   example: { book: "b-notes", entry: "e-1" },
@@ -142,6 +145,7 @@ const loreFieldsSet: AssistantSpec = {
 const loreIndexRead: AssistantSpec = {
   name: "lore_index_read",
   tier: "read",
+  replay: "safe",
   properties: { world: TEXT },
   required: [],
   example: { world: "world-thornbury" },
@@ -172,6 +176,7 @@ const loreIndexNow: AssistantSpec = {
 const lorePinsRead: AssistantSpec = {
   name: "lore_pins_read",
   tier: "read",
+  replay: "safe",
   properties: { world: TEXT, chat: TEXT },
   required: [],
   example: { chat: "chat-gannet" },
@@ -204,6 +209,7 @@ const loreSave: AssistantSpec = {
 const loreProposalsList: AssistantSpec = {
   name: "lore_proposals_list",
   tier: "read",
+  replay: "safe",
   properties: { chat: TEXT, status: oneOf(["open", "approved", "rejected", "refused"]), after: TEXT, limit: WHOLE },
   required: [],
   example: { status: "open" },

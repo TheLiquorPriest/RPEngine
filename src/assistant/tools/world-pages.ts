@@ -9,7 +9,7 @@
 import type { JsonValue } from "rp-harness/contract";
 import { systemsAt } from "../../iface/systems";
 import type { Reply } from "../../iface/kit";
-import { TEXT, WHOLE, YES_NO } from "../../iface/kit";
+import { TEXT, TEXTS, WHOLE, YES_NO } from "../../iface/kit";
 import type { GmThingsOps } from "../../play/gm-read";
 import { thingsOps } from "../../play/things";
 import { stateOps } from "../../turn/state-routes";
@@ -58,6 +58,7 @@ export const family: AssistantFamily = {
     {
       name: "value_history",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { ref: TEXT, part: TEXT, turn: TEXT, limit: WHOLE, cursor: TEXT, at: TEXT, offset: WHOLE },
       required: ["ref", "part"],
@@ -77,6 +78,7 @@ export const family: AssistantFamily = {
     {
       name: "chat_between",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { from: TEXT, to: TEXT, at: TEXT, offset: WHOLE },
       required: ["from"],
@@ -94,6 +96,7 @@ export const family: AssistantFamily = {
     {
       name: "not_applied_read",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -105,6 +108,7 @@ export const family: AssistantFamily = {
     {
       name: "level_systems",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { ref: TEXT, turn: TEXT, at: TEXT, offset: WHOLE },
       required: ["ref"],
@@ -122,6 +126,7 @@ export const family: AssistantFamily = {
     {
       name: "things_browse",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -133,6 +138,7 @@ export const family: AssistantFamily = {
     {
       name: "thing_page",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { thing: TEXT, at: TEXT, offset: WHOLE },
       required: ["thing"],
@@ -148,6 +154,7 @@ export const family: AssistantFamily = {
     {
       name: "things_catalog",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -159,6 +166,7 @@ export const family: AssistantFamily = {
     {
       name: "gm_things_list",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -172,6 +180,7 @@ export const family: AssistantFamily = {
     {
       name: "gm_thing_page",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { thing: TEXT, at: TEXT, offset: WHOLE },
       required: ["thing"],
@@ -189,6 +198,7 @@ export const family: AssistantFamily = {
     {
       name: "tidy_read",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -215,6 +225,72 @@ export const family: AssistantFamily = {
           const left = args.left !== false;
           const run = await things.leave(user, chat, { key, left });
           return receipt(call.reply().line(left ? "tidy_left" : "tidy_brought_back", { key }).data({ chat, key, left, tidy: plain(run) }), { changed: [`chat:${chat}:things.tidyLeft`], changes: [] });
+        });
+      },
+    },
+    {
+      name: "books_check",
+      tier: "write",
+      at: "chat",
+      properties: { who: TEXTS, all: YES_NO },
+      required: [],
+      example: { all: true },
+      async run(args, call) {
+        return await reading(call, async (user, chat) => {
+          const who = Array.isArray(args.who) ? args.who.filter((w): w is string => typeof w === "string" && w.trim() !== "").map((w) => w.trim()) : undefined;
+          const all = args.all === true ? true : undefined;
+          const started = await worldOps(call.deps.turns()).checkBooks(user, chat, { ...(who !== undefined ? { who } : {}), ...(all !== undefined ? { all } : {}) });
+          return receipt(
+            call.reply().data({ chat, job: plain(started.job), parties: started.parties, findings: plain(started.findings) }),
+            { changed: [`job:${started.job.id}`], changes: [] },
+          );
+        });
+      },
+    },
+    {
+      name: "promise_deliver",
+      tier: "write",
+      at: "chat",
+      properties: { name: TEXT, all: YES_NO },
+      required: [],
+      example: { name: "Kessel Tollhouse" },
+      async run(args, call) {
+        return await reading(call, async (user, chat) => {
+          const name = text(args.name);
+          const all = args.all === true ? true : undefined;
+          const started = await worldOps(call.deps.turns()).deliverPromises(user, chat, {
+            ...(name !== "" ? { name } : {}),
+            ...(all !== undefined ? { all } : {}),
+          });
+          return receipt(
+            call.reply().data({ chat, jobs: plain(started.jobs), promises: plain(started.promises) }),
+            { changed: started.jobs.map((j) => `job:${j.id}`), changes: [] },
+          );
+        });
+      },
+    },
+    {
+      name: "place_build_further",
+      tier: "write",
+      at: "chat",
+      properties: { place: TEXT },
+      required: ["place"],
+      example: { place: "The Common Room" },
+      async run(args, call) {
+        return await reading(call, async (user, chat) => {
+          const place = text(args.place);
+          if (place === "") return call.reply().line("refused", { why: "Name a place with `place`." }).fail();
+          const started = await worldOps(call.deps.turns()).startBuildFurther(user, chat, { place });
+          return receipt(
+            call.reply().data({
+              chat,
+              held: started.held,
+              heldForTurn: started.heldForTurn,
+              job: started.job === null ? null : plain(started.job),
+              place: plain(started.place),
+            }),
+            { changed: started.job !== null ? [`job:${started.job.id}`] : [`build-further:${started.place.ref}`], changes: [] },
+          );
         });
       },
     },

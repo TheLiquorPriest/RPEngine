@@ -14,20 +14,28 @@
 // nothing, its fact is answered in words for the page, with a status by what kind of fact it is. A
 // job's change of state reaches every page that follows his jobs through `JOB_KIND` (`jobs.ts`).
 
-import type { JobLimits, JobRefusal, JobResumeOptions, JobState, JobView, ResumePoint, RunScope, Scope, Usage, UserScope } from "rp-harness/contract";
+import type { JobLimits, JobRefusal, JobResumeOptions, JobState, JobView, JsonObject, ResumePoint, RunScope, Scope, Usage, UserScope } from "rp-harness/contract";
 import { loadGuidance } from "../app/guidance";
-import { agentOperation, agentRef, effort, type Exactly, type Holds, type Infer, jobRow, jobView, route, RouteError, shape, traceRecord, usage } from "../app";
-import { CAST_ANSWERS, type Character, chatLine, findCharacter, isGoing, playedByIn } from "../cast";
+import { agentOperation, agentRef, effort, type Exactly, type Holds, type Infer, jobRow, jobView, liveWatchSummaryShape, route, RouteError, runWaitShape, shape, taskGraphNodeShape, traceRecord, usage, waitViewShape } from "../app";
+import { addCharacter, CAST_ANSWERS, CAST_PLAYER_MIND, CAST_UNDERSTUDY, type Character, findCharacter, isGoing, isUserCharacter, type JobRead, playedByIn, understudyOf, worldAt, writeCast } from "../cast";
+import { castHere, type Group, playerOf } from "../cast/ensemble";
+import { castClock } from "../cast/kit";
+import { castingInForce, castingItemId } from "../cast/record";
+import { anyWaits, isFor, jobsAt, recordWaits, waitsUnasked } from "../cast/waiting";
+import { textOf } from "../iface/texts";
+import { ENSEMBLE_DEFINITION } from "../shared/cast-group";
+import { CAST_JOBS_PART, COMPANY_JOBS_PART, IN_ORDER_PURPOSE, isOwnPurpose, KNOWN_PURPOSE, OWN_JOBS, type OwnPurpose, PREPARE_PURPOSE, TAKE_IN_PURPOSE, WEIGH_PURPOSE } from "./group-jobs";
 import { type ConfigRead, portTexts, readConfig } from "../app/config-read";
 import { harnessSettings } from "../app/setting-list";
 import { toldRows } from "./events";
 import { jobRowOf } from "./jobs";
 import type { Turns } from "./lane";
+import { readLiveDoc, readTaskGraph, summarizeLiveDoc, summarizeTaskGraph } from "./watches";
 import type { Expected } from "./own-jobs";
 import { ownerJobRoutes } from "./owner-jobs";
-import { jobsPage } from "./settings";
+import { jobsPage, turnSettings } from "./settings";
 import { jobToldReply, resumePoint } from "./shapes";
-import { NO_SESSION } from "./turns";
+import { NO_SESSION, tokenCount } from "./turns";
 
 const T = shape.text();
 const N = shape.number();
@@ -125,17 +133,13 @@ const jobStartAsk = shape.named(
   }),
 );
 
-/** The part whose line `take_in` briefs the job he starts for a character's own agent (`.prompts/cast-jobs.md`). */
-const CAST_JOBS_PART = "cast-jobs";
 /** The definition a character's own agent runs as (`.agents/character.md`). */
 const CHARACTER_DEFINITION = "character";
-/** The purpose a character's own agent is started for when it takes in what it perceived (plan 3.2 §6.3): its definition's list for it, where it has one. */
-const TAKE_IN_PURPOSE = "take-in";
 
 const takeInAsk = shape.named(
   "TakeInAsk",
-  "The characters whose own agents are to take in what each has perceived and not yet taken in, by their names as the cast holds them: one character, several, or every one that holds any. A job is started for each.",
-  shape.object({ characters: shape.list(shape.text({ blank: false })) }),
+  "The characters whose records the agents that play them are to work on, by their names as the cast holds them, and which work: take-in (left out), taking in what each has perceived and not yet taken in; in-order, putting each record in order, where all true names every character with something waiting in place of names. A job is started for each character its own session plays, and one for each group's session for the members of it named.",
+  shape.object({ characters: opt(shape.list(shape.text({ blank: false }))), for: opt(shape.oneOf("take-in", "in-order")), all: opt(shape.yesNo()) }),
 );
 const takeInReply = shape.named(
   "TakeInReply",
@@ -143,6 +147,52 @@ const takeInReply = shape.named(
   shape.object({ jobs: shape.list(shape.object({ character: T, job: jobView })), refused: shape.list(shape.object({ character: T, why: T })) }),
 );
 export const jobReply = shape.named("JobReply", "A job as it stands after the call.", shape.object({ job: jobView }));
+
+const castWeighAsk = shape.named(
+  "CastWeighAsk",
+  "Starts Weigh what is carried jobs (`for: weigh`): for each character named, or with `all` true (or no names) every character a session plays; members of one ensemble group go over theirs in one job.",
+  shape.object({ characters: opt(shape.list(shape.text({ blank: false }))), all: opt(shape.yesNo()) }),
+);
+
+const castKnownAsk = shape.named(
+  "CastKnownAsk",
+  "Starts the keeper's Go over what is known job (`for: known`), one person at a time, for the characters named or everyone.",
+  shape.object({ characters: opt(shape.list(shape.text({ blank: false }))), all: opt(shape.yesNo()) }),
+);
+
+const castKnownReply = shape.named(
+  "CastKnownReply",
+  "The keeper job started for Go over what is known, the characters it covers, and any names the cast did not hold.",
+  shape.object({ job: jobView, characters: shape.list(T), refused: shape.list(shape.object({ character: T, why: T })) }),
+);
+
+const castPrepareReply = shape.named(
+  "CastPrepareReply",
+  "The understudy preparation job (`for: prepare`), or why nothing was started (e.g. `cast.understudy` is `off` or the session has already lived part of the story).",
+  shape.object({
+    started: shape.yesNo(),
+    job: shape.nullable(jobView),
+    character: shape.nullable(shape.object({ id: T, name: T })),
+    why: shape.nullable(T),
+  }),
+);
+
+const castPressesReply = shape.named(
+  "CastPressesReply",
+  "Previews for the three Cast page presses (Weigh what is carried, Go over what is known, Prepare the understudy) and the chat's Cast press jobs listed with the work owed.",
+  shape.object({
+    weigh: shape.object({ jobs: N, targets: shape.list(T), preview: T }),
+    known: shape.object({ characters: shape.list(T), preview: T }),
+    prepare: shape.object({
+      shown: shape.yesNo(),
+      understudy: shape.oneOf("off", "mind", "spirit", "free"),
+      hasLived: shape.yesNo(),
+      character: shape.nullable(shape.object({ id: T, name: T })),
+      preview: T,
+    }),
+    jobs: shape.list(jobRow),
+  }),
+);
 
 const runUsage = shape.named(
   "RunUsage",
@@ -153,8 +203,17 @@ const windowGauge = shape.named("WindowGauge", "How full an agent's context is: 
 
 const jobShownReply = shape.named(
   "JobShownReply",
-  "One job: its record, its run's trace as the live view shows a turn's, what its run spent by agent (null before it spent anything or after the record was let go), and how full each of its agents' windows is while it runs.",
-  shape.object({ job: jobView, trace: shape.list(traceRecord), usage: shape.nullable(runUsage), windows: shape.list(shape.object({ agent: agentRef, gauge: windowGauge })) }),
+  "One job: its record, its run's trace as the live view shows a turn's, what its run spent by agent (null before it spent anything or after the record was let go), how full each of its agents' windows is while it runs, and live wait/retry/task state from the harness's watches.",
+  shape.object({
+    job: jobView,
+    trace: shape.list(traceRecord),
+    usage: shape.nullable(runUsage),
+    windows: shape.list(shape.object({ agent: agentRef, gauge: windowGauge })),
+    waiting: opt(runWaitShape),
+    waits: opt(shape.list(waitViewShape)),
+    live: opt(liveWatchSummaryShape),
+    tasks: opt(shape.list(taskGraphNodeShape)),
+  }),
 );
 
 const jobLimitShown = shape.named(
@@ -167,6 +226,35 @@ const jobSwitchesReply = shape.named(
   "His two switches over all his jobs (switched off: none starts; held: those running wait at their next call and none starts), and the limits in force for jobs with the day's use.",
   shape.object({ off: shape.yesNo(), held: shape.yesNo(), limits: shape.list(jobLimitShown) }),
 );
+
+/** Work by key, one call after another: a key's next call starts once its last has ended, however that ended; keys side by side. */
+class Gate {
+  readonly #tails = new Map<string, Promise<unknown>>();
+
+  run<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const mine = (this.#tails.get(key) ?? Promise.resolve()).then(work, work);
+    const tail = mine.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#tails.set(key, tail);
+    void tail.then(() => {
+      if (this.#tails.get(key) === tail) this.#tails.delete(key);
+    });
+    return mine;
+  }
+}
+
+/** The one gate of the jobs he starts for the sessions that play characters, by the turns they run on: the Jobs page's routes and the Assistant's tools make their own `jobOps`, and share it. */
+const GATES = new WeakMap<Turns, Gate>();
+function gateOf(turns: Turns): Gate {
+  let gate = GATES.get(turns);
+  if (gate === undefined) {
+    gate = new Gate();
+    GATES.set(turns, gate);
+  }
+  return gate;
+}
 
 /** Whether a job's scope is a chat's (the job of no chat has none, C-23). */
 function ofChat(scope: RunScope): scope is Scope {
@@ -192,6 +280,134 @@ export function jobOps(deps: JobRoutesDeps) {
     const job = await jobs.get(user, id);
     if (job === undefined) throw new RouteError(404, `There is no job ${id}.`);
     return wholeOf(job);
+  };
+
+  /**
+   * What waits on the record of each character of the chat at its newest turn (`recordWaits`), with the session that plays it
+   * (`playerOf`), read with `jobs`, the chat's jobs as one reading has them (`castJobs`, every one ended done included): what a job going
+   * on has in hand left out, and a mind counted as grown since the job that last put the record in order. Null for a chat the store
+   * does not hold.
+   */
+  const waitsHere = async (user: string, chat: string, jobsNow: readonly JobRead[]) => {
+    const here = castHere(turns.store, user, chat, null);
+    if (here === null) return null;
+    const settings = await turnSettings(turns.files, { user, chat, session: NO_SESSION }, turns.env.log);
+    const playedBy = playedByIn(turns.store.db, user, here.chats);
+    const size = { tokens: tokenCount(settings.charsPerToken), mindTokens: settings.castStart.mindTokens, clock: castClock(turns.store, user, chat, null) };
+    const all = recordWaits(here.record, here.characters, turns.store.user(user).playedOf(here.record.at.turns), jobsAt(jobsNow, here.record.at, Number.POSITIVE_INFINITY, playedBy), size).map((waits) => ({ waits, player: playerOf(here.record, here.characters, waits.character) }));
+    return { ...here, all, playedBy };
+  };
+
+  /**
+   * He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record for
+   * `purpose`: one for each character its own session plays (`playerOf`), and one for each group's session for the members of it named.
+   * Each name is found as the cast finds it, two names of one character being one. A character whose job was not started is answered
+   * with why: a name the cast does not hold; a job of either work going on for that character; for putting a record in order, a
+   * character no session plays, or one with nothing waiting. A character no session plays is taken in as it always was, by the
+   * character definition. One call at a time for a chat, whichever work (`gateOf`): the next reads the jobs this one started.
+   */
+  const ownJobs = (user: string, chat: string, purpose: OwnPurpose, named: readonly string[], all: boolean) => gateOf(turns).run(`${user}\u0000${chat}`, () => ownJobsNow(user, chat, purpose, named, all));
+
+  const ownJobsNow = async (user: string, chat: string, purpose: OwnPurpose, named: readonly string[], all: boolean) => {
+    const scope: Scope = { user, chat, session: NO_SESSION };
+    const names = [...new Set(named.map((name) => name.trim()).filter((name) => name !== ""))];
+    if (names.length === 0 && !all) throw new RouteError(400, "No job was started: no character was named.");
+    const guidance = loadGuidance(turns.files, scope);
+    const [part, answers] = await Promise.all([guidance.part(CAST_JOBS_PART), guidance.part(CAST_ANSWERS)]);
+    const said = (line: string, fields: JsonObject): string => (answers?.format === "lines" ? answers.line(line, fields) : undefined) ?? "";
+    const brief = (line: string, fields: JsonObject): string => {
+      const text = part?.format === "lines" ? part.line(line, fields) : undefined;
+      if (text === undefined || text.trim() === "") throw new RouteError(409, `No job was started: the part ${CAST_JOBS_PART} is switched off or has no line ${line}, which briefs the job.`);
+      return text;
+    };
+    const started: { character: string; job: JobView }[] = [];
+    const refused: { character: string; why: string }[] = [];
+    // The chat's jobs, read once: those going on, and those ended that put a record in order.
+    const jobsNow = await turns.castJobs({ user, chat }, 0);
+    const here = await waitsHere(user, chat, jobsNow);
+    // A chat the store does not hold holds no character: each name is answered so.
+    if (here === null) return { jobs: started, refused: names.map((name) => ({ character: name, why: said("no_character", { who: name }) })) };
+    const of = new Map(here.all.map((w) => [w.waits.character.id, w]));
+    const understudyRead = readConfig(await portTexts(turns.files, scope), turns.env.log, [CAST_UNDERSTUDY, CAST_PLAYER_MIND]);
+    const understudyMode = understudyOf(understudyRead);
+    // Each name as the cast finds it, by name or id: two names of one character are one character, and one the cast does not hold is answered so.
+    const characters = new Map<string, Character>();
+    if (all) {
+      for (const w of here.all) {
+        if (w.player === null) continue;
+        if (understudyMode === "off" && isUserCharacter(turns.store, user, chat, w.waits.character)) continue;
+        if (purpose === WEIGH_PURPOSE || waitsUnasked(w.waits)) characters.set(w.waits.character.id, w.waits.character);
+      }
+    }
+    for (const name of names) {
+      const character = findCharacter(turns.store.db, user, here.chats, name);
+      if (character === null) refused.push({ character: name, why: said("no_character", { who: name }) });
+      else if (!characters.has(character.id)) characters.set(character.id, character);
+    }
+    // One job going on on a character's record at a time, whichever of the works: a job of its group's session for other members
+    // holds nothing back, nor does a job of its own agent for anything else.
+    const work = jobsNow.filter((job) => isGoing(job) && isOwnPurpose(job.for));
+    const lines = OWN_JOBS[purpose];
+    // Whom each job is for, in the order the characters came: a character alone, or a group's members together.
+    const units: ({ character: Character } | { group: Group; members: Character[] })[] = [];
+    for (const character of characters.values()) {
+      const w = of.get(character.id);
+      const player = w?.player ?? null;
+      if (understudyMode === "off" && isUserCharacter(turns.store, user, chat, character)) {
+        refused.push({ character: character.name, why: "Your character's understudy is off (cast.understudy), so no session plays them." });
+        continue;
+      }
+      if ((purpose === IN_ORDER_PURPOSE || purpose === WEIGH_PURPOSE) && player === null) {
+        const casting = castingInForce(here.record, character);
+        const as: JsonObject = casting === null ? {} : { as: casting.as };
+        refused.push({ character: character.name, why: said("page_in_order_not_played", { who: character.name, ...as }) });
+        continue;
+      }
+      // A job going on for the character has what waits for it in hand: it is named in its own line, before anything is said of what waits.
+      const busy = work.find((job) => isFor(job, character, here.playedBy));
+      if (busy !== undefined) {
+        refused.push({ character: character.name, why: said(OWN_JOBS[busy.for as OwnPurpose].going, { who: character.name, job: busy.id }) });
+        continue;
+      }
+      if (purpose === IN_ORDER_PURPOSE && w !== undefined && !anyWaits(w.waits)) {
+        refused.push({ character: character.name, why: said("page_in_order_nothing", { who: character.name }) });
+        continue;
+      }
+      if (player !== null && "group" in player) {
+        const together = units.find((j) => "group" in j && j.group.key === player.group.key);
+        if (together !== undefined && "members" in together) together.members.push(character);
+        else units.push({ group: player.group, members: [character] });
+      } else units.push({ character });
+    }
+    for (const j of units) {
+      const def = "character" in j ? CHARACTER_DEFINITION : ENSEMBLE_DEFINITION;
+      let expected: Expected | undefined;
+      let answer;
+      try {
+        answer =
+          "character" in j
+            ? await jobs.start(
+                scope,
+                { agent: CHARACTER_DEFINITION, brief: brief(lines.brief, { name: j.character.name }), plays: j.character.name, for: purpose },
+                () => {
+                  expected = turns.ownJobs.expect({ user, chat, agent: def });
+                },
+              )
+            : await jobs.start(
+                scope,
+                { agent: ENSEMBLE_DEFINITION, brief: brief(lines.members, { names: textOf(j.members.map((m) => m.name)) }), plays: j.group.key, for: purpose },
+                () => {
+                  expected = turns.ownJobs.expect({ user, chat, agent: def });
+                },
+              );
+      } finally {
+        if (expected !== undefined) turns.ownJobs.forget(expected);
+      }
+      const who = "character" in j ? j.character.name : textOf(j.members.map((m) => m.name));
+      if ("refused" in answer) refused.push({ character: who, why: refusalWords(answer) });
+      else started.push({ character: who, job: answer });
+    }
+    return { jobs: started, refused };
   };
 
   /**
@@ -226,9 +442,9 @@ export function jobOps(deps: JobRoutesDeps) {
   const control = async (answer: Promise<JobView | JobRefusal>): Promise<{ job: JobView }> => ({ job: viewOrThrow(await answer, "Nothing was done") });
 
   /** A control of the live view on a job's run (its run is the job's own id): the job as it stands after, or why nothing was done. */
-  const onRun = async (user: string, id: string, done: (run: string) => boolean, why: string): Promise<{ job: JobView }> => {
+  const onRun = async (user: string, id: string, done: (run: string) => boolean | Promise<boolean>, why: string): Promise<{ job: JobView }> => {
     const job = await jobOf(user, id);
-    if (!done(job.id)) throw new RouteError(409, `Nothing was done: job ${job.id} ${why}`);
+    if (!(await done(job.id))) throw new RouteError(409, `Nothing was done: job ${job.id} ${why}`);
     return { job: await jobOf(user, id) };
   };
 
@@ -289,41 +505,235 @@ export function jobOps(deps: JobRoutesDeps) {
     },
     /** Answers a job that asks whether to go on: it goes on in its own session, to the point it asks at next (none: it asks no more), or ends with what it has. */
     answer: (user: string, id: string, word: { go: "on"; askAt?: number | undefined } | { go: "end" }) => control(jobs.answer(user, id, word)),
-    /** He starts jobs of the chat, one for each character he names: in each, the character's own agent takes in what it has perceived and not yet taken in; a character whose job was not started is answered with why. */
-    async takeIn(user: string, chat: string, named: readonly string[]) {
-      const scope: Scope = { user, chat: chat, session: NO_SESSION };
-      const names = [...new Set(named.map((name) => name.trim()).filter((name) => name !== ""))];
-      if (names.length === 0) throw new RouteError(400, "No job was started: no character was named.");
+    /** He starts jobs of the chat, one for each character he names: in each, the agent that plays the character takes in what it has perceived and not yet taken in; a character whose job was not started is answered with why. */
+    takeIn: (user: string, chat: string, named: readonly string[]) => ownJobs(user, chat, TAKE_IN_PURPOSE, named, false),
+    /**
+     * He starts jobs of the chat in which the agent that plays a character puts its record in order: for each character he names, or with
+     * `all` every character a session plays with something waiting; a character whose job was not started is answered with why.
+     */
+    inOrder: (user: string, chat: string, named: readonly string[], all: boolean) => ownJobs(user, chat, IN_ORDER_PURPOSE, named, all),
+    /**
+     * Cast page press: Weigh what is carried (`for: weigh`). Each person's own session goes over its plans and wants;
+     * members of one ensemble group go over theirs in one job.
+     */
+    weigh: (user: string, chat: string, named: readonly string[], all: boolean) => ownJobs(user, chat, WEIGH_PURPOSE, named, all || named.length === 0),
+    /**
+     * Cast page press: Go over what is known (`for: known`). Starts one job of the keeper, one person at a time,
+     * for the characters named or everyone in the cast.
+     */
+    async known(user: string, chat: string, named: readonly string[], all: boolean) {
+      const scope: Scope = { user, chat, session: NO_SESSION };
       const guidance = loadGuidance(turns.files, scope);
-      const [part, answers] = await Promise.all([guidance.part(CAST_JOBS_PART), guidance.part(CAST_ANSWERS)]);
-      const started: { character: string; job: JobView }[] = [];
+      const [part, answers] = await Promise.all([guidance.part(COMPANY_JOBS_PART), guidance.part(CAST_ANSWERS)]);
+      const said = (line: string, fields: JsonObject): string => (answers?.format === "lines" ? answers.line(line, fields) : undefined) ?? "";
+      const here = castHere(turns.store, user, chat, null);
+      const names = [...new Set(named.map((n) => n.trim()).filter((n) => n !== ""))];
+      if (here === null) throw new RouteError(404, `There is no chat ${chat}.`);
       const refused: { character: string; why: string }[] = [];
-      // Each name as the cast finds it, by name or id: two names of one character are one character, and one the cast does not hold is answered so.
-      const { db } = turns.store;
-      const chats = chatLine(turns.store.user(user), chat);
-      const characters = new Map<string, Character>();
-      for (const name of names) {
-        const character = findCharacter(db, user, chats, name);
-        if (character === null) refused.push({ character: name, why: (answers?.format === "lines" ? answers.line("no_character", { who: name }) : undefined) ?? "" });
-        else if (!characters.has(character.id)) characters.set(character.id, character);
-      }
-      // One take-in of a character at a time: a take-in of it that is going on has what waits for it in hand, and is named. A job of
-      // its own agent for anything else holds the press back in nothing.
-      const going = characters.size === 0 ? [] : (await turns.castJobs({ user, chat: chat }, Number.POSITIVE_INFINITY)).filter((job) => isGoing(job) && job.for === TAKE_IN_PURPOSE);
-      const playedBy = playedByIn(db, user, chats);
-      for (const character of characters.values()) {
-        const busy = going.find((job) => job.plays !== null && playedBy(job.plays) === character.id);
-        if (busy !== undefined) {
-          refused.push({ character: character.name, why: (answers?.format === "lines" ? answers.line("page_take_in_going", { who: character.name, job: busy.id }) : undefined) ?? "" });
-          continue;
+      const chosen: Character[] = [];
+      if (all || names.length === 0) {
+        chosen.push(...here.characters);
+      } else {
+        for (const name of names) {
+          const found = findCharacter(turns.store.db, user, here.chats, name);
+          if (found === null) refused.push({ character: name, why: said("no_character", { who: name }) });
+          else if (!chosen.some((c) => c.id === found.id)) chosen.push(found);
         }
-        const brief = part?.format === "lines" ? part.line("take_in", { name: character.name }) : undefined;
-        if (brief === undefined || brief.trim() === "") throw new RouteError(409, `No job was started: the part ${CAST_JOBS_PART} is switched off or has no line take_in, which briefs the job.`);
-        const answer = await jobs.start(scope, { agent: CHARACTER_DEFINITION, brief, plays: character.name, for: TAKE_IN_PURPOSE });
-        if ("refused" in answer) refused.push({ character: character.name, why: refusalWords(answer) });
-        else started.push({ character: character.name, job: answer });
       }
-      return { jobs: started, refused };
+      if (chosen.length === 0) {
+        throw new RouteError(400, refused.length > 0 ? refused.map((r) => r.why).join(" ") : "No job was started: the cast holds no character yet.");
+      }
+      const briefNames = all || names.length === 0 ? "" : textOf(chosen.map((c) => c.name));
+      const briefText = part?.format === "lines" ? part.line("known", briefNames === "" ? {} : { names: briefNames }) : undefined;
+      if (briefText === undefined || briefText.trim() === "") {
+        throw new RouteError(409, `No job was started: the part ${COMPANY_JOBS_PART} is switched off or has no line known, which briefs the job.`);
+      }
+      const attach = all || names.length === 0 ? ["cast:known"] : [`cast:known(${chosen.map((c) => c.id).join(",")})`];
+      let expected: Expected | undefined;
+      try {
+        const answer = await jobs.start(
+          scope,
+          { agent: "keeper", brief: briefText, for: KNOWN_PURPOSE, attach },
+          () => {
+            expected = turns.ownJobs.expect({ user, chat, agent: "keeper" });
+          },
+        );
+        return { job: viewOrThrow(answer, "No job was started"), characters: chosen.map((c) => c.name), refused };
+      } finally {
+        if (expected !== undefined) turns.ownJobs.forget(expected);
+      }
+    },
+    /**
+     * Cast page press: Prepare the understudy (`for: prepare`). Starts a job of the player character's understudy
+     * session to take in the persona and what the player has said and done in this chat, as its own.
+     * Refuses cleanly when `cast.understudy` is `off` or when that session has already lived part of the story.
+     */
+    async prepare(user: string, chat: string) {
+      const scope: Scope = { user, chat, session: NO_SESSION };
+      const understudyRead = readConfig(await portTexts(turns.files, scope), turns.env.log, [CAST_UNDERSTUDY, CAST_PLAYER_MIND]);
+      const understudyMode = understudyOf(understudyRead);
+      const here = castHere(turns.store, user, chat, null);
+      if (here === null) throw new RouteError(404, `There is no chat ${chat}.`);
+      let userChar = here.characters.find((c) => isUserCharacter(turns.store, user, chat, c)) ?? null;
+      if (understudyMode === "off") {
+        return {
+          started: false,
+          job: null,
+          character: userChar === null ? null : { id: userChar.id, name: userChar.name },
+          why: "Your character's understudy is off (cast.understudy), so no job was started.",
+        };
+      }
+      if (userChar === null) {
+        const ctx = worldAt(turns.store, user, null, null, chat);
+        const povId = ctx?.world.pov;
+        if (ctx !== null && povId) {
+          const povEntity = ctx.state.entities[povId];
+          const povName = povEntity?.name ?? povId;
+          const now = Date.now();
+          userChar = addCharacter(turns.store.db, user, chat, povName, now, povId);
+          writeCast(
+            turns.store,
+            { user, turn: null, chat, by: "player", agent: null, job: null, at: castClock(turns.store, user, chat, null)?.now ?? null, now },
+            [{ character: userChar.id, part: "casting", item: castingItemId(userChar.id), value: { as: "principal", pinned: false } }],
+          );
+        }
+      }
+      if (userChar === null) {
+        return {
+          started: false,
+          job: null,
+          character: null,
+          why: "No player character was found in this chat to prepare an understudy for.",
+        };
+      }
+      const [standing, jobsNow] = await Promise.all([
+        turns.harness.sessions.standing(user, chat).catch(() => []),
+        turns.castJobs({ user, chat }, 0),
+      ]);
+      const sessionKey = `character:${userChar.id}`;
+      const hasStretches = (standing.find((s) => s.key === sessionKey)?.stretches ?? 0) > 0;
+      const hasRecords =
+        here.record.of(userChar.id, "memory").length > 0 ||
+        here.record.of(userChar.id, "perception").length > 0 ||
+        here.record.of(userChar.id, "dream").length > 0;
+      if (hasStretches || hasRecords) {
+        return {
+          started: false,
+          job: null,
+          character: { id: userChar.id, name: userChar.name },
+          why: "Your character's understudy has already lived part of this story, so it does not need to be prepared again.",
+        };
+      }
+      const activePrepare = jobsNow.find((j) => isGoing(j) && j.for === PREPARE_PURPOSE);
+      if (activePrepare !== undefined) {
+        return {
+          started: false,
+          job: null,
+          character: { id: userChar.id, name: userChar.name },
+          why: `A job to prepare your character's understudy (${activePrepare.id}) is already going on.`,
+        };
+      }
+      const guidance = loadGuidance(turns.files, scope);
+      const part = await guidance.part(CAST_JOBS_PART);
+      const briefText = part?.format === "lines" ? part.line("prepare", { name: userChar.name }) : undefined;
+      if (briefText === undefined || briefText.trim() === "") {
+        throw new RouteError(409, `No job was started: the part ${CAST_JOBS_PART} is switched off or has no line prepare, which briefs the job.`);
+      }
+      let expected: Expected | undefined;
+      try {
+        const answer = await jobs.start(
+          scope,
+          { agent: CHARACTER_DEFINITION, plays: userChar.name, brief: briefText, for: PREPARE_PURPOSE, attach: ["cast:prepare"] },
+          () => {
+            expected = turns.ownJobs.expect({ user, chat, agent: CHARACTER_DEFINITION });
+          },
+        );
+        if ("refused" in answer) {
+          return {
+            started: false,
+            job: null,
+            character: { id: userChar.id, name: userChar.name },
+            why: refusalWords(answer),
+          };
+        }
+        return {
+          started: true,
+          job: answer,
+          character: { id: userChar.id, name: userChar.name },
+          why: null,
+        };
+      } finally {
+        if (expected !== undefined) turns.ownJobs.forget(expected);
+      }
+    },
+    /**
+     * Previews for the three Cast page presses (`4.01-tasks.md` §5.4) and the chat's Cast press jobs listed with work owed.
+     */
+    async castPresses(user: string, chat: string) {
+      const scope: Scope = { user, chat, session: NO_SESSION };
+      const understudyRead = readConfig(await portTexts(turns.files, scope), turns.env.log, [CAST_UNDERSTUDY, CAST_PLAYER_MIND]);
+      const understudyMode = understudyOf(understudyRead);
+      const [jobsPageRes, standing] = await Promise.all([
+        jobs.list({ user, chat, limit: 100 }),
+        turns.harness.sessions.standing(user, chat).catch(() => []),
+      ]);
+      const shared = deps.shared();
+      const here = castHere(turns.store, user, chat, null);
+      const weighTargets: string[] = [];
+      let weighJobs = 0;
+      const seenGroups = new Set<string>();
+      const knownCharacters: string[] = [];
+      let userChar: Character | null = null;
+      let hasLived = false;
+      if (here !== null) {
+        for (const c of here.characters) {
+          knownCharacters.push(c.name);
+          const isUser = isUserCharacter(turns.store, user, chat, c);
+          if (isUser && userChar === null) userChar = c;
+          if (isUser && understudyMode === "off") continue;
+          const player = playerOf(here.record, here.characters, c);
+          if (player === null) continue;
+          if ("group" in player) {
+            if (!seenGroups.has(player.group.key)) {
+              seenGroups.add(player.group.key);
+              weighJobs += 1;
+              weighTargets.push(player.group.name);
+            }
+          } else {
+            weighJobs += 1;
+            weighTargets.push(c.name);
+          }
+        }
+        if (userChar !== null) {
+          const sessionKey = `character:${userChar.id}`;
+          hasLived =
+            (standing.find((s) => s.key === sessionKey)?.stretches ?? 0) > 0 ||
+            here.record.of(userChar.id, "memory").length > 0 ||
+            here.record.of(userChar.id, "perception").length > 0 ||
+            here.record.of(userChar.id, "dream").length > 0;
+        }
+      }
+      const pressPurposes = new Set<string>([WEIGH_PURPOSE, KNOWN_PURPOSE, PREPARE_PURPOSE, TAKE_IN_PURPOSE, IN_ORDER_PURPOSE]);
+      const castPressJobs = jobsPageRes.jobs.filter((j) => j.for !== undefined && pressPurposes.has(j.for)).map((j) => jobRowOf(j, shared));
+      return {
+        weigh: {
+          jobs: weighJobs,
+          targets: weighTargets,
+          preview: `Each person's own session goes over its plans and wants: it keeps each with its reason, or drops it with a word of why. ${weighJobs} ${weighJobs === 1 ? "job" : "jobs"}, one for each person.`,
+        },
+        known: {
+          characters: knownCharacters,
+          preview: "The keeper goes over what each person is recorded as knowing against what they have since lived, and ends or rewrites what no longer holds. One job, one person at a time.",
+        },
+        prepare: {
+          shown: understudyMode !== "off" && !hasLived,
+          understudy: understudyMode,
+          hasLived,
+          character: userChar === null ? null : { id: userChar.id, name: userChar.name },
+          preview: "Your character's session takes in the persona and what your character has said and done in this chat, as its own. It takes in nothing it already holds.",
+        },
+        jobs: castPressJobs,
+      };
     },
     /** Carries on a job that stopped at one of its own limits, from its own session where it stood, with more of each limit named. */
     carryOn: (user: string, id: string, limits: Infer<typeof jobLimitsAsk>) => control(jobs.carryOn(user, id, limits)),
@@ -403,10 +813,48 @@ export function jobRoutes(deps: JobRoutesDeps) {
       path: "/api/v1/chats/:chat/jobs/take-in",
       access: "page",
       group: "jobs",
-      does: "He starts jobs of the chat, as his own and tied to no turn, one for each character he names: in each, the character's own agent (the character definition, playing that character, started for the purpose take-in) takes in what it has perceived and not yet taken in, briefed by the line take_in of `.prompts/cast-jobs.md`. Where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character), or one a take-in of which is going on already in a job of the chat, which is named (page_take_in_going; a job of its own agent for anything else holds nothing back); the others' jobs are started all the same.",
+      does: "He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: its own session, a principal's or a supporting character's in no group (the character definition, playing it), a group member's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens); a character no session plays is taken in by the character definition, playing it. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); for in-order, a character no session plays (page_in_order_not_played) or one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same.",
       body: takeInAsk,
       reply: takeInReply,
-      handle: ({ user, params, body }) => ops.takeIn(user, params.chat, body.characters),
+      handle: ({ user, params, body }) => (body.for === IN_ORDER_PURPOSE ? ops.inOrder(user, params.chat, body.characters ?? [], body.all === true) : ops.takeIn(user, params.chat, body.characters ?? [])),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/jobs/cast-presses",
+      access: "page",
+      group: "jobs",
+      does: "Reads the previews for the Cast page's three presses (Weigh what is carried, Go over what is known, Prepare the understudy) and the chat's Cast press jobs listed with the work owed.",
+      reply: castPressesReply,
+      handle: ({ user, params }) => ops.castPresses(user, params.chat),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/jobs/weigh",
+      access: "page",
+      group: "jobs",
+      does: "Cast page press Weigh what is carried: starts a job (for: weigh) per character session (or ensemble group session) so each person weighs their carried plans and wants.",
+      body: castWeighAsk,
+      reply: takeInReply,
+      handle: ({ user, params, body }) => ops.weigh(user, params.chat, body.characters ?? [], body.all === true),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/jobs/known",
+      access: "page",
+      group: "jobs",
+      does: "Cast page press Go over what is known: starts one job of the keeper (for: known) to go over what each person is recorded as knowing against what they have since lived, one person at a time.",
+      body: castKnownAsk,
+      reply: castKnownReply,
+      handle: ({ user, params, body }) => ops.known(user, params.chat, body.characters ?? [], body.all === true),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/jobs/prepare",
+      access: "page",
+      group: "jobs",
+      does: "Cast page press Prepare the understudy: starts a job (for: prepare) of the player character's understudy session to take in the persona and what the player has said and done in this chat, as its own. Refuses cleanly when cast.understudy is off or the session has already lived part of the story.",
+      reply: castPrepareReply,
+      handle: ({ user, params }) => ops.prepare(user, params.chat),
     }),
     route({
       method: "GET",
@@ -440,8 +888,13 @@ export function jobRoutes(deps: JobRoutesDeps) {
         const job = await jobOf(user, params.job);
         const { scope } = job;
         // A job's run is traced under its own id: in its turn's folder for a job a turn started, in its own session's for his own (a job of no chat's at the user's level).
-        const trace = (await turns.trace.records(scope)).filter((r) => r.run === job.id);
-        const spent = (await turns.harness.usage.run(user, job.id)) ?? null;
+        const [trace, spent, allWaits, liveDoc, graph] = await Promise.all([
+          turns.trace.records(scope, job.id).then((records) => records.filter((r) => r.run === job.id)),
+          turns.harness.usage.run(user, job.id).then((got) => got ?? null),
+          turns.harness.live.waiting(user, ofChat(scope) ? scope.chat : undefined),
+          readLiveDoc(turns.harness.watches, { user, ...(ofChat(scope) ? { chat: scope.chat } : { session: scope.session }), run: job.id }),
+          readTaskGraph(turns.harness.watches, ofChat(scope) ? { user, chat: scope.chat } : { user, session: scope.session }),
+        ]);
         const windows =
           ofChat(scope) && spent !== null
             ? (
@@ -453,7 +906,20 @@ export function jobRoutes(deps: JobRoutesDeps) {
                 )
               ).flat()
             : [];
-        return { job, trace, usage: spent, windows };
+        const running = turns.harness.live.running(user).find((r) => r.run === job.id);
+        const waits = allWaits.filter((w) => w.run === job.id);
+        const live = summarizeLiveDoc(job.id, liveDoc);
+        const tasks = summarizeTaskGraph(graph);
+        return {
+          job,
+          trace,
+          usage: spent,
+          windows,
+          ...(running?.waiting !== undefined ? { waiting: running.waiting } : {}),
+          ...(waits.length > 0 ? { waits } : {}),
+          ...(live !== null ? { live } : {}),
+          ...(tasks.length > 0 ? { tasks } : {}),
+        };
       },
     }),
     route({

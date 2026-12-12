@@ -10,6 +10,7 @@ export const family: AssistantFamily = {
     {
       name: "chats_list",
       tier: "read",
+      replay: "safe",
       properties: {},
       required: [],
       example: {},

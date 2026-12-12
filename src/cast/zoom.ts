@@ -19,7 +19,7 @@ import type { ReadContext } from "../engine/registry";
 import { lifeKnownTo } from "../engine/life";
 import { fieldDef, isGone } from "../engine/scope";
 import { contentsOf } from "../engine/things";
-import { canSeeEntity, canSeeField, canSeePlace, entityVisibility, isDiscoverable, visibilityOf } from "../engine/visibility";
+import { canSeeEntity, canSeeField, canSeePlace, entityVisibility, isDiscoverable, namesAny, visibilityOf } from "../engine/visibility";
 import { isRecord } from "../shared/json";
 import { ALIVE, type FieldDef, formatMoney, lifeStateOf } from "../shared/world";
 import type { Store } from "../store";
@@ -27,9 +27,10 @@ import { beatsAt } from "./beats";
 import { gameSide } from "./game";
 import { fileName, importedFiles, importedText, isFiled } from "./imported";
 import { type CastClock, datedAt } from "./kit";
+import { knownOf } from "./knowledge";
 import { untakenPerceptions } from "./memory";
 import { perceivedTurn } from "./perceive";
-import { awayItemId, type CastItem, type CastRecord, castingInForce, type Character, findCharacter, nameKey, RELATIONSHIP_DIMENSIONS } from "./record";
+import { awayItemId, type CastItem, type CastRecord, castingInForce, type Character, findCharacter, MIND_KINDS, nameKey, RELATIONSHIP_DIMENSIONS } from "./record";
 import { towardName } from "./refs";
 import { personNamed, personOfCharacter, worldAt } from "./secrets";
 import type { Layout } from "./views";
@@ -97,6 +98,32 @@ export function untakenSized(reading: Pick<OwnReading, "record" | "clock">, char
   });
 }
 
+/** A thing on a character's mind, as its own agent reads it (`mindSized`). */
+export interface OwnMind {
+  item: CastItem;
+  /** The thing whole: its id, its fields as written, and its date in story time where the clock shows one. */
+  whole: JsonObject;
+  /** The size of `whole`, in tokens as the chat counts them. */
+  tokens: number;
+}
+
+/**
+ * What is on a character's mind now, of the kinds a mind holds (a file carried from an older telling is none of them), the newest
+ * touched first: the thing whose latest write took effect last leads. Each whole as `self_read` gives it, and sized as it is: what
+ * the `mind` view lays out, cuts at its size and lists, and what a line's count and size are made of, so that they agree.
+ */
+export function mindSized(reading: Pick<OwnReading, "record" | "clock">, character: string, tokens: Tokens): OwnMind[] {
+  const latest = (item: CastItem): number => item.rows.at(-1)?.s ?? -1;
+  return reading.record
+    .of(character, "mind")
+    .filter((item) => (MIND_KINDS as readonly unknown[]).includes(item.fields.kind))
+    .sort((a, b) => latest(b) - latest(a))
+    .map((item) => {
+      const whole: JsonObject = { id: item.id, ...item.fields, ...datedAt(reading.clock, item.at) };
+      return { item, whole, tokens: tokens(JSON.stringify(whole)) };
+    });
+}
+
 /**
  * What a standing session's character perceived since the stretch it goes on from (plan 3.2 §6.2), oldest first, sized as
  * `untakenSized` sizes them, and of those not yet taken in, as `self_read` reads them. `since` is the turn of that stretch and `sinceAt`
@@ -149,22 +176,24 @@ export function ownRelationship(reading: OwnReading, ctx: ReadContext | null, it
 }
 
 /** What of a statement of knowledge is the character's own: the statement, who told them, how they came by it in words, and what it is about. */
-const KNOWN = ["text", "told_by", "how", "about"] as const;
+const KNOWN = ["text", "told_by", "how", "about", "learned", "belief", "sure", "kept_from"] as const;
 
 /**
- * What a character knows, as statements: each knowledge row that holds words, oldest first, with the fields of `KNOWN` it holds and
- * its date. A row that only gives a secret holds no words of its own: the secrets a character holds reach it through the lore, by
- * the lore's own rule of which holdings count, and are none of this.
+ * What a character knows, as statements, as its own agent reads them (`knownOf`, the one reading of knowledge): each knowledge row
+ * that holds words, oldest first, with its id, then each statement filing its carried notes will carry, marked `carried` and with no id,
+ * each with the fields of `KNOWN` it holds and its date. A row that only gives a secret holds no words of its own: the secrets a
+ * character holds reach it through the lore, by the lore's own rule of which holdings count, and are none of this.
  */
-export function ownKnowledge(reading: Pick<OwnReading, "record" | "clock">, character: string): JsonObject[] {
-  return reading.record.of(character, "knowledge").flatMap((row): JsonObject[] => {
-    if (typeof row.fields.text !== "string") return [];
-    const out: JsonObject = { id: row.id };
+export function ownKnowledge(reading: OwnReading, character: Character): JsonObject[] {
+  const ctx = worldAt(reading.store, reading.user, reading.turn, reading.job, reading.chat);
+  return knownOf(reading, ctx, character, { words: [], fact: null }, { struck: false, secrets: false }).flatMap((known): JsonObject[] => {
+    if (typeof known.text !== "string") return [];
+    const out: JsonObject = typeof known.id === "string" ? { id: known.id } : {};
     for (const field of KNOWN) {
-      const value = row.fields[field];
+      const value = known[field];
       if (value !== undefined) out[field] = value;
     }
-    return [{ ...out, ...datedAt(reading.clock, row.at) }];
+    return [{ ...out, ...(known.carried === true ? { carried: true } : {}), ...(typeof known.date === "string" ? { date: known.date } : {}) }];
   });
 }
 
@@ -308,6 +337,149 @@ function seenOf(ctx: ReadContext, viewer: string | null, them: string): JsonObje
   };
 }
 
+// ---------------------------------------------------------------- what a person carries toward those present
+
+/** One want or plan carried toward a present person (`cast:self(carried)`, task 4.71 (d)). */
+export interface CarriedItem {
+  id: string;
+  text: string;
+  because?: string;
+}
+
+/** What `character` carries toward one present person: how they regard them, what they want, and what they mean to do. */
+export interface CarriedTowardPerson {
+  who: string;
+  regard?: string;
+  wants: CarriedItem[];
+  plans: CarriedItem[];
+}
+
+/** Strings held by a mind entry's explicit target fields (`about`, `toward`, `with`, `who`). */
+function entryTargets(fields: JsonObject): string[] {
+  const out: string[] = [];
+  for (const key of ["about", "toward", "with", "who"] as const) {
+    const val = fields[key];
+    if (typeof val === "string" && val.trim() !== "") out.push(val.trim());
+    else if (Array.isArray(val)) {
+      for (const one of val) if (typeof one === "string" && one.trim() !== "") out.push(one.trim());
+    }
+  }
+  return out;
+}
+
+/** Formats a character's relationship toward someone as one concise line (text plus numeric dimensions where written). */
+function regardLine(item: CastItem): string | undefined {
+  const parts: string[] = [];
+  if (typeof item.fields.text === "string" && item.fields.text.trim() !== "") parts.push(item.fields.text.trim());
+  const dims: string[] = [];
+  for (const d of RELATIONSHIP_DIMENSIONS) {
+    const v = item.fields[d];
+    if (typeof v === "number") dims.push(`${d.charAt(0).toUpperCase()}${d.slice(1)} ${v}.`);
+  }
+  if (dims.length > 0) parts.push(dims.join(" "));
+  return parts.length > 0 ? parts.join(" ") : undefined;
+}
+
+/**
+ * What `character` carries toward each person currently present (`present`, excluding themselves):
+ * their relationship (`regard`), `want` entries, and `plan` entries bearing on that person (either
+ * naming them in `about`/`toward`/`with`/`who` or mentioning their name/first name/alias in `text`
+ * or `because`). Only present people toward whom something is carried are returned, in `present`'s order.
+ */
+export function carriedToward(reading: OwnReading, character: Character, present: readonly string[]): CarriedTowardPerson[] {
+  const { store, user, chats, record } = reading;
+  const ctx = worldAt(store, user, reading.turn, reading.job, reading.chat);
+  const selfPerson = ctx === null ? null : personOfCharacter(ctx, character);
+  const selfEntityId = selfPerson !== null && "id" in selfPerson ? selfPerson.id : null;
+
+  interface Target {
+    who: string;
+    said: string;
+    castId: string | null;
+    entityId: string | null;
+    names: string[];
+    keys: Set<string>;
+  }
+
+  const seen = new Set<string>([nameKey(character.name), character.id]);
+  if (selfEntityId !== null) seen.add(selfEntityId);
+  const targets: Target[] = [];
+  for (const raw of present) {
+    const said = raw.trim();
+    if (said === "" || seen.has(nameKey(said))) continue;
+    const cast = findCharacter(store.db, user, chats, said);
+    if (cast?.id === character.id) continue;
+    const found = ctx === null ? null : cast !== null ? personOfCharacter(ctx, cast) : personNamed(ctx, said);
+    const entityId = found !== null && "id" in found ? found.id : null;
+    if (entityId !== null && entityId === selfEntityId) continue;
+    if (cast !== null && seen.has(cast.id)) continue;
+    if (entityId !== null && seen.has(entityId)) continue;
+
+    const who = cast?.name ?? (entityId !== null ? (ctx?.state.entities[entityId]?.name ?? said) : said);
+    seen.add(nameKey(said));
+    seen.add(nameKey(who));
+    if (cast !== null) seen.add(cast.id);
+    if (entityId !== null) seen.add(entityId);
+
+    const names = new Set<string>([who, said]);
+    const entity = entityId !== null ? ctx?.state.entities[entityId] : undefined;
+    if (entity !== undefined) {
+      names.add(entity.name);
+      const aliases = entity.fields.aliases;
+      if (typeof aliases === "string" && aliases.trim() !== "") names.add(aliases.trim());
+      else if (Array.isArray(aliases)) {
+        for (const a of aliases) if (typeof a === "string" && a.trim() !== "") names.add(a.trim());
+      }
+    }
+    const keys = new Set<string>([...names].map(nameKey));
+    if (cast !== null) keys.add(cast.id);
+    if (entityId !== null) keys.add(entityId);
+    targets.push({ who, said, castId: cast?.id ?? null, entityId, names: [...names], keys });
+  }
+  if (targets.length === 0) return [];
+
+  const rels = record.of(character.id, "relationship");
+  const minds = record.of(character.id, "mind").filter((m) => m.fields.kind === "want" || m.fields.kind === "plan");
+
+  const out: CarriedTowardPerson[] = [];
+  for (const target of targets) {
+    let regard: string | undefined;
+    for (const r of rels) {
+      const towardRef = typeof r.fields.toward === "string" ? r.fields.toward : null;
+      const towardLabel = towardName(store.db, user, chats, ctx, r);
+      const matchesRel =
+        (towardRef !== null && target.keys.has(towardRef)) ||
+        (towardLabel !== null && target.keys.has(nameKey(towardLabel))) ||
+        (typeof r.fields.with === "string" && target.keys.has(nameKey(r.fields.with)));
+      if (!matchesRel) continue;
+      const line = regardLine(r);
+      if (line !== undefined) {
+        regard = line;
+        break;
+      }
+    }
+
+    const wants: CarriedItem[] = [];
+    const plans: CarriedItem[] = [];
+    for (const m of minds) {
+      const explicit = entryTargets(m.fields);
+      const text = typeof m.fields.text === "string" ? m.fields.text.trim() : "";
+      const because = typeof m.fields.because === "string" && m.fields.because.trim() !== "" ? m.fields.because.trim() : undefined;
+      const matchesExplicit = explicit.some((ref) => target.keys.has(ref) || target.keys.has(nameKey(ref)) || namesAny(ref, target.names));
+      const matchesWords = !matchesExplicit && (namesAny(text, target.names) || (because !== undefined && namesAny(because, target.names)));
+      if (!matchesExplicit && !matchesWords) continue;
+      const entry: CarriedItem = { id: m.id, text, ...(because !== undefined ? { because } : {}) };
+      if (m.fields.kind === "want") wants.push(entry);
+      else plans.push(entry);
+    }
+
+    if (regard !== undefined || wants.length > 0 || plans.length > 0) {
+      out.push({ who: target.who, ...(regard !== undefined ? { regard } : {}), wants, plans });
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- what a layout shows
 
 /**
@@ -405,14 +577,13 @@ export const GISTS = {
   perception: { gist: "knows", text: "content", keep: ["moment", "date", "message", "dropped"] },
   memory: { gist: "gist", text: "text", keep: ["tier", "faint", "date"] },
   relationship: { text: "text", keep: ["with", ...RELATIONSHIP_DIMENSIONS, "dropped"] },
-  knowledge: { text: "text", keep: ["date", "kept_in", "dropped"] },
+  knowledge: { text: "text", keep: ["date", "dropped", "carried", "held", "fact", "secret"] },
   history: { text: "text", keep: ["date", "dropped"] },
   growth: { text: "text", keep: ["date", "proposed", "dropped"] },
   mind: { text: "text", keep: ["kind", "file", "filed", "dropped"] },
   away: { text: "whereabouts", keep: ["until", "dropped"] },
   file: { gist: "summary", text: "text", keep: ["file"] },
   base: { text: "text", keep: ["version", "by"] },
-  held: { text: "text", keep: ["fact", "kept_in"] },
 } as const satisfies Record<string, GistOf>;
 
 /** Whether a value holds words: a text that is not blank, or a list with one. */

@@ -1,0 +1,16 @@
+# Tool reach for the GM (`4.01.md`, section 2.5).
+# Inherits full session machinery from `_tier.head/tools.yml`, and core world tools
+# (`world_query`, `world_search`, `world_apply`, `trial`, `promises`, `cast_query`, `gap_check`)
+# plus `reply: "out"` and `cast: "out"` from `_lane.gm/tools.yml`.
+# Search reaches every world tool (places, maps, money, `money_journal`, `money_move`, `order`, `calc`,
+# time, weather, vehicles, things, people, groups, checks, fights, realities), lore/story reads and `turn-reads`.
+
+tools:
+  # Dice, ruleset, weather at any hour, and asking the Author directly.
+  roll: "held"
+  ruleset_read: "held"
+  weather_read: "held"
+  ask_author: "held"
+  # Reachable by search/use: engine friction reporting and starting jobs if needed.
+  friction: "reach"
+  job_start: "reach"

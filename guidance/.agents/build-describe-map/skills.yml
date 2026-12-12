@@ -1,0 +1,1 @@
+# Inherits "*": "off" from _all/skills.yml: holds no skill_load and draws solely from its system prompt and description.

@@ -1,0 +1,7 @@
+# What kind of agent build-import-lore is: outside the company, in Build's model-jobs lane.
+description: "Turns the entries of the lore books the player picked into world data for one of the player's worlds, proposed for the player's review. Started from Build as Import from lore."
+tier: "none"          # Outside the company, which a profile's tier row selects it by.
+lane: "build"         # In the line of Build's model jobs, which one profile row reaches all five by.
+standing: false       # Started as a Build job of no chat.
+hearsAtWork: false    # Job agent; nobody wakes it mid-work.
+enabled: true

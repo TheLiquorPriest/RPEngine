@@ -53,6 +53,10 @@ export function selectorWords(selector: string): string {
 /** Where one of what an agent runs on comes from, in words; `level`: the level that sets its own setting, where one does. */
 export function sourceWords(from: RunSource, level: LayerLevel | null): string {
   switch (from.by) {
+    case "given":
+      return "the connection given for this run";
+    case "key":
+      return `from ${from.source.path}, ${from.source.level}`;
     case "setting":
       return level === null ? "its own setting" : `its own setting, ${SET_AT_WORDS[level]}`;
     case "profile":

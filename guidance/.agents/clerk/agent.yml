@@ -1,0 +1,8 @@
+# The Clerk: head of the Engine lane (`4.01.md`, section 3; D109).
+description: "The head of the Engine lane: brings the world's record to each reply after it goes out, delivers every Promise in full, builds places further, and checks the books."
+tier: "head"
+lane: "gm"
+# One standing session of the chat, keyed `clerk`, keeping the world's post-reply record and Promises across turns.
+standing: true
+hearsAtWork: true
+enabled: true

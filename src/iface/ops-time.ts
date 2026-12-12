@@ -269,7 +269,7 @@ const passTime: OpDef = {
   name: "pass_time",
   lane: "engine",
   needs: [],
-  takes: ["minutes", "seconds", "rounds", "for", "until", "at", ...PRESS_ARGS, "step"],
+  takes: ["minutes", "seconds", "rounds", "for", "until", "at", "beat", ...PRESS_ARGS, "step"],
   example: { op: "pass_time", for: "two hours", at: "thornbury", source: { from: "prose", message: "m-0017" } },
   run(sent) {
     const o = withPress(sent);
@@ -284,27 +284,32 @@ const passTime: OpDef = {
     const unread: Unread[] = [];
     // Where the scene is, as a part of the tree a skip looks for what falls due in: the place the call names, else where the point of view is.
     const sceneRef = at?.ref ?? (scene === null ? null : `place:${scene}`);
-    for (const field of ["target", "until", "minutes", "seconds", "rounds", "for"]) {
-      const said = o.args[field];
-      if (said === undefined || said === null || said === "") continue;
-      const counted = typeof said === "number" && Number.isFinite(said);
-      if (field === "target") {
-        const landed = readTarget(o, said, sceneRef);
-        if (isUnread(landed)) unread.push(landed);
-        else read.push({ field, ...landed });
-        continue;
+    // Internal exact clock target used by `trial` `keep` with `until` to re-run a truncated span without rounding or timezone drift.
+    if (typeof o.args._untilClock === "number" && Number.isFinite(o.args._untilClock)) {
+      read.push({ field: "until", to: o.args._untilClock });
+    } else {
+      for (const field of ["target", "until", "minutes", "seconds", "rounds", "for"]) {
+        const said = o.args[field];
+        if (said === undefined || said === null || said === "") continue;
+        const counted = typeof said === "number" && Number.isFinite(said);
+        if (field === "target") {
+          const landed = readTarget(o, said, sceneRef);
+          if (isUnread(landed)) unread.push(landed);
+          else read.push({ field, ...landed });
+          continue;
+        }
+        let to: number | Unread | undefined;
+        if (field === "minutes") to = counted ? clockPlus(now, said) : notAs(o, field, said, "minutes");
+        else if (field === "seconds") to = counted ? clockPlus(now, said / 60) : notAs(o, field, said, "seconds");
+        else if (field === "rounds") {
+          // Rounds are counted by the scene's grid; where it has none that counts them, they cannot be read.
+          const grid = counted && Number.isInteger(said) && said > 0 ? roundsClock(w.ctx, scene, said, "advance", o.call.deps.mapSettings) : null;
+          to = grid === null ? notAs(o, field, said, "rounds") : clockPlus(now, grid.took.seconds / 60);
+        } else to = timeArg(o, field);
+        if (to === undefined) continue;
+        if (isUnread(to)) unread.push(to);
+        else read.push({ field, to });
       }
-      let to: number | Unread | undefined;
-      if (field === "minutes") to = counted ? clockPlus(now, said) : notAs(o, field, said, "minutes");
-      else if (field === "seconds") to = counted ? clockPlus(now, said / 60) : notAs(o, field, said, "seconds");
-      else if (field === "rounds") {
-        // Rounds are counted by the scene's grid; where it has none that counts them, they cannot be read.
-        const grid = counted && Number.isInteger(said) && said > 0 ? roundsClock(w.ctx, scene, said, "advance", o.call.deps.mapSettings) : null;
-        to = grid === null ? notAs(o, field, said, "rounds") : clockPlus(now, grid.took.seconds / 60);
-      } else to = timeArg(o, field);
-      if (to === undefined) continue;
-      if (isUnread(to)) unread.push(to);
-      else read.push({ field, to });
     }
     const [used, ...others] = read;
     if (used === undefined) return unread[0] ?? { line: "needs_any", fields: { n: o.n, op: o.op, fields: ["minutes", "seconds", "rounds", "for", "until", "target"] } };
@@ -335,6 +340,9 @@ const passTime: OpDef = {
     }
     o.draft.record(o.n, o.op, "engine", o.prov, from);
     const reached = w.state.clock;
+    if (typeof o.args.beat === "string" && o.args.beat.trim() !== "") {
+      o.draft.beats.push({ beat: o.args.beat.trim(), clock: reached });
+    }
     if (used.item !== undefined && reached === used.item.at) o.reply.report("time_interrupted", { n: o.n, op: o.op, reached: clockText(o, reached), kind: classOf(used.item) ?? used.item.kind });
     else if (stop !== undefined && stop.at < asked && reached === stop.at) o.reply.report("time_stopped", { n: o.n, op: o.op, reached: clockText(o, reached), asked: clockText(o, asked), kind: classOf(stop) ?? stop.kind });
     if (routine === false) o.reply.line("time_routine_held", { n: o.n, op: o.op });

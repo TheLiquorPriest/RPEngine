@@ -36,7 +36,7 @@ function true_(name: string, answer: ToolResult | undefined): void {
 }
 
 test("every job control of the Jobs page answers true when it is called once through a talk of a chat", async () => {
-  const b = await openTurnBed({ global: "durable:\n  resumeJobs: false\n", answers: [holding("one"), holding("two"), holding("three"), { pieces: [{ text: "Resumed." }] }, { pieces: [{ text: "Taken in." }] }] });
+  const b = await openTurnBed({ global: "durable:\n  resumeJobs: false\njobs:\n  atOnce: 2\n", answers: [holding("one"), holding("two"), holding("three"), { pieces: [{ text: "Resumed." }] }, { pieces: [{ text: "Taken in." }] }] });
   beds.push(b);
   await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1));
   const offer = await talkOffer(b, TALK_OF_CHAT);
@@ -57,6 +57,7 @@ test("every job control of the Jobs page answers true when it is called once thr
   true_("owner_jobs_switch", await offer.call("owner_jobs_switch", { held: true }));
   true_("owner_jobs_switch", await offer.call("owner_jobs_switch", { held: false }));
   true_("cast_take_in", await offer.call("cast_take_in", { characters: ["Bram"] }));
+  true_("cast_put_in_order", await offer.call("cast_put_in_order", { characters: ["Bram"] }));
 
   // A restart interrupts what runs (durable.resumeJobs is off): the user resumes one.
   await b.restart();

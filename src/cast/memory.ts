@@ -1,7 +1,7 @@
 // A character's memories (plan §7.4): rows of the record, each in the character's own words, written
 // only by its own agent through its memory actions. This file holds what code does with them, which
 // is arithmetic and matching, never judgment:
-//   - which perceptions a character has taken in (a memory of theirs names each);
+//   - which perceptions a character has taken in (a memory of theirs names each, or the mark that nothing is to be remembered);
 //   - the three tiers: top of mind (those the character put there, the newest few), short term
 //     (formed lately in story time, not yet settled by a dream), long term (everything else);
 //   - fading: strength halves over a stretch of story time that grows with the memory's weight and
@@ -16,16 +16,15 @@ import { type CastItem, type CastRecord, nameKey } from "./record";
 const DAY = 24 * 60;
 
 /**
- * The perceptions a character has taken in: each one that any of the character's own writes names as where it came from (`from`: a
- * memory, a mind entry, a relationship), a struck one not counting, and each the character said was taken in with nothing to remember.
+ * The perceptions a character has taken in: each one a memory of the character's names as where it came from (`from`), a struck one
+ * not counting, and each the character said was taken in with nothing to remember (the mark `taken`). A mind entry or a relationship
+ * that names a perception says where it came from, and takes nothing in.
  */
 export function takenIn(record: CastRecord, character: string): Set<string> {
   const out = new Set<string>();
-  for (const part of ["memory", "mind", "relationship"] as const) {
-    for (const m of record.of(character, part)) {
-      const from = m.fields.from;
-      if (Array.isArray(from)) for (const id of from) if (typeof id === "string") out.add(id);
-    }
+  for (const m of record.of(character, "memory")) {
+    const from = m.fields.from;
+    if (Array.isArray(from)) for (const id of from) if (typeof id === "string") out.add(id);
   }
   for (const p of record.of(character, "perception")) if (p.fields.taken === true) out.add(p.id);
   return out;

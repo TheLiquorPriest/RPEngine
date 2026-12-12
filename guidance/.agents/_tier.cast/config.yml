@@ -1,0 +1,4 @@
+# Shared runtime defaults for cast sessions (`character` and `ensemble`).
+
+# Medium effort suits in-character play and memory upkeep; weighty tables can override via `for.table.weightyProfile`.
+effort: "medium"

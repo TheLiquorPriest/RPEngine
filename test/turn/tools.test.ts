@@ -20,7 +20,7 @@ afterEach(async () => {
 /** A bed whose chat plays `doc`, kept by the store, from before its first turn. */
 async function worldBed(doc: WorldDoc, options: TurnBedOptions): Promise<TurnBed> {
   // The reminder of writes that name no source would ask for calls these tests do not script.
-  const b = await openTurnBed({ off: ["rules/unsourced"], ...options });
+  const b = await openTurnBed({ legacyAuthor: true,  off: ["rules/unsourced"], ...options });
   beds.push(b);
   await playsWorld(b, doc);
   return b;
@@ -96,7 +96,8 @@ test("what time brings due is listed in the world state the Author is given, and
   const b = await worldBed(scheduledWorld(), {
     contextWindow: 200_000,
     answers: [
-      { pieces: [{ text: "<intent>See what the day holds.</intent>" }, { call: "world_query", args: { at: "thornbury", depth: 1, due: "six hours" } }] },
+      // `world_query` is the Author's by search (plan 3.2.2.4 §2.1.1): it calls it through `tool_use`.
+      { pieces: [{ text: "<intent>See what the day holds.</intent>" }, { call: "tool_use", args: { name: "world_query", args: { at: "thornbury", depth: 1, due: "six hours" } } }] },
       { pieces: [{ text: "<reply>Tam packs his stall.</reply>" }] },
     ],
   });

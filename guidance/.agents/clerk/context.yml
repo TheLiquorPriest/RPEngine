@@ -1,0 +1,64 @@
+# Context layout for the Clerk (`4.01-context.md`, section 2.10; `4.01-tasks.md`, section 1.5).
+# Inherits head compaction nets and `for.tidy` from `_tier.head/context.yml`.
+
+reads:
+  # Reads WORLD and SIMULATION as the GM does (`4.01-context.md`, section 2.10).
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+  WORLD: "on"
+  SIMULATION: "on"
+
+given:
+  # Story brief on first piece; unrecorded replies owed to engine lane; staged changes; Promises; own desk window.
+  "story:brief": "first"
+  "turn:owed(engine)": "on"
+  "turn:staged": "on"
+  "world:promises": "on"
+  "window:clerk/desk": "on"
+
+as:
+  # Standing session woken by words in the middle of play receives only the words (`4.01-context.md`, section 2.10).
+  session:
+    given:
+      "*": "off"
+
+for:
+  # Post-reply work owed to the Engine lane (`company-jobs.md` `owed_engine`).
+  owed:
+    given:
+      "*": "off"
+      "story:brief": "first"
+      "turn:owed(engine)": "on"
+      "turn:staged": "on"
+      "world:promises": "on"
+      "window:clerk/desk": "on"
+  # Helper reconciling one beat's tables and staged writes against the reply (`clerk/table.md`).
+  table:
+    prompt:
+      system-prompt: "off"
+      table: { state: "on", before: "own" }
+    given:
+      "*": "off"
+  # Helper delivering one Promise in full (`clerk/deliver.md`); caller attaches Promise, reply lines and lore/story.
+  deliver:
+    prompt:
+      system-prompt: "off"
+      deliver: { state: "on", before: "own" }
+    given:
+      "*": "off"
+  # Background job building a place further (`clerk/build-further.md`); adds Author's `course` at hand.
+  build-further:
+    prompt:
+      system-prompt: "off"
+      build-further: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "window:author/notebook/course": "at-hand"
+  # World-page press "Check the books" (`clerk/books.md`); caller attaches one party at a time.
+  books:
+    prompt:
+      system-prompt: "off"
+      books: { state: "on", before: "own" }
+    given:
+      "*": "off"

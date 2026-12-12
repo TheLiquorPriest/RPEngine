@@ -14,7 +14,7 @@ Mind files from the earlier build, on each character's record word for word, not
 {{/characters.items}}
 {{/characters}}
 {{#played.carried}}
-Where the earlier build's minds pack kept notes of a character (its summary, notes, commitments, what it witnessed, its last mind), they are on the character's record too, as `minds`, not yet filed.
+Where the earlier build's minds pack kept notes of a character (its summary, notes, commitments, what it witnessed, its last mind), they are on the character's record too, as `minds`, not yet filed. Each character files what it carried when its record is put in order, which the player starts (the Cast page's Put in order, or the bootstrap job).
 {{/played.carried}}
 {{#story}}
 From the earlier build's story record: {{story.beats}} beat(s) and {{story.struck}} strike(s) on the timeline, {{story.futures}} draft(s) as proposed futures, {{story.castings}} casting(s) in the cast.

@@ -26,6 +26,7 @@ import { writeWhole } from "../app/disk";
 import type { Migration, MigrationArea } from "../app/migrations";
 import { chatLine } from "../cast";
 import { WS_DELETE, WS_WRITE, workspaceOf, workspacePins } from "../engine/workspace";
+import { setYamlKeys, type YamlValue } from "../shared/definition-file";
 import { isRecord } from "../shared/json";
 import { GLOBAL_PREFIX, PINS_PATH } from "../shared/stores";
 import type { TurnRow, UserStore } from "../store";
@@ -253,16 +254,16 @@ interface Run {
 /** The efforts RPH's definitions take: today's `inherit` and `auto` have no counterpart there and leave the connection's own. */
 const EFFORTS: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/** Today's agent budget (`AgentBudget`) as the limits of a definition's header, by name, and the divisor of a time in milliseconds. */
+/** Today's agent budget (`AgentBudget`) as the limits of an agent's `config.yml`, by name, and the divisor of a time in milliseconds. */
 const BUDGET_LIMITS: readonly (readonly [budget: string, limit: string, per: number])[] = [
   ["callTokensIn", "callTokensIn", 1],
   ["callTokensOut", "callTokensOut", 1],
-  ["callMs", "callTime", 1000],
+  ["callMs", "callSeconds", 1000],
   ["callTools", "toolsPerAnswer", 1],
   ["tokensIn", "tokensIn", 1],
   ["tokensOut", "tokensOut", 1],
   ["toolTurns", "toolRounds", 1],
-  ["wallMs", "time", 1000],
+  ["wallMs", "seconds", 1000],
   ["revisions", "messages", 1],
   ["concurrency", "toolsAtOnce", 1],
 ];
@@ -373,13 +374,26 @@ export async function carryOwnFiles(today: Today, items: readonly Item[], places
     if (!isRecord(def)) continue;
     out.agentIds.push(id);
     const run = runOf(id, ownAgents, settings);
-    const choice = run.connection === null ? null : models({ where: `agent ${id} of your own`, connection: run.connection, model: run.model, to: { agent: id, path: `${IMPORTED_AGENTS}/${id}.md` } });
+    const choice = run.connection === null ? null : models({ where: `agent ${id} of your own`, connection: run.connection, model: run.model, to: { agent: id, path: `${IMPORTED_AGENTS}/${id}/config.yml` } });
     if (choice !== null) out.agentModels.push({ agent: id, connection: choice.connection, carriedTo: choice.carried?.id ?? null, why: choice.why });
     for (const tool of run.tools) if (tools !== null && !tools.has(tool)) out.deadTools.push({ agent: id, tool });
-    const given = def.given === "request" ? ["chat:history[-1:]"] : undefined;
-    const header = { name: id, description: text(def.description), model: choice?.carried?.id ?? "default", effort: run.effort ?? undefined, tools_as: run.toolsAs ?? undefined, tools: run.tools.filter((t) => tools === null || tools.has(t)), given, limits: Object.keys(run.limits).length > 0 ? run.limits : undefined };
-    if (await put("", IMPORTED, `${IMPORTED_AGENTS}/${id}.md`, headed(header, text(def.instructions) ?? ""))) out.agents++;
-    await put("", IMPORTED, `${IMPORTED_AGENTS}/${id}.original.json`, `${JSON.stringify(def, null, 2)}\n`);
+    const folder = `${IMPORTED_AGENTS}/${id}`;
+    const desc = text(def.description);
+    const configEdits: { path: string[]; value: YamlValue }[] = [{ path: ["connection"], value: choice?.carried?.id ?? "default" }];
+    if (run.effort !== null) configEdits.push({ path: ["effort"], value: run.effort });
+    if (run.toolsAs !== null) configEdits.push({ path: ["toolsAs"], value: run.toolsAs });
+    for (const [k, v] of Object.entries(run.limits)) configEdits.push({ path: ["limits", k], value: v });
+    const keptTools = run.tools.filter((t) => tools === null || tools.has(t));
+    const given = def.given === "request" ? ["chat:history[-1:]"] : [];
+    const promptBody = text(def.instructions) ?? "";
+    const promptText = `${promptBody}${promptBody.endsWith("\n") ? "" : "\n"}`;
+
+    if (desc !== undefined) await put("", IMPORTED, `${folder}/agent.yml`, setYamlKeys("", [{ path: ["description"], value: desc }]));
+    await put("", IMPORTED, `${folder}/config.yml`, setYamlKeys("", configEdits));
+    if (keptTools.length > 0) await put("", IMPORTED, `${folder}/tools.yml`, setYamlKeys("", keptTools.map((t) => ({ path: ["tools", t], value: "held" as YamlValue }))));
+    if (given.length > 0) await put("", IMPORTED, `${folder}/context.yml`, setYamlKeys("", given.map((g) => ({ path: ["given", g], value: "on" as YamlValue }))));
+    if (await put("", IMPORTED, `${folder}/system-prompt.md`, promptText)) out.agents++;
+    await put("", IMPORTED, `${folder}/original.json`, `${JSON.stringify(def, null, 2)}\n`);
   }
   for (const [id, def] of Object.entries(isRecord(definitions.skills) ? definitions.skills : {})) {
     if (!isRecord(def)) continue;

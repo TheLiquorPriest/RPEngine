@@ -1,0 +1,19 @@
+# Shared context for Build's five model jobs (lane: "build"). Sizes are inherited from _all/context.yml.
+# Build jobs run outside any chat and read none of the company's turn instruction files.
+reads:
+  ALL-AGENTS: "off"
+  rules: "off"
+
+as:
+  # Started from Build: Build attaches the job's input JSON by name (build:job:<id>) with the start.
+  job:
+    given:
+      "*": "off"
+  # A helper started inside a Build job: works from its brief and attachments alone.
+  job-helper:
+    given:
+      "*": "off"
+  # A fork started by a Build job with task: inherits the caller's request as it stands, then its brief.
+  fork:
+    given:
+      "*": "off"

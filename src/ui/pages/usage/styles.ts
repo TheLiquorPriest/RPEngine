@@ -18,8 +18,12 @@ export const USAGE_PAGE_CSS = `
 .rpe-figures-row{align-items:baseline}
 .rpe-figures[data-cols="4"] .rpe-figures-row{grid-template-columns:minmax(0,3fr) repeat(4,minmax(0,1fr))}
 .rpe-figures[data-cols="5"] .rpe-figures-row{grid-template-columns:minmax(0,3fr) repeat(5,minmax(0,1fr))}
+.rpe-figures[data-cols="6"] .rpe-figures-row{grid-template-columns:minmax(0,2.5fr) repeat(5,minmax(0,1fr)) minmax(0,1.4fr)}
 .rpe-figures[data-cols="7"] .rpe-figures-row{grid-template-columns:minmax(0,2fr) repeat(7,minmax(0,1fr))}
 .rpe-figures[data-cols="8"] .rpe-figures-row{grid-template-columns:minmax(0,2fr) repeat(7,minmax(0,1fr)) minmax(0,1.6fr)}
+.rpe-figures[data-cols="9"] .rpe-figures-row{grid-template-columns:minmax(0,2fr) repeat(9,minmax(0,1fr))}
+.rpe-figures[data-cols="10"] .rpe-figures-row{grid-template-columns:minmax(0,2fr) repeat(10,minmax(0,1fr))}
+.rpe-figures[data-cols="11"] .rpe-figures-row{grid-template-columns:minmax(0,2fr) repeat(10,minmax(0,1fr)) minmax(0,1.5fr)}
 .rpe-figures-row>[data-cell],.rpe-figures-head>span:not(:first-child){text-align:right}
 .rpe-figures-head{display:grid;border-top:0;color:var(--lre-muted);font-weight:600}
 .rpe-figures-row:nth-child(2){border-top:1px solid var(--lre-hairline)}

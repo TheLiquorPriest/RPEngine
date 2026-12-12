@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 async function bed(options: TurnBedOptions): Promise<TurnBed> {
-  const b = await openTurnBed(options);
+  const b = await openTurnBed({ global: `calls:\n  retries: 0\n${options.global ?? ""}`, ...options });
   beds.push(b);
   return b;
 }
@@ -137,7 +137,7 @@ describe("a turn whose preset has a prefill", () => {
 });
 
 /** The Author's first call in a continue: its intent, then thirty minutes passed in the world, recorded on the turn. */
-const PASS_TIME: Answer = { pieces: [{ text: "<intent>Then the storm.</intent>" }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 30, source: { from: "prose" } }] } }] };
+const PASS_TIME: Answer = { pieces: [{ text: "<intent>Then the storm.</intent>" }, { call: "story_record", args: { operations: [{ op: "beat", text: "The storm gathers.", source: { from: "prose" } }] } }] };
 
 describe("what a continue recorded", () => {
   /**
@@ -187,7 +187,7 @@ describe("what a continue recorded", () => {
     // It was sent as Lumiverse sends a continue: the reply it goes on with last, out of the history, with its thinking sent back as Lumiverse sends it (RPE's progress lines of the turn that
     // wrote it, `reasoning_content`, `prompt-assembly.service.ts:3370-3394`), with no postfix, as the preset sets none, and the nudge after it (`:742-775`, `generate.service.ts:1969-1978`).
     expect((out.body!.messages as unknown[]).slice(-2)).toEqual([
-      { role: "assistant", content: "The lamp turns.", reasoning_content: "Reading the chat for the briefing.\nReading the turn.\nWriting.\n" },
+      { role: "assistant", content: "The lamp turns.", reasoning_content: "Reading the chat for the turn's start.\nReading the turn.\nWriting.\n" },
       { role: "system", content: CONTINUE_NUDGE },
     ]);
     await asBefore(b, turn, before, out.generationId!, "The lamp turns.");
@@ -212,7 +212,7 @@ describe("what a continue recorded", () => {
     await b.until("the turn tied again to the joined text", () => store.turn(turn.id)?.hash === textHash("The lamp turns. Then it stops."));
     await b.until("no run of the chat to go on", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
     expect(store.changes(turn.id).slice(0, before.length)).toEqual(before);
-    expect(store.changes(turn.id).slice(before.length).map((c) => [c.lane, c.applied])).toEqual([["engine", true]]);
+    expect(store.changes(turn.id).slice(before.length).map((c) => [c.lane, c.applied])).toEqual([["story", true]]);
   });
 });
 

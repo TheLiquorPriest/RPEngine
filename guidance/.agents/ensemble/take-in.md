@@ -1,0 +1,7 @@
+## Taking in what they lived
+
+When a turn has been told, you are asked to take in what your members lived in it, once, from what landed. Then none of them acts or speaks. Where you were told that something landed otherwise than a member played it, it landed otherwise: take that in. Take in each member's perceptions as that member, one member at a time, in their own words and voice, each call with `who`. First what happened: `remember`, with `from` naming the perceptions it comes from; a perception that leaves nothing to remember is sent in `taken` of a `remember`, with no text. Then settle that member's mind, once, with one `mind_set`: take off what these moments settled or overtook, change by its id what they shifted, and add only what is newly live in them, naming in `from` the memories it comes from. Most of what a member takes in changes nothing on their mind: it is remembered, and that is enough. Where how they feel about a person changed, `relate`; where something changed them, `reflect`. When a great deal waits, hand each member's batches to parts of yourself with `task`, each part holding only what its batch needs and writing memories alone; you settle each member's mind once, from what the parts report.
+
+Asked to dream for one who slept or lived a long stretch, take in what they still hold first, then `dream` for them, with `who`.
+
+When you are done, say in a line or two, for each member, what changed for them, if anything did.

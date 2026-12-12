@@ -33,6 +33,30 @@ export class RpeError extends Error {
 }
 
 /**
+ * RPE on the server has no such route: it runs an older build than the page that called it. Its router says so in fixed words (`RPE has no
+ * <method> <path>.` with 404, or `<path> takes <methods>.` with 405, for a path it serves by other methods), the same in every build from
+ * 3.2.1.3.06 on, which is how this is told from a route's own 404 (no such chat, no such file). The drawer meets it in the time between
+ * Lumiverse's update of the extension and RPE's restart onto the build it brought: a page that needs the newer route says so in its place.
+ */
+export class NoSuchRoute extends RpeError {
+  override name = "NoSuchRoute";
+
+  constructor(
+    status: number,
+    readonly route: string,
+  ) {
+    super(status, `RPE on the server is older than this page needs: it has no ${route}. Update RPE on the Runtime page.`);
+  }
+}
+
+/** Whether RPE's refusal of `method path` is its router's word that it has no such route (`NoSuchRoute`). */
+function unknownRoute(status: number, error: unknown, method: string, path: string): boolean {
+  if (typeof error !== "string") return false;
+  const at = path.split("?")[0] ?? path;
+  return (status === 404 && error === `RPE has no ${method} ${at}.`) || (status === 405 && error.startsWith(`${at} takes `));
+}
+
+/**
  * Where the client stands: nothing asked of RPE yet, finding a road, on one (and for the relay, why),
  * unable to reach RPE, or waiting for the web UI's token.
  */
@@ -102,6 +126,8 @@ export interface RpeClient {
   call<K extends RouteKey>(key: K, params: ParamsOf<K>, options?: CallOptions<K>): Promise<Answer<K>>;
   /** A read of a route that answers bytes, not JSON (a file's download), as the text of its body; RPE's refusal is thrown as `call` throws it. `path` is the whole of it, query included. */
   raw(path: string): Promise<string>;
+  /** A read of a binary route (e.g., a kept picture), returning raw bytes and optional content-type; RPE's refusal is thrown as `call` throws it. */
+  rawBytes(path: string): Promise<{ bytes: Uint8Array; contentType: string | null }>;
   /** Follows a chat's live events; the returned function stops. */
   follow(chat: string, listener: LiveListener): () => void;
   /**
@@ -162,8 +188,15 @@ export function pathOf(pattern: string, params: Readonly<Record<string, string>>
   return tail === "" ? path : `${path}?${tail}`;
 }
 
-/** RPE's refusal of a call, in its own words where its answer has them. */
-function refusalOf(answer: RoadAnswer): RpeError {
+/** What a call asked: its route as the route map keys it, and the method and path it sent. */
+interface Asked {
+  key: string;
+  method: string;
+  path: string;
+}
+
+/** RPE's refusal of a call, in its own words where its answer has them; its router's word that it has no such route is `NoSuchRoute`. */
+function refusalOf(answer: RoadAnswer, asked?: Asked): RpeError {
   let body: unknown = null;
   try {
     body = JSON.parse(answer.text);
@@ -171,11 +204,12 @@ function refusalOf(answer: RoadAnswer): RpeError {
     // Not JSON: its status says what happened.
   }
   const { error, ...fields } = isRecord(body) ? body : { error: undefined };
+  if (asked !== undefined && unknownRoute(answer.status, error, asked.method, asked.path)) return new NoSuchRoute(answer.status, asked.key);
   return new RpeError(answer.status, typeof error === "string" ? error : `RPE answered ${answer.status}.`, fields);
 }
 
 /** A success's parsed JSON (undefined when it has none), or a joined turn's answer (status 409, naming the turn it joined); any other refusal is thrown. */
-function readAnswer(answer: RoadAnswer): unknown {
+function readAnswer(answer: RoadAnswer, asked: Asked): unknown {
   if (answer.status === JOINED_STATUS) {
     try {
       const body: unknown = JSON.parse(answer.text);
@@ -184,7 +218,7 @@ function readAnswer(answer: RoadAnswer): unknown {
       // Not a joined turn's answer: a refusal like any other.
     }
   }
-  if (answer.status < 200 || answer.status >= 300) throw refusalOf(answer);
+  if (answer.status < 200 || answer.status >= 300) throw refusalOf(answer, asked);
   if (answer.text === "") return undefined;
   try {
     return JSON.parse(answer.text);
@@ -348,8 +382,8 @@ export function createClient(connector: Connector): RpeClient {
    * being made ready, each waiting answer says how far it is (`preparing`), until one no longer does or the answer comes. An id RPE no
    * longer holds (it restarted meanwhile, on an update say) is a read asked again; anything else so lost is told as RPE's refusal.
    */
-  async function answered(method: string, path: string, body: string | undefined): Promise<RoadAnswer> {
-    let answer = await exchange(method, path, body);
+  async function answered(method: string, path: string, body: string | undefined, options?: { binary?: boolean }): Promise<RoadAnswer> {
+    let answer = await exchange(method, path, body, options);
     let chat: string | null = null;
     try {
       // A route that may outlast the relay's 30 s answers at once with the id of its answer, which is asked for until it is ready.
@@ -360,8 +394,8 @@ export function createClient(connector: Connector): RpeClient {
         connector.timers.setTimeout(resolve, connector.settings.values.get().jobPollMs);
         await promise;
         if (closed) throw new RpeError(0, "The page closed.");
-        answer = await exchange("GET", pathOf(`${ANSWERS_PATH}/:id`, { id: wait.id }), undefined);
-        if (answer.status === ANSWER_GONE_STATUS && method === "GET") answer = await exchange(method, path, body);
+        answer = await exchange("GET", pathOf(`${ANSWERS_PATH}/:id`, { id: wait.id }), undefined, options);
+        if (answer.status === ANSWER_GONE_STATUS && method === "GET") answer = await exchange(method, path, body, options);
       }
       return answer;
     } finally {
@@ -378,9 +412,9 @@ export function createClient(connector: Connector): RpeClient {
     following.clear();
   }
 
-  async function send(connection: Connection, method: string, path: string, body: string | undefined): Promise<RoadAnswer> {
+  async function send(connection: Connection, method: string, path: string, body: string | undefined, options?: { binary?: boolean }): Promise<RoadAnswer> {
     try {
-      return await connection.road.request(method, path, body, connection.credential.token());
+      return await connection.road.request(method, path, body, connection.credential.token(), options);
     } catch (error) {
       throw new RpeError(0, `RPE did not answer: ${errorWords(error)}`);
     }
@@ -402,24 +436,24 @@ export function createClient(connector: Connector): RpeClient {
   }
 
   /** One request as RPE answers it: a road found if need be, found again once when the direct road stopped answering under the page, RPE found again when no road reached it, and a refused credential renewed. */
-  async function exchange(method: string, path: string, body: string | undefined): Promise<RoadAnswer> {
+  async function exchange(method: string, path: string, body: string | undefined, options?: { binary?: boolean }): Promise<RoadAnswer> {
     let connection = await connect();
     let answer: RoadAnswer;
     try {
       try {
-        answer = await send(connection, method, path, body);
+        answer = await send(connection, method, path, body, options);
       } catch (error) {
         if (!(connector.canSwitch && connection.road.kind === "direct")) throw error;
         // The direct road stopped answering under the page: find a road again, once (unless another call already has).
         if (road === connection.road) client.reconnect();
         connection = await connect();
-        answer = await send(connection, method, path, body);
+        answer = await send(connection, method, path, body, options);
       }
     } catch (error) {
       if (error instanceof RpeError && error.status === 0) lost(connection, error);
       throw error;
     }
-    if (answer.status === 401 && (await connection.credential.renew().catch(() => false))) answer = await send(connection, method, path, body);
+    if (answer.status === 401 && (await connection.credential.renew().catch(() => false))) answer = await send(connection, method, path, body, options);
     if (answer.status === 401 && !connector.canSwitch) {
       const refused = new RpeError(401, `${refusalOf(answer).message} ${KEY_LET_GO}`);
       signOut(refused);
@@ -437,8 +471,9 @@ export function createClient(connector: Connector): RpeClient {
       const method = key.slice(0, space);
       const path = pathOf(key.slice(space + 1), params as Readonly<Record<string, string>>, options.query);
       const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+      const asked: Asked = { key, method, path };
       // A read the page has out already is not asked again: the second asker shares its answer, and reads its own copy of it.
-      if (method !== "GET" || body !== undefined) return readAnswer(await answered(method, path, body)) as Answer<typeof key>;
+      if (method !== "GET" || body !== undefined) return readAnswer(await answered(method, path, body), asked) as Answer<typeof key>;
       let reading = out.get(path);
       if (reading === undefined) {
         const mine = answered(method, path, body);
@@ -449,12 +484,17 @@ export function createClient(connector: Connector): RpeClient {
         };
         mine.then(done, done);
       }
-      return readAnswer(await reading) as Answer<typeof key>;
+      return readAnswer(await reading, asked) as Answer<typeof key>;
     },
     async raw(path) {
       const answer = await answered("GET", path, undefined);
       if (answer.status >= 400) throw refusalOf(answer);
       return answer.text;
+    },
+    async rawBytes(path) {
+      const answer = await answered("GET", path, undefined, { binary: true });
+      if (answer.status >= 400) throw refusalOf(answer);
+      return { bytes: answer.bytes ?? new TextEncoder().encode(answer.text), contentType: answer.contentType ?? null };
     },
     follow(chat, listener) {
       let set = listeners.get(chat);

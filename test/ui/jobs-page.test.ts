@@ -47,6 +47,8 @@ describe("what he may do with a job where it stands", () => {
     expect(controlsOf(job("a", "interrupted", null, build))).toMatchObject({ resume: false, restart: false });
     expect(controlsOf(job("a", "done", null, { ...build, limit: { limit: "calls", per: "job", value: 3, max: 3 } as never }))).toMatchObject({ carryOn: false });
     expect(controlsOf(job("a", "running", null, build))).toMatchObject({ cancel: true, pause: true });
+    // Resumable Build model jobs omit afterRestart yet remain owned by Build (`build:job:`).
+    expect(controlsOf(job("b", "interrupted", null, { attach: ["build:job:job2"] }))).toMatchObject({ resume: false, restart: false });
   });
 });
 

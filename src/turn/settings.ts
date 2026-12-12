@@ -11,6 +11,10 @@
 //     passConnection: <name>     the connection a request with no tag is passed on to (global level only;
 //                                absent: the default connection)
 //     maxRequestChars: 2000      the most characters a request beside his words may hold
+//     outlineWindow: outline     the shared window that holds a turn's outline
+//     hoursWindow: sandbox       the shared window that holds each beat's hour
+//     toldWindow: told           the shared window that holds what was settled for those who are told
+//     onNextMessage: ask         what happens to a message sent while the last turn is still being recorded (ask, wait, go on)
 //   sessions:
 //     carry: continuing          what a session carries between turns: continuing, records or nothing
 //   limits:
@@ -18,6 +22,7 @@
 //   history:
 //     hiddenReadable: false      agents may read the messages the player hid from the prompt
 //     window: 40                 the latest this many of the chat's messages stay in the prompt; null keeps them all
+//     windowTokens: null         the most tokens the kept history messages may take; null is off
 //     step: null                 lets the window grow by this many before it is cut back to its size; null is off
 //     hold: false                keeps a message the story record does not cover in the prompt: true or false,
 //                                or { on: true, maxMessages: 40 }, maxMessages being the most it holds past the window
@@ -68,10 +73,10 @@
 import type { Carry, FilesPort, LanePermission, Log, Scope } from "rp-harness/contract";
 import { type ConfigRead, diskTextsNow, portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
-import { CAST_START_DEFAULTS, CAST_VIEW_DEFAULTS, castSettingsOf, type CastStart, castStartOf, type CastViewSettings } from "../cast";
+import { CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_SETTINGS_RETIRED, CAST_START_DEFAULTS, CAST_UNDERSTUDY, CAST_VIEW_DEFAULTS, castSettingsOf, type CastStart, castStartOf, type CastViewSettings, type ObjectionMode, objectionsOf, type UnderstudyMode, understudyOf } from "../cast";
 import { IFACE_DEFAULTS, IFACE_SETTING_DEFS, type IfaceSettings } from "../iface";
 import { MAP_DEFAULTS, MAP_SETTINGS, type MapConfig, mapConfigRead } from "../iface/map";
-import { WORLD_STATE_DEFAULTS, WORLD_STATE_SETTING_DEFS, type WorldStateSettings } from "../store";
+import { type BuildFurtherMode, WORLD_STATE_DEFAULTS, WORLD_STATE_SETTING_DEFS, type WorldStateSettings } from "../store";
 import { TAP_DEFAULTS, TAP_SETTINGS, type TapSettings, tapSettingsRead } from "../play/settings";
 import { PLACES_DEFAULTS, PLACES_SETTING_DEFS, type PlacesSettings } from "../places";
 import { QUESTS_DEFAULTS, QUESTS_SETTING_DEFS, type QuestsSettings } from "../quests/settings";
@@ -79,6 +84,22 @@ import { STORY_DEFAULTS, STORY_SETTING_DEFS, STORY_SETTINGS_RETIRED, STORY_SO_FA
 import { STORY_SO_FAR_DEFAULTS, type StorySoFarSettings } from "../story/sofar";
 import { HIDE_BY, HIDE_DEFAULTS, type HideBy, type HideSettings } from "../story/hide/plan";
 import { WINDOW_DEFAULTS, type WindowSettings } from "../story/window";
+import {
+  IMPROVISE_COMMITMENTS_CHOICES,
+  IMPROVISE_DEFAULTS,
+  IMPROVISE_DETAIL_CHOICES,
+  IMPROVISE_FACTS_CHOICES,
+  IMPROVISE_LORE_CHOICES,
+  IMPROVISE_PAST_CHOICES,
+  IMPROVISE_THINGS_CHOICES,
+  type ImproviseBoxes,
+  type ImproviseCommitmentsBox,
+  type ImproviseDetailBox,
+  type ImproviseFactsBox,
+  type ImproviseLoreBox,
+  type ImprovisePastBox,
+  type ImproviseThingsBox,
+} from "../shared/improvise";
 import { sharedLevels } from "../tree";
 import type { UsageWeights, Weights } from "./usage";
 import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
@@ -96,6 +117,9 @@ const LEAD =
   (() => {
     throw new Error("rp-harness declares no turn.lead setting.");
   })();
+
+/** The agent definition that answers a reading tool's question (`tools.reader`), declared by RPH alone. */
+const READER = RPH_SETTINGS.find((s) => s.key === "tools.reader");
 
 /** RPH's switch for going on with a turn that stopped (`resume.turns`), read so that the line of a stopped turn says its work is kept only where it is. */
 const RESUME_TURNS =
@@ -118,9 +142,17 @@ const CHARS_PER_TOKEN =
     throw new Error("rp-harness declares no tokens.charsPerToken setting.");
   })();
 
+/** RPH's reply settings read by the Author's start (`turn:start`, patch 4.01 §1): how many parts may be written at once, whether parts release in order, and the reply form. */
+const REPLY_PARTS_AT_ONCE = RPH_SETTINGS.find((s) => s.key === "reply.partsAtOnce");
+const REPLY_RELEASE_PARTS = RPH_SETTINGS.find((s) => s.key === "reply.releaseParts");
+const REPLY_FORM = RPH_SETTINGS.find((s) => s.key === "reply.form");
+const REPLY_FORMS = RPH_SETTINGS.find((s) => s.key === "connections.<connection>.reply.form");
+
 export interface TurnSettings {
   /** The agent definition that leads a turn, as the config names it; null where no level does, and no turn is played. */
   lead: string | null;
+  /** The agent definition that answers a reading tool's question (`tools.reader`), or null when set to none. */
+  reader: string | null;
   /** Whether a turn that stopped before it finished is kept to go on with (RPH's `resume.turns`). */
   resumeTurns: boolean;
   carry: Carry;
@@ -192,6 +224,33 @@ export interface TurnSettings {
   permissions: Readonly<Record<"story" | "engine" | "external", LanePermission>>;
   /** Where a revision's reply goes once its run released it (`turn.revise.reply`, plan 3.2.2 build 4 §2.1.10): a new swipe of the revised reply, or text kept for him to paste. */
   reviseReply: ReviseReply;
+  /** The name of the shared window that holds a turn's outline (`turn.outlineWindow`, patch 4.01 §4.2). */
+  outlineWindow: string;
+  /** The name of the shared window that holds each beat's hour (`turn.hoursWindow`, patch 4.01 §4.2). */
+  hoursWindow: string;
+  /** The name of the shared window that holds what was settled for those who are told (`turn.toldWindow`, patch 4.01 §4.2). */
+  toldWindow: string;
+  /** What happens to a message sent while the last turn's record is still being written (`turn.onNextMessage`, patch 4.01 §4.2). */
+  onNextMessage: OnNextMessage;
+  /** Whether agents are shown the calls, tokens and minutes of a turn's work (`turn.figuresToAgents`, patch 4.01 §4.2). */
+  figuresToAgents: boolean;
+  /** How many parts of one reply may be written at once (`reply.partsAtOnce`, RPH setting). */
+  replyPartsAtOnce: number;
+  /** Whether a reply may be released part by part, in order (`reply.releaseParts`, RPH setting). */
+  replyReleaseParts: boolean;
+  /** Seconds a non-streaming reply waits before ending the generation with `reply_held` while the turn goes on (`reply.wholeHoldSeconds`, patch 4.01 §4.2). */
+  wholeHoldSeconds: number;
+  /** Whether `reply.wholeHoldSeconds` was explicitly set in a config file (over the shipped default). */
+  wholeHoldSet: boolean;
+  /** How replies are marked on the default connection (`reply.form`, RPH setting), and any per-connection overrides. */
+  replyForm: "tags" | "two-step";
+  replyForms: Readonly<Record<string, "tags" | "two-step">>;
+  /** The six improvising boxes (`improvise.<kind>`, patch 4.01 §4.2, task 4.67): chat's value over user's over shipped. */
+  improvise: ImproviseBoxes;
+  /** How far the user's character's understudy plays them (`cast.understudy`, carrying `cast.playerMind`, task 4.73 (a)). */
+  understudy: UnderstudyMode;
+  /** What becomes of a person's objection to what was settled for them (`cast.objections`, task 4.73 (d)). */
+  objections: ObjectionMode;
 }
 
 /** Whose messages are the story: as Lumiverse has it, everyone's, or the replies alone (R-176). */
@@ -205,11 +264,16 @@ export const LANE_PERMISSIONS: readonly LanePermission[] = ["auto", "confirm", "
 /** Where a revision's reply goes: a new swipe of the reply it revises, added through Lumiverse's route, or text kept for him to paste. */
 export type ReviseReply = "swipe" | "paste";
 export const REVISE_REPLY: readonly ReviseReply[] = ["swipe", "paste"];
+/** What happens to a message sent while the last turn's record is still being written (`turn.onNextMessage`, patch 4.01 §4.2). */
+export type OnNextMessage = "ask" | "wait" | "go on";
+export const ON_NEXT_MESSAGE: readonly OnNextMessage[] = ["ask", "wait", "go on"];
 
 /** The defaults, where no level sets a value. */
 export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   // Plan §13.1, §17.2: who leads is the shipped config's line (`RPE-global.yml` `turn.lead: author`), never code's choice.
   lead: null,
+  // RPH's own default (`tools.reader`), read from its file where a level sets it.
+  reader: "reader",
   // RPH's own default (`resume.turns`), read from its file where a level sets it.
   resumeTurns: true,
   // Appendix D.1: continuing, until the session measurement says otherwise.
@@ -272,6 +336,21 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   permissions: { story: "auto", engine: "auto", external: "auto" } satisfies TurnSettings["permissions"],
   // Ruled by the lead (plan 3.2.2 build 4 §2.1.10): the revised reply goes as a new swipe over RPE's own connection; paste is his choice.
   reviseReply: "swipe",
+  // Patch 4.01 §1.4 & §4.2: the three shared windows RPE reads for a turn's outline, hours and told beats.
+  outlineWindow: "outline",
+  hoursWindow: "sandbox",
+  toldWindow: "told",
+  onNextMessage: "ask",
+  figuresToAgents: false,
+  replyPartsAtOnce: 1,
+  replyReleaseParts: false,
+  wholeHoldSeconds: 540,
+  wholeHoldSet: false,
+  replyForm: "tags",
+  replyForms: {},
+  understudy: "spirit",
+  objections: "kept",
+  improvise: IMPROVISE_DEFAULTS,
 });
 
 const CARRIES: readonly Carry[] = ["continuing", "records", "nothing"];
@@ -284,7 +363,7 @@ const DEFS = {
     takes: { type: "oneOf", values: CARRIES },
     perConnection: false,
     name: "Context carried in a session",
-    about: "What a session carries between turns: continuing, records or nothing.",
+    about: "What an agent's session carries between turns: continuing, records or nothing. It is read only for an agent whose definition you keep whole from an earlier build. Every other agent that stands goes on from its own earlier work.",
     effect: "turn",
     row: "How context is carried in a session",
   },
@@ -415,6 +494,18 @@ const DEFS = {
     about: "The latest this many of the chat's messages stay in the prompt.",
     effect: "turn",
     row: "History window",
+  },
+  windowTokens: {
+    key: "history.windowTokens",
+    default: TURN_DEFAULTS.window.tokens,
+    takes: { type: "whole", least: 1 },
+    orNone: true,
+    none: "no token bound",
+    advice: [{ below: 1_000, says: "Under 1,000 tokens the window may keep only the newest covered exchange or two; messages the story record does not cover yet are still kept whole." }],
+    perConnection: false,
+    name: "History window in tokens",
+    about: "Keeps the prompt's history within this many tokens, counted by the harness against the lead's model, in addition to the message window; messages the story record does not cover yet are never cut, and with a window step set the cut keeps to the step. None, as shipped: no token bound.",
+    effect: "turn",
   },
   step: {
     key: "history.step",
@@ -631,7 +722,7 @@ const DEFS = {
     takes: { type: "yesNo" },
     perConnection: false,
     name: "The Author's choice of lore stands",
-    about: "Each turn the Author keeps the activated lore entries its reply needs and may let the others go, each to one line it can open again. On: an entry it let go last turn, whose text has not changed since, starts the next turn let go, so it is not sent whole again; the Author brings it back whole when it wants it. Off: every turn starts with every activated entry whole. An entry that is new or whose text changed always starts whole.",
+    about: "Read only where the Author's definition is kept whole from an earlier build. On: an entry it let go last turn, whose text has not changed since, starts the next turn let go, so it is not sent whole again. Off: every turn starts with every activated entry whole. An Author of this build is always laid the lore in play so: an entry new or changed this turn whole, and every other entry as a line with its own note.",
     effect: "turn",
   },
   reviseReply: {
@@ -641,6 +732,62 @@ const DEFS = {
     perConnection: false,
     name: "Where a revised reply goes",
     about: "When you have a past turn revised, where its new reply goes once the Author has written it: swipe adds it as a new swipe of that reply in Lumiverse and shows it; paste keeps it for you to paste in as the message's text yourself. A swipe Lumiverse refuses is kept to paste too, with Lumiverse's answer, and can be tried again. Flipping the message back to its earlier swipe undoes a revision.",
+    effect: "turn",
+  },
+  outlineWindow: {
+    key: "turn.outlineWindow",
+    default: TURN_DEFAULTS.outlineWindow,
+    takes: { type: "text" },
+    perConnection: false,
+    name: "The window that holds a turn's outline",
+    about: "The name of the shared window in which the Author writes a turn's outline, a part for each beat. RPE reads it for the turn's page, for what each lane is laid of a beat, and for the beats a part of the reply tells. Change it only together with the texts that name the window.",
+    effect: "turn",
+  },
+  hoursWindow: {
+    key: "turn.hoursWindow",
+    default: TURN_DEFAULTS.hoursWindow,
+    takes: { type: "text" },
+    perConnection: false,
+    name: "The window that holds each beat's hour",
+    about: "The name of the shared window in which the GM writes down each beat's hour as the clock reaches it: the hour, the weather, the light and what fell due, in a part named for the beat. The narrator is laid a beat's hour from there. Change it only together with the texts that name the window.",
+    effect: "turn",
+  },
+  toldWindow: {
+    key: "turn.toldWindow",
+    default: TURN_DEFAULTS.toldWindow,
+    takes: { type: "text" },
+    perConnection: false,
+    name: "The window that holds what was settled for those who are told",
+    about: "The name of the shared window in which the Co-writer's helpers write what each person of a told beat does, in a part named for the beat. The narrator and the keeper are laid it from there. Change it only together with the texts that name the window.",
+    effect: "turn",
+  },
+  onNextMessage: {
+    key: "turn.onNextMessage",
+    default: TURN_DEFAULTS.onNextMessage,
+    takes: { type: "oneOf", values: ON_NEXT_MESSAGE },
+    perConnection: false,
+    name: "When you write before the last turn is recorded",
+    about: "What happens to a message you send while the last turn's record is still being written. ask: you are asked each time, under the last reply, with what is still owed. wait: the message is held until nothing is owed. go on: the work still owed stops where it stands, what it recorded is kept, your message is played at once, and the rest is recorded after the new reply. Nothing owed is dropped either way.",
+    effect: "turn",
+  },
+  figuresToAgents: {
+    key: "turn.figuresToAgents",
+    default: TURN_DEFAULTS.figuresToAgents,
+    takes: { type: "yesNo" },
+    perConnection: false,
+    name: "Show the agents what their work took",
+    about: "Off: the calls, tokens and minutes of a turn's work are yours alone, on the turn's page. On: at a turn's close the Author and each head are shown those of their own work in that turn, beside what they keep of how the work went, and an agent that reads a turn's work is answered them too.",
+    effect: "turn",
+  },
+  wholeHoldSeconds: {
+    key: "reply.wholeHoldSeconds",
+    default: TURN_DEFAULTS.wholeHoldSeconds,
+    takes: { type: "number", least: 1 },
+    advice: [{ above: 590, says: "Lumiverse ends a generation that has shown nothing for ten minutes. At this value its own limit comes first, and the reply is lost to it." }],
+    perConnection: false,
+    name: "A reply asked for whole: how long the chat is held",
+    about:
+      "For a chat set to receive its reply whole and not as a stream: the seconds after which RPE ends the generation with one line saying the turn is still at work. The turn goes on, and Go on, on the turn's page, brings the reply. Lumiverse ends a generation that has shown nothing for ten minutes, so a value past 600 means nothing.",
     effect: "turn",
   },
   permissionStory: {
@@ -668,6 +815,60 @@ const DEFS = {
     perConnection: false,
     name: "Permission for tools that reach outside RPE",
     about: "What a call of a tool outside RPE (the web, a command, an MCP server) does: go ahead (auto), wait for your word (confirm), or is refused (never).",
+    effect: "turn",
+  },
+  improviseDetail: {
+    key: "improvise.detail",
+    default: TURN_DEFAULTS.improvise.detail,
+    takes: { type: "oneOf", values: IMPROVISE_DETAIL_CHOICES },
+    perConnection: false,
+    name: "Improvising: passing detail",
+    about: "What has no name and nobody comes back to: the light, a gesture, a stranger passing. free: it is told, and nothing is recorded. marked: it is recorded as improvised, with who made it, and listed on the turn's page. asked: it is put to you before it stands. A place is never passing detail.",
+    effect: "turn",
+  },
+  improviseThings: {
+    key: "improvise.things",
+    default: TURN_DEFAULTS.improvise.things,
+    takes: { type: "oneOf", values: IMPROVISE_THINGS_CHOICES },
+    perConnection: false,
+    name: "Improvising: people, places and things",
+    about: "A person, a place or a way, a thing or a price that the lore, the story's record and the world do not hold. The look at all three comes first, whatever this is set to. marked: it is made, recorded as improvised with who made it, in force until you strike it, and listed on the turn's page. raised: marked, and said to the Co-writer, which weighs it before the reply goes out. asked: it is put to you under the reply; play goes on, and it stands as improvised and awaiting your word until you answer.",
+    effect: "turn",
+  },
+  improvisePast: {
+    key: "improvise.past",
+    default: TURN_DEFAULTS.improvise.past,
+    takes: { type: "oneOf", values: IMPROVISE_PAST_CHOICES },
+    perConnection: false,
+    name: "Improvising: a person's own past",
+    about: "What a person says of their own past that their record does not hold. marked: it is kept as theirs and recorded as improvised, and whoever leads the table raises it to the Co-writer where it is not small. raised: every such thing is raised. asked: it is put to you before it stands.",
+    effect: "turn",
+  },
+  improviseLore: {
+    key: "improvise.lore",
+    default: TURN_DEFAULTS.improvise.lore,
+    takes: { type: "oneOf", values: IMPROVISE_LORE_CHOICES },
+    perConnection: false,
+    name: "Improvising: what bears on the lore or the story's course",
+    about: "Something made up that bears on the lore or on where the story is going. raised: it is recorded as improvised and said to the Co-writer, which weighs it before the reply goes out and brings to the Author what bears on the story's course. marked: it is recorded and listed, and nobody weighs it. asked: it is put to you before it stands.",
+    effect: "turn",
+  },
+  improviseCommitments: {
+    key: "improvise.commitments",
+    default: TURN_DEFAULTS.improvise.commitments,
+    takes: { type: "oneOf", values: IMPROVISE_COMMITMENTS_CHOICES },
+    perConnection: false,
+    name: "Improvising: what a person takes on for later",
+    about: "A promise, a plan made with someone, a debt, an errand or a talk put off that reaches past the scene. raised: it is said to the Co-writer, which weighs it as a contract before the reply goes out: it stands, it is put back to the person to say now what they have to say, or it is let go. marked: it is kept as the person's plan and listed, and nobody weighs it. asked: it is put to you before it stands.",
+    effect: "turn",
+  },
+  improviseFacts: {
+    key: "improvise.facts",
+    default: TURN_DEFAULTS.improvise.facts,
+    takes: { type: "oneOf", values: IMPROVISE_FACTS_CHOICES },
+    perConnection: false,
+    name: "Improvising: facts of the real world",
+    about: "A fact of the real world, in a story set in it, that nothing has established. plausible: what is plausible is told, and recorded as a guess. looked up: it is looked up first, where a web search is set up and allowed, and recorded with where it was found. asked: it is put to you before it stands.",
     effect: "turn",
   },
 } as const satisfies Record<string, Setting>;
@@ -757,12 +958,22 @@ export function usageWeights(read: ConfigRead, connections: readonly { id: strin
 
 /** The turn's settings for a scope, as its levels' config files set them over the defaults. */
 export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Promise<TurnSettings> {
-  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, LEAD, RESUME_TURNS, SILENCE]);
+  const extraRph = [LEAD, READER, RESUME_TURNS, SILENCE, REPLY_PARTS_AT_ONCE, REPLY_RELEASE_PARTS, REPLY_FORM, REPLY_FORMS].filter((s): s is NonNullable<typeof s> => s !== undefined);
+  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, CAST_UNDERSTUDY, CAST_OBJECTIONS, CAST_PLAYER_MIND, ...extraRph]);
   read.retired(STORY_SETTINGS_RETIRED);
+  read.retired(CAST_SETTINGS_RETIRED);
   const previousRun = read.value(DEFS.previousRun) as number | null;
+  const replyForms: Record<string, "tags" | "two-step"> = {};
+  if (REPLY_FORMS !== undefined) {
+    for (const key of read.named(REPLY_FORMS)) {
+      const val = read.value(REPLY_FORMS, key);
+      if (val === "tags" || val === "two-step") replyForms[key] = val;
+    }
+  }
   // Each value is one its setting takes, so it is of the type the setting's `takes` says.
   return {
     lead: read.value(LEAD) as string | null,
+    reader: READER === undefined ? "reader" : (read.value(READER) as string | null),
     resumeTurns: read.value(RESUME_TURNS) === true,
     carry: read.value(DEFS.carry) as Carry,
     previousRunMs: previousRun === null ? null : previousRun * 1000,
@@ -781,6 +992,7 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
       size: read.value(DEFS.window) as number | null,
       step: read.value(DEFS.step) as number | null,
       hold: { on: read.value(DEFS.holdOn) as boolean, cap: read.value(DEFS.holdCap) as number },
+      tokens: read.value(DEFS.windowTokens) as number | null,
     },
     hide: {
       by: read.value(DEFS.hideBy) as HideBy,
@@ -796,7 +1008,17 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
     places: read.numbers(PLACES_SETTING_DEFS),
     quests: read.numbers(QUESTS_SETTING_DEFS),
     storySoFar: read.numbers(STORY_SO_FAR_SETTING_DEFS),
-    worldState: read.numbers(WORLD_STATE_SETTING_DEFS),
+    worldState: {
+      budget: read.value(WORLD_STATE_SETTING_DEFS.budget) as number,
+      dueAhead: read.value(WORLD_STATE_SETTING_DEFS.dueAhead) as number,
+      foldTokens: read.value(WORLD_STATE_SETTING_DEFS.foldTokens) as number,
+      spotLines: read.value(WORLD_STATE_SETTING_DEFS.spotLines) as number,
+      besideLines: read.value(WORLD_STATE_SETTING_DEFS.besideLines) as number,
+      spotSmall: read.value(WORLD_STATE_SETTING_DEFS.spotSmall) as string,
+      spotMedium: read.value(WORLD_STATE_SETTING_DEFS.spotMedium) as string,
+      spotLarge: read.value(WORLD_STATE_SETTING_DEFS.spotLarge) as string,
+      buildFurther: read.value(WORLD_STATE_SETTING_DEFS.buildFurther) as BuildFurtherMode,
+    },
     engine: read.numbers(IFACE_SETTING_DEFS),
     map: mapConfigRead(read),
     reserve: read.value(RESERVE) as number,
@@ -810,11 +1032,32 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
     receiptTokens: read.value(DEFS.receiptTokens) as number | null,
     choiceStands: read.value(DEFS.choiceStands) === true,
     reviseReply: read.value(DEFS.reviseReply) as ReviseReply,
+    outlineWindow: ((read.value(DEFS.outlineWindow) as string).trim() || TURN_DEFAULTS.outlineWindow),
+    hoursWindow: ((read.value(DEFS.hoursWindow) as string).trim() || TURN_DEFAULTS.hoursWindow),
+    toldWindow: ((read.value(DEFS.toldWindow) as string).trim() || TURN_DEFAULTS.toldWindow),
+    onNextMessage: read.value(DEFS.onNextMessage) as OnNextMessage,
+    figuresToAgents: read.value(DEFS.figuresToAgents) === true,
+    replyPartsAtOnce: REPLY_PARTS_AT_ONCE === undefined ? TURN_DEFAULTS.replyPartsAtOnce : (read.value(REPLY_PARTS_AT_ONCE) as number),
+    replyReleaseParts: REPLY_RELEASE_PARTS === undefined ? TURN_DEFAULTS.replyReleaseParts : read.value(REPLY_RELEASE_PARTS) === true,
+    wholeHoldSeconds: read.value(DEFS.wholeHoldSeconds) as number,
+    wholeHoldSet: read.deciding(DEFS.wholeHoldSeconds) !== null && read.deciding(DEFS.wholeHoldSeconds)?.level !== "shipped",
+    replyForm: REPLY_FORM === undefined ? TURN_DEFAULTS.replyForm : (read.value(REPLY_FORM) as "tags" | "two-step"),
+    replyForms,
     permissions: {
       story: read.value(DEFS.permissionStory) as LanePermission,
       engine: read.value(DEFS.permissionEngine) as LanePermission,
       external: read.value(DEFS.permissionExternal) as LanePermission,
     },
+    improvise: {
+      detail: read.value(DEFS.improviseDetail) as ImproviseDetailBox,
+      things: read.value(DEFS.improviseThings) as ImproviseThingsBox,
+      past: read.value(DEFS.improvisePast) as ImprovisePastBox,
+      lore: read.value(DEFS.improviseLore) as ImproviseLoreBox,
+      commitments: read.value(DEFS.improviseCommitments) as ImproviseCommitmentsBox,
+      facts: read.value(DEFS.improviseFacts) as ImproviseFactsBox,
+    },
+    understudy: understudyOf(read),
+    objections: objectionsOf(read),
   };
 }
 

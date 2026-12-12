@@ -17,6 +17,11 @@
 # those files first and the removal is tried a few times, so one dropped in while it goes does not stop the
 # cut; if something else stays in the way, the script says what.
 #
+# A build carries its entry in CHANGELOG.md, under the heading "## <VERSION>": what a user sees added, changed
+# and mended, and what to know before updating. The cut refuses a version with no entry, the file goes into
+# the install repository's tree with the built files, and cut and publish both print the entry, for the report
+# of the build.
+#
 # publish: pushes exactly what the last cut made: this repository's branch and tag, and the install
 # repository's built-files commit to its channel with the tag. Cut first, play the build in the environment,
 # then publish.
@@ -57,6 +62,9 @@ remove() {
   die "$dir would not go after five tries (${why:-rm said nothing})"
 }
 
+# One build's entry in the changelog, read on standard input: from its heading "## <version>" to the next build's.
+entry() { awk -v v="$1" 'BEGIN { h = "## " v } !on && index($0, h) == 1 && (length($0) == length(h) || substr($0, length(h) + 1, 1) ~ /[ ,]/) { on = 1; print; next } on && /^## / { exit } on { print }'; }
+
 publish() {
   [ -f "$LAST" ] || die "nothing cut here waits to be published"
   local TAG="" CHANNEL="" BRANCH="" SRC="" BUILT=""
@@ -67,10 +75,13 @@ publish() {
   [ "$(git -C "$INSTALL" rev-parse -q --verify "refs/tags/$TAG^{commit}" || true)" = "$BUILT" ] || die "the tag $TAG in the install repository is not on the built files that were cut ($BUILT)"
   [ "$(git -C "$INSTALL" rev-parse -q --verify "refs/heads/$CHANNEL" || true)" = "$BUILT" ] || die "the channel $CHANNEL has moved since the cut: it is not the build that was played"
   git -C "$ROOT" merge-base --is-ancestor "$SRC" "refs/heads/$BRANCH" || die "the branch $BRANCH no longer holds the commit that was cut"
-  git -C "$INSTALL" push --atomic origin "$BUILT:refs/heads/$CHANNEL" "refs/tags/$TAG"
   git -C "$ROOT" push --atomic origin "refs/heads/$BRANCH" "refs/tags/$TAG"
+  git -C "$INSTALL" push --atomic origin "$BUILT:refs/heads/$CHANNEL" "refs/tags/$TAG"
   rm -f "$LAST"
   say "published $TAG: source $BRANCH, channel $CHANNEL"
+  local version="${TAG#v}"; version="${version%-*}"
+  say "its entry in the changelog:"
+  git -C "$ROOT" show "$SRC:CHANGELOG.md" 2>/dev/null | entry "$version" || true
 }
 
 cut() {
@@ -91,6 +102,8 @@ cut() {
   IFS=. read -r a b c d aa <<EOF
 $version
 EOF
+  # The build's entry in the changelog: a heading for this version, and something under it.
+  [ -n "$(entry "$version" < CHANGELOG.md 2>/dev/null | sed 1d | tr -d '[:space:]')" ] || die "CHANGELOG.md has no entry for $version: write what the build adds, changes and mends under the heading \"## $version\""
   local src id tag
   src="$(git rev-parse HEAD)"; id="$(git rev-parse --short=8 HEAD)"
   tag="v$version"; [ "$type" = stable ] || tag="$tag-$type"
@@ -133,7 +146,7 @@ EOF
   remove "$tree"; mkdir -p "$tree"
   cp -R "$V/dist" "$tree/dist"
   cp -R "$V/docs" "$tree/docs"
-  cp "$V/README.md" "$V/NOTICE" "$V/THIRD-PARTY-NOTICES.md" "$tree/"
+  cp "$V/README.md" "$V/CHANGELOG.md" "$V/NOTICE" "$V/THIRD-PARTY-NOTICES.md" "$tree/"
   RPE_VERSION="$version" RPE_SEMVER="$a.$b.$c+$d.$aa" "$BUN" -e '
     const dir = process.argv[1], out = process.argv[2];
     const manifest = JSON.parse(await Bun.file(dir + "/spindle.json").text());
@@ -170,6 +183,8 @@ EOF
   git tag "$tag" "$src"
   printf 'TAG=%s\nCHANNEL=%s\nBRANCH=%s\nSRC=%s\nBUILT=%s\n' "$tag" "$channel" "$branch" "$src" "$built" > "$LAST"
   say "cut $tag on the channel $channel. Play it in the environment, then: scripts/release.sh publish"
+  say "its entry in the changelog:"
+  entry "$version" < "$V/CHANGELOG.md"
 }
 
 case "${1:-}" in

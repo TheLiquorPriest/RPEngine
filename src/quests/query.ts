@@ -48,31 +48,39 @@ function engineOf(reading: Reading, id: string, def: TrackDef): JsonObject {
 }
 
 /** The quests as a reading sees them, as the pages see them: the world's tracks and those opened in play, each with the stages it was moved past and why, and which are open. */
-function questsOf(call: ReadingCall, reading: Reading) {
+function questsOf(call: ReadingCall, reading: Reading, missed?: Map<string, Set<number>>) {
   const slice = questSliceOf(reading.state);
   const tracks = reading.doc.tracks;
   const standing = Object.fromEntries(Object.entries(reading.state.world.tracks).map(([id, t]) => [id, t.stage]));
-  const views = withTrails(questViews(tracks, slice), tracks, trailsOf(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, tracks, reading.state.world.tracks));
+  const views = withTrails(questViews(tracks, slice), tracks, trailsOf(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, tracks, reading.state.world.tracks, missed));
   const open = new Set(openQuests(tracks, slice, standing).map((q) => q.id));
   return { slice, tracks, standing, views, open };
 }
 
-/**
- * `world_query` at the quests' level, or at a quest by name, id or ref (not at a place, person or thing that goes by that name): answers
- * on `reply` and returns it; null where `said` asks for anything else, which the tool answers as it always did.
- */
-export function queryQuests(call: Call, reading: Reading, reply: Reply, said: unknown): Reply | null {
-  if (typeof said !== "string" || said.trim() === "") return null;
+/** Pure outcome of `queryQuests`, safe to run inside `Store.offThread` without mutating `reply`. */
+export type QuestQueryResult =
+  | { kind: "none" }
+  | { kind: "data"; data: JsonObject }
+  | { kind: "unknown"; name: string; near: string[] };
+
+/** Evaluates `world_query` at the quests' level or at a quest by name, id, or ref without touching `reply`. */
+export function queryQuestsResult(call: Call, reading: Reading, said: unknown, missed?: Map<string, Set<number>>): QuestQueryResult {
+  if (typeof said !== "string" || said.trim() === "") return { kind: "none" };
   const asked = said.trim();
-  const { slice, tracks, standing, views, open } = questsOf(call, reading);
-  if (asked.toLowerCase() === QUESTS_POINT) return reply.data({ quests: views.map((q) => questLine(q, open.has(q.id), standing, Object.hasOwn(tracks, q.id) && q.world ? { status: engineOf(reading, q.id, tracks[q.id] as TrackDef).status } : {})) });
+  const { slice, tracks, standing, views, open } = questsOf(call, reading, missed);
+  if (asked.toLowerCase() === QUESTS_POINT) {
+    return {
+      kind: "data",
+      data: { quests: views.map((q) => questLine(q, open.has(q.id), standing, Object.hasOwn(tracks, q.id) && q.world ? { status: engineOf(reading, q.id, tracks[q.id] as TrackDef).status } : {})) },
+    };
+  }
   const prefixed = /^(?:quest|track):/.test(asked);
   // A name that is a place, person or thing is theirs; a quest goes by its own.
-  if (!prefixed && isFound(reading.find(asked, "point"))) return null;
+  if (!prefixed && isFound(reading.find(asked, "point"))) return { kind: "none" };
   const found = findQuestView(views, asked, call.settings.nearMatches);
   if (!("quest" in found)) {
-    if (!prefixed) return null;
-    return reply.line("unknown", { name: asked, sought: "a quest", near: textOf(found.near) }).fail();
+    if (!prefixed) return { kind: "none" };
+    return { kind: "unknown", name: asked, near: found.near };
   }
   const view = found.quest;
   const turn = reading.turn;
@@ -93,10 +101,21 @@ export function queryQuests(call: Call, reading: Reading, reply: Reply, said: un
     holders: call.deps.questHolders?.(call.scope.user, call.scope.chat, turn?.id ?? null, view.id) ?? [],
     messageOf: (item) => record.beatAt(item),
   });
-  return reply.data(shown);
+  return { kind: "data", data: shown };
+}
+
+/**
+ * `world_query` at the quests' level, or at a quest by name, id or ref (not at a place, person or thing that goes by that name): answers
+ * on `reply` and returns it; null where `said` asks for anything else, which the tool answers as it always did.
+ */
+export function queryQuests(call: Call, reading: Reading, reply: Reply, said: unknown, missed?: Map<string, Set<number>>): Reply | null {
+  const res = queryQuestsResult(call, reading, said, missed);
+  if (res.kind === "none") return null;
+  if (res.kind === "unknown") return reply.line("unknown", { name: res.name, sought: "a quest", near: textOf(res.near) }).fail();
+  return reply.data(res.data);
 }
 
 /** The quests `world_search` finds for the words, as the search gives its hits. */
-export function searchedQuests(call: ReadingCall, reading: Reading, words: string): StateHit[] {
-  return searchQuests(questsOf(call, reading).views, words).map((h) => ({ ref: h.ref, name: h.name, what: h.what, matched: h.matched }));
+export function searchedQuests(call: ReadingCall, reading: Reading, words: string, missed?: Map<string, Set<number>>): StateHit[] {
+  return searchQuests(questsOf(call, reading, missed).views, words).map((h) => ({ ref: h.ref, name: h.name, what: h.what, matched: h.matched }));
 }

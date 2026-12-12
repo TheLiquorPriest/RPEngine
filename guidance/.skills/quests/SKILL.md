@@ -22,8 +22,8 @@ A quest is the player-facing face of something the story is doing. The same reco
 Open a quest when someone takes up an objective that will run past the scene, or when the lore or the world already holds it and the story has reached it.
 
 - If the world already has the quest, use the world's. Do not make a second one beside it.
-- A quest nobody set and no lore holds is an invention: the consent rule applies.
-- Tell the Author which story thread it belongs to. The Author keeps the thread; you keep the stages.
+- A quest nobody set and no lore holds is improvised: the improvising rule says how it is made.
+- Tell the Co-writer which story thread it belongs to. The Co-writer keeps the thread; you keep the stages.
 
 ## Moving a stage
 

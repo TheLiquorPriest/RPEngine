@@ -12,6 +12,7 @@ import { foundIn, type ReadDef, readTool } from "./run";
 const sheet: ReadDef = {
   name: "sheet",
   family: "checks",
+  replay: "safe",
   properties: { who: TEXT },
   required: [],
   example: { who: "Mara" },

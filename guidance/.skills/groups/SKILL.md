@@ -16,7 +16,7 @@ A member's rights come from their position, not from what would be convenient.
 
 ## What a group sets, its members have
 
-A value set on a group reaches its members unless a member has their own: the watch's uniform, the guild's colours, the household's curfew. The world state shows such a value with the group it comes from. Set it once, on the group, with a `set` operation. Do not copy it onto each member.
+A value set on a group reaches its members unless a member has their own: the watch's uniform, the guild's colors, the household's curfew. The world state shows such a value with the group it comes from. Set it once, on the group, with a `set` operation. Do not copy it onto each member.
 
 ## The everyday changes
 
@@ -29,7 +29,7 @@ A value set on a group reaches its members unless a member has their own: the wa
 
   - Also: `org_leave` (`org`; the call's `who` is the one who leaves), `org_remove` (`org`, `who`), `org_title` (`org`, `who`, `title`; no title takes it away), `org_appoint` (`org`, `who`, `position`; no position takes them out of one), `org_position` (a position of the group itself: `org`, `title`, `powers`, `seats`). Taking someone on for pay is `job_hire`; the rest of work and pay is in the skill `economy`.
   - A requirement of the action that does not hold (the doer may not admit members) is told in the answer, and the action is carried out all the same; `SIMULATION.md` says what to do with that report. `act` passes no time. `world_query` at `ruleset` lists every action the world has; a call that leaves out what its action asks for is answered with what it needs.
-- **How people stand with a group or with each other:** `world_apply` with `relate`: standing, trust, a debt of honour, a grudge. A talk or a present between two people is an action of its own (`chat_with`, `give_gift`), carried out with `act`; the skill `time` says what a talk meets.
+- **How people stand with a group or with each other:** `world_apply` with `relate`: standing, trust, a debt of honor, a grudge. It is the world's own regard, for the people it moves by its rules. How a character with a session of their own feels about a person is theirs to say, in their relationship (`cast_query`, part `relationships`, reads it): do not set it for them here. A talk or a present between two people is an action of its own (`chat_with`, `give_gift`), carried out with `act`; the skill `time` says what a talk meets.
 - **Pay, dues, shares:** money moves with `pay`, like any payment. What each member pays in, how often an organization pays its staff and sharing out its money are actions of their own (`org_dues`, `org_pay_schedule`, `org_share_out`), carried out with `act`. A wage that falls due shows in what time brings due (the skill `time`).
 - **A place that only members may enter:** the action `org_entry` (`org`, `place`, `entry`, `keys`) sets who may enter one of the group's places, and its keys. Who holds a key is a fact of the key.
 - **A group's own affairs:** a name (`org_rename`), its structure (`org_restructure`, `org_merge`, `org_wind_up`), a power given for a time or taken back (`org_delegate`, `org_revoke`), how it decides (`org_decisions`, `org_vote_rule`), what its plan holds (`org_goal`, `org_order`, `org_plan_status`). A party: `party_name`, `party_tier`, `party_purse`, `party_hire`.
@@ -39,11 +39,11 @@ A value set on a group reaches its members unless a member has their own: the wa
 A group does not act by itself. Someone in it decides, by the powers of their position, and others carry it out.
 
 - For a decision that matters, say who made it and by what right. A vote is the action `org_vote` (`org`, `motion`, `vote`), a motion withdrawn is `org_motion_end`, and a request for approval is answered with `org_approve` or `org_deny` (`org`, `request`).
-- For what the group does off stage over time, the Author says what it was after; you record what changed: who moved where, what was spent, who now stands how with whom.
+- For what the group does off stage over time, the Co-writer says what it was after; you record what changed: who moved where, what was spent, who now stands how with whom.
 
 ## A new group
 
-A group the lore names is taken from the lore. A group the story makes up as it goes (a crew that forms, a company founded in play) is founded with the action `org_found`, carried out with `act` as above. One made from nothing is an invention: the consent rule applies.
+A group the lore names is taken from the lore. A group the story makes up as it goes (a crew that forms, a company founded in play) is founded with the action `org_found`, carried out with `act` as above. One made from nothing is improvised: look first, and make it from what the lore says of this place and its people, as the improvising rule says.
 
 ## What a tool tells you
 

@@ -4,7 +4,7 @@ description: Taking on a chat that has a past with the user. Where its records s
 ---
 # Taking on a chat with a past
 
-A chat that comes to RPE with a long past has no story record for it, and its characters remember nothing of it. The past is still in Lumiverse, and the Author can read it whenever a turn needs it, but the briefing only covers what the record holds. A bootstrap is a job, led by the Author with its own skill `bootstrap`, that goes over the past and records it: the lore index, the story record, the cast, the horizon, and each principal's base and memories, nearest stretch first. Nothing starts one but the user. You start it on their word.
+A chat that comes to RPE with a long past has no story record for it, and its characters remember nothing of it. The past is still in Lumiverse, and the Author can read it whenever a turn needs it, but what a turn starts from only covers what the record holds. A bootstrap is a job, led by the Author with its own skill `bootstrap`, that goes over the past and records it: the lore index, the story record, the cast, the horizon, and each principal's base and memories, nearest stretch first. Nothing starts one but the user. You start it on their word.
 
 The tools below are found with `tool_search`. What the Story and Jobs pages say about a bootstrap is in the user guide: look it up with `docs_search` before you explain it.
 
@@ -58,4 +58,4 @@ Ask the user what they remember that the record lacks or gets wrong. Correct it 
 
 ## A chat carried from the previous build
 
-For such a chat the job also files what the previous build left: its notebook into the story model, each character's old mind files into its base, history, memories and relationships (the character's own agent files its memories, in its own voice), and its loose beats into scenes and chapters. A character's old files stay on its record after they are filed. Until they are, they are listed to its agent and given to it by name. The Migration page offers a start for every chat the migration carried. Starting one for each chat is the same as starting one here.
+For such a chat the job also files what the previous build left: its notebook into the story model, each character's old mind files into its history, its memories and how it feels about people (the character's own agent files what it lived, in its own voice, and marks each file filed), and its loose beats into scenes and chapters. A character's old files stay on its record after they are filed. Until they are, they are listed to its agent and given to it by name. A chat whose bootstrap ran before characters could mark their own files still lists them: the Cast page's Put in order, or `cast_put_in_order`, has each character file what is left. The Migration page offers a start for every chat the migration carried. Starting one for each chat is the same as starting one here.

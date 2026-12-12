@@ -1,0 +1,5 @@
+# Skill standing for the Co-GM (inherits engine-lane skills from `_lane.gm/skills.yml` and `"*": "off"` from `_all`).
+
+skills:
+  # Other realities when asked for a ruling across realities.
+  realities: "listed"

@@ -1,0 +1,84 @@
+# Context layout and sizing for the Author (`4.01-context.md`, sections 2.1, 2.10 and 5.9).
+
+reads:
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+  WORLD: "on"
+  SIMULATION: "on"
+  WRITING: "on"
+  TURN: "on"
+  PRESET: "on"
+
+opening:
+  # Drawn map of the player's location, laid once as the standing session opens.
+  "map:drawn": "on"
+
+given:
+  # Compact turn start (message, last reply, changes since, new lore whole, rest as lines) and notebook.
+  "turn:start": "on"
+  "window:author/notebook": "on"
+
+sizes:
+  # Compaction nets matching lane heads (`4.01-context.md`, section 5.9).
+  compactAtCloseTokens: 80000
+  compactAtWorkTokens: 200000
+
+as:
+  # Standing session woken for a turn or by words.
+  session:
+    prompt:
+      system-prompt: "on"
+  # Author's own helper (`author/helper.md`): replaces `system-prompt` with `helper`, receives only the brief.
+  helper:
+    prompt:
+      system-prompt: "off"
+      helper: { state: "on", before: "own" }
+    reads:
+      "*": "off"
+      ALL-AGENTS: "on"
+      rules: "on"
+      AGENTS: "on"
+      WORLD: "on"
+      SIMULATION: "on"
+    opening:
+      "*": "off"
+    given:
+      "*": "off"
+  # Helper started inside the Author's bootstrap job.
+  job-helper:
+    prompt:
+      system-prompt: "off"
+      helper: { state: "on", before: "own" }
+    reads:
+      "*": "off"
+      ALL-AGENTS: "on"
+      rules: "on"
+      AGENTS: "on"
+      WORLD: "on"
+      SIMULATION: "on"
+    opening:
+      "*": "off"
+    given:
+      "*": "off"
+  # Fork keeps the caller's request as it stands and lays nothing extra before the brief.
+  fork:
+    opening:
+      "*": "off"
+    given:
+      "*": "off"
+
+for:
+  # Bootstrap job (`author/bootstrap.md`): replaces `system-prompt` with `bootstrap`, receives only the brief.
+  bootstrap:
+    prompt:
+      system-prompt: "off"
+      bootstrap: { state: "on", before: "own" }
+    opening:
+      "*": "off"
+    given:
+      "*": "off"
+  # Housekeeping now: receives what the session holds with sizes, and no turn start views.
+  tidy:
+    given:
+      "*": "off"

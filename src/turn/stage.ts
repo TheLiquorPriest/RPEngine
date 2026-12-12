@@ -19,6 +19,7 @@ import { clockRecorded } from "../store/blank";
 import { namesOf } from "../story/kit";
 import { storyAt } from "../story/path";
 import { storySliceOf } from "../story/fold";
+import type { ClosedScene } from "../cast/facts";
 import { StoryRecord } from "../story/record";
 
 /** How a stage was read: from the open scene, from where the owner's character stands (no scene recorded), or not at all (neither). */
@@ -188,6 +189,34 @@ export function closedScenesAt(store: Store, user: string, chat: string, turn: s
   if (u.chat(chat) === null) return new Map();
   const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
   return new Map(record.of("scene").flatMap((scene) => (scene.closedBy === null ? [] : [[scene.id, sceneRef(scene)] as const])));
+}
+
+/**
+ * The scenes `turn`'s own writes closed, as the story record stands at that turn: each with its title, who was in it as its `who`
+ * names them, and the ids of the beats lying in it (a beat's message within the scene's span of messages). A turn whose reply is not
+ * saved yet counts as after the last message, as the story's query places it: a scene it opened starts there, and one it closed and
+ * that ran to the last message reaches there, so the beats it wrote lie in it. None for a chat the store does not hold.
+ */
+export function scenesClosedIn(store: Store, user: string, chat: string, turn: string): ClosedScene[] {
+  const u = store.user(user);
+  if (u.chat(chat) === null) return [];
+  const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
+  const after = record.at.messages.length;
+  const unsaved = record.at.replyOf(turn) === null;
+  const spans = record.spans("scene");
+  const beats = record.of("beat");
+  return record.of("scene").flatMap((scene) => {
+    if (scene.closedBy !== turn) return [];
+    const span = spans.get(scene.id);
+    const from = span?.from ?? after;
+    const to = span?.to === null || span?.to === undefined || (unsaved && span.to === after - 1) ? after : span.to;
+    const who = Array.isArray(scene.fields.who) ? scene.fields.who.filter((w): w is string => typeof w === "string") : [];
+    const lying = beats.filter((b) => {
+      const at = record.beatAt(b) ?? after;
+      return at >= from && at <= to;
+    });
+    return [{ ...sceneRef(scene), who, beats: lying.map((b) => b.id) }];
+  });
 }
 
 /**

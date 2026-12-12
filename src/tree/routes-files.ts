@@ -16,11 +16,12 @@
 // The page's shape asked for switching off at `/api/v1/files/*/off`; the route table takes a `*` only as
 // a path's last part, so it is `/api/v1/files-off/*`, and the difference is `/api/v1/files-diff/*`.
 
+import type { AgentWay, RunAs } from "rp-harness/contract";
 import { route, RouteError, rawRoute, shape } from "../app";
 import { namesInForce } from "./catalog";
 import { chatOf, type RouteKit, viewPathOf } from "./route-kit";
 import type { YourFiles } from "./service";
-import { applyBody, applyReply, chatQuery, fileMoveBody, fileMovedReply, fileRemovedReply, filePinBody, fileSwitchBody, fileUpdateAppliedReply, fileUpdateApplyBody, fileUpdatesQuery, fileUpdatesReply, fileVersionsReply, fileWriteBody, fileWrittenReply, folderBody, folderMadeReply, partPreviewBody, partPreviewReply, pinsReply, ruleSwitchBody, ruleSwitchedReply, stackReply, treeDiffReply, treeFileReply, treeListedReply, treeListingReply, versionedFilesReply } from "./shapes";
+import { applyBody, applyReply, chatQuery, fileMoveBody, fileMovedReply, fileRemovedReply, filePinBody, fileSplitBody, fileSplitReply, fileSplitsQuery, fileSplitsReply, fileSwitchBody, fileUpdateAppliedReply, fileUpdateApplyBody, fileUpdatesApplyAllBody, fileUpdatesApplyAllReply, fileUpdatesQuery, fileUpdatesReply, fileVersionsReply, fileWriteBody, fileWrittenReply, folderBody, folderMadeReply, partPreviewBody, partPreviewReply, pinsReply, ruleSwitchBody, ruleSwitchedReply, stackReply, treeDiffReply, treeFileReply, treeListedReply, treeListingReply, versionedFilesReply } from "./shapes";
 import { locate } from "./view";
 
 /** The routes that name a file: its path in the chat's view follows the route's own segments. */
@@ -50,9 +51,27 @@ export function fileRoutes(kit: RouteKit, files: YourFiles) {
       access: "page",
       group: "files",
       does: "The exact stack an agent gets in a chat, part by part, each with the file it comes from and its text, and the briefing's parts with the situations that add them; then what the agent is handed whole at the start of each run, in the order it is handed (what its definition lists in `given:`, then each file pinned for it), each with why it is there. With no chat, the stack the shipped and global levels give.",
-      query: { chat: shape.optional(shape.text({ blank: false }), "The chat the agent runs in; left out, the shipped and global levels alone."), agent: shape.field(shape.text({ blank: false }), "The agent's definition.") },
+      query: {
+        chat: shape.optional(shape.text({ blank: false }), "The chat the agent runs in; left out, the shipped and global levels alone."),
+        agent: shape.field(shape.text({ blank: false }), "The agent's definition."),
+        as: shape.optional(shape.oneOf("session", "helper", "fork", "job", "job-helper", "reader", "talk"), "The way the agent is run."),
+        for: shape.optional(shape.text({ blank: false }), "The purpose the agent is run for."),
+        playingUser: shape.optional(shape.yesNo(), "Whether the agent plays the user's own character."),
+        session: shape.optional(shape.text({ blank: false }), "The session key."),
+      },
       reply: stackReply,
-      handle: async ({ user, query }) => await files.stack(user, { chat: chatOf(query.chat), agent: query.agent }),
+      handle: async ({ user, query }) => {
+        const run: RunAs | undefined =
+          query.as !== undefined || query.for !== undefined || query.playingUser === true || query.session !== undefined
+            ? {
+                ...(query.as !== undefined ? { ways: [query.as as AgentWay] } : {}),
+                ...(query.for !== undefined ? { purpose: query.for } : {}),
+                ...(query.playingUser === true ? { playsUser: true as const } : {}),
+                ...(query.session !== undefined ? { session: query.session } : {}),
+              }
+            : undefined;
+        return await files.stack(user, { chat: chatOf(query.chat), agent: query.agent, ...(run === undefined ? {} : { run }) });
+      },
     }),
     route({
       method: "POST",
@@ -278,6 +297,36 @@ export function fileRoutes(kit: RouteKit, files: YourFiles) {
       body: fileUpdateApplyBody,
       reply: fileUpdateAppliedReply,
       handle: async ({ user, body }) => await files.updateApply(user, { chat: chatOf(body.chat), path: body.path, level: body.level, how: body.how, expect: body.expect, text: body.text }),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/files-splits",
+      access: "page",
+      group: "files",
+      does: "Lists every whole-file agent definition from an earlier build at a user's level (global, character, chat), with what \"Split into its own files\" would carry and leave, and any header lines overridden by a profile or connection's effort in some chat.",
+      query: fileSplitsQuery,
+      reply: fileSplitsReply,
+      handle: async ({ user, query }) => await files.wholeFileSplits(user, { chat: chatOf(query.chat), path: query.path, level: query.level }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/files-split",
+      access: "page",
+      group: "files",
+      does: "Splits a user's whole-file agent definition from an earlier build into its own folder at its level (carrying only in-force differences from shipped text, or splitting an own agent whole), removing the `.md` copy and keeping it as an earlier version regardless of `files.versionsKept`; with `preview: true`, previews without writing.",
+      body: fileSplitBody,
+      reply: fileSplitReply,
+      handle: async ({ user, body }) => await files.splitDefinition(user, { chat: chatOf(body.chat), path: body.path, level: body.level, expect: body.expect, carry: body.carry, carryOverridden: body.carryOverridden, preview: body.preview }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/files-updates/apply-all",
+      access: "page",
+      group: "files",
+      does: "\"Bring all up to date\": applies every clean waiting file update, moved-settings carry, and clean whole-file split (or previews them without writing when `preview: true`), and lists the rest with why each was left.",
+      body: fileUpdatesApplyAllBody,
+      reply: fileUpdatesApplyAllReply,
+      handle: async ({ user, body }) => await files.applyAllUpdates(user, { chat: chatOf(body.chat), preview: body.preview }),
     }),
     route({
       method: "POST",

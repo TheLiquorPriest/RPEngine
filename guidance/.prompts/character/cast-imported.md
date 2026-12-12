@@ -50,6 +50,14 @@ How you seemed: {{depiction}}
 - {{.}}
 {{/reactions}}
 {{/mind}}
+{{#knows}}
+
+That older record also holds {{count}} {{#one}}statement{{/one}}{{^one}}statements{{/one}} of what you know. You read {{#one}}it{{/one}}{{^one}}them{{/one}} already with the rest of what you know (self_read, part knowledge); {{#one}}it is{{/one}}{{^one}}they are{{/one}} kept there for good when you mark these notes filed.
+{{/knows}}
+{{#plans}}
+
+It holds {{count}} {{#one}}plan{{/one}}{{^one}}plans{{/one}} of yours still open, from then. Marking these notes filed closes {{#one}}it{{/one}}{{^one}}them{{/one}}: what you mean to do now is on your mind.
+{{/plans}}
 {{/minds}}
 {{#listed}}
 

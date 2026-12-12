@@ -38,8 +38,9 @@ function Opened(props: GmSectionView & { entity: string }) {
   return <EntityPage key={entity.id} entity={entity} editor={editor} onBack={() => props.open(null)} />;
 }
 
-/** Where one is, as a row says it. */
+/** Where one is, as a row says it: one who travelled from this reality is away from where they stood (the row's badge names the reality they went to), else held, at a place, or nowhere. */
 function whereOf(props: GmSectionView, entity: GmEntity): string {
+  if (entity.away !== undefined) return entity.place === null ? "away" : `away from ${nameOf(props.editor.gm, entity.place)}`;
   if (entity.holder !== null) return `held by ${nameOf(props.editor.gm, entity.holder)}`;
   if (entity.place !== null) return `at ${nameOf(props.editor.gm, entity.place)}`;
   return "nowhere";

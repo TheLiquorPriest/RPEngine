@@ -21,8 +21,8 @@ import { applyItemOp } from "../../engine/thing-ops";
 import type { Lane, StoreState } from "../../store/types";
 import { readOperation, runOperations } from "../apply";
 import { readingOr } from "../fixed";
-import type { Call, Reply, ToolSpec } from "../kit";
-import { find, isUnread, itemOptions, minorUnits, missed, missedData, named, type OpContext, severalText, tellUnread, type Unread } from "../ops";
+import { type Call, type Reply, type ToolSpec, TRIAL_WRITE_ARG } from "../kit";
+import { find, isUnread, itemOptions, minorUnits, missed, missedData, named, type OpContext, severalText, tellUnread, type Unread, WRITE_OPS_BY_NAME } from "../ops";
 import { openAuthored } from "../ops-values";
 import type { Found, Reading, Want } from "../reading";
 import { PROVENANCE_PROPERTIES } from "../source";
@@ -34,6 +34,8 @@ export interface WriteDef {
   family: string;
   /** The lane all of its changes go to. */
   lane: Lane;
+  /** The `permissions.yml` right gating this tool; defaults to `"records.world"`. */
+  right?: string;
   /** Its own arguments; the three of provenance are added to every write that takes them. */
   properties: Record<string, JsonObject>;
   required: readonly string[];
@@ -48,29 +50,35 @@ export interface WriteDef {
 export interface ReadDef {
   name: string;
   family: string;
+  /** Set explicitly on reads that touch no state, so a call interrupted by a restart replays automatically (`HostTool.replay`). */
+  replay?: "safe";
   properties: Record<string, JsonObject>;
   required: readonly string[];
   example: JsonObject;
   /** Answers on `reply`; what it could not read, when it could not. */
-  read(r: Reading, args: JsonObject, reply: Reply, call: Call): Unread | undefined;
+  read(r: Reading, args: JsonObject, reply: Reply, call: Call): Unread | undefined | Promise<Unread | undefined>;
 }
 
-/** A write as RPH holds it: its arguments with the three of provenance, run as a call of one operation. */
+/** A write as RPH holds it: its arguments with the three of provenance and `trial`, run as a call of one operation. */
 export function writeTool(def: WriteDef): ToolSpec {
   const op = { name: def.name, lane: def.lane, needs: def.required, takes: Object.keys(def.properties), example: def.example, run: def.run, ...(def.provenance === false ? { provenance: false as const } : {}) };
+  WRITE_OPS_BY_NAME.set(def.name, op);
   return {
     name: def.name,
     family: def.family,
     tier: "write",
     lane: def.lane,
-    properties: def.provenance === false ? def.properties : { ...def.properties, ...PROVENANCE_PROPERTIES },
+    right: def.right ?? "records.world",
+    properties: def.provenance === false ? def.properties : { ...def.properties, ...PROVENANCE_PROPERTIES, trial: TRIAL_WRITE_ARG },
     required: def.required,
     example: def.example,
     async run(args, call) {
-      const read = readOperation(1, op, args, call);
+      const { trial: rawTrial, ...rest } = args;
+      const trial = def.provenance !== false && (rawTrial === true || (typeof rawTrial === "string" && rawTrial.trim() !== "")) ? (typeof rawTrial === "string" ? rawTrial.trim() : true) : undefined;
+      const read = readOperation(1, op, rest, call);
       if ("line" in read) return call.reply().line(read.line, read.fields).line("nothing_recorded", {}).fail();
       // The tool names its lane, so RPH's gate has asked the player about this very call before it ran: asking here would ask twice.
-      return runOperations(call, [read]);
+      return runOperations({ ...call, ...(trial !== undefined ? { trial } : {}), rawArgs: rest }, [read]);
     },
   };
 }
@@ -81,16 +89,15 @@ export function readTool(def: ReadDef): ToolSpec {
     name: def.name,
     family: def.family,
     tier: "read",
+    ...(def.replay !== undefined ? { replay: def.replay } : {}),
     properties: def.properties,
     required: def.required,
     example: def.example,
     async run(args, call) {
       const reply = call.reply();
-      const missing = def.required.filter((f) => args[f] === undefined || args[f] === null || args[f] === "");
-      if (missing.length > 0) return reply.line("needs", { n: 1, op: def.name, fields: missing }).fail();
       const r = readingOr(call, reply);
       if (r === null) return reply;
-      const unread = def.read(r, args, reply, call);
+      const unread = await def.read(r, args, reply, call);
       return unread ? tellUnread(reply, unread).fail() : reply;
     },
   };

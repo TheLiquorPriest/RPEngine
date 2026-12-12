@@ -23,7 +23,7 @@ import { BANDS, DOMAINS } from "../shared/ids";
 import type { JsonObject, JsonValue } from "../shared/json";
 import { hasOwn, isRecord, safeKey } from "../shared/json";
 import type { FixDirective, FixOp, LedgerEvent, PostEntry, WorkspaceOp } from "../shared/ledger";
-import type { Holding, MindLengths } from "../shared/minds";
+import type { Holding, MindEditOp, MindLengths } from "../shared/minds";
 import type { EditOp } from "../shared/edit-ops";
 import { isBlobHash, isWorkspacePath } from "../shared/stores";
 import type { ChatScheduleChange, RoutineEntry } from "../shared/routines";
@@ -838,10 +838,42 @@ export function parseFixOps(raw: unknown, most?: number): FixOp[] | TooMany | nu
         const change = parseItemFix(o.change);
         return change ? { op: "fix_item", change } : null;
       }
+      case "mind_pin":
+      case "mind_refresh":
+      case "mind_memory":
+      case "mind_intent":
+      case "mind_knowledge":
+        return parseMindOp(o);
       default:
         return parseEditOp(o);
     }
   }, most);
+}
+
+/**
+ * A minds control an earlier build's GM edit recorded (`mind_*`, DESIGN §24.9, §24.11), read as it was written so that the entry that
+ * holds it resolves again as it did. A request is refused every one of them (`parseEditOp`): a character's mind is the cast record's.
+ */
+function parseMindOp(o: Record<string, unknown>): MindEditOp | null {
+  switch (o.op) {
+    case "mind_pin":
+      return str(o.entity) && (o.level === null || o.level === "live" || o.level === "near" || o.level === "far" || o.level === "background") ? { op: "mind_pin", entity: o.entity, level: o.level } : null;
+    case "mind_refresh":
+      return str(o.entity) ? { op: "mind_refresh", entity: o.entity } : null;
+    case "mind_memory":
+      if (!str(o.entity) || (o.part !== "note" && o.part !== "commitment" && o.part !== "plan") || !(o.id === null || str(o.id)) || !(o.value === null || isRecord(o.value))) return null;
+      return { op: "mind_memory", entity: o.entity, part: o.part, id: o.id, value: o.value as JsonObject | null };
+    case "mind_intent":
+      // Each part is optional (absent keeps it), but one of them must be there.
+      if (!str(o.entity) || (o.text !== undefined && !str(o.text)) || (o.approach !== undefined && o.approach !== null && o.approach !== "reactive" && o.approach !== "proactive") || (o.text === undefined && o.approach === undefined)) return null;
+      return { op: "mind_intent", entity: o.entity, ...(str(o.text) ? { text: o.text } : {}), ...(o.approach !== undefined ? { approach: o.approach } : {}) };
+    case "mind_knowledge":
+      // The holding's shape is checked when it resolves, against what the chat knows then.
+      if (!str(o.entity) || !str(o.fact) || !(o.holding === null || isRecord(o.holding))) return null;
+      return { op: "mind_knowledge", entity: o.entity, fact: o.fact, holding: o.holding as unknown as Holding | null };
+    default:
+      return null;
+  }
 }
 
 /** One GM editor operation, checked for shape: null when malformed. */
@@ -888,21 +920,6 @@ function parseEditOp(o: Record<string, unknown>): EditOp | null {
     case "despawn":
     case "restore":
       return str(o.entity) ? { op: o.op, entity: o.entity } : null;
-    case "mind_pin":
-      return str(o.entity) && (o.level === null || o.level === "live" || o.level === "near" || o.level === "far" || o.level === "background") ? { op: "mind_pin", entity: o.entity, level: o.level } : null;
-    case "mind_refresh":
-      return str(o.entity) ? { op: "mind_refresh", entity: o.entity } : null;
-    case "mind_memory":
-      if (!str(o.entity) || (o.part !== "note" && o.part !== "commitment" && o.part !== "plan") || !(o.id === null || str(o.id)) || !(o.value === null || isRecord(o.value))) return null;
-      return { op: "mind_memory", entity: o.entity, part: o.part, id: o.id, value: o.value as JsonObject | null };
-    case "mind_intent":
-      // Each part is optional (absent keeps it), but one of them must be there.
-      if (!str(o.entity) || (o.text !== undefined && !str(o.text)) || (o.approach !== undefined && o.approach !== null && o.approach !== "reactive" && o.approach !== "proactive") || (o.text === undefined && o.approach === undefined)) return null;
-      return { op: "mind_intent", entity: o.entity, ...(str(o.text) ? { text: o.text } : {}), ...(o.approach !== undefined ? { approach: o.approach } : {}) };
-    case "mind_knowledge":
-      // The holding's shape is checked when it resolves, against what the chat knows then.
-      if (!str(o.entity) || !str(o.fact) || !(o.holding === null || isRecord(o.holding))) return null;
-      return { op: "mind_knowledge", entity: o.entity, fact: o.fact, holding: o.holding as unknown as Holding | null };
     case "routine_follow": {
       // Each part is optional (absent keeps it), but one of them must be there; null returns it to the world's (the role and the skip life to their level's).
       const mode = o.mode === undefined || o.mode === null || ROUTINE_MODES.some((m) => m === o.mode);

@@ -9,10 +9,11 @@
 import { expect, test } from "bun:test";
 import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { groupOf, keyFor, setFor, settingOfKey } from "../../src/app/setting-list";
+import { CAST_SETTINGS } from "../../src/cast";
 
 const REFUSAL = ["calls.refusalRetries", "calls.refusalFallback"];
 const RETRY = ["calls.silentAfterSeconds", "calls.unansweredAfterSeconds", "calls.retries", "calls.retryWaitSeconds", "calls.retryWaitGrowth", "calls.maxRetryWaitSeconds", "calls.retryWaitAsAsked", "calls.retryOn.connection", "calls.retryOn.timeout", "calls.retryOn.overloaded", "calls.retryOn.server", "calls.retryOn.other", ...REFUSAL];
-const CACHE = ["calls.cacheRetention", "calls.cacheFront", "calls.cacheWarm", "calls.cacheWarmMarginSeconds"];
+const CACHE = ["calls.cacheRetention", "calls.cacheFront", "calls.cacheWarm", "calls.cacheWarmMarginSeconds", "calls.cacheWarmMinSavingUsd", "calls.cacheWarmWhen"];
 
 test("what is done with a refused call is shown with how a failed call is made again", () => {
   for (const key of REFUSAL) expect(groupOf({ key, perConnection: false })).toMatchObject({ section: "Connections and model calls", group: "When a call to the model fails" });
@@ -52,7 +53,11 @@ test("a standing session's own profile is set for one session at a time, by its 
   expect(settingOfKey([standing], "standing.character:c-12.profile")).toEqual({ def: standing, name: "character:c-12" });
   expect(keyFor(standing, "ensemble:the-mill")).toBe("standing.ensemble:the-mill.profile");
   for (const key of ["agents.<definition>.jobs.profile", "agents.<definition>.jobs.atOnce"]) expect(groupOf({ key, perConnection: false })).toMatchObject({ section: "Agents", group: "Jobs, for each agent" });
-  const given = ["briefing.sessionSinceTokens", "cast.newlyPerceivedTokens"].map((key) => groupOf({ key, perConnection: false }));
+  const given = ["briefing.sessionSinceTokens", "cast.newlyPerceivedTokens", "cast.mindTokens"].map((key) => groupOf({ key, perConnection: false }));
   expect(given[0]).toEqual(given[1]);
+  expect(given[2]).toEqual(given[1]);
   expect(given[0]).toMatchObject({ section: "Story and characters", group: "What a session is given of what is new" });
+  // Within the group the registry's order holds: what is on a character's mind comes directly after what it perceived.
+  const keys = CAST_SETTINGS.map((def) => def.key);
+  expect(keys.indexOf("cast.mindTokens")).toBe(keys.indexOf("cast.newlyPerceivedTokens") + 1);
 });

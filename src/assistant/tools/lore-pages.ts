@@ -29,8 +29,9 @@ declare module "../../app/hooks" {
   }
 }
 
-/** Anything a field may hold, including null (which takes the user's own lines off). */
-const ANY: JsonObject = {};
+const NULLABLE_TEXT: JsonObject = { anyOf: [TEXT, { type: "null" }] };
+const NULLABLE_STRINGS: JsonObject = { anyOf: [{ type: "array", items: TEXT }, { type: "null" }] };
+const NULLABLE_BINDINGS: JsonObject = { anyOf: [{ type: "array", items: { type: "object", properties: { what: TEXT, aspect: TEXT }, required: ["what"] } }, { type: "null" }] };
 
 function text(value: JsonValue | undefined): string {
   return typeof value === "string" ? value.trim() : "";
@@ -101,6 +102,7 @@ export const family: AssistantFamily = {
     {
       name: "lore_secrecy_books",
       tier: "read",
+      replay: "safe",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
       example: {},
@@ -111,6 +113,7 @@ export const family: AssistantFamily = {
     {
       name: "lore_secrecy_book",
       tier: "read",
+      replay: "safe",
       properties: { book: TEXT, at: TEXT, offset: WHOLE },
       required: ["book"],
       example: { book: "a-book-id" },
@@ -143,6 +146,7 @@ export const family: AssistantFamily = {
     {
       name: "lore_chat_index",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { after: TEXT, limit: WHOLE },
       required: [],
@@ -161,7 +165,7 @@ export const family: AssistantFamily = {
       name: "lore_chat_index_edit",
       tier: "write",
       at: "chat",
-      properties: { entry: TEXT, kind: ANY, line: ANY, defines: ANY, related: ANY },
+      properties: { entry: TEXT, kind: NULLABLE_TEXT, line: NULLABLE_TEXT, defines: NULLABLE_BINDINGS, related: NULLABLE_STRINGS },
       required: ["entry"],
       example: { entry: "an-entry-id", kind: "a place", line: "One line saying what it is." },
       async run(args, call) {
@@ -188,6 +192,7 @@ export const family: AssistantFamily = {
     {
       name: "lore_index_status",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: {},
       required: [],
@@ -203,6 +208,7 @@ export const family: AssistantFamily = {
     {
       name: "lore_overlays",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -217,6 +223,7 @@ export const family: AssistantFamily = {
     {
       name: "lore_projection",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: {},
       required: [],
@@ -247,6 +254,7 @@ export const family: AssistantFamily = {
     {
       name: "lore_writes",
       tier: "read",
+      replay: "safe",
       properties: { after: TEXT, limit: WHOLE },
       required: [],
       example: { limit: 20 },

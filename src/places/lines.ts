@@ -63,7 +63,17 @@ export function placeLines(input: PlaceLinesInput): ViewLine[] {
     // Its ways: each with its minutes and distance by each way of travel, and what is adjoining.
     const { ways, adjoining } = waysPart(at, place);
     for (const w of ways) lines.push({ kind: "place_way", depth, fields: { to: w.to.name, id: w.to.id, dir: w.dir, modes: w.modes.map((m) => ({ mode: m.mode, minutes: m.minutes, ...(m.km !== null ? { km: m.km } : {}) })), ...(w.turn !== null ? { laid: true } : {}) } });
-    for (const a of adjoining) lines.push({ kind: "place_adjoining", depth, fields: { name: a.name, id: a.id, how: a.how } });
+    const maxAdjoining = Math.max(settings.features, 12);
+    const shownAdjoining = adjoining.slice(0, maxAdjoining);
+    for (const a of shownAdjoining) lines.push({ kind: "place_adjoining", depth, fields: { name: a.name, id: a.id, how: a.how } });
+    if (adjoining.length > shownAdjoining.length) {
+      const parent = at.ctx.world.places[place]?.parent;
+      lines.push({
+        kind: "place_more",
+        depth,
+        fields: { part: "adjoining places", n: adjoining.length - shownAdjoining.length, ask: parent !== undefined ? `world_query at place:${parent}` : `world_query at place:${place}` },
+      });
+    }
     if (ways.length === 0 && adjoining.length === 0) none("ways");
   }
 
@@ -117,14 +127,15 @@ export function withPlaceLines(lines: readonly ViewLine[], input: Omit<PlaceLine
  * `chat` stands (or as `given` stands, a state read after it: the chat's head), the plain facts that carry a part given up for them. A ref
  * that is not a place, or a state whose world cannot be found, leaves the lines as they are.
  */
-export function placeLinesAt(u: UserStore, env: Store["env"], chat: string, turn: string, settings: PlaceLinesInput["settings"], config?: MapConfig, given?: StoreState): (ref: string, lines: readonly ViewLine[]) => ViewLine[] {
+export function placeLinesAt(u: UserStore, env: Store["env"], chat: string, turn: string, settings: PlaceLinesInput["settings"], config?: MapConfig, given?: StoreState, times?: Map<string, string | null>): (ref: string, lines: readonly ViewLine[]) => ViewLine[] {
+  const memo = times ?? new Map<string, string | null>();
   let at: PlaceAt | null | undefined;
   return (ref, lines) => {
     if (!ref.startsWith("place:")) return [...lines];
     if (at === undefined) {
       const state = given ?? u.stateAt(turn).state;
       const doc = env.worlds(state.world.revision);
-      at = doc === undefined ? null : placeAtState(u, env, chat, turn, state, env.registry.context(doc, state.world));
+      at = doc === undefined ? null : placeAtState(u, env, chat, turn, state, env.registry.context(doc, state.world), memo);
     }
     return at === null ? [...lines] : withPlaceLines(lines, { at, place: ref.slice("place:".length), settings, ...(config !== undefined ? { config } : {}) });
   };

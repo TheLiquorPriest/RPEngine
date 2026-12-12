@@ -5,3 +5,7 @@ vehicles_classes reads and changes nothing: `domain` (road, offroad, marine or a
 
     tool_use {"name": "vehicles_drive", "args": {"vehicle": "Old van", "to": "The Far Road", "driver": "Bram", "riders": ["Odile"], "source": {"from": "prose", "message": "m-12"}}}
     tool_use {"name": "vehicles_classes", "args": {"domain": "road", "search": "van"}}
+
+A vehicle is read with world_query in tiers: with no `tier`, what it is, where it is, who drives it and whether it runs; with `tier` details, its details; with `tier` full, its specifications and its service history. Its tires, its fluids and its service records are fields of its own, set like any field.
+
+    world_query {"at": "Old van", "tier": "details"}

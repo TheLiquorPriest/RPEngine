@@ -108,7 +108,8 @@ describe("RPE restarted mid-turn", () => {
     const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     const turn = await b.until("the reply's first words", () => {
       const run = b.turns.runs.ofChat(USER, CHAT)[0];
-      return run !== undefined && run.reply.includes("The lamp turns") ? run.turn : null;
+      const streamed = b.host.events.some((e) => e.event === "STREAM_TOKEN_RECEIVED" && String((e.payload as { token?: string })?.token ?? "").includes("The lamp turns, and"));
+      return run !== undefined && run.reply.includes("The lamp turns") && streamed ? run.turn : null;
     });
     await b.restart();
     // Lumiverse's request failed with RPE gone, and the message it had made for the reply keeps the words that were written before it, as Lumiverse keeps a reply that fails part way (`persistPartialContent`).

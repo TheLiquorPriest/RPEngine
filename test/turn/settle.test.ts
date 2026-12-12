@@ -18,7 +18,7 @@ afterEach(async () => {
 });
 
 async function bed(options: TurnBedOptions): Promise<TurnBed> {
-  const b = await openTurnBed(options);
+  const b = await openTurnBed({ legacyAuthor: true, ...options });
   beds.push(b);
   return b;
 }
@@ -80,7 +80,7 @@ test("Settle now runs on the newest turn after an edit: told the edit and the as
   expect(b.requests[0]!.owesReply).toBeUndefined();
   expect(asked.since.map((s) => [s.kind, s.text])).toEqual([
     ["edit", `Message ${turn.message} was edited after its turn. Before: The lamp turns. Now: The lamp turns, and an hour slips by.`],
-    ["request", "The player asked, from the Turn page, for this turn to be settled now against the chat as it reads. This run writes no reply, and nothing of it reaches the chat."],
+    ["request", "The player asked, from the Turn page, for this turn to be recorded now against the chat as it reads. This run writes no reply, and nothing of it reaches the chat. Say to the keeper and the Clerk what the turn owes, as at a close (`TURN.md`, part 7): they record the reply as it now reads."],
   ]);
   expect(sent(b, 2)).toContain("The lamp turns, and an hour slips by.");
   // Its briefing's turn facts say what the run is; an ordinary turn's do not.

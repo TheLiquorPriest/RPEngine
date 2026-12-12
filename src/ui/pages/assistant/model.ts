@@ -4,6 +4,7 @@
 // the run's trace tells them; and what a tool call's answer says it changed, its receipt, which Undo takes change by change.
 
 import type { LiveEvent, TalkEntryShown, TalkShown, TraceRecord } from "../../../shared/api";
+import { num } from "../../words";
 
 /** The agent's work as it comes in, after the entries read: whose it is, its thinking and words so far, its newest progress line and a failure. */
 export interface Tail {
@@ -157,6 +158,11 @@ export function joinedWords(entry: Extract<TalkEntryShown, { kind: "user" }>): s
 
 /** What the page says under a message no run took (stopped before its run took it, or the run failed or was cut off first). */
 export const UNANSWERED_WORDS = "Not answered: your next message takes it up.";
+
+/** What the page says under a user message dropped because its size exceeded the window's remaining room. */
+export function tooLargeWords(tooLarge: { size: number; room: number }): string {
+  return `Too large (${num(tooLarge.size)} tokens for ${num(tooLarge.room)} left in the window).`;
+}
 
 /** Whether a thread is at work now: a run of it goes on. */
 export function atWork(talk: TalkShown): boolean {

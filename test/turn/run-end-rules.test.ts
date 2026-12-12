@@ -4,8 +4,9 @@
 // walk's turn in another language is played as it was recorded: the intent record's tag translated (no intent is taken), and with the
 // reply's tag translated too, nothing going out until the call after the run-end rules. Among them `intent-owed-end`, the twin at a
 // run's end of `intent-owed`: it asks for the record before the reply where none went out, and for the record alone where one did;
-// whichever of the two is said first in a run, the other keeps quiet. Played through the stand-in Lumiverse on the scripted model.
-// Every name is invented.
+// whichever of the two is said first in a run, the other keeps quiet. The reminders of perceptions and of memory are the keeper's (plan
+// 3.2.2.4 §2.1.5), said at its own stretch's end: none of them is said to the Author. Played through the stand-in Lumiverse on the
+// scripted model. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
 import type { JsonObject } from "rp-harness/contract";
@@ -35,13 +36,12 @@ const calling = (call: string, args: JsonObject, intent?: string): Answer => ({ 
 const say = (text: string): Answer => ({ pieces: [{ text }] });
 const perceiving = (content: string): Answer => calling("perceive", { perceptions: [{ who: WREN, reach: "whole", content }] });
 
-/** The first turn: Wren cast a principal, on stage in the open scene, voiced in the reply and given her perception; the run ends with it not taken in. */
+/** The first turn: Wren cast a principal, on stage in the open scene, voiced in the reply and given her perception; the run ends on a call that only writes, and nothing is said to it of her memory, which is the keeper's to remind. */
 const FIRST: Answer[] = [
   calling("cast_update", { operations: [{ op: "cast", who: WREN, as: "principal", line: "The keeper of the light." }] }, "Wren answers; I voice her."),
   calling("story_record", { operations: [{ op: "scene", new: true, title: "Night watch", place: "the lamp room", who: [WREN] }] }),
   { pieces: [{ text: '<reply>Wren looks past you at the sea. "The boat is late."</reply>' }, { call: "perceive", args: { perceptions: [{ who: WREN, reach: "whole", content: "A stranger asked whether the boat came." }] } }] },
   say("Nothing more."),
-  say("It waits."),
 ];
 
 async function play(b: TurnBed, said: string): Promise<string> {
@@ -64,7 +64,7 @@ function perceivedIn(b: TurnBed, turn: string): number {
 }
 
 test("rules due at the end of a reply-only run are said together in one more call: a call that acts goes on, one that only writes ends the run; the intent record is asked for once a run", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     // Only the moment of a run's end is this test's: the reminders at a turn's start, and one of story hours, are off.
     off: ["rules/unsourced", "rules/memory-late", "rules/memory-scene-end", "rules/perceptions-missing", "rules/dream-due"],
     answers: [
@@ -81,23 +81,22 @@ test("rules due at the end of a reply-only run are said together in one more cal
       // A turn whose first call acts with no record: `intent-owed` says it then, and the run's end says it no more.
       perceiving("The stranger asks once more."),
       say("<reply>Wren shakes her head.</reply>"),
-      say("It waits."),
     ],
   });
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
-  expect(fired(b, first)).toEqual(["memory-owed", "skills-due"]);
+  expect(fired(b, first)).toEqual(["skills-due"]);
 
   let from = b.model.requests.length;
   const second = await play(b, "I ask her what she remembers.");
-  // The first call holds no rule's text; the second holds those due, the record asked for alone (the reply went out), and no
-  // `reply-missing`; the third, after the call that acted, holds nothing more.
+  // The first call holds no rule's text; the second holds the record asked for alone (the reply went out), and no `reply-missing`;
+  // the third, after the call that acted, holds nothing more. No reminder of perceptions or memory reaches the Author.
   expect(sentFrom(b, from).map((s) => WORDS.map((w) => s.includes(w)))).toEqual([
     [false, false, false, false, false, false],
-    [true, true, false, false, true, false],
-    [true, true, false, false, true, false],
+    [false, false, false, false, true, false],
+    [false, false, false, false, true, false],
   ]);
-  expect(fired(b, second)).toEqual(["intent-owed-end", "memory-owed", "perceptions-owed"]);
+  expect(fired(b, second)).toEqual(["intent-owed-end"]);
   // The translated tag is no intent record; the reply is the turn's; what it did on the rules' text is recorded.
   expect(b.turns.store.user(USER).turn(second)?.intent).toBeNull();
   expect(b.turns.runs.record(USER, second)).toMatchObject({ status: "released", reply: "门第二次咔哒一声关上。" });
@@ -105,26 +104,25 @@ test("rules due at the end of a reply-only run are said together in one more cal
 
   from = b.model.requests.length;
   const third = await play(b, "I ask her again.");
-  // Two calls, as the walk's: the first wrote nothing that goes out; the second is told all four, the record asked for before the
-  // reply, writes both and makes no call.
+  // Two calls, as the walk's: the first wrote nothing that goes out; the second is told both, the record asked for before the reply,
+  // writes both and makes no call.
   expect(sentFrom(b, from).map((s) => WORDS.map((w) => s.includes(w)))).toEqual([
     [false, false, false, false, false, false],
-    [true, true, true, true, false, false],
+    [false, false, true, true, false, false],
   ]);
-  expect(fired(b, third)).toEqual(["intent-owed-end", "memory-owed", "perceptions-owed", "reply-missing"]);
+  expect(fired(b, third)).toEqual(["intent-owed-end", "reply-missing"]);
   expect(b.turns.store.user(USER).turn(third)?.intent).toBe("She answers what he asks; the stranger's question stays with her.");
   expect(b.turns.runs.record(USER, third)).toMatchObject({ status: "released", reply: "The door clicks shut a second time." });
-  // Each rule fired once in the turn: the perception it asked for is still owed when the run ends.
+  // Nothing asked the Author for a perception this turn.
   expect(perceivedIn(b, third)).toBe(0);
 
   from = b.model.requests.length;
   const fourth = await play(b, "I wait for her answer.");
-  // Said after the first call acted; at the run's end the twin keeps quiet, though no record was written.
+  // Said after the first call acted; at the run's end the twin keeps quiet, though no record was written, and the run ends.
   expect(sentFrom(b, from).map((s) => WORDS.map((w) => s.includes(w)))).toEqual([
     [false, false, false, false, false, false],
     [false, false, false, false, false, true],
-    [false, true, false, false, false, true],
   ]);
-  expect(fired(b, fourth)).toEqual(["intent-owed", "memory-owed", "skills-due"]);
+  expect(fired(b, fourth)).toEqual(["intent-owed", "skills-due"]);
   expect(b.turns.store.user(USER).turn(fourth)?.intent).toBeNull();
 });

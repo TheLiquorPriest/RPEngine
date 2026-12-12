@@ -1,14 +1,14 @@
-// The Author's fixed list (plan 3.2.2.2 §2.0, `agent_message` added by the owner's leave): the twenty-three tools its turns use most, the reply's three among them, by name, the same on every call of a session; every other tool it reaches with `tool_search` and `tool_use`.
+// The Author's fixed list (plan 3.2.2.4 §2.1.1, as its workflows use it): the twenty-four tools its turns use most, the reply's three and the company's speaking among them, by name, the same on every call of a session; every other tool it reaches with `tool_search` and `tool_use`, `agent_message` among them, which no workflow has it call.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CHAT, openTurnBed, type TurnBed, USER } from "./bed";
 
-/** Plan 3.2.2.2 §2.0's list, by name, with `agent_message`: the reply's three stay declared by the lead's ruling. */
+/** Patch 4.01 `guidance/.agents/author/tools.yml` held list: session machinery plus executive, reply, direction and core story/cast tools. */
 const FIXED = [
-  "window", "workflow", "skill_load", "todo", "tool_search", "tool_use", "delegate", "task", "agent_message", "write_reply", "reply_edit", "reply_release",
-  "gap_check", "prompt", "lore_read", "file_write", "world_query", "world_apply", "story_query", "story_record", "cast_query", "cast_update", "perceive",
+  "window", "window_write", "say", "listen", "task", "delegate", "tool_search", "tool_use", "skill_load", "todo", "file_read", "file_write", "file_find",
+  "workflow", "write_reply", "reply_edit", "reply_release", "session", "gap_check", "story_query", "story_record", "cast_query",
 ];
 
 const beds: TurnBed[] = [];
@@ -17,7 +17,7 @@ afterEach(async () => {
 });
 
 describe("the Author's tools", () => {
-  test("the shipped Author carries exactly the twenty-three of its turns by name, and the same list when asked again", async () => {
+  test("the shipped Author carries its twenty-two held tools by name, and the same list when asked again", async () => {
     const b = await openTurnBed({ answers: [] });
     beds.push(b);
     const scope = { user: USER, chat: CHAT, session: "s-author" };

@@ -16,7 +16,7 @@ afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
 });
 
-const SHIPPED = (await readdir(join(import.meta.dir, "../../guidance/.agents"))).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3));
+const SHIPPED = (await readdir(join(import.meta.dir, "../../guidance/.agents"), { withFileTypes: true })).filter((e) => e.isDirectory() && !e.name.startsWith("_")).map((e) => e.name);
 
 /** The job once it has ended. */
 async function ended(b: TurnBed, id: string): Promise<JobView> {
@@ -37,6 +37,14 @@ test("at a chat's newest turn, every name of RPE's a shipped definition is given
   expect(given.status).toBe(200);
   const shipped = given.body.definitions.filter((d) => SHIPPED.includes(d.name));
   expect(shipped.map((d) => d.name).sort()).toEqual([...SHIPPED].sort());
+  // A start for one batch is handed nothing; one that puts a record in order is handed what waits, the whole mind and the outline, each found.
+  const purposes = new Map(shipped.find((d) => d.name === "character")?.purposes.map((p) => [p.name, p.given]) ?? []);
+  expect(purposes.get("batch")).toEqual([]);
+  expect(purposes.get("in-order")?.map((g) => [g.name, g.found])).toEqual([
+    ["cast:self(take-in)", true],
+    ["cast:self(mind:all)", true],
+    ["cast:self(outline)", true],
+  ]);
   expect(Object.fromEntries(shipped.filter((d) => d.missing.length > 0).map((d) => [d.name, d.missing]))).toEqual({});
 }, 60_000);
 
@@ -62,7 +70,7 @@ test("a job that runs the Assistant's definition, of a chat or of none, is told 
     const sent = JSON.stringify(b.model.requests.slice(before).map((r) => r.messages));
     expect(sent).toContain("This is a job, not a thread");
     // A job of no chat is told that the chat's own views have no chat to come from.
-    if (at === "of no chat") expect(sent).toContain("There is no chat here, so there is no world:scene(full, map) to give.");
+    if (at === "of no chat") expect(sent).toContain("There is no chat here, so there is no world:spot to give.");
   }
   expect(b.logged.filter((l) => l.message === NOT_GIVEN)).toEqual([]);
 }, 60_000);

@@ -24,13 +24,13 @@ Where the world has them, read "With the tabletop rules" and skip "Without them"
 
 `world_query` on the person, at full depth: their stats and skills, their conditions, what they wear and carry, and where each value comes from. Read it before you rule on what they can do. Do not rule from memory.
 
-With the tabletop rules, read the sheet with `sheet` (`who`): every total with its parts and where each part comes from, so that you work none out yourself. It gives defence and its variants, each weapon in hand with its attack, damage and range, saves, skills, hit points and the states they bring, conditions and effects with what is left of each, classes and traits.
+With the tabletop rules, read the sheet with `sheet` (`who`): every total with its parts and where each part comes from, so that you work none out yourself. It gives defense and its variants, each weapon in hand with its attack, damage and range, saves, skills, hit points and the states they bring, conditions and effects with what is left of each, classes and traits.
 
 ## With the tabletop rules
 
 Every roll, every harm and every change to a sheet has an action of the rules, carried out with `world_apply` and the operation `act`: `action` is its id, `who` is the one who acts (left out: the player's character), and `params` holds what it takes. Each answers with what it worked out, every number with its parts, and is one Undo.
 
-**You name who, what and against whom. The action reads every number.** Do not hand in a modifier, a defence, a total, a damage figure or a count of hit points that a sheet or the rules have: the action takes them from the sheets and the tables, says them in its answer and keeps them on the sheet, so that what was rolled can be seen and followed. What you do give is what the story gives and no sheet has: a circumstance (`mods`: a number, its type and why, as in "+2 circumstance: high ground"), a difficulty the table has not, how long an effect lasts, the harm of a fall or a fire.
+**You name who, what and against whom. The action reads every number.** Do not hand in a modifier, a defense, a total, a damage figure or a count of hit points that a sheet or the rules have: the action takes them from the sheets and the tables, says them in its answer and keeps them on the sheet, so that what was rolled can be seen and followed. What you do give is what the story gives and no sheet has: a circumstance (`mods`: a number, its type and why, as in "+2 circumstance: high ground"), a difficulty the table has not, how long an effect lasts, the harm of a fall or a fire.
 
 **A check, a save or an attack for someone who has a sheet is always the action** (`act` with `check`, `save` or `attack`), never `roll` with dice and a bonus you added up. A circumstance you judge (a first-aid kit, high ground, darkness) goes in as a named modifier of the action (`mods`), never as a number added to bare dice. `roll` with bare dice is for what no sheet covers.
 
@@ -42,7 +42,7 @@ The rules have a table of usual difficulties, each with a name and a number: rea
 
 `check`: `skill` (a skill or an ability, by name) and either `difficulty` or `vs` (someone who rolls against it; `vs_skill` where theirs is another skill). `aid` names those who help: each rolls the same check, and the rules say what a helper adds. `take` is 10 or 20 in place of the roll, where the rules have such a number to take. `mods` holds the circumstances.
 
-The action rolls the die and adds the sheet's total for the skill (ranks, ability, class skill, armour, size, traits, conditions and effects). A skill the rules want ranks for, used with none, is rolled all the same and the answer says so. It answers with the roll, its parts and the outcome; with no difficulty and no `vs` it gives the total and no outcome.
+The action rolls the die and adds the sheet's total for the skill (ranks, ability, class skill, armor, size, traits, conditions and effects). A skill the rules want ranks for, used with none, is rolled all the same and the answer says so. It answers with the roll, its parts and the outcome; with no difficulty and no `vs` it gives the total and no outcome.
 
 ### A save
 
@@ -52,7 +52,7 @@ The action rolls the die and adds the sheet's total for the skill (ranks, abilit
 
 `attack`: `target`, and `with` where it is not what the attacker has readied (a weapon held or carried, one of its own attacks, or a weapon of the rules, by name). `full` makes every attack a high base attack gives. `touch`, `held`, `shots` (as the rules name them), `nonlethal` and `concealment` (the miss chance in percent) say how; `mods` holds the circumstances (cover is "+4 cover to ac: behind the wall").
 
-The action reads the weapon's row, the attack total, the target's defence (flat-footed until it has acted in a fight), the range from the grid where both stand on one, the natural die's rule, a threat and its confirming roll, the damage with its multiplier, the target's reduction and resistances and the round spent from the magazine. Then it sets the hit points and the states they leave the target in. One attack is one record, and into the fight under way. `reload` fills a magazine from the rounds carried: `item` where it is not what is readied.
+The action reads the weapon's row, the attack total, the target's defense (flat-footed until it has acted in a fight), the range from the grid where both stand on one, the natural die's rule, a threat and its confirming roll, the damage with its multiplier, the target's reduction and resistances and the round spent from the magazine. Then it sets the hit points and the states they leave the target in. One attack is one record, and into the fight under way. `reload` fills a magazine from the rounds carried: `item` where it is not what is readied.
 
 ### Ruling without dice
 
@@ -114,7 +114,7 @@ Something true of a person that the sheet has no field for (a limp, a fever, a p
 
 ## Foes and strangers
 
-Someone who comes into view with no sheet gets one from the lore if the lore has them. If it does not, the ruleset's bestiary has ordinary examples to draw from: take the nearest and say that you did; a sheet drawn this way is a ruling you made this turn (with the tabletop rules, `stat_as` gives it). Anything past that is invented, and the consent rule applies.
+Someone who comes into view with no sheet gets one from the lore if the lore has them. If it does not, the ruleset's bestiary has ordinary examples to draw from: take the nearest and say that you did; a sheet drawn this way is a ruling you made this turn (with the tabletop rules, `stat_as` gives it). Anything past that is improvised, as the improvising rule says.
 
 ## What a tool tells you
 

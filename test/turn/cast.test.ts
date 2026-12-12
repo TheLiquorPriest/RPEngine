@@ -47,7 +47,7 @@ function calling(call: string, args: JsonObject, intent?: string): Answer {
 }
 
 test("the Author casts a character with cast_update, and the agent that plays her is given her base by the name its definition lists", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     off: ["rules/unsourced"],
     answers: [
       {
@@ -86,7 +86,7 @@ test("the Author casts a character with cast_update, and the agent that plays he
 });
 
 test("the agent that plays her is given her base in the character's own layout where one is laid at a level, and the Author's requests hold no word of it", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     off: ["rules/unsourced"],
     answers: [
       calling("cast_update", { operations: [{ op: "cast", who: "Wren Hale", as: "principal", line: "The keeper of the light." }, { op: "base", who: "Wren Hale", seed: "SEED-WREN She keeps the Gannet Rock light alone." }] }, "Wren answers for herself."),
@@ -113,7 +113,7 @@ test("the agent that plays her is given her base in the character's own layout w
 });
 
 test("the cast's facts count who the open scene has on stage with no perception of the turn; a turn with no scene recorded counts nobody", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     off: ["rules/unsourced", "rules/perceptions-owed"],
     answers: [
       calling("cast_update", { operations: [{ op: "cast", who: "Wren Hale", as: "principal", line: "The keeper of the light." }] }, "Wren is cast."),
@@ -138,19 +138,19 @@ test("the cast's facts count who the open scene has on stage with no perception 
 
 test("what a sub-agent the Author drops wrote to the cast and to the story is taken back, and what the Author wrote stays", async () => {
   const held = gate();
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     off: ["rules/unsourced"],
     answers: [
       calling("cast_update", { operations: [{ op: "cast", who: "Wren Hale", as: "principal" }] }, "Two helpers, one kept."),
-      calling("delegate", { agent: "gm", brief: "Cast the boatman." }),
-      // The GM reaches cast_update with tool_use.
-      calling("tool_use", { name: "cast_update", args: { operations: [{ op: "cast", who: "Bram Coyle", as: "supporting" }] } }),
+      // Two one-off helper agents of the Author's (the GM, Co-writer and keeper are sessions of the chat, which a drop does not end): one historian casts, a second historian writes a thread.
+      calling("delegate", { agent: "historian", brief: "Cast the boatman." }),
+      calling("cast_update", { operations: [{ op: "cast", who: "Bram Coyle", as: "supporting" }] }),
       { pieces: [{ text: "Bram is cast." }] },
-      calling("delegate", { agent: "keeper", brief: "Note the storm." }),
+      calling("delegate", { agent: "historian", brief: "Note the storm." }),
       calling("story_record", { operations: [{ op: "thread", text: "THREAD-DROPPED Will the storm break?", kind: "question" }] }),
       { pieces: [{ text: "Noted." }] },
-      { pieces: [{ hold: held }, { call: "tool_use", args: { name: "agent_drop", args: { agent: "gm-1" } } }] },
-      calling("tool_use", { name: "agent_drop", args: { agent: "keeper-1" } }),
+      { pieces: [{ hold: held }, { call: "tool_use", args: { name: "agent_drop", args: { agent: "historian-1" } } }] },
+      calling("tool_use", { name: "agent_drop", args: { agent: "historian-2" } }),
       { pieces: [{ text: "<reply>The lamp turns.</reply>" }] },
     ],
   });
@@ -159,11 +159,11 @@ test("what a sub-agent the Author drops wrote to the cast and to the story is ta
   const playing = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
 
   // Before the drops, the turn holds what all three wrote.
-  const turn = await b.until("the gm's and the keeper's rows on the turn", () => {
+  const turn = await b.until("the two historians' rows on the turn", () => {
     const run = b.turns.runs.ofChat(USER, CHAT)[0];
     if (run === undefined) return null;
     const rows = rowsOf(b, run.turn);
-    return rows.cast.some(([by]) => by === "gm") && rows.story.some(([by]) => by === "keeper") ? run.turn : null;
+    return rows.cast.some(([by]) => by === "historian") && rows.story.some(([by]) => by === "historian") ? run.turn : null;
   });
   expect(rowsOf(b, turn).cast.map(([by]) => by)).toContain("author");
   held.open();
@@ -178,7 +178,7 @@ test("what a sub-agent the Author drops wrote to the cast and to the story is ta
 });
 
 test("a continue that saves nothing new takes back what it wrote to the cast and to the story, and what the turn wrote before stays", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     off: ["rules/unsourced"],
     answers: [
       calling("cast_update", { operations: [{ op: "cast", who: "Wren Hale", as: "principal" }] }, "Wren is cast."),
@@ -217,9 +217,9 @@ test("a continue that saves nothing new takes back what it wrote to the cast and
   expect(rowsOf(b, turn.id)).toEqual(before);
 });
 
-test("the Author's briefing holds the views of those on stage its header names: the history of a principal, not of a supporting character", async () => {
+test("the Author's briefing holds the views of those on stage its header names: the history of a principal, not of a supporting character, and how each stands in the company", async () => {
   // The rules that ask for the perceptions of those on stage would ask for calls this test does not script.
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-missing", "rules/perceptions-owed"],
     answers: [
       calling(
@@ -243,10 +243,13 @@ test("the Author's briefing holds the views of those on stage its header names: 
   await settledTurn(b, await play(b, "normal", "I climb the stairs."));
   await settledTurn(b, await play(b, "normal", "I watch them work."));
 
-  // The first turn began with no scene open, so nobody was on stage; the second has both, and is given Wren's history alone.
+  // The first turn began with no scene open, so nobody was on stage; the second has both, and is given Wren's history alone, and the
+  // role of each (plan 3.2.2.4 §2.1.1: the briefing's on-stage block holds each character's `role` view); Bram, in no group, by a session of his own.
   const onStage = b.requests.map((r) => r.briefing.find((block) => block.name === "on-stage")?.text ?? null);
   expect(onStage[0]).toBeNull();
-  expect(onStage[1]).toBe("### Wren Hale's history in the story\n- HISTORY-WREN She lit the lamp the night the Mary Bell went down.");
+  expect(onStage[1]).toBe(
+    "### Wren Hale's history in the story\n- HISTORY-WREN She lit the lamp the night the Mary Bell went down.\n\n### Wren Hale's role\n\n- Cast as principal.\n- Played by the session character:c-1.\n\n### Bram Coyle's role\n\n- Cast as supporting.\n- Played by the session character:c-2.",
+  );
   const seen = JSON.stringify(b.model.requests.at(-1)?.messages);
   expect(seen).toContain("## On stage");
   expect(seen).toContain("HISTORY-WREN");
@@ -255,7 +258,7 @@ test("the Author's briefing holds the views of those on stage its header names: 
 test("a secret a book attached to the chat marks is held once perceived; one of a book the chat does not have is not", async () => {
   const attached = "wi:wb-vale:wbe-cellar:0";
   const elsewhere = "wi:wb-other:wbe-well:0";
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     answers: [
       calling("cast_update", { operations: [{ op: "cast", who: "Odile", as: "principal" }] }, "Odile goes down to the cellar."),
       calling("perceive", { perceptions: [{ who: "Odile", reach: "whole", content: "She finds the seal in the cellar, and it is wrong.", secrets: [attached, elsewhere] }] }),

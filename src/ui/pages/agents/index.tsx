@@ -7,20 +7,22 @@
 // (`agents/~skills`): how each skill stands before each agent, changed in place or for a row, a column or the agents chosen at once.
 
 import type { ListedDefinition } from "rp-harness/contract";
-import type { FileUpdate } from "../../../shared/api";
+import type { FileUpdate, WholeFileSplitPreview } from "../../../shared/api";
 import { useState } from "preact/hooks";
 import { useApp } from "../../app";
-import { Banner, Button, Empty, PageHeader } from "../../../frontend/components";
+import { Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { useRead } from "../../reading";
 import { useSelect } from "../../store";
 import { inViewOf, UPDATES_VIEW, updatesWatch } from "../../updates";
+import { errorWords } from "../../words";
+import { WholeFileSplitItem } from "../files/updates";
 import { useSettings } from "../settings";
 import { AgentOpen } from "./open";
 import type { LevelWrites } from "./profiles";
 import { ProfilesSection } from "./profiles-view";
 import { AgentSkills } from "./skills";
-import { AgentsTable } from "./table";
+import { AgentsTable, wholeFileRestrictionWords } from "./table";
 
 /** The address of the Skills view: no definition is named so (a name of the tree never begins with `~`). */
 const SKILLS = "~skills";
@@ -50,6 +52,53 @@ function chatsWaiting(files: readonly FileUpdate[]): Map<string, string[]> {
   return out;
 }
 
+/** Formats a carry comparison value for display in the report. */
+function carryValueWords(value: unknown): string {
+  if (value === null || value === undefined) return "none";
+  if (typeof value === "string") return value;
+  return JSON.stringify(value);
+}
+
+/** Formats a single row for "What each agent will run on" before the first turn after an update (`4.01-tasks.md` §5.5 line 645). */
+export function beforeFirstTurnRow(agent: ListedDefinition): string {
+  const run = agent.runsOn;
+  const conn = run.connection?.name ?? "your default connection";
+  const model = run.model ?? "none named";
+  const effort = run.effort ?? "provider default";
+  const userSource = [run.from.connection, run.from.model, run.from.effort].find((s) => (s.by === "key" && !s.ours) || s.by === "profile" || s.by === "connection-setting" || s.by === "setting");
+  let where = "your default connection";
+  if (userSource !== undefined) {
+    if (userSource.by === "key") where = `${userSource.source.path}, ${userSource.source.level}`;
+    else if (userSource.by === "profile") where = `the profile ${userSource.profile}`;
+    else if (userSource.by === "connection-setting") where = "the effort set for its connection";
+    else if (userSource.by === "setting") where = "its own setting";
+  }
+  return `${agent.name}: ${conn}, ${model}, effort ${effort}; from ${where}`;
+}
+
+/** Rows for every definition of the company (`tier !== "none"`) before the first turn after an update (§5.5 line 645). */
+export function beforeFirstTurnRows(agents: readonly ListedDefinition[]): { agent: string; line: string }[] {
+  return sortedAgents(agents)
+    .filter((a) => a.tier !== "none" && !a.off)
+    .map((a) => ({ agent: a.name, line: beforeFirstTurnRow(a) }));
+}
+
+export function BeforeFirstTurnSummary(props: { agents: readonly ListedDefinition[] }) {
+  const rows = beforeFirstTurnRows(props.agents);
+  if (rows.length === 0) return null;
+  return (
+    <Section id="first-turn-runs-on" title="What each agent will run on">
+      <ul class="rpe-plain lre-stack" data-first-turn-summary>
+        {rows.map((r) => (
+          <li key={r.agent} class="rpe-line" data-first-turn-row={r.agent}>
+            {r.line}
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
 export function AgentsPage(props: { chat: string | null; at: readonly string[] | undefined }) {
   const app = useApp();
   const { chat } = props;
@@ -57,6 +106,11 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
   const [settingsWritten, setSettingsWritten] = useState(0);
   // A setting written changes what an agent runs with (its effort): the list is read again. A file written may add a definition: the settings are read again.
   const agents = useRead(() => app.client.call("GET /api/v1/agents", {}, { query: chat === null ? {} : { chat } }), [chat, changed, settingsWritten]);
+  const carryReport = useRead(() => app.client.call("GET /api/v1/agents/carry-report", {}, { query: chat === null ? {} : { chat } }), [chat, changed]);
+  const splitsRead = useRead(() => app.client.call("GET /api/v1/files-splits", {}, { query: chat === null ? {} : { chat } }).catch(() => ({ splits: [] as WholeFileSplitPreview[] })), [chat, changed]);
+  const [splitBusy, setSplitBusy] = useState(false);
+  const [splitProblem, setSplitProblem] = useState<string | undefined>(undefined);
+  const splitsByPath = new Map((splitsRead.value?.splits ?? []).map((s) => [s.path, s]));
   const settings = useSettings(chat, () => setSettingsWritten((n) => n + 1), changed);
   const connections = useRead(() => app.client.call("GET /api/v1/connections", {}), []);
   const name = props.at?.[0] ?? null;
@@ -109,6 +163,17 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
           <span>{agents.problem}</span>
         </Banner>
       )}
+      {carryReport.value === null || carryReport.value.diffs.length === 0 ? null : (
+        <Banner tone="warn" icon="alert" title={`The update moved your settings for each agent into that agent's own files. ${carryReport.value.diffs.length} did not come out the same.`}>
+          <ul class="rpe-plain lre-stack" data-carry-report>
+            {carryReport.value.diffs.map((d) => (
+              <li key={d.id} class="rpe-line">
+                {`${d.agent}, ${d.scenario}: ${d.key} was ${carryValueWords(d.before)} and is now ${carryValueWords(d.now)}.`}
+              </li>
+            ))}
+          </ul>
+        </Banner>
+      )}
       {skillsOpen ? (
         <AgentSkills
           chat={chat}
@@ -121,6 +186,14 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
           narrow={app.shell === "drawer"}
           {...settings.actions}
           onWriteMany={(level, writes) => writeMany([{ level, writes }])}
+          onLayBeforeCast={async (level, skill) => {
+            if (level === "shipped") return;
+            try {
+              await app.client.call("POST /api/v1/agents/skills/lay", {}, { body: { chat, level, skill } });
+            } finally {
+              setChanged((n) => n + 1);
+            }
+          }}
           onRule={(rule) => app.go({ page: "rules", chat, at: rule === null ? [] : [rule] })}
         />
       ) : (
@@ -132,8 +205,9 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
               </Empty>
             ) : (
               <>
+                {agents.value?.beforeFirstTurnAfterUpdate === true ? <BeforeFirstTurnSummary agents={list} /> : null}
                 {handed.problem === null ? null : <p class="rpe-meta">{`What each agent is handed could not be counted: ${handed.problem}`}</p>}
-                <AgentsTable chat={chat} agents={list} settings={reading} connections={connections.value?.connections ?? []} open={open?.name ?? null} waits={waitsWords} handed={handedRows} onOpen={(a) => go(open?.name === a ? null : a)} onWrite={writeMany} />
+                <AgentsTable chat={chat} agents={list} settings={reading} connections={connections.value?.connections ?? []} open={open?.name ?? null} waits={waitsWords} splitsByPath={splitsByPath} handed={handedRows} onOpen={(a) => go(open?.name === a ? null : a)} onWrite={writeMany} />
                 <ProfilesSection
                   chat={chat}
                   agents={list}
@@ -159,6 +233,52 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
                 <p class="lre-muted rpe-line">{agents.loading ? "Reading the definitions…" : "No definition of that name is in force."}</p>
               ) : (
                 <>
+                  {open !== null && splitsByPath.has(open.path) ? (() => {
+                    const wholeSplit = splitsByPath.get(open.path)!;
+                    const restriction = wholeFileRestrictionWords(wholeSplit);
+                    return (
+                      <div class="lre-stack" data-agent-whole-file={open.name}>
+                        {restriction === null ? null : (
+                          <Banner tone="warn" icon="alert" title="A definition from an earlier build">
+                            <span>{restriction}</span>
+                          </Banner>
+                        )}
+                        <ul class="lre-stack rpe-plain">
+                          <WholeFileSplitItem
+                            split={wholeSplit}
+                            chat={chat}
+                            busy={splitBusy}
+                            refused={splitProblem}
+                            onSplit={(carry) => {
+                              setSplitBusy(true);
+                              setSplitProblem(undefined);
+                              app.client
+                                .call("POST /api/v1/files-split", {}, {
+                                  body: {
+                                    ...(wholeSplit.chat === null ? {} : { chat: wholeSplit.chat }),
+                                    path: wholeSplit.path,
+                                    level: wholeSplit.level,
+                                    expect: wholeSplit.hash,
+                                    ...(carry.length === 0 ? {} : { carry: [...carry] }),
+                                  },
+                                })
+                                .then(
+                                  () => {
+                                    setSplitBusy(false);
+                                    setChanged((n) => n + 1);
+                                    watch.read().catch(() => undefined);
+                                  },
+                                  (error: unknown) => {
+                                    setSplitBusy(false);
+                                    setSplitProblem(errorWords(error));
+                                  },
+                                );
+                            }}
+                          />
+                        </ul>
+                      </div>
+                    );
+                  })() : null}
                   {waiting.has(open.path) ? (
                     <Banner tone="warn" icon="alert" title={`An update changed the shipped ${open.name} under your own`} actions={<Button onClick={() => app.go({ page: "files", chat, at: [UPDATES_VIEW] })}>See what it brought</Button>}>
                       <span data-update-waits={open.name}>Your definition stands as you left it, so what the update brought does not reach this agent until you take it.</span>

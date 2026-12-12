@@ -3,7 +3,7 @@
 // (`src/worlds/area.ts`): Build takes the world service it hands out and writes no world file of its own. Its model jobs run as RPH jobs of no
 // chat (`jobs/model.ts`): what their agents are given by name and the tools they hold are this area's fills.
 
-import type { FilesPort, JobsApi, RunScope } from "rp-harness/contract";
+import type { FilesPort, JobsApi, JobView, RunScope } from "rp-harness/contract";
 import type { Area } from "../app";
 import type { WorldDoc } from "../shared/world";
 import type { Store } from "../store";
@@ -41,7 +41,7 @@ export interface BuildTakes {
   store: Store;
   worlds: WorldService;
   lore: BuildLoreTakes;
-  rph: { jobs: JobsApi; files: FilesPort };
+  rph: { jobs: JobsApi; files: FilesPort; onJob: (listener: (job: JobView) => void) => () => void };
   /** Whether the Assistant's families reach a run (a thread, or a job he started himself): such a run of no chat reads the stored world its call names. */
   reaches(scope: RunScope): Promise<boolean>;
 }
@@ -96,6 +96,9 @@ export function buildArea(takes: () => BuildTakes): Area {
       models = new ModelJobs({ rph, worlds: deps.worlds, books: lore.books, log: at.log, limits: () => jobLimitsOf(at), reaches: deps.reaches });
       jobs = await mountJobs(at, { store: deps.store, worlds: deps.worlds, more: models.runners() });
     },
-    stopping: () => jobs?.stop(),
+    stopping: async () => {
+      jobs?.stop();
+      await jobs?.idle();
+    },
   };
 }

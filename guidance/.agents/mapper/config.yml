@@ -1,0 +1,2 @@
+# What the mapper runs on. Inherits connection ("default") and toolsAs ("auto") from _all/config.yml.
+effort: "medium"      # Medium effort for accurate prompt slicing and marker assignment.

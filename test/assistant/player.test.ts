@@ -105,8 +105,17 @@ test("play_chips lists the questions waiting on the user's word, and play_chip_a
 
   const scope = { user: USER, chat: CHAT, session: "a-session" };
   const ask = { agent: { id: "author-1", definition: "author" }, tool: "world_apply", lane: "engine", args: {}, at: 1000 };
-  const yes = b.turns.approvals.ask(scope, { ...ask, callId: "call-1" }, new AbortController().signal);
-  const no = b.turns.approvals.ask(scope, { ...ask, callId: "call-2" }, new AbortController().signal);
+  const delivered = new Map<string, { go: boolean; reason?: string }>();
+  b.turns.approvals.bind({
+    answer: async (_user, id, answer) => {
+      if (delivered.has(id)) return { answered: false, why: "settled" };
+      if (!b.turns.approvals.waitingIn(USER, CHAT).some((q) => q.id === id)) return { answered: false, why: "unknown" };
+      delivered.set(id, answer);
+      return { answered: true };
+    },
+  });
+  await b.turns.approvals.asked(scope, { ...ask, id: "rph-chip-1", callId: "call-1" });
+  await b.turns.approvals.asked(scope, { ...ask, id: "rph-chip-2", callId: "call-2" });
   await b.until("both questions to wait", () => (b.turns.approvals.waitingIn(USER, CHAT).length === 2 ? true : null));
 
   const listed = await offer.call("play_chips");
@@ -114,16 +123,16 @@ test("play_chips lists the questions waiting on the user's word, and play_chip_a
   const chips = (await view(b)).chips;
   expect(held(listed).chips).toEqual(chips as never);
   const [first, second] = chips.map((c) => c.id);
-  expect(first).toStartWith("approval:");
+  expect(first).toBe("approval:rph-chip-1");
 
   const go = await offer.call("play_chip_answer", { chip: first, choice: "go" });
   expect(go?.error).toBeUndefined();
   expect(linesOf(go)).toEqual([`The user's go-ahead reaches the question ${first}; the write goes ahead.`]);
   expect(receiptOf(go)).toEqual({ changed: [`chat:${CHAT}:chip:${first}`], changes: [] });
-  expect(await yes).toEqual({ go: true });
+  expect(delivered.get("rph-chip-1")).toEqual({ go: true });
   const refused = await offer.call("play_chip_answer", { chip: second, choice: "no", reason: "Not that one." });
   expect(refused?.error).toBeUndefined();
-  expect(await no).toEqual({ go: false, reason: "Not that one." });
+  expect(delivered.get("rph-chip-2")).toEqual({ go: false, reason: "Not that one." });
 
   expect(linesOf(await offer.call("play_chip_answer", { chip: first, choice: "go" }))[0]).toContain("was answered already");
   expect(linesOf(await offer.call("play_chip_answer", { chip: "approval:ap-none", choice: "go" }))[0]).toContain("waits, so nothing was done");

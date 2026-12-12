@@ -6,7 +6,7 @@ jobs_listed: {{n}} {{#one}}job{{/one}}{{^one}}jobs{{/one}}, the newest started f
 jobs_none: No job matches: the user has none in those states and chats.
 job_read: Job {{job}} of the agent {{agent}} is {{state}}; it recorded {{n}} {{#one}}change{{/one}}{{^one}}changes{{/one}}. Its record, what it was told and what it changed are in the data.
 job_started: The job {{job}} of the agent {{agent}} is started{{#ofChat}} for the chat {{chat}}{{/ofChat}}{{^ofChat}}, of no chat{{/ofChat}}, as the user's own and tied to no turn.
-job_cancelled: The job {{job}} is cancelled; it is {{state}}. What it recorded stays.
+job_cancelled: The job {{job}} is canceled; it is {{state}}. What it recorded stays.
 job_goes_on: The job {{job}} goes on in its own session; it is {{state}}.
 job_ended: The job {{job}} ends with what it has; it is {{state}}.
 job_again: The job {{was}} is started again as the job {{job}} of the agent {{agent}}.
@@ -29,5 +29,8 @@ switches_set: The jobs' switches now stand: {{#off}}all jobs are switched off{{/
 take_in_needs_characters: Nothing was started: give characters, the names or ids of the characters to take in.
 take_in_started: {{n}} {{#one}}job is{{/one}}{{^one}}jobs are{{/one}} started to take in what the characters perceived{{#anyRefused}}; {{refused}} could not be started, and the data says why{{/anyRefused}}.
 take_in_none: No job was started; the data says why for each character.
+in_order_needs_characters: Nothing was started: give characters, the names or ids of the characters whose records to put in order, or all true for every character with something waiting.
+in_order_started: {{n}} {{#one}}job is{{/one}}{{^one}}jobs are{{/one}} started in which {{#one}}a character puts its record{{/one}}{{^one}}characters put their records{{/one}} in order{{#anyRefused}}; {{refused}} could not be started, and the data says why{{/anyRefused}}.
+in_order_none: No job was started; {{#noneWaiting}}nothing waits for any character{{/noneWaiting}}{{^noneWaiting}}the data says why for each character{{/noneWaiting}}.
 refused: RPE did not do it, and nothing was changed: {{why}}
 not_given: RPE gave no bootstrap to this tool, so nothing was done.

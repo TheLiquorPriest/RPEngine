@@ -8,10 +8,14 @@
 // `spawn` makes anything, and a name an operation names that no recorded thing goes by is never made for it.
 
 import { makePlace, PLACE_MAKE_KINDS } from "../places/make";
+import { PLACE_OPS, type PromiseValue } from "../places/fold";
+import { evaluateStandard } from "../places/promises";
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import { ownersIn } from "../shared/finance";
 import type { EntityId } from "../shared/ids";
 import { isRecord } from "../shared/json";
+import { normalizePositionalArg } from "../shared/moves";
 import type { LedgerEvent } from "../shared/ledger";
 import { type HandoverBasis, type ItemOp, PLACE_KINDS, type PlaceKind, type Spot, type Support } from "../shared/things";
 import { reachOf } from "../engine/access";
@@ -20,14 +24,14 @@ import { own } from "../engine/pack-kit";
 import { baseWorld, findPlaces, placeOp } from "../engine/places-in-play";
 import { relocate, relocateInto, relocateOnto } from "../engine/relocate";
 import { createRng } from "../engine/rng";
-import { kindIs, placeOfEntity } from "../engine/scope";
+import { isGone, kindIs, placeOfEntity } from "../engine/scope";
 import { putAwaySpot } from "../engine/thing-gm";
 import { applyItemOp, type ItemOpApplied } from "../engine/thing-ops";
 import { isThing, possessorOf, restOf, spotOf, supportOf } from "../engine/things";
 import { thingTypes } from "../engine/thing-view";
 import { chatDraftOf, draftEvent } from "../engine/world-draft";
 import { bestiaryOf, bestiaryRow } from "./bestiary";
-import { find, findOptional, isUnread, itemOptions, named, notAs, notOneOf, type OpContext, type OpDef, refusedAs, textArg, type Unread, unknownFields } from "./ops";
+import { find, findOptional, isUnread, itemOptions, named, notAs, notOneOf, type OpContext, type OpDef, protectedByBuildFurther, refusedAs, textArg, type Unread, unknownFields } from "./ops";
 import { hasWhere, whereEvent } from "./map/record";
 import { nearestOf, type Found, type Want } from "./reading";
 import { PROVENANCE_PROPERTIES } from "./source";
@@ -44,9 +48,26 @@ function spotName(o: OpContext, spot: Spot | Support): string {
 }
 
 /** What an applied item op says beyond its events: what the engine advised is a report on the operation, and what it filled in from the world is recorded as filled in. */
-function reportItem(o: OpContext, out: ItemOpApplied): void {
+function reportItem(o: OpContext, out: ItemOpApplied, where?: string): void {
   if (out.filled !== undefined) o.draft.markFilled(out.filled);
-  for (const advice of out.advice ?? []) o.draft.adviseOp(o.n, advice);
+  for (const advice of out.advice ?? []) {
+    if (advice.code === "same_name" && out.made !== undefined) {
+      const existing = typeof advice.values?.existing === "string" ? advice.values.existing : undefined;
+      const merge = JSON.stringify({ tool: "item_merge", keep: existing ?? "", drop: out.made });
+      const remove = JSON.stringify({ tool: "item_remove", item: out.made, why: "duplicate" });
+      o.draft.adviseOp(o.n, {
+        code: "same_name",
+        values: {
+          ...(advice.values ?? {}),
+          ...(where !== undefined ? { where } : {}),
+          merge,
+          remove,
+        },
+      });
+    } else {
+      o.draft.adviseOp(o.n, advice);
+    }
+  }
 }
 
 /**
@@ -133,12 +154,12 @@ export const noSoft = (): Soft => ({ said: [], words: [], squared: false });
 function placeOnMap(o: OpContext, who: EntityId, place: string | null, args: JsonObject, soft: Soft): Unread | undefined {
   const square = squareArg(o, args);
   if (isUnread(square)) return square;
-  const saidNear = args.near;
+  const saidBeside = args.beside ?? (typeof args.near === "string" ? args.near : undefined);
   let near: Found | undefined;
-  if (saidNear !== undefined && saidNear !== null) {
-    const r = find(o, "near", "entity", false, saidNear);
+  if (saidBeside !== undefined && saidBeside !== null) {
+    const r = find(o, "beside", "entity", false, saidBeside);
     if (!isUnread(r)) near = r;
-    else if (r.line === "unknown" && r.fields.other === "" && typeof saidNear === "string") soft.said.push({ field: "near", words: saidNear.trim(), unread: r });
+    else if (r.line === "unknown" && r.fields.other === "" && typeof saidBeside === "string") soft.said.push({ field: "beside", words: saidBeside.trim(), unread: r });
     else return r;
   }
   const zone = textArg(args, "zone");
@@ -219,7 +240,7 @@ const move: OpDef = {
   name: "move",
   lane: "engine",
   needs: ["who", "to"],
-  takes: ["who", "to", "with", "square", "near", "zone", "why"],
+  takes: ["who", "to", "with", "square", "beside", "zone", "why"],
   example: { op: "move", who: "bram", to: "market_square", with: ["odile"], source: { from: "prose", message: "m-0012" }, standing: "established" },
   run(o) {
     const from = o.draft.w.events.length;
@@ -229,9 +250,10 @@ const move: OpDef = {
     if (isUnread(to)) return to;
     const company: { found: Found; where: JsonObject }[] = [];
     const given = o.args.with;
-    for (const said of Array.isArray(given) ? given : typeof given === "string" || (typeof given === "object" && given !== null) ? [given] : []) {
+    const companions = readList(given) ?? (typeof given === "string" || (typeof given === "object" && given !== null) ? [given] : []);
+    for (const said of companions) {
       // A companion is a name, or an entry with its name as `who` and, as `who` has, a square, a zone or someone to be beside. An entry that is neither is not skipped: it is refused naming `with` and what it takes.
-      const entry = typeof said === "object" && said !== null && !Array.isArray(said) ? said : null;
+      const entry = typeof said === "object" && said !== null && !Array.isArray(said) ? normalizePositionalArg("world_apply", "move", said as JsonObject) : null;
       const name = entry !== null ? entry.who : said;
       if (typeof name !== "string") return notAs(o, "with", said, "names");
       const r = find(o, "with", "entity", false, name);
@@ -239,6 +261,8 @@ const move: OpDef = {
       company.push({ found: r, where: entry ?? {} });
     }
     for (const [i, one] of [{ found: who, where: o.args }, ...company].entries()) {
+      const guarded = protectedByBuildFurther(o, one.found.id);
+      if (guarded) return guarded;
       const failed = isThing(o.draft.w.ctx, one.found.id) ? putThing(o, one.found.id, { place: to.id }, textArg(o.args, "why") ?? "") : movePerson(o, one.found.id, to.id, i > 0);
       if (failed) return failed;
     }
@@ -258,13 +282,14 @@ const place: OpDef = {
   lane: "engine",
   // (S17Story, places) `place` also makes a place: with a `name` and a `kind` of place, and no `what` to set down.
   needs: [],
-  takes: ["what", "at", "on", "by", "square", "near", "zone", "why", "name", "kind", "in", "sources", "description", "base", "fields", "owner"],
+  takes: ["what", "at", "on", "by", "square", "beside", "zone", "why", "name", "kind", "in", "way", "along", "sources", "description", "base", "fields", "owner", "near"],
   example: { op: "place", what: "lantern", on: "table", source: { from: "prose", message: "m-0013" } },
   run(o) {
     if (o.args.what === undefined || o.args.what === null || o.args.what === "") {
+      const hasWay = textArg(o.args, "way") !== undefined;
       const name = textArg(o.args, "name");
-      if (name === undefined) return { line: "needs_any", fields: { n: o.n, op: o.op, fields: ["what", "name"] } };
-      const kind = textArg(o.args, "kind");
+      if (name === undefined && !hasWay) return { line: "needs_any", fields: { n: o.n, op: o.op, fields: ["what", "name"] } };
+      const kind = textArg(o.args, "kind") ?? (hasWay ? "spot" : undefined);
       if (kind === undefined) return { line: "needs", fields: { n: o.n, op: o.op, fields: ["kind"] } };
       if (!PLACE_MAKE_KINDS.includes(kind)) return notOneOf(o, "kind", kind, PLACE_MAKE_KINDS);
       return makePlace(o, name, kind);
@@ -283,6 +308,8 @@ const place: OpDef = {
     const asked: Spot | Support | null = on ? { on: on.id } : by ? { in: by.id } : at ? { place: at.id } : null;
     const what = find(o, "what", "entity");
     if (isUnread(what)) return what;
+    const guarded = protectedByBuildFurther(o, what.id);
+    if (guarded) return guarded;
     const here = placeOfEntity(w.state, what.id);
     if (!isThing(w.ctx, what.id) && on) {
       // Someone on something: where it is, as it goes.
@@ -331,6 +358,8 @@ const give: OpDef = {
     const from = w.events.length;
     const what = find(o, "what", "thing");
     if (isUnread(what)) return what;
+    const guarded = protectedByBuildFurther(o, what.id);
+    if (guarded) return guarded;
     const to = find(o, "to", "person");
     // Something that is no person is not given to: the answer names the operation that puts a thing in a holder.
     if (isUnread(to)) return to.line === "unknown" && to.fields.other !== "" ? { ...to, line: "use_store" } : to;
@@ -372,6 +401,8 @@ const wear: OpDef = {
     const from = w.events.length;
     const what = find(o, "what", "thing");
     if (isUnread(what)) return what;
+    const guarded = protectedByBuildFurther(o, what.id);
+    if (guarded) return guarded;
     const who = find(o, "who", "person");
     if (isUnread(who)) return who;
     const slot = slotOf(textArg(o.args, "slot"));
@@ -396,7 +427,7 @@ const wear: OpDef = {
 };
 
 /** Puts someone into a holder (a vehicle, a cart, a room built as a thing) through the engine's holder path (`relocateInto`): out of what holds them now, no place of their own, inside it, off their square, and as its driver when asked. */
-function putPerson(o: OpContext, who: EntityId, into: EntityId, driver: boolean): Unread | undefined {
+export function putPerson(o: OpContext, who: EntityId, into: EntityId, driver: boolean): Unread | undefined {
   const e = own(o.draft.w.state.entities, who);
   if (e?.relations.some((r) => r.type === "in" && r.to === into) && !driver) {
     o.reply.line("already_so", { n: o.n, op: o.op, what: named(o.reading, who) });
@@ -428,6 +459,8 @@ const store: OpDef = {
     const target: Spot | null = into === undefined ? null : isPlace ? { place: into.id } : { in: into.id };
     const what = find(o, "what", "entity");
     if (isUnread(what)) return what;
+    const guarded = protectedByBuildFurther(o, what.id);
+    if (guarded) return guarded;
     const why = textArg(o.args, "why") ?? "";
     if (away) {
       const to = putAwaySpot(w.ctx, what.id);
@@ -518,7 +551,8 @@ export function makeThing(o: OpContext, op: Extract<ItemOp, { do: "make" }>): En
     if (out.code === "missing_type") return unknownType(o, op.type ?? "");
     return refusedAs(o, out, op.at !== undefined && "in" in op.at ? "in" : "at", op.at !== undefined && "in" in op.at ? "holder" : "place");
   }
-  reportItem(o, out);
+  const where = op.at === undefined ? undefined : "place" in op.at ? `at ${named(o.reading, op.at.place)}` : `with ${named(o.reading, op.at.in)}`;
+  reportItem(o, out, where);
   return out.made;
 }
 
@@ -534,7 +568,7 @@ const spawn: OpDef = {
   name: "spawn",
   lane: "engine",
   needs: ["name"],
-  takes: ["name", "kind", "at", "in", "on", "tier", "fields", "bestiary", "type", "class", "qty", "owner", "description", "why"],
+  takes: ["name", "kind", "at", "in", "on", "beside", "tier", "fields", "bestiary", "type", "class", "qty", "owner", "description", "why", "near"],
   example: { op: "spawn", name: "Gate guard", bestiary: "town_guard", at: "market_square", source: { from: "default" }, standing: "assumed" },
   run(o) {
     const name = textArg(o.args, "name");
@@ -587,7 +621,16 @@ const spawn: OpDef = {
         if (bad) return refusedAs(o, bad, "fields", "thing");
       }
     } else {
-      // A person, a group or anything else that is not a thing: today's core `spawn` effect, its sheet from the bestiary row and the call; its values stand as given.
+      // A person, a group or anything else that is not a thing: check for duplicate names across live entities first (task 4.66 (a)), then spawn via core `spawn` effect.
+      const folded = name.trim().toLowerCase().replace(/\s+/g, " ");
+      const twins = Object.entries(w.state.entities)
+        .filter(([eid, e]) => {
+          if (isGone(w.state, eid)) return false;
+          if (e.name.trim().toLowerCase().replace(/\s+/g, " ") === folded) return true;
+          const aliases = Array.isArray(e.fields.aliases) ? e.fields.aliases.filter((a): a is string => typeof a === "string") : [];
+          return aliases.some((a) => a.trim().toLowerCase().replace(/\s+/g, " ") === folded);
+        })
+        .map(([eid, e]) => ({ id: eid, name: e.name, place: placeOfEntity(w.state, eid) }));
       const id = freshId(o, name);
       made = id;
       const holder = spot !== null && "in" in spot ? spot.in : null;
@@ -608,11 +651,29 @@ const spawn: OpDef = {
         const bad = o.draft.fillWith(drawn);
         if (bad) return refusedAs(o, bad, "bestiary", "entity");
       }
+      if (twins.length > 0) {
+        const firstTwin = twins[0]!;
+        const where = firstTwin.place !== null ? `at ${named(o.reading, firstTwin.place)}` : undefined;
+        o.draft.adviseOp(o.n, {
+          code: "same_name",
+          values: {
+            name,
+            same: twins.map((t) => `${t.name} [${t.id}]`).join(", "),
+            ...(where !== undefined ? { where } : {}),
+            merge: JSON.stringify({ tool: "gm_set_entity", entity: firstTwin.id, despawn: id }),
+            remove: JSON.stringify({ tool: "gm_despawn", entity: id }),
+          },
+        });
+      }
       for (const advice of out.advice ?? []) o.draft.adviseOp(o.n, advice);
     }
     // Words that name nothing are kept as its position's words, never as a field; and said as what they are.
     if (made !== undefined) {
-      const kept = keepWhere(o, made, { ...noSoft(), said: where.said });
+      const soft: Soft = { ...noSoft(), said: [...where.said] };
+      const spotPlace = spot === null ? null : "place" in spot ? spot.place : placeOfEntity(w.state, spot.in);
+      const mapped = placeOnMap(o, made, spotPlace, o.args, soft);
+      if (mapped) return mapped;
+      const kept = keepWhere(o, made, soft);
       if (kept) return kept;
     }
     const saidWords = textOf(where.said.map((s) => s.words));
@@ -621,6 +682,37 @@ const spawn: OpDef = {
       if (isMadeThing) o.draft.adviseOp(o.n, { code: "made_nowhere", values: { what: name, said: saidWords } });
     } else if (first !== undefined) o.draft.adviseOp(o.n, { code: "made_where_said", values: { what: name, where: spotName(o, spot), said: saidWords, assumed: chosen } });
     o.draft.record(o.n, o.op, "engine", chosen ? { ...o.prov, standing: "assumed" } : o.prov, from, made !== undefined ? { made } : {});
+    // (4.69 (b)) Mark whatever of the engine's standard was not given as promised.
+    if (made !== undefined && o.call.deps.env.areas?.of(PLACE_OPS.promise) !== undefined) {
+      const ref = `entity:${made}`;
+      const desc = textArg(o.args, "description") ?? row?.description;
+      const settled = [
+        `${name} (${kind})`,
+        ...(spot !== null ? [`at ${spotName(o, spot)}`] : []),
+        ...(owner !== undefined ? [`owned by ${owner.name}`] : []),
+        ...(desc !== undefined ? [desc] : []),
+      ];
+      const owed = evaluateStandard({ ...o.reading.state, world: w.state }, w.ctx, ref, {
+        ...(o.call.deps.mapSettings !== undefined ? { config: o.call.deps.mapSettings } : {}),
+        settled,
+      });
+      if (owed.length > 0) {
+        const val: PromiseValue = { ref, id: made, name, what: kind, settled, owed, at: w.state.clock, merge: true };
+        o.draft.recordStoreOp(o.n, o.op, "engine", chosen ? { ...o.prov, standing: "assumed" } : o.prov, { op: PLACE_OPS.promise, value: val as unknown as JsonValue });
+        o.draft.setPromiseMark(ref, {
+          ref,
+          id: made,
+          name,
+          what: kind,
+          settled,
+          owed,
+          turn: o.draft.base.turn?.id ?? "",
+          n: o.draft.base.turn !== null ? o.draft.base.turn.depth + 1 : 0,
+          by: o.call.agent.definition,
+          at: w.state.clock,
+        });
+      }
+    }
     return undefined;
   },
 };

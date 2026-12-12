@@ -25,6 +25,9 @@ export const SET_MODES: readonly Mode[] = ["off", "listed", "brief", "always", "
 
 export const MODE_WORDS: Readonly<Record<Mode, string>> = { off: "Off", listed: "Listed", brief: "In brief", always: "Always", when: "When a rule puts it" };
 
+/** Exact one-press label on the Skills view (`4.01-tasks.md` §5.5 line 644). */
+export const LAY_BEFORE_CAST_LABEL = "Lay it before everyone who plays, leads, settles, tells or reads people";
+
 /** The setting that holds an agent's choices of skills. */
 export function skillsKey(definition: string): string {
   return `agents.${definition}.skills`;
@@ -130,6 +133,8 @@ export interface SkillsViewProps extends RowActions {
   chosen: ReadonlySet<string>;
   onChoose(names: readonly string[], on: boolean): void;
   onMany(press: ManyPress): void;
+  /** One press on a skill row (`4.01-tasks.md` §4.64 (b)): writes `always` into `_tier.cast`, `director`, `co-writer`, `narrator`, `editor`, and `listed` into `_all` at the chosen level. */
+  onLayBeforeCast?(skill: string): void;
   /** How the last press of many cells stands. */
   many: { busy: boolean; said: string | null; problem: string | null };
   busy: string | null;
@@ -286,6 +291,11 @@ function SkillName(props: SkillsViewProps & { skill: SkillRow; cells: readonly D
         </span>
       )}
       <ManyChoice {...props} label={`${skill.name} for every agent`} first="Set for every agent…" agents={all} skills={[skill.name]} words={(m) => `${skill.name} ${MODE_WORDS[m]} for every agent, ${where}`} />
+      {props.onLayBeforeCast === undefined ? null : (
+        <Button size="sm" variant="ghost" disabled={props.many.busy} data-lay-before-cast={skill.name} onClick={() => props.onLayBeforeCast?.(skill.name)}>
+          {LAY_BEFORE_CAST_LABEL}
+        </Button>
+      )}
       {chosen.length === 0 ? null : (
         <ManyChoice
           {...props}
@@ -436,6 +446,8 @@ export interface AgentSkillsProps extends RowActions {
   narrow: boolean;
   /** Writes many settings at one level in one write of its file. */
   onWriteMany(level: LayerLevel, writes: { key: string; value: JsonValue }[]): Promise<unknown>;
+  /** Lays a skill before everyone who plays, leads, settles, tells or reads people at `level`. */
+  onLayBeforeCast?(level: LayerLevel, skill: string): Promise<unknown>;
   onRule(name: string | null): void;
 }
 
@@ -463,6 +475,19 @@ export function AgentSkills(props: AgentSkillsProps) {
       (error: unknown) => setMany({ busy: false, said: null, problem: errorWords(error) }),
     );
   };
+  const { onLayBeforeCast: layHandler, ...viewProps } = props;
+  const onLayBeforeCast =
+    layHandler === undefined
+      ? undefined
+      : (skill: string): void => {
+          if (many.busy) return;
+          const where: LayerLevel = props.chat === null ? "global" : level;
+          setMany({ busy: true, said: null, problem: null });
+          layHandler(where, skill).then(
+            () => setMany({ busy: false, said: `Laid ${skill} before everyone who plays, leads, settles, tells or reads people (${SET_AT_WORDS[where]}).`, problem: null }),
+            (error: unknown) => setMany({ busy: false, said: null, problem: errorWords(error) }),
+          );
+        };
   return (
     <Section id="skills" title="Skills">
       {props.problem === null ? null : (
@@ -473,7 +498,7 @@ export function AgentSkills(props: AgentSkillsProps) {
       {props.reply === null ? (
         props.loading ? <p class="lre-muted rpe-line">Reading the skills…</p> : null
       ) : (
-        <SkillsView {...props} reply={props.reply} level={level} onLevel={setLevel} agent={agent} onAgent={setAgent} chosen={chosen} onChoose={onChoose} many={many} onMany={onMany} />
+        <SkillsView {...viewProps} reply={props.reply} level={level} onLevel={setLevel} agent={agent} onAgent={setAgent} chosen={chosen} onChoose={onChoose} many={many} onMany={onMany} {...(onLayBeforeCast === undefined ? {} : { onLayBeforeCast })} />
       )}
     </Section>
   );

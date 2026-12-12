@@ -1,0 +1,25 @@
+# Rights for the Keeper (`4.01.md`, sections 2.5 and 2.6; inherits baseline from `_all/permissions.yml`).
+
+sessions:
+  # Lane head reaches `turn-reads` to inspect any turn's work.
+  read: "yes"
+
+records:
+  # Keeper owns the story's record and writes cast records for upkeep and for those with no session.
+  story: "yes"
+  cast: "yes"
+
+for:
+  # Keeper's helpers and maintenance jobs do not inspect other sessions' work.
+  table:
+    sessions:
+      read: "no"
+  scene-end:
+    sessions:
+      read: "no"
+  chapter:
+    sessions:
+      read: "no"
+  known:
+    sessions:
+      read: "no"

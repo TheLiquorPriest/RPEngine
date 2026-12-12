@@ -17,7 +17,7 @@ afterEach(async () => {
 const TOOLS = ["file_switch", "file_pin", "file_preview", "agent_stack", "files_apply", "suggestions_list", "suggestion_answer"];
 
 async function bed(): Promise<TurnBed> {
-  const b = await openTurnBed({ answers: [] });
+  const b = await openTurnBed({ answers: [], allRules: true });
   beds.push(b);
   await playsWorld(b, inventedWorld());
   return b;
@@ -34,22 +34,22 @@ test("a talk of a chat and a talk of no chat each find every standing tool in th
 test("a file's name is switched off for this chat or for every chat, and on again, with no file changed", async () => {
   const b = await bed();
   const offer = await talkOffer(b, TALK_OF_CHAT);
-  const shipped = join(b.app.paths.files, "defaults", ".rules", "consent.md");
+  const shipped = join(b.app.paths.files, "defaults", ".rules", "owed.md");
   const before = readFileSync(shipped, "utf8");
-  const off = await offer.call("file_switch", { path: "@shipped/.rules/consent.md", off: true, level: "chat" });
+  const off = await offer.call("file_switch", { path: "@shipped/.rules/owed.md", off: true, level: "chat" });
   expect(off?.error).toBeUndefined();
-  expect(linesOf(off)[0]).toBe("@shipped/.rules/consent.md is switched off for this chat. No file was changed.");
+  expect(linesOf(off)[0]).toBe("@shipped/.rules/owed.md is switched off for this chat. No file was changed.");
   expect(dataOf(off)[0]).toMatchObject({ level: "chat", off: true, file: { off: true } });
   const listed = await offer.call("files_list", { folder: "@shipped/.rules", level: "chat" });
-  expect((dataOf(listed)[0] as { items: { name: string; off?: boolean }[] }).items.find((i) => i.name === "consent.md")).toMatchObject({ off: true });
-  const on = await offer.call("file_switch", { path: "@shipped/.rules/consent.md", off: false, level: "chat" });
+  expect((dataOf(listed)[0] as { items: { name: string; off?: boolean }[] }).items.find((i) => i.name === "owed.md")).toMatchObject({ off: true });
+  const on = await offer.call("file_switch", { path: "@shipped/.rules/owed.md", off: false, level: "chat" });
   expect(dataOf(on)[0]).toMatchObject({ off: false, file: { off: false } });
-  const every = await offer.call("file_switch", { path: "@shipped/.rules/consent.md", off: true, level: "global" });
+  const every = await offer.call("file_switch", { path: "@shipped/.rules/owed.md", off: true, level: "global" });
   expect(linesOf(every)[0]).toContain("for every chat");
-  expect(readFileSync(b.app.paths.globalConfig, "utf8")).toContain("rules/consent");
+  expect(readFileSync(b.app.paths.globalConfig, "utf8")).toContain("rules/owed");
   expect(readFileSync(shipped, "utf8")).toBe(before);
   // The character's level has no list of switched-off names: the service says so, and nothing is written.
-  const none = await offer.call("file_switch", { path: "@shipped/.rules/consent.md", off: true, level: "character" });
+  const none = await offer.call("file_switch", { path: "@shipped/.rules/owed.md", off: true, level: "character" });
   expect(none?.error).toBeDefined();
   expect(linesOf(none)[0]).toContain("`level` is one of global, chat.");
 });
@@ -78,7 +78,7 @@ test("a file is pinned for an agent and shows in its stack's handed files, a tal
   expect(linesOf(gone)[0]).toContain("no longer pinned");
   const after = await offer.call("agent_stack", { agent: "gm" });
   expect((dataOf(after)[0] as { handed: { from: string }[] }).handed.some((h) => h.from === "pin")).toBe(false);
-});
+}, 20_000);
 
 test("a prompt part is previewed as typed and nothing is written, and Apply now says there is no session to remake", async () => {
   const b = await bed();
@@ -94,7 +94,7 @@ test("a prompt part is previewed as typed and nothing is written, and Apply now 
   expect(dataOf(await offer.call("file_open", { path }))[0]).toEqual(dataOf(saved)[0] as never);
   expect(existsSync(join(b.app.paths.files, ".prompts", "briefing.md"))).toBe(false);
   // Not a part: said in the service's words.
-  const wrong = await offer.call("file_preview", { path: "@shipped/.agents/gm.md" });
+  const wrong = await offer.call("file_preview", { path: "@shipped/.agents/gm/system-prompt.md" });
   expect(wrong?.error).toBeDefined();
 
   const applied = await offer.call("files_apply");
@@ -115,7 +115,7 @@ test("the agents' suggestions are listed, accepted (edited, as the user's own at
     return filed.id;
   };
   const head = "---\nname: gm\ndescription: Rules the scene.\n---\n";
-  const gm = await file("@shipped/.agents/gm.md", `${head}Keep every roll in the open.\n`, "The players asked for it.");
+  const gm = await file("@shipped/.agents/gm/system-prompt.md", "Keep every roll in the open.\n", "The players asked for it.");
   const tone = await file("WRITING.md", "Short sentences.\n", "The replies run long.");
 
   for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
@@ -124,17 +124,17 @@ test("the agents' suggestions are listed, accepted (edited, as the user's own at
     expect(linesOf(listed)[0]).toBe("2 suggestions, newest first, all open.");
     const rows = (dataOf(listed)[0] as { suggestions: { id: number; path: string; reason: string; state: string; changes: unknown[]; levels: string[] }[] }).suggestions;
     expect(rows.map((r) => r.id)).toEqual([tone, gm]);
-    expect(rows[1]).toMatchObject({ path: "@shipped/.agents/gm.md", reason: "The players asked for it.", state: "open" });
+    expect(rows[1]).toMatchObject({ path: "@shipped/.agents/gm/system-prompt.md", reason: "The players asked for it.", state: "open" });
     expect(rows[1]?.levels).toContain("global");
     expect(rows[1]?.changes.length).toBeGreaterThan(0);
   }
 
   const offer = await talkOffer(b, TALK_OF_CHAT);
-  const accepted = await offer.call("suggestion_answer", { id: gm, answer: "accept", text: `${head}Keep every roll in the open, always.\n`, level: "global" });
+  const accepted = await offer.call("suggestion_answer", { id: gm, answer: "accept", text: "Keep every roll in the open, always.\n", level: "global" });
   expect(accepted?.error).toBeUndefined();
   expect(linesOf(accepted)[0]).toContain("with the text you gave in place of the agent's");
-  expect(readFileSync(join(b.app.paths.files, ".agents", "gm.md"), "utf8")).toBe(`${head}Keep every roll in the open, always.\n`);
-  expect(readFileSync(join(b.app.paths.files, "defaults", ".agents", "gm.md"), "utf8")).not.toContain("Keep every roll in the open");
+  expect(readFileSync(join(b.app.paths.files, ".agents", "gm", "system-prompt.md"), "utf8")).toBe("Keep every roll in the open, always.\n");
+  expect(readFileSync(join(b.app.paths.files, "defaults", ".agents", "gm", "system-prompt.md"), "utf8")).not.toContain("Keep every roll in the open");
   expect(dataOf(accepted)[0]).toMatchObject({ suggestion: { id: gm, state: "accepted" } });
 
   const dismissed = await offer.call("suggestion_answer", { id: tone, answer: "dismiss" });

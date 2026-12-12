@@ -252,6 +252,48 @@ ALTER TABLE tree_size ADD COLUMN windows INTEGER NOT NULL DEFAULT 0;
 UPDATE tree_size SET checked = 0;
 `,
   },
+  {
+    version: 17,
+    name: "per-agent carry record, comparison report, and binary turn write versions",
+    // `note_version`: `before_b64` / `text_b64` mark non-UTF8 binary file writes recorded against a turn (4.50).
+    // `tree_carried`: per-agent config keys carried into agent/profile folders, keyed by level and scope folder (`""` global, `<character>`, `<character>/<chat>`).
+    // `tree_carry_run`: scopes on which the install carry has already run, so post-carry edits to config files are flagged rather than overwritten.
+    // `tree_carry_report`: differences found by the harness comparison (`DefinitionsApi.compareAll`) at install, surfaced on the Agents page and the first message after update.
+    sql: `
+ALTER TABLE note_version ADD COLUMN before_b64 INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE note_version ADD COLUMN text_b64 INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE tree_carried (
+  user TEXT NOT NULL,
+  level TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  key_json TEXT NOT NULL,
+  value_json TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (user, level, scope_key, key_json)
+);
+CREATE INDEX tree_carried_scope ON tree_carried (user, level, scope_key);
+CREATE TABLE tree_carry_run (
+  user TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (user, scope_key)
+);
+CREATE TABLE tree_carry_report (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user TEXT NOT NULL,
+  chat TEXT,
+  at INTEGER NOT NULL,
+  compared INTEGER NOT NULL,
+  agent TEXT NOT NULL,
+  scenario TEXT NOT NULL,
+  key TEXT NOT NULL,
+  before_json TEXT NOT NULL,
+  now_json TEXT NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX tree_carry_report_user ON tree_carry_report (user, chat, seen);
+`,
+  },
 ];
 
 /** The tree's tables, under its one name among the migration areas: the application and the command line open them by this. */

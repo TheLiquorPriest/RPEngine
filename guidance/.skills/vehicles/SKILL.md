@@ -18,8 +18,12 @@ A vehicle that moves takes everyone and everything aboard with it. Move the vehi
 
 1. Find the way and how long it takes: the world's places are joined by paths, each with its travel mode and time. Search for the route tool with `tool_search` ("route").
 2. Drive it. The action `drive` (`vehicle`, `to`; `who` is the driver), carried out with the `world_apply` operation `act`, is the journey as the engine plays it: the vehicle arrives with everyone aboard, and the answer gives the minutes the way takes. `vehicles_drive` (found with `tool_search`) records the same journey when you name the driver and the riders yourself or know the fuel left, the miles and the hours. Either way, do not also `move` the vehicle or anyone aboard.
-3. Pass the time the journey took (the skill `time` says what to do with what that brings due). Neither the action nor the tool passes it.
-4. If the journey was the scene (a chase, a breakdown, a talk on the road), the vehicle is the place: put people in their seats and keep the road outside as where it is.
+3. The time the journey took is passed by the GM with the clock, or counted by a referee in its table's own time (the skill `time` says what to do with what that brings due). Neither the action nor the tool passes it.
+4. If the journey was the scene (a chase, a breakdown, a talk on the road), the vehicle's inside is the room it is played in: stage it (`stage`, with `vehicle`), with people in their seats. Where the vehicle stops along the way, it stands at a spot on that way (the skill `places-and-maps`).
+
+## Reading one
+
+A read of a vehicle answers in tiers (`tier`): first what it is, where it is, who drives it and whether it runs; then its details; then its full specifications and its service history. Ask for the tier the moment needs. Its tires, its fluids and its service records are fields of their own, so that what was done to it and when is kept and not retold.
 
 ## Where it is left
 
@@ -31,7 +35,7 @@ Lending the keys is permission to use, not a change of owner. Taking it without 
 
 ## Getting one
 
-A vehicle is bought like anything costly: one `pay` operation that names it as the goods, so that the money and the vehicle change hands together. A vehicle nothing recorded goes by is `spawn`ed first, with its source, earlier in the same call. The world lists its classes of vehicle and what each costs (`vehicles_classes`, found with `tool_search`); look before you name a price. Its make, colour and plate are part of what it is: give them when it is made, from the story where the story said.
+A vehicle is bought like anything costly: one `pay` operation that names it as the goods, so that the money and the vehicle change hands together. A vehicle nothing recorded goes by is `spawn`ed first, earlier in the same call, saying where it comes from. The world lists its classes of vehicle and what each costs (`vehicles_classes`, found with `tool_search`); look before you name a price. Its make, color and plate are part of what it is: give them when it is made, from the story where the story said.
 
 ## Harm
 

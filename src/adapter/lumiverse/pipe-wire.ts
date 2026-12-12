@@ -136,6 +136,7 @@ export interface PipeRequest {
   path: string;
   headers: Record<string, string>;
   body?: string;
+  binary?: boolean;
 }
 
 export interface PipeResponse {
@@ -143,6 +144,7 @@ export interface PipeResponse {
   status: number;
   headers: Record<string, string>;
   body: string;
+  encoding?: "base64";
 }
 
 /**
@@ -272,7 +274,9 @@ export function readToPage(v: unknown): ToPage | null {
     }
     case "response": {
       const headers = headersOf(v.headers);
-      return str(v.id) && count(v.status) && headers !== null && typeof v.body === "string" ? { rpe: "response", id: v.id, status: v.status, headers, body: v.body } : null;
+      if (!str(v.id) || !count(v.status) || headers === null || typeof v.body !== "string") return null;
+      if (v.encoding !== undefined && v.encoding !== "base64") return null;
+      return { rpe: "response", id: v.id, status: v.status, headers, body: v.body, ...(v.encoding === "base64" ? { encoding: "base64" } : {}) };
     }
     case "unreached":
       return str(v.id) && str(v.error) ? { rpe: "unreached", id: v.id, error: v.error } : null;
@@ -305,7 +309,8 @@ export function readFromPage(v: unknown): FromPage | null {
     case "request": {
       const headers = headersOf(v.headers);
       if (!str(v.id) || !str(v.method) || !str(v.path) || headers === null || (v.body !== undefined && typeof v.body !== "string")) return null;
-      return { rpe: "request", id: v.id, method: v.method.toUpperCase(), path: v.path, headers, ...(typeof v.body === "string" ? { body: v.body } : {}) };
+      if (v.binary !== undefined && typeof v.binary !== "boolean") return null;
+      return { rpe: "request", id: v.id, method: v.method.toUpperCase(), path: v.path, headers, ...(typeof v.body === "string" ? { body: v.body } : {}), ...(v.binary === true ? { binary: true } : {}) };
     }
     case "follow":
     case "unfollow":

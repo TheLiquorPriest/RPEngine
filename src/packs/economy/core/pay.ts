@@ -601,6 +601,9 @@ export interface TxnMeta {
   unpaid?: number;
   /** A payment the story made (DESIGN §9.5): Pay another way and its chip find it by this. */
   story?: boolean;
+  /** Payer who paid from outside accounts because the world keeps no accounts for them yet (4.74). */
+  outside_payer?: EntityId;
+  outside_cents?: number;
   at?: number;
 }
 
@@ -635,6 +638,8 @@ export function txn(lines: readonly PostingLine[], meta: TxnMeta): LedgerEvent {
   if (meta.named) data.named = meta.named;
   if (meta.unpaid !== undefined) data.unpaid = meta.unpaid;
   if (meta.story) data.story = true;
+  if (meta.outside_payer) data.outside_payer = meta.outside_payer;
+  if (meta.outside_cents !== undefined) data.outside_cents = meta.outside_cents;
   if (meta.at !== undefined) data.at = meta.at;
   return { type: FINANCE_EVENTS.txn, data };
 }
@@ -878,7 +883,7 @@ function chargeGiven(hooks: FinanceHooks, ctx: ReadContext, payer: EntityId, raw
   ]);
   const outside = opts.counterparty === undefined ? undefined : own(ctx.state.entities, opts.counterparty) ? opts.counterparty : opts.counterparty.replace(/_/g, " ");
   const counterparty = opts.payee ?? outside;
-  const meta: TxnMeta = { memo, kind: opts.kind ?? "payment", ...(opts.category ? { category: opts.category } : {}), ...(counterparty ? { counterparty } : {}), payer, ...(picked?.card ? { card: picked.card } : {}), story: true, ...(opts.at !== undefined ? { at: opts.at } : {}) };
+  const meta: TxnMeta = { memo, kind: opts.kind ?? "payment", ...(opts.category ? { category: opts.category } : {}), ...(counterparty ? { counterparty } : {}), payer, ...(picked?.card ? { card: picked.card } : {}), story: true, ...(!ledger ? { outside_payer: payer, outside_cents: cents } : {}), ...(opts.at !== undefined ? { at: opts.at } : {}) };
   const owed = traitsOf(ctx, dest.account)?.liability === true ? [{ type: FINANCE_EVENTS.cardPaid, data: { account: dest.account, cents } }] : [];
   const paid = asUnit([{ type: "post", lines, memo }, ...band, ...dest.extra, txn(lines, meta), ...owed]);
   if (opts.terms !== undefined) {

@@ -369,10 +369,47 @@ CREATE TABLE turn_read (
 ALTER TABLE change ADD COLUMN reality TEXT;
 `,
   },
+  {
+    version: 19,
+    name: "named trials stored beside what a turn staged",
+    // `trial` (`trials.ts`, patch 4.01 §8.3, task 4.65): a named working copy of a turn's staged state taken when opened, kept beside
+    // `change` so it survives an RPE restart with its seed, ordered calls, changes and draws. Keyed by autoincrement `id` so multiple
+    // trials with the same name across drop/reopen keep their ledger history and draws; scoped to `(user, turn)` so a swipe leaves it
+    // off the path and a continue's join moves it with the turn.
+    sql: `
+CREATE TABLE trial (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  name TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  who TEXT NOT NULL,
+  status TEXT NOT NULL,
+  seed TEXT NOT NULL,
+  base_upto INTEGER NOT NULL,
+  open_state TEXT NOT NULL,
+  base_state TEXT NOT NULL,
+  at_clock INTEGER,
+  at_label TEXT,
+  beat TEXT,
+  purpose TEXT,
+  is_table INTEGER NOT NULL DEFAULT 0,
+  calls TEXT NOT NULL DEFAULT '[]',
+  changes TEXT NOT NULL DEFAULT '[]',
+  draws TEXT NOT NULL DEFAULT '[]',
+  kept_until INTEGER,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX trial_turn ON trial (user, turn, name, status);
+CREATE INDEX trial_chat ON trial (user, chat, turn);
+`,
+  },
 ];
 
 /** The tables the store reads and writes, all made by its migrations. */
-export const STORE_TABLES: readonly string[] = ["chat", "message_link", "session", "turn", "path_node", "change", "snapshot", "fold_mark", "world_part", "job", "snapshot_part", "reply_reason", "turn_read"];
+export const STORE_TABLES: readonly string[] = ["chat", "message_link", "session", "turn", "path_node", "change", "snapshot", "fold_mark", "world_part", "job", "snapshot_part", "reply_reason", "turn_read", "trial"];
 
 /**
  * Tables that keep something worked out from the state at a path node, by their `user` and `node` columns (a turn's notes, a reply's

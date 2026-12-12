@@ -50,6 +50,7 @@ export const family: AssistantFamily = {
     {
       name: "places_list",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { turn: TEXT, after: TEXT, limit: WHOLE },
       required: [],
@@ -67,6 +68,7 @@ export const family: AssistantFamily = {
     {
       name: "place_read",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { place: TEXT, turn: TEXT, at: TEXT, offset: WHOLE },
       required: ["place"],

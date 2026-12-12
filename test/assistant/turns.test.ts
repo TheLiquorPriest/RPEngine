@@ -60,9 +60,13 @@ test("a talk of a chat and a talk of no chat each find the five tools in the tur
   const b = await bed();
   for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
     const offer = await talkOffer(b, scope);
-    for (const name of ["turns_list", "turn_read", "turn_usage", "turn_change_undo", "usage_read"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turns" });
+    for (const name of ["turns_list", "turn_read"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turn-reads" });
+    for (const name of ["turn_usage", "turn_change_undo", "usage_read"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turns" });
   }
-  expect((await talkOffer(b, { user: USER, chat: CHAT, session: "turn-session" })).names).not.toContain("turn_read");
+  const companyOffer = await talkOffer(b, { user: USER, chat: CHAT, session: "turn-session" });
+  expect(companyOffer.names).toContain("turn_read");
+  expect(companyOffer.family("turn_read")).toBe("turn-reads");
+  for (const name of ["turn_usage", "turn_change_undo", "usage_read"]) expect(companyOffer.names).not.toContain(name);
 });
 
 test("turns_list and turn_read give what the Turns page's routes give: the turns newest first a page at a time, and one turn whole with its folder", async () => {
@@ -120,7 +124,8 @@ test("turn_usage and usage_read give where the tokens went and what a span spent
   expect(held(used)).toEqual({ chat: CHAT, usage: route.body as never });
   const agents = route.body.agents.length;
   expect(linesOf(used)).toEqual([`Turn ${second}: ${agents} ${agents === 1 ? "agent" : "agents"} made ${route.body.spent.calls} model calls, and its runs started ${route.body.jobs.length} ${route.body.jobs.length === 1 ? "job" : "jobs"}. The figures are tokens, never money.`]);
-  expect(JSON.stringify(held(used))).not.toMatch(/"(cost|price|money|dollars?)"/i);
+  // Unpriced scripted calls carry null cost total (structured cost shape from RPH).
+  expect((route.body.spent as { cost?: { total: number | null } }).cost?.total ?? null).toBeNull();
 
   // A span: the newest turns; the chat's; a stretch of time. As the page's route reads each, from either kind of talk.
   const some = await page<{ turns: number | null; total: { calls: number } }>(b, "/api/v1/usage?turns=5");
@@ -179,7 +184,8 @@ test("turn_file_read reads a file of a turn's folder as the page does, in pieces
   const b = await bed();
   const turn = await play(b, "I light the lamp.");
   const offer = await talkOffer(b, TALK_OF_CHAT);
-  for (const name of ["turn_file_read", "turn_request_read", "usage_read_in"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turns" });
+  expect({ name: "turn_file_read", family: offer.family("turn_file_read") }).toEqual({ name: "turn_file_read", family: "turn-reads" });
+  for (const name of ["turn_request_read", "usage_read_in"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turns" });
 
   const record = await page<{ runs: { requests: { file: string }[] }[] }>(b, `/api/v1/chats/${CHAT}/turns/${turn}`);
   const file = record.body.runs[0]?.requests[0]?.file ?? "";

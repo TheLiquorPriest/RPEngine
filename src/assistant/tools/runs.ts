@@ -11,6 +11,7 @@ import { oneOf, TEXT, WHOLE, YES_NO } from "../../iface/kit";
 import { JoinedTurnError } from "../../store";
 import { liveOps } from "../../turn/live-routes";
 import { reviewOps } from "../../turn/review";
+import { shouldHideFigures, stripFigures } from "../figures";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
 import { plain } from "../plain";
 import { refusing } from "../refused";
@@ -61,7 +62,10 @@ export const family: AssistantFamily = {
   tools: [
     {
       name: "runs_list",
+      family: "turn-reads",
       tier: "read",
+      replay: "safe",
+      right: "sessions.read",
       properties: { chat: TEXT },
       required: [],
       example: {},
@@ -76,7 +80,10 @@ export const family: AssistantFamily = {
         const reply = call.reply();
         if (runs.length === 0 && questions.length === 0) return reply.line("runs_none");
         const held = runs.filter((r) => r.held).length;
-        return reply.line("runs_listed", { n: runs.length, one: runs.length === 1, held, anyHeld: held > 0, waiting: questions.length, oneQuestion: questions.length === 1 }).data({ runs: plain(runs), questions: plain(questions) });
+        const hide = await shouldHideFigures(call);
+        const runsData = hide ? stripFigures(plain(runs)) : plain(runs);
+        const questionsData = hide ? stripFigures(plain(questions)) : plain(questions);
+        return reply.line("runs_listed", { n: runs.length, one: runs.length === 1, held, anyHeld: held > 0, waiting: questions.length, oneQuestion: questions.length === 1 }).data({ runs: runsData, questions: questionsData });
       },
     },
     {
@@ -112,7 +119,7 @@ export const family: AssistantFamily = {
           const turn = text(args.turn);
           const resume = args.resume === true;
           const live = liveOps(call.deps.turns());
-          const done = resume ? live.resume(call.scope.user, chat, turn) : live.pause(call.scope.user, chat, turn);
+          const done = resume ? await live.resume(call.scope.user, chat, turn) : await live.pause(call.scope.user, chat, turn);
           if (!done.done) return call.reply().line(resume ? "run_not_held" : "run_not_going", { turn }).data({ chat, turn, done: false }).fail();
           return receipt(call.reply().line(resume ? "run_resumed" : "run_paused", { turn }).data({ chat, turn, done: true }), { changed: [`turn:${turn}`], changes: [] });
         });
@@ -176,6 +183,7 @@ export const family: AssistantFamily = {
     {
       name: "turn_halted",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { turn: TEXT },
       required: [],

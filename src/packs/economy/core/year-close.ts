@@ -31,11 +31,11 @@ import type { EffectContext, EventTypeDef, ReadContext, Rejection, SlotInfo } fr
 import { isGone, kindIs } from "../../../engine/scope";
 import { COMPANY_KIND } from "../../../engine/selector";
 import type { WorldState } from "../../../engine/state";
-import { instantIn } from "./assets";
 import { addToBooks, monthOf, monthsBetween, operatingAccount, totalsOf } from "./books";
 import { donationsGiven, foundationTerms } from "./exempt";
 import { moneyLevel } from "./model";
 import type { FinanceApi, FinanceRegistry, FlowPosting } from "./module";
+import type { CycleTask } from "./cycle";
 import { basisRecord, gainsIn, recordIncome, setBasisRecord } from "./records";
 
 export const YEAR_CLOSE = "economy.year_close";
@@ -393,39 +393,55 @@ function worthKeeping(ctx: ReadContext, business: EntityId, rec: CorporateYear):
   return penaltyTaxesOn(ctx) || rec.nol > 0 || rec.capLoss > 0 || rec.gifts.length > 0 || lastClosed(ctx.state, business, Number.POSITIVE_INFINITY) !== null;
 }
 
-/** On each month's first at midnight, every foundation's mark for the month just ended; on 1 January, the year's closes. */
-function closeStep(api: FinanceApi, deps: YearCloseDeps, ctx: ReadContext, slot: SlotInfo): LedgerEvent[] {
-  const at = instantIn(ctx, slot, 0);
-  if (!at || at.date.day !== 1) return [];
-  const { year: y, month: m } = at.date;
-  const ended = m === 1 ? { year: y - 1, month: 12 } : { year: y, month: m - 1 };
-  const out: LedgerEvent[] = [];
-  const foundations = foundationIds(ctx);
-  const marks = new Map<EntityId, number>();
-  for (const id of foundations) {
-    const cents = Math.max(0, Math.round(api.netWorth(ctx, id)));
-    marks.set(id, cents);
-    out.push({ type: FOUNDATION_MARK, data: { org: id, month: monthKey(ended.year, ended.month), cents } });
-  }
-  if (m !== 1) return out;
-  const year = y - 1;
-  for (const id of foundations) {
-    const rec = foundationYear(api, ctx, id, year, marks.get(id));
-    if (rec) out.push({ type: YEAR_CLOSE, data: { party: id, year, record: rec } });
-  }
+/** On each month's first at midnight (`at` in `(slot.start, slot.end]`), every foundation's mark for the month just ended; on 1 January, the year's closes, scheduled at midnight before any 1st-of-month interest or bills. */
+function yearCloseTasks(api: FinanceApi, deps: YearCloseDeps, ctx: ReadContext, slot: SlotInfo): CycleTask[] {
   const cal = calendarOf(ctx.world);
-  const yearStart = clockAt(cal, dayIndexOf(cal, year, 1, 1), 0);
-  for (const id of Object.keys(ctx.state.entities).sort()) {
-    const e = own(ctx.state.entities, id);
-    if (!e || !kindIs(ctx.registry, ctx.world, e.kind, COMPANY_KIND) || foundationTerms(ctx, id) !== null || !api.feature(ctx, id, "business_tax")) continue;
-    // A company wound up before the year began closes none; one wound up during it closes the months it traded.
-    const gone = dissolvedOn(ctx.state, id);
-    if (gone !== null && gone < monthKey(year, 1)) continue;
-    if (!deps.corporation(ctx, id, at.at - 1) && !deps.corporation(ctx, id, yearStart)) continue;
-    const rec = deps.corporateYear(ctx, id, year);
-    if (rec && worthKeeping(ctx, id, rec)) out.push({ type: YEAR_CLOSE, data: { party: id, year, record: rec as unknown as JsonObject } });
+  const tasks: CycleTask[] = [];
+  for (let d = dateAt(cal, slot.start).dayIndex; d <= dateAt(cal, slot.end).dayIndex; d++) {
+    const at = clockAt(cal, d, 0);
+    if (at <= slot.start || at > slot.end) continue;
+    const date = dateAt(cal, at);
+    if (date.day !== 1) continue;
+    const { year: y, month: m } = date;
+    tasks.push({
+      at,
+      rank: 0,
+      key: `year_close:${y}-${m}`,
+      run: (r) => {
+        const cur = r.ctx;
+        if (cur.levelOf(cur.world.pov, "money") < 3 && Object.keys(cur.state.entities).every((id) => cur.levelOf(id, "money") < 3)) return;
+        const ended = m === 1 ? { year: y - 1, month: 12 } : { year: y, month: m - 1 };
+        const out: LedgerEvent[] = [];
+        const foundations = foundationIds(cur);
+        const marks = new Map<EntityId, number>();
+        for (const id of foundations) {
+          const cents = Math.max(0, Math.round(api.netWorth(cur, id)));
+          marks.set(id, cents);
+          out.push({ type: FOUNDATION_MARK, data: { org: id, month: monthKey(ended.year, ended.month), cents, at } });
+        }
+        if (m === 1) {
+          const year = y - 1;
+          for (const id of foundations) {
+            const rec = foundationYear(api, cur, id, year, marks.get(id));
+            if (rec) out.push({ type: YEAR_CLOSE, data: { party: id, year, record: rec, at } });
+          }
+          const yearStart = clockAt(cal, dayIndexOf(cal, year, 1, 1), 0);
+          for (const id of Object.keys(cur.state.entities).sort()) {
+            const e = own(cur.state.entities, id);
+            if (!e || !kindIs(cur.registry, cur.world, e.kind, COMPANY_KIND) || foundationTerms(cur, id) !== null || !api.feature(cur, id, "business_tax")) continue;
+            // A company wound up before the year began closes none; one wound up during it closes the months it traded.
+            const gone = dissolvedOn(cur.state, id);
+            if (gone !== null && gone < monthKey(year, 1)) continue;
+            if (!deps.corporation(cur, id, at - 1) && !deps.corporation(cur, id, yearStart)) continue;
+            const rec = deps.corporateYear(cur, id, year);
+            if (rec && worthKeeping(cur, id, rec)) out.push({ type: YEAR_CLOSE, data: { party: id, year, record: rec as unknown as JsonObject, at } });
+          }
+        }
+        if (out.length > 0) r.emit(out);
+      },
+    });
   }
-  return out;
+  return tasks;
 }
 
 /** The yearly schedule of a return paid in `month` on the 15th, rolled to the next business day. */
@@ -476,7 +492,7 @@ function consentEvents(api: FinanceApi, deps: YearCloseDeps, ctx: EffectContext,
 export function registerYearClose(r: FinanceRegistry, deps: YearCloseDeps): void {
   const { api, core } = r;
   for (const ev of [YEAR_CLOSE_EVENT, FOUNDATION_MARK_EVENT, DIVIDEND_RECEIVED_EVENT, CONSENT_DIVIDEND_EVENT, PENALTY_TAX_EVENT, FOUNDATION_TAX_EVENT]) core.event(ev);
-  core.process({ id: "economy.year_close", domain: "money", minLevel: 3, standing: true, step: (slot, ctx) => closeStep(api, deps, ctx, slot) });
+  r.tasks((slot, ctx) => yearCloseTasks(api, deps, ctx, slot));
   r.flows({
     id: "year_close",
     flows: (ctx) => {

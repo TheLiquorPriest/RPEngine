@@ -5,6 +5,7 @@
 // quest's paths) is applied and reported.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import { isRecord, safeKey } from "../shared/json";
 import type { LedgerEvent } from "../shared/ledger";
 import { formatMoney, type StageDef } from "../shared/world";
@@ -20,7 +21,10 @@ import { fieldDef, formulaFigure, GONE_FIELD, isGone, placeOfEntity, scopeEnv } 
 import { applyItemOp } from "../engine/thing-ops";
 import { isThing, possessorOf } from "../engine/things";
 import { chatDraftOf, draftEvent } from "../engine/world-draft";
-import { accountsOf, balance, classOf, external, hasLedger, holdersOf, statusOf, traitsOf } from "../packs/economy/core/model";
+import { ROLE_RIGHTS } from "../shared/finance";
+import { kindIs } from "../engine/scope";
+import { journalOf } from "../packs/economy/core/journal";
+import { accountsOf, balance, classOf, external, hasLedger, holdersOf, openerOf, ownersOf, statusOf, traitsOf } from "../packs/economy/core/model";
 import { asUnit, cashAccount, isParty, type PayMethod, payeeSide, posting, waysOf, wayFor } from "../packs/economy/core/pay";
 import { LIGHT_FIELD } from "../packs/space/core/light";
 import { axesOf } from "../packs/relationships/core/index";
@@ -225,7 +229,44 @@ const pay: OpDef = {
       if (bad) return { line: "not_applicable", fields: { n: o.n, op: o.op, code: bad.code } };
     }
     if (w.events.length === before) o.reply.report("money_untracked", { n: o.n, op: o.op, payer: named(o.reading, payer.id) });
-    else paidLines(o, payer.id, cents, before);
+    else {
+      // Line 1 of a payment's answer: which account was drawn on and whose it is (4.74), with the move call when it belongs to another party.
+      const postLines = w.events.slice(before).flatMap((e) => (e.type === "post" ? e.lines : []));
+      const drawn = postLines.filter((l) => l.amount < 0 && own(w.state.entities, l.account)?.kind === "account").sort((a, b) => a.amount - b.amount)[0];
+      if (drawn !== undefined) {
+        const latest = journalOf(w.state, drawn.account).at(-1);
+        const accOwners = ownersOf(w.state, drawn.account);
+        const primaryOwner = accOwners.find((x) => ROLE_RIGHTS[x.role].worth)?.party ?? openerOf(w.state, drawn.account) ?? holdersOf(w.state, drawn.account)[0];
+        const payerOwns = accOwners.some((x) => x.party === payer.id && ROLE_RIGHTS[x.role].worth) || primaryOwner === payer.id;
+        const ownAccount = accountsOf(w.ctx, payer.id, "spend").find((id) => id !== drawn.account && ownersOf(w.state, id).some((x) => x.party === payer.id && ROLE_RIGHTS[x.role].worth));
+        const moveCall: JsonObject = {
+          op: "money_move",
+          posting: latest?.id ?? "",
+          to: ownAccount ?? payer.id,
+          why: `charge belongs on ${o.reading.nameOf(payer.id)}'s account`,
+        };
+        o.reply.line("paid_from", {
+          n: o.n,
+          op: o.op,
+          account: named(o.reading, drawn.account),
+          whose: primaryOwner !== undefined ? named(o.reading, primaryOwner) : named(o.reading, drawn.account),
+          ...(payerOwns ? {} : { other: true, payer: named(o.reading, payer.id), move: JSON.stringify(moveCall) }),
+        });
+        o.after(
+          () => ({
+            account: drawn.account,
+            ...(latest !== undefined ? { posting: latest.id } : {}),
+            ...(primaryOwner !== undefined ? { whose: primaryOwner } : {}),
+            other: !payerOwns,
+            ...(payerOwns ? {} : { move: moveCall }),
+          }),
+          () => ({}),
+        );
+      } else if (!hasLedger(w.ctx, payer.id)) {
+        o.after(() => ({ outside: true, fill_in_detail: { who: payer.id, aspect: "money" } }), () => ({}));
+      }
+      paidLines(o, payer.id, cents, before);
+    }
     const money = (c: number): string => formatMoney(c, o.reading.doc.currency);
     if (account !== undefined && owing !== undefined && cents > owing) o.reply.report("paid_past_owed", { n: o.n, op: o.op, account: named(o.reading, account), amount: money(cents), owed: money(owing), past: money(cents - owing) });
     if (fixed !== undefined && picked === null) o.reply.report("way_not_held", { n: o.n, op: o.op, payer: named(o.reading, payer.id), way: fixed });
@@ -236,8 +277,20 @@ const pay: OpDef = {
       const found = goodsNamed(o, goods);
       const held = payee === undefined ? [] : found.filter((id) => possessorOf(w.ctx, id) === payee);
       const sold = found.length === 1 ? found[0] : held.length === 1 ? held[0] : undefined;
-      if (sold === undefined) o.reply.report("goods_words", { n: o.n, op: o.op, goods, ...(found.length > 1 ? { several: textOf(found.map((id) => named(o.reading, id))) } : {}) });
-      else {
+      if (sold === undefined) {
+        if (found.length === 0) {
+          const makeCall: JsonObject = {
+            op: "spawn",
+            name: goods,
+            at: payer.id,
+            owner: payer.id,
+            ...(typeof o.args.qty === "number" && o.args.qty > 1 ? { qty: o.args.qty } : {}),
+          };
+          o.reply.report("goods_words_make", { n: o.n, op: o.op, goods, make: JSON.stringify(makeCall) });
+        } else {
+          o.reply.report("goods_words", { n: o.n, op: o.op, goods, several: textOf(found.map((id) => named(o.reading, id))) });
+        }
+      } else {
         const failed = handOver(o, sold, payer.id, payee);
         if (failed) return failed;
       }
@@ -297,6 +350,8 @@ function setField(o: OpContext, entity: string, key: string, value: JsonValue | 
   const e = own(w.state.entities, entity);
   if (!e) return refusedAs(o, { code: "missing_entity", reason: say("why_no_entity_who", { who: entity }) }, "at", "entity");
   if (!safeKey(key) || key === GONE_FIELD) return notAs(o, "key", key, "key");
+  // Vehicle field renamed colour -> color (4.74): accept legacy `colour` as an alias writing `color`.
+  if (key === "colour" && kindIs(reg, w.ctx.world, e.kind, "vehicle")) key = "color";
   const def = fieldDef(reg, w.ctx.world, e.kind, key);
   if (key === "cash") {
     // Cash is a sum, set to one or moved by one; a number sent as text is that number.
@@ -466,7 +521,7 @@ const fact: OpDef = {
   lane: "engine",
   lanes: ["engine", "story"],
   needs: ["about", "key", "value"],
-  takes: ["about", "key", "value", "replaces", "part", "beat"],
+  takes: ["about", "key", "value", "replaces", "part", "beat", "near"],
   example: { op: "fact", about: "wren", key: "coin", value: "spent most of what she had", precision: "vague", source: { from: "prose", message: "m-0019" } },
   run(o) {
     const about = find(o, "about", "point");
@@ -524,8 +579,9 @@ function writeQuest(o: OpContext, op: QuestOp, value: JsonObject): void {
 function refsOf(o: OpContext, field: string, want: Want): string[] | Unread | undefined {
   const given = o.args[field];
   if (given === undefined || given === null) return undefined;
+  const list = readList(given) ?? [given];
   const refs: string[] = [];
-  for (const name of Array.isArray(given) ? given : [given]) {
+  for (const name of list) {
     const r = find(o, field, want, false, name);
     if (isUnread(r)) return r;
     refs.push(r.ref);
@@ -547,9 +603,10 @@ function threadArg(o: OpContext): string | Unread | undefined {
 function stageList(o: OpContext): { stage: string; label?: string; condition?: string; after?: string | null; drop?: true }[] | Unread | undefined {
   const given = o.args.stages;
   if (given === undefined || given === null) return undefined;
-  if (!Array.isArray(given)) return notAs(o, "stages", given, "list");
+  const list = readList(given);
+  if (list === undefined) return notAs(o, "stages", given, "list");
   const out: { stage: string; label?: string; condition?: string; after?: string | null; drop?: true }[] = [];
-  for (const s of given) {
+  for (const s of list) {
     const id = isRecord(s) ? (typeof s.stage === "string" ? s.stage : typeof s.id === "string" ? s.id : "") : "";
     if (!isRecord(s) || id.trim() === "") return notAs(o, "stages", s ?? null, "stage");
     out.push({
@@ -569,7 +626,8 @@ function shownArg(o: OpContext): "all" | "none" | string[] | null | Unread | und
   if (given === undefined) return o.args.reveal === true ? "all" : undefined;
   if (given === "all" || given === "none") return given;
   if (given === "default" || given === null) return null;
-  if (Array.isArray(given) && given.every((s) => typeof s === "string" && s.trim() !== "")) return given.map((s) => String(s).trim());
+  const list = readList(given);
+  if (list !== undefined && list.every((s) => typeof s === "string" && s.trim() !== "")) return list.map((s) => String(s).trim());
   return notAs(o, "show", given, "stage_list");
 }
 
@@ -707,7 +765,7 @@ const quest: OpDef = {
   name: "quest",
   lane: "engine",
   needs: ["quest"],
-  takes: ["quest", "open", "stage", "outcome", "why", "reveal", "show", "close", "objective", "matters", "stakes", "rewards", "thread", "stages", "who", "where", "things", "unbind"],
+  takes: ["quest", "open", "stage", "outcome", "why", "reveal", "show", "close", "objective", "matters", "stakes", "rewards", "thread", "stages", "who", "where", "things", "unbind", "near"],
   example: { op: "quest", quest: "errand", stage: "done", outcome: "met", why: "The letter reached the warden's hand.", reveal: true, source: { from: "prose", message: "m-0020" } },
   run(o) {
     const said = textArg(o.args, "quest") ?? "";
@@ -759,8 +817,8 @@ const horizon: OpDef = {
   provenance: false,
   example: { op: "horizon", list: ["common_room", { at: "market_square", depth: 1 }, "odile"] },
   run(o) {
-    const given = o.args.list;
-    if (!Array.isArray(given)) return notAs(o, "list", given ?? null, "list");
+    const given = readList(o.args.list);
+    if (given === undefined) return notAs(o, "list", o.args.list ?? null, "list");
     const entries: { at: string; depth: number | "full" }[] = [];
     for (const item of given) {
       // An entry is a name or words, or { at, depth }: how deep the world state shows it (a whole number from 0, or "full"; none given is "full").

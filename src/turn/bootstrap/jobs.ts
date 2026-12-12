@@ -307,9 +307,16 @@ export class BootstrapJobs {
    */
   async view(scope: Scope, agent: AgentRef, ref: string): Promise<string | null> {
     if (ref === BOOTSTRAP_FACTS) return JSON.stringify(await this.facts(scope.user, scope.chat));
-    if (ref !== BOOTSTRAP_JOB || agent.job === undefined) return null;
-    const kept = keptOf(await this.#deps.turns().env.store.get(scope, keyOf(scope.chat))).find((k) => k.job === agent.job);
-    const ask = kept ?? this.#asking.get(`${scope.user}\u0000${scope.chat}`);
+    if (ref !== BOOTSTRAP_JOB) return null;
+    const all = keptOf(await this.#deps.turns().env.store.get(scope, keyOf(scope.chat)));
+    let kept = agent.job !== undefined ? all.find((k) => k.job === agent.job) : undefined;
+    if (kept === undefined && agent.job === undefined) {
+      const pending = this.#asking.get(`${scope.user}\u0000${scope.chat}`);
+      if (pending !== undefined) return JSON.stringify({ ...(pending.relive !== null ? { relive: pending.relive } : {}), tokenLimit: pending.tokenLimit });
+      const active = (await this.#deps.turns().harness.jobs.list({ user: scope.user, chat: scope.chat })).jobs.find((j) => UNDER_WAY[j.state] === true && all.some((k) => k.job === j.id));
+      kept = active === undefined ? undefined : all.find((k) => k.job === active.id);
+    }
+    const ask = kept ?? (agent.job !== undefined ? this.#asking.get(`${scope.user}\u0000${scope.chat}`) : undefined);
     return ask === undefined ? null : JSON.stringify({ ...(ask.relive !== null ? { relive: ask.relive } : {}), tokenLimit: ask.tokenLimit });
   }
 

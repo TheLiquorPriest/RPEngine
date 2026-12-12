@@ -11,15 +11,16 @@ import { say } from "../../../shared/lines";
 import { isRecord, type JsonObject, type JsonValue } from "../../../shared/json";
 import type { EntityId } from "../../../shared/ids";
 import type { PackEvent } from "../../../shared/ledger";
-import { ACCOUNT_STATUSES, DELINQUENCY_STAGES, FINANCE_EVENTS, isCredit, type AccountStatus, type CreditEntry, type CycleState, type DelinquencyStage, type FlowRunState, type JournalEntry } from "../../../shared/finance";
+import { ACCOUNT_STATUSES, DELINQUENCY_STAGES, FINANCE_EVENTS, isCredit, ROLE_RIGHTS, type AccountStatus, type CreditEntry, type CycleState, type DelinquencyStage, type FlowRunState, type JournalEntry, type MoneyOrder } from "../../../shared/finance";
 import { formatMoney } from "../../../shared/world";
 import { calendarOf, dateAt } from "../../../engine/calendar";
 import { EXTERNAL_ACCOUNT_PREFIX } from "../../../engine/events";
 import { bumping, unlisting } from "../../../engine/engine-pack";
 import { mutableSlice, newestOf, numOf, objOf, own, sliceOf, sliceRecord, strOf } from "../../../engine/pack-kit";
 import type { EventTypeDef, ReadContext, Rejection } from "../../../engine/registry";
+import { isGone } from "../../../engine/scope";
 import type { WorldState } from "../../../engine/state";
-import { availableOf, balance, classOf, holdersOf } from "./model";
+import { availableOf, balance, classOf, hasLedger, holdersOf, openerOf, ownersOf } from "./model";
 
 /** Journal lines kept per account, notes per party, months of totals per account, credit entries and scores per person. */
 export const JOURNAL_CAP = 40;
@@ -51,6 +52,102 @@ export function monthKey(ctx: Pick<ReadContext, "world">, at: number): string {
 export function journalOf(state: Readonly<WorldState>, account: EntityId): JournalEntry[] {
   const raw = own(objOf(sliceOf(state, "economy").journal), account);
   return Array.isArray(raw) ? raw.map((x) => objOf(x) as unknown as JournalEntry) : [];
+}
+
+/** Every journal entry across every account in the world, with the account it sits on. */
+export function allPostings(state: Readonly<WorldState>): { account: EntityId; entry: JournalEntry }[] {
+  const journal = objOf(sliceOf(state, "economy").journal);
+  const out: { account: EntityId; entry: JournalEntry }[] = [];
+  for (const [account, raw] of Object.entries(journal)) {
+    if (!Array.isArray(raw)) continue;
+    for (const item of raw) {
+      const entry = objOf(item) as unknown as JournalEntry;
+      if (typeof entry.id === "string" && entry.id !== "") out.push({ account, entry });
+    }
+  }
+  return out;
+}
+
+/** Finds a journal posting by id across all accounts; null when none has that id. */
+export function findPosting(state: Readonly<WorldState>, id: string): { account: EntityId; entry: JournalEntry } | null {
+  for (const hit of allPostings(state)) if (hit.entry.id === id) return hit;
+  return null;
+}
+
+/** Parses one stored order record from the economy slice. */
+function readOrder(id: string, raw: JsonValue | undefined): MoneyOrder | null {
+  const o = objOf(raw);
+  if (strOf(o.who) === "" || strOf(o.what) === "" || typeof o.due !== "number") return null;
+  return {
+    id,
+    who: strOf(o.who),
+    what: strOf(o.what),
+    qty: Math.max(1, Math.round(numOf(o.qty, 1))),
+    from: strOf(o.from),
+    due: o.due,
+    cents: Math.round(numOf(o.cents)),
+    paid: o.paid === true,
+    placedAt: numOf(o.placedAt),
+    ...(typeof o.receivedAt === "number" ? { receivedAt: o.receivedAt } : {}),
+    ...(typeof o.at === "string" && o.at !== "" ? { at: o.at } : {}),
+    ...(typeof o.thing === "string" && o.thing !== "" ? { thing: o.thing } : {}),
+  };
+}
+
+/** One stored order by id; null when none exists. */
+export function orderOf(state: Readonly<WorldState>, id: string): MoneyOrder | null {
+  return readOrder(id, own(objOf(sliceOf(state, "economy").orders), id));
+}
+
+/** Every stored order, earliest due first. */
+export function ordersOf(state: Readonly<WorldState>): MoneyOrder[] {
+  const raw = objOf(sliceOf(state, "economy").orders);
+  const out: MoneyOrder[] = [];
+  for (const [id, v] of Object.entries(raw)) {
+    const o = readOrder(id, v);
+    if (o !== null) out.push(o);
+  }
+  return out.sort((a, b) => a.due - b.due || a.id.localeCompare(b.id));
+}
+
+/** Open (unreceived) orders, earliest due first. */
+export function openOrdersOf(state: Readonly<WorldState>): MoneyOrder[] {
+  return ordersOf(state).filter((o) => o.receivedAt === undefined);
+}
+
+/** Parties who paid from outside accounts because the world keeps no accounts for them yet (needing `fill_in_detail`). */
+export function outsidePayersOf(ctx: Pick<ReadContext, "world" | "state">): { party: EntityId; at: number; cents: number; memo: string }[] {
+  const raw = objOf(sliceOf(ctx.state, "economy").outside_payers);
+  const out: { party: EntityId; at: number; cents: number; memo: string }[] = [];
+  for (const [party, v] of Object.entries(raw)) {
+    if (!own(ctx.state.entities, party) || isGone(ctx.state, party) || hasLedger(ctx, party)) continue;
+    const o = objOf(v);
+    out.push({ party, at: numOf(o.at), cents: Math.round(numOf(o.cents)), memo: strOf(o.memo) });
+  }
+  return out.sort((a, b) => a.at - b.at || a.party.localeCompare(b.party));
+}
+
+/** Charges drawn on an account whose owner is another party (the payer is not an owner/joint holder of that account). */
+export function wrongAccountChargesOf(ctx: Pick<ReadContext, "world" | "state">): { id: string; account: EntityId; owner: EntityId | null; payer: EntityId; at: number; cents: number; memo: string }[] {
+  const out: { id: string; account: EntityId; owner: EntityId | null; payer: EntityId; at: number; cents: number; memo: string }[] = [];
+  for (const { account, entry } of allPostings(ctx.state)) {
+    if (entry.cents >= 0 || typeof entry.payer !== "string" || entry.payer === "") continue;
+    const owners = ownersOf(ctx.state, account);
+    const ownsIt = owners.some((o) => o.party === entry.payer && ROLE_RIGHTS[o.role].worth);
+    if (ownsIt) continue;
+    const owner = owners.find((o) => ROLE_RIGHTS[o.role].worth)?.party ?? openerOf(ctx.state, account);
+    if (owner === entry.payer) continue;
+    out.push({ id: entry.id, account, owner, payer: entry.payer, at: entry.at, cents: entry.cents, memo: entry.memo });
+  }
+  return out.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+}
+
+/** What the Clerk's start and Check the books flag on the books: wrong-account charges and outside payers needing `fill_in_detail`. */
+export function bookFindingsOf(ctx: Pick<ReadContext, "world" | "state">) {
+  return {
+    wrongAccountCharges: wrongAccountChargesOf(ctx),
+    outsidePayers: outsidePayersOf(ctx),
+  };
 }
 
 export function cycleOf(state: Readonly<WorldState>, account: EntityId): CycleState | null {
@@ -159,6 +256,7 @@ function fileLine(state: WorldState, ctx: ReadContext, account: EntityId, amount
   for (const k of ["kind", "category", "card", "flow"] as const) if (typeof data[k] === "string" && data[k] !== "") entry[k] = data[k];
   // Who made it for the organization it was made as (`by`, `as`: ORG-SPEC §3.6), on that organization's own lines; a recorded posting names neither.
   if (typeof data.by === "string" && data.by !== "" && typeof data.as === "string" && holdersOf(state, account).includes(data.as)) entry.by = data.by;
+  if (amount < 0 && typeof data.payer === "string" && data.payer !== "") entry.payer = data.payer;
   if (other !== "") entry.counterparty = other;
   if (status === "pending" && typeof data.settles === "number") entry.settles = data.settles;
   journal[account] = pushCapped(journal[account], entry, JOURNAL_CAP);
@@ -235,6 +333,51 @@ export const EVENTS: EventTypeDef<PackEvent>[] = [
     type: FINANCE_EVENTS.txn,
     validate: () => null,
     apply: (e, state, ctx) => {
+      if (isRecord(e.data.move)) {
+        const mv = e.data.move;
+        const moveId = strOf(mv.id);
+        const fromAcc = strOf(mv.from);
+        const toAcc = strOf(mv.to);
+        if (moveId !== "" && fromAcc !== "" && toAcc !== "" && own(state.entities, fromAcc) && own(state.entities, toAcc)) {
+          const journal = sliceRecord(state, "economy", "journal");
+          const fromList = Array.isArray(journal[fromAcc]) ? journal[fromAcc].map((x) => objOf(x)) : [];
+          const idx = fromList.findIndex((x) => strOf(x.id) === moveId);
+          if (idx >= 0) {
+            const orig = fromList[idx] as JsonObject;
+            fromList.splice(idx, 1);
+            journal[fromAcc] = fromList;
+            const cents = Math.round(numOf(orig.cents));
+            const origAt = numOf(orig.at, state.clock);
+            const movedEntry: JsonObject = {
+              ...orig,
+              account: toAcc,
+              moved: { from: fromAcc, at: state.clock, ...(strOf(mv.why) !== "" ? { why: strOf(mv.why) } : {}) },
+            };
+            const toList = Array.isArray(journal[toAcc]) ? journal[toAcc].map((x) => objOf(x)) : [];
+            toList.push(movedEntry);
+            toList.sort((a, b) => numOf(a.at) - numOf(b.at));
+            journal[toAcc] = toList.slice(-JOURNAL_CAP);
+
+            const totals = sliceRecord(state, "economy", "totals");
+            const key = monthKey(ctx, origAt);
+            const category = strOf(orig.category) || "other";
+            const bumpMonth = (acc: EntityId, delta: number) => {
+              const months = objOf(totals[acc]);
+              const month = objOf(months[key]);
+              const cell = objOf(month[category]);
+              month[category] = { in: Math.max(0, numOf(cell.in) + (cents > 0 ? delta * cents : 0)), out: Math.max(0, numOf(cell.out) + (cents < 0 ? delta * -cents : 0)) };
+              months[key] = month;
+              for (const old of Object.keys(months).sort().slice(0, -MONTHS_KEPT)) delete months[old];
+              totals[acc] = months;
+            };
+            bumpMonth(fromAcc, -1);
+            bumpMonth(toAcc, 1);
+            accrue(state, fromAcc, -cents, state.clock, null);
+            accrue(state, toAcc, cents, state.clock, null);
+            return;
+          }
+        }
+      }
       const lines = Array.isArray(e.data.lines) ? e.data.lines.map((l) => objOf(l)) : [];
       const at = typeof e.data.at === "number" ? e.data.at : state.clock;
       const s = mutableSlice(state, "economy");
@@ -258,6 +401,10 @@ export const EVENTS: EventTypeDef<PackEvent>[] = [
         // What a credit account's line was: a purchase earns rewards, a cash advance its own interest.
         const use = !isCreditAccount(ctx, account) ? null : e.data.kind === "purchase" ? "purchase" : e.data.category === "cash_advance" && e.data.kind !== "fee" && amount < 0 ? "advance" : null;
         accrue(state, account, amount, at, use);
+      }
+      if (typeof e.data.outside_payer === "string" && e.data.outside_payer !== "" && own(state.entities, e.data.outside_payer)) {
+        const outPayers = sliceRecord(state, "economy", "outside_payers");
+        outPayers[e.data.outside_payer] = { at, cents: Math.abs(Math.round(numOf(e.data.outside_cents))), memo: strOf(e.data.memo) };
       }
       mutableSlice(state, "economy").seq = seq;
     },
@@ -485,10 +632,14 @@ export const EVENTS: EventTypeDef<PackEvent>[] = [
     },
     apply: (e, state) => {
       const opened = sliceRecord(state, "economy", "opened");
+      const outPayers = sliceRecord(state, "economy", "outside_payers");
       for (const a of Array.isArray(e.data.accounts) ? e.data.accounts : []) {
         if (typeof a !== "string") continue;
         if (e.data.close === true) delete opened[a];
-        else opened[a] = true;
+        else {
+          opened[a] = true;
+          for (const h of holdersOf(state, a)) delete outPayers[h];
+        }
       }
     },
     describe: (e) => say(e.data.close === true ? "money_accounts_closed" : "money_accounts_opened"),
@@ -521,4 +672,41 @@ export const EVENTS: EventTypeDef<PackEvent>[] = [
   },
   // A decline recorded by an older build: it moves nothing.
   { type: FINANCE_EVENTS.decline, validate: () => null, apply: () => undefined, describe: (e) => say("money_declined", { memo: str(e, "memo"), reason: str(e, "reason") }) },
+  {
+    // An order placed for goods to arrive later, or received when it arrives (4.74).
+    type: FINANCE_EVENTS.order,
+    validate: (e, ctx) => {
+      const id = str(e, "id");
+      if (id === "") return reject("bad_event", "An order needs an id.");
+      if (str(e, "action") === "receive") return orderOf(ctx.state, id) !== null ? null : reject("missing_order", `No order ${id}.`);
+      return own(ctx.state.entities, str(e, "who")) && str(e, "what") !== "" && typeof e.data.due === "number" && numOf(e.data.cents, -1) >= 0 ? null : reject("bad_event", "An order needs who, what, due and amount.");
+    },
+    apply: (e, state) => {
+      const orders = sliceRecord(state, "economy", "orders");
+      const id = str(e, "id");
+      if (str(e, "action") === "receive") {
+        const cur = objOf(orders[id]);
+        if (Object.keys(cur).length === 0) return;
+        orders[id] = {
+          ...cur,
+          paid: true,
+          receivedAt: typeof e.data.receivedAt === "number" ? e.data.receivedAt : state.clock,
+          ...(typeof e.data.at === "string" && e.data.at !== "" ? { at: e.data.at } : {}),
+          ...(typeof e.data.thing === "string" && e.data.thing !== "" ? { thing: e.data.thing } : {}),
+        };
+        return;
+      }
+      orders[id] = {
+        who: str(e, "who"),
+        what: str(e, "what"),
+        qty: Math.max(1, Math.round(numOf(e.data.qty, 1))),
+        from: str(e, "from"),
+        due: numOf(e.data.due),
+        cents: Math.round(numOf(e.data.cents)),
+        paid: e.data.paid === true,
+        placedAt: typeof e.data.placedAt === "number" ? e.data.placedAt : state.clock,
+      };
+    },
+    describe: (e) => (str(e, "action") === "receive" ? `Order received: ${str(e, "what") || str(e, "id")}` : `Order placed: ${str(e, "what") || str(e, "id")}`),
+  },
 ];

@@ -221,11 +221,142 @@ export function ownRegionOf(ctx: Pick<ReadContext, "world" | "state">, place: Pl
   return null;
 }
 
-/** The weather a place has of its own, else that of the nearest place above it that has its own: a climate state's id; null when none up the line says any. */
-export function placeWeatherAt(ctx: Pick<ReadContext, "world">, place: PlaceId | null): string | null {
+export interface WeatherPatternStage {
+  state: string;
+  temp?: number;
+  minutes?: number;
+  until?: string;
+  untilClock?: number;
+}
+
+export interface WeatherPattern {
+  start: number;
+  by?: string;
+  turn?: number;
+  stages: WeatherPatternStage[];
+}
+
+export interface PatternActive {
+  active: true;
+  index: number;
+  stageNumber: number;
+  total: number;
+  stage: WeatherPatternStage;
+  start: number;
+  end: number;
+  leftMinutes: number | null;
+  next: WeatherPatternStage | null;
+}
+
+export interface PatternInactive {
+  active: false;
+  ended: boolean;
+}
+
+export type PatternEval = PatternActive | PatternInactive;
+
+/** Parses a stored `weather_pattern` field value; null when absent or unreadable. */
+export function parseWeatherPattern(raw: JsonValue | undefined): WeatherPattern | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const start = raw.start;
+  const stagesRaw = raw.stages;
+  if (typeof start !== "number" || !Number.isFinite(start) || !Array.isArray(stagesRaw) || stagesRaw.length === 0) return null;
+  const stages: WeatherPatternStage[] = [];
+  for (const s of stagesRaw) {
+    if (typeof s !== "object" || s === null || Array.isArray(s)) continue;
+    const state = typeof s.state === "string" ? s.state.trim() : "";
+    if (state === "") continue;
+    stages.push({
+      state,
+      ...(typeof s.temp === "number" && Number.isFinite(s.temp) ? { temp: s.temp } : {}),
+      ...(typeof s.minutes === "number" && Number.isFinite(s.minutes) && s.minutes > 0 ? { minutes: s.minutes } : {}),
+      ...(typeof s.until === "string" && s.until.trim() !== "" ? { until: s.until.trim() } : {}),
+      ...(typeof s.untilClock === "number" && Number.isFinite(s.untilClock) ? { untilClock: s.untilClock } : {}),
+    });
+  }
+  if (stages.length === 0) return null;
+  return {
+    start,
+    ...(typeof raw.by === "string" && raw.by.trim() !== "" ? { by: raw.by.trim() } : {}),
+    ...(typeof raw.turn === "number" && Number.isFinite(raw.turn) ? { turn: raw.turn } : {}),
+    stages,
+  };
+}
+
+/** Whether an `until` string looks like a boolean engine expression rather than natural-language prose words. */
+function isExprCondition(until: string): boolean {
+  return /[=<>!().&|]/.test(until);
+}
+
+/** Evaluates a weather pattern at `clock`, advancing deterministically through timed stages. */
+export function evaluateWeatherPattern(pattern: WeatherPattern, clock: number, ctx?: Pick<ReadContext, "registry" | "world" | "state">): PatternEval {
+  if (clock < pattern.start) return { active: false, ended: false };
+  let cursor = pattern.start;
+  for (let i = 0; i < pattern.stages.length; i++) {
+    const stage = pattern.stages[i] as WeatherPatternStage;
+    let stageEnd: number;
+    if (typeof stage.minutes === "number" && stage.minutes > 0) {
+      stageEnd = cursor + Math.round(stage.minutes);
+    } else if (typeof stage.untilClock === "number" && Number.isFinite(stage.untilClock)) {
+      stageEnd = Math.max(cursor, stage.untilClock);
+    } else if (typeof stage.until === "string" && stage.until !== "") {
+      const done = ctx !== undefined && isExprCondition(stage.until) && truthy(evalExpr(stage.until, scopeEnv({ reg: ctx.registry, ctx: ctx as ReadContext, bindings: {} }), false));
+      stageEnd = done ? cursor : Number.POSITIVE_INFINITY;
+    } else {
+      stageEnd = Number.POSITIVE_INFINITY;
+    }
+    if (clock < stageEnd) {
+      return {
+        active: true,
+        index: i,
+        stageNumber: i + 1,
+        total: pattern.stages.length,
+        stage,
+        start: cursor,
+        end: stageEnd,
+        leftMinutes: Number.isFinite(stageEnd) ? Math.max(0, Math.round(stageEnd - clock)) : null,
+        next: pattern.stages[i + 1] ?? null,
+      };
+    }
+    cursor = stageEnd;
+  }
+  return { active: false, ended: true };
+}
+
+/** The finite end clock of a pattern, or null if any stage holds open-endedly. */
+function patternEndClock(pattern: WeatherPattern): number | null {
+  let cursor = pattern.start;
+  for (const stage of pattern.stages) {
+    if (typeof stage.minutes === "number" && stage.minutes > 0) cursor += Math.round(stage.minutes);
+    else if (typeof stage.untilClock === "number" && Number.isFinite(stage.untilClock)) cursor = Math.max(cursor, stage.untilClock);
+    else return null;
+  }
+  return cursor;
+}
+
+/** The weather pattern kept on a place itself (or an ancestor place), if any. */
+export function placePatternAt(ctx: Pick<ReadContext, "world">, place: PlaceId | null): { place: PlaceId; pattern: WeatherPattern } | null {
   let cur = place ?? undefined;
   for (let guard = 0; cur && guard < 32; guard++) {
     const def = own(ctx.world.places, cur);
+    const parsed = parseWeatherPattern(def?.fields.weather_pattern);
+    if (parsed !== null) return { place: cur, pattern: parsed };
+    cur = def?.parent;
+  }
+  return null;
+}
+
+/** The weather a place has of its own, else that of the nearest place above it that has its own: a climate state's id; null when none up the line says any. */
+export function placeWeatherAt(ctx: Pick<ReadContext, "world"> & Partial<Pick<ReadContext, "state" | "registry">>, place: PlaceId | null, clock?: number): string | null {
+  let cur = place ?? undefined;
+  for (let guard = 0; cur && guard < 32; guard++) {
+    const def = own(ctx.world.places, cur);
+    const pat = parseWeatherPattern(def?.fields.weather_pattern);
+    if (pat !== null && (clock !== undefined || ctx.state !== undefined)) {
+      const at = clock ?? ctx.state!.clock;
+      const ev = evaluateWeatherPattern(pat, at, ctx.registry && ctx.state ? { registry: ctx.registry, world: ctx.world, state: ctx.state } : undefined);
+      if (ev.active) return ev.stage.state;
+    }
     const said = def?.fields.weather;
     if (typeof said === "string" && said !== "") return said;
     cur = def?.parent;
@@ -253,13 +384,46 @@ export function calmStateOf(ctx: Pick<ReadContext, "world" | "state">, region: E
   return Object.entries(season?.weights ?? {}).filter(([id]) => calm.includes(id)).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0]?.[0] ?? calm[0];
 }
 
+/** Active weather reading for a region entity at `clock`, evaluating any held multi-stage pattern first. */
+export function regionWeatherAt(
+  ctx: Pick<ReadContext, "world" | "state" | "registry">,
+  region: EntityId,
+  clock = ctx.state.clock,
+): { state: string; tempC: number | null; pattern: { data: WeatherPattern; reading: PatternActive } | null; legacyHold: { untilClock: number | null; until: string } | null } {
+  const e = own(ctx.state.entities, region);
+  const rawState = strOf(e?.fields.weather, "clear");
+  const rawTemp = typeof e?.fields.temp_c === "number" ? e.fields.temp_c : null;
+  const pat = parseWeatherPattern(e?.fields.weather_pattern);
+  if (pat !== null) {
+    const ev = evaluateWeatherPattern(pat, clock, ctx);
+    if (ev.active) {
+      return {
+        state: ev.stage.state,
+        tempC: ev.stage.temp ?? rawTemp,
+        pattern: { data: pat, reading: ev },
+        legacyHold: null,
+      };
+    }
+  }
+  const holdUntil = strOf(e?.fields.weather_hold_until);
+  const holdClock = numOf(e?.fields.weather_hold, -Infinity);
+  const condEnded = holdUntil !== "" && isExprCondition(holdUntil) && truthy(evalExpr(holdUntil, scopeEnv({ reg: ctx.registry, ctx: ctx as ReadContext, bindings: {} }), false));
+  const legacyHeld = !condEnded && (holdClock > clock || holdUntil !== "");
+  return {
+    state: rawState,
+    tempC: rawTemp,
+    pattern: null,
+    legacyHold: legacyHeld ? { untilClock: holdClock > clock ? holdClock : null, until: holdUntil } : null,
+  };
+}
+
 /** The current climate state over a place: its own weather's, else the nearest place above it that has its own, else its region's, with its effects; null when there is none. */
 export function stateAt(ctx: ReadContext, place: PlaceId | null): ClimateState | null {
   return passMemo([ctx.state, ctx.state.entities, ctx.world], `weather.state\u0000${place ?? "\u0001"}`, () => {
     const region = regionOf(ctx, place);
     const placed = placeWeatherAt(ctx, place);
     if (!region && placed === null) return null;
-    const id = placed ?? strOf(own(ctx.state.entities, region ?? "")?.fields.weather);
+    const id = placed ?? (region ? regionWeatherAt(ctx, region).state : "");
     return (region ? climateOf(ctx, region) : (CLIMATES.temperate as Climate)).states.find((s) => s.id === id) ?? null;
   });
 }
@@ -274,8 +438,11 @@ export function buildWeatherView(ctx: ReadContext): WeatherView {
   const name = e?.name ?? (placed !== null ? (own(ctx.world.places, here ?? "")?.name ?? null) : null);
   if (level <= 1 || (!e && placed === null)) return { level, label: level === 0 ? "" : mood(season), region: name, season, sky: null, tempC: null, closed: [] };
   const st = stateAt(ctx, here);
-  const sky = placed ?? strOf(e?.fields.weather, "clear");
-  const heat = e?.fields.temp_c;
+  const regRead = region ? regionWeatherAt(ctx, region) : null;
+  const placePat = placed !== null ? placePatternAt(ctx, here) : null;
+  const placeActive = placePat !== null ? evaluateWeatherPattern(placePat.pattern, ctx.state.clock, ctx) : null;
+  const sky = placed ?? regRead?.state ?? "clear";
+  const heat = placeActive?.active && placeActive.stage.temp !== undefined ? placeActive.stage.temp : (regRead?.tempC ?? e?.fields.temp_c);
   const raw = level >= 3 && typeof heat === "number" ? heat : null;
   const temp = raw === null ? null : Math.round(raw);
   const word = st?.label ?? sky;
@@ -289,6 +456,7 @@ function stepRegions(slot: { start: number }, ctx: ReadContext, rng: (entity: En
   const cal = calendarOf(ctx.world);
   const month = dateAt(cal, slot.start).month;
   const part = dayPartAt(cal, slot.start).id;
+  const now = Math.max(slot.start, ctx.state.clock);
   for (const id of Object.keys(ctx.state.entities).sort()) {
     const e = own(ctx.state.entities, id);
     if (!e || !kindIs(ctx.registry, ctx.world, e.kind, "region")) continue;
@@ -298,14 +466,37 @@ function stepRegions(slot: { start: number }, ctx: ReadContext, rng: (entity: En
     const season = climateSeason(climate, month);
     if (!season) continue;
     const cur = strOf(e.fields.weather, "clear");
+    // A held weather pattern with stages never gets drawn over by the world's own step: it advances through its stages
+    // deterministically and yields back to the climate only after its course ends.
+    const pat = parseWeatherPattern(e.fields.weather_pattern);
+    if (pat !== null) {
+      const ev = evaluateWeatherPattern(pat, now, ctx);
+      if (ev.active) {
+        if (ev.stage.state !== cur) out.push({ type: "set", entity: id, field: "weather", value: ev.stage.state });
+        if (ev.stage.temp !== undefined && ev.stage.temp !== numOf(e.fields.temp_c, NaN)) {
+          out.push({ type: "set", entity: id, field: "temp_c", value: ev.stage.temp });
+        }
+        const st = climate.states.find((s) => s.id === ev.stage.state);
+        if (level >= 4 && ev.stage.state !== cur && st && st.closes.length > 0) out.push(...signalOf("weather", "weather_closes", { state: st.label, place: e.name, closes: st.closes.join(", ") }));
+        continue;
+      }
+      if (ev.ended) {
+        out.push(
+          { type: "set", entity: id, field: "weather_pattern", value: null },
+          { type: "set", entity: id, field: "weather_hold", value: 0 },
+          { type: "set", entity: id, field: "weather_hold_until", value: "" },
+        );
+      }
+    }
     // A scripted state holds until its time passes or its `until` condition comes true (then the climate takes over).
     const until = strOf(e.fields.weather_hold_until);
-    const ends = until !== "" && truthy(evalExpr(until, scopeEnv({ reg: ctx.registry, ctx, bindings: {} }), false));
+    const ends = until !== "" && isExprCondition(until) && truthy(evalExpr(until, scopeEnv({ reg: ctx.registry, ctx, bindings: {} }), false));
     if (ends) out.push({ type: "set", entity: id, field: "weather_hold_until", value: "" }, { type: "set", entity: id, field: "weather_hold", value: 0 });
-    const held = !ends && (numOf(e.fields.weather_hold, -Infinity) > slot.start || until !== "");
+    const held = pat === null && !ends && (numOf(e.fields.weather_hold, -Infinity) > now || until !== "");
+    if (held) continue;
     const keep = g.next() < climate.persist && (own(season.weights, cur) ?? 0) > 0;
     const options = Object.entries(season.weights).map(([value, weight]) => ({ value, weight }));
-    const next = held || keep || options.length === 0 ? cur : g.weighted(options);
+    const next = keep || options.length === 0 ? cur : g.weighted(options);
     if (next !== cur) out.push({ type: "set", entity: id, field: "weather", value: next });
     if (level >= 3) {
       const [lo, hi] = season.temp;
@@ -326,11 +517,23 @@ function reject(code: string, reason: string): Rejection {
 }
 
 /** A place's own weather written (a state, or none to take it off), as the chat's own draft of the place carries it, the way `set` writes a place's value. */
-function placeWeather(ctx: Pick<ReadContext, "world" | "state">, place: PlaceId, state: string): LedgerEvent {
+function placeWeather(
+  ctx: Pick<ReadContext, "world" | "state">,
+  place: PlaceId,
+  state: string,
+  extra?: { temp?: number; pattern?: WeatherPattern | null },
+): LedgerEvent {
   const def = own(ctx.world.places, place);
   const fields: JsonObject = { ...(def?.fields ?? {}) };
-  if (state === "") delete fields.weather;
-  else fields.weather = state;
+  if (state === "") {
+    delete fields.weather;
+    delete fields.weather_pattern;
+  } else {
+    fields.weather = state;
+    if (extra?.temp !== undefined) fields.temp_c = extra.temp;
+    if (extra?.pattern === null) delete fields.weather_pattern;
+    else if (extra?.pattern !== undefined) fields.weather_pattern = extra.pattern as unknown as JsonValue;
+  }
   return draftEvent(baseWorld(ctx.world), chatDraftOf(ctx.state), { collection: "places", id: place, value: { ...(def as unknown as JsonObject), fields } });
 }
 
@@ -347,7 +550,7 @@ export const weatherPack: PackDef = {
       const placed = placeWeatherAt(ctx, place);
       if (placed !== null) return placed;
       const region = regionOf(ctx, place);
-      return region ? strOf(own(ctx.state.entities, region)?.fields.weather) || null : null;
+      return region ? regionWeatherAt(ctx, region).state || null : null;
     });
     r.query("weather.travel_factor", (ctx, place, mode) => (ctx.levelOf(ctx.world.pov, "weather") < 4 ? 1 : (own(stateAt(ctx, place)?.travel ?? {}, mode) ?? 1)));
     r.query("weather.closed_modes", (ctx, place) => (ctx.levelOf(ctx.world.pov, "weather") < 4 ? [] : (stateAt(ctx, place)?.closes ?? [])));
@@ -364,34 +567,84 @@ export const weatherPack: PackDef = {
       if (ctx.levelOf(ctx.world.pov, "weather") < 2) return null;
       const region = regionOf(ctx, placeOfEntity(ctx.state, ctx.world.pov));
       if (!region) return null;
-      return { entity: region, field: "weather", type: "text", value: strOf(own(ctx.state.entities, region)?.fields.weather, "clear"), options: climateOf(ctx, region).states.map((s) => ({ value: s.id, label: s.label })) };
+      return { entity: region, field: "weather", type: "text", value: regionWeatherAt(ctx, region).state, options: climateOf(ctx, region).states.map((s) => ({ value: s.id, label: s.label })) };
     });
     r.formula("weather", (ctx, place) => {
       const at = typeof place === "string" && place !== "" ? place : placeOfEntity(ctx.state, ctx.world.pov);
       const placed = placeWeatherAt(ctx, at);
       if (placed !== null) return placed;
       const region = regionOf(ctx, at);
-      return region ? strOf(own(ctx.state.entities, region)?.fields.weather, "clear") : "";
+      return region ? regionWeatherAt(ctx, region).state : "";
     });
     r.formula("season", (ctx) => seasonAt(ctx));
 
     // Scripted weather (template `set_weather`): the region (an entity, or one a place says is its own) takes the
-    // state, held for `minutes` and/or `until` a condition (an Expr) comes true. A place with no region of its own
-    // keeps the weather itself, as its own value; any state the call names is kept as named.
+    // state (or a multi-stage pattern), held for `minutes` and/or `until` a time or condition. A place with no region
+    // of its own keeps the weather itself, as its own value; any state the call names is kept as named.
     r.effect({
       type: "weather.set",
-      args: ["region", "state", "minutes?", "until?"],
+      args: ["region", "state?", "temp?", "minutes?", "until?", "untilClock?", "stages?", "by?", "turn?"],
       resolve(a, ctx) {
         const target = strOf(a.region);
         const { region, place } = weatherTarget(ctx, target);
-        const st = strOf(a.state);
-        if (st === "") return reject("bad_args", say("why_weather_set_needs_a_state"));
+        const rawStages = Array.isArray(a.stages) ? a.stages : null;
+        let stages: WeatherPatternStage[] = [];
+        if (rawStages !== null && rawStages.length > 0) {
+          for (const raw of rawStages) {
+            const o = objOf(raw);
+            const state = strOf(o.state).trim();
+            if (state === "") return reject("bad_args", say("why_weather_set_needs_a_state"));
+            stages.push({
+              state,
+              ...(typeof o.temp === "number" && Number.isFinite(o.temp) ? { temp: o.temp } : {}),
+              ...(typeof o.minutes === "number" && Number.isFinite(o.minutes) && o.minutes > 0 ? { minutes: o.minutes } : {}),
+              ...(typeof o.until === "string" && o.until.trim() !== "" ? { until: o.until.trim() } : {}),
+              ...(typeof o.untilClock === "number" && Number.isFinite(o.untilClock) ? { untilClock: o.untilClock } : {}),
+            });
+          }
+        } else {
+          const st = strOf(a.state).trim();
+          if (st === "") return reject("bad_args", say("why_weather_set_needs_a_state"));
+          stages = [
+            {
+              state: st,
+              ...(typeof a.temp === "number" && Number.isFinite(a.temp) ? { temp: a.temp } : {}),
+              ...(typeof a.minutes === "number" && Number.isFinite(a.minutes) && a.minutes > 0 ? { minutes: a.minutes } : {}),
+              ...(typeof a.until === "string" && a.until.trim() !== "" ? { until: a.until.trim() } : {}),
+              ...(typeof a.untilClock === "number" && Number.isFinite(a.untilClock) ? { untilClock: a.untilClock } : {}),
+            },
+          ];
+        }
+        const first = stages[0] as WeatherPatternStage;
+        const held = rawStages !== null || first.minutes !== undefined || first.until !== undefined || first.untilClock !== undefined;
+        const pattern: WeatherPattern | null = held
+          ? {
+              start: ctx.state.clock,
+              ...(typeof a.by === "string" && a.by.trim() !== "" ? { by: a.by.trim() } : {}),
+              ...(typeof a.turn === "number" && Number.isFinite(a.turn) ? { turn: a.turn } : {}),
+              stages,
+            }
+          : null;
         const out: LedgerEvent[] = [];
-        if (place !== null && (region === null || own(ctx.world.places, place)?.fields.weather !== undefined)) out.push(placeWeather(ctx, place, st));
+        if (place !== null && (region === null || own(ctx.world.places, place)?.fields.weather !== undefined)) {
+          out.push(placeWeather(ctx, place, first.state, { ...(first.temp !== undefined ? { temp: first.temp } : {}), pattern }));
+        }
         if (region !== null) {
-          out.push({ type: "set", entity: region, field: "weather", value: st });
-          if (typeof a.minutes === "number" && a.minutes > 0) out.push({ type: "set", entity: region, field: "weather_hold", value: ctx.state.clock + Math.round(a.minutes) });
-          if (typeof a.until === "string" && a.until.trim() !== "") out.push({ type: "set", entity: region, field: "weather_hold_until", value: a.until });
+          out.push({ type: "set", entity: region, field: "weather", value: first.state });
+          if (first.temp !== undefined) out.push({ type: "set", entity: region, field: "temp_c", value: first.temp });
+          if (pattern !== null) {
+            out.push({ type: "set", entity: region, field: "weather_pattern", value: pattern as unknown as JsonValue });
+            const endClock = patternEndClock(pattern);
+            out.push({ type: "set", entity: region, field: "weather_hold", value: endClock ?? 0 });
+            const lastUntil = stages[stages.length - 1]?.until ?? "";
+            out.push({ type: "set", entity: region, field: "weather_hold_until", value: endClock === null ? lastUntil : "" });
+          } else {
+            out.push(
+              { type: "set", entity: region, field: "weather_pattern", value: null },
+              { type: "set", entity: region, field: "weather_hold", value: 0 },
+              { type: "set", entity: region, field: "weather_hold_until", value: "" },
+            );
+          }
         }
         return out.length > 0 ? out : reject("missing_region", say("why_no_weather_region_for_target", { target: labelOf(ctx, target) }));
       },
@@ -406,10 +659,16 @@ export const weatherPack: PackDef = {
         const { region, place } = weatherTarget(ctx, target);
         const st = strOf(a.state);
         const out: LedgerEvent[] = [];
-        if (place !== null && own(ctx.world.places, place)?.fields.weather !== undefined) out.push(placeWeather(ctx, place, st));
+        if (place !== null && (own(ctx.world.places, place)?.fields.weather !== undefined || own(ctx.world.places, place)?.fields.weather_pattern !== undefined)) {
+          out.push(placeWeather(ctx, place, st, { pattern: null }));
+        }
         if (region !== null) {
           if (st !== "") out.push({ type: "set", entity: region, field: "weather", value: st });
-          out.push({ type: "set", entity: region, field: "weather_hold", value: 0 }, { type: "set", entity: region, field: "weather_hold_until", value: "" });
+          out.push(
+            { type: "set", entity: region, field: "weather_pattern", value: null },
+            { type: "set", entity: region, field: "weather_hold", value: 0 },
+            { type: "set", entity: region, field: "weather_hold_until", value: "" },
+          );
         }
         if (out.length > 0) return out;
         return place !== null ? reject("no_change", say("why_place_has_no_weather_of_its_own", { place: labelOf(ctx, place) })) : reject("missing_region", say("why_no_weather_region_for_target", { target: labelOf(ctx, target) }));

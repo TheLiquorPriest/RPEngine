@@ -228,7 +228,7 @@ export const doorEventDef: EventTypeDef<PackEvent> = {
   type: DOOR_EVENT,
   validate(e, ctx) {
     const scope = strOf(e.data.scope);
-    if (!safeKey(scope) || !own(ctx.world.places, scope)) return reject("missing_place", `no place ${labelOf(ctx, scope)}`);
+    if (!safeKey(scope) || (!own(ctx.world.places, scope) && !own(ctx.state.entities, scope))) return reject("missing_place", `no place ${labelOf(ctx, scope)}`);
     if (!fromZero(e.data.x) || !fromZero(e.data.y)) return reject("bad_cell", "a door's cell is x and y, whole numbers from 0");
     return (DOOR_STATES as readonly unknown[]).includes(e.data.state) ? null : reject("bad_state", "a door is open, closed or locked");
   },

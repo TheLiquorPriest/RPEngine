@@ -28,6 +28,7 @@ import { beatsAt } from "./beats";
 import { CAST_VIEW_DEFAULTS, type CastClock, castClock, type CastSettings, type CastStart, type CastViewSettings, datedAt } from "./kit";
 import { memoryView } from "./memories";
 import { castAt } from "./path";
+import { sessionOf } from "./ensemble";
 import { baseHistory, baseOf, bindingsOf, type Casting, CASTINGS, type CastingInForce, type Character, castingInForce, CastRecord, chatLine, findCharacter, groupKey, MIND_KINDS, nameKey, RELATIONSHIP_DIMENSIONS, sheetSettings } from "./record";
 import { towardName } from "./refs";
 import { worldAt } from "./secrets";
@@ -35,7 +36,7 @@ import { memoriesNow, type MemoryNow, strongestFirst, type Tier, touches, untake
 import { perceivedTurn, perceptionView } from "./perceive";
 import type { MemorySearch } from "./search";
 import { type SourceReader, sourcesNow } from "./sources";
-import { filesListed, filesWaiting, foldedSide, leafOf, newestWithin, outlineFields, type OwnFile, type OwnPerception, ownHistory, ownKnowledge, type OwnReading, ownRelationship, perceivedSince, presentSeen, shows, sideFields, untakenSized } from "./zoom";
+import { carriedToward, filesListed, filesWaiting, firstLine, foldedSide, leafOf, mindSized, newestWithin, type OwnMind, outlineFields, type OwnFile, type OwnPerception, ownHistory, ownKnowledge, type OwnReading, ownRelationship, perceivedSince, presentSeen, shows, sideFields, untakenSized } from "./zoom";
 
 /** What a view's layout is asked: to lay its fields out as text. The guidance's template part is one. */
 export interface Layout {
@@ -47,6 +48,8 @@ export const CAST_VIEWS = {
   base: "cast-base",
   growth: "cast-growth",
   mind: "cast-mind",
+  // Everything on the mind whole, with no rest, whoever is given it: for a start that goes through all of it (the purpose in-order).
+  "mind:all": "cast-mind",
   "what-comes-to-mind": "cast-comes-to-mind",
   "relationships:present": "cast-relationships",
   "unprocessed-perceptions": "cast-perceptions",
@@ -63,6 +66,8 @@ export const CAST_VIEWS = {
   present: "cast-present",
   // How a character stands in the company (plan 3.2.2 §2.1.5): the briefing's of those on stage, and `cast:stage(role)`'s.
   role: "cast-role",
+  // What a character carries toward those present when a scene opens (`4.01-means.md` §3.5, task 4.71 (d)).
+  carried: "cast-carried",
 } as const;
 export type CastViewName = keyof typeof CAST_VIEWS;
 
@@ -127,9 +132,12 @@ export interface BaseVersions {
   newest: number;
 }
 
-/** The standing session that plays a character (plan 3.2.2 §2.1.6): a supporting character of a group, its group's ensemble; else its own. */
+/**
+ * The standing session a character's sheet speaks of (plan 3.2.2 §2.1.6): the one that plays it (`sessionOf`, the one decision of who
+ * plays whom); for one no session plays, the session of its own it would have, which the sheet's session panel reads and sets.
+ */
 export function sessionKeyOf(character: Pick<Character, "id">, casting: Pick<CastingInForce, "as" | "group"> | null): { key: string; definition: string } {
-  return casting?.as === "supporting" && casting.group !== null ? { key: `ensemble:${groupKey(casting.group)}`, definition: "ensemble" } : { key: `character:${character.id}`, definition: "character" };
+  return sessionOf(character, casting) ?? { key: `character:${character.id}`, definition: "character" };
 }
 
 /** A list the layout shows under one heading: the heading's block is the object, its lines the items. */
@@ -156,7 +164,7 @@ const REST_SAMPLE: JsonObject = { count: 1, one: true, tokens: 1, items: [{ id: 
 
 /**
  * The older minds pack's notes of a character (`carried.ts`) as the layout shows them: each note, commitment, witnessed thing and
- * the latest mind with its date in story time where the clock shows one, and the people and places they name by what the world calls
+ * the latest mind with its date in story time where the clock shows one, the counts of what filing them carries and closes, and the people and places they name by what the world calls
  * them now (the id where it holds none). Every word is the pack's own; none is added.
  */
 export function mindsShown(notes: JsonObject, ctx: ReadContext | null, clock: CastClock | null): JsonObject {
@@ -176,6 +184,8 @@ export function mindsShown(notes: JsonObject, ctx: ReadContext | null, clock: Ca
     const m = notes.mind;
     out.mind = { level: m.level ?? "", monologue: m.monologue ?? "", depiction: m.depiction ?? "", intent: m.intent ?? "", reactions: Array.isArray(m.reactions) ? m.reactions : [], ...(typeof m.mood === "string" ? { mood: m.mood } : {}), ...(placed(m.place) !== undefined ? { place: placed(m.place) as string } : {}), ...dated(m.at) };
   }
+  // How many statements of what they know marking the notes filed carries, and how many of their plans it closes (`CastRecord.items`).
+  for (const part of ["knows", "plans"] as const) if (isRecord(notes[part])) out[part] = notes[part];
   return out;
 }
 
@@ -295,11 +305,30 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       }
     } else if (name === "growth") {
       if (!asked.includes("base") && growth !== undefined) fields = { ...head, growth };
-    } else if (name === "mind") {
-      // The kinds the layout shows; a carried mind file is the `imported` view's, never an empty heading here.
-      const mind = record.of(character.id, "mind").filter((m) => (MIND_KINDS as readonly unknown[]).includes(m.fields.kind));
-      const kinds = Object.fromEntries(MIND_KINDS.map((kind) => [kind, listed(mind.filter((m) => m.fields.kind === kind).map((m) => m.fields))]));
-      if (mind.length > 0) fields = { ...head, ...kinds };
+    } else if (name === "mind" || name === "mind:all") {
+      // What is on the mind now, of the kinds the layout shows, each with its id, the newest touched first within its kind, and the count
+      // and size of all of it; a carried mind file is the `imported` view's, never an empty heading here. For its own agent, the newest
+      // whole as far as its size holds, and each thing past that (the first that does not fit, and all older) a line under `rest`, with
+      // its id, kind, size and first line. For anyone else, with no size set, by a layout with no line for the rest, or asked whole
+      // (`mind:all`), all of it whole.
+      const layout = input.layouts[name];
+      const all = mindSized(reading, character.id, input.tokens);
+      if (layout !== undefined && all.length > 0) {
+        const tally = (list: readonly OwnMind[]): JsonObject => ({ count: list.length, one: list.length === 1, tokens: list.reduce((sum, m) => sum + m.tokens, 0) });
+        const whole = { ...head, ...tally(all) };
+        const line = (m: OwnMind): JsonObject => ({
+          id: m.item.id,
+          text: m.item.fields.text ?? "",
+          ...(m.item.fields.about !== undefined ? { about: m.item.fields.about } : {}),
+          ...(typeof m.item.fields.because === "string" && m.item.fields.because.trim() !== "" ? { because: m.item.fields.because.trim() } : {}),
+        });
+        const wholeOf = (k: number): ViewFields => ({ ...whole, ...Object.fromEntries(MIND_KINDS.map((kind) => [kind, listed(all.slice(0, k).filter((m) => m.item.fields.kind === kind).map(line))])) });
+        const most = name === "mind" && own !== null && shows(layout, head, "rest", REST_SAMPLE) ? own.mindTokens : null;
+        const held = newestWithin(all.length, most, (k) => input.tokens(layout.render(wholeOf(k)).text.trimEnd()));
+        const rest = all.slice(held);
+        const restLine = (m: OwnMind): JsonObject => ({ id: m.item.id, kind: m.item.fields.kind ?? "", tokens: m.tokens, first: firstLine(typeof m.item.fields.text === "string" ? m.item.fields.text : "") ?? "" });
+        fields = { ...wholeOf(held), ...(rest.length > 0 ? { rest: { ...tally(rest), items: rest.map(restLine) } } : {}) };
+      }
     } else if (name === "what-comes-to-mind") {
       const layout = input.layouts[name];
       const people = input.present.filter((p) => nameKey(p) !== nameKey(character.name));
@@ -356,19 +385,35 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       // Who is with the character now, as the stage has them, each with what the character can see of them (`zoom.ts`).
       const people = presentSeen(reading, character, input.present);
       if (people.length > 0) fields = { ...head, present: listed(people) };
+    } else if (name === "carried") {
+      // What the character carries toward those currently present: regard, wants, and plans with their `because` (`4.71 (d)`).
+      const carried = carriedToward(reading, character, input.present);
+      if (carried.length > 0) {
+        fields = {
+          ...head,
+          people: carried.map((p): JsonObject => ({
+            name: character.name,
+            who: p.who,
+            ...(p.regard !== undefined ? { regard: p.regard } : {}),
+            ...(p.wants.length > 0 ? { wants: p.wants.map((w): JsonObject => ({ id: w.id, text: w.text, ...(w.because !== undefined ? { because: w.because } : {}) })) } : {}),
+            ...(p.plans.length > 0 ? { plans: p.plans.map((pl): JsonObject => ({ id: pl.id, text: pl.text, ...(pl.because !== undefined ? { because: pl.because } : {}) })) } : {}),
+          })),
+        };
+      }
     } else if (name === "role") {
       // How the character stands in the company, where it is cast: its group, the session that plays it (an extra has none: the gm lane
       // voices it), whether it is parked, how its sheet says it is played off-screen (none: as its casting's dial), and whether it may
       // answer as the reply, which holds only for a character with a session, where `cast.line` is on and its sheet trusts it.
       if (casting !== null) {
         const sheet = sheetSettings(db, input.user, chats, character.id);
-        const session = sessionKeyOf(character, casting);
+        // The session that plays it (`sessionOf`): its own, or its group's.
+        const session = sessionOf(character, casting);
         fields = {
           ...head,
           ...(casting.group !== null ? { group: casting.group } : {}),
           ...(casting.as === "extra"
             ? { voiced: true }
-            : { session: session.key, ...(session.definition === "ensemble" ? { ensemble: true } : {}), ...(casting.parked ? { parked: true } : {}), ...(settings.line && sheet.line ? { answers: true } : {}) }),
+            : { ...(session !== null ? { session: session.key, ...(session.definition === "ensemble" ? { ensemble: true } : {}) } : {}), ...(casting.parked ? { parked: true } : {}), ...(session !== null && settings.line && sheet.line ? { answers: true } : {}) }),
           ...(sheet.offscreen !== null ? { offscreen: sheet.offscreen } : {}),
         };
       }
@@ -479,7 +524,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
           sceneOf: input.scenes?.([...new Set(waiting.map((p) => perceivedTurn(p.item)))]) ?? new Map(),
           memories: memoriesNow(record, character.id, clock?.now ?? null, settings).map((m) => ({ tier: m.tier, tokens: size(memoryView(m, clock)) })),
           absent,
-          knowledge: ownKnowledge(reading, character.id).map(size),
+          knowledge: ownKnowledge(reading, character).map(size),
           history: ownHistory(reading, character.id).map(size),
           // Its old mind files are the `imported` view's to show or list, where that is given beside the outline.
           files: asked.includes("imported") && input.layouts.imported !== undefined ? [] : filesWaiting(reading, character.id, input.tokens),

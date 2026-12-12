@@ -1,0 +1,4 @@
+# Runtime settings for the Co-writer (inheriting `connection` and `toolsAs` from `_all/config.yml`).
+
+# High effort for story craft, lore research, weighing commitments and settling told beats.
+effort: "high"

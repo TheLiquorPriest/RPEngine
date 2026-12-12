@@ -67,7 +67,19 @@ export type CastingShown = Infer<typeof castingRow>;
 const waitsRow = shape.named(
   "CastWaits",
   "What waits for a character's own agent at the reading: how many of its perceptions of turns RPE played it has not taken in and no job of its own agent has in hand (as the cast's facts count them), how large they are as the chat counts tokens and how many batches its agent would take them in as by the setting cast.takeInTokens (both absent where no count is at hand), the reply of the oldest one's turn (null: none waits, or that turn's reply is not on the path), the turns RPE played since that turn (the one read included), and its last dream (null: it never dreamt), with that turn's reply and its date in story time where the chat's clock shows one.",
-  shape.object({ perceptions: N, tokens: shape.optional(N), batches: shape.optional(N), since: nullable(N), turns: N, dreamt: nullable(shape.object({ message: nullable(N), date: nullable(T) })) }),
+  shape.object({
+    perceptions: N,
+    tokens: shape.optional(N),
+    batches: shape.optional(N),
+    since: nullable(N),
+    turns: N,
+    dreamt: nullable(shape.object({ message: nullable(N), date: nullable(T) })),
+    files: field(shape.list(T), "The names of its carried files not yet filed (the minds notes among them while filing them would carry or close anything)."),
+    mind: field(shape.object({ count: N, tokens: shape.optional(N), whole: shape.yesNo(), grown: shape.yesNo() }), "What is on its mind: how many things, their size in tokens as the chat counts them (absent where no count is at hand), whether the setting cast.mindTokens hands all of it to its own agent whole, and whether it has grown: past that, and since its record was last put in order."),
+    played: field(shape.yesNo(), "Whether a session plays it, which putting its record in order needs: its own as a principal's or a supporting character's in no group, or its group's as a member's."),
+    own: field(shape.yesNo(), "Whether a session of its own plays it (a principal's, or a supporting character's in no group): what it has perceived is taken in by that session, which its page's take-in press starts. A group's member is taken in with its group."),
+    inOrder: field(shape.yesNo(), "Whether a session plays it and something on its record waits to be put in order (a perception not taken in, a carried file not filed, a mind grown past cast.mindTokens since its record was last put in order): those the press over all starts a job for."),
+  }),
 );
 export type CastWaitsShown = Infer<typeof waitsRow>;
 
@@ -169,6 +181,21 @@ const entryItems = shape.named("EntryItems", "A list of entries, bounded: the ne
 const memoryItems = shape.named("MemoryItems", "A list of memories, bounded as the entries are.", shape.object({ items: shape.list(memoryRow), ...boundedFields }));
 const perceptionItems = shape.named("PerceptionItems", "A list of perceptions, bounded as the entries are.", shape.object({ items: shape.list(perceptionRow), ...boundedFields }));
 const fileItems = shape.named("MindFileItems", "A list of carried mind files, bounded as the entries are.", shape.object({ items: shape.list(mindFileRow), ...boundedFields }));
+const carriedKnowledgeRow = shape.named(
+  "CarriedKnowledgeRow",
+  "A statement of what the character knows that the older minds pack of an earlier build holds, and that marking its notes (`minds`) filed carries into an entry of its own: no entry yet, so no id, and nothing to change or strike.",
+  shape.object({
+    carried: field(shape.yesNo(), "Always true: recorded by an earlier build, not yet an entry."),
+    fields: field(shape.record(shape.json()), "Its fields as the entry will hold them: its words (`text`), how it was learned, who told it, whether it is believed and how surely, whom it is kept from, what it is about."),
+    date: field(nullable(T), "Story time it was learned, as the engine shows a time; null where none is kept or the chat shows none."),
+  }),
+);
+export type CastCarriedKnowledgeShown = Infer<typeof carriedKnowledgeRow>;
+const knowledgeItems = shape.named(
+  "KnowledgeItems",
+  "What the character knows: its entries, bounded as the entries are, then the statements an earlier build holds that are not entries yet (`carried`), each listed after them.",
+  shape.object({ items: shape.list(entryRow), ...boundedFields, carried: field(shape.list(carriedKnowledgeRow), "The statements carried from an earlier build that have no entry yet, in the order of their facts.") }),
+);
 
 const growthOver = shape.named(
   "GrowthOverBase",
@@ -200,7 +227,7 @@ export const characterReply = shape.named(
     mind: field(entryItems, "What is on its mind; the carried mind files are under `files`."),
     memories: memoryItems,
     relationships: entryItems,
-    knowledge: entryItems,
+    knowledge: knowledgeItems,
     history: entryItems,
     perceptions: perceptionItems,
     files: fileItems,

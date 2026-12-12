@@ -2,20 +2,22 @@
 // held to the tree's own types, so that the pages' types and the API reference say what a page sends and
 // is sent, and a change to one stops this compiling until the declaration says the same.
 
-import type { FileKind, GuidanceKind, PartPreview, RuleView, StackPart } from "rp-harness/contract";
-import { agentRef, type Exactly, type Holds, hookEvent, type Infer, layerLevel, shape } from "../app";
+import type { CompactView, FileKind, GuidanceKind, PartPreview, RuleView, StackPart } from "rp-harness/contract";
+import { agentRef, type Exactly, type Holds, hookEvent, type Infer, layerLevel, seatUnkept, shape } from "../app";
 import type { TreeFileEntry, TreeFileProblem } from "./catalog";
 import type { DiffLine } from "./defaults";
 import type { Listed, ListedPage } from "./listing";
 import type { MergeConflict } from "./merge";
 import type { StorageKind, StorageKinds } from "./kinds";
-import type { PruneItem, PruneWhat } from "./prune";
+import type { PruneItem, PruneSpared, PruneWhat } from "./prune";
 import type { TidyRun } from "./tidy";
 import type { Pruned } from "./retention";
-import type { ChatKeeping, StandingKept, WindowKept } from "./keeping";
+import type { ChatDatabaseKept, ChatKeeping, EarlierStoreKept, StandingKept, WindowKept } from "./keeping";
 import type { ChatStorage, NoteFile, NoteFiles, TreeStorage } from "./storage";
 import type { SuggestionState, TreeSuggestion } from "./suggestions";
 import type { MovesProblem } from "./moves";
+import type { ApplyAllItem, ApplyAllResult } from "./service";
+import type { SplitOverrideChoice, WholeFileSplitPreview, WholeFileSplitResult } from "./split";
 import type { FileUpdate, MovedSettings, SettledFile, UpdateDid, UpdateHow } from "./updates";
 import type { FileVersionRow } from "./versions";
 
@@ -215,6 +217,7 @@ const ruleBase = shape.object({
   inForce: shape.yesNo(),
   why: opt(shape.oneOf("off", "needs", "example", "broken", "judge")),
   judge: opt(shape.oneOf("part", "yes", "connection")),
+  classifier: opt(shape.oneOf("part", "connection", "classifies_none", "unknown_model")),
   replaces: shape.list(shape.object({ level: layerLevel, path: T })),
   skills: opt(shape.list(T), "The skills whose whole text follows the rule's own, by name; absent where it names none."),
 });
@@ -223,7 +226,7 @@ export const ruleView = shape.named("RuleView", "A rule as the Rules page lists 
 export const ruleSwitchBody = shape.named("RuleSwitch", "On or off, at which level, and the chat for the chat's level.", shape.object({ on: shape.yesNo(), level: shape.oneOf("chat", "global"), chat: opt(T) }));
 export const ruleSwitchedReply = shape.named("RuleSwitched", "The rule as it stands after the switch.", shape.object({ rule: ruleView }));
 
-const guidanceKind = shape.named("GuidanceKind", "A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools or workflows.", shape.oneOf("agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"));
+const guidanceKind = shape.named("GuidanceKind", "A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools, workflows or profiles.", shape.oneOf("agents", "skills", "rules", "hooks", "prompts", "tools", "workflows", "profiles"));
 type GuidanceMirrored = Holds<Exactly<Infer<typeof guidanceKind>, GuidanceKind>>;
 export const folderBody = shape.named("FolderAsk", "A folder of the user's to make, by its path in the chat's view; a chat's level names the chat.", shape.object({ chat: opt(nullable(T)), path: T }));
 export const folderMadeReply = shape.object({ path: field(T, "The path of the folder, as the view names it.") });
@@ -438,6 +441,138 @@ export const fileUpdateAppliedReply = shape.named(
   }),
 );
 
+// ---------------------------------------------------------------- whole-file definition splits & apply-all
+
+const splitOverrideChoice = shape.named(
+  "SplitOverrideChoice",
+  "One header line of a whole-file definition overridden by a profile or a connection's effort setting in some chat: carried only on the user's explicit choice, warning that as a key it stands over both.",
+  shape.object({
+    key: shape.oneOf("connection", "effort"),
+    field: shape.oneOf("model", "effort"),
+    value: T,
+    chats: shape.list(T),
+    by: shape.oneOf("profile", "connection-effort", "both"),
+    warning: T,
+  }),
+);
+type SplitOverrideMirrored = Holds<Exactly<Infer<typeof splitOverrideChoice>, SplitOverrideChoice>>;
+
+const wholeFileSplitPreview = shape.named(
+  "WholeFileSplitPreview",
+  "One whole-file agent definition from an earlier build at a user's level, with what \"Split into its own files\" would carry and what it would leave.",
+  shape.object({
+    chat: nullable(T),
+    chats: shape.list(T),
+    path: T,
+    level: ownLevel,
+    character: nullable(T),
+    folder: nullable(T),
+    name: T,
+    targetName: T,
+    hash: T,
+    known: shape.yesNo(),
+    shippedExists: shape.yesNo(),
+    clean: shape.yesNo(),
+    carry: shape.list(T),
+    leave: shape.list(T),
+    overridden: shape.list(splitOverrideChoice),
+    orderChanges: shape.list(T),
+    bodyDiffers: shape.yesNo(),
+    shippedParts: shape.list(T),
+    summary: T,
+    speaks: opt(shape.list(T)),
+    starts: opt(shape.list(T)),
+  }),
+);
+type SplitPreviewMirrored = Holds<Exactly<Infer<typeof wholeFileSplitPreview>, WholeFileSplitPreview>>;
+
+const wholeFileSplitResult = shape.named(
+  "WholeFileSplitResult",
+  "What splitting a whole-file definition into its own folder wrote, what it removed, and the version keeping the removed file.",
+  shape.object({
+    path: T,
+    level: ownLevel,
+    chat: nullable(T),
+    name: T,
+    targetName: T,
+    written: shape.list(T),
+    removed: T,
+    version: nullable(N),
+    bodyKept: shape.yesNo(),
+    shippedParts: shape.list(T),
+    carried: shape.list(T),
+    left: shape.list(T),
+    overridden: shape.list(splitOverrideChoice),
+  }),
+);
+type SplitResultMirrored = Holds<Exactly<Infer<typeof wholeFileSplitResult>, WholeFileSplitResult>>;
+
+export const fileSplitsQuery = {
+  chat: opt(T, "The chat whose levels are read beside the user's own; left out, every chat."),
+  path: opt(T, "One whole-file definition alone, by its path in the chat's view."),
+  level: opt(ownLevel, "The level the whole-file definition stands at."),
+};
+
+export const fileSplitsReply = shape.named(
+  "FileSplitsReply",
+  "Every whole-file definition from an earlier build at a user's level, with what splitting each would carry and leave.",
+  shape.object({ splits: shape.list(wholeFileSplitPreview) }),
+);
+
+export const fileSplitBody = shape.named(
+  "FileSplitAsk",
+  "Splits a whole-file agent definition from an earlier build into its own folder at its level, or previews it without writing.",
+  shape.object({
+    chat: opt(nullable(T)),
+    path: T,
+    level: opt(ownLevel),
+    expect: opt(T),
+    carry: opt(shape.list(T)),
+    carryOverridden: opt(shape.yesNo()),
+    preview: opt(shape.yesNo()),
+  }),
+);
+
+export const fileSplitReply = shape.named(
+  "FileSplitReply",
+  "The split preview and, when applied (not preview), what was written and removed.",
+  shape.object({ preview: wholeFileSplitPreview, result: nullable(wholeFileSplitResult) }),
+);
+
+const applyAllItem = shape.named(
+  "ApplyAllItem",
+  "One waiting update, moved-settings carry, or whole-file split handled or left by \"Bring all up to date\".",
+  shape.object({
+    kind: shape.oneOf("update", "settings", "split"),
+    path: T,
+    level: ownLevel,
+    chat: nullable(T),
+    did: opt(T),
+    reason: opt(T),
+  }),
+);
+type ApplyAllItemMirrored = Holds<Exactly<Infer<typeof applyAllItem>, ApplyAllItem>>;
+
+export const fileUpdatesApplyAllBody = shape.named(
+  "FileUpdatesApplyAllAsk",
+  "Applies every clean waiting file update and every clean whole-file split (or previews them without writing).",
+  shape.object({
+    chat: opt(nullable(T)),
+    preview: opt(shape.yesNo()),
+  }),
+);
+
+export const fileUpdatesApplyAllReply = shape.named(
+  "FileUpdatesApplyAllReply",
+  "What \"Bring all up to date\" applied (or would apply) cleanly, and what was left for manual choice.",
+  shape.object({
+    preview: shape.yesNo(),
+    applied: shape.list(applyAllItem),
+    remaining: shape.list(applyAllItem),
+  }),
+);
+type ApplyAllResultMirrored = Holds<Exactly<Infer<typeof fileUpdatesApplyAllReply>, ApplyAllResult>>;
+
 // ---------------------------------------------------------------- suggestions
 
 export const suggestionState = shape.named("SuggestionStatus", "Where an agent's suggestion stands: waiting on the user, accepted, or dismissed.", shape.oneOf("open", "accepted", "dismissed"));
@@ -555,12 +690,55 @@ const windowKept = shape.named(
   }),
 );
 type WindowKeptMirrored = Holds<Exactly<Infer<typeof windowKept>, WindowKept>>;
+const chatDatabaseKept = shape.named(
+  "ChatDatabaseKept",
+  "A chat's database (rph.sqlite) with its write-ahead log and shared-memory sizes.",
+  shape.object({ path: T, bytes: N, wal: N, shm: N }),
+);
+type ChatDatabaseKeptMirrored = Holds<Exactly<Infer<typeof chatDatabaseKept>, ChatDatabaseKept>>;
+const earlierStoreState = shape.union(
+  shape.object({ carried: N, inPart: opt(seatUnkept), namedChat: opt(T) }),
+  shape.object({ uncarried: seatUnkept }),
+  shape.object({ forgotten: N }),
+  shape.object({ duplicate: shape.object({ of: T, written: N }) }),
+);
+const earlierStoreKept = shape.named(
+  "EarlierStoreKept",
+  "An earlier per-session database (sessions/<id>/rph.sqlite) and what RPH says became of carrying it into the chat's database.",
+  shape.object({
+    session: field(T, "The root session id whose database it was."),
+    sessions: shape.list(T),
+    keys: shape.list(T),
+    path: T,
+    bytes: N,
+    state: earlierStoreState,
+  }),
+);
+type EarlierStoreKeptMirrored = Holds<Exactly<Infer<typeof earlierStoreKept>, EarlierStoreKept>>;
 export const chatKeepingReply = shape.named(
   "ChatKeepingReply",
-  "What a chat keeps beyond its turns: its standing sessions, its scenes' and its own shared windows, and its turns' windows by their count and size (each goes with its turn).",
-  shape.object({ standing: shape.list(standingKept), windows: shape.list(windowKept), turnWindows: shape.object({ count: N, bytes: N }) }),
+  "What a chat keeps beyond its turns: its database, any earlier per-session databases and what became of them, its standing sessions, its scenes' and its own shared windows, and its turns' windows by their count and size.",
+  shape.object({
+    database: nullable(chatDatabaseKept),
+    earlierStores: shape.list(earlierStoreKept),
+    standing: shape.list(standingKept),
+    windows: shape.list(windowKept),
+    turnWindows: shape.object({ count: N, bytes: N }),
+  }),
 );
 type ChatKeepingMirrored = Holds<Exactly<Infer<typeof chatKeepingReply>, ChatKeeping>>;
+
+export const compactBody = shape.named("CompactAsk", "The chat whose database is compacted.", shape.object({ chat: shape.field(shape.text({ blank: false }), "The chat whose database is compacted.") }));
+export const compactReply = shape.named(
+  "CompactReply",
+  "Result of compacting a chat's database (VACUUM): bytes before and after, or why compaction was refused (working or none).",
+  shape.union(
+    shape.object({ bytes: shape.object({ before: N, after: N }) }),
+    shape.object({ refused: shape.literal("working"), sessions: shape.list(T), jobs: shape.list(T) }),
+    shape.object({ refused: shape.literal("none") }),
+  ),
+);
+type CompactMirrored = Holds<Exactly<Infer<typeof compactReply>, CompactView>>;
 
 const prunedShown = shape.named("PrunedShown", "What pruning a chat's old turn folders took away: of how many folders, how many files, how many bytes.", shape.object({ folders: N, files: N, bytes: N }));
 type PrunedMirrored = Holds<Exactly<Infer<typeof prunedShown>, Pruned>>;
@@ -575,16 +753,27 @@ const keptFor = shape.named(
 /** What a prune asks for: his presses of one chat, the prunes by a setting (of one chat or every chat), and Tidy now. */
 const pruneWhat = shape.named(
   "PruneWhat",
-  "What a prune takes: a chat's old turn folders (turns), its sessions' files whatever is kept (sessions; never a standing session nor a scene's shared window), a deleted chat's other files (chat), one scene's or the chat's own shared window he names by its folder (window), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy).",
-  shape.oneOf("turns", "sessions", "chat", "window", "backup", "suggestions", "versions", "rows", "derived", "closed-sessions", "workspace", "job-sessions", "empty-folders", "tidy"),
+  "What a prune takes: a chat's old turn folders (turns), its sessions' files whatever is kept (sessions; never a standing session nor a scene's shared window), carried earlier per-session databases (earlier-stores; never uncarried ones), a deleted chat's other files (chat), one scene's or the chat's own shared window he names by its folder (window), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy).",
+  shape.oneOf("turns", "sessions", "earlier-stores", "chat", "window", "backup", "suggestions", "versions", "rows", "derived", "closed-sessions", "workspace", "job-sessions", "empty-folders", "tidy"),
 );
 type PruneWhatMirrored = Holds<Exactly<Infer<typeof pruneWhat>, PruneWhat>>;
-const pruneItemKind = shape.oneOf("turn-folder", "session", "standing-session", "chat", "window", "suggestions", "note-versions", "chat-rows", "derived-rows", "workspace-file", "job-session", "empty-folder", "backup");
+const pruneItemKind = shape.oneOf("turn-folder", "session", "earlier-store", "standing-session", "chat", "window", "suggestions", "note-versions", "chat-rows", "derived-rows", "workspace-file", "job-session", "empty-folder", "backup");
+const pruneSpared = shape.named(
+  "PruneSpared",
+  "A session spared during prune planning (for example because work is under way in its chat or an earlier store is uncarried).",
+  shape.object({
+    session: T,
+    why: shape.oneOf("working", "held", "uncarried", "unwritten"),
+    sessions: shape.list(T),
+    jobs: shape.list(T),
+  }),
+);
+type PruneSparedMirrored = Holds<Exactly<Infer<typeof pruneSpared>, PruneSpared>>;
 const storageKindRow = shape.named(
   "StorageKindRow",
   "One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, how long it is kept, a word more on that where its setting does not say it all, and what its press prunes by that setting.",
   shape.object({
-    kind: field(T, "Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-files-earlier, sessions, standing-sessions, windows, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives."),
+    kind: field(T, "Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-stores-earlier, session-store-copies, session-files-earlier, sessions, standing-sessions, windows, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives."),
     name: field(T, "What the page calls it."),
     count: field(N, "How many: files, rows, folders, sessions or backups, by what the kind is."),
     bytes: N,
@@ -633,6 +822,7 @@ export const storagePruneReply = shape.named(
     bytes: N,
     items: shape.list(pruneItem),
     sessionsKept: field(nullable(N), "Where the plan goes by `retention.closedSessions` (of a chat whose setting keeps a number): how many closed sessions that setting keeps, which stay; those spared whatever it says (open, at work, the newest scene's, a sub-agent's) are not counted. Null where the plan goes by no such setting."),
+    spared: opt(shape.list(pruneSpared), "Sessions spared during planning (because work is under way or an earlier database is uncarried)."),
   }),
 );
 
@@ -692,4 +882,4 @@ export const partPreviewReply = shape.named(
 type PreviewMirrored = Holds<Exactly<Infer<typeof partPreview>, PartPreview>>;
 
 /** The checks above hold, and are read by no one. */
-export type Mirrors = [KindMirrored, GuidanceMirrored, ProblemMirrored, VersionMirrored, EntryMirrored, ListedMirrored, ListedPageMirrored, DiffMirrored, StateMirrored, SuggestionMirrored, ChatStorageMirrored, StorageMirrored, KindMirrored2, PruneItemMirrored, NoteMirrored, NotesMirrored, PrunedMirrored, StackMirrored, PreviewMirrored, RuleMirrored];
+export type Mirrors = [KindMirrored, GuidanceMirrored, ProblemMirrored, VersionMirrored, EntryMirrored, ListedMirrored, ListedPageMirrored, DiffMirrored, StateMirrored, SuggestionMirrored, ChatStorageMirrored, StorageMirrored, KindMirrored2, PruneItemMirrored, NoteMirrored, NotesMirrored, PrunedMirrored, StackMirrored, PreviewMirrored, RuleMirrored, SplitOverrideMirrored, SplitPreviewMirrored, SplitResultMirrored, ApplyAllItemMirrored, ApplyAllResultMirrored];

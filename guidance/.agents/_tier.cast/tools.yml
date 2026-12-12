@@ -1,0 +1,31 @@
+# Full session machinery and person-bound tools shared by `character` and `ensemble` (`4.01.md`, section 2.5).
+# Nothing outside what they hold, their skills and their own files is reachable: no search of the chat,
+# the lore index, the world, the story, or the rest of the cast (`gap_check` included).
+
+tools:
+  # Session machinery: windows, speech, helpers, tool search, skills, todos and own files.
+  window: "held"
+  window_write: "held"
+  say: "held"
+  listen: "held"
+  task: "held"
+  delegate: "held"
+  tool_search: "held"
+  tool_use: "held"
+  skill_load: "held"
+  todo: "held"
+  file_read: "held"
+  file_write: "held"
+  file_find: "held"
+  # Person's own mind, memory, perception-bounded reads, sight and asking their referee/caller.
+  recall: "held"
+  remember: "held"
+  reflect: "held"
+  dream: "held"
+  mind_set: "held"
+  relate: "held"
+  self_read: "held"
+  look: "held"
+  ask_author: "held"
+  # Close every other tool from search and `tool_use` so played people read only as themselves.
+  "*": "off"

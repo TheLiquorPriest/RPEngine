@@ -85,7 +85,7 @@ describe("a skip of time the player pressed", () => {
       global: "tools:\n  receiptTokens: null\n",
       answers: [
         replying("The square is quiet."),
-        { pieces: [{ text: "<intent>The player skips an hour.</intent>" }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 60, source: SRC }] } }] },
+        { pieces: [{ text: "<intent>The player skips an hour.</intent>" }, { call: "tool_use", args: { name: "world_apply", args: { operations: [{ op: "pass_time", minutes: 60, source: SRC }] } } }] },
         { pieces: [{ text: "<reply>An hour goes by.</reply>" }] },
       ],
     });

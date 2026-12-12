@@ -77,12 +77,12 @@ describe("the Vehicles section", () => {
 
   test("a vehicle he may use is told with every field its kind keeps, by its labels, and its cargo by name", () => {
     const out = lines((w) => {
-      w.entities.truck = vehicle("truck", "Pickup truck", { owner: "you", place: "garage", home: "garage", make: "Halvorsen", model: "Trailhand", year: 2014, colour: "moss green", plate: "7KDX219", odometer_mi: 120500, condition: 40, last_service: 115000, description: "A dented work truck." });
+      w.entities.truck = vehicle("truck", "Pickup truck", { owner: "you", place: "garage", home: "garage", make: "Halvorsen", model: "Trailhand", year: 2014, color: "moss green", plate: "7KDX219", odometer_mi: 120500, condition: 40, last_service: 115000, description: "A dented work truck." });
       w.entities.toolbag = { id: "toolbag", kind: "container", name: "Canvas toolbag", tier: "background", fields: { owner: "you" }, relations: [{ type: "in", to: "truck" }] };
       w.entities.wrench = { id: "wrench", kind: "item", name: "Torque wrench", tier: "background", fields: { owner: "you" }, relations: [{ type: "in", to: "toolbag" }] };
     }, 4);
     const truck = out.find((l) => l.startsWith("Pickup truck:")) ?? "";
-    for (const part of ["make Halvorsen", "model Trailhand", "year 2014", "colour moss green", "plate 7KDX219", "odometer 120,500 mi", "condition worn", "home base", "fuel 50%", "Cargo: Canvas toolbag (holding Torque wrench).", "A dented work truck."]) expect(truck).toContain(part);
+    for (const part of ["make Halvorsen", "model Trailhand", "year 2014", "color moss green", "plate 7KDX219", "odometer 120,500 mi", "condition worn", "home base", "fuel 50%", "Cargo: Canvas toolbag (holding Torque wrench).", "A dented work truck."]) expect(truck).toContain(part);
     expect(truck).toMatch(/service (overdue|due at)/);
   });
 

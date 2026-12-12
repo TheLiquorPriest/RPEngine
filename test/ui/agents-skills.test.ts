@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import type { AgentSkillsReply, DefinitionSkill, JsonValue, LayerLevel, SettingView } from "../../src/shared/api";
-import { backWrites, cellWrite, costWords, fromWords, type ManyPress, manyWrites, modeCostWords, SkillsView, type SkillsViewProps, usedWhere } from "../../src/ui/pages/agents/skills";
+import { backWrites, cellWrite, costWords, fromWords, LAY_BEFORE_CAST_LABEL, type ManyPress, manyWrites, modeCostWords, SkillsView, type SkillsViewProps, usedWhere } from "../../src/ui/pages/agents/skills";
 import { elements, expand, press, textOf } from "./vnodes";
 
 const shipped = (definition: string, skill: string, mode: DefinitionSkill["mode"], rules: DefinitionSkill["rules"] = []): DefinitionSkill => ({ definition, skill, mode, from: { by: "header", entry: skill, level: "shipped", path: `.agents/${definition}.md` }, rules, phases: [] });
@@ -202,5 +202,13 @@ describe("the Skills grid", () => {
     expect(fromWords({ ...shipped("keeper", "voice", "off"), from: { by: "header", entry: "*", level: "global", path: "@global/.agents/keeper.md" } })).toBe("its definition, your copy, for every skill not named");
     expect(fromWords({ ...shipped("keeper", "voice", "off"), from: { by: "setting", entry: "voice", level: "character", path: "RPE.yml" } })).toBe("your choice for this character's chats");
     expect(costWords(12_000)).toBe("+12,000 tokens on every call");
+  });
+
+  test("one press on a skill row offers Lay it before everyone who plays, leads, settles, tells or reads people", () => {
+    const laid: string[] = [];
+    const { tree } = view({ onLayBeforeCast: (skill) => laid.push(skill) });
+    const row = elements(tree).find((e) => e.type === "tr" && e.props["data-skill"] === "tides");
+    press(row, LAY_BEFORE_CAST_LABEL);
+    expect(laid).toEqual(["tides"]);
   });
 });

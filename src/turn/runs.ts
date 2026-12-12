@@ -7,8 +7,17 @@
 // own, kept beside the earlier ones, and the turn as the pages show it is its latest run.
 
 import type { Database } from "bun:sqlite";
-import type { CallFailureKind, LimitHit, ReplyError, RunOutcome, RunStatus, TraceRecord, TurnKind, Usage } from "rp-harness/contract";
+import type { CallFailureKind, LimitHit, ReplyError, RunOutcome, RunStatus, TraceRecord, TurnKind, Usage, UsageCost } from "rp-harness/contract";
 import type { Writes } from "./kv";
+
+/** Picks the richer of two usage summaries for the same run, preserving `cost` when a standing-lead `outcome.usage` omits it while `run_ended` carried it. */
+export function bestUsage(current: Usage | null | undefined, incoming: Usage): Usage {
+  if (current === null || current === undefined) return incoming;
+  if (current.cost !== undefined && incoming.cost === undefined) {
+    return current.calls >= incoming.calls ? current : { ...incoming, cost: current.cost };
+  }
+  return incoming.calls >= current.calls ? incoming : current;
+}
 
 /** Where a run stands: going on, or how it ended. */
 export type RunState = RunStatus | "running";
@@ -80,6 +89,8 @@ export interface RunRecord {
   id: string;
   /** RPH's own id for the run, which its trace records and streaming text carry as their `run`; null until its first record. */
   traceRun: string | null;
+  /** The lead definition name this run started on, kept in memory so `started()` matches a standing lead's `run_started { run: "stretch" }` without confusing it with another standing session. */
+  lead?: string | null;
   user: string;
   /** The turn the run is one of: for a continue, its held turn until Lumiverse's end decides its turn, then that turn (`held`). */
   turn: string;
@@ -174,6 +185,8 @@ export interface RunRecord {
   intentRecord: string | null;
   /** The Lumiverse connection its generation came on, which a resume of its turn asks again; absent or null for one kept before it was kept, or a run of no generation. */
   lvConnection?: string | null;
+  /** False when the `usage` row was written before cost columns were stored (`cost_known = 0`); true otherwise. */
+  usageCostKnown?: boolean;
 }
 
 /** A run's lore lookups: its `lore_search` calls and its `lore_read` calls. */
@@ -254,10 +267,14 @@ interface RunRow {
   reasoning: number | null;
   lore_searches: number | null;
   lore_reads: number | null;
+  image_output: number | null;
+  cost: string | null;
+  estimated: string | null;
+  cost_known: number | null;
 }
 
 /** A run's row with its usage beside it: every query of runs reads through this, `r` being the run and `WHERE` left to it. */
-const RUN_ROWS = "SELECT r.*, u.calls, u.input, u.cache_read, u.cache_write, u.output, u.reasoning, u.lore_searches, u.lore_reads FROM turn_run r LEFT JOIN usage u ON u.user = r.user AND u.run = r.id";
+const RUN_ROWS = "SELECT r.*, u.calls, u.input, u.cache_read, u.cache_write, u.output, u.reasoning, u.lore_searches, u.lore_reads, u.image_output, u.cost, u.estimated, u.cost_known FROM turn_run r LEFT JOIN usage u ON u.user = r.user AND u.run = r.id";
 
 function recordOf(user: string, r: RunRow): RunRecord {
   return {
@@ -284,7 +301,20 @@ function recordOf(user: string, r: RunRow): RunRecord {
     intake: r.intake === null ? null : (JSON.parse(r.intake) as IntakeStep[]),
     wait: r.wait === null ? null : (JSON.parse(r.wait) as Stretch[]),
     folder: r.folder === null ? null : (JSON.parse(r.folder) as FolderWrite),
-    usage: r.calls === null ? null : { calls: r.calls, input: r.input ?? 0, cacheRead: r.cache_read ?? 0, cacheWrite: r.cache_write ?? 0, output: r.output ?? 0, ...(r.reasoning !== null ? { reasoning: r.reasoning } : {}) },
+    usage:
+      r.calls === null
+        ? null
+        : {
+            calls: r.calls,
+            input: r.input ?? 0,
+            cacheRead: r.cache_read ?? 0,
+            cacheWrite: r.cache_write ?? 0,
+            output: r.output ?? 0,
+            ...(r.reasoning !== null ? { reasoning: r.reasoning } : {}),
+            ...(r.image_output ? { imageOutput: r.image_output } : {}),
+            ...(r.cost !== null ? { cost: JSON.parse(r.cost) as UsageCost } : {}),
+            ...(r.estimated !== null ? { estimated: JSON.parse(r.estimated) as NonNullable<Usage["estimated"]> } : {}),
+          },
     lookups: { searches: r.lore_searches ?? 0, reads: r.lore_reads ?? 0 },
     reply: r.reply,
     progress: JSON.parse(r.progress) as string[],
@@ -299,6 +329,7 @@ function recordOf(user: string, r: RunRow): RunRecord {
     mark: r.mark,
     intentRecord: r.intent_record,
     lvConnection: r.lv_connection,
+    usageCostKnown: r.calls === null ? true : r.cost_known === 1,
   };
 }
 
@@ -419,8 +450,26 @@ export class Runs {
     const { usage } = r;
     if (usage === null) return;
     into.run(
-      `INSERT OR REPLACE INTO usage (user, run, turn, chat, at, calls, input, cache_read, cache_write, output, reasoning, lore_searches, lore_reads) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [r.user, r.id, r.turn, r.chat, r.ended ?? r.received, usage.calls, usage.input, usage.cacheRead, usage.cacheWrite, usage.output, usage.reasoning ?? null, r.lookups.searches, r.lookups.reads],
+      `INSERT OR REPLACE INTO usage (user, run, turn, chat, at, calls, input, cache_read, cache_write, output, reasoning, lore_searches, lore_reads, image_output, cost, estimated, cost_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        r.user,
+        r.id,
+        r.turn,
+        r.chat,
+        r.ended ?? r.received,
+        usage.calls,
+        usage.input,
+        usage.cacheRead,
+        usage.cacheWrite,
+        usage.output,
+        usage.reasoning ?? null,
+        r.lookups.searches,
+        r.lookups.reads,
+        usage.imageOutput ?? 0,
+        usage.cost === undefined ? null : JSON.stringify(usage.cost),
+        usage.estimated === undefined ? null : JSON.stringify(usage.estimated),
+        1,
+      ],
     );
   }
 
@@ -464,6 +513,43 @@ export class Runs {
     await this.writes.run((into) => this.put(into, copy), label);
   }
 
+  /** Updates a standing lead run's usage row once its post-release stretch finishes (`run_ended`), where `answer()` resolved earlier with empty usage. */
+  recordUsage(r: RunRecord): void {
+    const { usage } = r;
+    if (usage === null || usage.calls <= 0) return;
+    const copy: Usage = { ...usage, ...(usage.cost !== undefined ? { cost: { ...usage.cost } } : {}), ...(usage.estimated !== undefined ? { estimated: { ...usage.estimated } } : {}) };
+    const lookups = { ...r.lookups };
+    void this.writes
+      .run(
+        (into) => {
+          into.run(
+            `INSERT OR REPLACE INTO usage (user, run, turn, chat, at, calls, input, cache_read, cache_write, output, reasoning, lore_searches, lore_reads, image_output, cost, estimated, cost_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              r.user,
+              r.id,
+              r.turn,
+              r.chat,
+              r.ended ?? r.received,
+              copy.calls,
+              copy.input,
+              copy.cacheRead,
+              copy.cacheWrite,
+              copy.output,
+              copy.reasoning ?? null,
+              lookups.searches,
+              lookups.reads,
+              copy.imageOutput ?? 0,
+              copy.cost === undefined ? null : JSON.stringify(copy.cost),
+              copy.estimated === undefined ? null : JSON.stringify(copy.estimated),
+              1,
+            ],
+          );
+        },
+        "recording run usage",
+      )
+      .catch(() => undefined);
+  }
+
   /** A run going on now joins the ones held in memory. */
   hold(run: Run): void {
     this.#running.set(key(run.user, run.turn), run);
@@ -492,12 +578,15 @@ export class Runs {
     await Promise.allSettled([...this.#running.values()].map((r) => r.over));
   }
 
-  /** A turn's run began in RPH: the run of the turn going on now takes RPH's own id for it, from the run's `run_started` (a job's is none of RPE's runs). */
+  /** A turn's run began in RPH: the run of the turn going on now takes RPH's own id for it, from the lead's `run_started` (either `run: "turn"` or a standing lead's `run: "stretch"`; another session's or a job's is none of RPE's runs). */
   started(record: TraceRecord): void {
     const turn = record.scope.turn;
-    if (record.event.kind !== "run_started" || record.event.run !== "turn" || turn === undefined) return;
+    if (record.event.kind !== "run_started" || turn === undefined) return;
     const run = this.running(record.scope.user, turn);
-    if (run !== undefined) run.traceRun = record.run;
+    if (run === undefined) return;
+    if (record.event.run === "turn" || (record.event.run === "stretch" && run.traceRun === null && (run.lead == null || record.event.lead === run.lead))) {
+      run.traceRun = record.run;
+    }
   }
 
   /** A turn's run as it stands: the one going on now, else its latest as kept. */

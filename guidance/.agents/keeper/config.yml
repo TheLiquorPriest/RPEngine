@@ -1,0 +1,4 @@
+# Runtime settings for the Keeper (inheriting `connection` and `toolsAs` from `_all/config.yml`).
+
+# Medium effort for recording replies, tracking perceptions and running scene/chapter upkeep.
+effort: "medium"

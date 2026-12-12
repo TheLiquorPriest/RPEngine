@@ -65,7 +65,7 @@ import { editId, type Head, headOf, PLAYER, recordOwnerEdit, Refused, type Resol
 import { type GuidanceFiles, historyTexts } from "../iface";
 import { afterTurns, type KeepTurnReads, turnReadKeeper } from "../store/turn-reads";
 import { journalNotes, type JournalWords, storeEndedNotes } from "./journal";
-import { chipsOf, meterOf, pendingOf } from "./panel-reads";
+import { chipsOf, meterOf, type NextMessageChipState, pendingOf } from "./panel-reads";
 import type { TapSettings } from "./settings";
 import { TIMELAPSE_ACTION } from "./state/palette";
 import { playerReason } from "./state/requirement-words";
@@ -144,6 +144,8 @@ export interface PlayDeps {
   lumiverse(): Pick<LumiverseWrites, "appendMessage" | "startGeneration">;
   /** Writes one setting at the chat's level of his config (null takes the key away there), as the Settings page writes it. */
   writeChatSetting(chat: string, key: string, value: JsonValue): Promise<void>;
+  /** Pending next-message gate for `(user, chat)` while an earlier turn's owed work is still running (4.58 (d)). */
+  nextMessagePending?(user: string, chat: string): NextMessageChipState | null;
   /** The application's database: the runs' usage, the questions waiting on his word and the carried chips (`panel-reads.ts`). */
   db: Database;
   log: Log;
@@ -374,7 +376,7 @@ export class PlayService {
       offstage: taps.tell,
       map,
       knowledge,
-      chips: chipsOf(db, s, user, chat),
+      chips: chipsOf(db, s, user, chat, turn === null ? (this.deps.nextMessagePending?.(user, chat) ?? null) : null),
       meter: meterOf(db, user, chat, taps.meterTurns),
       pending: turning ? pendingOf(db, s, user, chat) : [],
       clocksMost: taps.clocksMost,

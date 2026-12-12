@@ -67,6 +67,7 @@ export const family: AssistantFamily = {
     {
       name: "cast_read",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { who: TEXT, turn: TEXT, part: oneOf(CHARACTER_LISTS), skip: WHOLE, at: TEXT, offset: WHOLE },
       required: [],
@@ -89,6 +90,7 @@ export const family: AssistantFamily = {
     {
       name: "cast_perceptions",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { turn: TEXT, count: WHOLE },
       required: [],

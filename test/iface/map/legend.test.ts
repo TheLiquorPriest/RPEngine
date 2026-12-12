@@ -13,9 +13,10 @@ const SRC = { source: { from: "prose", message: "m-6" } } as const;
 
 /** A line any text fills (one that is all fields) proves nothing, so the check leaves it out. */
 const SENTINEL = "\u0001 no line of any part says this";
-const mapPatterns = Lines.parse(await Bun.file(join(SHIPPED_GUIDANCE, ".prompts", "map-answers.md")).text(), "map-answers")
-  .patterns()
-  .filter((p) => !p.test(SENTINEL));
+const mapPatterns = [
+  ...Lines.parse(await Bun.file(join(SHIPPED_GUIDANCE, ".prompts", "map-answers.md")).text(), "map-answers").patterns(),
+  ...Lines.parse(await Bun.file(join(SHIPPED_GUIDANCE, ".prompts", "engine-answers.md")).text(), "engine-answers").patterns(),
+].filter((p) => !p.test(SENTINEL));
 
 /** Every line and report of a map tool's answer is a line of the map's part. */
 function wordsFromFiles(r: ToolResult): void {

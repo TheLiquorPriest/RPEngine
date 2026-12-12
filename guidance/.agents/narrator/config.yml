@@ -1,0 +1,4 @@
+# Runtime settings for the Narrator (inheriting `connection` and `toolsAs` from `_all/config.yml`).
+
+# Medium effort for fluent prose; preset sampling still governs reply generation.
+effort: "medium"

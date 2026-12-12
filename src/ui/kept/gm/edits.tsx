@@ -2,8 +2,9 @@
 // worded in full with the Undo that takes it back (`POST /edits/:edit/undo`, as a chip's Undo sends it); the writes made while a
 // turn was under way that wait for it; and the writes that were held during a reply and did not apply, with the reason.
 
+import { useEffect, useRef } from "preact/hooks";
 import { Badge, Button, Empty, Section, useBusy } from "../../../frontend/components";
-import { useApp } from "../../../frontend/app";
+import { useApp, useView } from "../../../frontend/app";
 import { humanize } from "../../../frontend/format";
 import { ActionRow, ActionRows } from "../../../frontend/gm/ui";
 import type { QueuedOn } from "../../../shared/gm-parts";
@@ -58,6 +59,16 @@ function Edits(props: GmSectionView) {
   const app = useApp();
   const { gm } = props.editor;
   const [busy, run] = useBusy();
+  // Edits follows the chat's live view. The kept App reads the chat's state again whenever RPE says it changed (its `state` kind), the
+  // hub dropped words on the way, or following began again (`play/source.ts`); each such read reads the edits again here, since an edit
+  // of his (a time control above all) need not move what the GM's parts are otherwise loaded again on.
+  const view = useView();
+  const seen = useRef(view);
+  useEffect(() => {
+    if (seen.current === view) return;
+    seen.current = view;
+    void props.gm.reload();
+  }, [view]);
   const undo = (edit: string) =>
     run(async () => {
       const said = await app.request({ type: "lre.chip", chatId: props.chat, chip: edit, choice: "undo" });

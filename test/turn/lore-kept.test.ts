@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 async function bed(options: TurnBedOptions): Promise<TurnBed> {
-  const b = await openTurnBed(options);
+  const b = await openTurnBed({ legacyAuthor: true, ...options });
   beds.push(b);
   return b;
 }
@@ -208,7 +208,7 @@ describe("the lore a scene's prompts hold, turn against turn", () => {
 
 describe("the comparison", () => {
   const held = (id: string, hash: string | null, more: Partial<HeldLore> = {}): HeldLore => ({ id, title: `Entry ${id}`, source: "Keeper's Book", how: "keyword", hash, chars: hash === null ? 0 : 120, file: hash === null ? null : `lore-${id}-${hash}.md`, ...more });
-  const window = (seq: number, action: "let_go" | "note" | "restore" | "handoff", ids: string[], parent?: TraceRecord["parent"]): TraceRecord => ({
+  const window = (seq: number, action: "let_go" | "note" | "restore" | "handoff" | "replaced", ids: string[], parent?: TraceRecord["parent"]): TraceRecord => ({
     seq,
     run: "run-1",
     scope: { user: USER, chat: CHAT, session: "s1", turn: "t1" },
@@ -241,6 +241,12 @@ describe("the comparison", () => {
     const settle = [{ ...started, seq: 8, at: 8, run: "run-settle", event: { ...started.event, turn: "continue" as const } }, { ...window(9, "restore", ["lore:e-2"]), run: "run-settle" }];
     expect(leadChoices([...records, ...settle], ids, new Set(["run-settle"]))?.get("e-2")).toBe("let_go");
     expect(leadChoices([...settle], ids, new Set(["run-settle"]))).toBeNull();
+  });
+
+  test("a copy replaced in the lead's window is no choice of the lead's: an entry stays as it was", () => {
+    const ids = ["e-1", "e-2"];
+    expect(leadChoices([started, window(2, "replaced", ["lore:e-1"])], ids)).toEqual(new Map([["e-1", "kept"], ["e-2", "kept"]]));
+    expect(leadChoices([started, window(2, "let_go", ["lore:e-2"]), window(3, "replaced", ["lore:e-1", "lore:e-2"])], ids)).toEqual(new Map([["e-1", "kept"], ["e-2", "let_go"]]));
   });
 
   test("a turn with nothing before it says of no entry how it stands; the next says new, changed, as it was and gone, and carries what is known of each", () => {

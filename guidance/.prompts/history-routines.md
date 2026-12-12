@@ -3,7 +3,7 @@ description: The sentences of the changes made to someone's routine, schedule or
 format: lines
 keys:
   plan_label_*, plan_reason_*, plan_word_they: the day plan the engine lays for someone - each block's name (sleep, breakfast, time out, see friends, a holiday, a birthday, a meeting, an errand, a visit, work, an order), the reasons given for it (utility is the score it won among the options; name is who chose where it was a close call), and plan_word_they for a person whose name is not known
-  reason_*: why a block is in a day plan when a person's own plan or an order put it there (reason_an_order, reason_their_own_plan), and why a plan was dropped (reason_routine_only, reason_no_time_for_it)
+  reason_*: why a block is in a day plan when a person's own plan or an order put it there (reason_an_order, reason_their_own_plan), and why a plan was dropped (reason_routine_only, reason_no_time_for_it; reason_carried for a plan an earlier build left open, closed when the notes it kept of the person are filed)
   castlife_decided, castlife_skip: a choice a person's routine made (choice), and a skip planned for people (plans, how many people's days it planned, one where that is one; note)
   fault_*: what is wrong with a routine, a block of one, routine settings or needs settings as written (the problems a write, a proposal or a lint lists) - each is filled with what it names
   castlife_in_chat: a change to someone's routine or schedule in this chat, as the GM reads it - what (the sentence below), story (set where the story made it)
@@ -94,6 +94,7 @@ fault_key_is_allowed: {{key}} is {{allowed}}
 reason_an_order: an order
 reason_their_own_plan: their own plan
 reason_routine_only: routine only
+reason_carried: carried from an earlier build; what they mean to do is theirs to keep now
 reason_no_time_for_it: no time for it
 plan_reason_agenda: agenda: {{agenda}}
 plan_label_retrieve: Get {{thing}} back from {{borrower}}

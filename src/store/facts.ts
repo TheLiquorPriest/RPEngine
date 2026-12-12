@@ -9,6 +9,7 @@
 
 import type { JsonObject, JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
+import { normalizeSourceKind } from "../shared/moves";
 import { STORE_OPS, type Fact, type Mark, type Precision, type Report, type Source, type Standing, type StoreState } from "./types";
 
 /** A fact as its writer gives it. */
@@ -89,7 +90,7 @@ export function applyFact(state: StoreState, value: JsonValue, at: FactContext):
     value: String(v.value),
     precision: at.precision,
     standing: at.standing,
-    source: at.source,
+    source: at.source === null ? null : (normalizeSourceKind(at.source) as Source),
     by: at.by,
     turn: at.turn,
     n: at.n,

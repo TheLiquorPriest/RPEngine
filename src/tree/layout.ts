@@ -103,8 +103,8 @@ export const CHARACTER_DEFINITION = "character";
 /** Generated files at the top of a chat's folder (plan §5.1). */
 export const GENERATED_FILES: readonly string[] = ["LORE-INDEX.md", "PROMPT-MAP.md"];
 
-/** The guidance folders of the global level, each a dot folder (a workflow's `.workflows/`). */
-export const GLOBAL_FOLDERS = { agents: ".agents", skills: ".skills", rules: ".rules", hooks: ".hooks", prompts: ".prompts", tools: ".tools", workflows: ".workflows" } as const satisfies Record<GuidanceKind, string>;
+/** The guidance folders of the global level, each a dot folder (a workflow's `.workflows/`, a profile's `.profiles/`). */
+export const GLOBAL_FOLDERS = { agents: ".agents", skills: ".skills", rules: ".rules", hooks: ".hooks", prompts: ".prompts", tools: ".tools", workflows: ".workflows", profiles: ".profiles" } as const satisfies Record<GuidanceKind, string>;
 /** The guidance folders of the shipped level: the global level's, but for its workflows, which stay `workflows/`, where RPE's `chat-defaults/workflows/` lands and where a user's copies and the update history know them. */
 export const SHIPPED_FOLDERS = { ...GLOBAL_FOLDERS, workflows: "workflows" } as const satisfies Record<GuidanceKind, string>;
 /** The guidance folders of a character level (plan §5: `AGENTS.md, rules/, agents/, skills/`, and `workflows/`). Its other folders are its chats. */
@@ -151,6 +151,7 @@ export function areaOf(rest: readonly string[]): StorageArea {
   if (rest[0] === NOTES_FOLDER) return "notes";
   if (rest[0] === WORKSPACE_FOLDER) return "workspace";
   if (rest[0] === WINDOWS_FOLDER) return "windows";
+  if (rest.length === 1 && (rest[0] === "rph.sqlite" || rest[0] === "rph.sqlite-wal" || rest[0] === "rph.sqlite-shm" || rest[0] === "rph.schema-2.sqlite")) return "sessions";
   if (rest[0] !== SESSIONS_FOLDER) return "files";
   if (rest[2] === TURNS_FOLDER) return "turns";
   if (rest[2] === WINDOWS_FOLDER) return "windows";

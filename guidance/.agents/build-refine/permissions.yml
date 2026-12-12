@@ -1,0 +1,1 @@
+# Inherits all explicit Build job rights from _lane.build/permissions.yml (speak/start open, records/reply/sessions/draw closed).

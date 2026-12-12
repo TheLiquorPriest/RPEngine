@@ -16,7 +16,7 @@
 // Each file is handed to RPH's loader through a file port holding only that one file, at a level of its
 // own, so nothing else of a tree can change what RPH makes of it.
 
-import type { FileRead, FilesPort, Found, Layer, Refused, Scope } from "rp-harness/contract";
+import type { FileBytesRead, FileRead, FilesPort, Found, Layer, Refused, Scope } from "rp-harness/contract";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
 import { loadGuidance, type TemplatePart } from "../../../src/app/guidance";
 import { sha256 } from "./record";
@@ -35,7 +35,8 @@ function lineCount(text: string): number {
 function oneFile(name: string, text: string): FilesPort {
   const path = `${FOLDER}/${name}.md`;
   const layer: Layer = { level: "chat", mount: "", folders: { prompts: FOLDER } };
-  const bytes = new TextEncoder().encode(text).length;
+  const encoded = new TextEncoder().encode(text);
+  const bytes = encoded.length;
   const lines = lineCount(text);
   return {
     layers: async () => [layer],
@@ -43,6 +44,11 @@ function oneFile(name: string, text: string): FilesPort {
       throw new Error("the one-file port holds no places");
     },
     read: async (_scope, asked): Promise<FileRead> => (asked === path ? { status: "read", path, level: "chat", kind: "yours", text, start: 1, end: lines, lines, bytes, hash: sha256(text), modified: 0 } : { status: "missing", path: asked }),
+    readBytes: async (_scope, asked, span): Promise<FileBytesRead> => {
+      if (asked !== path) return { status: "missing", path: asked };
+      const data = span === undefined ? encoded : encoded.subarray(Math.max(0, Math.min(span.offset, encoded.byteLength)), Math.max(0, Math.min(span.offset + Math.max(0, span.length), encoded.byteLength)));
+      return { status: "bytes", path, level: "chat", kind: "yours", data, size: bytes, hash: sha256(text), modified: 0 };
+    },
     find: async (_scope, query): Promise<Found | Refused> => ({ status: "found", hits: query.by === "list" && query.path === FOLDER ? [{ path, type: "file", level: "chat", kind: "yours", bytes }] : [] }),
     write: async (_scope, asked) => ({ status: "refused", path: asked, reason: "outside", writable: [] }),
   };

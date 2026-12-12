@@ -8,7 +8,7 @@ at: run-end
 repeat: once per turn
 ---
 {{#turn.without.intent.by.unreleased}}
-You have not written an intent record for this turn, and your reply has not gone out. Write the record now, the way the reply contract says an intent record is written, then the reply. See `TURN.md`, "Intent first".
+You have not written an intent record for this turn, and your reply has not gone out. Write the record now, the way the reply contract says an intent record is written, then the reply. See `TURN.md`, part 1.
 {{/turn.without.intent.by.unreleased}}
 {{#turn.without.intent.by.released}}
 Your reply has gone out, and you wrote no intent record for this turn. Write the record now, the way the reply contract says an intent record is written, so that the Turn page and your next turn can see what you decided. Write no reply: it went out already.

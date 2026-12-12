@@ -159,6 +159,34 @@ export function UpdateStages(props: { builds: BuildsStatus }) {
   );
 }
 
+/**
+ * At the top of Runtime, where RPE on the server runs another build than these pages (the drawer, between Lumiverse's update of the
+ * extension and RPE's restart onto the build it brought): both builds, that they differ, that Update takes RPE to the build waiting, and
+ * RPE's own words on where that stands (why it has not taken it by itself: it waits for a turn or a job, it was started by hand, its check
+ * refused it), as its builds line gives them. Nothing where they agree, or the page knows no build of its own (the web shell's, which RPE serves).
+ */
+export function SkewLine(props: { shown: BuildsShown; build: string | undefined; onUpdate(): void }) {
+  const { shown, build } = props;
+  const builds = shown.updated ?? shown.reply?.builds ?? null;
+  if (builds === null || build === undefined || builds.running === build) return null;
+  return (
+    <Banner
+      tone="warn"
+      icon="alert"
+      title="RPE on the server runs an older build than these pages"
+      actions={
+        <Button busy={shown.updating} onClick={props.onUpdate}>
+          Update now
+        </Button>
+      }
+    >
+      <span data-skew={`${builds.running} ${build}`}>
+        RPE on the server runs build <code>{builds.running}</code>; the extension, and these pages, are build <code>{build}</code>. Until RPE runs that build, a page that needs it says so in its place. Update now takes RPE to the build waiting. RPE says: {builds.words}
+      </span>
+    </Banner>
+  );
+}
+
 export function BuildsView(props: { shown: BuildsShown; onUpdate(): void }) {
   const { shown } = props;
   const builds = shown.reply?.builds ?? null;

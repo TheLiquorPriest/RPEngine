@@ -85,9 +85,17 @@ outside_list: Operation {{n}} ({{op}}): {{field}} {{value}} is not one of what a
 never: Operation {{n}} ({{op}}) was not applied: it writes to the {{lane}} lane, where the player allows no writes.
 declined: Operation {{n}} ({{op}}) was not applied: the player said no.{{#reason}} Their reason: {{reason}}{{/reason}}
 needs_held: Nothing was recorded: operation {{n}} ({{op}}) needs what the player held back, so the call cannot go ahead as it is.
-unsourced: Operation {{n}} ({{op}}) names no source, so it is marked unsourced.
-invented_unchecked: Operation {{n}} ({{op}}) is recorded as invented and names no gap check, so it is marked so.
-invented_unconsented: Operation {{n}} ({{op}}) is recorded as invented and names no consent, so it is marked so.
+improvised: Operation {{n}} ({{op}}) is recorded as improvised{{#by}}, by {{by}}{{/by}}.{{#raised}} The player has what is improvised of this kind raised: say it to the Co-writer in a line.{{/raised}}{{#asked}} The player is asked whether it stands; it stands meanwhile.{{/asked}}
+near_only: {{#n}}Operation {{n}} ({{op}}) {{/n}}{{^n}}{{op}} {{/n}}made nothing: it was asked what stands near {{name}}.
+near_stands: Near {{name}} there already {{#one}}stands{{/one}}{{^one}}stand{{/one}}: {{found}}.{{#same}} If one of these is what you mean, use it; do not make a second.{{/same}}
+near_found: {{name}} [{{id}}] ({{what}}{{#where}}, {{where}}{{/where}})
+near_bears: What bears on {{name}} without naming it:
+near_lore: - The lore, [{{id}}] {{title}}{{#why}} ({{why}}){{/why}}: {{line}}
+near_story: - The story's record, {{part}}{{#id}} [{{id}}]{{/id}}: {{line}}
+near_chat: - Message {{message}}: "{{words}}"
+near_world: - The world, {{name}} [{{id}}]{{#where}} ({{where}}){{/where}}: {{line}}
+near_none: Nothing stands near {{name}}, and nothing in the lore, the story's record, the chat or the world bears on it.
+near_more: {{more}} more bear on it and are not listed; {{read}} reads them.
 not_applied: Operation {{n}} ({{op}}) was recorded and did not apply ({{code}}).
 already_so: Operation {{n}} ({{op}}): {{what}} was already so; nothing changed.
 rule_bent: Operation {{n}} ({{op}}): {{what}} was put with {{where}} although the world's rules for things say otherwise ({{code}}).
@@ -98,8 +106,8 @@ taken_from: Operation {{n}} ({{op}}): {{what}} was taken from {{holder}}, who is
 in_two_places: Operation {{n}} ({{op}}): {{what}} was lying at {{where}} and in {{holder}} at once; it is moved as asked.
 not_taken_in_hand: Operation {{n}} ({{op}}): {{what}} is a vehicle and was not taken in hand: it changed hands where it stands.
 no_condition: Operation {{n}} ({{op}}): {{what}} has no condition recorded and its field gives none to start from, so nothing was changed.
-same_name: Operation {{n}} ({{op}}): {{name}} was made as asked; {{same}} stood under that name already, and is not the same one.
-place_past_cap: Operation {{n}} ({{op}}): {{name}} was made; this chat had made {{made}} places in play already, and the world's number is {{cap}}.
+same_name: Operation {{n}} ({{op}}): {{name}} was made as asked; {{same}} stood under that name already{{#where}} {{where}}{{/where}}. If they are one thing, world_apply with {{merge}} makes the two one; if the new one was made in error, world_apply with {{remove}} takes it away.
+place_past_cap: Operation {{n}} ({{op}}): {{name}} was made; this chat had made {{made}} places in play already, and the world's number is {{cap}}. A place built by stage or deliver is not counted.
 made_as_thing: Operation {{n}} ({{op}}): {{name}} was made as a thing, since this world plays no vehicles; its class, {{class}}, is kept on it.
 holder_nowhere: Operation {{n}} ({{op}}): {{holder}} is at no place, so {{name}} was made at none.
 level_offers: Operation {{n}} ({{op}}): {{who}} reached {{field}} {{level}}, from {{from}}; nothing was rolled or applied for it. The world's effects for {{levels}} are yours to apply or roll: {{effects}}.
@@ -186,11 +194,11 @@ reality_not_linked: {{reality}} was not linked: nothing was recorded.
 reality_link_own: {{reality}} is the chat's own reality: it follows the chat's world, which the player moves in Build. To play another world or revision, open a reality from it with reality_open. Nothing was changed.
 travelled: Operation {{n}} ({{op}}): {{who}} went from {{from}} to {{to}}, arriving at {{at}}{{#carried}} with {{carried}}{{/carried}}. In {{from}} they stay known, marked away, and own what they owned there.{{#back}} In {{to}} they came back as themselves, no longer away and no second person: {{back}}.{{/back}}{{#scene}} The scene is in {{to}} now.{{/scene}}
 travel_same: Operation {{n}} ({{op}}): {{reality}} is the reality this call is in, which they travel from; to names where they go.
-store_missing_kinds: {{#n}}Operation {{n}} ({{op}}): {{/n}}the world of {{reality}} defines no kind {{kinds}}, of which a traveller or a thing carried is, so nothing travelled. carry can leave such a thing behind.
-store_missing_traveller: {{#n}}Operation {{n}} ({{op}}): {{/n}}{{who}} is not present in {{reality}} to travel from it, so nothing travelled.
-store_not_carried: {{#n}}Operation {{n}} ({{op}}): {{/n}}no traveller wears or holds {{thing}}, so nothing travelled: carry names only what they wear or hold.
-store_id_taken: {{#n}}Operation {{n}} ({{op}}): {{/n}}in {{reality}} another already goes by {{id}}, so nothing travelled: as gives the traveller another id there.
-store_self_unclear: {{#n}}Operation {{n}} ({{op}}): {{/n}}the marks travel leaves cannot be followed back from {{who}} to one self of theirs left in {{reality}}, so nothing travelled and nobody was made there a second time: as names the id they take there, their own self's or a new one.
+store_missing_kinds: {{#n}}Operation {{n}} ({{op}}): {{/n}}the world of {{reality}} defines no kind {{kinds}}, of which a traveler or a thing carried is, so nothing traveled. carry can leave such a thing behind.
+store_missing_traveller: {{#n}}Operation {{n}} ({{op}}): {{/n}}{{who}} is not present in {{reality}} to travel from it, so nothing traveled.
+store_not_carried: {{#n}}Operation {{n}} ({{op}}): {{/n}}no traveler wears or holds {{thing}}, so nothing traveled: carry names only what they wear or hold.
+store_id_taken: {{#n}}Operation {{n}} ({{op}}): {{/n}}in {{reality}} another already goes by {{id}}, so nothing traveled: as gives the traveler another id there.
+store_self_unclear: {{#n}}Operation {{n}} ({{op}}): {{/n}}the marks travel leaves cannot be followed back from {{who}} to one self of theirs left in {{reality}}, so nothing traveled and nobody was made there a second time: as names the id they take there, their own self's or a new one.
 store_same_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}it goes from {{reality}} to {{reality}}, so it did not apply.
 store_unknown_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is not open on this line, so it did not apply.
 store_reality_open: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is open already, so it did not apply.
@@ -271,7 +279,7 @@ want_organization: an organization
 life_takes: Operation {{n}} ({{op}}): a life change needs a state (state), one of {{states}}, or someone to tell about it (tell), a list of people by name or id; or both.
 removed_life: Operation {{n}} ({{op}}): {{who}} is out of the world, and took the state all the same.
 pov_removed: Operation {{n}} ({{op}}): {{who}} is the player's character, and was removed all the same.
-pov_agent: Operation {{n}} ({{op}}): {{who}} is the player's character, and was made an agent all the same; whether they have a mind of their own stays the player's setting.
+pov_agent: Operation {{n}} ({{op}}): {{who}} is the player's character, and was made an agent all the same; how far their understudy keeps their mind and plays them stays the player's setting (cast.understudy).
 single_class: Operation {{n}} ({{op}}): {{problem}} They were recorded all the same.
 related_to_self: Operation {{n}} ({{op}}): {{who}} was related to themselves by {{relation}}; it was recorded all the same.
 relation_kind: Operation {{n}} ({{op}}): {{relation}} joins a {{takes}} at its {{end}} end and {{who}} is not one; it was recorded all the same.
@@ -346,3 +354,62 @@ fact_part_place: Operation {{n}} ({{op}}): a part names where in a place's recor
 part_needs_place: world_query reads a part of a place's record, and {{at}} is not a place. Leave the part out, or ask at a place for one of: {{choices}}.
 wants_stage_list: a list of stage ids, or all, none, or default
 wants_stage: an object with the stage's id in `stage`, and its `label`, `condition` and where it stands in `after`
+staged: Operation {{n}} (stage): {{name}} [{{id}}] {{#made}}was made{{/made}}{{^made}}stood already and was used{{/made}}{{#in}}, in {{in}}{{/in}}{{#on}}, on {{on}}{{#at}} at {{at}}{{/at}}{{/on}}{{#vehicle}}, as the inside of {{vehicle}}{{/vehicle}}{{#for}}, for {{for}}{{/for}}.{{#grid}} Its grid is {{width}} by {{height}} squares{{#scale}}, {{scale}} to a square{{/scale}}.{{/grid}}{{#ways}} Its ways: {{ways}}.{{/ways}}{{#joined}} It was joined to {{joined}} by a way of its own.{{/joined}}{{#mapped}} It is on the map of {{mapped}}.{{/mapped}}{{#features}} Its fixtures: {{features}}.{{/features}}{{#present}} On its grid: {{present}}.{{/present}}
+staged_owes: Operation {{n}} (stage): of a whole place, {{name}} still lacks {{owed}}. That is promised, not built: deliver builds it, and the Clerk delivers every Promise after the reply.
+staged_not_placed: Operation {{n}} (stage): {{who}} was not put on the grid: {{#elsewhere}}they are at {{where}}, and a person is in one place{{/elsewhere}}{{#later}}this is for a later hour than the clock stands at, and its people are put on the grid at that hour, by whoever leads its table{{/later}}{{#unknown}}nothing in the world goes by that name{{#near}}; the nearest are {{near}}{{/near}}{{/unknown}}.
+staged_no_room: Operation {{n}} (stage): {{who}} was given {{where}}, which is {{#outside}}outside the grid{{/outside}}{{#blocked}}inside {{what}}{{/blocked}}; they stand at {{at}}, the nearest free square.
+promised: Operation {{n}} (promise): {{name}} [{{id}}] ({{what}}) is promised{{#for}}, for {{for}}{{/for}}.{{#made}} Its bare record was made{{#where}} at {{where}}{{/where}}, so that every read finds it by name.{{/made}} Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}.
+promise_added: Operation {{n}} (promise): what is settled of {{name}} [{{id}}] now also holds: {{added}}.
+promise_whole: Operation {{n}} (promise): {{name}} [{{id}}] stands whole already: nothing of it is owed, so nothing was promised.
+delivered: Operation {{n}} (deliver): {{name}} [{{id}}] is built: {{built}}. It is no longer promised.
+delivered_partly: Operation {{n}} (deliver): {{name}} [{{id}}] is built as far as this: {{built}}. Still owed: {{owed}}. It stays promised for that.
+deliver_unkept: Operation {{n}} (deliver): of what was settled for {{name}}, this could not be kept: {{unkept}}. The Promise holds it still.
+deliver_not_promised: Operation {{n}} (deliver): {{name}} is not promised{{#whole}}: it stands whole{{/whole}}{{#unknown}}: nothing in the world goes by that name{{#near}}; the nearest are {{near}}{{/near}}{{/unknown}}. Nothing was built.
+deliver_stood_then: Operation {{n}} (deliver): {{who}} {{#one}}has{{/one}}{{^one}}have{{/one}} moved on from {{name}} since, and nobody was moved. Where each stood in that moment is recorded on the place, at {{hour}}.
+deliver_finished: Operation {{n}} (deliver): a delivery of {{name}} was begun before and not finished. This call finished it; nothing was built twice.
+promised_line: {{name}} [{{id}}] ({{what}}) is promised, not yet built{{#for}}; it was made for {{for}}{{/for}}. Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}. world_apply with {{call}} delivers it.
+needs_delivered: {{tool}} needs {{name}} itself, and {{name}} is promised, not yet built: {{owed}} is owed. Nothing was made up in its place. world_apply with {{call}} delivers it; then call again.
+promises_head: {{count}} {{#one}}Promise is{{/one}}{{^one}}Promises are{{/one}} outstanding{{#where}} at {{where}}{{/where}}, the oldest first:
+promises_item: - {{name}} [{{id}}] ({{what}}){{#for}}, for {{for}}{{/for}}, made on turn {{turn}}{{#turns}}, {{turns}} {{#one}}turn{{/one}}{{^one}}turns{{/one}} ago{{/turns}}. Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}.{{#stands}} In or on it now: {{stands}}.{{/stands}}{{#begun}} A delivery was begun and not finished.{{/begun}} world_apply with {{call}} delivers it.
+promises_none: No Promise is outstanding{{#where}} at {{where}}{{/where}}.
+friction_kept: Kept on this turn's ledger as a fault of the engine: {{surface}}. It is listed on the turn's page under "The engine's faults". Nothing else changed.
+friction_needs: friction takes the surface (a tool, a view or a record), what the story needed of it, and what had to be done in its place.
+trial_dry: Operation {{n}} ({{op}}) was tried and nothing was kept. This is what it would do:
+trial_opened: The trial {{name}} is open, on the turn's staged state as it stands now{{#hour}}, at {{hour}}{{/hour}}. A call made with trial "{{name}}" is made in it and stands on the calls before it; a read made with it reads it.
+trial_in: Operation {{n}} ({{op}}) was made in the trial {{name}}. Nothing of it is staged until the trial is kept.
+trial_kept: The trial {{name}} is kept: {{count}} {{#one}}change is{{/one}}{{^one}}changes are{{/one}} staged with the turn, each with exactly what it drew.{{#clock}} The clock is not among them: time counted at a table is that table's own.{{/clock}}
+trial_kept_until: The trial {{name}} is kept up to {{until}}: {{count}} {{#one}}change is{{/one}}{{^one}}changes are{{/one}} staged, with exactly what each drew, and the turn's clock stands at {{clock}}. What it holds past that stays in the trial for the next keep.
+trial_kept_over: Kept over a value the staged state had changed since the trial was opened: {{what}} was {{staged}} there and is {{kept}} now.
+trial_rest_dropped: What the trial {{name}} held past {{until}} was dropped: {{why}}. Try the rest again from the world as it now stands.
+trial_dropped: The trial {{name}} is dropped. Nothing of it was kept.
+trial_none: You have no trial named {{name}}.{{#trials}} Yours are: {{trials}}.{{/trials}}
+trial_list: Your trials: {{trials}}.
+trial_list_none: You have no trial open.
+trial_item: {{name}}{{#hour}}, at {{hour}}{{/hour}}, {{count}} {{#one}}change{{/one}}{{^one}}changes{{/one}}{{#for}}, for {{for}}{{/for}}
+weather_at: {{where}}{{#region}} (the region {{region}}){{/region}}, at {{hour}}: {{state}}{{#temp}}, {{temp}}{{/temp}}{{#light}}; {{light}}{{/light}}.
+weather_pattern: It is held by a pattern{{#by}} set by {{by}}{{/by}}{{#turn}} on turn {{turn}}{{/turn}}: stage {{stage}} of {{stages}}{{#left}}, {{left}} left of this stage{{/left}}{{#until}}, until {{until}}{{/until}}.{{#next}} Next: {{next}}.{{/next}}
+weather_no_pattern: No pattern is held: the weather follows from the days before it, by the season.
+weather_both: {{name}} fits a region and a place. The region {{region}}: {{region_weather}}. The place {{place}}: {{place_weather}}. Say which you mean.
+weather_set: Operation {{n}} ({{op}}): the weather of {{region}} is set: {{pattern}}. It holds until its course ends{{#until}} or {{until}}{{/until}}; the world's own step does not draw over it.
+weather_stage: {{state}}{{#temp}}, {{temp}}{{/temp}}{{#minutes}}, for {{minutes}} minutes{{/minutes}}{{#until}}, until {{until}}{{/until}}
+paid_from: Operation {{n}} ({{op}}): drawn on {{account}}, which is {{whose}}'s.{{#other}} That is not {{payer}}'s own account: world_apply with {{move}} moves the charge to the account it belongs on.{{/other}}
+journal_head: {{whose}}{{#account}}, {{account}}{{/account}}, from {{from}} to {{to}}: {{count}} {{#one}}posting{{/one}}{{^one}}postings{{/one}}.
+journal_item: - {{when}}: {{what}}, {{amount}}, from {{from}} to {{to}} [{{id}}]
+journal_none: {{whose}}{{#account}}, {{account}}{{/account}} has no posting from {{from}} to {{to}}.
+money_moved: The posting {{id}} ({{what}}, {{amount}}) now stands on {{to}}, and no longer on {{from}}. Both accounts show it.
+money_move_none: There is no posting {{id}}.{{#near}} The nearest: {{near}}.{{/near}} Nothing moved.
+order_kept: The order is kept [{{id}}]: {{who}} ordered {{what}} from {{from}}, due {{due}}, {{#paid}}paid now{{/paid}}{{^paid}}owed{{/paid}}. It falls due like anything else; world_apply with {{receive}} receives it and makes or moves the goods.
+order_received: The order {{id}} is received: {{what}} {{#made}}was made{{/made}}{{^made}}was moved{{/made}} and is {{where}}.
+calc_line: {{what}}: {{figure}}
+calc_cannot: {{what}} could not be worked out: {{why}}.
+person_accounts: Their accounts: {{count}}; world_query at {{ref}} opens them.
+goods_words_make: Operation {{n}} ({{op}}): the goods stand only as words on the payment's line: {{goods}} is no recorded thing. world_apply with {{make}} makes it.
+vehicle_tier_more: {{#details}}Its details: world_query at {{ref}} with tier details.{{/details}}{{#full}} Its full specifications and its service history: world_query at {{ref}} with tier full.{{/full}}
+spot_grouped: {{n}} {{#people}}people{{/people}}{{^people}}things{{/people}} {{where}}{{#opens}} [opened by world_query at {{ref}}]{{/opens}}
+spot_none: Nothing is staged for {{for}} yet: no spot is kept for it.
+replaced_later: {{#n}}Operation {{n}} ({{op}}): {{/n}}this wrote over what turn {{turn}} had set ({{what}}: {{was}}). If the later turn should stand, put it back.
+play_carried: What the attempt this one replaces played is carried onto this attempt: {{staged}} staged {{#one_write}}write{{/one_write}}{{^one_write}}writes{{/one_write}} with the rolls they drew, the outline, {{tables}} {{#one_table}}table{{/one_table}}{{^one_table}}tables{{/one_table}} with what reached each person, and the work of {{people}}. Each is read by its name, as this turn's own.{{#owed_again}} Delivered from the earlier telling, and owed again: {{owed_again}}.{{/owed_again}}
+play_carried_none: Nothing was carried: the attempt this one replaces played nothing before its reply.
+play_carried_already: Nothing more was carried: the earlier attempt's play is already on this attempt.
+play_carry_no_attempt: Nothing was carried: {{#from}}{{from}} is no attempt that this turn replaces{{/from}}{{^from}}this turn replaces no earlier attempt{{/from}}.
+play_carry_played: Nothing was carried: this attempt has already staged {{n}} {{#one}}write{{/one}}{{^one}}writes{{/one}} of its own, and the earlier play cannot be laid under them. The earlier attempt's outline and tables are in previous-attempts/.

@@ -1,0 +1,8 @@
+# The GM: head of Simulation (`4.01.md`, section 3).
+description: "The head of Simulation: says what is true, possible and due in the world, rules and rolls, moves the turn's clock, stages what each moment stands on, and promises what the Clerk delivers."
+tier: "head"
+lane: "gm"
+# One standing session of the chat, keyed `gm`, carrying world rulings and trials across turns.
+standing: true
+hearsAtWork: true
+enabled: true

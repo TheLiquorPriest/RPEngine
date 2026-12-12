@@ -1,0 +1,31 @@
+# Tool reach for the Narrator (`4.01.md`, section 2.5).
+# Inherits full session machinery and `reply: "out"` from `_tier.head/tools.yml`.
+# Holds `gap_check` and `ask_author`; search reaches reads of spots, things, how a person speaks, and lore in play.
+
+tools:
+  gap_check: "held"
+  ask_author: "held"
+  # Reads reachable via `tool_search` and `tool_use` for details of prose.
+  cast_query: "reach"
+  world_query: "reach"
+  world_search: "reach"
+  lore_read: "reach"
+  lore_search: "reach"
+  chat_read: "reach"
+  chat_search: "reach"
+  story_query: "reach"
+  prompt: "reach"
+  # Simulation/engine and executive tools stay off (`4.01.md`, section 2.5: narrator asks Simulation).
+  prompt_map_write: "off"
+  promises: "off"
+  friction: "off"
+  weather_read: "off"
+  session: "off"
+
+families:
+  # Character-own cast tools stay out (`cast_query` stays reachable above).
+  cast: "out"
+  # Narrator does not inspect other sessions' work, start jobs, or offer suggestions.
+  turn-reads: "out"
+  jobs: "out"
+  suggestions: "out"

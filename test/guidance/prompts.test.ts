@@ -73,7 +73,29 @@ const NOTICES: Record<string, Record<string, unknown>> = {
   notice_unclaimed: { message: 3, length: 120 },
   notice_order: { markers: "style, rules" },
   notice_preset: { was: { name: "Harbour", revision: "2" }, now: { name: "Harbour", revision: "3" } },
+  notice_picture_left_out: { type: "image/png" },
+  notice_first_message: {},
+  next_asks: { owed: "the keeper", behind: 1, one: true },
+  next_wait: {},
+  next_go_on: {},
+  went_on: {},
+  waited_on: {},
+  reply_held: {},
+  owed_failed: { lane: "keeper", turn: "t-4", why: "connection broke" },
+  whole_file_ask: { count: 2, one: false, names: "author, gm" },
+  whole_file_split: {},
+  whole_file_keep: {},
+  engine_off_page: {},
+  understudy_first: { value: "spirit", does: "it keeps their mind." },
+  understudy_does_off: {},
+  understudy_does_mind: {},
+  understudy_does_spirit: {},
+  understudy_does_free: {},
+  played_for: { name: "Sam" },
 };
+
+/** User-facing notices that describe a setting's own behaviour ("never speak or act for them") rather than instructing an agent. */
+const USER_EXPLANATIONS = new Set(["understudy_first", "understudy_does_mind"]);
 
 /** The lines of `reply-errors.md` for a request passed on to a model, by name: each is said with and without the provider's or the layer's own words. */
 const PASS_ERRORS = ["pass-no-connection", "pass-not-carried", "pass-provider", "pass-stopped"];
@@ -271,14 +293,14 @@ describe("a row each of E.6: present, laid out as its row says, asking for nothi
     const bare = brief.render({ task: "Map the harbour." }).text;
     expect(bare).toContain("Nothing was attached.");
     expect(bare).not.toContain("What to send back");
-    // The frame says whose work it is: the Author's turn, or a job's, which is no turn and owes the player no reply.
-    expect(bare.startsWith("You are working for the Author on one turn of a roleplay.")).toBe(true);
+    // The frame says whose work it is: a turn's starter, or a job's, which is no turn and owes the player no reply.
+    expect(bare.startsWith("You are working for the one that started you, on one turn of a roleplay.")).toBe(true);
     const inJob = brief.render({ task: "Index the batch.", job: true }).text;
     expect(inJob.startsWith("You are working on a job, for the agent that started you.")).toBe(true);
     expect(inJob).not.toContain("one turn of a roleplay");
     const question = await template("question");
-    expect(question.render({ agent: "mapper", question: "Which quay?", searched: "Two quays." }).text.trim()).toBe("mapper stopped to ask before going on:\n\nWhich quay?\n\nWhat it looked up before asking:\n\nTwo quays.");
-    expect(question.render({ agent: "mapper", question: "Which quay?" }).text).not.toContain("What it looked up");
+    expect(question.render({ agent: "mapper", question: "Which quay?", searched: "Two quays." }).text.trim()).toBe("mapper stopped to ask before going on:\n\nWhich quay?\n\nWhat it says it already knows:\n\nTwo quays.");
+    expect(question.render({ agent: "mapper", question: "Which quay?" }).text).not.toContain("What it says it already knows");
     for (const part of [brief, question]) expect(written(part)).not.toMatch(ASKS);
   });
 
@@ -330,7 +352,7 @@ describe("a row each of E.6: present, laid out as its row says, asking for nothi
     expect([...part.names].sort()).toEqual(Object.keys(NOTICES).sort());
     for (const [name, fields] of Object.entries(NOTICES)) {
       const said = part.line(name, fields as never) ?? "";
-      expect({ name, said: said.trim().length > 0, unfilled: said.includes("{{"), asks: ASKS.test(said) }).toEqual({ name, said: true, unfilled: false, asks: false });
+      expect({ name, said: said.trim().length > 0, unfilled: said.includes("{{"), asks: !USER_EXPLANATIONS.has(name) && ASKS.test(said) }).toEqual({ name, said: true, unfilled: false, asks: false });
     }
     // A file's change is told of the file, not of the agent that reads it.
     expect(part.line("file_changed", { path: "WRITING.md" })).toStartWith("WRITING.md was changed since this session opened.");
@@ -510,7 +532,11 @@ describe("a row each of E.6: present, laid out as its row says, asking for nothi
     expect(asked).toContain("The reply the player was shown:\n\nWren waved.");
     const engine = await lines("engine-answers");
     expect(engine.line("no_chat", { id: "c-9" })).toBe("There is no chat c-9 in the engine's records.");
-    expect(written(engine)).not.toMatch(ASKS);
+    expect(engine.line("replaced_later", { turn: "t-4", was: "cash", value: "50" })).toContain("If the later turn should stand, put it back.");
+    for (const name of engine.names) {
+      if (name === "replaced_later") continue;
+      expect({ name, asks: ASKS.test(engine.line(name, {} as never) ?? "") }).toEqual({ name, asks: false });
+    }
   });
 });
 
@@ -529,7 +555,7 @@ describe("the two parts D.2 makes a home are tested by edit", () => {
 
   test("compaction.md is the one home of what a summary keeps: changing it changes the text a summary is written from", async () => {
     const shipped = await template("compaction");
-    expect(shipped.render().text).toContain("Write what the Author must still have after the detail is gone, and nothing else:");
+    expect(shipped.render().text).toContain("Write what this session must still have after the detail is gone, and nothing else:");
     expect(await afterEdit("compaction", "Write only the weather.\n")).toBe("Write only the weather.");
   });
 

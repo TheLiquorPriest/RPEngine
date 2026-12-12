@@ -3,7 +3,7 @@
 // path of the view, a chat, a level.
 
 import type { Database } from "bun:sqlite";
-import type { JsonObject, LayerLevel, PartPreview, StackPart } from "rp-harness/contract";
+import type { JsonObject, LayerLevel, PartPreview, RunAs, StackPart } from "rp-harness/contract";
 import { RouteError } from "../app";
 import { entryAt, listingContext, type TreeFileEntry, treeListing } from "./catalog";
 import type { ChatFolders, TreeChats, TreeWrites } from "./chats";
@@ -41,7 +41,7 @@ export interface TreeRoutesDeps {
   /** Whether a turn of the chat is going on now: its turn folders are not pruned while one is. */
   turning(user: string, chat: string): boolean;
   /** The exact stack an agent gets in the chat and where each part comes from, as the harness's definitions give it (§5.2); with no chat, the one the shipped and global levels give. */
-  stack(user: string, chat: string | null, agent: string): Promise<StackPart[]>;
+  stack(user: string, chat: string | null, agent: string, run?: RunAs): Promise<StackPart[]>;
   /**
    * A prompt part or a tool's description as RPH renders it for the chat (`Harness.parts`): the one in force, or `text` as drafted, filled
    * with the values of its last use in the chat; with those values (null before it was ever used there). Nothing is written.
@@ -60,8 +60,11 @@ export interface TreeRoutesDeps {
   /** Every session of a chat as RPH lists them (open or closed, at work or not), and every job of no chat: what a prune leaves or takes by them. */
   sessions: PruneDeps["sessions"];
   jobsOfNoChat: PruneDeps["jobsOfNoChat"];
-  /** A chat's standing sessions as RPH says of them, and its jobs: what the Storage page lists of each, and what keeps a window from being removed while its chat's work goes on. None given: none known. */
+  /** A chat's standing sessions as RPH says of them, its jobs, earlier stores, forget, and database compaction. */
   standing?: PruneDeps["standing"];
+  earlier?: PruneDeps["earlier"];
+  forget?: PruneDeps["forget"];
+  compactStore?: PruneDeps["compactStore"];
   jobsOfChat?: PruneDeps["jobsOfChat"];
   /** The owners' means of dropping a living chat's derived rows; none given, there is nothing to drop. */
   derived?: readonly DerivedMeans[];

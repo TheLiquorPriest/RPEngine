@@ -57,7 +57,7 @@ d20_untrained: {{skill}} is used only with ranks in it, and was rolled all the s
 d20_aid: {{who}} helped with {{total}} against {{dc}}, {{outcome}}
 d20_no_take: no number {{take}} to take (the ruleset's are {{takes}}), so the check was rolled
 d20_attack_one: Attack {{n}}: {{words}}.
-d20_attack_roll: {{natural}} on the die {{bonus}}{{#offset}} (a further attack, {{offset}}){{/offset}}{{#parts}} ({{parts}}){{/parts}}{{#boost}} ({{boost}}){{/boost}} makes {{total}} against {{#touch}}touch {{/touch}}{{#flat}}flat-footed {{/flat}}defence {{defence}}{{#defence_parts}} ({{defence_parts}}){{/defence_parts}}: {{outcome}}{{#confirm}}; {{confirm}}{{/confirm}}
+d20_attack_roll: {{natural}} on the die {{bonus}}{{#offset}} (a further attack, {{offset}}){{/offset}}{{#parts}} ({{parts}}){{/parts}}{{#boost}} ({{boost}}){{/boost}} makes {{total}} against {{#touch}}touch {{/touch}}{{#flat}}flat-footed {{/flat}}defense {{defence}}{{#defence_parts}} ({{defence_parts}}){{/defence_parts}}: {{outcome}}{{#confirm}}; {{confirm}}{{/confirm}}
 d20_attack_ruled: ruled {{outcome}}
 d20_confirm: confirming {{natural}} on the die makes {{total}}: {{outcome}}
 d20_concealed: concealment's {{chance}} in a hundred came up {{rolled}}: a miss
@@ -71,7 +71,7 @@ d20_no_shot: no shot {{said}} (the ruleset's are {{shots}}), so a single attack 
 d20_shot_not_fired: {{weapon}} has no fire mode for a {{shot}} shot, fired all the same
 d20_shot_needs_trait: a {{shot}} shot needs {{trait}}, which the shooter does not have, fired all the same
 d20_shot_without_trait: a {{shot}} shot fired without {{trait}}: the ruleset's penalty to the roll, and none of its extra dice
-d20_area_roll: the area first: {{natural}} on the die {{bonus}}{{#parts}} ({{parts}}){{/parts}}{{#boost}} ({{boost}}){{/boost}} makes {{total}} against defence {{defence}}: {{outcome}}
+d20_area_roll: the area first: {{natural}} on the die {{bonus}}{{#parts}} ({{parts}}){{/parts}}{{#boost}} ({{boost}}){{/boost}} makes {{total}} against defense {{defence}}: {{outcome}}
 d20_area_ruled: the area first: ruled {{outcome}}, nothing rolled
 d20_no_distance: no map and no distance given, so what holds only within a distance of the target did not count
 d20_boost: {{gauge}}: one spent, {{dice}} rolled {{rolled}}
@@ -109,7 +109,7 @@ d20_upkeep_saved: {{name}} ended on a save: {{save}}
 d20_upkeep_ended: {{name}} ran out
 d20_mod_to: {{value}}{{#type}} {{type}}{{/type}} to {{to}}
 d20_sheet_rounds: {{loaded}} of {{magazine}} rounds loaded
-d20_ruleset_skill: {{skill}} [{{id}}] ({{ability}}{{#trained}}, only with ranks in it{{/trained}}{{#armor}}, armour's check penalty applies{{/armor}})
+d20_ruleset_skill: {{skill}} [{{id}}] ({{ability}}{{#trained}}, only with ranks in it{{/trained}}{{#armor}}, armor's check penalty applies{{/armor}})
 d20_ruleset_use: Every number of these rules comes from a sheet: read one with the tool sheet. What the rules work out is done by their actions, each carried out with the world_apply operation act, which work the numbers out and answer with each one's parts: check, save, attack, harm, heal, condition, effect, d20_rest (a night's rest), reload, award (experience), advance (a level), trait, ranks and stat_as (a sheet from the bestiary). A difficulty is a number or one of the difficulties above.
 why_d20_no_rules: This world has no tabletop rules, so there is nothing to work this out by.
 why_d20_off: The tabletop rules are switched off in this chat; switch them on to use them.

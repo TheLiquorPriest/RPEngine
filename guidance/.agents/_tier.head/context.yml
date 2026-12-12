@@ -1,0 +1,13 @@
+# Shared context sizing and housekeeping scenario for every lane head (`4.01-context.md`, sections 2.10 and 5.9).
+
+sizes:
+  # After a head's own close, summarize older pieces above 80,000 tokens; mid-work net at 200,000.
+  compactAtCloseTokens: 80000
+  compactAtWorkTokens: 200000
+
+for:
+  # Housekeeping now (from the Sessions page or Author's `session`): the session receives its size
+  # listing and nothing extra from its normal turn views.
+  tidy:
+    given:
+      "*": "off"

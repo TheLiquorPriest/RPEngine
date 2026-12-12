@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { firstHeld, historyWindow, promptStart, WINDOW_DEFAULTS, type WindowMessage, type WindowSettings } from "../../../src/story/window/index";
+import { firstHeld, historyWindow, historyWindowWithTokens, promptStart, WINDOW_DEFAULTS, type WindowMessage, type WindowSettings } from "../../../src/story/window/index";
 
 /** An invented chat's path: `count` messages, ids `m0`, `m1`, … at their own places. */
 function chat(count: number): WindowMessage[] {
@@ -163,6 +163,100 @@ describe("the history window", () => {
     expect(() => historyWindow(chat(10), settings({ size: 0 }), NOTHING)).toThrow(RangeError);
     expect(() => historyWindow(chat(10), settings({ size: 4, step: 2.5 }), NOTHING)).toThrow(RangeError);
     expect(() => historyWindow(chat(10), settings({ hold: { on: true, cap: -1 } }), NOTHING)).toThrow(RangeError);
+    expect(() => historyWindow(chat(10), settings({ tokens: 0 }), NOTHING)).toThrow(RangeError);
+    expect(() => historyWindow(chat(10), settings({ tokens: 12.5 }), NOTHING)).toThrow(RangeError);
+  });
+});
+
+describe("the token bound on the history window", () => {
+  const sumCounter = (perMessage: readonly number[]) => async (counted: readonly WindowMessage[]) => {
+    const byId = new Map(counted.map((m) => [m.id, perMessage[m.index] ?? 0]));
+    return async (from: number) => counted.slice(from).reduce((total, m) => total + (byId.get(m.id) ?? 0), 0);
+  };
+
+  test("with the default (null), nothing changes and the token counter is not called", async () => {
+    let calls = 0;
+    const messages = chat(20);
+    const cut = await historyWindowWithTokens(messages, settings({ size: 10, tokens: null }), ids(0, 19), async () => {
+      calls++;
+      return async () => 999_999;
+    });
+    expect(cut).toEqual(historyWindow(messages, settings({ size: 10 }), ids(0, 19)));
+    expect(calls).toBe(0);
+  });
+
+  test("a chat of long covered messages is cut to fit the token bound, while a chat of short messages with the same count is not cut", async () => {
+    const messages = chat(10);
+    const covered = ids(0, 9);
+    const s = settings({ size: 40, tokens: 500 });
+
+    const longCut = await historyWindowWithTokens(messages, s, covered, sumCounter(Array(10).fill(100)));
+    expect(longCut.first).toEqual({ id: "m5", index: 5 });
+    expect(longCut.left).toEqual([{ from: { id: "m0", index: 0 }, to: { id: "m4", index: 4 }, count: 5, covered: true }]);
+
+    const shortCut = await historyWindowWithTokens(messages, s, covered, sumCounter(Array(10).fill(40)));
+    expect(shortCut).toEqual({ first: null, left: [] });
+
+    // Also works when message-count window is off (size: null).
+    const unboundedCountCut = await historyWindowWithTokens(messages, settings({ size: null, tokens: 350 }), covered, sumCounter(Array(10).fill(100)));
+    expect(unboundedCountCut.first).toEqual({ id: "m7", index: 7 });
+  });
+
+  test("uncovered messages are never cut, even when exceeding the token bound", async () => {
+    const messages = chat(10);
+    const s = settings({ size: 40, tokens: 250 });
+
+    // m0..m5 covered (cut to fit), m6..m9 uncovered (600 tokens * 4 = 2400 > 250): stops at m6 and never cuts m6..m9.
+    const partial = await historyWindowWithTokens(messages, s, ids(0, 5), sumCounter(Array(10).fill(600)));
+    expect(partial.first).toEqual({ id: "m6", index: 6 });
+
+    // Nothing covered at all: nothing is cut even when hold.on is false.
+    let counted = 0;
+    const none = await historyWindowWithTokens(messages, s, NOTHING, async () => {
+      counted++;
+      return async () => 10_000;
+    });
+    expect(none).toEqual({ first: null, left: [] });
+    expect(counted).toBe(0);
+
+    // Even when message-count window cuts earlier messages, token bound never cuts uncovered messages past baseFirst.
+    const countCut = await historyWindowWithTokens(messages, settings({ size: 6, tokens: 250 }), ids(0, 3), sumCounter(Array(10).fill(600)));
+    expect(countCut.first).toEqual({ id: "m4", index: 4 });
+    // Covered m4..m5 are cut while uncovered m6..m9 remain kept.
+    const partialAfterBase = await historyWindowWithTokens(messages, settings({ size: 6, tokens: 250 }), ids(0, 5), sumCounter(Array(10).fill(600)));
+    expect(partialAfterBase.first).toEqual({ id: "m6", index: 6 });
+  });
+
+  test("with a step set, keeps the front of the prompt stable across consecutive turns between cuts", async () => {
+    // 100 tokens per message, bound 600 tokens, step 3 (stride 4).
+    const s = settings({ size: 40, step: 3, tokens: 600 });
+    const fronts: (string | null)[] = [];
+    for (let count = 6; count <= 20; count++) {
+      const messages = chat(count);
+      const cut = await historyWindowWithTokens(messages, s, ids(0, count - 1), sumCounter(Array(count).fill(100)));
+      fronts.push(cut.first?.id ?? null);
+      const start = cut.first?.index ?? 0;
+      const keptCount = count - start;
+      // Never exceeds the token bound (600 tokens = 6 messages).
+      expect(keptCount * 100).toBeLessThanOrEqual(600);
+      // Moves only on stride boundaries (multiples of step + 1 = 4).
+      expect(start % 4).toBe(0);
+    }
+    // 6 messages: m0; 7..10: anchored at m4 (stride 4); 11..14: anchored at m8; 15..18: anchored at m12; 19..20: anchored at m16.
+    expect(fronts).toEqual([null, "m4", "m4", "m4", "m4", "m8", "m8", "m8", "m8", "m12", "m12", "m12", "m12", "m16", "m16"]);
+  });
+
+  test("joined user messages and hidden messages are respected under the token bound", async () => {
+    const messages: WindowMessage[] = chat(8).map((m, i) => ({
+      ...m,
+      ...(i === 2 ? { hidden: true } : {}),
+      ...(i === 4 || i === 5 ? { user: true } : {}),
+    }));
+    // Visible: m0, m1, m3, m4, m5, m6, m7 (7 messages); m4+m5 joined.
+    // 100 tokens each, bound 350 -> token bound picks m5 (index 5 in visible = m6? No: m5,m6,m7 = 300 <= 350),
+    // and m5 is joined with m4 so the cut backs up to m4.
+    const cut = await historyWindowWithTokens(messages, settings({ size: 40, tokens: 350 }), ids(0, 7), sumCounter(Array(8).fill(100)));
+    expect(cut.first).toEqual({ id: "m4", index: 4 });
   });
 });
 

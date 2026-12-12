@@ -31,10 +31,11 @@ async function put(at: string, text: string): Promise<void> {
   await writeFile(at, text);
 }
 
-test("each kind is measured apart: the workspace, the sessions' databases, earlier session files, the sessions' other files, jobs' sessions, empty folders and what the migration carried", async () => {
+test("each kind is measured apart: the workspace, the chats' databases, earlier per-session databases, earlier session files, the sessions' other files, jobs' sessions, empty folders and what the migration carried", async () => {
   const chat = tree.levelDir("chat");
   await put(join(chat, "workspace", "shared", "tides.md"), "w".repeat(30));
-  for (const [name, bytes] of [["rph.sqlite", 100], ["rph.sqlite-wal", 20], ["rph.sqlite-shm", 8]] as const) await put(join(chat, "sessions", "s-new", name), "d".repeat(bytes));
+  for (const [name, bytes] of [["rph.sqlite", 100], ["rph.sqlite-wal", 20], ["rph.sqlite-shm", 8]] as const) await put(join(chat, name), "d".repeat(bytes));
+  for (const [name, bytes] of [["rph.sqlite", 70], ["rph.sqlite-wal", 10]] as const) await put(join(chat, "sessions", "s-old-db", name), "e".repeat(bytes));
   await put(join(chat, "sessions", "s-new", "cache", "base-wren-1.md"), "c".repeat(12));
   await put(join(chat, "sessions", "s-old", "s-old.jsonl"), "j".repeat(50));
   // A pruned turn's working folders, and a session folder emptied whole: what a tidy removes.
@@ -49,8 +50,10 @@ test("each kind is measured apart: the workspace, the sessions' databases, earli
   const { kinds } = await storageKinds({ files: tree.files, chats: tree.chats, db: tree.db, backups: join(place, "backups"), copiesKept: 3 }, user);
   const of = (kind: string) => kinds.find((k) => k.kind === kind);
   expect([of("workspace")?.count, of("workspace")?.bytes]).toEqual([1, 30]);
-  expect([of("session-stores")?.count, of("session-stores")?.bytes]).toEqual([3, 128]);
-  expect(of("session-stores")?.note).toContain("shrinks only when its session's folder is removed");
+  expect([of("session-stores")?.count, of("session-stores")?.bytes]).toEqual([1, 128]);
+  expect(of("session-stores")?.note).toContain("rewrites the file");
+  expect([of("session-stores-earlier")?.count, of("session-stores-earlier")?.bytes]).toEqual([1, 80]);
+  expect(of("session-stores-earlier")?.kept).toEqual({ by: "chat" });
   expect([of("session-files-earlier")?.count, of("session-files-earlier")?.bytes]).toEqual([1, 50]);
   expect([of("sessions")?.bytes]).toEqual([12]);
   expect([of("job-sessions")?.count, of("job-sessions")?.bytes]).toEqual([2, 100]);

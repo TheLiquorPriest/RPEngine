@@ -9,6 +9,7 @@ import { type BackupOps, backupOps, backupsRoutes } from "./backups-route";
 import type { StoreCopier } from "./backup";
 import { installFacts, SERVER_SETTINGS } from "./config";
 import { PAGE_SETTINGS } from "./page-settings";
+import { MCP_SERVER_SETTINGS } from "./mcp-settings";
 import { serviceOps, type ServiceOps, serviceRoutes, type TurnsTimed } from "./service-routes";
 import { signinDeps, signinRoutes } from "./signin-routes";
 import { type SettingsDeps, type SettingsService, type SettingsWrite, settingsRoutes, settingsService } from "./settings-routes";
@@ -20,8 +21,8 @@ import { UPDATE_SETTINGS } from "./update";
 export interface AppTakes {
   /** Told the app once it is mounted in it. */
   opened(app: App): void;
-  /** Where a chat's levels are on disk, the model layer's connections and the agent definitions in force, from the areas that know them, for the Settings routes. */
-  settings(app: App): Pick<SettingsDeps, "levels" | "everyLevel" | "connections" | "definitions">;
+  /** Where a chat's levels are on disk, the model layer's connections, the agent definitions in force, and unread config keys / carry, from the areas that know them, for the Settings routes. */
+  settings(app: App): Pick<SettingsDeps, "levels" | "everyLevel" | "connections" | "definitions" | "unread" | "carry" | "folderSettings">;
   /** What RPE asks of Lumiverse to sign a user in to the web app, from the door; none where RPE reaches no Lumiverse, and the sign-in with a Lumiverse account then says so. */
   accounts?: LumiverseAccounts;
   /** The latest turns' moments of a chat, or of all chats, for the Runtime page's timings. */
@@ -53,7 +54,7 @@ export function appArea(takes?: AppTakes): Area {
   };
   return {
     name: "app",
-    settings: [...UPDATE_SETTINGS, ...SERVER_SETTINGS, ...PAGE_SETTINGS],
+    settings: [...UPDATE_SETTINGS, ...SERVER_SETTINGS, ...PAGE_SETTINGS, ...MCP_SERVER_SETTINGS],
     fills: {
       // The app asks every area to look at the files before it reads the list of switches (the command line's, the page's).
       ...(listing === undefined ? {} : { listFiles: () => listing.look() }),

@@ -97,20 +97,96 @@ describe("the views a definition's given list names", () => {
     expect(await castViews(["growth"], input(t))).toEqual([{ name: "growth", text: "### How Bram has changed\n\n- No longer trusts a sealed letter. Because: The forged seal." }]);
   });
 
-  test("the mind is laid out by kind, with what each is about; with nothing on it, there is no text", async () => {
+  test("the mind is laid out by kind, each thing with its id and what it is about, under the count and size of all of it; with nothing on it, there is no text", async () => {
     const t = await openTable();
     await bram(t);
     expect(await castViews(["mind"], input(t))).toEqual([{ name: "mind", text: "" }]);
     const t2 = await openTable();
-    await bram(t2, (id): CastWrite[] => [
+    const id = await bram(t2, (id): CastWrite[] => [
       { character: id, part: "mind", item: null, value: { kind: "attention", text: "The door, every time it opens." } },
       { character: id, part: "mind", item: null, value: { kind: "hiding", text: "He read the letter.", about: ["Wren", "the reeve"] } },
       { character: id, part: "mind", item: null, value: { kind: "feeling", text: "Cornered." } },
     ]);
+    const [door, letter, cornered] = t2.record().of(id, "mind").map((m) => m.id);
     const [mind] = await castViews(["mind"], input(t2));
+    const size = /^3 things, (\d+) tokens in all\.$/m.exec(mind?.text ?? "")?.[1];
+    expect(Number(size)).toBeGreaterThan(0);
     expect(mind?.text).toBe(
-      ["### On Bram's mind", "", "Attention:", "- The door, every time it opens.", "", "Feeling:", "- Cornered.", "", "What they hide:", "- He read the letter. (about Wren, the reeve)"].join("\n"),
+      ["### On Bram's mind", "", `3 things, ${size} tokens in all.`, "", "Attention:", `- [${door}] The door, every time it opens.`, "", "Feeling:", `- [${cornered}] Cornered.`, "", "What they hide:", `- [${letter}] He read the letter. (about Wren, the reeve)`].join("\n"),
     );
+  });
+
+  test("given to its own agent, the mind lays whole the newest touched as far as cast.mindTokens holds, nothing cut to fit, and lists the rest newest first, one line each; anyone else, no size, or the mind asked whole, has all of it whole", async () => {
+    const t = await openTable();
+    const id = await bram(t, (c): CastWrite[] => [{ character: c, part: "mind", item: null, value: { kind: "attention", text: "The door, every time it opens." } }]);
+    await t.play([{ character: id, part: "mind", item: null, value: { kind: "plan", text: "Count the till twice." } }]);
+    const long = "Cornered.\nThe reeve's men stand at both ends of the lane, and every road out of the village runs past one of them, so there is no leaving tonight without being seen by someone who will tell.";
+    await t.play([{ character: id, part: "mind", item: null, value: { kind: "feeling", text: long, about: ["the reeve"] } }]);
+    const [door, till, cornered] = t.record().of(id, "mind").map((m) => m.id);
+    // The door is changed last: it is now the newest touched, before the feeling and the plan.
+    await t.play([{ character: id, part: "mind", item: door ?? null, value: { text: "The door, and who stands in it." } }]);
+    const own = (mindTokens: number | null): NonNullable<CastViewInput["own"]> => ({ plays: "Bram", newlyPerceivedTokens: null, mindTokens, importedTokens: null, foldTokens: null });
+    const view = async (name: CastViewName, more: Partial<CastViewInput>): Promise<string> => (await castViews([name], { ...input(t), ...more }))[0]?.text ?? "";
+    const restLines = (text: string): [string, string, number, string][] => [...text.matchAll(/^- \[([^\]]+)\] (\w+), (\d+) tokens: (.*)$/gm)].map((m) => [m[1] ?? "", m[2] ?? "", Number(m[3]), m[4] ?? ""]);
+
+    // Nothing fits: every thing is a line, the newest touched first, with its kind, its size and the first line of its text.
+    const none = await view("mind", { own: own(0) });
+    const lines = restLines(none);
+    expect(lines.map(([lineId, kind, , first]) => [lineId, kind, first])).toEqual([
+      [door, "attention", "The door, and who stands in it."],
+      [cornered, "feeling", "Cornered."],
+      [till, "plan", "Count the till twice."],
+    ]);
+    const total = lines.reduce((sum, [, , tokens]) => sum + tokens, 0);
+    expect(none).toBe(
+      [
+        "### On Bram's mind",
+        "",
+        `3 things, ${total} tokens in all.`,
+        "",
+        `Set down earlier, and not shown whole here: 3 things, ${total} tokens. self_read reads them: who Bram, part mind; with an id, that one whole.`,
+        ...lines.map(([lineId, kind, tokens, first]) => `- [${lineId}] ${kind}, ${tokens} tokens: ${first}`),
+      ].join("\n"),
+    );
+
+    // Room for the door and not for the long feeling: the plan, small as it is, is older than what did not fit, and is the rest too.
+    const some = await view("mind", { own: own(40) });
+    const [, cornerLine, tillLine] = lines;
+    expect(some).toBe(
+      [
+        "### On Bram's mind",
+        "",
+        `3 things, ${total} tokens in all.`,
+        "",
+        "Attention:",
+        `- [${door}] The door, and who stands in it.`,
+        "",
+        `Set down earlier, and not shown whole here: 2 things, ${(cornerLine?.[2] ?? 0) + (tillLine?.[2] ?? 0)} tokens. self_read reads them: who Bram, part mind; with an id, that one whole.`,
+        `- [${cornered}] feeling, ${cornerLine?.[2]} tokens: Cornered.`,
+        `- [${till}] plan, ${tillLine?.[2]} tokens: Count the till twice.`,
+      ].join("\n"),
+    );
+
+    // All of it whole, newest touched first within a kind, and no rest: with room for all, with no size (~), read by anyone else, or asked whole.
+    const whole = [
+      "### On Bram's mind",
+      "",
+      `3 things, ${total} tokens in all.`,
+      "",
+      "Attention:",
+      `- [${door}] The door, and who stands in it.`,
+      "",
+      "Feeling:",
+      `- [${cornered}] ${long} (about the reeve)`,
+      "",
+      "Plans:",
+      `- [${till}] Count the till twice.`,
+    ].join("\n");
+    expect(await view("mind", { own: own(100_000) })).toBe(whole);
+    expect(await view("mind", { own: own(null) })).toBe(whole);
+    expect(await view("mind", {})).toBe(whole);
+    expect(await view("mind", { own: { ...own(0), plays: "Wren" } })).toBe(whole);
+    expect(await view("mind:all", { own: own(0) })).toBe(whole);
   });
 
   test("relationships are those toward whoever is on stage, the character itself left out, a dimension of 0 shown", async () => {
@@ -143,6 +219,7 @@ describe("the views a definition's given list names", () => {
     const t = await openTable();
     const id = await bram(t);
     const role = async (settings: CastViewInput["settings"] = {}): Promise<string | undefined> => (await castViews(["role"], { ...input(t), settings }))[0]?.text;
+    // A supporting character in no group is played by a session of its own until it is given a group.
     expect(await role()).toBe(["### Bram's role", "", "- Cast as supporting. The innkeeper of the Gilded Hart.", `- Played by the session character:${id}.`].join("\n"));
     await t.writes.run((db) => setSheetSetting(db, USER, CHAT, id, "line", true, 5));
     await t.writes.run((db) => setSheetSetting(db, USER, CHAT, id, "offscreen", "told", 5));
@@ -154,14 +231,17 @@ describe("the views a definition's given list names", () => {
       "- Group: The Hart's Staff.",
       "- Played by the session ensemble:the-hart-s-staff, with the others of its group.",
       "- Parked: its session rests and is not woken.",
-      "- Off-screen, as its sheet says: told.",
+      "- Off stage, as its sheet says: told.",
     ];
     expect(await role()).toBe([...grouped, "- May answer as the reply: the player trusts it, so its own words may go out as the reply."].join("\n"));
     // With cast.line off, no character is marked, whatever its sheet says.
     expect(await role({ line: false })).toBe(grouped.join("\n"));
-    // An extra has no session: the gm lane voices it, and it answers as nobody.
+    // An extra has no session: whoever leads the table voices it, and it answers as nobody.
     await t.play([{ character: id, part: "casting", item: castingItemId(id), value: { as: "extra", line: "The innkeeper.", group: null, parked: false } }]);
-    expect(await role()).toBe(["### Bram's role", "", "- Cast as extra. The innkeeper.", "- No session of its own: the gm lane voices it.", "- Off-screen, as its sheet says: told."].join("\n"));
+    expect(await role()).toBe(["### Bram's role", "", "- Cast as extra. The innkeeper.", "- No session of its own: whoever leads the table voices it.", "- Off stage, as its sheet says: told."].join("\n"));
+    // A principal is played by its own session, as a supporting character in no group is.
+    await t.play([{ character: id, part: "casting", item: castingItemId(id), value: { as: "principal", line: "The innkeeper.", group: null, parked: false } }]);
+    expect(await role()).toContain(`- Cast as principal. The innkeeper.\n- Played by the session character:${id}.`);
   });
 
   test("views read the path: a growth written in a swiped turn is gone from the base, and back with the swipe", async () => {
@@ -359,7 +439,7 @@ describe("what comes to mind", () => {
 describe("what a character has taken in", () => {
   const BRAM = { id: "bram-1", definition: "character", plays: "Bram" };
 
-  test("a perception named by a mind entry is no longer given; one taken in with nothing to remember is not given again; a struck memory's perceptions are given again", async () => {
+  test("a perception named by a mind entry alone is still given; one taken in with nothing to remember is not given again; a struck memory's perceptions are given again", async () => {
     const b = await openBench();
     const turn = await b.t.begin();
     await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, turn.id);
@@ -384,7 +464,11 @@ describe("what a character has taken in", () => {
     await b.call("remember", { memories: [{ taken: [door] }] }, next.id, BRAM);
     const made = await b.call("remember", { memories: [{ text: "The bell rang.", gist: "The bell.", from: [bell] }] }, next.id, BRAM);
     await b.t.tie(next);
-    expect(await given()).toBe("");
+    // The belief says where it came from and takes nothing in: only the seal is given.
+    const after = await given();
+    expect(after).toContain("Wren breaks the seal.");
+    expect(after).not.toContain("The bell rings.");
+    expect(after).not.toContain("Nothing happens at the door.");
 
     // The player strikes the memory as wrong: what it came from is given again.
     const character = b.t.record().items.values().find((i) => i.part === "casting")?.character ?? "";
@@ -392,7 +476,7 @@ describe("what a character has taken in", () => {
     await b.t.writes.run(() => writeCast(b.t.store, { user: USER, turn: null, chat: CHAT, by: "player", agent: null, job: null, at: null, now: 9 }, [{ character, part: "memory", item: memory, value: { drop: true } }]));
     const again = await given();
     expect(again).toContain("The bell rings.");
-    expect(again).not.toContain("Wren breaks the seal.");
+    expect(again).toContain("Wren breaks the seal.");
     expect(again).not.toContain("Nothing happens at the door.");
   });
 });

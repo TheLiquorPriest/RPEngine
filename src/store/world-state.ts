@@ -91,7 +91,11 @@ export function timeOf(view: TreeView, place: string | null = scenePlaceOf(view)
   return { clock, time, from: from ?? (time === null ? null : { ref: "world", name: doc.name }), paused: clockPaused(doc, view.state.world) };
 }
 
-/** Every fixed value of the world state, each a setting with this default (Appendix D.1). */
+/** How places are built past what a moment needed (`worldState.buildFurther`, 4.01 §8.2, task 4.70). */
+export const BUILD_FURTHER_MODES = ["weighed", "all", "asked"] as const;
+export type BuildFurtherMode = (typeof BUILD_FURTHER_MODES)[number];
+
+/** Every fixed value of the world state, each a setting with this default (Appendix D.1; 4.01 §4.2). */
 export const WORLD_STATE_DEFAULTS = Object.freeze({
   /** Tokens everything but the horizon shares. */
   budget: 4000,
@@ -99,9 +103,40 @@ export const WORLD_STATE_DEFAULTS = Object.freeze({
   dueAhead: 360,
   /** Tokens the things inside one thing may take in the horizon; a thing that holds more is given closed. */
   foldTokens: 600,
+  /** People and things of one spot shown a line each before grouping by where they stand. */
+  spotLines: 40,
+  /** Places inside or beside a spot shown a line each, nearest first, before counting the rest. */
+  besideLines: 20,
+  /** Squares wide by deep for a spot asked for as small. */
+  spotSmall: "8x6",
+  /** Squares wide by deep for a spot asked for as medium. */
+  spotMedium: "12x8",
+  /** Squares wide by deep for a spot asked for as large. */
+  spotLarge: "20x14",
+  /** Which places are built further in the background outside any turn (`weighed`, `all`, `asked`). */
+  buildFurther: "weighed" as BuildFurtherMode,
 });
 
-export type WorldStateSettings = { -readonly [K in keyof typeof WORLD_STATE_DEFAULTS]: number };
+export interface WorldStateSettings {
+  budget: number;
+  dueAhead: number;
+  foldTokens: number;
+  spotLines: number;
+  besideLines: number;
+  spotSmall: string;
+  spotMedium: string;
+  spotLarge: string;
+  buildFurther: BuildFurtherMode;
+}
+
+/** Parses a spot grid size string such as `"12x8"` into `[width, height]`, falling back when unreadable. */
+export function parseSpotGridSize(text: string, fallback: readonly [number, number]): [number, number] {
+  const m = /^\s*(\d+)\s*[x×]\s*(\d+)\s*$/i.exec(text);
+  if (!m) return [fallback[0], fallback[1]];
+  const w = Number(m[1]);
+  const h = Number(m[2]);
+  return Number.isInteger(w) && w >= 1 && w <= 64 && Number.isInteger(h) && h >= 1 && h <= 64 ? [w, h] : [fallback[0], fallback[1]];
+}
 
 /** The sections the layout may hold, by the name of the field that places each. */
 export const WORLD_STATE_SECTIONS = ["horizon", "above", "around", "outline", "passed", "due", "open", "changed", "unsettled"] as const;
@@ -213,8 +248,8 @@ export type SceneReality = {
 const SOFT_PRECISION = new Set<string>(["approximate", "vague", "unknown"]);
 const SOFT_STANDING = new Set<string>(["proposed", "assumed"]);
 
-const isSoft = (m: Pick<Mark, "precision" | "standing" | "source"> & { unchecked?: true }): boolean =>
-  (m.precision !== null && SOFT_PRECISION.has(m.precision)) || (m.standing !== null && SOFT_STANDING.has(m.standing)) || m.source === null || m.unchecked === true;
+const isSoft = (m: Pick<Mark, "precision" | "standing" | "source">): boolean =>
+  (m.precision !== null && SOFT_PRECISION.has(m.precision)) || (m.standing !== null && SOFT_STANDING.has(m.standing));
 
 /** A recorded value as one line of text. */
 function said(v: JsonValue): string {
@@ -513,8 +548,6 @@ function unsettledChange(u: UnsettledChange, n: number | null, nameOf: (ref: str
     fields.codes = c.reports.map((r) => r.code);
     fields.reports = { pieces: c.reports.map((r) => ({ kind: "unsettled_code", fields: { code: r.code, ...(r.values !== undefined && Object.keys(r.values).length > 0 ? { values: JSON.stringify(r.values) } : {}) } })) };
   }
-  if (u.why.includes("unsourced")) fields.unsourced = true;
-  if (u.why.includes("unchecked")) fields.unchecked = true;
   return { kind: "unsettled_change", depth: 0, fields };
 }
 
@@ -749,17 +782,23 @@ function clockField(way: keyof typeof CLOCK_LINES | undefined): JsonObject {
 /**
  * What changed since the turn before began, a line for each lane (plan §6.9): how many changes, which operations, what they touched,
  * who made them, how many did not apply; his own edits told apart as his, a line for each lane they reach; a lane with nothing, a
- * line that says so.
+ * line that says so. What they touched is named once by each name, and beside the names stand the refs of the levels so named
+ * (`touched.refs`, the first level of each name), for a reader that opens one (the World page); the layout words the names alone.
  */
 function changedLines(view: TreeView, rows: readonly { change: ChangeRow; applied: boolean }[], nameOf: (ref: string) => string): ViewLine[] {
   const out: ViewLine[] = [];
   const lineOf = (kind: string, lane: string, mine: readonly { change: ChangeRow; applied: boolean }[]): ViewLine => {
     const touched: string[] = [];
+    const refs: string[] = [];
     for (const r of mine) {
       if (!r.applied) continue;
       for (const at of aboutOf(view.env, r.change.op, r.change.value)) {
         const ref = view.resolve(at);
-        if (ref !== null && !touched.includes(nameOf(ref))) touched.push(nameOf(ref));
+        if (ref === null) continue;
+        const name = nameOf(ref);
+        if (touched.includes(name)) continue;
+        touched.push(name);
+        refs.push(ref);
       }
     }
     const by = [...new Set(mine.flatMap((r) => (r.change.by === null ? [] : [r.change.by])))];
@@ -769,7 +808,7 @@ function changedLines(view: TreeView, rows: readonly { change: ChangeRow; applie
     const ops = [...new Set(mine.filter((r) => clockWay(r.change.op, r.change.value) === undefined).map((r) => r.change.op))];
     const last = mine.filter((r) => r.applied && clockWay(r.change.op, r.change.value) !== undefined).reduce<ChangeRow | null>((a, r) => (a === null || r.change.id > a.id ? r.change : a), null);
     const fields: JsonObject = { lane, n: mine.length, one: mine.length === 1, ...(ops.length > 0 ? { ops: { list: ops } } : {}), ...(last === null ? {} : clockField(clockWay(last.op, last.value))) };
-    if (touched.length > 0) fields.touched = { names: touched };
+    if (touched.length > 0) fields.touched = { names: touched, refs };
     if (by.length > 0) fields.by = { names: by };
     if (unapplied > 0) fields.unapplied = unapplied;
     return { kind, depth: 0, fields };

@@ -4,6 +4,7 @@
 // the store does not know. Every name is invented or the starter's.
 
 import { describe, expect, test } from "bun:test";
+import type { AgentRef } from "rp-harness/contract";
 import type { LedgerEvent } from "../../src/shared/ledger";
 import { turnFacts } from "../../src/turn/facts";
 import { CHAT, USER } from "../play/bed";
@@ -42,6 +43,21 @@ describe("fight.open", () => {
   test("is 0 for a chat the store does not know", async () => {
     const r = await rig(POV);
     expect((await readOf(r, "chat-unmet"))["fight.open"]).toEqual({ count: 0 });
+  });
+
+  test("read for an agent in a job, counts the world of that job's own run; read for the turn's agent, or for none, the turn's", async () => {
+    const r = await rig(POV);
+    const turn = await r.writes.run(() => r.s.beginTurn({ chat: CHAT, kind: "normal" }), "a turn");
+    const fighters = [
+      { id: POV, side: "party", init: 10, left: {} },
+      { id: DANNY, side: "foes", init: 5, left: {} },
+    ];
+    const start = event("combat.start", { encounter: "e1", place: null, order: fighters });
+    await r.writes.run(() => r.s.record(r.s.writeTarget({ chat: CHAT, turn: turn.id, job: "j-1" }), [{ lane: "engine", op: start.type, value: start as never, by: "gm", source: "prose" }]), "the job's change");
+    const read = async (agent?: AgentRef) => ((await facts(r).read({ user: USER, chat: CHAT, session: "s-1", turn: turn.id }, ["fight.open"], agent)) as Record<string, { count: number }>)["fight.open"];
+    expect(await read({ id: "gm-1", definition: "gm", job: "j-1" })).toEqual({ count: 1 });
+    expect(await read({ id: "gm-1", definition: "gm" })).toEqual({ count: 0 });
+    expect(await read()).toEqual({ count: 0 });
   });
 });
 

@@ -25,6 +25,8 @@ import { eventOf } from "../store/fold";
 import { afterTurns, ENDED_MOST, endedRowless, type KeepTurnReads, storedTurnReads, type TurnReadMade, turnMark, turnReadKeeper } from "../store/turn-reads";
 import { STORY_OPS } from "../story/fold";
 import type { Turns } from "./lane";
+import { toldOf } from "./events";
+import { pictureRouteOf, picturesToldIn } from "./pictures";
 import { guidanceTexts } from "./texts";
 import { NO_SESSION, PARTS, replyErrorWords } from "./turns";
 import { haltedShownOf } from "./resume";
@@ -40,9 +42,15 @@ const laneShown = shape.named(
   shape.object({ lane: shape.oneOf("story", "engine"), count: shape.number(), lines: shape.list(T) }),
 );
 
+const replyPicture = shape.named(
+  "ReplyPicture",
+  "One picture released with a reply: its path, the authenticated route serving its bytes, its media type, and its pixel size where known.",
+  shape.object({ path: T, route: T, mimeType: T, width: shape.optional(shape.number()), height: shape.optional(shape.number()) }),
+);
+
 const replyLine = shape.named(
   "ReplyLine",
-  "The line under one reply, by the swipe shown: whether RPE played it (false: made without RPE, no turn tied to it), whether it is an empty reply (nothing written in it, as Lumiverse keeps one when a generation fails or is stopped before its first word with thinking already shown; never played), the old engine that played a carried one, its turn, the joined form where that turn was a continue's held turn joined to another (the line is then the joined turn's), the world's date and time at the turn's end and the place his character was in (null where the clock was never set, or no place holds him), each lane's changes, the turn's marks, and, where the turn's record of the reply was not finished (its newest run failed, reached a limit or was stopped once the reply had begun to go out), why in the reply-errors part's words and whether Settle now settles it (the turn is the newest of the chat's own on its path and no run of the chat goes on).",
+  "The line under one reply, by the swipe shown: whether RPE played it (false: made without RPE, no turn tied to it), whether it is an empty reply (nothing written in it, as Lumiverse keeps one when a generation fails or is stopped before its first word with thinking already shown; never played), the old engine that played a carried one, its turn, the joined form where that turn was a continue's held turn joined to another (the line is then the joined turn's), the world's date and time at the turn's end and the place his character was in (null where the clock was never set, or no place holds him), each lane's changes, the turn's marks, any pictures released with the reply, and, where the turn's record of the reply was not finished (its newest run failed, reached a limit or was stopped once the reply had begun to go out), why in the reply-errors part's words and whether Settle now settles it (the turn is the newest of the chat's own on its path and no run of the chat goes on).",
   shape.object({
     message: T,
     played: shape.yesNo(),
@@ -54,6 +62,7 @@ const replyLine = shape.named(
     place: shape.nullable(T),
     lanes: shape.list(laneShown),
     marks: shape.list(shape.object({ kind: T })),
+    pictures: shape.list(replyPicture),
     unfinished: shape.nullable(shape.object({ why: T, settle: shape.yesNo() })),
     halted: field(shape.nullable(haltedShown), "Where the reply's turn stopped before it finished and its work can be gone on with: the turn as RPH keeps it, which the line offers to go on with in place of why its record was not finished."),
   }),
@@ -218,7 +227,7 @@ export interface ReplyWords {
  * stored reads is folded where a long fold runs on a worker thread (`Store.afar`): after a restart no state is held, and its fold reads a
  * snapshot whole.
  */
-export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs">, user: string, chat: string, ids: readonly string[], errors: LinesPart | undefined, words: ReplyWords, keep?: KeepTurnReads): Promise<Line[]> {
+export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs"> & { files?: Turns["files"] }, user: string, chat: string, ids: readonly string[], errors: LinesPart | undefined, words: ReplyWords, keep?: KeepTurnReads): Promise<Line[]> {
   const store = turns.store.user(user);
   const row = store.chat(chat);
   if (row === null) return [];
@@ -227,11 +236,43 @@ export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs">,
   // Settle now settles the newest turn of the chat's own on its path, while no run of the chat goes on.
   const settles = turns.runs.ofChat(user, chat).length > 0 ? null : (steps.findLast((e) => e.turn !== null && store.turn(e.turn)?.chat === chat)?.turn ?? null);
   const wording = wordingOf(turns.store);
+  // Preload release pictures only for turns whose `turn_told` actually carries released pictures (no extra I/O on earlier builds or text-only turns).
+  const replyPicturesByTurn = new Map<string, Line["pictures"]>();
+  for (const id of ids) {
+    const rawTurn = path.get(id)?.entry.turn;
+    if (rawTurn == null) continue;
+    const effectiveTurn = store.turn(rawTurn)?.joined ?? rawTurn;
+    if (replyPicturesByTurn.has(effectiveTurn)) continue;
+    const told = picturesToldIn(toldOf(turns.store.db, user, effectiveTurn));
+    const picPaths = told.released?.pictures ?? [];
+    if (picPaths.length === 0) {
+      replyPicturesByTurn.set(effectiveTurn, []);
+      continue;
+    }
+    const metaByPath = new Map(told.kept.map((k) => [k.picture.path, k.picture]));
+    const session = turns.runs.record(user, effectiveTurn)?.session ?? NO_SESSION;
+    const places = turns.files === undefined ? null : await turns.files.places({ user, chat, session, turn: effectiveTurn }).catch(() => null);
+    const folder = places?.turn ?? null;
+    replyPicturesByTurn.set(
+      effectiveTurn,
+      picPaths.map((picPath) => {
+        const meta = metaByPath.get(picPath);
+        const { route: picRoute } = pictureRouteOf(chat, effectiveTurn, picPath, folder);
+        return {
+          path: picPath,
+          route: picRoute,
+          mimeType: meta?.mimeType ?? "image/png",
+          ...(meta?.width !== undefined ? { width: meta.width } : {}),
+          ...(meta?.height !== undefined ? { height: meta.height } : {}),
+        };
+      }),
+    );
+  }
   const made = new Map<string, TurnReadMade>();
   const lineOf = (message: string): Line => {
     const entry = path.get(message)?.entry;
     if (entry === undefined || entry.turn === null) {
-      return { message, played: false, empty: entry?.hash === textHash(""), engine: null, turn: null, joined: null, time: null, place: null, lanes: [], marks: [], unfinished: null, halted: null };
+      return { message, played: false, empty: entry?.hash === textHash(""), engine: null, turn: null, joined: null, time: null, place: null, lanes: [], marks: [], pictures: [], unfinished: null, halted: null };
     }
     let turn = entry.turn;
     let joined: Line["joined"] = null;
@@ -255,6 +296,7 @@ export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs">,
       joined,
       ...lines,
       marks: turns.marks.ofTurn(user, turn).map((m) => ({ kind: m.kind })),
+      pictures: replyPicturesByTurn.get(turn) ?? [],
       unfinished: why === null ? null : { why, settle: settles === turn },
       halted: null,
     };

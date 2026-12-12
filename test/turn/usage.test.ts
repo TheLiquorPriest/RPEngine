@@ -6,10 +6,19 @@
 // tokens as sent plus written. Every name and every figure is invented.
 
 import { afterEach, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentRef, Usage } from "rp-harness/contract";
+import { openDatabase, WriteQueue } from "../../src/app/database";
+import { migrate, Migrations } from "../../src/app/migrations";
 import { meterOf } from "../../src/play/panel-reads";
+import { STORE_MIGRATIONS } from "../../src/store";
+import { HARNESS_MIGRATIONS } from "../../src/turn";
+import { Runs } from "../../src/turn/runs";
 import { CallRows } from "../../src/turn/usage";
-import { answered, AUTHOR, before, calling, CHAT, ended, JOB, LEAD_1, LEAD_2, recorder, RUN, SHIPPED, spent, started, sum, T0, TURN, turnRecords, USER, type UsageBed, usageBed, weightsOf } from "./usage-rig";
+import { answered, AUTHOR, before, calling, CHAT, ended, JOB, LEAD_1, LEAD_2, recorder, RUN, SESSION, SHIPPED, spent, started, sum, T0, TURN, turnRecords, USER, type UsageBed, usageBed, weightsOf } from "./usage-rig";
 
 const beds: UsageBed[] = [];
 afterEach(async () => {
@@ -21,6 +30,24 @@ async function bed(): Promise<UsageBed> {
   beds.push(b);
   return b;
 }
+
+const UNPRICED_COST = (unpricedCalls: number, { preBuildCalls = 0, pricedCalls = 0 }: { preBuildCalls?: number; pricedCalls?: number } = {}) => ({
+  total: null,
+  uncached: null,
+  cached: null,
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  billed: { calls: 0, total: 0 },
+  reckoned: { calls: 0, total: 0 },
+  pricedCalls,
+  unpricedCalls,
+  preBuildCalls,
+  cutShortCalls: 0,
+});
+
+const EMPTY_COST = UNPRICED_COST(0);
 
 test("a call's row is written as its end passes: whose it was, what for, its tokens, its request by part and what it asked of the cache", async () => {
   const b = await bed();
@@ -58,6 +85,14 @@ test("a call's row is written as its end passes: whose it was, what for, its tok
     cacheWrite: 8_200,
     output: 300,
     reasoning: 120,
+    imageOutput: 0,
+    cost: null,
+    costKnown: true,
+    partsSpent: null,
+    answerCost: null,
+    cutShort: false,
+    estimated: null,
+    isSave: false,
     parts: [
       { part: "opening", chars: 6_000, tokens: 1_500 },
       { part: "prompt", name: "lore", chars: 8_000, tokens: 2_000 },
@@ -165,7 +200,7 @@ test("a kept trace is read in once, with no parts where it kept none, and never 
   // And a trace that holds the parts gives them when it is read in.
   const whole = await bed();
   expect(await whole.calls.readIn(turnRecords())).toEqual({ calls: 4, sent: 4, withoutParts: 0 });
-  expect(whole.calls.ofTurns(USER, [TURN])).toEqual(kept);
+  expect(whole.calls.ofTurns(USER, [TURN])).toEqual(kept.map((c) => ({ ...c, costKnown: false })));
 });
 
 test("a span's calls are summed in all and by definition, operation, part, chat and day, with no cached token counted twice, and weighed by the weights given", async () => {
@@ -183,7 +218,7 @@ test("a span's calls are summed in all and by definition, operation, part, chat 
   // Sent is what RPH counted, the cached tokens among it: 9,000 + 9,800 + 4,000 + 2,500 + 1,000. Weighed as shipped, a token sent fresh
   // counts 1, one read from the cache 0.1, one written to it for its long lifetime 2 and one written out 5: the Author's first call
   // 800 + 16,400 + 1,500, its second 700 + 820 + 1,800 + 2,250, the GM's 4,000 + 3,000, and the jobs' 2,500 + 4,000 and 1,000 + 500.
-  expect(all.total).toEqual({ calls: 5, input: 26_300, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 2_250, reasoning: 120, weighted: 39_270 });
+  expect(all.total).toEqual({ calls: 5, input: 26_300, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 2_250, reasoning: 120, imageOutput: 0, weighted: 39_270, cost: UNPRICED_COST(5) });
   expect(all.withParts).toBe(4);
   // Each cut the one that weighs most first.
   expect(all.byDefinition.map((d) => [d.definition, d.spent.calls, d.spent.input, d.spent.weighted])).toEqual([
@@ -210,12 +245,12 @@ test("a span's calls are summed in all and by definition, operation, part, chat 
   // A turn's kept calls weighed for its line: its own runs' together, and each of its jobs' by id.
   expect([...b.calls.weighedOfTurns(USER, [TURN, "turn-elsewhere"], SHIPPED)].map(([turn, of]) => [turn, of.runs, [...of.jobs]])).toEqual([[TURN, 31_270, [[JOB, 6_500]]]]);
   expect(all.byPart).toEqual([
-    { part: "opening", name: null, calls: 4, chars: 19_200, tokens: 4_800 },
-    { part: "prompt", name: "lore", calls: 2, chars: 16_000, tokens: 4_000 },
-    { part: "briefing", name: "world-state", calls: 1, chars: 7_600, tokens: 1_900 },
-    { part: "results", name: "delegate", calls: 1, chars: 2_400, tokens: 600 },
-    { part: "given", name: "story:brief", calls: 1, chars: 1_600, tokens: 400 },
-    { part: "brief", name: null, calls: 2, chars: 520, tokens: 130 },
+    { part: "opening", name: null, calls: 4, chars: 19_200, tokens: 4_800, cacheRead: 0, cacheWrite: 0, cost: null },
+    { part: "prompt", name: "lore", calls: 2, chars: 16_000, tokens: 4_000, cacheRead: 0, cacheWrite: 0, cost: null },
+    { part: "briefing", name: "world-state", calls: 1, chars: 7_600, tokens: 1_900, cacheRead: 0, cacheWrite: 0, cost: null },
+    { part: "results", name: "delegate", calls: 1, chars: 2_400, tokens: 600, cacheRead: 0, cacheWrite: 0, cost: null },
+    { part: "given", name: "story:brief", calls: 1, chars: 1_600, tokens: 400, cacheRead: 0, cacheWrite: 0, cost: null },
+    { part: "brief", name: null, calls: 2, chars: 520, tokens: 130, cacheRead: 0, cacheWrite: 0, cost: null },
   ]);
   expect(all.byChat.map((c) => [c.chat, c.spent.calls])).toEqual([
     [CHAT, 4],
@@ -232,7 +267,7 @@ test("a span's calls are summed in all and by definition, operation, part, chat 
   expect(b.calls.sums(USER, { chat: CHAT }, 0, SHIPPED).total.calls).toBe(4);
   expect(b.calls.sums(USER, { from: T0 + 6_000, to: T0 + later }, 0, SHIPPED).total).toMatchObject({ calls: 2, input: 12_300 });
   expect(b.calls.sums(USER, { turns: [TURN] }, 0, SHIPPED).total.calls).toBe(4);
-  expect(b.calls.sums(USER, { turns: ["turn-elsewhere"] }, 0, SHIPPED)).toEqual({ total: { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, reasoning: 0, weighted: 0 }, withParts: 0, byDefinition: [], byOperation: [], byPart: [], byChat: [], byDay: [] });
+  expect(b.calls.sums(USER, { turns: ["turn-elsewhere"] }, 0, SHIPPED)).toEqual({ total: { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, reasoning: 0, imageOutput: 0, weighted: 0, cost: EMPTY_COST }, withParts: 0, answerCost: { total: null, calls: 0 }, byDefinition: [], byOperation: [], byPart: [], byChat: [], byDay: [] });
   // Another user's rows are none of his.
   expect(b.calls.sums("user-other", {}, 0, SHIPPED).total.calls).toBe(0);
 });
@@ -255,6 +290,161 @@ test("the rows of calls that began before the days kept are removed, with what t
   for (const record of turnRecords().filter((r) => r.run === JOB)) jobs.calls.record(record);
   await jobs.calls.settled();
   expect([jobs.calls.ofTurns(USER, [TURN]).length, jobs.calls.keptOfTurn(USER, TURN)]).toEqual([1, 0]);
+});
+
+test("duplicate (run, agent, call) across kill/recovery is counted at most once, while nested save calls still keep their own row", async () => {
+  const b = await bed();
+  const turn = recorder(RUN);
+  const priced = spent(5_000, 3_000, 1_000, 200, 40, { cost: { input: 0.003, cacheRead: 0.0009, cacheWrite: 0.00375, output: 0.003, total: 0.01065 } });
+  const save = spent(4_000, 0, 0, 100, undefined, { cost: { input: 0.004, cacheRead: 0, cacheWrite: 0, output: 0.001, total: 0.005 } });
+
+  b.calls.record(turn(AUTHOR, 1, started("author", { operation: "lead" })));
+  b.calls.record(turn(AUTHOR, 10, calling(1, { parts: [{ part: "opening", chars: 2_000, tokens: 500 }] })));
+  b.calls.record(turn(AUTHOR, 2_010, answered(1, priced, 2_000)));
+  // Duplicate call_ended in the same in-memory tracker and simulated emitDeadTrace after restart (ms: 0, stripped metadata).
+  b.calls.record(turn(AUTHOR, 2_015, answered(1, priced, 2_010)));
+  // Nested compaction save reusing call n=1 under the same agent handle.
+  b.calls.record(turn(AUTHOR, 3_000, started("author", { operation: "save" })));
+  b.calls.record(turn(AUTHOR, 3_010, calling(1)));
+  b.calls.record(turn(AUTHOR, 4_010, answered(1, save, 1_000)));
+  b.calls.record(turn(AUTHOR, 4_011, ended(save)));
+  b.calls.record(turn(AUTHOR, 4_012, ended(priced)));
+  await b.calls.settled();
+
+  // Simulated kill/recovery emitDeadTrace on a fresh CallRows instance (ms: 0, no agent_started/call_started, different started timestamp).
+  const restarted = new CallRows(b.db, b.writes, b.log);
+  const recovered = spent(2_000, 0, 0, 50, undefined, { cost: { input: 0.002, cacheRead: 0, cacheWrite: 0, output: 0.0005, total: 0.0025 } });
+  restarted.record(turn(AUTHOR, 2_010, answered(1, priced, 0)));
+  // Also recover call 2 whose live write never completed before crash, then replay emitDeadTrace a second time.
+  restarted.record(turn(AUTHOR, 5_000, answered(2, recovered, 0)));
+  restarted.record(turn(AUTHOR, 5_000, answered(2, recovered, 0)));
+  await restarted.settled();
+
+  const rows = b.calls.ofTurns(USER, [TURN]);
+  expect(rows.map((c) => [c.run, c.agent, c.n, c.isSave, c.operation])).toEqual([
+    [RUN, AUTHOR.id, 1, false, "lead"],
+    [RUN, AUTHOR.id, 1, true, "save"],
+    [RUN, AUTHOR.id, 2, false, null],
+  ]);
+  // Original complete live row's parts were not overwritten by stripped dead trace replay.
+  expect(rows[0]?.parts).toEqual([{ part: "opening", chars: 2_000, tokens: 500 }]);
+  const sums = b.calls.sums(USER, {}, 0, SHIPPED);
+  expect(sums.total.calls).toBe(3);
+  expect(sums.total.cost.total).toBeCloseTo(0.01065 + 0.005 + 0.0025, 10);
+});
+
+test("cost breakdown separates cached vs uncached, provider-billed vs reckoned, unpriced, cutShort, and per-part answer costs", async () => {
+  const b = await bed();
+  const turn = recorder(RUN);
+  const reckoned = spent(5_000, 2_000, 1_000, 200, undefined, { cost: { input: 0.002, cacheRead: 0.0004, cacheWrite: 0.0012, output: 0.003, total: 0.0066 } });
+  const billed = spent(3_000, 0, 0, 150, undefined, { cost: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0.025, totalFromProvider: true, billed: 1 } });
+  const unpriced = spent(1_000, 0, 0, 50);
+  const short = spent(800, 0, 0, 20, undefined, { cost: { input: 0.0008, cacheRead: 0, cacheWrite: 0, output: 0.0002, total: 0.001 } });
+
+  b.calls.record(turn(AUTHOR, 1, started("author", { operation: "lead" })));
+  b.calls.record(turn(AUTHOR, 10, calling(1, { parts: [{ part: "opening", chars: 4_000, tokens: 1_000 }, { part: "prompt", name: "lore", chars: 8_000, tokens: 2_000 }] })));
+  b.calls.record(turn(AUTHOR, 1_010, answered(1, reckoned, 1_000, { parts: [{ part: "opening", tokens: 1_000, cacheRead: 1_000, cacheWrite: 0, cost: 0.0002 }, { part: "prompt", name: "lore", tokens: 4_000, cacheRead: 1_000, cacheWrite: 1_000, cost: 0.0034 }], answerCost: 0.003 })));
+  b.calls.record(turn(AUTHOR, 1_020, calling(2, { parts: [{ part: "opening", chars: 4_000, tokens: 1_000 }] })));
+  b.calls.record(turn(AUTHOR, 2_020, answered(2, billed, 1_000)));
+  b.calls.record(turn(AUTHOR, 2_030, calling(3)));
+  b.calls.record(turn(AUTHOR, 2_530, answered(3, unpriced, 500)));
+  b.calls.record(turn(AUTHOR, 2_540, calling(4)));
+  b.calls.record(turn(AUTHOR, 2_900, answered(4, short, 360, { cutShort: true })));
+  b.calls.record(turn(AUTHOR, 2_901, ended(sum(reckoned, billed, unpriced, short))));
+  await b.calls.settled();
+
+  const sums = b.calls.sums(USER, {}, 0, SHIPPED);
+  expect(sums.total.cost.pricedCalls).toBe(3);
+  expect(sums.total.cost.unpricedCalls).toBe(1);
+  expect(sums.total.cost.preBuildCalls).toBe(0);
+  expect(sums.total.cost.cutShortCalls).toBe(1);
+  expect(sums.total.cost.cached).toBeCloseTo(0.0016, 10);
+  expect(sums.total.cost.uncached).toBeCloseTo(0.0066 + 0.025 + 0.001 - 0.0016, 10);
+  expect(sums.total.cost.total).toBeCloseTo(0.0326, 10);
+  expect(sums.total.cost.billed).toEqual({ calls: 1, total: 0.025 });
+  expect(sums.total.cost.reckoned.calls).toBe(2);
+  expect(sums.total.cost.reckoned.total).toBeCloseTo(0.0076, 10);
+  expect(sums.answerCost.calls).toBe(1);
+  expect(sums.answerCost.total).toBeCloseTo(0.003, 10);
+  expect(sums.byPart.find((p) => p.part === "opening")?.cost).toBeCloseTo(0.0002, 10);
+  expect(sums.byPart.find((p) => p.part === "prompt" && p.name === "lore")?.cost).toBeCloseTo(0.0034, 10);
+});
+
+test("forward migration v32 takes a pre-migration DB backup first, deduplicates call rows, marks pre-build rows unrecorded, and leaves FOLD_VERSION untouched", async () => {
+  const place = await mkdtemp(join(tmpdir(), "rpe-v32-"));
+  const dbPath = join(place, "rpe.db");
+  const backups = join(place, "backups");
+  try {
+    // Build a pre-4.97 database at harness migration v31.
+    const oldDb = openDatabase(dbPath, 2_000);
+    const oldMigrations = new Migrations();
+    oldMigrations.add("store", STORE_MIGRATIONS);
+    oldMigrations.add("harness", HARNESS_MIGRATIONS.filter((m) => m.version <= 31));
+    migrate(oldDb, oldMigrations, { user: USER, version: "4.96", backups, now: () => 1_000 });
+    oldDb.run(
+      `INSERT INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, parts, cache, stop, error)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'author', NULL, 'lead', NULL, 'm1', 'c1', NULL, NULL, NULL, 100, 0, 0, 20, NULL, NULL, NULL, 'stop', NULL)`,
+      [USER, RUN, AUTHOR.id, 1, 10, 200, CHAT, TURN],
+    );
+    // Simulate duplicate pre-build row with a different `started` timestamp.
+    oldDb.run(
+      `INSERT INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, parts, cache, stop, error)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'author', NULL, 'lead', NULL, 'm1', 'c1', NULL, NULL, NULL, 100, 0, 0, 20, NULL, NULL, NULL, 'stop', NULL)`,
+      [USER, RUN, AUTHOR.id, 1, 200, 200, CHAT, TURN],
+    );
+    oldDb.run(
+      `INSERT INTO usage (user, run, turn, chat, at, calls, input, cache_read, cache_write, output, reasoning, lore_searches, lore_reads)
+       VALUES (?, 'r-old', ?, ?, 300, 1, 100, 0, 0, 20, NULL, 0, 0)`,
+      [USER, TURN, CHAT],
+    );
+    oldDb.run(
+      `INSERT INTO turn_run (user, id, trace_run, turn, chat, session, generation, target, swipe, kind, status, received, started, first_word, released, finished, ended, intent_time, thinking, without_intent, intake, wait, folder, reply, progress, error, stopped_by, last_text, not_given, base, saved, settled, held, mark, intent_record)
+       VALUES (?, 'r-old', ?, ?, ?, ?, NULL, NULL, NULL, 'new', 'released', 5, 10, 100, 200, 250, 300, NULL, NULL, 0, NULL, NULL, NULL, 'Hi', '[]', NULL, NULL, 0, '[]', '', NULL, 300, NULL, NULL, NULL)`,
+      [USER, RUN, TURN, CHAT, SESSION],
+    );
+    oldDb.close();
+
+    // Forward migrate onto 4.97.
+    const db = openDatabase(dbPath, 2_000);
+    const nextMigrations = new Migrations();
+    nextMigrations.add("store", STORE_MIGRATIONS);
+    nextMigrations.add("harness", HARNESS_MIGRATIONS);
+    const outcome = migrate(db, nextMigrations, { user: USER, version: "4.97", backups, now: () => 2_000 });
+    expect(outcome.applied.map((a) => [a.area, a.version])).toContainEqual(["harness", 32]);
+    expect(outcome.backup).not.toBeNull();
+    expect(existsSync(outcome.backup!)).toBe(true);
+    const backupFiles = (await readdir(backups)).filter((name) => name.includes("4.97"));
+    expect(backupFiles).toHaveLength(1);
+    // Verify backup contains pre-v31 schema (no `cost` column on `call`).
+    const backupDb = openDatabase(outcome.backup!, 2_000);
+    const backupCols = (backupDb.query("PRAGMA table_info(call)").all() as { name: string }[]).map((c) => c.name);
+    expect(backupCols).not.toContain("cost");
+    backupDb.close();
+
+    // Second start at the same version takes no extra backup.
+    const second = migrate(db, nextMigrations, { user: USER, version: "4.97", backups, now: () => 3_000 });
+    expect(second.backup).toBeNull();
+
+    const writes = new WriteQueue(db, 50);
+    const log = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
+    const calls = new CallRows(db, writes, log);
+    const rows = calls.ofTurns(USER, [TURN]);
+    // Duplicate pre-build row was deduplicated; remaining row is marked pre-build (`costKnown: false`).
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.costKnown).toBe(false);
+    expect(rows[0]?.cost).toBeNull();
+    expect(calls.sums(USER, {}, 0, SHIPPED).total.cost.preBuildCalls).toBe(1);
+    expect(calls.sums(USER, {}, 0, SHIPPED).total.cost.total).toBeNull();
+
+    const runs = new Runs(db, writes);
+    const oldRun = runs.record(USER, TURN);
+    expect(oldRun?.usageCostKnown).toBe(false);
+    expect(oldRun?.usage?.cost).toBeUndefined();
+    await writes.close();
+    db.close();
+  } finally {
+    await rm(place, { recursive: true, force: true });
+  }
 });
 
 test("the trace never waits for a row: a write that fails is logged, and the record goes on", async () => {

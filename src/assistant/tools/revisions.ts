@@ -90,6 +90,7 @@ export const family: AssistantFamily = {
     {
       name: "turn_revision_read",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { revision: TEXT },
       required: [],

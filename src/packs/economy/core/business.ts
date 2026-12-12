@@ -30,6 +30,7 @@ import { UNBOOK, UNBOOK_EVENT, unbooking } from "./unbook";
 import { allJobs, jobBlocks, payrollProblem, staffViews, type Job } from "./employment";
 import { businessAt, businessIds, orgTypeOf, placesOf, tradingDays, windingUpSince } from "../../../engine/org";
 import type { FinanceApi, FinanceRegistry, FlowPosting } from "./module";
+import type { CycleTask } from "./cycle";
 import { hiddenFrom, managesParty, shownLabel, unpricedCap } from "./model";
 import { actAs, moneyWords } from "./acting";
 import { corporateTax, salesTaxAccount, salesTaxOn, salesTaxPct, structureOf, taxExempt, taxRegionOf } from "./taxes";
@@ -97,11 +98,12 @@ export const SALE: EventTypeDef<PackEvent> = {
     const cents = numOf(e.data.cents);
     const tax = numOf(e.data.tax);
     const cogs = numOf(e.data.cogs);
-    addToBooks(state, business, monthOf(ctx.world, state.clock), { sales: cents, cogs, tax_collected: tax, takings: numOf(e.data.takings) });
+    const at = typeof e.data.at === "number" ? e.data.at : state.clock;
+    addToBooks(state, business, monthOf(ctx.world, at), { sales: cents, cogs, tax_collected: tax, takings: numOf(e.data.takings) });
     addToPayables(state, business, { sales_tax: tax, suppliers: cogs });
     const sales = sliceRecord(state, "economy", "sales");
     const list = Array.isArray(own(sales, business)) ? (own(sales, business) as JsonValue[]) : [];
-    sales[business] = [...list.slice(-(SALES_KEPT - 1)), { at: state.clock, cents, tax, memo: str(e, "memo"), payer: str(e, "payer"), category: str(e, "category") }];
+    sales[business] = [...list.slice(-(SALES_KEPT - 1)), { at, cents, tax, memo: str(e, "memo"), payer: str(e, "payer"), category: str(e, "category") }];
   },
   // The book of a sale is the GM's line; the player reads its posting.
   describe: (e, ctx, viewer) => (viewer ? "" : str(e, "payer") === "" ? say("business_sale_walkin", { business: labelOf(ctx, str(e, "business")) }) : say("business_sale", { business: labelOf(ctx, str(e, "business")), memo: str(e, "memo"), payer: labelOf(ctx, str(e, "payer")) })),
@@ -115,8 +117,9 @@ export const REMIT: EventTypeDef<PackEvent> = {
     const business = str(e, "business");
     const cents = numOf(e.data.cents);
     if (e.data.what === "sales_tax") {
+      const at = typeof e.data.at === "number" ? e.data.at : state.clock;
       addToPayables(state, business, { sales_tax: -cents });
-      addToBooks(state, business, monthOf(ctx.world, state.clock), { tax_remitted: cents });
+      addToBooks(state, business, monthOf(ctx.world, at), { tax_remitted: cents });
     } else addToPayables(state, business, { suppliers: -cents });
   },
   describe: (e, ctx, viewer) => (viewer ? "" : say(e.data.what === "sales_tax" ? "business_remit_tax" : "business_remit_suppliers", { business: labelOf(ctx, str(e, "business")) })),
@@ -187,7 +190,7 @@ function walkInPosting(ctx: ReadContext, api: FinanceApi, business: EntityId, at
     { account: api.outside(`customers:${business}`), amount: -(cents + tax) },
     { account: deposit, amount: cents + tax },
   ];
-  const extra: LedgerEvent[] = [{ type: "economy.sale", data: { business, cents, tax, cogs: Math.round((cents * (100 - marginOf(ctx.state, business))) / 100), takings: 0, payer: "", memo: say("memo_walk_in_customers"), category: "sales", walkin: true } }, ...commissions(ctx, business, cents, worked)];
+  const extra: LedgerEvent[] = [{ type: "economy.sale", data: { business, cents, tax, cogs: Math.round((cents * (100 - marginOf(ctx.state, business))) / 100), takings: 0, payer: "", memo: say("memo_walk_in_customers"), category: "sales", walkin: true, at } }, ...commissions(ctx, business, cents, worked)];
   return { cents: cents + tax, lines, memo: say("memo_walk_in_takings"), kind: "sale", category: "sales", extra };
 }
 
@@ -203,12 +206,12 @@ function settleFlows(ctx: ReadContext, api: FinanceApi, business: EntityId): Flo
   return out;
 }
 
-export function settlePosting(ctx: ReadContext, api: FinanceApi, business: EntityId, what: "suppliers" | "sales_tax"): FlowPosting | null {
+export function settlePosting(ctx: ReadContext, api: FinanceApi, business: EntityId, what: "suppliers" | "sales_tax", at?: number): FlowPosting | null {
   const deposit = operatingAccount(api, ctx, business);
   const cents = payablesOf(ctx.state, business)[what];
   if (!deposit || cents <= 0) return null;
   const to = what === "sales_tax" ? salesTaxAccount(api, taxRegionOf(ctx, placesOf(ctx, business)[0] ?? null)) : api.outside(`suppliers:${business}`);
-  return { cents, lines: [{ account: deposit, amount: -cents }, { account: to, amount: cents }], memo: what === "sales_tax" ? say("memo_sales_tax") : say("memo_suppliers"), kind: "payment", category: what === "sales_tax" ? "sales_tax" : "cogs", extra: [{ type: "economy.remit", data: { business, what, cents } }] };
+  return { cents, lines: [{ account: deposit, amount: -cents }, { account: to, amount: cents }], memo: what === "sales_tax" ? say("memo_sales_tax") : say("memo_suppliers"), kind: "payment", category: what === "sales_tax" ? "sales_tax" : "cogs", extra: [{ type: "economy.remit", data: { business, what, cents, ...(at !== undefined ? { at } : {}) } }] };
 }
 
 // ---------------------------------------------------------------- invoices
@@ -271,7 +274,8 @@ export const INVOICE_PAID: EventTypeDef<PackEvent> = {
   type: "economy.invoice_paid",
   validate: (e, ctx) => (own(ctx.state.entities, str(e, "invoice")) && typeof e.data.cents === "number" ? null : reject("bad_event", say("why_an_invoice_payment_needs_its_invoice_and"))),
   apply: (e, state, ctx) => {
-    const month = monthOf(ctx.world, state.clock);
+    const at = typeof e.data.at === "number" ? e.data.at : state.clock;
+    const month = monthOf(ctx.world, at);
     const cents = numOf(e.data.cents);
     if (own(state.entities, str(e, "business"))) addToBooks(state, str(e, "business"), month, { invoices: cents });
     const customer = str(e, "customer");
@@ -289,11 +293,11 @@ export const INVOICE_PAID: EventTypeDef<PackEvent> = {
 };
 
 /** The events that mark an invoice paid in full with a payment of `cents`, and book it. */
-export function invoiceSettled(inv: InvoiceRec, cents: number): LedgerEvent[] {
+export function invoiceSettled(inv: InvoiceRec, cents: number, at?: number): LedgerEvent[] {
   return [
     { type: "set", entity: inv.id, field: "paid", value: inv.paid + cents },
     { type: "set", entity: inv.id, field: "state", value: "paid" },
-    { type: "economy.invoice_paid", data: { invoice: inv.id, business: inv.business, customer: inv.customer, cents } },
+    { type: "economy.invoice_paid", data: { invoice: inv.id, business: inv.business, customer: inv.customer, cents, ...(at !== undefined ? { at } : {}) } },
   ];
 }
 
@@ -331,31 +335,49 @@ function invoiceFlow(ctx: ReadContext, api: FinanceApi, inv: InvoiceRec): Flow |
 
 /**
  * Late invoices (Money 3+, at the issuing business's level): an invoice not paid by the end of its
- * due day goes late and takes the business's late fee, then the fee again for every 30 days more
- * it stays unpaid. The customer and the business's owners hear of it.
+ * due day goes late and takes the business's late fee at midnight of the next day, then the fee
+ * again at midnight for every 30 days more it stays unpaid. Each runs at its own instant so
+ * passing a span in pieces matches passing it whole.
  */
-function lateInvoices(slot: SlotInfo, ctx: ReadContext, api: FinanceApi): LedgerEvent[] {
-  const out: LedgerEvent[] = [];
+function lateInvoiceTasks(slot: SlotInfo, ctx: ReadContext, api: FinanceApi): CycleTask[] {
+  const tasks: CycleTask[] = [];
   const cal = calendarOf(ctx.world);
   const today = dateAt(cal, slot.end).dayIndex;
   for (const inv of allInvoices(ctx)) {
     if (inv.left <= 0 || !isBusiness(ctx, inv.business) || ctx.levelOf(inv.business, "money") < 3) continue;
-    const daysLate = today - dateAt(cal, inv.due).dayIndex;
+    const dueDay = dateAt(cal, inv.due).dayIndex;
+    const daysLate = today - dueDay;
     if (daysLate < 1) continue;
     const owed = 1 + Math.floor((daysLate - 1) / LATE_FEE_EVERY);
     const pct = numOf(own(ctx.state.entities, inv.business)?.fields.late_fee_pct);
     const fees = pct > 0 ? owed : inv.fees;
     if (inv.state === "late" && fees <= inv.fees) continue;
-    const fee = pct > 0 ? Math.round((inv.cents * pct * (fees - inv.fees)) / 100) : 0;
-    if (inv.state !== "late") out.push({ type: "set", entity: inv.id, field: "state", value: "late" });
-    if (fees > inv.fees) out.push({ type: "set", entity: inv.id, field: "fees", value: fees }, ...(fee > 0 ? [{ type: "set" as const, entity: inv.id, field: "late_fee", value: inv.late_fee + fee }] : []));
-    const amount = api.money(ctx, inv.left + fee);
-    // A note to the player reads as the player sees; one to anyone else only reaches the GM, who sees everyone.
-    const reader = (party: EntityId): EntityId | null => (party === ctx.world.pov ? party : null);
-    if (inv.party) out.push(...api.note(ctx, inv.party, "bill", "invoice_late", { memo: inv.memo, business: shownName(ctx, reader(inv.party), inv.business, ""), days: daysLate, ...(daysLate === 1 ? { one: true } : {}), amount }));
-    for (const o of api.ownersOf(ctx.state, inv.business)) if (o.role === "owner" || o.role === "joint") out.push(...api.note(ctx, o.party, "bill", "invoice_late_owner", { memo: inv.memo, customer: inv.party ? shownName(ctx, reader(o.party), inv.party, "") : inv.customer, days: daysLate, ...(daysLate === 1 ? { one: true } : {}), amount }));
+    const feeDay = dueDay + 1 + (pct > 0 ? Math.max(0, owed - 1) * LATE_FEE_EVERY : 0);
+    const at = clockAt(cal, feeDay, 0);
+    const days = Math.max(1, feeDay - dueDay);
+    tasks.push({
+      at,
+      rank: 0,
+      key: `invoice_late:${inv.id}:${fees}`,
+      run: (r) => {
+        const cur = readInvoice(r.ctx, inv.id);
+        if (!cur || cur.left <= 0) return;
+        const curPct = numOf(own(r.ctx.state.entities, cur.business)?.fields.late_fee_pct);
+        const targetFees = curPct > 0 ? owed : cur.fees;
+        if (cur.state === "late" && targetFees <= cur.fees) return;
+        const fee = curPct > 0 ? Math.round((cur.cents * curPct * (targetFees - cur.fees)) / 100) : 0;
+        const out: LedgerEvent[] = [];
+        if (cur.state !== "late") out.push({ type: "set", entity: cur.id, field: "state", value: "late" });
+        if (targetFees > cur.fees) out.push({ type: "set", entity: cur.id, field: "fees", value: targetFees }, ...(fee > 0 ? [{ type: "set" as const, entity: cur.id, field: "late_fee", value: cur.late_fee + fee }] : []));
+        const amount = api.money(r.ctx, cur.left + fee);
+        const reader = (party: EntityId): EntityId | null => (party === r.ctx.world.pov ? party : null);
+        if (cur.party) out.push(...api.note(r.ctx, cur.party, "bill", "invoice_late", { memo: cur.memo, business: shownName(r.ctx, reader(cur.party), cur.business, ""), days, ...(days === 1 ? { one: true } : {}), amount }, at));
+        for (const o of api.ownersOf(r.ctx.state, cur.business)) if (o.role === "owner" || o.role === "joint") out.push(...api.note(r.ctx, o.party, "bill", "invoice_late_owner", { memo: cur.memo, customer: cur.party ? shownName(r.ctx, reader(o.party), cur.party, "") : cur.customer, days, ...(days === 1 ? { one: true } : {}), amount }, at));
+        r.emit(out);
+      },
+    });
   }
-  return out;
+  return tasks;
 }
 
 function issueInvoice(ctx: EffectContext, api: FinanceApi, args: Record<string, JsonValue>): LedgerEvent[] | Rejection {
@@ -429,7 +451,8 @@ export const PAYOUT: EventTypeDef<PackEvent> = {
   validate: (e, ctx) => (own(ctx.state.entities, str(e, "business")) && typeof e.data.cents === "number" ? null : reject("bad_event", say("why_a_payout_needs_its_business_and_amount"))),
   apply: (e, state, ctx) => {
     const business = str(e, "business");
-    const now = monthOf(ctx.world, state.clock);
+    const at = typeof e.data.at === "number" ? e.data.at : state.clock;
+    const now = monthOf(ctx.world, at);
     if (e.data.what === "draw") {
       addToBooks(state, business, now, { draws: numOf(e.data.cents) });
       return;
@@ -437,7 +460,7 @@ export const PAYOUT: EventTypeDef<PackEvent> = {
     const months = Object.entries(objOf(e.data.months)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     if (months.length === 0) addToBooks(state, business, now, { distributions: numOf(e.data.cents) });
     for (const [month, cents] of months) addToBooks(state, business, month, { distributions: numOf(cents) });
-    sliceRecord(state, "economy", "distributed")[business] = state.clock;
+    sliceRecord(state, "economy", "distributed")[business] = at;
   },
   describe: (e, ctx, viewer) => (viewer ? "" : say(e.data.what === "draw" ? "business_draw" : "business_profit", { business: labelOf(ctx, str(e, "business")) })),
   // What it booked comes off the months it went to, and a distribution's clock goes back to what it was.
@@ -496,7 +519,7 @@ function undistributed(api: FinanceApi, ctx: ReadContext, business: EntityId, fr
  * holders in the world are paid it by their units, the market the rest. Null when there is nothing
  * to pay or no account to pay from.
  */
-function distribution(ctx: ReadContext, api: FinanceApi, business: EntityId, months: JsonObject, trust = false): { lines: PostingLine[]; extra: LedgerEvent[]; paid: number } | null {
+function distribution(ctx: ReadContext, api: FinanceApi, business: EntityId, months: JsonObject, trust = false, at?: number): { lines: PostingLine[]; extra: LedgerEvent[]; paid: number } | null {
   const total = Object.values(months).reduce((a: number, c) => a + numOf(c), 0);
   const from = operatingAccount(api, ctx, business);
   if (!from || total <= 0) return null;
@@ -540,7 +563,7 @@ function distribution(ctx: ReadContext, api: FinanceApi, business: EntityId, mon
     extra.push(...pub.extra);
   }
   if (paid > 0) lines.unshift({ account: from, amount: -paid });
-  extra.push({ type: "economy.payout", data: { business, what: "distribution", cents: total, months } });
+  extra.push({ type: "economy.payout", data: { business, what: "distribution", cents: total, months, ...(at !== undefined ? { at } : {}) } });
   return { lines, extra, paid };
 }
 
@@ -740,24 +763,24 @@ export function registerBusiness(r: FinanceRegistry): void {
   });
   r.flows({ id: "invoice", flows: (ctx) => allInvoices(ctx).flatMap((inv) => invoiceFlow(ctx, api, inv) ?? []) });
   r.amount("walk_in_sales", (ctx, flow, at, rng) => walkInPosting(ctx, api, strOf("provider" in flow.amount ? objOf(flow.amount.args).business : undefined, flow.link ?? ""), at, rng));
-  r.amount("settle", (ctx, flow) => {
+  r.amount("settle", (ctx, flow, at) => {
     const args = "provider" in flow.amount ? objOf(flow.amount.args) : {};
-    return settlePosting(ctx, api, strOf(args.business), args.what === "sales_tax" ? "sales_tax" : "suppliers");
+    return settlePosting(ctx, api, strOf(args.business), args.what === "sales_tax" ? "sales_tax" : "suppliers", at);
   });
-  r.amount("invoice", (ctx, flow) => {
+  r.amount("invoice", (ctx, flow, at) => {
     const inv = readInvoice(ctx, strOf("provider" in flow.amount ? objOf(flow.amount.args).invoice : undefined, flow.link ?? ""));
     if (!inv || inv.left <= 0) return null;
-    return { cents: inv.left, memo: say("memo_invoice_memo", { memo: inv.memo }), kind: "payment", category: "invoice", extra: invoiceSettled(inv, inv.left) };
+    return { cents: inv.left, memo: say("memo_invoice_memo", { memo: inv.memo }), kind: "payment", category: "invoice", extra: invoiceSettled(inv, inv.left, at) };
   });
   r.amount("distribution", (ctx, flow, at) => {
     const business = strOf("provider" in flow.amount ? objOf(flow.amount.args).business : undefined, flow.link ?? "");
     const f = own(ctx.state.entities, business)?.fields;
     if (!f) return null;
     const period = distributionPeriod(ctx, strOf(f.distribution_every, "quarter"), at);
-    const d = distribution(ctx, api, business, undistributed(api, ctx, business, period.from, period.to, numOf(f.distribution_pct)));
+    const d = distribution(ctx, api, business, undistributed(api, ctx, business, period.from, period.to, numOf(f.distribution_pct)), false, at);
     return d ? { cents: d.paid, lines: d.lines, memo: say("memo_profit_distribution"), kind: "income", category: "distribution", extra: d.extra } : null;
   });
-  core.process({ id: "economy.invoices", domain: "money", minLevel: 3, standing: true, step: (slot, ctx) => lateInvoices(slot, ctx, api) });
+  r.tasks((slot, ctx) => lateInvoiceTasks(slot, ctx, api));
 
   core.effect({ type: "economy.invoice_issue", args: ["business", "customer?", "customer_name?", "cents", "memo?", "days?", "by?"], resolve: (args, ctx) => issueInvoice(ctx, api, args) });
   core.effect({ type: "economy.invoice_pay", args: ["invoice", "by?"], resolve: (args, ctx) => payInvoice(ctx, api, args) });

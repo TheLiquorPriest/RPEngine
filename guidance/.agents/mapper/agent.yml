@@ -1,0 +1,7 @@
+# What kind of agent the mapper is: company staff of no one lane, mapping assembled prompts into named slices.
+description: "Maps an assembled prompt into named slices on a first pass, so that the Author can recall any part by name and hand parts to other agents. Started as a job, after a reply, when a preset's prompt has no map yet or its shape has changed."
+tier: "staff"         # Company staff, which a profile's tier row selects it by.
+lane: "none"          # Of no one lane.
+standing: false       # Started as a job when a preset's prompt has no map yet or changed shape.
+hearsAtWork: false    # Job agent; nobody wakes it mid-work.
+enabled: true

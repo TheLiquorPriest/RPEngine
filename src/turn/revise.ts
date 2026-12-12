@@ -297,11 +297,12 @@ export async function reviseTools(deps: ReviseToolDeps): Promise<HostTool[]> {
       tier: DROP.tier,
       description,
       parameters: described(DROP.properties, DROP.required, text),
+      dataSchema: { type: "object" },
       async run(args: JsonValue, ctx: ToolCtx): Promise<ToolResult> {
         const lines = await errorLines(deps.guidance);
         const answer = (data: JsonObject, line: string, fields: Fields, error: boolean): ToolResult => {
           const words = lines?.line(line, fields);
-          return { content: [{ type: "text", text: [JSON.stringify(data), ...(words !== undefined && words.trim() !== "" ? [words] : [])].join("\n") }], ...(error ? { error: true as const } : {}) };
+          return { content: [{ type: "text", text: [JSON.stringify(data), ...(words !== undefined && words.trim() !== "" ? [words] : [])].join("\n") }], ...(error ? { error: true as const } : { data }) };
         };
         // Only the run's lead revises: a helper has a parent, a job its job, and a standing session's stretch its own definition.
         if (ctx.agent.parent !== undefined || ctx.agent.job !== undefined || deps.lead === null || ctx.agent.definition !== deps.lead) {

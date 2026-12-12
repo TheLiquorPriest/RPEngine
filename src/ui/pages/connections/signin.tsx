@@ -1,7 +1,8 @@
 // A connection that signs in to its provider (plan §14): the page starts the flow, shows the address to open
-// and RPH's note, takes back what he pastes (Anthropic's code, or the address OpenAI's sign-in sent the browser
-// to), says how it stands and until when it holds, and signs out. The token is kept by the model layer and
-// never shown. What the layer or the provider refuses is shown in its own words.
+// and RPH's note, finishes as RPH's `SignInStart.paste` says (pasting a code, pasting the address the browser
+// ended at, or showing any device code while polling `state` until the flow finishes by itself), says how it
+// stands and until when it holds, and signs out. The token is kept by the model layer and never shown. What
+// the layer or the provider refuses is shown in its own words.
 
 import type { SignInStart, SignInState } from "../../../shared/api";
 import type { RpeClient } from "../../client";
@@ -20,10 +21,10 @@ export interface SignInShown {
 
 export const NO_SIGNIN: SignInShown = { state: null, flow: null, code: "", busy: false, problem: null };
 
-/** What a provider's sign-in gives back for the user to paste. */
-const PASTE_WORDS: Readonly<Record<SignInState["provider"], string>> = {
-  anthropic: "the code the provider shows after you sign in",
-  openai: "the address your browser was sent to after you signed in",
+/** What a sign-in flow gives back for the user to paste, by `SignInStart.paste`. */
+const PASTE_WORDS: Readonly<Record<Exclude<SignInStart["paste"], null>, string>> = {
+  code: "the code the provider shows after you sign in",
+  address: "the address your browser was sent to after you signed in",
 };
 
 export interface SignInCalls {
@@ -48,6 +49,7 @@ export function signInCalls(client: Pick<RpeClient, "call">): SignInCalls {
 export interface SignInSteps {
   read(id: string): Promise<SignInShown>;
   start(id: string, was: SignInShown): Promise<SignInShown>;
+  poll(id: string, was: SignInShown): Promise<SignInShown>;
   finish(id: string, was: SignInShown, code: string): Promise<SignInShown>;
   cancel(id: string, was: SignInShown): Promise<SignInShown>;
   out(id: string, was: SignInShown): Promise<SignInShown>;
@@ -67,7 +69,19 @@ export function signInSteps(calls: SignInCalls): SignInSteps {
     async start(id, was) {
       try {
         const flow = await calls.start(id);
-        return { ...was, flow, busy: false, problem: null };
+        return { ...was, flow, code: "", busy: false, problem: null };
+      } catch (error) {
+        return failed(was, error);
+      }
+    },
+    async poll(id, was) {
+      if (was.flow === null) return was;
+      try {
+        const state = await calls.read(id);
+        // The same flow is still open: keep showing it and preserve anything typed.
+        if (state.flow === was.flow.flow) return { ...was, state, problem: null };
+        if (state.signedIn) return { state, flow: null, code: "", busy: false, problem: null };
+        return { state, flow: null, code: "", busy: false, problem: state.ended ?? "The sign-in did not hold." };
       } catch (error) {
         return failed(was, error);
       }
@@ -85,7 +99,7 @@ export function signInSteps(calls: SignInCalls): SignInSteps {
     async cancel(id, was) {
       try {
         if (was.flow !== null) await calls.cancel(id, was.flow.flow);
-        return { ...was, flow: null, busy: false, problem: null };
+        return { ...was, state: was.state === null ? null : { ...was.state, flow: null }, flow: null, code: "", busy: false, problem: null };
       } catch (error) {
         return failed(was, error);
       }
@@ -104,13 +118,12 @@ export function signInSteps(calls: SignInCalls): SignInSteps {
 /** How a sign-in stands, in words: signed in and until when, or not. */
 export function signInWords(state: SignInState | null): string {
   if (state === null) return "Reading how its sign-in stands…";
-  if (!state.signedIn) return state.flow === null ? "Not signed in to its provider." : "A sign-in is open: finish it with what the provider gives you.";
+  if (!state.signedIn) return state.flow === null ? "Not signed in to its provider." : "A sign-in is open.";
   return state.until === null ? "Signed in to its provider." : `Signed in to its provider until ${when(state.until)}; RPH renews it when a call needs it.`;
 }
 
 export interface SignInPanelProps {
   name: string;
-  provider: SignInState["provider"];
   shown: SignInShown;
   onStart(): void;
   onCode(code: string): void;
@@ -119,29 +132,50 @@ export interface SignInPanelProps {
   onOut(): void;
 }
 
-/** The open flow: the address to open, RPH's note, and the field that takes what he pastes back. */
-function FlowForm(props: { flow: SignInStart; provider: SignInState["provider"]; busy: boolean; code: string; onCode(code: string): void; onFinish(code: string): void; onCancel(): void }) {
+/** The open flow: the address to open, any device code to enter there, RPH's note, and either the paste field or waiting state. */
+function FlowForm(props: { flow: SignInStart; busy: boolean; code: string; onCode(code: string): void; onFinish(code: string): void; onCancel(): void }) {
+  const { flow } = props;
   return (
     <div class="lre-stack" data-signin-flow>
       <p class="rpe-line">
         Open this address and sign in:{" "}
-        <a href={props.flow.url} target="_blank" rel="noreferrer noopener">
-          {props.flow.url}
+        <a href={flow.url} target="_blank" rel="noreferrer noopener">
+          {flow.url}
         </a>
       </p>
-      <p class="rpe-meta">{props.flow.note}</p>
-      <label class="lre-field">
-        <span>Paste {PASTE_WORDS[props.provider]}</span>
-        <input class="lre-input" name="code" type="text" value={props.code} autoComplete="off" autoCapitalize="off" spellcheck={false} onInput={(event) => props.onCode((event.currentTarget as HTMLInputElement).value)} />
-      </label>
-      <div class="lre-inline rpe-wrap">
-        <Button busy={props.busy} disabled={props.code.trim() === ""} onClick={() => props.onFinish(props.code.trim())}>
-          Finish signing in
-        </Button>
-        <Button variant="ghost" onClick={props.onCancel}>
-          Cancel
-        </Button>
-      </div>
+      {flow.code === undefined ? null : (
+        <p class="rpe-line" data-signin-code>
+          Enter this code there: <code>{flow.code}</code>
+        </p>
+      )}
+      <p class="rpe-meta">{flow.note}</p>
+      {flow.paste === null ? (
+        <>
+          <p class="lre-muted rpe-line" data-signin-waiting>
+            Waiting for the sign-in to finish…
+          </p>
+          <div class="lre-inline rpe-wrap">
+            <Button variant="ghost" busy={props.busy} onClick={props.onCancel}>
+              Cancel
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <label class="lre-field">
+            <span>Paste {PASTE_WORDS[flow.paste]}</span>
+            <input class="lre-input" name="code" type="text" value={props.code} autoComplete="off" autoCapitalize="off" spellcheck={false} onInput={(event) => props.onCode((event.currentTarget as HTMLInputElement).value)} />
+          </label>
+          <div class="lre-inline rpe-wrap">
+            <Button busy={props.busy} disabled={props.code.trim() === ""} onClick={() => props.onFinish(props.code.trim())}>
+              Finish signing in
+            </Button>
+            <Button variant="ghost" onClick={props.onCancel}>
+              Cancel
+            </Button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -160,7 +194,7 @@ export function SignInPanel(props: SignInPanelProps) {
           <span>{shown.problem}</span>
         </Banner>
       )}
-      {shown.flow === null ? null : <FlowForm flow={shown.flow} provider={props.provider} busy={shown.busy} code={shown.code} onCode={props.onCode} onFinish={props.onFinish} onCancel={props.onCancel} />}
+      {shown.flow === null ? null : <FlowForm flow={shown.flow} busy={shown.busy} code={shown.code} onCode={props.onCode} onFinish={props.onFinish} onCancel={props.onCancel} />}
       {shown.flow !== null ? null : (
         <div class="lre-inline rpe-wrap">
           <Button size="sm" busy={shown.busy} onClick={props.onStart}>

@@ -63,8 +63,8 @@ test("the Author is given the skill's text, the player's choice and the setting'
   expect([first.body.agent, first.body.brief, first.body.startedBy, first.body.state, first.body.scope.chat, first.body.scope.turn]).toEqual(["author", shipped, "user", "running", CHAT, undefined]);
   const asked = textsOf(await b.until("the job's first call", () => b.model.requests[0]));
   expect(asked).toContain(shipped.trim());
-  expect(asked).toContain(`### bootstrap:job\n\n${JSON.stringify({ relive: "key moments", tokenLimit: 150000 })}`);
-  expect(asked).toContain("### bootstrap:facts");
+  expect(asked).toContain(`#### Handed with it: bootstrap:job\n\n${JSON.stringify({ relive: "key moments", tokenLimit: 150000 })}`);
+  expect(asked).toContain("#### Handed with it: bootstrap:facts");
 
   // A second start while it runs begins a second job and is not refused (e578d7aa3); it is not made here, for the model's answers are scripted in order.
 
@@ -89,10 +89,12 @@ test("the Author is given the skill's text, the player's choice and the setting'
   const second = await call<JobView>("POST", BOOTSTRAP_CHAT_PATH, { chat: CHAT }, {});
   expect(second.status).toBe(200);
   expect(second.body.brief).toBe(edited);
-  const told = textsOf(await b.until("the second job's first call", () => b.model.requests[3]));
+  const beforeCount = b.model.requests[2]!.messages.length;
+  const secondReq = await b.until("the second job's first call", () => b.model.requests[3]);
+  const told = textsOf({ ...secondReq, messages: secondReq.messages.slice(beforeCount) });
   expect(told).toContain("Read the two scenes nearest the window, and record what they settle.");
   expect(told).not.toContain("Understand this story well enough to continue it faithfully.");
-  expect(told).toContain(`### bootstrap:job\n\n${JSON.stringify({ tokenLimit: 150000 })}`);
+  expect(told).toContain(`bootstrap:job\n\n${JSON.stringify({ tokenLimit: 150000 })}`);
 });
 
 // A start is never refused for the skill being off (e578d7aa3).
@@ -191,4 +193,4 @@ test("a job asking the player at his token limit when RPE stops still asks after
   expect((await call("POST", `${BOOTSTRAP_CHAT_PATH}/:job/answer`, { chat: CHAT, job: started.body.id }, { go: "end" })).status).toBe(200);
   await b.until("the job to end", async () => (await b.turns.harness.jobs.get(USER, started.body.id))?.ended !== undefined);
   expect(b.model.requests).toHaveLength(1);
-});
+}, 20_000);

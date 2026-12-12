@@ -37,6 +37,7 @@ export const family: AssistantFamily = {
     {
       name: "requests_list",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: {},
       required: [],

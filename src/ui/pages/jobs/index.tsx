@@ -11,7 +11,7 @@ import { useApp } from "../../app";
 import { type RpeClient, walk } from "../../client";
 import type { PageEntry } from "../../page-entry";
 import { useUiSetting } from "../../ui-settings";
-import { errorWords, limitCount, limitName, tokenWords, when } from "../../words";
+import { errorWords, limitCount, limitName, tokenWords, usageCostWords, when } from "../../words";
 import { BootstrapMark, briefLine, isBootstrapJob } from "./bootstrap-mark";
 import { chatOfJob, JobsPage } from "./page";
 import { cancellable, JOB_STATE_WORDS, stoppedByWords } from "./words";
@@ -107,7 +107,7 @@ function JobItem(props: { job: JobRow; shown: JobsShown; withChat: boolean; onCa
       </div>
       <JobBrief job={job} />
       <span class="rpe-meta">
-        {`${job.id} · started by ${job.startedBy === "user" ? "you" : `the ${job.startedBy.definition}`} ${when(job.started)}${job.ended === undefined ? "" : `, ended ${when(job.ended)}`} · ${tokenWords(job.usage)}`}
+        {`${job.id} · started by ${job.startedBy === "user" ? "you" : `the ${job.startedBy.definition}`} ${when(job.started)}${job.ended === undefined ? "" : `, ended ${when(job.ended)}`} · ${tokenWords(job.usage)}${job.usage.calls > 0 || job.usage.cost !== undefined ? ` · ${usageCostWords(job.usage)}` : ""}`}
       </span>
       {job.limit === undefined ? null : <span class="rpe-meta">{`Ended at its limit on ${limitName(job.limit)}: ${limitCount(job.limit)}.`}</span>}
       {stopped === null ? null : <span class="rpe-meta">{stopped}</span>}

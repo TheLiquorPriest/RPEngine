@@ -1,7 +1,7 @@
 // The tools that play a chat on the user's Lumiverse (`lre_chat_state`, `lre_fix`, `lre_action`…):
 // what the chat's page reads (its state view, chips and inspector) and what Play's controls send
 // (✎ fixes, markers, chip answers, Keep, opening a panel, palette actions and timelapses), with the
-// GM view, GM edits and character minds behind `spoilers: true`. An outside client is no page
+// GM view and GM edits behind `spoilers: true`. An outside client is no page
 // (DESIGN §23): the engine prepares a turn it asks for, but only Lumiverse starts the reply.
 
 import { DOMAINS, INTERRUPT_CLASSES } from "../shared/ids";
@@ -12,7 +12,6 @@ import { hasOwn, isRecord } from "../shared/json";
 import { parsePointer } from "../shared/json-patch";
 import { GM_IDS_PARTS, GM_KEYED_PARTS, GM_OUTLINE, GM_PARTS, GM_ROSTER, keyedItem, type GmKeyedPart, type GmOutline, type GmPartAnswer, type GmPartReply, type GmReadPart, type QueuedOn } from "../shared/gm-parts";
 import type { EventRef, ResolveScope, TimeControl, TimeScope } from "../shared/ledger";
-import type { MindEditOp } from "../shared/minds";
 import type { RoutineEditOp } from "../shared/routines";
 import type { ResultBodies } from "../shared/protocol";
 import type { EditOp } from "../shared/edit-ops";
@@ -32,7 +31,7 @@ import type { Args } from "./args";
 import { boolArg, intArg, neededText, textArg, textsArg, ToolError } from "./args";
 import type { RequestFields, RequestType } from "./connection";
 import { LreError } from "./connection";
-import { BODY_LIMIT, itemKey, readAt } from "./read";
+import { BODY_LIMIT, bodyLimitFor, itemKey, readAt } from "./read";
 import type { ToolResult } from "./report";
 import { json } from "./report";
 import type { CliMirror, ToolModule } from "./tool-module";
@@ -105,8 +104,8 @@ async function ask<T extends RequestType>(ctx: ToolContext, chatId: string, type
 }
 
 /** A read tool's answer: the value at a pointer, outlined or paged as lre_world reads a world. */
-export function readOut(root: unknown, what: string, args: Args): ToolResult {
-  const read = readAt(root, { what, pointer: textArg(args, "pointer") ?? "", offset: intArg(args, "offset", 0, MAX_OFFSET), from: intArg(args, "from", 0, MAX_OFFSET), limit: intArg(args, "limit", 1, MAX_OFFSET) });
+export function readOut(root: unknown, what: string, args: Args, bodyLimit = BODY_LIMIT): ToolResult {
+  const read = readAt(root, { what, pointer: textArg(args, "pointer") ?? "", offset: intArg(args, "offset", 0, MAX_OFFSET), from: intArg(args, "from", 0, MAX_OFFSET), limit: intArg(args, "limit", 1, MAX_OFFSET), bodyLimit });
   return read.ok ? { text: read.text } : { text: read.text, isError: true };
 }
 
@@ -145,7 +144,7 @@ async function chatState(args: Args, ctx: ToolContext): Promise<ToolResult> {
   // The Journal's notes are no part of the view: read on their own where the pointer reads them.
   const pointer = textArg(args, "pointer") ?? "";
   const journal = pointer === "/journal" || pointer.startsWith("/journal/") ? { journal: (await ask(ctx, chatId, "lre.journal", { chatId })).notes } : {};
-  return readOut({ ...view, ...journal, activity }, `the state view of chat ${chatId} (world ${view.worldId ?? "none"}, revision ${view.revision ?? "none"}, ${view.status})`, args);
+  return readOut({ ...view, ...journal, activity }, `the state view of chat ${chatId} (world ${view.worldId ?? "none"}, revision ${view.revision ?? "none"}, ${view.status})`, args, bodyLimitFor(ctx.answerChars));
 }
 
 async function chips(args: Args, ctx: ToolContext): Promise<ToolResult> {
@@ -165,7 +164,7 @@ async function chips(args: Args, ctx: ToolContext): Promise<ToolResult> {
 async function inspector(args: Args, ctx: ToolContext): Promise<ToolResult> {
   const chatId = chatIdOf(args);
   const { view } = await stateOf(ctx, chatId);
-  return readOut(view.panels["core.context"] ?? null, `the context inspector of chat ${chatId} (the last engine runs, newest first, and its warnings)`, args);
+  return readOut(view.panels["core.context"] ?? null, `the context inspector of chat ${chatId} (the last engine runs, newest first, and its warnings)`, args, bodyLimitFor(ctx.answerChars));
 }
 
 /** A GM part's one item, by what names it: lre_gm's entity, party and org, as the GM view's keyed reads name them. */
@@ -224,7 +223,7 @@ function chatGm(ctx: ToolContext, chatId: string): GmSource {
 
 async function gmView(args: Args, ctx: ToolContext): Promise<ToolResult> {
   gate(args, "lre_gm", "shows everything in the chat, secrets, hidden people and places and characters' minds included");
-  return gmRead(args, chatGm(ctx, chatIdOf(args)));
+  return gmRead(args, chatGm(ctx, chatIdOf(args)), bodyLimitFor(ctx.answerChars));
 }
 
 /**
@@ -235,7 +234,7 @@ async function gmView(args: Args, ctx: ToolContext): Promise<ToolResult> {
  * (`/money/danny_okafor`) builds that one only, so a pointer reads the same however much of the view
  * it asks for; with no pointer either, the outline: how many each part holds, and how to read it.
  */
-export async function gmRead(args: Args, source: GmSource): Promise<ToolResult> {
+export async function gmRead(args: Args, source: GmSource, bodyLimit = BODY_LIMIT): Promise<ToolResult> {
   const asked = textArg(args, "part");
   const kind = textArg(args, "kind");
   const ids = textsArg(args, "ids");
@@ -261,16 +260,16 @@ export async function gmRead(args: Args, source: GmSource): Promise<ToolResult> 
     const [one] = value as JsonValue[];
     if (one === undefined) throw new ToolError(source.noneNamed(pick.part, pick.said));
     const root = pick.part === "entities" && compact ? compacted([one as unknown as GmEntity]) : pick.part === "money" && account !== undefined ? onlyAccount(one as JsonObject, account, `${pick.said}'s money`) : one;
-    return readOut(root, `${what}: ${pick.part === "money" ? `the money of ${id}${account !== undefined ? `, account ${account} alone` : ""}` : `${pick.part === "orgs" ? "organization" : "entity"} ${id}`}`, args);
+    return readOut(root, `${what}: ${pick.part === "money" ? `the money of ${id}${account !== undefined ? `, account ${account} alone` : ""}` : `${pick.part === "orgs" ? "organization" : "entity"} ${id}`}`, args, bodyLimit);
   }
-  if (part === GM_ALL) return readOut(await source.whole(), `${what}: everything as it stands, secrets included`, args);
+  if (part === GM_ALL) return readOut(await source.whole(), `${what}: everything as it stands, secrets included`, args, bodyLimit);
   if (part !== undefined || kind !== undefined || compact) {
     const read = part ?? "entities";
     const got = await source.part(read, { ...(ids ? { ids } : {}), ...(kind !== undefined ? { kind } : {}), ...(since !== undefined ? { since } : {}) });
     // Read at the key this read held: nothing changed, so nothing is sent again.
-    if (got.same) return readOut({ same: true, key: got.key ?? since ?? null }, `${what}: its ${read}, unchanged since key ${since}`, args);
+    if (got.same) return readOut({ same: true, key: got.key ?? since ?? null }, `${what}: its ${read}, unchanged since key ${since}`, args, bodyLimit);
     const root = read === "entities" && compact ? compacted(got.value as GmEntity[]) : got.value;
-    return readOut(root, `${what}: its ${read}${ids ? `, ${ids.length} by id` : ""}${kind !== undefined ? ` of kind ${kind}` : ""}${compact ? ", each field's definition once per kind under /fieldDefs" : ""}${got.key !== undefined ? ` (key ${got.key}: pass it as since to read this again only once it changed)` : ""}`, args);
+    return readOut(root, `${what}: its ${read}${ids ? `, ${ids.length} by id` : ""}${kind !== undefined ? ` of kind ${kind}` : ""}${compact ? ", each field's definition once per kind under /fieldDefs" : ""}${got.key !== undefined ? ` (key ${got.key}: pass it as since to read this again only once it changed)` : ""}`, args, bodyLimit);
   }
   // A pointer into one part reads that part alone; one keyed into a list of entities, money or organizations builds that one alone.
   let tokens: string[] = [];
@@ -286,13 +285,13 @@ export async function gmRead(args: Args, source: GmSource): Promise<ToolResult> 
     const id = keyed !== undefined && second !== undefined && !/^(0|[1-9]\d*)$/.test(second) ? second : undefined;
     const { value } = await source.part(first, id !== undefined ? { id } : {});
     if (keyed !== undefined && id !== undefined && Array.isArray(value) && value.length === 0) throw new ToolError(source.noneNamed(keyed, id));
-    return readOut({ [first]: value }, `${what}: everything as it stands, secrets included`, args);
+    return readOut({ [first]: value }, `${what}: everything as it stands, secrets included`, args, bodyLimit);
   }
   if (tokens.length > 0) throw new ToolError(`The GM view has no part ${JSON.stringify(tokens[0])}: its parts are ${source.parts.join(", ")}. Read one with part, or pointer "/<part>"; part ${GM_ALL} reads the whole view.`);
   // The outline: how many each part holds, and how to read them.
   const outline = await source.outline();
   const how = `Read a part with part, or pointer "/<part>", which goes deeper too ("/money/<party id or name>/accounts"). One entity, one party's money or one organization: entity, party or org, by id or name. The entities of a kind: kind; with each field's definition once per kind: compact. The whole view at once, every part above, which on a large world is many megabytes: part "${GM_ALL}".`;
-  return readOut({ parts: Object.fromEntries(outline.map((p) => [p.part, p.count])), read: how }, `${what}: its outline, how many each part holds`, args);
+  return readOut({ parts: Object.fromEntries(outline.map((p) => [p.part, p.count])), read: how }, `${what}: its outline, how many each part holds`, args, bodyLimit);
 }
 
 /** Why a GM read found no entity, party or organization by those words, in `where` ("chat c_1", "sandbox sb1"). */
@@ -344,14 +343,7 @@ function onlyAccount(money: JsonObject, account: string, whose: string): JsonObj
 async function sections(args: Args, ctx: ToolContext): Promise<ToolResult> {
   gate(args, "lre_sections", "shows what the narrator would be told, facts the player character doesn't know included where a section's scope adds them");
   const chatId = chatIdOf(args);
-  return readOut(await ask(ctx, chatId, "lre.sections", { chatId }), `the sections the narrator would get in chat ${chatId}'s next turn, in prompt order`, args);
-}
-
-async function minds(args: Args, ctx: ToolContext): Promise<ToolResult> {
-  gate(args, "lre_minds", "shows characters' private minds, plans and notes");
-  const chatId = chatIdOf(args);
-  const [gm, status] = await Promise.all([ask(ctx, chatId, "lre.gm.part", { chatId, part: "minds" }), ask(ctx, chatId, "lre.minds", { chatId, op: "status" })]);
-  return readOut({ ...(builtPart(gm).value as GmView["minds"]), run: status.run }, `the character minds of chat ${chatId} (secrets included), with the latest Run minds now`, args);
+  return readOut(await ask(ctx, chatId, "lre.sections", { chatId }), `the sections the narrator would get in chat ${chatId}'s next turn, in prompt order`, args, bodyLimitFor(ctx.answerChars));
 }
 
 /** A part read that held no key (`since`): what was built, which such a read is always answered with. */
@@ -416,10 +408,11 @@ async function orgsRead(args: Args, ctx: ToolContext): Promise<ToolResult> {
   if (asked !== undefined && part === undefined) throw new ToolError(`part is one of ${ORG_PARTS.join(", ")}, not ${JSON.stringify(asked)}.`);
   if (part !== undefined && said === undefined) throw new ToolError("Give org with part: the organization whose part to read (lre_orgs without org lists them).");
   if (account !== undefined && (said === undefined || (part !== undefined && part !== "money"))) throw new ToolError("account cuts an organization's money to one account: give org with it (and part money, or no part).");
+  const bodyLimit = bodyLimitFor(ctx.answerChars);
   const answer = (root: JsonObject, what: string): ToolResult => {
     const paged = ["pointer", "offset", "from", "limit"].some((a) => args[a] !== undefined);
     const text = json(root);
-    return paged || text.length > BODY_LIMIT ? readOut(root, what, args) : { text };
+    return paged || text.length > bodyLimit ? readOut(root, what, args, bodyLimit) : { text };
   };
   const shown = (page: OrgView, more: JsonObject = {}): ToolResult => {
     const plain = JSON.parse(JSON.stringify(page)) as JsonObject;
@@ -490,7 +483,7 @@ function editOps(args: Args, only?: readonly string[]): EditOp[] {
   if (!Array.isArray(raw) || raw.length === 0) throw new ToolError("Give ops: a list of edit operations, each an object with its op.");
   if (raw.length > 200) throw new ToolError(`That is ${raw.length} operations; send at most 200 at once.`);
   raw.forEach((op: unknown, i) => {
-    if (!isRecord(op) || typeof op.op !== "string") throw new ToolError(`ops[${i}] isn't an operation: each is an object with its op ("set", "move", "mind_pin"…).`);
+    if (!isRecord(op) || typeof op.op !== "string") throw new ToolError(`ops[${i}] isn't an operation: each is an object with its op ("set", "move"…).`);
     if (only !== undefined && !only.includes(op.op)) throw new ToolError(`ops[${i}] is ${op.op}; this tool takes ${only.join(", ")}. lre_gm_edit takes every GM edit.`);
   });
   return raw as EditOp[];
@@ -650,34 +643,9 @@ function timelapse(args: Args, ctx: ToolContext): Promise<ToolResult> {
   });
 }
 
-function mindsRun(args: Args, ctx: ToolContext): Promise<ToolResult> {
-  gate(args, "lre_minds_run", "answers with which characters' minds it runs, the hidden ones included");
-  const chatId = chatIdOf(args);
-  const who = textsArg(args, "who");
-  return ctx.serialize(`chat:${chatId}`, async () => {
-    const body = await ask(ctx, chatId, "lre.minds", { chatId, op: "run", ...(who !== undefined ? { who } : {}) });
-    return { text: json({ chatId, run: body.run as unknown as JsonValue, note: "It runs in the background, with model calls on the user's connection, and records the minds as one GM edit with an Undo chip. lre_minds shows its progress at /run; lre_minds_cancel stops it." }) };
-  });
-}
-
-function mindsCancel(args: Args, ctx: ToolContext): Promise<ToolResult> {
-  const chatId = chatIdOf(args);
-  const runId = neededText(args, "runId", "the run's id (lre_minds shows it at /run/runId)");
-  return ctx.serialize(`chat:${chatId}`, async () => {
-    const run = (await ask(ctx, chatId, "lre.minds", { chatId, op: "cancel", runId })).run;
-    // Only how it went: the run's entries name the characters it ran, hidden ones included.
-    if (run === null || run.runId !== runId) throw new ToolError(`Chat ${chatId} has no run ${runId}${run === null ? "" : ` (its latest is ${run.runId}, ${run.status})`}: lre_minds shows the latest at /run.`);
-    if (run.status !== "running") return { text: json({ chatId, runId, stopped: false, status: run.status, note: `It had already ended (${run.status}): nothing to stop.` }) };
-    return { text: json({ chatId, runId, stopped: true, note: "It stops at its next step and records nothing; lre_minds shows it cancelled at /run/status." }) };
-  });
-}
-
 // ---------------------------------------------------------------- the tools
 
 const OPS_ITEM: JsonObject = { type: "object", properties: { op: { type: "string" } }, required: ["op"] };
-/** Every minds control `lre_mind_edit` takes: a lookup over the ops, so a new one fails the typecheck until it is here. */
-const MIND_OP: Record<MindEditOp["op"], true> = { mind_pin: true, mind_refresh: true, mind_memory: true, mind_intent: true, mind_knowledge: true };
-const MIND_OPS = Object.keys(MIND_OP);
 /** Every routine control `lre_routine_edit` takes: a lookup over the ops, so a new one fails the typecheck until it is here. */
 const ROUTINE_OP: Record<RoutineEditOp["op"], true> = { routine_follow: true, routine_block: true, schedule_override: true };
 const ROUTINE_OPS = Object.keys(ROUTINE_OP);
@@ -727,14 +695,6 @@ export const PLAY_TOOLS: readonly ToolModule[] = [
     cli: { command: "sections", section: SECTION, usage: `sections <chatId> --spoilers ${PAGING_USAGE}`, summary: "What the narrator would get next turn, section by section", positionals: ["chatId"], needs: 1, options: { "--spoilers": { arg: "spoilers", as: "flag" }, ...PAGING_OPTIONS } },
   },
   {
-    name: "lre_minds",
-    description: "A chat's character minds at a JSON Pointer, as GM → Minds shows them: whether minds are on, the secrecy, the clock, and every character but the POV (/characters, closest on the ladder first: fidelity and why, pins, the latest mind, plans, notes, commitments, summary and holdings), what the chat knows (/knowledge: every fact with its holders, the player character's own holdings, and the threshold a suspicion is under), with the latest Run minds now at /run. Needs spoilers: true. Change them with lre_mind_edit; run them with lre_minds_run.",
-    inputSchema: object({ chatId: CHAT_ID, spoilers: SPOILERS, pointer: POINTER, offset: OFFSET, from: FROM, limit: LIMIT }, ["chatId", "spoilers"]),
-    write: false,
-    run: minds,
-    cli: { command: "minds", section: SECTION, usage: `minds <chatId> --spoilers ${PAGING_USAGE}`, summary: "A chat's character minds and their latest run", positionals: ["chatId"], needs: 1, options: { "--spoilers": { arg: "spoilers", as: "flag" }, ...PAGING_OPTIONS } },
-  },
-  {
     name: "lre_items_find",
     description:
       "The things in a chat that words name, best first, as GM → Things finds them (ITEMS-SPEC §7.5): the name resolver's matches (as the player character would mean the words), then any thing whose name, alias or type has a word starting with each word given. Each with its id (what lre_gm_edit's item ops name), name, type, size, where it is (outermost first), whose it is and who has it, hidden and secret ones marked. Reads the chat as the GM does, secrets included: needs spoilers: true.",
@@ -772,20 +732,11 @@ export const PLAY_TOOLS: readonly ToolModule[] = [
   {
     name: "lre_gm_edit",
     description:
-      'GM edits on the chat\'s latest message (GM view → Edit): the operations in order, all or none, as one edit with an Undo chip; locked fields are writable. Each names its op: set {entity, field, value}; add {entity, field, delta}; link {rel, from, to, fields?, until?}; unlink {rel, from, to}; move {entity, to: place}; put {entity, into: entity or null}; adjust {account, cents} (money in or out against a correction); stage {track, to}; entity {entity, tier?, agent?, levels?}; classify {entity, class, tags}; life {entity, to?, tell?}; spawn {kind, name, id?, tier?, place?, agent?}; despawn {entity}; restore {entity}; mind_pin, mind_refresh, mind_memory, mind_intent, mind_knowledge (as lre_mind_edit); effect {effect, args}; feed {section, to: {enabled?, maxTokens?, maxLines?, include?, scope?: "player", "scene" or "gm"} or null} sets a section\'s settings in this chat over the world\'s (null returns them); item {change} is one change to a thing, its change.do one of make {name, at: {place} or {in}, why, type?, size?, owner?, home?, qty?, aliases?, hidden?} (refused as exists when one it may be is there already: use that one), move {item, to: {place} or {in}, why} (a thing too big to carry lands where its person stands), hand {item, to, basis: hold, loan, return, gift, sale, trade or theft, until?, why} (only a gift, sale or trade changes the owner), own {item, owner or null, why}, grant or revoke {item, who, basis?: hold, loan or assign, until?, by?}, permit or unpermit {from, to, scope?: all or home, until?, by?}, home {item, home: {place}, {in}, "owner" or null}, use {item, qty?}, wear {item, who, off?}, condition {item, delta}, lose {item, by?}, label {item, name?, aliases?, description?, size?}, merge {keep, drop}, remove {item, why}, each until the clock in minutes (lre_gm reads it at /minds/now); place {change} is one change to a place made in play, its change.do one of make {name, parent, as: room, spot or venue, why, aliases?, description?, entry?} (refused as exists when one of that name is under the parent), label {place, name?, aliases?, description?}, remove {place} (a made place nobody and nothing is in); org {change} is one change to an organization as the GM makes it (no one\'s powers asked, its History line kept), its change.do one of found {type: company or group, name, founder, kind?, structure?, capital?, from?, units?}, admit {org, who, title?, position?, why}, remove {org, who, why}, appoint {org, who, position or null, why}, title {org, who, title or null}, position {org, position: {title, id?, powers?, seats?, reports_to?, scope?, limits?: {payment?, month?}, successor?, default?}}, unposition {org, position}, delegate {org, to, powers, payment?, month?, accounts?, until?: YYYY-MM-DD, by}, revoke {org, to}, hire {org, who, position?, title?, basis?, rate?, hours?}, fire {job, why}, pay {job, rate or pct}, issue {org, to, units, price (a unit), class?, from?}, buy_back {org, from, units, price}, transfer {org, from, to, units or pct, price?}, list {org, units, price? (a unit), symbol?} (a C corporation on the market; listed already, more units), delist {org, price? (a unit)} (every public unit bought back), trade {org, who, side: buy or sell, units, account?} (its stock on the market; cap-table units sell into its float), entry {place, entry: owner, members, staff, customers, public or null, keys?}, dues {org, cents or null, every?}, tier {who, tier: core, companion, hired, ally or null}, restructure {org, structure}, wind_up {org, stage?: all, begin, finish or resume, property?: distribute or sell, to?, why?}, merge {org, into, ratio?, cash?, from?, keep?, why?}, rename {org, name}, tax_status {org, status: charity, church or club (a row of the world\'s exempt table), or null}, consolidate {org, elect: true or false}, propose {by, change, party?} (an issue, buy_back, restructure, list, delist, wind_up or merge change put to a vote for by, who lacks the votes alone), vote {org, motion, who, vote: for, against or abstain}, end_motion {org, motion, how: close or withdraw}, answer {org, request, answer: approve, deny or withdraw, by?, why?} (by: one up the requester\'s chain of command, or the requester withdrawing; none, the GM), decisions {org, vote_by?: shares or members, quorum?, pass?, days?, approval_days?; null puts a default back}, money in minor units (lre_orgs reads organizations, and its decisions part the motion and request ids). Ids come from lre_gm. Needs spoilers: true.',
+      'GM edits on the chat\'s latest message (GM view → Edit): the operations in order, all or none, as one edit with an Undo chip; locked fields are writable. Each names its op: set {entity, field, value}; add {entity, field, delta}; link {rel, from, to, fields?, until?}; unlink {rel, from, to}; move {entity, to: place}; put {entity, into: entity or null}; adjust {account, cents} (money in or out against a correction); stage {track, to}; entity {entity, tier?, agent?, levels?}; classify {entity, class, tags}; life {entity, to?, tell?}; spawn {kind, name, id?, tier?, place?, agent?}; despawn {entity}; restore {entity}; effect {effect, args}; feed {section, to: {enabled?, maxTokens?, maxLines?, include?, scope?: "player", "scene" or "gm"} or null} sets a section\'s settings in this chat over the world\'s (null returns them); item {change} is one change to a thing, its change.do one of make {name, at: {place} or {in}, why, type?, size?, owner?, home?, qty?, aliases?, hidden?} (refused as exists when one it may be is there already: use that one), move {item, to: {place} or {in}, why} (a thing too big to carry lands where its person stands), hand {item, to, basis: hold, loan, return, gift, sale, trade or theft, until?, why} (only a gift, sale or trade changes the owner), own {item, owner or null, why}, grant or revoke {item, who, basis?: hold, loan or assign, until?, by?}, permit or unpermit {from, to, scope?: all or home, until?, by?}, home {item, home: {place}, {in}, "owner" or null}, use {item, qty?}, wear {item, who, off?}, condition {item, delta}, lose {item, by?}, label {item, name?, aliases?, description?, size?}, merge {keep, drop}, remove {item, why}, each until the clock in minutes (lre_gm reads it at /minds/now); place {change} is one change to a place made in play, its change.do one of make {name, parent, as: room, spot or venue, why, aliases?, description?, entry?} (refused as exists when one of that name is under the parent), label {place, name?, aliases?, description?}, remove {place} (a made place nobody and nothing is in); org {change} is one change to an organization as the GM makes it (no one\'s powers asked, its History line kept), its change.do one of found {type: company or group, name, founder, kind?, structure?, capital?, from?, units?}, admit {org, who, title?, position?, why}, remove {org, who, why}, appoint {org, who, position or null, why}, title {org, who, title or null}, position {org, position: {title, id?, powers?, seats?, reports_to?, scope?, limits?: {payment?, month?}, successor?, default?}}, unposition {org, position}, delegate {org, to, powers, payment?, month?, accounts?, until?: YYYY-MM-DD, by}, revoke {org, to}, hire {org, who, position?, title?, basis?, rate?, hours?}, fire {job, why}, pay {job, rate or pct}, issue {org, to, units, price (a unit), class?, from?}, buy_back {org, from, units, price}, transfer {org, from, to, units or pct, price?}, list {org, units, price? (a unit), symbol?} (a C corporation on the market; listed already, more units), delist {org, price? (a unit)} (every public unit bought back), trade {org, who, side: buy or sell, units, account?} (its stock on the market; cap-table units sell into its float), entry {place, entry: owner, members, staff, customers, public or null, keys?}, dues {org, cents or null, every?}, tier {who, tier: core, companion, hired, ally or null}, restructure {org, structure}, wind_up {org, stage?: all, begin, finish or resume, property?: distribute or sell, to?, why?}, merge {org, into, ratio?, cash?, from?, keep?, why?}, rename {org, name}, tax_status {org, status: charity, church or club (a row of the world\'s exempt table), or null}, consolidate {org, elect: true or false}, propose {by, change, party?} (an issue, buy_back, restructure, list, delist, wind_up or merge change put to a vote for by, who lacks the votes alone), vote {org, motion, who, vote: for, against or abstain}, end_motion {org, motion, how: close or withdraw}, answer {org, request, answer: approve, deny or withdraw, by?, why?} (by: one up the requester\'s chain of command, or the requester withdrawing; none, the GM), decisions {org, vote_by?: shares or members, quorum?, pass?, days?, approval_days?; null puts a default back}, money in minor units (lre_orgs reads organizations, and its decisions part the motion and request ids). Ids come from lre_gm. Needs spoilers: true.',
     inputSchema: object({ chatId: CHAT_ID, spoilers: SPOILERS, ops: { type: "array", minItems: 1, maxItems: EDIT_OPS_MAX, items: OPS_ITEM, description: 'The operations, applied in order: [{"op": "set", "entity": "pov", "field": "mood", "value": "calm"}].' } }, ["chatId", "spoilers", "ops"]),
     write: { destructive: true, idempotent: false },
     run: (args, ctx) => gmEdit(args, ctx, "lre_gm_edit"),
     cli: { command: "gm-edit", section: SECTION, usage: "gm-edit <chatId> --ops <file|json> --spoilers", summary: "GM edits, all or none", positionals: ["chatId"], needs: 1, options: { "--ops": { arg: "ops", as: "json" }, "--spoilers": { arg: "spoilers", as: "flag" } } },
-  },
-  {
-    name: "lre_mind_edit",
-    description:
-      'Change characters\' minds (GM → Minds), as one GM edit with an Undo chip: mind_pin {entity, level: "live", "near", "far", "background", or null to unpin} pins a character\'s fidelity; mind_refresh {entity} asks for a fresh mind next turn; mind_memory {entity, part: "note", "commitment" or "plan", id, value} edits one (value: the fields to change), adds one (id null; value needs its text, and a plan its what and when) or deletes one (value null); mind_intent {entity, text?, approach?} sets what they mean to do now, in your words (at most 600 characters), which only their own mind reads, first, and works from, and how they go about it ("reactive": answer the scene; "proactive": pursue their own aims; null: their mind decides); give either or both, "" and null empty them, and with both empty the intent is cleared; mind_knowledge {entity, fact, holding} sets what one person (the player character too) holds of a fact the chat knows, whole: holding {how: "authored", "witnessed", "told", "inferred" or "guessed", by: who told them or null (a told one names its teller), evidence: [fact ids and witness refs], since: {msg, at}, belief: "true", "false" or "uncertain", confidence: 0 to 1, keptFrom?: [ids] or "everyone"}, or holding null to take it away. lre_minds shows the ids, each intent, the facts (/knowledge/facts) and each holding. Needs spoilers: true.',
-    inputSchema: object({ chatId: CHAT_ID, spoilers: SPOILERS, ops: { type: "array", minItems: 1, maxItems: EDIT_OPS_MAX, items: { type: "object", properties: { op: { type: "string", enum: MIND_OPS } }, required: ["op", "entity"] }, description: 'The operations, in order: [{"op": "mind_pin", "entity": "danny_okafor", "level": "live"}].' } }, ["chatId", "spoilers", "ops"]),
-    write: { destructive: true, idempotent: false },
-    run: (args, ctx) => gmEdit(args, ctx, "lre_mind_edit", MIND_OPS),
-    cli: { command: "mind-edit", section: SECTION, usage: "mind-edit <chatId> --ops <file|json> --spoilers", summary: "Pin, refresh, edit or steer characters' minds", positionals: ["chatId"], needs: 1, options: { "--ops": { arg: "ops", as: "json" }, "--spoilers": { arg: "spoilers", as: "flag" } } },
   },
   {
     name: "lre_marker",
@@ -855,22 +806,6 @@ export const PLAY_TOOLS: readonly ToolModule[] = [
     write: { destructive: false, idempotent: false },
     run: timelapse,
     cli: { command: "timelapse", section: SECTION, usage: "timelapse <chatId> --target <json> [--overrides <json>] [--text <words>]", summary: "Skip time as the next turn", positionals: ["chatId"], needs: 1, options: { "--target": { arg: "target", as: "json" }, "--overrides": { arg: "overrides", as: "json" }, "--text": { arg: "text", as: "text" } } },
-  },
-  {
-    name: "lre_minds_run",
-    description: "Run minds now (GM → Minds): ask the minds of who (character ids; default everyone Live and Near) at the chat's latest message, from its messages and lore as a turn would, and record them as one GM edit with an Undo chip. It answers at once and runs in the background, with model calls on the user's connection; lre_minds shows its progress at /run. Needs spoilers: true.",
-    inputSchema: object({ chatId: CHAT_ID, spoilers: SPOILERS, who: { type: "array", items: { type: "string" }, description: "The characters' ids." } }, ["chatId", "spoilers"]),
-    write: { destructive: false, idempotent: false },
-    run: mindsRun,
-    cli: { command: "minds-run", section: SECTION, usage: "minds-run <chatId> --spoilers [--who <a,b>]", summary: "Run characters' minds now", positionals: ["chatId"], needs: 1, options: { "--spoilers": { arg: "spoilers", as: "flag" }, "--who": { arg: "who", as: "list" } } },
-  },
-  {
-    name: "lre_minds_cancel",
-    description: "Stop a Run minds now that is under way; nothing of it is recorded. runId is lre_minds' /run/runId.",
-    inputSchema: object({ chatId: CHAT_ID, runId: { type: "string", description: "The run's id." } }, ["chatId", "runId"]),
-    write: { destructive: false, idempotent: true },
-    run: mindsCancel,
-    cli: { command: "minds-cancel", section: SECTION, usage: "minds-cancel <chatId> <runId>", summary: "Stop a minds run", positionals: ["chatId", "runId"], needs: 2 },
   },
   {
     name: "lre_day",

@@ -32,7 +32,7 @@ const valueChange = shape.named(
     by: nullable(T),
     precision: nullable(shape.oneOf("exact", "approximate", "vague", "unknown")),
     standing: nullable(shape.oneOf("established", "proposed", "assumed")),
-    source: nullable(shape.oneOf("prose", "lore", "author", "gm", "character", "player", "import", "default", "invented")),
+    source: nullable(shape.oneOf("prose", "lore", "author", "gm", "character", "player", "import", "default", "improvised")),
     reports: shape.list(T),
     value: nullable(T),
     kind: shape.oneOf("value", "fact"),

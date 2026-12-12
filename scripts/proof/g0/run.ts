@@ -33,8 +33,18 @@ import { effortOf, g0Rows, g0Verdict, repliesOf, type G0Kept, type G0Verdict } f
 /** RPE's repository: the shipped Author definition is read from its guidance. */
 const RPE_ROOT = resolve(import.meta.dir, "..", "..", "..");
 
-/** The effort the shipped Author definition names (`effort:` in the header of `guidance/.agents/author.md`); null where it names none or the file cannot be read. */
+/** The effort the shipped Author definition names (`effort:` in `guidance/.agents/author/config.yml`, or the header of `guidance/.agents/author.md`); null where it names none or the file cannot be read. */
 export function shippedEffort(root: string): string | null {
+  try {
+    const raw = readFileSync(resolve(root, "guidance", ".agents", "author", "config.yml"), "utf8");
+    const parsed: unknown = Bun.YAML.parse(raw);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const effort = (parsed as Record<string, unknown>).effort;
+      if (typeof effort === "string") return effort;
+    }
+  } catch {
+    // Fall through to legacy whole-file definition if present.
+  }
   try {
     const header = frontMatter(readFileSync(resolve(root, "guidance", ".agents", "author.md"), "utf8"));
     return typeof header?.effort === "string" ? header.effort : null;

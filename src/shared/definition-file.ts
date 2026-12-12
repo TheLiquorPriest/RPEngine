@@ -417,3 +417,322 @@ function written(file: string, set: Readonly<Record<string, HeaderValue | null>>
   const fence = text !== "" && !source.fence.endsWith("\n") ? `${source.fence}\n` : source.fence;
   return `${source.head}${lines.map((line) => `${line}\n`).join("")}${fence}${text}`;
 }
+
+// ---- YAML part writer (single-key editor, 4.01-definitions.md §6 & §9) ---------------------------------------------------------------------------
+
+/** Any value a YAML part of an agent's folder (or a profile's) may hold: scalars, `~` (null), lists, and nested mappings. */
+export type YamlValue = string | number | boolean | null | readonly YamlValue[] | { readonly [key: string]: YamlValue };
+
+/** A YAML 1.1/1.2 boolean or null word that must be quoted when written as a mapping key. */
+const YAML_KEYWORD = /^(?:true|false|null|yes|no|on|off|y|n|~)$/i;
+
+/** Formats a mapping key: bare when a safe plain identifier, else double-quoted. */
+function yamlKeyText(key: string): string {
+  return /^[A-Za-z_][A-Za-z0-9_-]*$/.test(key) && !YAML_KEYWORD.test(key) ? key : JSON.stringify(key);
+}
+
+/** Formats a scalar for an agent folder's YAML file: strings quoted (4.01-definitions.md §2.1), null as `~`, booleans and numbers plain. */
+function yamlScalarText(value: string | number | boolean | null): string {
+  if (value === null) return "~";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") return String(value);
+  return JSON.stringify(value);
+}
+
+/** Formats `key: value` as YAML lines at `indent` spaces, keeping any inline `comment` on the key's own line. */
+function yamlEntryLines(key: string, value: YamlValue, indent: number, comment = "", keyPrefix?: string): string[] {
+  const pad = " ".repeat(indent);
+  const head = keyPrefix ?? `${pad}${yamlKeyText(key)}:`;
+  if (value === null || typeof value !== "object") return [`${head} ${yamlScalarText(value)}${comment}`];
+  if (Array.isArray(value)) {
+    if (value.length === 0) return [`${head} []${comment}`];
+    const items = value as readonly YamlValue[];
+    return [
+      `${head}${comment}`,
+      ...items.flatMap((item) => {
+        if (item === null || typeof item !== "object") return [`${pad}  - ${yamlScalarText(item)}`];
+        if (Array.isArray(item)) return [`${pad}  - ${JSON.stringify(item)}`];
+        const pairs = Object.entries(item as Record<string, YamlValue>);
+        if (pairs.length === 0) return [`${pad}  - {}`];
+        const [firstKey, firstVal] = pairs[0]!;
+        const firstLines = yamlEntryLines(firstKey, firstVal, indent + 4);
+        const firstHead = `${pad}  - ${firstLines[0]!.slice(indent + 4)}`;
+        return [firstHead, ...firstLines.slice(1), ...pairs.slice(1).flatMap(([ck, cv]) => yamlEntryLines(ck, cv, indent + 4))];
+      }),
+    ];
+  }
+  const pairs = Object.entries(value as Record<string, YamlValue>);
+  if (pairs.length === 0) return [`${head} {}${comment}`];
+  return [`${head}${comment}`, ...pairs.flatMap(([ck, cv]) => yamlEntryLines(ck, cv, indent + 2))];
+}
+
+/** Wraps `value` in nested mappings for `rest` (`["a", "b"]` -> `{ a: { b: value } }`). */
+function wrapNested(rest: readonly string[], value: YamlValue): YamlValue {
+  let out: YamlValue = value;
+  for (let i = rest.length - 1; i >= 0; i--) out = { [rest[i]!]: out };
+  return out;
+}
+
+/** Matches a YAML mapping key at column 0 of a sliced line: double-quoted, single-quoted, or plain up to the first `:` followed by space/tab/end. */
+const YAML_KEY_AT = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#'"[\]{},?][^\n]*?)[ \t]*:(?=[ \t]|$)/;
+
+function parseYamlKey(raw: string): string | null {
+  if (raw.startsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return typeof parsed === "string" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (raw.startsWith("'")) return raw.length >= 2 && raw.endsWith("'") ? raw.slice(1, -1).replace(/''/g, "'") : null;
+  // A plain key cannot contain an inline comment (` #`).
+  if (/[ \t]#/.test(raw)) return null;
+  return raw.trimEnd();
+}
+
+interface YamlEntry {
+  key: string;
+  at: number;
+  end: number;
+  indent: number;
+  /** Column right after the `:` on `lines[at]`. */
+  keyEnd: number;
+}
+
+/** Block-mapping entries at exact `indent` inside `lines[from..to)`, each ending at its last deeper non-blank/non-comment line. */
+function yamlEntries(lines: readonly string[], from: number, to: number, indent: number): YamlEntry[] {
+  const out: YamlEntry[] = [];
+  for (let i = from; i < to; i++) {
+    const line = lines[i] ?? "";
+    if (isBlank(line) || isComment(line)) continue;
+    if (indentOf(line) !== indent) continue;
+    const sliced = line.slice(indent);
+    if (/^-(?:[ \t]|$)/.test(sliced)) continue;
+    const m = YAML_KEY_AT.exec(sliced);
+    if (m === null) continue;
+    const key = parseYamlKey(m[1]!);
+    if (key === null) continue;
+    let end = i + 1;
+    for (let j = i + 1; j < to; j++) {
+      const next = lines[j] ?? "";
+      if (isBlank(next)) continue;
+      const ci = indentOf(next);
+      if (isComment(next)) {
+        if (ci <= indent) break;
+        continue;
+      }
+      if (ci > indent || (ci === indent && /^-(?:[ \t]|$)/.test(next.slice(ci)))) end = j + 1;
+      else break;
+    }
+    out.push({ key, at: i, end, indent, keyEnd: indent + m[0].length });
+    i = end - 1;
+  }
+  return out;
+}
+
+/** Child mapping indent under `entry`, or null if `entry` has an inline value or no block-mapping children. */
+function yamlChildIndent(lines: readonly string[], entry: YamlEntry): number | null {
+  const inline = uncommented(lines[entry.at] ?? "", entry.keyEnd).trim();
+  if (inline !== "") return null;
+  for (let i = entry.at + 1; i < entry.end; i++) {
+    const line = lines[i] ?? "";
+    if (isBlank(line) || isComment(line)) continue;
+    const ci = indentOf(line);
+    return ci > entry.indent && !/^-(?:[ \t]|$)/.test(line.slice(ci)) ? ci : null;
+  }
+  return null;
+}
+
+/** Parses a simple inline flow mapping (`{ a: "on", b: ~ }`) into a record, or null if not one. */
+function parseFlowObject(text: string): Record<string, YamlValue> | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  try {
+    const items = cut(trimmed);
+    const out: Record<string, YamlValue> = {};
+    for (const item of items) {
+      const m = YAML_KEY_AT.exec(item);
+      if (m === null) return null;
+      const k = parseYamlKey(m[1]!);
+      if (k === null) return null;
+      const raw = item.slice(m[0].length).trim();
+      if (raw.startsWith("{")) {
+        const nested = parseFlowObject(raw);
+        if (nested === null) return null;
+        out[k] = nested;
+      } else if (raw.startsWith("[")) {
+        out[k] = cut(raw).map((el) => scalar(el));
+      } else {
+        out[k] = scalar(raw);
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** Sets or removes `path` inside a nested plain object (mutating a cloned copy); returns undefined if empty after removal. */
+function setInObject(obj: Record<string, YamlValue>, path: readonly string[], value: YamlValue | undefined): Record<string, YamlValue> | undefined {
+  const out: Record<string, YamlValue> = { ...obj };
+  const [head, ...rest] = path;
+  if (head === undefined) return out;
+  if (rest.length === 0) {
+    if (value === undefined) delete out[head];
+    else out[head] = value;
+  } else {
+    const cur = out[head];
+    const base = cur !== null && typeof cur === "object" && !Array.isArray(cur) ? (cur as Record<string, YamlValue>) : {};
+    if (value === undefined && (cur === null || typeof cur !== "object" || Array.isArray(cur))) return Object.keys(out).length === 0 ? undefined : out;
+    const next = setInObject(base, rest, value);
+    if (next === undefined) delete out[head];
+    else out[head] = next;
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
+/** Whether any line in `lines[from..to)` holds YAML content (not blank and not a comment). */
+function hasContent(lines: readonly string[], from: number, to: number): boolean {
+  for (let i = from; i < to; i++) {
+    const line = lines[i] ?? "";
+    if (!isBlank(line) && !isComment(line)) return true;
+  }
+  return false;
+}
+
+/**
+ * Sets or removes one key (by its segment `path`, e.g. `["limits", "calls"]` or `["pins", "notes/style.md"]`) in a YAML part
+ * of an agent's folder (or a profile's), leaving every other line and comment byte-for-byte intact, and creating the file's
+ * text when `text` is empty. Pass `null` to write `~`; pass `undefined` to remove the key (and any parent mapping left empty,
+ * so no dangling `parent:` is left to read as `~`).
+ */
+export function setYamlKey(text: string, path: readonly string[], value: YamlValue | undefined): string {
+  if (path.length === 0) return text;
+  const crlf = text.includes("\r\n");
+  const eol = crlf ? "\r\n" : "\n";
+  const normalized = crlf ? text.replace(/\r\n/g, "\n") : text;
+  const hasTrailingNewline = normalized.endsWith("\n");
+  const lines = normalized === "" ? [] : (hasTrailingNewline ? normalized.slice(0, -1) : normalized).split("\n");
+
+  // Walk down existing block-mapping levels along `path`.
+  const chain: YamlEntry[] = [];
+  let from = 0;
+  let to = lines.length;
+  let indent = 0;
+  for (let i = 0; i < path.length; i++) {
+    const found = yamlEntries(lines, from, to, indent).find((e) => e.key === path[i]);
+    if (found === undefined) break;
+    chain.push(found);
+    if (i === path.length - 1) break;
+    const child = yamlChildIndent(lines, found);
+    if (child === null) break;
+    from = found.at + 1;
+    to = found.end;
+    indent = child;
+  }
+
+  const deepest = chain.at(-1);
+  const depth = chain.length;
+
+  if (value === undefined) {
+    // Removing a key.
+    if (depth === 0) return text;
+    if (depth < path.length) {
+      // Key might live inside an inline flow mapping on `deepest`.
+      const inline = uncommented(lines[deepest!.at] ?? "", deepest!.keyEnd).trim();
+      const flow = parseFlowObject(inline);
+      if (flow === null) return text;
+      const updated = setInObject(flow, path.slice(depth), undefined);
+      const comment = trailing(lines[deepest!.at] ?? "", deepest!.keyEnd);
+      const prefix = (lines[deepest!.at] ?? "").slice(0, deepest!.keyEnd);
+      if (updated === undefined) {
+        lines.splice(deepest!.at, deepest!.end - deepest!.at);
+        pruneEmptyAncestors(lines, path, depth - 1);
+      } else {
+        const replacement = yamlEntryLines(deepest!.key, updated, deepest!.indent, comment, prefix);
+        lines.splice(deepest!.at, deepest!.end - deepest!.at, ...replacement);
+      }
+      return lines.length === 0 ? "" : `${lines.join(eol)}${eol}`;
+    }
+    // Exact key found at `deepest`.
+    lines.splice(deepest!.at, deepest!.end - deepest!.at);
+    pruneEmptyAncestors(lines, path, depth - 1);
+    return lines.length === 0 ? "" : `${lines.join(eol)}${eol}`;
+  }
+
+  // Setting a key.
+  if (depth === path.length) {
+    // Exact key exists at `deepest`: replace its span, preserving key spelling and inline comment on scalar lines.
+    const ownLine = lines[deepest!.at] ?? "";
+    const comment = deepest!.end === deepest!.at + 1 ? trailing(ownLine, deepest!.keyEnd) : "";
+    const prefix = ownLine.slice(0, deepest!.keyEnd);
+    const replacement = yamlEntryLines(deepest!.key, value, deepest!.indent, comment, prefix);
+    lines.splice(deepest!.at, deepest!.end - deepest!.at, ...replacement);
+    return `${lines.join(eol)}${eol}`;
+  }
+
+  if (deepest !== undefined && yamlChildIndent(lines, deepest) === null) {
+    // An ancestor exists with an inline value (e.g. `limits: ~` or `skills: { a: "on" }`) or empty mapping (`limits:`).
+    const ownLine = lines[deepest.at] ?? "";
+    const inline = uncommented(ownLine, deepest.keyEnd).trim();
+    const comment = deepest.end === deepest.at + 1 ? trailing(ownLine, deepest.keyEnd) : "";
+    const prefix = ownLine.slice(0, deepest.keyEnd);
+    const flow = parseFlowObject(inline);
+    const merged = flow !== null ? (setInObject(flow, path.slice(depth), value) ?? {}) : wrapNested(path.slice(depth), value);
+    const replacement = yamlEntryLines(deepest.key, merged, deepest.indent, comment, prefix);
+    lines.splice(deepest.at, deepest.end - deepest.at, ...replacement);
+    return `${lines.join(eol)}${eol}`;
+  }
+
+  // Deepest is either undefined (add at top level) or an existing block mapping missing `path[depth]`.
+  const addedKey = path[depth]!;
+  const addedVal = wrapNested(path.slice(depth + 1), value);
+  if (deepest === undefined) {
+    const added = yamlEntryLines(addedKey, addedVal, 0);
+    lines.push(...added);
+  } else {
+    const child = yamlChildIndent(lines, deepest) ?? deepest.indent + 2;
+    const added = yamlEntryLines(addedKey, addedVal, child);
+    lines.splice(deepest.end, 0, ...added);
+  }
+  return `${lines.join(eol)}${eol}`;
+}
+
+/** Removes any ancestor mapping along `path[0..count)` that now holds zero YAML entries. */
+function pruneEmptyAncestors(lines: string[], path: readonly string[], count: number): void {
+  for (let target = count - 1; target >= 0; target--) {
+    let from = 0;
+    let to = lines.length;
+    let indent = 0;
+    let anc: YamlEntry | undefined;
+    for (let i = 0; i <= target; i++) {
+      anc = yamlEntries(lines, from, to, indent).find((e) => e.key === path[i]);
+      if (anc === undefined) break;
+      if (i < target) {
+        const child = yamlChildIndent(lines, anc);
+        if (child === null) {
+          anc = undefined;
+          break;
+        }
+        from = anc.at + 1;
+        to = anc.end;
+        indent = child;
+      }
+    }
+    if (anc === undefined) break;
+    const inline = uncommented(lines[anc.at] ?? "", anc.keyEnd).trim();
+    if (inline !== "" || hasContent(lines, anc.at + 1, anc.end)) break;
+    lines.splice(anc.at, anc.end - anc.at);
+  }
+}
+
+/** Convenience wrapper: removes one key from a YAML part (`setYamlKey(text, path, undefined)`). */
+export function removeYamlKey(text: string, path: readonly string[]): string {
+  return setYamlKey(text, path, undefined);
+}
+
+/** Applies several single-key YAML edits in order, leaving every untouched line and comment byte-for-byte intact. */
+export function setYamlKeys(text: string, edits: readonly { path: readonly string[]; value: YamlValue | undefined }[]): string {
+  return edits.reduce((cur, edit) => setYamlKey(cur, edit.path, edit.value), text);
+}

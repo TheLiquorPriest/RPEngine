@@ -478,7 +478,7 @@ action_how_many: How many
 action_with_names: with {{names}}
 action_from_place: from {{place}}
 action_check_label: Check
-action_check_description: Roll a skill or an ability for someone, against a difficulty or against another's roll. It takes names, not numbers: who rolls, the skill or ability, and the difficulty (one of the ruleset's by name, or a number the story sets) or whom they roll against. The total is read from the sheet (ranks, ability, class skill, armour, size, traits, conditions and effects), and the roll is recorded with where each part came from. To rule it without dice, give the outcome success or failure.
+action_check_description: Roll a skill or an ability for someone, against a difficulty or against another's roll. It takes names, not numbers: who rolls, the skill or ability, and the difficulty (one of the ruleset's by name, or a number the story sets) or whom they roll against. The total is read from the sheet (ranks, ability, class skill, armor, size, traits, conditions and effects), and the roll is recorded with where each part came from. To rule it without dice, give the outcome success or failure.
 action_check_param_skill: Skill or ability (by name)
 action_check_param_difficulty: Difficulty (one of the ruleset's by name, or a number the story sets)
 action_check_param_vs: Against (someone who rolls against it)
@@ -495,11 +495,11 @@ action_save_param_also: Others who make the same save
 action_save_param_mods: A circumstance the sheet does not have (a number, its type and why)
 action_save_param_boost: Spend a point on the roll (an action point, where the ruleset has them): its dice are added
 action_attack_label: Attack
-action_attack_description: Attack someone with a weapon or one of one's own attacks. It takes who attacks, the target and, unless it is what is readied, what with. It reads the rest: the weapon's row, the attack total, the target's defence (flat-footed until it has acted in a fight), the range from the grid, the natural die's rule, a threat and its confirming roll, the damage with its multiplier, the target's reduction and resistances, and the round spent from the magazine. The hit points and the states they leave the target in are then set. It is recorded as one attack, and into the fight under way. To rule it without dice, give the outcome hit, miss or critical: the damage of a hit is rolled all the same.
+action_attack_description: Attack someone with a weapon or one of one's own attacks. It takes who attacks, the target and, unless it is what is readied, what with. It reads the rest: the weapon's row, the attack total, the target's defense (flat-footed until it has acted in a fight), the range from the grid, the natural die's rule, a threat and its confirming roll, the damage with its multiplier, the target's reduction and resistances, and the round spent from the magazine. The hit points and the states they leave the target in are then set. It is recorded as one attack, and into the fight under way. To rule it without dice, give the outcome hit, miss or critical: the damage of a hit is rolled all the same.
 action_attack_param_target: Target
 action_attack_param_with: With (a weapon held or carried, one of its own attacks, or a weapon of the ruleset; left out: what is readied)
 action_attack_param_full: Every attack the base attack gives
-action_attack_param_touch: Against touch defence
+action_attack_param_touch: Against touch defense
 action_attack_param_held: Held (as the ruleset names it, such as one, two or off; left out: as the weapon's row has it)
 action_attack_param_shots: Shots (as the ruleset names them, such as single, double, burst or auto)
 action_attack_param_nonlethal: Nonlethal
@@ -508,12 +508,12 @@ action_attack_param_distance: How far apart they stand, in the world's units, wh
 action_attack_param_mods: A circumstance the sheet does not have (a number, its type, what it changes and why: +4 cover to ac: behind the wall)
 action_attack_param_boost: Spend a point on the first attack's roll (an action point, where the ruleset has them): its dice are added
 action_harm_label: Harm
-action_harm_description: Take hit points off someone, off several, or off everyone in an area, for harm no weapon gives: a fall, a fire, a trap, a ruling. It takes who is harmed (or a centre and a radius on the grid), the harm as dice or as a number the story gives, its type, and a save with its difficulty for half or none. It reads each one's saving total, reduction and resistance to the type, and the states the hit points leave them in. Each is recorded with its own harm.
+action_harm_description: Take hit points off someone, off several, or off everyone in an area, for harm no weapon gives: a fall, a fire, a trap, a ruling. It takes who is harmed (or a center and a radius on the grid), the harm as dice or as a number the story gives, its type, and a save with its difficulty for half or none. It reads each one's saving total, reduction and resistance to the type, and the states the hit points leave them in. Each is recorded with its own harm.
 action_harm_param_amount: Amount (dice such as 2d6, or a number the story gives)
 action_harm_param_type: Type of harm (what a reduction or a resistance is read against)
 action_harm_param_nonlethal: Nonlethal
 action_harm_param_targets: Who else is harmed (left out: the one named)
-action_harm_param_centre: Centre of an area (everyone within the radius on the grid is harmed)
+action_harm_param_centre: Center of an area (everyone within the radius on the grid is harmed)
 action_harm_param_radius: Radius of the area
 action_harm_param_save: Save (each one rolls it)
 action_harm_param_difficulty: Difficulty of the save (one of the ruleset's by name, or a number the harm sets)

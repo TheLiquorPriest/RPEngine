@@ -35,10 +35,13 @@ feed_source_player: from your message
 feed_source_reply: from the story
 feed_source_gm: by the GM
 feed_source_play: on the plan
+feed_source_table: at a table
+feed_source_clerk: by the Clerk
+feed_source_improvised: improvised
 feed_tier_frame_core: You treat it as binding: you carry it out as yourself and, if you object, say so in the scene first.
 feed_tier_frame_companion: You weigh it in character: you may take it on or refuse, and say so in the scene.
 feed_tier_frame_hired: It's part of the work you're paid for, so you get it done.
-feed_tier_frame_ally: It's a favour asked of you: you may agree to it or not.
+feed_tier_frame_ally: It's a favor asked of you: you may agree to it or not.
 feed_fact_for: {{#you}}vote for{{/you}}{{^you}}votes for{{/you}}
 feed_fact_against: {{#you}}vote against{{/you}}{{^you}}votes against{{/you}}
 feed_fact_abstain: {{#you}}abstain{{/you}}{{^you}}abstains{{/you}}
@@ -92,7 +95,7 @@ word_card_frozen: Froze
 word_card_active: Unfroze
 word_card_lost: Reported lost
 word_flow_paused: Paused
-word_flow_ended: Cancelled
+word_flow_ended: Canceled
 word_flow_active: Resumed
 word_tier_core: core party
 word_tier_companion: party companion

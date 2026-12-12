@@ -44,20 +44,33 @@ export const SELECTOR_PART = "<selector>";
 /** Where a standing session's own setting names the session, by its key as the harness keys it (`standing.<key>.profile`: `gm`, `character:<id>`, `ensemble:<key>`). */
 export const KEY_PART = "<key>";
 
-/** Whether a part of a key is where a file chooses a name: a connection's, a definition's, a profile's, a profile row's or a standing session's. */
+/** Where a per-tool setting names the tool (`results.door.<tool>`). */
+export const TOOL_PART = "<tool>";
+
+/** Whether a part of a key is where a file chooses a name: a connection's, a definition's, a profile's, a profile row's, a standing session's or a tool's. */
 export function isNamedPart(part: string): boolean {
-  return part === CONNECTION_PART || part === DEFINITION_PART || part === PROFILE_PART || part === SELECTOR_PART || part === KEY_PART;
+  return part === CONNECTION_PART || part === DEFINITION_PART || part === PROFILE_PART || part === SELECTOR_PART || part === KEY_PART || part === TOOL_PART;
 }
 
-/** What a setting is set for one of at a time: a connection, an agent definition, a profile's row, a standing session; null for none. */
-export type SetFor = "connection" | "definition" | "profile" | "standing";
+/** What a setting is set for one of at a time: a connection, an agent definition, a profile's row, a standing session or a tool; null for none. */
+export type SetFor = "connection" | "definition" | "profile" | "standing" | "tool";
 
 export function setFor(def: Pick<SettingDef, "key" | "perConnection">): SetFor | null {
   if (def.perConnection) return "connection";
   const parts = def.key.split(".");
   if (parts.includes(PROFILE_PART)) return "profile";
   if (parts.includes(KEY_PART)) return "standing";
+  if (parts.includes(TOOL_PART)) return "tool";
   return parts.includes(DEFINITION_PART) ? "definition" : null;
+}
+
+/** The setting's default for `names`, taking any named default (`SettingDef.defaults`) over the general default. */
+export function defaultFor(def: Declared, names?: Names): JsonValue {
+  if (def.defaults !== undefined && names !== undefined) {
+    const name = typeof names === "string" ? names : names[0];
+    if (name !== undefined && Object.hasOwn(def.defaults, name)) return def.defaults[name]!;
+  }
+  return def.default;
 }
 
 /**
@@ -168,7 +181,7 @@ const HARNESS_WORDS: Readonly<Record<string, { readonly name: string; readonly a
  */
 export const HARNESS_DEFAULTS: Readonly<Record<string, JsonValue>> = {
   // The shipped definitions' lists as they now are, the reply's tools left out (`toolMark`), with room to spare.
-  "tools.fixedTokens": 9_500,
+  "tools.fixedTokens": 10_000,
 };
 
 /**
@@ -226,6 +239,9 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   "agents.limits": ["Effort and limits, for each agent", "Agents"],
   "agents.sampling": ["Sampling, for each agent", "Agents"],
   "agents.cacheRetention": ["The prompt cache, for each agent", "Agents"],
+  "agents.deferred": ["Deferred answers, for each agent", "Agents"],
+  "agents.hearsAtWork": ["Standing sessions, for each agent", "Agents"],
+  "agents.sizes": ["Standing sessions, for each agent", "Agents"],
   "agents.skills": ["Skills, for each agent", "Agents"],
   limits: ["Limits on a turn's work", "Agents"],
   "limits.chat": ["Limits on a chat's work", "Agents"],
@@ -234,6 +250,8 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   durable: ["Agents' work kept through a restart", "Agents"],
   tools: ["Tools", "Agents"],
   results: ["Tools", "Agents"],
+  "results.door": ["Answer door, for each tool", "Agents"],
+  codemode: ["Code mode", "Agents"],
   mcp: ["MCP servers", "Agents"],
   hooks: ["Hooks", "Agents"],
   rules: ["Rules", "Agents"],
@@ -242,6 +260,10 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   talk: ["The Assistant", "Agents"],
   docs: ["The docs the Assistant reads", "Agents"],
   turn: ["The turn", "Turns and replies"],
+  "turn.onNextMessage": ["The next message", "Turns and replies"],
+  "turn.outlineWindow": ["Names RPE reads", "Turns and replies"],
+  "turn.hoursWindow": ["Names RPE reads", "Turns and replies"],
+  "turn.toldWindow": ["Names RPE reads", "Turns and replies"],
   "turn.revise": ["Revising a past turn", "Turns and replies"],
   history: ["The chat's history", "Turns and replies"],
   "history.hide": ["Old messages hidden in Lumiverse", "Turns and replies"],
@@ -269,22 +291,29 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   "calls.cacheRetention": [CACHE_GROUP, "Connections and model calls"],
   "calls.cacheFront": [CACHE_GROUP, "Connections and model calls"],
   "calls.cacheWarm": [CACHE_GROUP, "Connections and model calls"],
+  "calls.cacheWarmWhen": [CACHE_GROUP, "Connections and model calls"],
+  "calls.cacheWarmMinSavingUsd": [CACHE_GROUP, "Connections and model calls"],
   "calls.cacheWarmMarginSeconds": [CACHE_GROUP, "Connections and model calls"],
   throttles: ["Calls at once", "Connections and model calls"],
   tokens: ["Counting tokens", "Connections and model calls"],
   embedding: ["Embeddings", "Connections and model calls"],
+  pictures: ["Pictures", "Connections and model calls"],
   web: ["Web search", "Connections and model calls"],
   jobs: ["Jobs", "Jobs"],
   bootstrap: ["Bootstrap", "Jobs"],
   story: ["The story record", "Story and characters"],
+  "cast.understudy": ["Your character's understudy", "Story and characters"],
   cast: ["Characters and their memories", "Story and characters"],
-  // What a standing session is given whole of what is new: a head's of what changed beside a character's of what it perceived.
+  // What a standing session is given whole of what is new: a head's of what changed beside a character's of what it perceived and of what is on its mind.
   "briefing.sessionSinceTokens": ["What a session is given of what is new", "Story and characters"],
   "cast.newlyPerceivedTokens": ["What a session is given of what is new", "Story and characters"],
+  "cast.mindTokens": ["What a session is given of what is new", "Story and characters"],
+  improvise: ["Improvising", "Story and characters"],
   offscreen: ["Off-screen life", "Story and characters"],
   places: ["Places", "Story and characters"],
   quests: ["Quests", "Story and characters"],
   worldState: ["The world state in the briefing", "Story and characters"],
+  "worldState.buildFurther": ["Building further", "The world and play"],
   lore: ["Lore", "Lore and secrets"],
   secrets: ["Secrets", "Lore and secrets"],
   store: ["The world store", "The world and play"],
@@ -301,6 +330,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   suggestions: ["Suggestions", "Files and storage"],
   storage: ["Storage", "Files and storage"],
   "storage.tidy": ["Tidying the files", "Files and storage"],
+  telemetry: ["Telemetry", "Files and storage"],
   pages: ["The pages", "Pages"],
   lumiverse: ["The door to Lumiverse", "Lumiverse"],
   update: ["Updates", "Server and service"],
@@ -309,6 +339,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   liveSocket: ["The live socket", "Server and service"],
   database: ["The database", "Server and service"],
   commandLine: ["The command line", "Server and service"],
+  mcpServer: ["MCP server for outside harnesses", "Server and service"],
   service: ["The service", "Server and service"],
   switches: ["Switches", "Server and service"],
   workers: ["Worker threads", "Server and service"],
@@ -353,6 +384,7 @@ const UNITS: readonly (readonly [suffix: string, unit: string])[] = [
   ["Words", "words"],
   ["Lines", "lines"],
   ["Feet", "feet"],
+  ["Usd", "USD"],
 ];
 
 /** The unit a number setting is in, from the end of its key (`pages.probeMs`, `limits.turn.seconds`); null for a count, which its name says, and for anything not a number. */
@@ -562,10 +594,11 @@ export interface SettingRead {
 }
 
 export function settingIn(config: Mapping, def: Declared, names?: Names): SettingRead {
+  const fallback = defaultFor(def, names);
   const set = valueAt(config, pathOf(def, names), def.short === true);
-  if (set === undefined) return { value: def.default, passed: null };
+  if (set === undefined) return { value: fallback, passed: null };
   const taken = takenValue(def, set, keyFor(def, names));
-  return taken.ok ? { value: taken.value, passed: null } : { value: def.default, passed: { value: set, why: taken.why } };
+  return taken.ok ? { value: taken.value, passed: null } : { value: fallback, passed: { value: set, why: taken.why } };
 }
 
 /**

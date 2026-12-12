@@ -23,6 +23,7 @@ const halted = (over: Partial<HaltedTurn>): HaltedTurn => ({
   lead: { definition: "author", connection: "Main", model: "m-large" },
   points: [],
   whole: true,
+  parked: false,
   tried: null,
   ...over,
 });

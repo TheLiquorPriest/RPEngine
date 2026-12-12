@@ -6,7 +6,7 @@
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { hasOwn, isRecord } from "../../shared/json";
-import { isOrgPower, ORG_POWERS } from "../../shared/org";
+import { ORG_POWERS, type OrgPower } from "../../shared/org";
 import { ORG_OP_DOS, ORG_OP_SLOTS, type OrgOp, type OrgOpDo, parseOrgOp } from "../../shared/org-ops";
 import { listingIn } from "../../shared/finance";
 import { mayAct } from "../../engine/org";
@@ -124,6 +124,7 @@ function jobFound(o: OpContext, field: string, said: string): string | Unread {
 const whoMay = readTool({
   name: "orgs_who_may",
   family: FAMILY,
+  replay: "safe",
   properties: { org: TEXT, power: oneOf(ORG_POWERS), who: TEXT },
   required: ["org", "power"],
   example: { org: "The Lamplighters", power: "org.govern", who: "bram" },
@@ -131,8 +132,7 @@ const whoMay = readTool({
     // The field names an organization: it is looked up among them alone, so a place or a thing of the same name is not found with it.
     const group = foundIn(r, "org", args.org, "organization");
     if (isUnread(group)) return group;
-    const power = String(args.power).trim().toLowerCase();
-    if (!isOrgPower(power)) return { line: "unreadable", fields: { field: "power", value: JSON.stringify(args.power), choices: textOf(ORG_POWERS) } };
+    const power = String(args.power).trim().toLowerCase() as OrgPower;
     const page = buildOrgsGm(r.ctx).find((g) => g.page.id === group.id);
     const holders = (page?.may ?? []).flatMap((m) => {
       const held = m.powers.find((p) => p.power === power);

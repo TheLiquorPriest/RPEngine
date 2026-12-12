@@ -7,8 +7,7 @@
 // reader, which answers the question from it (`hostTool`).
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
-import { oneOf, QUESTION, type Reply, TEXT, WHOLE, YES_NO } from "../iface/kit";
-import { textOf } from "../iface/texts";
+import { oneOf, QUESTION, type Reply, TEXT, YES_NO } from "../iface/kit";
 import { questRefOf } from "../quests/read";
 import { allSpans, itemView, namesOf, nearIds, placeRefOf, recordOr, type StoryCall, storyClock, type StoryToolSpec, treeOf } from "./kit";
 import { nameKey, STORY_PARTS, type Span, type StoryItem, type StoryPart, type StoryRecord } from "./record";
@@ -19,8 +18,8 @@ const HOWS = ["gist", "whole"] as const;
 const QUERY_PROPERTIES: Record<string, JsonObject> = {
   part: oneOf(STORY_PARTS),
   id: TEXT,
-  from: WHOLE,
-  to: WHOLE,
+  from: { type: "integer", minimum: 0 },
+  to: { type: "integer", minimum: 0 },
   who: TEXT,
   place: TEXT,
   quest: TEXT,
@@ -75,16 +74,7 @@ function placeOf(record: StoryRecord, item: StoryItem, spans: ReadonlyMap<string
 
 async function query(args: JsonObject, call: StoryCall): Promise<Reply> {
   const reply = call.reply();
-  // The choices go in as one list in words: a list of values would say the sentence once for each.
-  const unreadable = (field: string, value: JsonValue | undefined, choices: readonly JsonValue[] = []): Reply => reply.line("unreadable", { field, value: JSON.stringify(value), choices: textOf(choices) }).fail();
-  const part = args.part;
-  if (part !== undefined && !(STORY_PARTS as readonly JsonValue[]).includes(part)) return unreadable("part", part, STORY_PARTS);
-  for (const field of ["from", "to"]) if (args[field] !== undefined && !(typeof args[field] === "number" && Number.isInteger(args[field]))) return unreadable(field, args[field]);
-  for (const field of ["open", "due", "hot", "history"]) if (args[field] !== undefined && typeof args[field] !== "boolean") return unreadable(field, args[field], [true, false]);
-  if (args.who !== undefined && typeof args.who !== "string") return unreadable("who", args.who);
-  if (args.place !== undefined && typeof args.place !== "string") return unreadable("place", args.place);
-  if (args.id !== undefined && typeof args.id !== "string") return unreadable("id", args.id);
-  if (args.how !== undefined && !(HOWS as readonly JsonValue[]).includes(args.how)) return unreadable("how", args.how, HOWS);
+  const part = typeof args.part === "string" ? (args.part as StoryPart) : undefined;
   const gists = args.how === "gist";
   const { tokens } = call.deps;
   /** What a gist answer closes with: how much it shows of how much, and the call that reads an item whole. */
@@ -162,6 +152,7 @@ export const STORY_QUERY: StoryToolSpec = {
   name: "story_query",
   family: "story",
   tier: "read",
+  replay: "safe",
   properties: QUERY_PROPERTIES,
   required: [],
   example: { part: "thread", open: true, who: "Bram" },

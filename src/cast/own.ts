@@ -13,18 +13,22 @@
 
 import type { JsonObject } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
-import type { Reply } from "../iface/kit";
+import { NUMBER, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { classifyCastOp, improviseBoxFlags } from "../iface/improvise";
+import { PROVENANCE_PROPERTIES } from "../iface/source";
 import { isRecord } from "../shared/json";
-import { type CastCall, type CastToolSpec, itemView, nearOf, readingOr } from "./kit";
+import { sessionDisplayName } from "../shared/session-name";
+import { type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, itemView, nearOf, readingOr, reportCastOverwrites } from "./kit";
 import { type CastRow, type CastWrite, type CastWriter, MIND_KINDS, RELATIONSHIP_DIMENSIONS, relationshipItemId, writeCast } from "./record";
 import { PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { towardOf } from "./refs";
 import { worldAt } from "./secrets";
-import { listOf, nearOwn, notAnItem, ownIds, readFields, selfOr, unchecked } from "./self";
+import { listOf, nearOwn, notAnItem, ownIds, readFields, rejectPerceiveRight, selfOr, topLeft } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, outsideDimensions, type Reads, refused } from "./update";
+import { mindSized } from "./zoom";
 
 /** What one entry of the mind reads, each as its kind. */
-const ENTRY: Readonly<Record<string, Kind>> = { id: "name", kind: MIND_KINDS, text: "text", about: "texts", from: "texts", drop: "flag", why: "text" };
+const ENTRY: Readonly<Record<string, Kind>> = { id: "name", kind: MIND_KINDS, text: "text", about: "texts", from: "texts", because: "text", drop: "flag", why: "text" };
 const ENTRY_READS: Reads = { reads: [...Object.keys(ENTRY), ...PROVENANCE_READS], needs: [], newNeeds: ["kind", "text"] };
 
 /** Where a feeling, a plan or a stand toward someone can come from: the character's own perceptions and memories, a realization among them. */
@@ -37,13 +41,62 @@ const RELATIONSHIP_READS: Reads = { reads: [...Object.keys(RELATIONSHIP), ...PRO
 /**
  * Writes what a call read, and answers with each item it wrote as it now stands, with the source it was recorded with, and with what was
  * left out. Its receipt (plan §5.2) is each entry's number in the call and the id it was written under: every entry of a call that is
- * written at all makes one write, so the writes stand in the entries' order.
+ * written at all makes one write, so the writes stand in the entries' order. `then` adds what the answer ends with, from the record as
+ * the call left it.
  */
-async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items: readonly ItemRead[], writes: readonly CastWrite[], reads: Reads, key: string): Promise<Reply> {
+async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items: readonly ItemRead[], writes: readonly CastWrite[], reads: Reads, key: string, then?: (after: CastReading) => void): Promise<Reply> {
   if (items.some((it) => it.fatal.length > 0)) return refused(reply, items, () => reads);
+  const castOverwrites = findCastOverwrites(
+    call.deps.store,
+    writer.user,
+    call.scope.chat,
+    writer.turn,
+    writes.map((w, i) => ({
+      ...(items[i]?.n !== undefined ? { n: items[i]!.n } : { n: i + 1 }),
+      ...(items[i]?.op !== undefined ? { op: items[i]!.op } : { op: call.tool }),
+      character: w.character,
+      part: w.part,
+      item: w.item,
+      value: w.value,
+    })),
+  );
   const rows: CastRow[] = await call.deps.writes.run(() => writeCast(call.deps.store, writer, writes), call.tool);
   for (const it of items) leftOut(reply, it, reads.reads);
-  sourceLines(reply, items);
+  const kindOf = (it: ItemRead) => {
+    const idx = items.indexOf(it);
+    const w = idx >= 0 ? writes[idx] : undefined;
+    return classifyCastOp(it.op ?? "", w?.value ?? {});
+  };
+  sourceLines(reply, items, call.agent.definition, { boxes: call.deps.improvise?.boxes, kindOf });
+  if (call.deps.improvise !== undefined) {
+    const byKey = call.agent.plays !== undefined ? `character:${call.agent.plays}` : call.agent.definition;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const row = rows[i];
+      const w = writes[i];
+      if (it?.prov?.source?.from !== "improvised" || row?.change === undefined || w === undefined) continue;
+      const impKind = classifyCastOp(it.op ?? "", w.value);
+      const flags = improviseBoxFlags(call.deps.improvise.boxes, impKind);
+      const what = typeof w.value.text === "string" && w.value.text.trim() !== "" ? w.value.text.trim() : row.item;
+      await call.deps.improvise.record({
+        user: call.scope.user,
+        chat: call.scope.chat,
+        turn: call.scope.turn ?? "",
+        id: row.change,
+        changeIds: [row.change],
+        op: it.op ?? w.part,
+        lane: CAST_LANE,
+        kind: impKind,
+        box: flags.box,
+        what,
+        who: sessionDisplayName({ key: byKey, definition: call.agent.definition, plays: call.agent.plays ?? null }),
+        byKey,
+        near: null,
+        target: { kind: "cast", character: w.character, part: w.part, item: row.item },
+      });
+    }
+  }
+  await reportCastOverwrites(call, reply, castOverwrites);
   const after = readingOr(call, reply);
   if (after === null) return reply;
   const sources = new Map(rows.map((r, i) => [r.item, sourceShown(writes[i])]));
@@ -51,13 +104,17 @@ async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items:
     const item = after.record.items.get(id);
     return item === undefined ? [] : [{ ...itemView(after, item), source: sources.get(id) ?? null }];
   });
-  return reply.data({ [key]: shown }).receipt({ [key]: rows.map((r, i) => ({ n: items[i]?.n ?? i + 1, id: r.item })) });
+  reply.data({ [key]: shown }).receipt({ [key]: rows.map((r, i) => ({ n: items[i]?.n ?? i + 1, id: r.item })) });
+  then?.(after);
+  return reply;
 }
 
 // ---------------------------------------------------------------- mind_set
 
 async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const list = listOf(args.entries);
   if (list.length === 0) return reply.line("no_entries_sent", {}).fail();
   const self = selfOr(call, reply, args.who);
@@ -92,20 +149,62 @@ async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
     else if (!Object.keys(fields).some((k) => k !== "why")) it.fatal.push({ line: "needs_one", fields: { n, op: "mind", fields: Object.keys(ENTRY).filter((f) => f !== "id" && f !== "why") } });
     if (it.fatal.length === 0) writes.push({ character: self.character.id, part: "mind", item: (id as string | undefined) ?? null, value: fields, ...stampOn(it.prov) });
   }
-  return writeOwn(call, reply, self.writer, items, writes, ENTRY_READS, "entries");
+  // How much the mind holds now, all of it sized as its view and self_read size it, and what this call did to it.
+  const added = writes.filter((w) => w.item === null).length;
+  const dropped = writes.filter((w) => w.item !== null && w.value.drop === true).length;
+  const changed = writes.length - added - dropped;
+  const done = await writeOwn(call, reply, self.writer, items, writes, ENTRY_READS, "entries", (after) => {
+    const mind = mindSized(after, self.character.id, call.deps.tokens ?? (() => 0));
+    reply.line("mind_holds", {
+      who: self.character.name,
+      count: mind.length,
+      ...(mind.length === 1 ? { one: true } : {}),
+      tokens: mind.reduce((sum, m) => sum + m.tokens, 0),
+      ...(added > 0 ? { added } : {}),
+      ...(changed > 0 ? { changed } : {}),
+      ...(dropped > 0 ? { dropped } : {}),
+    });
+  });
+  topLeft(call, reply, args, ["entries"]);
+  return done;
 }
+
+const TEXT_OR_TEXTS: JsonObject = { anyOf: [TEXTS, TEXT] };
+
+const ENTRY_PROPERTIES: Record<string, JsonObject> = {
+  id: TEXT,
+  kind: oneOf(MIND_KINDS),
+  text: TEXT,
+  about: TEXT_OR_TEXTS,
+  from: TEXT_OR_TEXTS,
+  because: TEXT,
+  drop: YES_NO,
+  why: TEXT,
+  ...PROVENANCE_PROPERTIES,
+};
+
+const RELATIONSHIP_PROPERTIES: Record<string, JsonObject> = {
+  with: TEXT,
+  text: TEXT,
+  ...Object.fromEntries(RELATIONSHIP_DIMENSIONS.map((d) => [d, NUMBER])),
+  from: TEXT_OR_TEXTS,
+  drop: YES_NO,
+  why: TEXT,
+  ...PROVENANCE_PROPERTIES,
+};
 
 export const MIND_SET: CastToolSpec = {
   name: "mind_set",
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { who: {}, entries: { type: "array", items: { type: "object", properties: unchecked(ENTRY_READS.reads) } } },
-  required: [],
+  right: "records.cast",
+  properties: { who: TEXT, entries: { type: "array", minItems: 1, items: { type: "object", properties: ENTRY_PROPERTIES } } },
+  required: ["entries"],
   example: {
     entries: [
       { kind: "feeling", text: "Cornered, and angry at being cornered.", about: ["the reeve"] },
-      { kind: "plan", text: "Read the next sealed letter before I pass it on.", from: ["p-4"] },
+      { kind: "plan", text: "Read the next sealed letter before I pass it on.", from: ["mem-4"] },
     ],
   },
   run: mindSet,
@@ -115,6 +214,8 @@ export const MIND_SET: CastToolSpec = {
 
 async function relate(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const list = listOf(args.relationships);
   if (list.length === 0) return reply.line("no_relationships_sent", {}).fail();
   const self = selfOr(call, reply, args.who);
@@ -152,7 +253,9 @@ async function relate(args: JsonObject, call: CastCall): Promise<Reply> {
     const toward = towardOf(call.deps.store.db, call.scope.user, self.reading.chats, ctx ??= worldAt(call.deps.store, call.scope.user, call.scope.turn ?? null, call.agent.job ?? null, call.scope.chat), value.with);
     writes.push({ character: self.character.id, part: "relationship", item: relationshipItemId(self.character.id, toward.ref), value: { ...value, with: toward.name, toward: toward.ref }, ...stampOn(it.prov) });
   }
-  return writeOwn(call, reply, self.writer, items, writes, RELATIONSHIP_READS, "relationships");
+  const done = await writeOwn(call, reply, self.writer, items, writes, RELATIONSHIP_READS, "relationships");
+  topLeft(call, reply, args, ["relationships"]);
+  return done;
 }
 
 export const RELATE: CastToolSpec = {
@@ -160,8 +263,9 @@ export const RELATE: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { who: {}, relationships: { type: "array", items: { type: "object", properties: unchecked(RELATIONSHIP_READS.reads) } } },
-  required: [],
+  right: "records.cast",
+  properties: { who: TEXT, relationships: { type: "array", minItems: 1, items: { type: "object", properties: RELATIONSHIP_PROPERTIES, required: ["with"] } } },
+  required: ["relationships"],
   example: { relationships: [{ with: "Wren", text: "She lied to me about the causeway, and I still want her safe.", trust: -10, warmth: 30 }] },
   run: relate,
 };

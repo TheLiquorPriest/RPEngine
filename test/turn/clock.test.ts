@@ -12,7 +12,7 @@ afterEach(async () => {
 });
 
 test("on a chat that names no world, the briefing shows no story time while play only moves the clock, and shows it once play has set the clock to a date and time", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     answers: [
       { pieces: [{ text: "<intent>Two hours go by.</intent>" }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 120, source: { from: "prose" } }] } }] },
       { pieces: [{ text: "<reply>The evening wears on.</reply>" }] },

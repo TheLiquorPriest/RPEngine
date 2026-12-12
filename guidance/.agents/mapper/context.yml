@@ -1,0 +1,21 @@
+# What is laid before the mapper. Sizes are inherited from _all/context.yml.
+# PRESET.md says how an assembled prompt is sliced and marked.
+reads:
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+  PRESET: "on"
+
+as:
+  # Started as a job after a reply: handed the raw layout of the assembled prompt.
+  job:
+    given:
+      "prompt:layout": "on"
+  # A helper started inside the mapping job: works from its brief and attachments alone.
+  job-helper:
+    given:
+      "*": "off"
+  # A fork mapping one stretch of a large preset: inherits the caller's request as it stands, then its brief.
+  fork:
+    given:
+      "*": "off"

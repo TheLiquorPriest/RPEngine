@@ -271,7 +271,9 @@ export const spacePack: PackDef = {
         if (!own(ctx.state.entities, entity)) return { code: "missing_entity", reason: `no entity ${labelOf(ctx, entity)}` };
         if (e.data.at === null) return null;
         const at = spotData(e.data.at);
-        const stand = standingGrid(ctx.world, placeOfEntity(ctx.state, entity));
+        const directIn = own(ctx.state.entities, entity)?.relations.find((r) => r.type === "in")?.to;
+        const innerGrid = directIn !== undefined ? gridOf(ctx.world, directIn) : undefined;
+        const stand = (directIn !== undefined && innerGrid !== undefined ? { scope: directIn, grid: innerGrid } : null) ?? standingGrid(ctx.world, placeOfEntity(ctx.state, entity));
         return at && stand && stand.scope === at.scope && cellIndex(stand.grid, at) !== null ? null : { code: "off_grid", reason: `${labelOf(ctx, entity)} isn't on that map` };
       },
       apply: (e, state, ctx) => {

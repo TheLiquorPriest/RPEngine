@@ -1,0 +1,5 @@
+# Shared record right for the engine lane (`gm`, `co-gm`, `clerk`, `4.01.md`, section 2.5).
+
+records:
+  # The engine lane holds the right to write the world's record, including `stage`, `promise` and `deliver`.
+  world: "yes"

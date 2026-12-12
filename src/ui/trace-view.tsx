@@ -8,11 +8,13 @@ import type { ReleaseForm, RunStatus } from "rp-harness/contract";
 import { Icon, type IconName } from "./icons";
 import { Markdown, Written } from "./markdown";
 import type { LimitHit, PromptNotice, RunOutcome, ToolResult, TraceRecord, TurnRunKind } from "../shared/api";
+import { displayDefinitionName } from "../shared/moves";
 import { Badge, Disclosure, drawnOnChange, Pre, type Tone } from "../frontend/components";
 import { type AgentNode, type AgentState, agentState, agentUsage, byOf, type CallStep, type EventOf, lanesOf, type NoteStep, type RunNode, runTotals, type SessionNode, type Step, stretchState, type ToolStep } from "./live-model";
 import { type NoticeLines, NO_NOTICES, noticeLine } from "./notice-words";
 import { JOB_STATE_WORDS, stoppedByWords } from "./pages/jobs/words";
-import { counted, duration, json, limitCount, limitName, num, tokenWords } from "./words";
+import { bytesWords, counted, duration, json, limitCount, limitName, num, tokenWords, usageCostWords } from "./words";
+import { drawFailureCodeWords } from "../shared/picture-failures";
 
 export const TURN_KIND_WORDS: Readonly<Record<TurnRunKind, string>> = { new: "New reply", swipe: "Swipe", regenerate: "Regenerate", continue: "Continue", impersonate: "Impersonation", settle: "Settle run", resume: "Resume", revise: "Revision" };
 
@@ -77,10 +79,10 @@ export function releasedPartsWords(release: { parts?: readonly string[] }): stri
   return release.parts === undefined || release.parts.length === 0 ? "" : `, as its parts in order: ${release.parts.map((part) => `“${part}”`).join(", ")}`;
 }
 
-const COMPACTED_WORDS: Readonly<Record<EventOf<"compacted">["reason"], string>> = { "would-not-fit": "it would not have fit", refused: "the model refused it", asked: "asked for", fold: "its records passed their size" };
+const COMPACTED_WORDS: Readonly<Record<EventOf<"compacted">["reason"], string>> = { "would-not-fit": "it would not have fit", background: "a background summary ahead of the limit", refused: "the model refused it", asked: "asked for", fold: "its records passed their size" };
 
 /** What an agent did to its own window, in words, before the things it touched. */
-const WINDOW_WORDS: Readonly<Record<EventOf<"window">["action"], string>> = { let_go: "Let go of", note: "Put its own note in place of", restore: "Brought back", handoff: "Went on in a fresh window with" };
+const WINDOW_WORDS: Readonly<Record<EventOf<"window">["action"], string>> = { let_go: "Let go of", note: "Put its own note in place of", restore: "Brought back", handoff: "Went on in a fresh window with", replaced: "A newer copy took the place of", rescued: "Shortened to fit the window:" };
 
 const UNHELD_WORDS: Readonly<Record<EventOf<"tool_unheld">["reason"], string>> = { unregistered: "its definition lists it, and nobody registered it", shadowed: "a host's tool took a name of the harness's own and was left out", withdrawn: "the host withdrew it since the session opened, and it answers that it is gone" };
 
@@ -155,6 +157,7 @@ const REPLY_ERROR_WORDS: Readonly<Record<ReplyError["code"], string>> = {
   "no-tags": "The connection's replies are marked by tags, and no reply contract in force names them.",
   hook: "A hook of yours stopped the reply.",
   resume: "Going on with the turn was refused.",
+  closed: "RPE stopped in order while the run worked.",
 };
 
 /** Why going on with a turn was refused (`ResumeRefusal`), in words. */
@@ -186,6 +189,7 @@ const FAILURE_WORDS: Readonly<Record<EventOf<"call_failed">["failure"], string>>
   "too-long": "the prompt was too long for the model",
   unmade: "it was never sent",
   refused: "the provider refused the request under its own policy",
+  restarted: "RPE stopped while the call was in flight",
 };
 
 /** Where in a model call it broke, in words. */
@@ -300,7 +304,7 @@ export function RunHead(props: { run: RunNode; now: number; kind?: TurnRunKind }
         <span>{counted(totals.calls, "model call")}</span>
         <span>{counted(totals.tools, "tool call")}</span>
         <span>{counted(totals.rules, "rule fired", "rules fired")}</span>
-        <span class="lre-num">{tokenWords(totals.usage)}</span>
+        <span class="lre-num">{`${tokenWords(totals.usage)}${totals.usage.calls > 0 || totals.usage.cost !== undefined ? ` · ${usageCostWords(totals.usage)}` : ""}`}</span>
       </div>
       {kind === "settle" ? <p class="rpe-meta" data-settle>{SETTLE_WORDS}</p> : null}
       {failure === null ? null : <p class="lre-neg rpe-line">{failure}</p>}
@@ -358,7 +362,7 @@ export function AgentTree(props: { run: RunNode; now: number; notices?: NoticeLi
         ? run.roots.map((id) => <AgentBox key={id} run={run} id={id} now={now} depth={0} notices={notices} />)
         : lanes.map((lane) => (
             <section key={lane.lane ?? ""} class="rpe-lane" data-lane={lane.lane ?? ""}>
-              <p class="rpe-caption">{lane.lane === null ? "No lane" : `Lane: ${lane.lane}`}</p>
+              <p class="rpe-caption">{lane.lane === null ? "The Author and its staff" : `Lane: ${lane.lane}`}</p>
               {lane.items.map((item) =>
                 "session" in item ? <SessionBox key={`session:${item.session.key}`} run={run} session={item.session} now={now} notices={notices} /> : <AgentBox key={item.agent.ref.id} run={run} id={item.agent.ref.id} now={now} depth={0} notices={notices} />,
               )}
@@ -376,7 +380,8 @@ const SessionBox = drawnOnChange(
   (props: { run: RunNode; session: SessionNode; now: number; notices: NoticeLines }) => {
     const { run, session } = props;
     const lead = run.started !== null && run.started.lead === session.key;
-    const what = session.definition === null ? null : session.plays === null ? session.definition : `${session.definition}, playing ${session.plays}`;
+    const defName = session.definition === null ? null : displayDefinitionName(session.definition);
+    const what = defName === null ? null : session.plays === null ? defName : `${defName}, playing ${session.plays}`;
     return (
       <details class="rpe-session" open data-session={session.key}>
         <summary class="rpe-session-head">
@@ -421,7 +426,8 @@ const SessionBox = drawnOnChange(
 );
 
 function agentName(agent: AgentNode): string {
-  return agent.ref.plays === undefined ? agent.ref.definition : `${agent.ref.definition}, playing ${agent.ref.plays}`;
+  const def = displayDefinitionName(agent.ref.definition);
+  return agent.ref.plays === undefined ? def : `${def}, playing ${agent.ref.plays}`;
 }
 
 /** An agent another started, under it: drawn whole where it works for the same session, else named, since it is drawn under its own session. */
@@ -462,6 +468,7 @@ export const AgentBox = drawnOnChange(
           <span class="rpe-meta lre-num">
             {counted(calls, "call")}
             {rules > 0 ? ` · ${counted(rules, "rule fired", "rules fired")}` : ""} · {tokenWords(usage)}
+            {usage.calls > 0 || usage.cost !== undefined ? ` · ${usageCostWords(usage)}` : ""}
           </span>
         </summary>
         <div class="rpe-agent-body">
@@ -549,16 +556,21 @@ function CallView(props: { step: CallStep; open: boolean; now: number }) {
         <Icon name="sparkle" size={16} />
         <span class="rpe-step-title">Model call {step.call}</span>
         <Badge>{answer?.model ?? step.sent.model}</Badge>
+        {answer?.stop === "resending" || answer?.cutToFit === true ? <Badge tone="warn">resent smaller</Badge> : null}
         <span class="rpe-meta lre-num">
           {counted(step.sent.messages, "message")} · {counted(step.sent.tools, "tool")}
           {answer === null
             ? step.streamed.text === "" && step.streamed.thinking === ""
               ? ` · sent, no answer yet for ${duration(props.now - step.at)}`
               : ` · writing for ${duration(props.now - step.at)}`
-            : ` · ${duration(answer.ms)} · ${tokenWords(answer.usage)} · ${answer.stop}`}
+            : ` · ${duration(answer.ms)} · ${tokenWords(answer.usage)}${answer.usage.calls > 0 || answer.usage.cost !== undefined ? ` · ${usageCostWords(answer.usage, answer.cutShort ? { cutShort: true } : undefined)}` : ""} · ${answer.stop}`}
         </span>
       </div>
-      {answer?.error === undefined ? null : <p class="lre-neg rpe-line">{answer.error}</p>}
+      {answer?.stop === "resending" || answer?.cutToFit === true ? (
+        <p class="rpe-meta">The provider cut the request to fit its window with nothing written: this try was made again smaller.</p>
+      ) : answer?.error === undefined ? null : (
+        <p class="lre-neg rpe-line">{answer.error}</p>
+      )}
       {/* Thinking shows as it arrives, and stays open on an agent's latest call. */}
       {thinking === "" ? null : (
         <Disclosure summary="Thinking" defaultOpen={answer === null || props.open}>
@@ -591,7 +603,7 @@ function ToolView(props: { step: ToolStep; run: RunNode; now: number; depth: num
       <div class="rpe-step-head">
         <Icon name="wrench" size={16} />
         <span class="rpe-step-title">{step.started.tool}</span>
-        {step.started.via === undefined ? null : <Badge>through {step.started.via}</Badge>}
+        {step.started.via === undefined ? null : <Badge>{step.started.via === "codemode" ? "from a script (code mode)" : `through ${step.started.via}`}</Badge>}
         {ended === null ? <Badge tone="accent">running</Badge> : result?.error === true ? <Badge tone="neg">failed</Badge> : ended.clean ? <Badge tone="pos">clean</Badge> : <Badge tone="warn">with reports</Badge>}
         {ended?.endedRun === true ? <Badge>ended the run</Badge> : null}
         <span class="rpe-meta lre-num">{ended === null ? `for ${duration(props.now - step.at)}` : duration(ended.ms)}</span>
@@ -802,7 +814,58 @@ export function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
       return <NoteHead icon="alert" title={words} />;
     }
     case "released":
-      return <NoteHead icon="send" title={`Released the reply: ${FORM_WORDS[event.release.form]}, ${counted(event.release.length, "character")}${releasedPartsWords(event.release)}${event.release.path === undefined ? "" : ` (${event.release.path})`}`} />;
+      return <NoteHead icon="send" title={`Released the reply: ${FORM_WORDS[event.release.form]}, ${counted(event.release.length, "character")}${releasedPartsWords(event.release)}${(event.release.pictures?.length ?? 0) === 0 ? "" : `, with ${counted(event.release.pictures!.length, "picture")}`}${event.release.path === undefined ? "" : ` (${event.release.path})`}`} />;
+    case "picture_drawn":
+      return (
+        <div class="lre-stack" data-trace-picture-drawn={event.callId}>
+          <NoteHead icon="sparkle" title={`Drew ${counted(event.pictures, "picture")} on ${event.connection} · ${event.model} in ${duration(event.ms)} (${counted(event.tries, "try", "tries")}), ${tokenWords(event.usage)}`} />
+          {event.said === undefined || event.said === "" ? null : <p class="rpe-line">{event.said}</p>}
+        </div>
+      );
+    case "picture_kept":
+      return (
+        <div class="lre-stack" data-trace-picture-kept={event.callId}>
+          <NoteHead
+            icon={event.unkept === undefined ? "check" : "alert"}
+            title={
+              event.kept.length === 0
+                ? "No drawn picture could be kept"
+                : `Kept ${counted(event.kept.length, "picture")}${event.kept.some((k) => k.reply) ? ` (${counted(event.kept.filter((k) => k.reply).length, "picture")} with reply)` : ""}`
+            }
+          />
+          {event.kept.length === 0 ? null : (
+            <ul class="rpe-reports">
+              {event.kept.map((item) => (
+                <li key={item.path}>
+                  <code>{item.path}</code> ({item.mimeType}, {bytesWords(item.bytes)}
+                  {item.width !== undefined && item.height !== undefined ? `, ${item.width}×${item.height}` : ""}
+                  {item.reply ? ", goes with reply" : ""})
+                </li>
+              ))}
+            </ul>
+          )}
+          {event.unkept === undefined ? null : (
+            <p class="lre-neg rpe-line" data-picture-unkept>
+              {counted(event.unkept.pictures, "picture")} drawn and paid for could not be kept: {event.unkept.reason}.
+            </p>
+          )}
+        </div>
+      );
+    case "picture_failed":
+      return (
+        <NoteHead
+          icon="alert"
+          title={drawFailureCodeWords(event.failure, {
+            ...(event.connection !== undefined ? { connection: event.connection } : {}),
+            ...(event.model !== undefined ? { model: event.model } : {}),
+            ...(event.status !== undefined ? { status: event.status } : {}),
+            ...(event.said !== undefined ? { said: event.said } : {}),
+            tries: event.tries,
+            retries: event.retries,
+            retried: event.retried,
+          })}
+        />
+      );
     case "reply_part":
       return <NoteHead icon="edit" title={replyPartWords(event)} />;
     case "compacted":
@@ -815,9 +878,34 @@ export function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
         />
       );
     case "session":
+      if (event.change === "unkept") {
+        const why =
+          event.code === "seat_copy_failed"
+            ? `its database copy could not be made${event.to === undefined ? "" : ` to ${event.to}`}${event.cause === undefined ? "" : `: ${event.cause}`}`
+            : event.code === "seat_behind"
+              ? `its database is at schema ${event.version ?? "?"} (current ${event.current ?? "?"}) and this process reads alone`
+              : event.code === "seat_migration_refused"
+                ? `its database migration was refused${event.cause === undefined ? "" : `: ${event.cause}`}`
+                : event.code === "seat_unopened"
+                  ? `its database could not be opened${event.cause === undefined ? "" : `: ${event.cause}`}`
+                  : event.code === "seat_uncarried"
+                    ? `an earlier build's database could not be carried into the chat's database${event.cause === undefined ? "" : `: ${event.cause}`}`
+                    : event.code === "seat_changed_in_copy"
+                      ? "an earlier build's database changed while it was being copied into the chat's database"
+                      : event.code === "seat_carried_in_part"
+                        ? "an earlier build's database was written again after carry; its new lines were carried in part"
+                        : event.code === "seat_carry_pending"
+                          ? "an earlier build's database waits for a writing host to carry it into the chat's database"
+                          : `another process holds the database${event.path === undefined ? "" : ` (${event.path})`}`;
+        return <NoteHead icon="alert" title={`Session ${event.session}${event.key === undefined ? "" : ` (${event.key})`} unkept: ${why}`} />;
+      }
       return <NoteHead icon="book" title={`Session ${event.session}${event.key === undefined ? "" : ` (${event.key})`} ${event.change}${event.from === undefined ? "" : ` from ${event.from}`}${event.turn === undefined ? "" : `, for turn ${event.turn}`}${event.by === undefined ? "" : ", by your press"}${event.reason === undefined ? "" : `: ${event.reason}`}`} />;
+    case "carry":
+      return <NoteHead icon="route" title={`Carried earlier database of session ${event.root} (${event.done} of ${event.of}, ${num(event.bytes)} bytes)`} />;
+    case "turn_settled":
+      return <NoteHead icon="check" title={`Every piece of work for turn ${event.turn} has ended`} />;
     case "tool_unheld":
-      return <NoteHead icon="alert" title={`Tool ${event.tool} of ${event.definition}: ${UNHELD_WORDS[event.reason]}`} />;
+      return <NoteHead icon="alert" title={`Tool ${event.tool} of ${displayDefinitionName(event.definition)}: ${UNHELD_WORDS[event.reason]}`} />;
     case "rule_failed":
       return <NoteHead icon="alert" title={event.why === "time" ? `Rule ${event.rule} (${event.path}) ran out of time on a text of ${counted(event.length, "character")}: counted as no match` : `Rule ${event.rule} (${event.path}) could not run its command: ${event.detail}`} />;
     case "rule_waiting":
@@ -850,7 +938,7 @@ export function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
       return <NoteHead icon="route" title={words} />;
     }
     case "agent_ended":
-      return <NoteHead icon="check" title={`Ended: ${AGENT_WORDS[event.status].words}${event.limit === undefined ? "" : ` (at its limit on ${limitName(event.limit)}: ${limitCount(event.limit)})`}, ${counted(event.usage.calls, "call")}, ${tokenWords(event.usage)}`} />;
+      return <NoteHead icon="check" title={`Ended: ${AGENT_WORDS[event.status].words}${event.limit === undefined ? "" : ` (at its limit on ${limitName(event.limit)}: ${limitCount(event.limit)})`}, ${counted(event.usage.calls, "call")}, ${tokenWords(event.usage)}${event.usage.calls > 0 || event.usage.cost !== undefined ? `, ${usageCostWords(event.usage)}` : ""}`} />;
     case "stretch_began":
       return <NoteHead icon="route" title={`Session ${event.stretch.key} began: ${stretchLineWords(event.stretch).replace(/^S/, "s")}`} />;
     case "spoke":
@@ -870,7 +958,7 @@ export function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
     case "window_changed":
       return <NoteHead icon="edit" title={windowChangedWords(event, byOf(record))} />;
     case "run_ended":
-      return <NoteHead icon="flag" title={`The run ended: ${STATUS_WORDS[event.outcome.status].words.toLowerCase()}, ${counted(event.outcome.usage.calls, "call")}, ${tokenWords(event.outcome.usage)}`} />;
+      return <NoteHead icon="flag" title={`The run ended: ${STATUS_WORDS[event.outcome.status].words.toLowerCase()}, ${counted(event.outcome.usage.calls, "call")}, ${tokenWords(event.outcome.usage)}${event.outcome.usage.calls > 0 || event.outcome.usage.cost !== undefined ? `, ${usageCostWords(event.outcome.usage)}` : ""}`} />;
     default:
       // A start whose step is missing here, or a kind this build does not know: drawn as it came.
       return (

@@ -12,7 +12,7 @@ import type { LevelNode, TurnId, WorldKindRow, WorldReply } from "../../../share
 import { Badge, Banner, Button } from "../../../frontend/components";
 import { useApp } from "../../app";
 import { useRead } from "../../reading";
-import { FactLine, ReflectionLine, ValueRow, type WorldSlots } from "./parts";
+import { AwayFrom, FactLine, ReflectionLine, ValueRow, type WorldSlots } from "./parts";
 import { type KindTab, KIND_OF_FOUND, readSearch, readWorld } from "./read";
 import { History, Systems } from "./tools";
 
@@ -41,14 +41,14 @@ export interface DetailActions {
 /** A thing's id: what its ref names after the sort (`entity:wren`, `place:lamp-room`, `quest:errand`). */
 export const idOf = (ref: string): string => ref.replace(/^(place|entity|quest):/, "");
 
-/** A value's history, opened beside the value and closed again; read turn by turn from the chat's path. */
+/** A value's history, opened beside the value and closed again; read turn by turn from the chat's path. Its button names the value, so where several stand together (Between) each says whose it is. */
 export function HistoryToggle(props: { chat: string; level: string; part: string; turn: TurnId | null }) {
   const [open, setOpen] = useState(false);
   return (
     <div class="lre-stack">
       <div class="lre-inline rpe-wrap">
-        <Button size="sm" variant="ghost" current={open} onClick={() => setOpen((now) => !now)}>
-          History
+        <Button size="sm" variant="ghost" icon="clock" current={open} onClick={() => setOpen((now) => !now)}>
+          {`History of ${props.part}`}
         </Button>
       </div>
       {open ? <History chat={props.chat} at={props.level} part={props.part} turn={props.turn} onClose={() => setOpen(false)} /> : null}
@@ -56,14 +56,14 @@ export function HistoryToggle(props: { chat: string; level: string; part: string
   );
 }
 
-/** The level's typed systems, read when asked for. */
+/** The level's typed systems, read when asked for; it stands in a section of its own under the thing's head (`DetailView`). */
 function SystemsToggle(props: { chat: string; level: string; turn: TurnId | null }) {
   const [open, setOpen] = useState(false);
   return (
     <div class="lre-stack">
       <div class="lre-inline rpe-wrap">
-        <Button size="sm" variant="ghost" current={open} onClick={() => setOpen((now) => !now)}>
-          Systems
+        <Button size="sm" variant="secondary" current={open} onClick={() => setOpen((now) => !now)}>
+          {open ? "Hide its systems" : "Show its systems"}
         </Button>
       </div>
       {open ? <Systems chat={props.chat} level={props.level} turn={props.turn} onClose={() => setOpen(false)} /> : null}
@@ -132,6 +132,9 @@ export function DetailView(props: DetailViewProps) {
   const apart = node === null ? [] : node.facts.filter((fact) => !node.values.some((line) => line.key === fact.key));
   const up = node?.parent ?? row?.where ?? null;
   const slots = props.slots ?? {};
+  // One who travelled from here to another reality is not in it: they stand apart, away, with where they went.
+  const held = props.held.filter((child) => child.away === undefined);
+  const away = props.held.filter((child) => child.away !== undefined);
   return (
     <div class="lre-stack" data-view="browse" data-detail={target.ref}>
       <div class="lre-inline rpe-wrap">
@@ -155,17 +158,36 @@ export function DetailView(props: DetailViewProps) {
           <span class="lre-inline">
             {what === null ? null : <Badge>{what}</Badge>}
             {row?.tier == null ? null : <Badge>{row.tier}</Badge>}
-            {row?.gone === true ? <Badge tone="warn">gone</Badge> : null}
+            {node?.promise != null || row?.promised === true ? <Badge tone="warn">promised</Badge> : null}
+            {node?.away !== undefined ? <Badge tone="warn">{`away in ${node.away}`}</Badge> : row?.gone === true ? <Badge tone="warn">gone</Badge> : null}
             {row?.open == null ? null : <Badge tone={row.open ? "accent" : "neutral"}>{row.open ? "open" : "closed"}</Badge>}
           </span>
         </div>
         <div class="lre-section-body lre-stack">
           <code class="lre-id rpe-meta">{target.ref}</code>
+          {node?.promise == null ? null : (
+            <Banner tone="warn" icon="alert" title="Promised, not yet built">
+              <span data-node-promise>
+                {`Settled: ${node.promise.settled.length > 0 ? node.promise.settled.join("; ") : "nothing yet"}. Owed: ${node.promise.owed.join(", ")}.`}
+              </span>
+            </Banner>
+          )}
           {row?.stage == null ? null : <p class="rpe-line">{`Stands at ${row.stage}.`}</p>}
           {node === null ? null : <ReflectionLine node={node} />}
           <Ways target={target} kind={kind} actions={actions} />
         </div>
       </section>
+      {slots.systems === undefined || node === null || kind === "quests" ? null : (
+        <section class="lre-section" data-section="systems">
+          <div class="lre-section-head">
+            <h3 class="lre-section-title">Systems</h3>
+          </div>
+          <div class="lre-section-body lre-stack" data-slot="systems">
+            <p class="rpe-meta">What the game's systems keep on it, each as its system keeps it, read when you show them.</p>
+            {slots.systems}
+          </div>
+        </section>
+      )}
       {kind === "quests" ? (
         <p class="rpe-meta" data-quest>A quest's record is kept on the Quests page: its objectives, stages and journal.</p>
       ) : node === null ? (
@@ -191,13 +213,13 @@ export function DetailView(props: DetailViewProps) {
               )}
             </div>
           </section>
-          {props.held.length === 0 ? null : (
+          {held.length === 0 ? null : (
             <section class="lre-section" data-section="holds">
               <div class="lre-section-head">
                 <h3 class="lre-section-title">What is in it</h3>
               </div>
               <ul class="lre-section-body rpe-plain lre-stack">
-                {props.held.map((child) => (
+                {held.map((child) => (
                   <li key={child.ref} class="rpe-entry" data-ref={child.ref}>
                     <div class="lre-spread">
                       <span class="lre-inline rpe-wrap">
@@ -213,7 +235,13 @@ export function DetailView(props: DetailViewProps) {
               </ul>
             </section>
           )}
-          {slots.systems === undefined ? null : <div data-slot="systems">{slots.systems}</div>}
+          {away.length === 0 ? null : (
+            <section class="lre-section" data-section="away">
+              <div class="lre-section-body">
+                <AwayFrom levels={away} onOpen={(ref) => props.onOpen({ ref, name: away.find((l) => l.ref === ref)?.name ?? null, kind: null, row: null })} />
+              </div>
+            </section>
+          )}
         </>
       )}
     </div>

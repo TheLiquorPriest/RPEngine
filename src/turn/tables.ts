@@ -762,4 +762,187 @@ CREATE INDEX turn_revision_chat ON turn_revision (user, chat, created);
 CREATE INDEX turn_revision_turn ON turn_revision (user, turn);
 `,
   },
+  {
+    version: 31,
+    name: "each turn's ledger: its message, pieces, calls, speech, reply parts, hours, spots and work owed",
+    // `turn_ledger` (`ledger.ts`, patch 4.01 §4.1, §5.1, task 4.56): one header row per turn holding the message and how the host sent
+    // it, and when its reply went out. `turn_ledger_piece`: every piece of work tagged with the turn, keyed by `(user, run, agent)`, so
+    // a run ended by a kill keeps its own id beside later runs of the turn. `turn_ledger_call`: each model call's end counted once by
+    // `(user, run, agent, call)` across kills, keeping reported cost apart from estimates. `turn_ledger_speech`: what was said between
+    // sessions. `turn_ledger_part`: each part of the reply, its beats, writer, release time, ending words and user-character play.
+    // `turn_ledger_meta`: per-beat hours and per-beat/table spots (seams for 4.65 and 4.68). `turn_ledger_owed` and
+    // `turn_ledger_owed_close`: what is owed after a reply goes out, and each closure tagged with the closing piece's turn so that a
+    // closing turn leaving the chat's path opens the item again. Promises are read from the store record and held nowhere here.
+    sql: `
+CREATE TABLE turn_ledger (
+  user TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  session TEXT NOT NULL,
+  message TEXT NOT NULL,
+  released_at INTEGER,
+  created INTEGER NOT NULL,
+  PRIMARY KEY (user, turn)
+);
+CREATE INDEX turn_ledger_chat ON turn_ledger (user, chat, created);
+CREATE TABLE turn_ledger_piece (
+  user TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  id TEXT NOT NULL,
+  run TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  definition TEXT NOT NULL,
+  key TEXT,
+  plays TEXT,
+  operation TEXT,
+  purpose TEXT,
+  job TEXT,
+  owed INTEGER NOT NULL DEFAULT 0,
+  woken_by TEXT,
+  window TEXT,
+  state TEXT NOT NULL,
+  waiting_on TEXT NOT NULL DEFAULT '[]',
+  started INTEGER NOT NULL,
+  ended INTEGER,
+  error TEXT,
+  listed_turns TEXT,
+  PRIMARY KEY (user, run, agent)
+);
+CREATE INDEX turn_ledger_piece_turn ON turn_ledger_piece (user, turn, started);
+CREATE INDEX turn_ledger_piece_id ON turn_ledger_piece (user, turn, id);
+CREATE TABLE turn_ledger_call (
+  user TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  run TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  call INTEGER NOT NULL,
+  calls INTEGER NOT NULL DEFAULT 1,
+  input INTEGER NOT NULL DEFAULT 0,
+  cache_read INTEGER NOT NULL DEFAULT 0,
+  cache_write INTEGER NOT NULL DEFAULT 0,
+  output INTEGER NOT NULL DEFAULT 0,
+  reasoning INTEGER,
+  image_output INTEGER,
+  cost TEXT,
+  estimated TEXT,
+  cut_short INTEGER NOT NULL DEFAULT 0,
+  ms INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (user, run, agent, call)
+);
+CREATE INDEX turn_ledger_call_turn ON turn_ledger_call (user, turn);
+CREATE TABLE turn_ledger_speech (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  user TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  run TEXT NOT NULL,
+  "from" TEXT NOT NULL,
+  "to" TEXT NOT NULL,
+  is_window INTEGER NOT NULL DEFAULT 0,
+  text TEXT NOT NULL,
+  wait INTEGER NOT NULL DEFAULT 0,
+  wake INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL
+);
+CREATE INDEX turn_ledger_speech_turn ON turn_ledger_speech (user, turn, seq);
+CREATE TABLE turn_ledger_part (
+  user TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  part TEXT NOT NULL,
+  ord INTEGER NOT NULL,
+  by_ref TEXT,
+  beats TEXT NOT NULL DEFAULT '[]',
+  released_at INTEGER,
+  length INTEGER NOT NULL DEFAULT 0,
+  writer_words TEXT,
+  played_for_user TEXT,
+  PRIMARY KEY (user, turn, part)
+);
+CREATE INDEX turn_ledger_part_turn ON turn_ledger_part (user, turn, ord);
+CREATE TABLE turn_ledger_meta (
+  user TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  extra TEXT,
+  PRIMARY KEY (user, turn, kind, key)
+);
+CREATE TABLE turn_ledger_owed (
+  user TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  item TEXT NOT NULL,
+  lane TEXT NOT NULL,
+  person TEXT,
+  created INTEGER NOT NULL,
+  PRIMARY KEY (user, turn, item)
+);
+CREATE INDEX turn_ledger_owed_chat ON turn_ledger_owed (user, chat, lane);
+CREATE TABLE turn_ledger_owed_close (
+  user TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  item TEXT NOT NULL,
+  closing_turn TEXT NOT NULL,
+  closing_piece TEXT NOT NULL,
+  closing_run TEXT NOT NULL,
+  closing_agent TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (user, turn, item, closing_turn)
+);
+CREATE INDEX turn_ledger_owed_close_by ON turn_ledger_owed_close (user, closing_turn);
+`,
+  },
+  {
+    version: 32,
+    name: "call-and-usage-money",
+    // Adds call and usage money/breakdown fields and deduplicates calls by (user, run, agent, n, is_save).
+    sql: `
+ALTER TABLE call ADD COLUMN image_output INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE call ADD COLUMN cost TEXT;
+ALTER TABLE call ADD COLUMN cost_known INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE call ADD COLUMN parts_spent TEXT;
+ALTER TABLE call ADD COLUMN answer_cost REAL;
+ALTER TABLE call ADD COLUMN cut_short INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE call ADD COLUMN estimated TEXT;
+ALTER TABLE call ADD COLUMN is_save INTEGER NOT NULL DEFAULT 0;
+
+DELETE FROM call
+WHERE rowid NOT IN (
+  SELECT MIN(rowid)
+  FROM call
+  GROUP BY user, run, agent, n, is_save
+);
+
+CREATE UNIQUE INDEX call_dedup ON call (user, run, agent, n, is_save);
+
+ALTER TABLE usage ADD COLUMN image_output INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage ADD COLUMN cost TEXT;
+ALTER TABLE usage ADD COLUMN estimated TEXT;
+ALTER TABLE usage ADD COLUMN cost_known INTEGER NOT NULL DEFAULT 0;
+`,
+  },
+  {
+    version: 33,
+    name: "places built further, left, or held for an active turn",
+    // `world_build_further` (`build-further.ts`, patch 4.01 §8.2, task 4.70 (b), (d)): tracks each place's
+    // build-further state per chat (`held` waiting for an active turn's reply, `running`, `built`, or `left`).
+    sql: `
+CREATE TABLE world_build_further (
+  user TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  place_ref TEXT NOT NULL,
+  place_id TEXT NOT NULL,
+  place_name TEXT NOT NULL,
+  status TEXT NOT NULL,
+  job TEXT,
+  held_for_turn TEXT,
+  pressed INTEGER NOT NULL DEFAULT 0,
+  why TEXT,
+  updated INTEGER NOT NULL,
+  PRIMARY KEY (user, chat, place_ref)
+);
+CREATE INDEX world_build_further_chat ON world_build_further (user, chat, status);
+`,
+  },
 ];

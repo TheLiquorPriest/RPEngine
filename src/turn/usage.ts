@@ -22,7 +22,8 @@
 // weight changed changes it for every row kept. It is tokens weighed, never money.
 
 import type { Database } from "bun:sqlite";
-import type { AgentOperation, CallCache, Effort, Log, RequestPart, RequestPartKind, SentItem, TraceRecord, Usage } from "rp-harness/contract";
+import type { AgentOperation, CallCache, Effort, Log, PartSpend, RequestPart, RequestPartKind, SentItem, TraceRecord, Usage, UsageCost } from "rp-harness/contract";
+import { addUsage, emptyUsage } from "../shared/usage-sum";
 import type { Writes } from "./kv";
 
 /** One model call as its row keeps it. */
@@ -58,9 +59,24 @@ export interface CallRow {
   input: number;
   cacheRead: number;
   cacheWrite: number;
-  /** Tokens written, reasoning among them. */
+  /** Tokens written, reasoning among them, and picture tokens among them. */
   output: number;
   reasoning: number | null;
+  imageOutput: number;
+  /** What this call cost in US dollars (`Usage.cost`); null where unpriced or pre-build (`costKnown: false`). */
+  cost: UsageCost | null;
+  /** False on rows kept before RPE recorded money (`4.97`); true on rows recorded from this build on (even if the model was unpriced). */
+  costKnown: boolean;
+  /** Provider-scaled request part breakdown with per-part dollar cost (`call_ended.parts`). */
+  partsSpent: PartSpend[] | null;
+  /** The answer's dollar share of `cost.total` (`call_ended.answerCost`). */
+  answerCost: number | null;
+  /** True when the call was stopped short (stream/limit abort) so spent figures are "at least". */
+  cutShort: boolean;
+  /** Provider-unreported token estimate kept apart from billed counts. */
+  estimated: { calls: number; input: number; output: number } | null;
+  /** True when this call belongs to a `save` before compaction under the agent's handle. */
+  isSave: boolean;
   /** Its request by part; null where its record gave none (a turn played before RPH told them). */
   parts: RequestPart[] | null;
   /** What it asked of its provider's cache and what came of it; null where its record gave none. */
@@ -114,10 +130,30 @@ export function weightsOf(weights: UsageWeights, connection: string): Weights {
   return weights.connections.get(connection) ?? weights.general;
 }
 
+/** Dollar cost summary for a set of calls, keeping cached/uncached, provider-billed/reckoned, unpriced, pre-build, and cut-short calls apart. */
+export interface CostBreakdown {
+  /** Sum in US dollars across priced calls; null when no call has a recorded price (pre-build or all unpriced). */
+  total: number | null;
+  /** Uncached dollar spend (`total - cached`); null when `total` is null. */
+  uncached: number | null;
+  /** Cached dollar spend (`cacheRead + cacheWrite`); null when `total` is null. */
+  cached: number | null;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  billed: { calls: number; total: number };
+  reckoned: { calls: number; total: number };
+  pricedCalls: number;
+  unpricedCalls: number;
+  preBuildCalls: number;
+  cutShortCalls: number;
+}
+
 /**
  * What a set of calls spent together: how many, their tokens sent (cached ones among them), read from the cache, written to it and
- * of that at the long lifetime, written, and of those the reasoning; and the same as one figure, each kind of token counted by its
- * weight as the settings stood when the sum was read.
+ * of that at the long lifetime, written, and of those the reasoning and picture output; what they weigh under the user's weights;
+ * and what they cost in US dollars (`cost`).
  */
 export interface Spent {
   calls: number;
@@ -128,8 +164,11 @@ export interface Spent {
   cacheWriteLong: number;
   output: number;
   reasoning: number;
+  imageOutput: number;
   /** The weighted figure, rounded to a whole number: never money. */
   weighted: number;
+  /** Money spent and cost-provenance breakdown. */
+  cost: CostBreakdown;
 }
 
 /** The calls a sum is over: of one chat, begun at or after `from` and before `to`, recorded under one of `turns`; each left out bounds nothing. */
@@ -140,14 +179,28 @@ export interface CallsOf {
   turns?: readonly string[];
 }
 
+/** Per-request-part sums, combining request sizes with provider-scaled cache and cost shares where recorded. */
+export interface PartSum {
+  part: RequestPartKind;
+  name: string | null;
+  calls: number;
+  chars: number;
+  tokens: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost: number | null;
+}
+
 /** What a span of calls spent, in all and by each way of cutting it. */
 export interface SpanSums {
   total: Spent;
   /** How many of its calls carry their request by part: the sums by part are of those alone. */
   withParts: number;
+  /** Total dollar share attributed to model answers (`call_ended.answerCost`) across calls in the span. */
+  answerCost: { total: number | null; calls: number };
   byDefinition: { definition: string; spent: Spent }[];
   byOperation: { operation: AgentOperation | null; spent: Spent }[];
-  byPart: { part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number }[];
+  byPart: PartSum[];
   byChat: { chat: string | null; spent: Spent }[];
   byDay: { day: string; spent: Spent }[];
 }
@@ -163,15 +216,15 @@ interface Rows {
 interface Start {
   operation: AgentOperation | null;
   purpose: string | null;
+  isSave: boolean;
   connection: string;
   model: string;
   api: string | null;
   effort: Effort | null;
   ended: Usage;
+  seenCalls: Set<number>;
   open: { n: number; at: number; connection: string; model: string; parts: RequestPart[] | null; sinceLast: number | null } | null;
 }
-
-const noUsage = (): Usage => ({ calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
 
 /** What every row of a record's agent carries: its run, its agent and where its run played. */
 function whose(record: TraceRecord & { agent: NonNullable<TraceRecord["agent"]> }): Pick<CallRow, "run" | "agent" | "chat" | "turn" | "job" | "definition"> {
@@ -187,15 +240,32 @@ function whose(record: TraceRecord & { agent: NonNullable<TraceRecord["agent"]> 
 class Followed {
   /** Each run going on, by RPH's id for it: its agents at work, by handle. */
   readonly runs = new Map<string, Map<string, Start[]>>();
+  /** Keys `${agent}\0${n}\0${isSave}` already completed in an active run so duplicate `call_ended` events (e.g. kill/recovery) are never counted twice. */
+  private readonly seenByRun = new Map<string, Set<string>>();
+
+  constructor(private readonly live = true) {}
+
+  private markSeen(run: string, agent: string, call: number, isSave: boolean): boolean {
+    let seen = this.seenByRun.get(run);
+    if (seen === undefined) this.seenByRun.set(run, (seen = new Set()));
+    const key = `${agent}\0${call}\0${isSave ? 1 : 0}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }
 
   take(record: TraceRecord): Rows | null {
     const { event, agent } = record;
     if (event.kind === "run_ended") {
       this.runs.delete(record.run);
+      this.seenByRun.delete(record.run);
       return null;
     }
     if (event.kind === "job") {
-      if (event.job.ended !== undefined) this.runs.delete(event.job.id);
+      if (event.job.ended !== undefined) {
+        this.runs.delete(event.job.id);
+        this.seenByRun.delete(event.job.id);
+      }
       return null;
     }
     if (agent === undefined) return null;
@@ -204,7 +274,18 @@ class Followed {
     const start = starts?.at(-1);
     switch (event.kind) {
       case "agent_started": {
-        const started: Start = { operation: event.operation ?? null, purpose: event.for ?? null, connection: event.connection, model: event.model, api: event.api ?? null, effort: event.effort ?? null, ended: noUsage(), open: null };
+        const started: Start = {
+          operation: event.operation ?? null,
+          purpose: event.for ?? null,
+          isSave: event.operation === "save",
+          connection: event.connection,
+          model: event.model,
+          api: event.api ?? null,
+          effort: event.effort ?? null,
+          ended: emptyUsage(),
+          seenCalls: new Set(),
+          open: null,
+        };
         let agents = this.runs.get(record.run);
         if (agents === undefined) this.runs.set(record.run, (agents = new Map()));
         if (starts === undefined) agents.set(agent.id, [started]);
@@ -216,18 +297,20 @@ class Followed {
         if (start !== undefined) start.open = { n: event.call, at: record.at, connection: event.connection, model: event.model, parts: event.parts ?? null, sinceLast: event.sinceLast ?? null };
         return null;
       case "call_ended": {
+        const isSave = start?.isSave ?? false;
+        if (start?.seenCalls.has(event.call) || !this.markSeen(record.run, agent.id, event.call, isSave)) {
+          if (start?.open?.n === event.call) start.open = null;
+          return null;
+        }
+        start?.seenCalls.add(event.call);
         const open = start?.open?.n === event.call ? start.open : null;
         if (start !== undefined) {
-          const { ended } = start;
-          ended.calls += event.usage.calls;
-          ended.input += event.usage.input;
-          ended.cacheRead += event.usage.cacheRead;
-          ended.cacheWrite += event.usage.cacheWrite;
-          ended.output += event.usage.output;
+          addUsage(start.ended, event.usage);
           if (open !== null) start.open = null;
         }
         // A call whose request never went out was no call, and RPH counts none: it has no row.
         if (event.usage.calls === 0) return null;
+        const costKnown = this.live || event.usage.cost !== undefined || event.parts !== undefined || event.answerCost !== undefined;
         const call: CallRow = {
           ...whose(of),
           n: event.call,
@@ -247,6 +330,14 @@ class Followed {
           cacheWrite: event.usage.cacheWrite,
           output: event.usage.output,
           reasoning: event.usage.reasoning ?? null,
+          imageOutput: event.usage.imageOutput ?? 0,
+          cost: event.usage.cost ?? null,
+          costKnown,
+          partsSpent: event.parts ?? null,
+          answerCost: event.answerCost ?? null,
+          cutShort: event.cutShort === true,
+          estimated: event.usage.estimated ?? null,
+          isSave,
           parts: open?.parts ?? null,
           cache: event.cache ?? null,
           stop: event.stop,
@@ -260,7 +351,10 @@ class Followed {
         if (starts.length === 0) {
           const agents = this.runs.get(record.run);
           agents?.delete(agent.id);
-          if (agents?.size === 0) this.runs.delete(record.run);
+          if (agents?.size === 0) {
+            this.runs.delete(record.run);
+            this.seenByRun.delete(record.run);
+          }
         }
         const { open, ended } = start;
         if (open === null) return null;
@@ -268,6 +362,23 @@ class Followed {
         // request went out), so it has its row even where the provider reported no token of it.
         const rest = (count: "calls" | "input" | "cacheRead" | "cacheWrite" | "output"): number => Math.max(0, event.usage[count] - ended[count]);
         if (rest("calls") === 0 && rest("input") === 0 && rest("output") === 0) return null;
+        if (start.seenCalls.has(open.n) || !this.markSeen(record.run, agent.id, open.n, start.isSave)) return null;
+        start.seenCalls.add(open.n);
+        const endCost = event.usage.cost;
+        const doneCost = ended.cost;
+        let residualCost: UsageCost | null = null;
+        if (endCost !== undefined && endCost.total > (doneCost?.total ?? 0)) {
+          const residualTotal = Math.max(0, endCost.total - (doneCost?.total ?? 0));
+          const billedDiff = Math.max(0, (endCost.billed ?? (endCost.totalFromProvider === true ? event.usage.calls : 0)) - (doneCost?.billed ?? (doneCost?.totalFromProvider === true ? ended.calls : 0)));
+          residualCost = {
+            input: Math.max(0, endCost.input - (doneCost?.input ?? 0)),
+            output: Math.max(0, endCost.output - (doneCost?.output ?? 0)),
+            cacheRead: Math.max(0, endCost.cacheRead - (doneCost?.cacheRead ?? 0)),
+            cacheWrite: Math.max(0, endCost.cacheWrite - (doneCost?.cacheWrite ?? 0)),
+            total: residualTotal,
+            ...(billedDiff > 0 ? { totalFromProvider: true as const, billed: 1 } : {}),
+          };
+        }
         const call: CallRow = {
           ...whose(of),
           n: open.n,
@@ -286,6 +397,14 @@ class Followed {
           cacheWrite: rest("cacheWrite"),
           output: rest("output"),
           reasoning: null,
+          imageOutput: Math.max(0, (event.usage.imageOutput ?? 0) - (ended.imageOutput ?? 0)),
+          cost: residualCost,
+          costKnown: this.live || residualCost !== null,
+          partsSpent: null,
+          answerCost: null,
+          cutShort: true,
+          estimated: null,
+          isSave: start.isSave,
           parts: open.parts,
           cache: null,
           stop: event.status,
@@ -299,15 +418,51 @@ class Followed {
   }
 }
 
-/** Writes rows inside a queued write: over a row of the same key as a call runs, or only where none is kept as a kept trace is read in. How many of each were written. */
+/** Writes rows inside a queued write: call rows are deduplicated by `(user, run, agent, n, is_save)` with IGNORE so recovery never double-counts or strips complete live rows. */
 function put(into: Database, rows: Rows, how: "REPLACE" | "IGNORE"): { calls: number; sent: number } {
   let calls = 0;
   let sent = 0;
   for (const c of rows.calls) {
     calls += into.run(
-      `INSERT OR ${how} INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, parts, cache, stop, error)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [rows.user, c.run, c.agent, c.n, c.started, c.ended, c.chat, c.turn, c.job, c.definition, c.plays, c.operation, c.purpose, c.model, c.connection, c.api, c.effort, c.sinceLast, c.input, c.cacheRead, c.cacheWrite, c.output, c.reasoning, c.parts === null ? null : JSON.stringify(c.parts), c.cache === null ? null : JSON.stringify(c.cache), c.stop, c.error],
+      `INSERT OR IGNORE INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, image_output, cost, cost_known, parts_spent, answer_cost, cut_short, estimated, is_save, parts, cache, stop, error)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        rows.user,
+        c.run,
+        c.agent,
+        c.n,
+        c.started,
+        c.ended,
+        c.chat,
+        c.turn,
+        c.job,
+        c.definition,
+        c.plays,
+        c.operation,
+        c.purpose,
+        c.model,
+        c.connection,
+        c.api,
+        c.effort,
+        c.sinceLast,
+        c.input,
+        c.cacheRead,
+        c.cacheWrite,
+        c.output,
+        c.reasoning,
+        c.imageOutput,
+        c.cost === null ? null : JSON.stringify(c.cost),
+        c.costKnown ? 1 : 0,
+        c.partsSpent === null ? null : JSON.stringify(c.partsSpent),
+        c.answerCost,
+        c.cutShort ? 1 : 0,
+        c.estimated === null ? null : JSON.stringify(c.estimated),
+        c.isSave ? 1 : 0,
+        c.parts === null ? null : JSON.stringify(c.parts),
+        c.cache === null ? null : JSON.stringify(c.cache),
+        c.stop,
+        c.error,
+      ],
     ).changes;
   }
   for (const s of rows.sent) {
@@ -339,6 +494,14 @@ interface CallColumns {
   cache_write: number;
   output: number;
   reasoning: number | null;
+  image_output: number;
+  cost: string | null;
+  cost_known: number;
+  parts_spent: string | null;
+  answer_cost: number | null;
+  cut_short: number;
+  estimated: string | null;
+  is_save: number;
   parts: string | null;
   cache: string | null;
   stop: string;
@@ -369,6 +532,14 @@ function callOf(r: CallColumns): CallRow {
     cacheWrite: r.cache_write,
     output: r.output,
     reasoning: r.reasoning,
+    imageOutput: r.image_output ?? 0,
+    cost: r.cost === null ? null : (JSON.parse(r.cost) as UsageCost),
+    costKnown: r.cost_known === 1,
+    partsSpent: r.parts_spent === null ? null : (JSON.parse(r.parts_spent) as PartSpend[]),
+    answerCost: r.answer_cost,
+    cutShort: r.cut_short === 1,
+    estimated: r.estimated === null ? null : (JSON.parse(r.estimated) as { calls: number; input: number; output: number }),
+    isSave: r.is_save === 1,
     parts: r.parts === null ? null : (JSON.parse(r.parts) as RequestPart[]),
     cache: r.cache === null ? null : (JSON.parse(r.cache) as CallCache),
     stop: r.stop,
@@ -376,12 +547,49 @@ function callOf(r: CallColumns): CallRow {
   };
 }
 
-/** What a set of call rows `c` adds up to, as SQL: a call is counted long where it asked its provider's long lifetime. */
-const SPENT = `count(*) AS calls, COALESCE(sum(c.input), 0) AS input, COALESCE(sum(c.cache_read), 0) AS cacheRead, COALESCE(sum(c.cache_write), 0) AS cacheWrite,
-  COALESCE(sum(CASE WHEN json_extract(c.cache, '$.asked') = 'long' THEN c.cache_write ELSE 0 END), 0) AS cacheWriteLong, COALESCE(sum(c.output), 0) AS output, COALESCE(sum(c.reasoning), 0) AS reasoning`;
+const IS_PRICED_SQL = `c.cost_known = 1 AND c.cost IS NOT NULL`;
+const IS_BILLED_SQL = `(COALESCE(json_extract(c.cost, '$.totalFromProvider'), 0) = 1 OR COALESCE(json_extract(c.cost, '$.billed'), 0) > 0)`;
 
-/** Tokens as counted, before any weight is put on them. */
-type Counted = Omit<Spent, "weighted">;
+/** What a set of call rows `c` adds up to, as SQL: tokens, cache lifetime, and money costs/provenance. */
+const SPENT = `count(*) AS calls, COALESCE(sum(c.input), 0) AS input, COALESCE(sum(c.cache_read), 0) AS cacheRead, COALESCE(sum(c.cache_write), 0) AS cacheWrite,
+  COALESCE(sum(CASE WHEN json_extract(c.cache, '$.asked') = 'long' THEN c.cache_write ELSE 0 END), 0) AS cacheWriteLong, COALESCE(sum(c.output), 0) AS output, COALESCE(sum(c.reasoning), 0) AS reasoning,
+  COALESCE(sum(c.image_output), 0) AS imageOutput,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.input'), 0) ELSE 0 END), 0) AS costInput,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.output'), 0) ELSE 0 END), 0) AS costOutput,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.cacheRead'), 0) ELSE 0 END), 0) AS costCacheRead,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.cacheWrite'), 0) ELSE 0 END), 0) AS costCacheWrite,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS costTotal,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN 1 ELSE 0 END), 0) AS billedCalls,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS billedTotal,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND NOT ${IS_BILLED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS reckonedTotal,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN 1 ELSE 0 END), 0) AS pricedCalls,
+  COALESCE(sum(CASE WHEN c.cost_known = 1 AND c.cost IS NULL THEN 1 ELSE 0 END), 0) AS unpricedCalls,
+  COALESCE(sum(CASE WHEN c.cost_known = 0 THEN 1 ELSE 0 END), 0) AS preBuildCalls,
+  COALESCE(sum(c.cut_short), 0) AS cutShortCalls`;
+
+/** Tokens and money as counted, before any weight is put on them. */
+interface Counted {
+  calls: number;
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cacheWriteLong: number;
+  output: number;
+  reasoning: number;
+  imageOutput: number;
+  costInput: number;
+  costOutput: number;
+  costCacheRead: number;
+  costCacheWrite: number;
+  costTotal: number;
+  billedCalls: number;
+  billedTotal: number;
+  reckonedTotal: number;
+  pricedCalls: number;
+  unpricedCalls: number;
+  preBuildCalls: number;
+  cutShortCalls: number;
+}
 
 /**
  * What tokens weigh, not rounded: those sent fresh count 1 each (RPH's `input` holds what was read from and written to the cache,
@@ -392,10 +600,42 @@ function weigh(of: Pick<Counted, "input" | "cacheRead" | "cacheWrite" | "cacheWr
   return of.input - of.cacheRead - of.cacheWrite + of.cacheRead * by.cacheRead + short * by.cacheWrite + of.cacheWriteLong * by.cacheWriteLong + of.output * by.output;
 }
 
-const nothingSpent = (): Spent => ({ calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, reasoning: 0, weighted: 0 });
+const nothingCost = (): CostBreakdown => ({
+  total: null,
+  uncached: null,
+  cached: null,
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  billed: { calls: 0, total: 0 },
+  reckoned: { calls: 0, total: 0 },
+  pricedCalls: 0,
+  unpricedCalls: 0,
+  preBuildCalls: 0,
+  cutShortCalls: 0,
+});
+
+interface Accumulator extends Spent {
+  rawTotal: number;
+}
+
+const nothingSpent = (): Accumulator => ({
+  calls: 0,
+  input: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  cacheWriteLong: 0,
+  output: 0,
+  reasoning: 0,
+  imageOutput: 0,
+  weighted: 0,
+  cost: nothingCost(),
+  rawTotal: 0,
+});
 
 /** Adds what calls on one connection counted to a sum, weighed by that connection's weights; the sum's weighted figure is rounded once it is whole (`whole`). */
-function add(sum: Spent, counted: Counted, by: Weights): void {
+function add(sum: Accumulator, counted: Counted, by: Weights): void {
   sum.calls += counted.calls;
   sum.input += counted.input;
   sum.cacheRead += counted.cacheRead;
@@ -403,13 +643,68 @@ function add(sum: Spent, counted: Counted, by: Weights): void {
   sum.cacheWriteLong += counted.cacheWriteLong;
   sum.output += counted.output;
   sum.reasoning += counted.reasoning;
+  sum.imageOutput += counted.imageOutput;
   sum.weighted += weigh(counted, by);
+  const { cost } = sum;
+  cost.input += counted.costInput;
+  cost.output += counted.costOutput;
+  cost.cacheRead += counted.costCacheRead;
+  cost.cacheWrite += counted.costCacheWrite;
+  cost.billed.calls += counted.billedCalls;
+  cost.billed.total += counted.billedTotal;
+  cost.reckoned.calls += Math.max(0, counted.pricedCalls - counted.billedCalls);
+  cost.reckoned.total += counted.reckonedTotal;
+  cost.pricedCalls += counted.pricedCalls;
+  cost.unpricedCalls += counted.unpricedCalls;
+  cost.preBuildCalls += counted.preBuildCalls;
+  cost.cutShortCalls += counted.cutShortCalls;
+  sum.rawTotal += counted.costTotal;
 }
 
-const whole = (sum: Spent): Spent => ({ ...sum, weighted: Math.round(sum.weighted) });
+function whole(sum: Accumulator): Spent {
+  const { rawTotal, ...rest } = sum;
+  const cached = rest.cost.cacheRead + rest.cost.cacheWrite;
+  const priced = rest.cost.pricedCalls > 0;
+  return {
+    ...rest,
+    weighted: Math.round(rest.weighted),
+    cost: {
+      ...rest.cost,
+      total: priced ? rawTotal : null,
+      cached: priced ? cached : null,
+      uncached: priced ? Math.max(0, rawTotal - cached) : null,
+    },
+  };
+}
 
-/** One call's tokens as a sum counts them. */
-const countedOf = (c: CallRow): Counted => ({ calls: 1, input: c.input, cacheRead: c.cacheRead, cacheWrite: c.cacheWrite, cacheWriteLong: c.cache?.asked === "long" ? c.cacheWrite : 0, output: c.output, reasoning: c.reasoning ?? 0 });
+/** One call's tokens and money as a sum counts them. */
+function countedOf(c: CallRow): Counted {
+  const priced = c.costKnown && c.cost !== null;
+  const cost = priced ? c.cost! : null;
+  const isBilled = cost !== null && (cost.totalFromProvider === true || (cost.billed ?? 0) > 0);
+  return {
+    calls: 1,
+    input: c.input,
+    cacheRead: c.cacheRead,
+    cacheWrite: c.cacheWrite,
+    cacheWriteLong: c.cache?.asked === "long" ? c.cacheWrite : 0,
+    output: c.output,
+    reasoning: c.reasoning ?? 0,
+    imageOutput: c.imageOutput,
+    costInput: cost?.input ?? 0,
+    costOutput: cost?.output ?? 0,
+    costCacheRead: cost?.cacheRead ?? 0,
+    costCacheWrite: cost?.cacheWrite ?? 0,
+    costTotal: cost?.total ?? 0,
+    billedCalls: isBilled ? 1 : 0,
+    billedTotal: isBilled ? cost.total : 0,
+    reckonedTotal: cost !== null && !isBilled ? cost.total : 0,
+    pricedCalls: priced ? 1 : 0,
+    unpricedCalls: c.costKnown && c.cost === null ? 1 : 0,
+    preBuildCalls: c.costKnown ? 0 : 1,
+    cutShortCalls: c.cutShort ? 1 : 0,
+  };
+}
 
 /** What one call weighs, by its connection's weights. */
 export function weighedCall(call: CallRow, weights: UsageWeights): number {
@@ -424,7 +719,7 @@ export function spentBy(calls: readonly CallRow[], weights: UsageWeights): Spent
 }
 
 export class CallRows {
-  readonly #live = new Followed();
+  readonly #live = new Followed(true);
   /** Rows queued and not yet written. */
   readonly #pending = new Set<Promise<unknown>>();
 
@@ -467,7 +762,7 @@ export class CallRows {
    * parts (a trace kept before RPH told them holds each call's totals alone).
    */
   async readIn(records: readonly TraceRecord[]): Promise<{ calls: number; sent: number; withoutParts: number }> {
-    const followed = new Followed();
+    const followed = new Followed(false);
     const found = records.flatMap((record) => followed.take(record) ?? []);
     if (found.length === 0) return { calls: 0, sent: 0, withoutParts: 0 };
     return await this.writes.run((into) => {
@@ -554,7 +849,7 @@ export class CallRows {
     const span = where.join(" AND ");
     /** The span's calls summed by `key`, the one that weighs most first; then the one that sent and wrote most, then by the key. */
     const by = (key: string, first: readonly (string | number)[] = []): { key: string | null; spent: Spent }[] => {
-      const sums = new Map<string | null, Spent>();
+      const sums = new Map<string | null, Accumulator>();
       for (const r of this.db.query<Counted & { cut: string | null; connection: string }, (string | number)[]>(`SELECT ${key} AS cut, c.connection AS connection, ${SPENT} FROM call c WHERE ${span} GROUP BY 1, 2`).all(...first, ...args)) {
         let sum = sums.get(r.cut);
         if (sum === undefined) sums.set(r.cut, (sum = nothingSpent()));
@@ -570,16 +865,50 @@ export class CallRows {
       add(total, r, weightsOf(weights, r.connection));
       withParts += r.withParts ?? 0;
     }
-    const parts = this.db
+    const partsRaw = this.db
       .query<{ part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number }, (string | number)[]>(
         `SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
            COALESCE(sum(json_extract(p.value, '$.chars')), 0) AS chars, COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens
          FROM call c, json_each(c.parts) p WHERE ${span} AND c.parts IS NOT NULL GROUP BY 1, 2 ORDER BY tokens DESC, 1, 2`,
       )
       .all(...args);
+    const partsSpentRows = this.db
+      .query<{ part: RequestPartKind; name: string | null; calls: number; tokens: number; cacheRead: number; cacheWrite: number; costSum: number | null; pricedCalls: number }, (string | number)[]>(
+        `SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
+           COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens,
+           COALESCE(sum(json_extract(p.value, '$.cacheRead')), 0) AS cacheRead,
+           COALESCE(sum(json_extract(p.value, '$.cacheWrite')), 0) AS cacheWrite,
+           sum(json_extract(p.value, '$.cost')) AS costSum,
+           count(json_extract(p.value, '$.cost')) AS pricedCalls
+         FROM call c, json_each(c.parts_spent) p WHERE ${span} AND c.parts_spent IS NOT NULL GROUP BY 1, 2`,
+      )
+      .all(...args);
+    const byPartMap = new Map<string, PartSum>();
+    for (const p of partsRaw) {
+      byPartMap.set(`${p.part}\0${p.name ?? ""}`, { ...p, cacheRead: 0, cacheWrite: 0, cost: null });
+    }
+    for (const s of partsSpentRows) {
+      const k = `${s.part}\0${s.name ?? ""}`;
+      const existing = byPartMap.get(k);
+      const cost = s.pricedCalls > 0 && s.costSum !== null ? s.costSum : null;
+      if (existing !== undefined) {
+        existing.cacheRead = s.cacheRead;
+        existing.cacheWrite = s.cacheWrite;
+        existing.cost = cost;
+      } else {
+        byPartMap.set(k, { part: s.part, name: s.name, calls: s.calls, chars: 0, tokens: s.tokens, cacheRead: s.cacheRead, cacheWrite: s.cacheWrite, cost });
+      }
+    }
+    const parts = [...byPartMap.values()].sort((a, b) => b.tokens - a.tokens || (a.part < b.part ? -1 : a.part > b.part ? 1 : (a.name ?? "") < (b.name ?? "") ? -1 : (a.name ?? "") > (b.name ?? "") ? 1 : 0));
+    const answerRow = this.db
+      .query<{ total: number | null; calls: number }, (string | number)[]>(
+        `SELECT sum(c.answer_cost) AS total, count(c.answer_cost) AS calls FROM call c WHERE ${span} AND c.answer_cost IS NOT NULL`,
+      )
+      .get(...args);
     return {
       total: whole(total),
       withParts,
+      answerCost: { total: answerRow && answerRow.calls > 0 ? answerRow.total : null, calls: answerRow?.calls ?? 0 },
       byDefinition: by("c.definition").map((r) => ({ definition: r.key ?? "", spent: r.spent })),
       byOperation: by("c.operation").map((r) => ({ operation: r.key as AgentOperation | null, spent: r.spent })),
       byPart: parts,
