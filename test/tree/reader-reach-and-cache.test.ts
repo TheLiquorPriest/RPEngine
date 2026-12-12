@@ -15,6 +15,7 @@ import { type AssistantDeps, type AssistantFamily, familyTools } from "../../src
 import { ASSISTANT_DEFAULTS } from "../../src/assistant/settings";
 import type { GuidanceFiles } from "../../src/iface/texts";
 import { CharacterCalls, layDefaults, SHIPPED_FOLDER, TREE_MIGRATIONS, TreeChats, treeFiles, turnFolderName } from "../../src/tree/index";
+import { READ_CACHE_MAX_BYTES, READ_CACHE_MAX_ENTRY_BYTES } from "../../src/tree/files";
 import { keptAnswerFile } from "../../src/tree/layout";
 
 const USER = "user-quay";
@@ -33,7 +34,7 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
     for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
   });
 
-  async function setup(opts: { castGroup?: (scope: Scope, plays: string) => Promise<string | null>; unreachedTurns?: (scope: Scope) => Promise<readonly string[]> | readonly string[]; wrapDisk?: (disk: HostDisk) => HostDisk } = {}) {
+  async function setup(opts: { castGroup?: (scope: Scope, plays: string) => Promise<string | null>; unreachedTurns?: (scope: Scope) => Promise<readonly string[]> | readonly string[]; wrapDisk?: (disk: HostDisk) => HostDisk; readCacheMaxBytes?: number; readCacheMaxEntryBytes?: number } = {}) {
     const root = await mkdtemp(join(tmpdir(), "rpe-ws2-tree-"));
     dirs.push(root);
     const files = join(root, "files");
@@ -67,6 +68,8 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
       castCharacter: async (_scope, plays) => (plays === "Ada" ? "c-ada" : plays === "Harlow" ? "c-harlow" : null),
       ...(opts.castGroup !== undefined ? { castGroup: opts.castGroup } : {}),
       ...(opts.unreachedTurns !== undefined ? { unreachedTurns: opts.unreachedTurns } : {}),
+      ...(opts.readCacheMaxBytes !== undefined ? { readCacheMaxBytes: opts.readCacheMaxBytes } : {}),
+      ...(opts.readCacheMaxEntryBytes !== undefined ? { readCacheMaxEntryBytes: opts.readCacheMaxEntryBytes } : {}),
       characterCalls: calls,
       writes,
       now,
@@ -460,6 +463,65 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
         expect(cachedExt.unreached).toContain(`sessions/st-keeper/turns/${drop3}/`);
       }
       expect(sessionListCalls).toBe(scansAfterExt);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("TreeFiles.readCache enforces total byte cap with LRU eviction and skips single files over the per-entry byte cap", async () => {
+    expect(READ_CACHE_MAX_BYTES).toBe(32 * 1024 * 1024);
+    expect(READ_CACHE_MAX_ENTRY_BYTES).toBe(4 * 1024 * 1024);
+
+    const diskReads: string[] = [];
+    const s = await setup({
+      readCacheMaxBytes: 1_000,
+      readCacheMaxEntryBytes: 600,
+      wrapDisk: (base) => ({
+        ...base,
+        opened: async (path) => {
+          diskReads.push(path);
+          return await base.opened(path);
+        },
+        bytes: async (path) => {
+          diskReads.push(path);
+          return await base.bytes(path);
+        },
+      }),
+    });
+    try {
+      const scope: Scope = { user: USER, chat: CHAT, session: "s-1", turn: "t-1" };
+      await put(s.chatDir, "persistent-workspace/notes/a.md", "a".repeat(400));
+      await put(s.chatDir, "persistent-workspace/notes/b.md", "b".repeat(400));
+      await put(s.chatDir, "persistent-workspace/notes/c.md", "c".repeat(400));
+      await put(s.chatDir, "persistent-workspace/notes/huge.md", "h".repeat(700));
+      diskReads.length = 0;
+
+      // Read a (400 B) and b (400 B) -> both cached (total 800 B <= 1000 B).
+      expect(await s.port.read(scope, "persistent-workspace/notes/a.md")).toMatchObject({ status: "read", bytes: 400 });
+      expect(await s.port.read(scope, "persistent-workspace/notes/b.md")).toMatchObject({ status: "read", bytes: 400 });
+      expect(diskReads.filter((p) => p.endsWith("/a.md"))).toHaveLength(1);
+      expect(diskReads.filter((p) => p.endsWith("/b.md"))).toHaveLength(1);
+
+      // Re-read a -> cache hit AND refreshes LRU so b is now the oldest entry.
+      expect(await s.port.read(scope, "persistent-workspace/notes/a.md")).toMatchObject({ status: "read", bytes: 400 });
+      expect(diskReads.filter((p) => p.endsWith("/a.md"))).toHaveLength(1);
+
+      // Read c (400 B) -> 800 + 400 > 1000 B, so oldest (b) is evicted; a and c remain cached.
+      expect(await s.port.read(scope, "persistent-workspace/notes/c.md")).toMatchObject({ status: "read", bytes: 400 });
+      expect(diskReads.filter((p) => p.endsWith("/c.md"))).toHaveLength(1);
+
+      // a and c are still cached (0 new disk reads); b was evicted (triggers a 2nd disk read).
+      expect(await s.port.read(scope, "persistent-workspace/notes/a.md")).toMatchObject({ status: "read", bytes: 400 });
+      expect(await s.port.read(scope, "persistent-workspace/notes/c.md")).toMatchObject({ status: "read", bytes: 400 });
+      expect(diskReads.filter((p) => p.endsWith("/a.md"))).toHaveLength(1);
+      expect(diskReads.filter((p) => p.endsWith("/c.md"))).toHaveLength(1);
+      expect(await s.port.read(scope, "persistent-workspace/notes/b.md")).toMatchObject({ status: "read", bytes: 400 });
+      expect(diskReads.filter((p) => p.endsWith("/b.md"))).toHaveLength(2);
+
+      // Reading huge.md (700 B > 600 B entry cap) is never cached and hits disk on every read.
+      expect(await s.port.read(scope, "persistent-workspace/notes/huge.md")).toMatchObject({ status: "read", bytes: 700 });
+      expect(await s.port.read(scope, "persistent-workspace/notes/huge.md")).toMatchObject({ status: "read", bytes: 700 });
+      expect(diskReads.filter((p) => p.endsWith("/huge.md"))).toHaveLength(2);
     } finally {
       await s.close();
     }

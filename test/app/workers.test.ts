@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lineLog } from "../../src/app";
 import { IndexFile } from "../../src/app/index-file/index-file";
-import { Workers } from "../../src/app/workers/pool";
+import { Workers, TaskTimedOut } from "../../src/app/workers/pool";
 import { grepLines } from "../../src/app/workers/grep";
 
 const log = lineLog(() => undefined);
@@ -49,4 +49,64 @@ test("grepLines stops a backtracking single-line regex at its deadline via RPH's
   const result = grepLines({ text: `${"a".repeat(60)}\n`, source: "(a+)+b", flags: "", lineChars: 1000, most: 10, until: started + 60 });
   expect(performance.now() - started).toBeLessThan(1_500);
   expect(result).toEqual({ hits: [], late: true });
+});
+
+test("grepLines runs directly on a pool worker thread without nested runPattern round-trips and still times out on backtracking regexes", async () => {
+  const workers = new Workers({ threads: 1, name: "grep-worker-test", log, idleMs: 5_000 });
+  closing.push(() => workers.close());
+  // Warm the single worker thread first so thread startup is not part of the grep timing.
+  expect(await workers.run("parseJson", new TextEncoder().encode("1"))).toBe(1);
+
+  const lines = Array.from({ length: 5_000 }, (_, i) => (i === 4_999 ? "harbor lantern signal" : `quiet line ${i} along the pier`)).join("\n");
+  const began = performance.now();
+  const found = await workers.run("grepLines", { text: lines, source: "lantern", flags: "", lineChars: 200, most: 10 }, [], { timeoutMs: 2_000 });
+  const elapsed = performance.now() - began;
+  expect(found).toEqual({ hits: [{ line: 5_000, text: "harbor lantern signal", cut: false }], late: false });
+  // Direct regex matching on 5,000 lines takes a few ms; nested per-line Atomics.wait workers took multiple seconds.
+  expect(elapsed).toBeLessThan(500);
+
+  // A backtracking regex on the pool worker is terminated by the pool's timeout and replaced cleanly.
+  const stuckBegan = performance.now();
+  await expect(
+    workers.run("grepLines", { text: `${"a".repeat(60)}\n`, source: "(a+)+b", flags: "", lineChars: 1000, most: 10 }, [], { timeoutMs: 80 }),
+  ).rejects.toBeInstanceOf(TaskTimedOut);
+  expect(performance.now() - stuckBegan).toBeLessThan(1_000);
+  expect(await workers.run("parseJson", new TextEncoder().encode('{"recovered":true}'))).toEqual({ recovered: true });
+});
+
+test("WorkerPool starts timeoutMs at enqueue so queued jobs time out promptly without killing an unrelated busy worker", async () => {
+  const workers = new Workers({ threads: 1, name: "queue-timeout-test", log, idleMs: 5_000 });
+  closing.push(() => workers.close());
+  // Warm the single worker so job #1 occupies it immediately.
+  expect(await workers.run("parseJson", new TextEncoder().encode("0"))).toBe(0);
+
+  const began = performance.now();
+  let busyFinishedAt = 0;
+  let queuedFailedAt = 0;
+
+  // Job #1 occupies the only thread for ~400 ms before its own timeout fires.
+  const busy = workers
+    .run("grepLines", { text: `${"a".repeat(60)}\n`, source: "(a+)+b", flags: "", lineChars: 1000, most: 10 }, [], { timeoutMs: 400 })
+    .catch((err) => {
+      busyFinishedAt = performance.now() - began;
+      return err;
+    });
+
+  // Job #2 sits in #queue behind job #1 with a 60 ms deadline — must reject promptly while job #1 is still running!
+  const queued = workers
+    .run("parseJson", new TextEncoder().encode('{"queued":true}'), [], { timeoutMs: 60 })
+    .catch((err) => {
+      queuedFailedAt = performance.now() - began;
+      return err;
+    });
+
+  // Job #3 waits behind job #1 with no short timeout and completes once the pool replaces the timed-out worker.
+  const after = workers.run("parseJson", new TextEncoder().encode('{"after":true}'));
+
+  const [queuedErr, busyErr, afterOut] = await Promise.all([queued, busy, after]);
+  expect(queuedErr).toBeInstanceOf(TaskTimedOut);
+  expect(busyErr).toBeInstanceOf(TaskTimedOut);
+  expect(queuedFailedAt).toBeLessThan(250);
+  expect(busyFinishedAt).toBeGreaterThanOrEqual(350);
+  expect(afterOut).toEqual({ after: true });
 });

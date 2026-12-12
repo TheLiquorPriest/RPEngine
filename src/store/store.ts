@@ -95,7 +95,7 @@ export const STORE_DEFAULTS = Object.freeze({
   /** Chats whose states are held in memory, the chat read least recently let go first; null: every chat. */
   chatsHeld: null as number | null,
   /** States each chat holds (its head, an open turn's, a question's point, …), the least recently read going first. */
-  statesPerChat: 8,
+  statesPerChat: 24,
   /** Snapshots a user's reads found worth storing, waiting in memory for the user's next write. */
   snapshotsHeld: 32,
   /** Branch links followed back from a chat's messages to the turns they share (plan §6.3). */
@@ -130,8 +130,10 @@ export function storeIdentity(registry: Registry): string {
   return hashParts("rpe.store", String(FOLD_VERSION), ...registry.packs.map((p) => `${p.id}@${p.version}`));
 }
 
-/** A fold that holds the thread this long or longer says so in the log, once (`saidLong`). */
+/** A fold that holds the thread this long or longer says so in the log, once (`saidLong`), and caches its final settled node when it folded at least `COSTLY_FOLD_STEPS` steps. */
 const LONG_FOLD_MS = 1000;
+/** Minimum steps folded before a costly (`>= LONG_FOLD_MS`) final settled node is snapshotted between periodic `snapshotEvery` points. */
+const COSTLY_FOLD_STEPS = 6;
 
 /** How many writes back a chat's marks are followed (`MarksSince.steps`), so a rollback of that many leaves its held states named. */
 const MARK_STEPS = 16;
@@ -3534,9 +3536,13 @@ export class UserStore {
     const every = this.store.snapshotEvery;
     const snaps: [string, number, SnapshotRows, string, string][] = [];
     const began = performance.now();
+    const lastStep = steps.at(-1);
     const result = foldSteps(this.store.envOf(this.id), start, steps, (step, state, upto, notApplied, rebased) => {
-      // Every `snapshotEvery` turns along a path, once its turn is no longer open, where none is stored.
-      if (step.n % every !== 0 || turns.get(step.turn)?.status === "open" || (stored !== null && step.node === first.key) || (own.cacheSnap === 1 && step.node === node)) return;
+      // Every `snapshotEvery` turns along a path, once its turn is no longer open, where none is stored;
+      // also cache the final settled node of a costly multi-step fold so it is never folded long again.
+      const periodic = step.n % every === 0;
+      const costly = !periodic && step === lastStep && steps.length >= COSTLY_FOLD_STEPS && performance.now() - began >= LONG_FOLD_MS;
+      if ((!periodic && !costly) || turns.get(step.turn)?.status === "open" || (stored !== null && step.node === first.key) || (own.cacheSnap === 1 && step.node === node)) return;
       const doc: SnapshotDoc = { state, notApplied: [...(start?.notApplied ?? []), ...notApplied], rebased: [...(start?.rebased ?? []), ...rebased] };
       const of = at.get(step.node) ?? { chat: own.chat, mark };
       snaps.push([step.node, upto, snapshotRows(doc), of.chat, of.mark]);
@@ -3612,9 +3618,13 @@ export class UserStore {
     const every = this.store.snapshotEvery;
     const snaps: [string, number, SnapshotRows, string, string][] = [];
     const began = performance.now();
+    const lastStep = steps.at(-1);
     const result = foldSteps(this.store.envOf(this.id), { state: draft(base.folded.state), upto: base.upto }, steps, (step, state, upto, notApplied, rebased) => {
-      // Every `snapshotEvery` turns along the path, once its turn is no longer open, as `foldNode` keeps them.
-      if (step.n % every !== 0 || turns.get(step.turn)?.status === "open") return;
+      // Every `snapshotEvery` turns along the path, once its turn is no longer open, as `foldNode` keeps them;
+      // also cache the final settled node of a costly multi-step fold.
+      const periodic = step.n % every === 0;
+      const costly = !periodic && step === lastStep && steps.length >= COSTLY_FOLD_STEPS && performance.now() - began >= LONG_FOLD_MS;
+      if ((!periodic && !costly) || turns.get(step.turn)?.status === "open") return;
       const doc: SnapshotDoc = { state, notApplied: [...base.folded.notApplied, ...notApplied], rebased: [...base.folded.rebased, ...rebased] };
       const of = turns.get(step.turn)?.chat ?? chat;
       snaps.push([step.node, upto, snapshotRows(doc), of, markFor(of)]);

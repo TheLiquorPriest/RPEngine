@@ -139,7 +139,7 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
       // trace since holds; it is not read again.
       const standing = `${newest.id} ${newest.status} ${newest.runs.map((r) => r.status).join(" ")} ${halted.map((h) => `${h.turn}@${h.at}`).join(" ")}`;
       if (standing === caught) return null;
-      const told = runOfTurn(chat, replyOf(await client.call("GET /api/v1/chats/:chat/turns/:turn", { chat, turn: newest.id })), halted);
+      const told = runOfTurn(chat, replyOf(await client.call("GET /api/v1/chats/:chat/turns/:turn", { chat, turn: newest.id }, { query: { trace: "line" } })), halted);
       caught = standing;
       return told;
     })().then(

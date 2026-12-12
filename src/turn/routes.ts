@@ -179,6 +179,12 @@ function fileName(rest: string): string {
   return names.join("/");
 }
 
+/** Trace event kinds needed by the chat activity line (`src/ui/kept/play/activity.ts`). */
+const LINE_TRACE_KINDS = new Set(["run_started", "agent_started", "paused", "resumed", "run_ended"]);
+
+/** Which trace records `turnRead` loads: `"all"` (default), `"line"` (lifecycle events for the chat activity banner), or `"none"`. */
+export type TurnTraceMode = "all" | "line" | "none";
+
 /**
  * What the turn routes read of a chat's turns, as functions, for the parts of RPE that list a chat's turns, read one and list its folder as
  * the page does (the Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
@@ -414,23 +420,60 @@ export function turnOps(deps: TurnRoutesDeps) {
   };
 
   /** One turn of the chat as its route gives it, read on from record `from` of the run `run` names. */
-  const turnRead = async (user: string, chat: string, turn: string, run: string | undefined, from: number) => {
+  const turnRead = async (user: string, chat: string, turn: string, run: string | undefined, from: number, traceMode: TurnTraceMode = "all") => {
     const r = turnOf(user, chat, turn);
+    const turnRuns = turns.runs.ofTurn(user, r.turn);
     // Its runs' records, each kept in the folder it played in: a continue that joined this turn played in its own held turn's.
-    const folders = playedUnder(r.turn, turns.runs.ofTurn(user, r.turn));
-    const records = r.session === CARRIED_SESSION ? [] : (await Promise.all(folders.map((each) => turns.trace.records({ user, chat: r.chat, session: r.session, turn: each })))).flat().sort((a, b) => a.at - b.at || a.seq - b.seq);
+    const folders = playedUnder(r.turn, turnRuns);
+    let records: TraceRecord[] = [];
+    if (r.session !== CARRIED_SESSION && traceMode !== "none") {
+      if (traceMode === "line") {
+        const ownRunIds = turnRuns.length > 0 && turnRuns.every((each) => each.traceRun !== null) ? [...new Set(turnRuns.map((each) => each.traceRun as string))] : null;
+        if (ownRunIds !== null) {
+          const perRun = await Promise.all(
+            ownRunIds.map(async (runId) => {
+              for (const each of folders) {
+                const got = await turns.trace.kept({ user, chat: r.chat, session: r.session, turn: each }, runId);
+                if (got.length > 0) return got;
+              }
+              return [];
+            }),
+          );
+          records = perRun
+            .flat()
+            .filter((rec) => LINE_TRACE_KINDS.has(rec.event.kind))
+            .sort((a, b) => a.at - b.at || a.seq - b.seq);
+        } else {
+          records = (await Promise.all(folders.map((each) => turns.trace.kept({ user, chat: r.chat, session: r.session, turn: each }))))
+            .flat()
+            .filter((rec) => LINE_TRACE_KINDS.has(rec.event.kind))
+            .sort((a, b) => a.at - b.at || a.seq - b.seq);
+        }
+      } else {
+        records = (await Promise.all(folders.map((each) => turns.trace.records({ user, chat: r.chat, session: r.session, turn: each }))))
+          .flat()
+          .sort((a, b) => a.at - b.at || a.seq - b.seq);
+      }
+    }
     const runs = byRun(records);
-    const within = readFrom(r.turn, runs, run, turns.runs.ofTurn(user, r.turn).find((each) => each.traceRun !== null)?.traceRun ?? undefined, from);
+    const within = readFrom(r.turn, runs, run, turnRuns.find((each) => each.traceRun !== null)?.traceRun ?? undefined, from);
     // What went to the chat is the reply's: a Settle now run writes nothing there.
     const said = turns.runs.reply(user, r.turn) ?? r;
     const weighed = await weighedUnder(user, folders);
     const { scope, folder } = await folderOf(r);
     const toldRows = toldOf(turns.store.db, user, r.turn);
-    const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows, files: turns.files, verifyFiles: true });
+    const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows, files: turns.files, verifyFiles: traceMode === "all" });
     const ledgerSnap = await turns.ledger.read(user, r.chat, r.turn).catch(() => null);
     const enginePermission =
       ledgerSnap?.enginePermission ??
       (await turnSettings(turns.files, { user, chat: r.chat, session: r.session, turn: r.turn }, turns.env.log).then((s) => s.permissions.engine).catch(() => undefined));
+    const { quests, threads } = await turns.store.afar(() => {
+      const record = StoryRecord.read(turns.store, user, storyAt(turns.store.user(user), r.chat, r.turn));
+      return {
+        quests: questsTouchedOf(record, r.turn),
+        threads: threadsTouchedOf(record, r.turn),
+      };
+    });
     return {
       ...summary(user, chat, r, jobsUnder(user, folders), weighed, callsByTurn(user, folders)),
       chat: r.chat,
@@ -451,8 +494,8 @@ export function turnOps(deps: TurnRoutesDeps) {
       told: toldTo(user, { turn: r.turn }),
       carried: carriedOf(user, r.turn),
       card: `/api/v1/chats/${encodeURIComponent(r.chat)}/turns/${encodeURIComponent(r.turn)}/card`,
-      quests: questsTouched(user, r.chat, r.turn),
-      threads: threadsTouched(user, r.chat, r.turn),
+      quests,
+      threads,
       pictures: {
         kept: inventory.kept.map(({ path, route, mimeType, bytes, width, height, connection, model, prompt, said: pictureSaid, by, forReply, missing }) => ({
           path,
@@ -478,8 +521,8 @@ export function turnOps(deps: TurnRoutesDeps) {
   };
 
   /** The open quests a turn touched, read along its own line: one it opened, called a stage of or wrote anything of. */
-  const questsTouched = (user: string, chat: string, turn: string): { id: string; name: string; kind: string }[] => {
-    const { quests: slice } = StoryRecord.read(turns.store, user, storyAt(turns.store.user(user), chat, turn));
+  const questsTouchedOf = (record: StoryRecord, turn: string): { id: string; name: string; kind: string }[] => {
+    const { quests: slice } = record;
     return Object.values(slice.quests).flatMap((q) => {
       const marks = marksOf(slice, q.id);
       const touched = q.opened === turn || q.touched === turn || marks.touched === turn || q.rows.some((row) => row.turn === turn);
@@ -488,8 +531,7 @@ export function turnOps(deps: TurnRoutesDeps) {
   };
 
   /** The threads a turn touched that stay open, read along its own line: one it opened or wrote anything of, with its words, state and stakes. */
-  const threadsTouched = (user: string, chat: string, turn: string): { id: string; text: string | null; state: string | null; stakes: string | null }[] => {
-    const record = StoryRecord.read(turns.store, user, storyAt(turns.store.user(user), chat, turn));
+  const threadsTouchedOf = (record: StoryRecord, turn: string): { id: string; text: string | null; state: string | null; stakes: string | null }[] => {
     const said = (value: JsonValue | undefined): string | null => (typeof value === "string" ? value : null);
     return record
       .of("thread")
@@ -598,13 +640,16 @@ export function turnOps(deps: TurnRoutesDeps) {
       const piece = turns.ledger.pieceOf(user, turn, pieceId);
       if (piece === null) throw new RouteError(404, `Turn ${turn} has no piece ${pieceId}.`);
       const folders = playedUnder(r.turn, turns.runs.ofTurn(user, r.turn));
-      const records =
-        r.session === CARRIED_SESSION
-          ? []
-          : (await Promise.all(folders.map((each) => turns.trace.records({ user, chat: r.chat, session: r.session, turn: each }))))
-              .flat()
-              .filter((rec) => rec.run === piece.run && rec.agent?.id === piece.agent)
-              .sort((a, b) => a.at - b.at || a.seq - b.seq);
+      let raw: TraceRecord[] = [];
+      if (r.session !== CARRIED_SESSION) {
+        for (const each of folders) {
+          raw = await turns.trace.records({ user, chat: r.chat, session: r.session, turn: each }, piece.run);
+          if (raw.length > 0) break;
+        }
+      }
+      const records = raw
+        .filter((rec) => rec.run === piece.run && rec.agent?.id === piece.agent)
+        .sort((a, b) => a.at - b.at || a.seq - b.seq);
       return { piece: piece.id, run: piece.run, agent: piece.agent, trace: records };
     },
     /** Reads bytes of a kept picture belonging to `turn`, verifying ownership, picture membership, and allowed picture MIME type. */
@@ -644,6 +689,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
   const runQuery = {
     run: shape.optional(shape.text(), "One of the turn's runs, by RPH's own id for it (its records' `run`), that `from` counts in; the turn's first when left out. Every record of each run that began after it is given whole."),
     from: shape.optional(shape.whole({ least: 1 }), "The named run's records are given from the one with this number; 1 when left out."),
+    trace: shape.optional(shape.oneOf("all", "line", "none"), 'Which trace records to include: "all" (default) returns the full trace; "line" returns only run/agent lifecycle records needed for the chat activity line without model traffic; "none" omits trace records.'),
   };
 
   return [
@@ -680,7 +726,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       query: runQuery,
       reply: turnReply,
       joined: true,
-      handle: ({ user, params, query }) => turnRead(user, params.chat, params.turn, query.run, query.from ?? 1),
+      handle: ({ user, params, query }) => turnRead(user, params.chat, params.turn, query.run, query.from ?? 1, query.trace ?? "all"),
     }),
     route({
       method: "GET",
@@ -781,7 +827,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
         const going = turns.runs.ofChat(user, params.chat).sort((a, b) => b.received - a.received)[0];
         const newest = going?.turn ?? store.line(params.chat).findLast((l) => store.turn(l.turn)?.chat === params.chat)?.turn;
         if (newest === undefined) throw new RouteError(404, `Chat ${params.chat} has no turn of its own on its path.`);
-        return turnRead(user, params.chat, newest, query.run, query.from ?? 1);
+        return turnRead(user, params.chat, newest, query.run, query.from ?? 1, query.trace ?? "all");
       },
     }),
     route({

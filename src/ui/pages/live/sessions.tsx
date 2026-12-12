@@ -13,7 +13,7 @@ import { sessionDisplayName } from "../../../shared/session-name";
 import { replyOf } from "../../client";
 import { type RunNode, type SessionSeen, sessionsSeen, stretchState, type ToldRun, type WindowChange, windowsSeen } from "../../live-model";
 import type { NoticeLines } from "../../notice-words";
-import { useRead } from "../../reading";
+import { useThrottledRead } from "./throttled-read";
 import { AgentStateBadge, NoteView, stretchLineWords, windowChangedWords } from "../../trace-view";
 import { runWaitWords } from "../../wait-view";
 import { counted, errorWords } from "../../words";
@@ -248,7 +248,12 @@ function SessionCard(props: { chat: string; view: StandingShown; seen: SessionSe
 export function StandingSessions(props: { chat: string; runs: readonly RunNode[]; touched: number }) {
   const app = useApp();
   const { chat } = props;
-  const read = useRead(() => app.client.call("GET /api/v1/chats/:chat/live/sessions", { chat }).then(replyOf), [chat, props.touched]);
+  const read = useThrottledRead(
+    () => app.client.call("GET /api/v1/chats/:chat/live/sessions", { chat }).then(replyOf),
+    [chat],
+    [props.touched],
+    app.timers,
+  );
   const sessions = read.value?.sessions ?? [];
   if (sessions.length === 0 && read.problem === null) return null;
   const seen = sessionsSeen(props.runs);

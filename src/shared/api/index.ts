@@ -7762,7 +7762,7 @@ export interface ApiRoutes {
   /** The newest turn on the chat's path in one read, as the turn's own route gives it: a turn going on now, else the newest of the chat's own on its path, however far back it was swiped. */
   "GET /api/v1/chats/:chat/newest": {
     params: { chat: string };
-    query: { run?: string; from?: number };
+    query: { run?: string; from?: number; trace?: "all" | "line" | "none" };
     body: undefined;
     reply: TurnReply;
     paged: false;
@@ -8522,7 +8522,7 @@ export interface ApiRoutes {
   /** One turn, read on from where a page has read to: its intent record, what went to the chat, the lore of its prompt, its runs' records from the record numbered `from` of the run named, each of its runs, and all it holds besides (its prompt by slice, what he asked for, the Author's record, the tools it found, its changes by lane, open todo items, what it was told, and the old engine's record of a carried turn). */
   "GET /api/v1/chats/:chat/turns/:turn": {
     params: { chat: string; turn: string };
-    query: { run?: string; from?: number };
+    query: { run?: string; from?: number; trace?: "all" | "line" | "none" };
     body: undefined;
     reply: TurnReply;
     paged: false;

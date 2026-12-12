@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CliOptions } from "../../src/app/cli";
 import { serviceRoutes } from "../../src/app/service-routes";
-import { serviceNameOf, unitNameRefusal } from "../../src/app/up";
+import { memoryHighOf, rpeUnitText, serviceNameOf, unitNameRefusal } from "../../src/app/up";
 import { secretHash } from "../../src/app/auth";
 import { runCli } from "../../src/app/cli";
 import { isRecord } from "../../src/shared/json";
@@ -343,7 +343,7 @@ describe("rpe up", () => {
       expect(unit).not.toContain(m.extension);
       expect(unit).toContain(`ExecStartPre=${m.bun} ${join(bed.paths.root, "app", "before-start.mjs")} ${bed.paths.root} 5`);
       expect(unit).toContain("RestartSec=2");
-      expect(unit).toContain("MemoryMax=768M");
+      expect(unit).toContain("MemoryHigh=614M\nMemoryMax=768M");
       expect(unit).toContain("StartLimitBurst=6");
       expect(await readFile(bed.paths.globalConfig, "utf8")).toContain("memory: 768M");
       const calls = await m.calls();
@@ -413,5 +413,20 @@ describe("rpe up", () => {
     expect(unitNameRefusal("two words")).toContain("ASCII letters");
     expect(serviceNameOf("A".repeat(100))).toBe("a".repeat(100));
     expect(unitNameRefusal(serviceNameOf("x".repeat(400)))).toBeNull();
+  });
+
+  test("rpeUnitText emits MemoryHigh at 80% rounded down to whole M above MemoryMax for concrete limits and omits it for infinity", () => {
+    expect(memoryHighOf("4G")).toBe("3276M");
+    expect(memoryHighOf("768M")).toBe("614M");
+    expect(memoryHighOf("1G")).toBe("819M");
+    expect(memoryHighOf("infinity")).toBeNull();
+
+    const base = { name: "reader", bun: "/usr/bin/bun", data: "/srv/rpe", startLimit: { tries: 5, windowMs: 60_000 }, restartWait: 2 };
+    const capped = rpeUnitText({ ...base, memory: "4G" });
+    expect(capped).toContain("MemoryHigh=3276M\nMemoryMax=4G");
+
+    const unlimited = rpeUnitText({ ...base, memory: "infinity" });
+    expect(unlimited).not.toContain("MemoryHigh=");
+    expect(unlimited).toContain("MemoryMax=infinity");
   });
 });

@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { appCopyPlaces, copiedFile } from "./app-copy";
 import type { Env } from "./config";
 import { writeWhole } from "./disk";
+import { memoryBytes } from "./service-memory";
 
 /** Where a program on this machine reaches what listens on `address` at `port`: an address that takes every one of the machine's is reached on its loopback. */
 export function localUrl(address: string, port: number): string {
@@ -144,6 +145,20 @@ export interface UnitFacts {
   restartWait: number;
 }
 
+const MIB = 1024n ** 2n;
+
+/**
+ * The unit's soft reclaim ceiling (`MemoryHigh`) for a concrete `MemoryMax` limit: 80% rounded down to whole `M`
+ * (e.g. `4G` -> `3276M`, `768M` -> `614M`) so cgroup v2 reclaims SQLite page cache gently before hitting `MemoryMax`;
+ * null for `infinity` or values smaller than 2M.
+ */
+export function memoryHighOf(memory: string): string | null {
+  const bytes = memoryBytes(memory);
+  if (bytes === null || bytes === undefined) return null;
+  const highM = (bytes * 4n) / (5n * MIB);
+  return highM > 0n ? `${highM}M` : null;
+}
+
 /**
  * RPE's unit: `rpe serve` on its data folder, run from RPE's installed copy and never from the
  * extension's file (R-13), by the Bun `rpe up` ran with, always restarted, as today's runtime's unit is,
@@ -158,6 +173,7 @@ export function rpeUnitText(u: UnitFacts): string {
   const places = appCopyPlaces(u.data);
   const exec = [u.bun, copiedFile(u.data), "serve", "--data", u.data].map(unitWord).join(" ");
   const before = [u.bun, places.beforeStart, u.data, String(u.startLimit.tries)].map(unitWord).join(" ");
+  const high = memoryHighOf(u.memory);
   return [
     `# Written by \`rpe up --systemd\`: RPE's service. \`rpe down\` stops and removes it, and leaves RPE's data where it is.`,
     `${DATA_LINE}${u.data}`,
@@ -172,7 +188,8 @@ export function rpeUnitText(u: UnitFacts): string {
     `ExecStart=${exec}`,
     "Restart=always",
     `RestartSec=${u.restartWait}`,
-    // The cap: past it systemd stops RPE (and starts it again) rather than let it take the machine's memory from Lumiverse.
+    // The soft ceiling lets cgroup v2 reclaim file page cache smoothly; past MemoryMax systemd stops RPE rather than let it take the machine's memory from Lumiverse.
+    ...(high === null ? [] : [`MemoryHigh=${high}`]),
     `MemoryMax=${u.memory}`,
     "",
     "[Install]",
