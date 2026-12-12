@@ -56,7 +56,7 @@ const CHAT = `<!doctype html><meta charset="utf-8"><title>Lumiverse</title>
       <div id="personaRows"></div>
     </div>
   </div>
-  <textarea name="chat-message" aria-label="Message" placeholder="Type a message…" rows="1" style="width: 70%"></textarea>
+  <textarea aria-label="Message" placeholder="Type a message…" rows="1" style="width: 70%"></textarea>
   <button type="button" id="send" aria-label="Send message">Send</button>
 </div>
 <button type="button" id="drawerBtn"></button><div data-lumiverse-surface="viewport-drawer" id="drawer">
@@ -212,8 +212,14 @@ $("send").addEventListener("click", async () => {
     titleOfConnection();
     for (const m of rowsOf(messages)) showMessage(m, isUser(m) ? "user" : "character");
     await listen();
+    document.querySelector("textarea").setAttribute("name", "chat-message");
     window.__rig.ready = true;
-  } catch (e) { fail("the page could not be set up", e); }
+  } catch (e) {
+    if (!e || e.message !== "not signed in") {
+      fail("the page could not be set up", e);
+      document.querySelector("textarea").setAttribute("name", "chat-message");
+    }
+  }
 })();
 })();
 </script>`;
