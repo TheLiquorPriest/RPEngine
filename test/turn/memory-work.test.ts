@@ -146,7 +146,7 @@ test("a backlog: her session's first stretch is given the newest of what she per
     return { pieces: [{ call: "self_read", args: { part: "perceptions", id: listed[0] ?? "none", to: listed.at(-1) ?? "none" } }] };
   };
   const takingAll: Answer = (request) => {
-    const ids = [...new Set([...JSON.stringify(request.messages).matchAll(/\[(p-\d+)\] At |\\"id\\":\\"(p-\d+)\\"/g)].map((m) => m[1] ?? m[2] ?? ""))];
+    const ids = [...new Set([...JSON.stringify(request.messages).matchAll(/\[(p-\d+)\] At |\\"id\\":\s*\\"(p-\d+)\\"/g)].map((m) => m[1] ?? m[2] ?? ""))];
     return { pieces: [{ call: "remember", args: { memories: [{ text: "The wind had the glass ringing, and someone had been at the stairs, the lamp and the door.", gist: "Someone went through the light.", from: ids, source: "character" }] } }] };
   };
   const b = await openTurnBed({ legacyAuthor: true, 

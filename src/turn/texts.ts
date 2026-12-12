@@ -21,7 +21,7 @@ export function guidanceTexts(files: FilesPort, scope: Scope | UserScope, log: L
   // indexes each layer folder once and `fileText` never reads the same file twice.
   const readCache = new Map<string, ReturnType<FilesPort["read"]>>();
   const findCache = new Map<string, ReturnType<FilesPort["find"]>>();
-  const memoFiles: Pick<FilesPort, "layers" | "read" | "find"> = {
+  const memoFiles: Pick<FilesPort, "layers" | "read"> & Partial<Pick<FilesPort, "find">> = {
     layers: (s) => files.layers(s),
     read: (s, path) => {
       let pending = readCache.get(path);
@@ -31,16 +31,20 @@ export function guidanceTexts(files: FilesPort, scope: Scope | UserScope, log: L
       }
       return pending;
     },
-    find: (s, query) => {
-      if (query.by !== "list") return files.find(s, query);
-      const key = `${query.path ?? ""}\0${query.depth ?? ""}\0${query.limit ?? ""}`;
-      let pending = findCache.get(key);
-      if (pending === undefined) {
-        pending = files.find(s, query);
-        findCache.set(key, pending);
-      }
-      return pending;
-    },
+    ...(typeof files.find === "function"
+      ? {
+          find: (s, query) => {
+            if (query.by !== "list") return files.find(s, query);
+            const key = `${query.path ?? ""}\0${query.depth ?? ""}\0${query.limit ?? ""}`;
+            let pending = findCache.get(key);
+            if (pending === undefined) {
+              pending = files.find(s, query);
+              findCache.set(key, pending);
+            }
+            return pending;
+          },
+        }
+      : {}),
   };
   const guidance = loadGuidance(memoFiles, scope);
   const logged = new Set<string>();

@@ -52,7 +52,13 @@ function answers(request: RecordedRequest | undefined): Record<string, { data: J
     if (m.role !== "toolResult") continue;
     const parts = m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n").split("\n");
     const at = parts.findIndex((line) => line.startsWith("{"));
-    out[m.toolName] = { data: JSON.parse(parts[at] ?? "{}") as JsonObject, lines: parts.filter((_, i) => i !== at) };
+    let end = at;
+    if (at >= 0 && !parts[at]!.trimEnd().endsWith("}")) {
+      const closing = parts.findIndex((line, i) => i > at && line === "}");
+      if (closing > at) end = closing;
+    }
+    const jsonText = at >= 0 ? parts.slice(at, end + 1).join("\n") : "{}";
+    out[m.toolName] = { data: JSON.parse(jsonText) as JsonObject, lines: parts.filter((_, i) => at < 0 || i < at || i > end) };
   }
   return out;
 }

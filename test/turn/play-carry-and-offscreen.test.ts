@@ -930,8 +930,8 @@ describe("Patch 3.2.2.4.03 regressions: pre-patch play_carry guard & scene-life 
     const validTurn = await settledTurn(b, gPre.generationId!);
 
     expect(seen.prePatch?.error).toBe(true);
-    expect(seen.prePatch?.text).toContain("predates a pre-reply release watermark");
-    expect(seen.prePatch?.text.toLowerCase()).toContain("afresh");
+    expect(seen.prePatch?.text).toContain("predates a pre-reply release mark");
+    expect(seen.prePatch?.text).toContain("cannot be separated from what was written after it");
     // Pre-patch +90m was NOT leaked onto validTurn (only its own +20m stands)!
     const baseClock = u.startOf(validTurn.id).state.world.clock;
     expect(u.stateAt(validTurn.id).state.world.clock).toBe(baseClock + 20);
