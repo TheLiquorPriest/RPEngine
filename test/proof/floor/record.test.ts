@@ -117,7 +117,12 @@ describe("the standing read from run.json, never worked out again", () => {
 
 describe("the build's shipped tree, laid by RPE's one rule", () => {
   const git = (repo: string, ...args: string[]) => {
-    const done = Bun.spawnSync(["git", "-C", repo, "-c", "user.name=Floor Test", "-c", "user.email=floor@example.invalid", ...args], { stdout: "pipe", stderr: "pipe" });
+    const done = Bun.spawnSync(["git", "-C", repo, "-c", "user.name=Floor Test", "-c", "user.email=floor@example.invalid", ...args], {
+      stdout: "pipe",
+      stderr: "pipe",
+      // When TMPDIR sits inside the repository (e.g. .scratch/tmp), stop git from walking up to the repo's own .git.
+      env: { ...process.env, GIT_CEILING_DIRECTORIES: tmpdir() },
+    });
     if (done.exitCode !== 0) throw new Error(new TextDecoder().decode(done.stderr));
     return new TextDecoder().decode(done.stdout).trim();
   };

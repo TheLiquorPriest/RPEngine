@@ -10,12 +10,10 @@ import type { D20Def } from "../../../shared/d20";
 import { D20_FIELDS, saveLabel } from "../../../shared/d20";
 import { say } from "../../../shared/lines";
 import type { ReadContext } from "../../../engine/registry";
-import { labelOf, own } from "../../../engine/pack-kit";
+import { labelOf, optionalQuery, own } from "../../../engine/pack-kit";
 import { fixOf, progressOf } from "../../../engine/ruleset";
 import { fieldDef, isGone, kindIs, placeOfEntity, poolMax, poolMin, scopeEnv } from "../../../engine/scope";
 import { canSeeEntity, canSeeField } from "../../../engine/visibility";
-import { hpSeen } from "../../combat/core/flow";
-import { encounterOf, rulesOf as combatRulesOf } from "../../combat/core/model";
 import { isClassSkill, levelsOf, modOf, scoreOf } from "./functions";
 import { classesOf, conditionsHeld, effectsHeld, isOn, labelOfRow, numberIn, ranksOf, rowsOf, rulesOf, sizeOf, textIn, thingNumber, traitsHeld, wordsIn } from "./model";
 import { explain, partsWords, signed } from "./modifiers";
@@ -221,8 +219,8 @@ export function sheetsView(ctx: ReadContext): SheetsView | null {
   if (!you) return null;
   const reg = ctx.registry;
   const here = placeOfEntity(ctx.state, pov);
-  const fighting = new Set((encounterOf(ctx.state)?.order ?? []).map((f) => f.id));
-  const combat = combatRulesOf(ctx.world);
+  const fighting = new Set(optionalQuery(ctx, "combat.fighters")?.(ctx) ?? []);
+  const hpSeen = optionalQuery(ctx, "combat.hp_seen");
   const people: SheetsView["people"] = [];
   for (const [id, e] of Object.entries(ctx.state.entities)) {
     if (id === pov || isGone(ctx.state, id) || !rules.kinds.some((k) => kindIs(reg, ctx.world, e.kind, k))) continue;
@@ -230,7 +228,7 @@ export function sheetsView(ctx: ReadContext): SheetsView | null {
     if (!canSeeEntity(reg, ctx.world, ctx.state, pov, id) || !canSeeField(reg, ctx.world, ctx.state, pov, id, rules.hp.field)) continue;
     const sheet = sheetOf(ctx, id, name);
     if (!sheet) continue;
-    const seen = combat ? hpSeen(ctx, combat, id) : null;
+    const seen = hpSeen?.(ctx, id) ?? null;
     people.push({ ...sheet, id, ...(seen !== null && "wound" in seen ? { hp: { wound: seen.wound, ...(sheet.hp.state !== undefined ? { state: sheet.hp.state } : {}) } } : {}) });
   }
   return { you, people };

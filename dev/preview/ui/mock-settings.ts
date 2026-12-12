@@ -1,21 +1,42 @@
-// The Settings page's routes in the preview: the invented settings of test/ui/settings-recorded.ts, kept
-// in memory while the preview runs. A write sets the value at its level, `~` sets none there, and taking
+// The Settings page's routes in the preview: a few invented settings, in the shape RPE's route answers,
+// kept in memory while the preview runs. A write sets the value at its level, `~` sets none there, and taking
 // a key away leaves its default (the stand-in keeps no farther level's value under it). A value a
 // setting does not take is refused, as RPE refuses it. Every chat is served the same settings.
 
 import type { SettingsReply, SettingsWrite, SettingView } from "../../../src/shared/api";
 import type { JsonValue } from "../../../src/shared/json";
-import { SETTINGS } from "../../../test/ui/settings-recorded";
 
 const answer = (status: number, body: unknown): Response => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
-let reply: SettingsReply = structuredClone(SETTINGS);
+/** One invented setting, its value its default, set at no level. */
+function setting(key: string, name: string, about: string, section: string, group: string, value: JsonValue, takes: SettingView["takes"], takesWords: string, levels: SettingView["levels"]): SettingView {
+  return { key, pattern: key, name, about, section, group, unit: null, effect: "turn", effectWords: "from the next turn", row: null, value, default: value, from: null, file: null, set: [], joined: false, takes, takesWords, none: null, unset: null, orNone: false, levels, advice: [], passed: null };
+}
+
+let reply: SettingsReply = {
+  chat: null,
+  sections: [
+    { title: "Turns", about: "How far a turn's agents may go." },
+    { title: "Updates", about: "How RPE takes a new build." },
+  ],
+  files: [
+    { level: "global", file: "settings/global.yml", problem: null },
+    { level: "chat", file: "settings/chat.yml", problem: null },
+  ],
+  settings: [
+    setting("limits.turn.calls", "Calls in a turn across all agents", "How many model calls a turn's agents make in all.", "Turns", "Limits", 200, { type: "whole", least: 0 }, "a whole number, 0 or more", ["global", "chat"]),
+    setting("reply.streamAnyway", "Stream the reply anyway", "Shows the reply as it is written, even where the chat's connection holds it back.", "Turns", "The reply", false, { type: "yesNo" }, "yes or no", ["global", "chat"]),
+    setting("update.restart", "Restart onto a new build", "RPE restarts by itself onto a new app file the extension brings, once no turn or job runs.", "Updates", "Restart", true, { type: "yesNo" }, "yes or no", ["global"]),
+  ],
+  facts: [],
+  unread: [],
+};
 
 /** Whether `setting` takes `value`. */
 function takes(setting: SettingView, value: JsonValue): boolean {
   const t = setting.takes;
-  if (t.type === "whole") return typeof value === "number" && Number.isInteger(value) && value >= t.least;
-  if (t.type === "number") return typeof value === "number" && value >= t.least;
+  if (t.type === "whole") return typeof value === "number" && Number.isInteger(value) && value >= t.least && value <= (t.most ?? Infinity);
+  if (t.type === "number") return typeof value === "number" && value >= (t.least ?? -Infinity) && value <= (t.most ?? Infinity);
   if (t.type === "oneOf") return typeof value === "string" && t.values.includes(value);
   if (t.type === "yesNo") return typeof value === "boolean";
   if (t.type === "texts") return Array.isArray(value) && value.every((v) => typeof v === "string");

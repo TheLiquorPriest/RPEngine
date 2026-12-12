@@ -26,6 +26,7 @@ import type { GridTrigger, KindDef, WorldDoc } from "../../../shared/world";
 import { placeOp, type PlaceOpOutcome } from "../../../engine/places-in-play";
 import type { PlaceOp } from "../../../shared/things";
 import type { PackDef, ReadContext, Rejection } from "../../../engine/registry";
+import type { WorldState } from "../../../engine/state";
 import { GRID_SPACE_FLOOR } from "../../../engine/registry-impl";
 import { kindIs, placeOfEntity, placeWithin } from "../../../engine/scope";
 import { relocate } from "../../../engine/relocate";
@@ -49,7 +50,7 @@ import { buildMapView } from "./view";
 import { placeLines, sceneLines, trespassLines } from "./feed";
 import { placeLoreLines } from "../../../engine/place-lore";
 import { makePlaceEffect, placeEventDef, placeMakeChannel } from "./places";
-import { doorEventDef, shapeEventDef, squaresEventDef, whereEventDef } from "./grid-play";
+import { carrySpace, doorEventDef, shapeEventDef, squaresEventDef, whereEventDef } from "./grid-play";
 
 export type TravelService = (ctx: ReadContext, entity: EntityId, to: PlaceId, mode: TravelMode) => { plan: TravelPlan; events: LedgerEvent[] } | Rejection;
 export type RouteQuery = (ctx: ReadContext, from: PlaceId, to: PlaceId, mode: TravelMode) => TravelPlan | null;
@@ -76,6 +77,8 @@ declare module "../../../engine/registry" {
     "space.trespass": (ctx: ReadContext, who: EntityId, place: PlaceId) => LedgerEvent[];
     /** The squares of the grid of `scope` seen from a cell within a radius, as play stands (the grid system's sight, DESIGN §7): doors not open and footprints that block the view count, whoever looks never does. */
     "space.sight": (ctx: GroundSource, scope: PlaceId, from: Cell, radius: number) => number[];
+    /** Carries a chat's grid-play records (squares, doors, footprints, where) across a revision upgrade (`carrySpace`). */
+    "space.carry": (state: WorldState, to: WorldDoc) => string[];
   }
   interface QueryMap {
     /** The fastest route for a mode at the current Space level (terrain and weather from level 4). */
@@ -256,6 +259,7 @@ export const spacePack: PackDef = {
     r.service("space.arrival", arrivalEvents);
     r.service("space.lay", layEvents);
     r.service("space.sight", sightFor);
+    r.service("space.carry", carrySpace);
     r.query("space.route", routeAt);
     r.query("space.vehicle_trips", vehicleTrips);
     r.query("space.reachable", reachable);

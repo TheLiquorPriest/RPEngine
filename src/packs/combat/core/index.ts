@@ -36,7 +36,7 @@ import { selectorMatches } from "../../../engine/selector";
 import { knownBySelector } from "../../../engine/visibility";
 import type { Working } from "../../../engine/working";
 import { BESTIARY_COLUMNS, BESTIARY_SCHEMA, BESTIARY_TABLE, emptyBestiary } from "./bestiary";
-import { breakOff, fightChoices, hpLine, nextTurn, openRound, spendFor, type FightRound } from "./flow";
+import { breakOff, fightChoices, hpLine, hpSeen, nextTurn, openRound, spendFor, type FightRound } from "./flow";
 import { attacks, canFight, downHolds, encounterOf, endHolds, engaged, fighterOf, fightById, fightsOf, fits, fullEconomy, hpByFighter, LOG_CAP, offTurnCost, PACK, povLeft, readFor, removeEncounter, rulesOf, sameHp, stalemateRounds, stalledHolds, standing, standingOn, winnerOf, writeEncounter, type Encounter, type Fighter, type Side } from "./model";
 import { buildEncounterView, fightOffers, type EncounterView } from "./view";
 
@@ -64,6 +64,10 @@ declare module "../../../engine/registry" {
     "combat.offers": (ctx: ReadContext, action: Pick<ActionDef, "combat">) => boolean;
     /** The fight under way and its round as one key (`<encounter>:<round>`); null without one. A retry rule counts a new round as a change, since a fight takes no clock time. */
     "combat.round_key": (ctx: ReadContext) => string | null;
+    /** Fighters in the current encounter's turn order; empty without one. */
+    "combat.fighters": (ctx: ReadContext) => EntityId[];
+    /** How the POV sees a creature's hit points in combat (numbers or wound band); null without combat rules or when unseen. */
+    "combat.hp_seen": (ctx: ReadContext, id: EntityId) => { current: number; max: number | null } | { wound: string } | null;
   }
 }
 
@@ -445,6 +449,11 @@ export const combatPack: PackDef = {
     r.query("combat.round_key", (ctx) => {
       const enc = encounterOf(ctx.state);
       return enc ? `${enc.id}:${enc.round}` : null;
+    });
+    r.query("combat.fighters", (ctx) => (encounterOf(ctx.state)?.order ?? []).map((f) => f.id));
+    r.query("combat.hp_seen", (ctx, id) => {
+      const combat = rulesOf(ctx.world);
+      return combat ? hpSeen(ctx, combat, id) : null;
     });
 
     // Who is hostile to whom, as the default sides rule reads it (either way, as a link authored on one side only reads before a chat completes it).

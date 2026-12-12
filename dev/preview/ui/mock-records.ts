@@ -32,20 +32,21 @@ const boot: BootstrapChatReply = structuredClone(BOOT);
 /** The user's jobs, newest started first: the recording's bootstrap jobs, and one of the Historian's, all of the chat the preview plays. */
 const jobs: JobView[] = [
   job("job-3", "queued", { agent: "historian", brief: "Summarize the chapter that closed.", started: 1_700_000_900_000 }),
-  ...boot.jobs.flatMap((j) => (j.view === null ? [] : [j.view])).reverse(),
+  ...boot.underWay.flatMap((j) => (j.view === null ? [] : [j.view])).reverse(),
 ].map((j) => ({ ...j, scope: { ...j.scope, chat: PLAYED } }));
 
 /** The cast entries of the record, with the counts' kind each is under. */
 function castEntries(): { kind: keyof CharacterReply["character"]["counts"]; entry: EntryRow }[] {
   const kinds = ["growth", "mind", "memories", "relationships", "knowledge", "history", "perceptions", "files"] as const;
-  return kinds.flatMap((kind) => record[kind].map((entry) => ({ kind, entry })));
+  return kinds.flatMap((kind) => record[kind].items.map((entry: EntryRow) => ({ kind, entry })));
 }
 
 const inChat = <T extends { chat: string }>(value: T, chat: string): T => ({ ...value, chat });
 
 async function castAnswer(request: Request, chat: string, character: string | undefined, strike: boolean): Promise<Response> {
   if (character === undefined) return request.method === "GET" ? answer(200, { ...CAST, chat, characters: [inChat(record.character, chat), inChat(TOBIN, chat)] }) : refuse(405, "The cast's list takes GET.");
-  if (character === TOBIN.id && !strike) return answer(200, { ...structuredClone(ODILE_RECORD), chat, character: inChat(TOBIN, chat), sources: [], base: [], castings: [], mind: [], memories: [], knowledge: [], perceptions: [], files: [] } satisfies CharacterReply);
+  const none = { items: [], total: 0, before: 0, after: 0 };
+  if (character === TOBIN.id && !strike) return answer(200, { ...structuredClone(ODILE_RECORD), chat, character: inChat(TOBIN, chat), sources: [], base: [], castings: [], mind: none, memories: none, knowledge: { ...none, carried: [] }, perceptions: none, files: none } satisfies CharacterReply);
   if (character !== record.character.id) return refuse(404, `Chat ${chat} knows no character ${character}.`);
   if (!strike) return answer(200, { ...record, chat, character: inChat(record.character, chat) });
   const body = (await request.json().catch(() => null)) as CastStrikeAsk | null;
@@ -78,12 +79,12 @@ async function storyAnswer(request: Request, url: URL, chat: string, strike: boo
 }
 
 async function bootstrapAnswer(request: Request, chat: string): Promise<Response> {
-  if (request.method === "GET") return answer(200, { ...boot, chat, jobs: boot.jobs.map((j) => ({ ...j, view: jobs.find((v) => v.id === j.id) ?? j.view })) } satisfies BootstrapChatReply);
+  if (request.method === "GET") return answer(200, { ...boot, chat, underWay: boot.underWay.map((j) => ({ ...j, view: jobs.find((v) => v.id === j.id) ?? j.view })) } satisfies BootstrapChatReply);
   if (jobs.some((j) => j.brief === "the bootstrap skill" && (j.state === "running" || j.state === "queued"))) return refuse(409, "A bootstrap job of this chat is under way.");
   const body = (await request.json().catch(() => ({}))) as { relive?: string };
   const started = job(`job-${++jobsMade}`, "queued", { started: Date.now(), scope: { user: "user-1", chat, session: "s-1" } });
   jobs.unshift(started);
-  boot.jobs.push({ id: started.id, relive: body.relive ?? null, tokenLimit: 200_000, view: started });
+  boot.underWay.push({ id: started.id, relive: body.relive ?? null, tokenLimit: 200_000, view: started });
   return answer(200, started);
 }
 

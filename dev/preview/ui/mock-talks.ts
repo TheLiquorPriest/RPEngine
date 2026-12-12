@@ -37,7 +37,7 @@ function respond(thread: Thread, message: string, send: Send): void {
   const call = `call-${made}`;
   const t0 = 300 + thinking.split(" ").length * 60;
   at(t0 + 100, () => {
-    thread.entries.push({ kind: "agent", id: `${id}-a${made}`, at: Date.now(), agent: AGENT, text: "", thinking }, { kind: "tool", id: `${id}-t${made}`, at: Date.now(), agent: AGENT, call, tool: "world_apply", arguments: { operations: [{ op: "set", entity: "the_lighthouse", field: "colour", value: "red" }] }, answer: "", changes: [], undone: [] });
+    thread.entries.push({ kind: "agent", id: `${id}-a${made}`, at: Date.now(), agent: AGENT, text: "", thinking }, { kind: "tool", id: `${id}-t${made}`, at: Date.now(), agent: AGENT, call, tool: "world_apply", arguments: { operations: [{ op: "set", entity: "the_lighthouse", field: "colour", value: "red" }] }, answer: "", changes: [], undone: [], worded: [] });
     trace("tool_started", { tool: "world_apply", call });
   });
   const ids = [++changes, ++changes];
@@ -46,6 +46,10 @@ function respond(thread: Thread, message: string, send: Send): void {
     if (tool !== undefined && tool.kind === "tool") {
       tool.answer = `Set the lighthouse's colour to red.{"receipt":{"changed":["the_lighthouse.colour","the_lighthouse.lit"],"changes":[${ids.join(",")}]}}`;
       tool.changes = ids;
+      tool.worded = [
+        { change: ids[0] as number, op: "set", words: "The lighthouse's colour is red.", with: [ids[1] as number] },
+        { change: ids[1] as number, op: "set", words: "The lighthouse is lit at dusk.", with: [ids[0] as number] },
+      ];
     }
     trace("tool_ended", { tool: "world_apply", call });
   });

@@ -10,21 +10,19 @@
 // - `/preview/play?chat=<chat>`: plays the recorded turn again in the chat as a new turn, once the last has ended.
 // - `/preview/continue?chat=<chat>`: continues the turn played last in the chat, as RPE runs a continue:
 //   the same turn run again under the same run id, its records numbered from 1 again.
-// - `/preview/build?backend=rpe|stand-in`: who answers Build's route (mock-build.ts).
 // - `/preview/migration?run=yes|no`: whether a migration has run (mock-migration.ts).
 // - `/preview/session?ends=none|soon|later` and `/preview/builds?disk=same|newer`: the web key's end and
 //   the builds line (mock-records.ts, which also answers Cast, Story, Settle now, the bootstrap and jobs).
 //
 // Connections are kept in memory while the preview runs, so the Connections page can add, change and
-// remove them; a key sent is never kept, only that one was. So are the worlds Build makes and edits, the
-// agents' files and settings the Files and Settings pages change (mock-tree.ts, mock-settings.ts), and
-// what the Play page's taps change of a chat's state (mock-play.ts).
+// remove them; a key sent is never kept, only that one was. So are the agents' files and settings the
+// Files and Settings pages change (mock-tree.ts, mock-settings.ts). Build's routes and the Play page's
+// taps are not served: the stand-in answers them as RPE answers a route it does not have.
 
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import type { ConnectionView, ModelLimit, ProviderOffer, TraceDelta, TraceRecord } from "rp-harness/contract";
 import type { ConnectionShown, ExtensionStatusReply, LiveEvent, ReplyPiece, RunShown, SaveConnection, TurnReply } from "../../../src/shared/api";
 import { addUsage, emptyUsage } from "../../../src/shared/usage-sum";
-import { buildAnswer, buildControl } from "./mock-build";
 import { CHATS, CONTINUED, earlierTurn, EARLIER, RECORDED, RUN, summaryOf, T0, turnOf, worldAt } from "../../../test/ui/recorded";
 import { READ_IN, turnUse, usageSpan, withUse } from "../../../test/ui/usage-recorded";
 import { migrationAnswer, migrationControl } from "./mock-migration";
@@ -78,13 +76,6 @@ function sendOn(channel: string, event: Omit<LiveEvent, "chat" | "seq" | "at">):
   const seq = (seqs.get(channel) ?? 0) + 1;
   seqs.set(channel, seq);
   publish({ ...event, chat: channel, seq, at: Date.now() } as LiveEvent);
-}
-
-/** Tells a chat's followers that its state changed, as RPE's hub does after a change made from a panel (mock-play.ts). */
-function stateChanged(chat: string): void {
-  const seq = (seqs.get(chat) ?? 0) + 1;
-  seqs.set(chat, seq);
-  publish({ chat, seq, kind: "state", key: "state", at: Date.now(), data: {} });
 }
 
 /** An event of a recording, as it is played for `chat` now: its chat, its run and its times moved on by `shift`. */
@@ -228,7 +219,6 @@ export function previewControl(url: URL): Response {
     const chat = url.searchParams.get("chat") ?? "";
     return playContinue(chat) ? answer(200, { continued: playing.get(chat)?.run }) : answer(409, { error: `No turn of ${chat} has ended to continue.` });
   }
-  if (url.pathname === "/preview/build") return buildControl(url);
   if (url.pathname === "/preview/migration") return migrationControl(url);
   return recordsControl(url) ?? answer(404, { error: `The preview has no ${url.pathname}.` });
 }
@@ -396,15 +386,11 @@ export function rpeAnswer(request: Request, server: Server<PreviewSocket>): Resp
   if (path.startsWith("/api/v1/files") || path.startsWith("/api/v1/suggestions") || path.startsWith("/api/v1/storage")) return treeAnswer(request, url).then((got) => got ?? answer(404, { error: `RPE has no ${request.method} ${path}.` }));
   if (path === "/api/v1/settings") return settingsAnswer(request, url);
   if (path === "/api/v1/migration") return migrationAnswer(request);
-  if (path === "/api/v1/build") return buildAnswer(request);
   const records = recordsAnswer(request, url, (chat) => ({ going: playing.get(chat)?.done === false, latest: UNPLAYED.has(chat) ? null : (playing.get(chat)?.run ?? RUN) }));
   if (records !== null) return records;
   if (path === "/api/v1/chats") return answer(200, { chats: CHATS.chats.map((c) => ({ ...c, running: playing.get(c.id)?.done === false })) });
-  const play = /^\/api\/v1\/chats\/([^/]+)\/(state|actions|actions\/undo)$/.exec(path);
-  if (play !== null) {
-    const chat = decodeURIComponent(play[1] as string);
-    return playAnswer(request, chat, play[2] as string, () => stateChanged(chat));
-  }
+  const state = /^\/api\/v1\/chats\/([^/]+)\/state$/.exec(path);
+  if (state !== null) return playAnswer(request, decodeURIComponent(state[1] as string));
   const turns = /^\/api\/v1\/chats\/([^/]+)\/turns$/.exec(path);
   if (turns !== null && request.method === "GET") {
     const chat = decodeURIComponent(turns[1] as string);

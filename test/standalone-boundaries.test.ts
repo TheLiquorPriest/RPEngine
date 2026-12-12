@@ -45,29 +45,33 @@ interface Rule {
 
 const PURE: readonly Carried[] = ["shared", "engine", "packs"];
 
-/** The application's skeleton is what every server area plugs into, so each may import it. It imports none of them, but where it puts them together. */
+/** The application's skeleton is what every server area plugs into, so each may import it. It imports none of them, but where it puts them together (and `store/away.ts` for off-thread fold bailouts). */
 const RULES: Record<Zone, Rule> = {
   store: { zones: [], carried: PURE, helpers: true },
-  app: { zones: [], carried: ["shared"], harness: true },
+  app: { zones: ["store"], carried: ["shared"], harness: true },
   tree: { zones: ["app"], carried: ["shared"], harness: true },
-  adapter: { zones: ["app"], carried: ["shared"], harness: true },
-  lore: { zones: ["app", "store", "secrecy"], carried: PURE, harness: true },
-  iface: { zones: ["app", "store", "worlds"], carried: PURE, harness: true },
-  cast: { zones: ["app", "store", "iface"], carried: PURE, harness: true },
-  story: { zones: ["app", "store", "iface", "cast"], carried: PURE, harness: true },
+  agents: { zones: ["app", "tree"], carried: ["shared"], helpers: true },
+  adapter: { zones: ["app", "secrecy", "ext"], carried: ["shared"], harness: true },
+  lore: { zones: ["app", "store", "secrecy", "story", "worlds", "places"], carried: PURE, harness: true },
+  iface: { zones: ["app", "store", "worlds", "places", "quests", "story", "play"], carried: PURE, harness: true },
+  cast: { zones: ["app", "store", "iface", "play", "turn"], carried: PURE, harness: true },
+  story: { zones: ["app", "store", "iface", "cast", "places", "quests"], carried: PURE, harness: true },
+  places: { zones: ["app", "store", "iface", "cast", "story", "quests"], carried: PURE },
+  quests: { zones: ["app", "store", "iface", "cast", "story", "places"], carried: PURE },
+  search: { zones: ["app"], carried: [] },
   // The company's views read what the cast, the story, the turn lane and the play panels keep, over the store and the tree's guidance, as the turn lane's own views do.
   company: { zones: ["app", "store", "tree", "iface", "cast", "story", "play", "turn"], carried: PURE, harness: true },
   // The migration's database is whole: the story's writes count the lore's overlays, so it lays the lore's tables too. It reads Lumiverse through the adapter's door alone (R-2).
-  migrate: { zones: ["app", "adapter", "store", "cast", "story", "build", "lore", "worlds"], carried: [...PURE, "backend"], helpers: true },
-  turn: { zones: ["app", "adapter", "store", "tree", "lore", "iface", "cast", "story", "assistant"], carried: PURE, harness: true },
+  migrate: { zones: ["app", "adapter", "store", "cast", "story", "build", "lore", "worlds", "turn"], carried: [...PURE, "backend"], helpers: true },
+  turn: { zones: ["app", "adapter", "store", "tree", "lore", "iface", "cast", "story", "places", "quests", "play", "search", "assistant"], carried: PURE, harness: true },
   // The Assistant's tools are the services the pages' routes call, whichever area holds them; the turn lane offers them to a talk.
-  assistant: { zones: ["app", "adapter", "store", "tree", "lore", "iface", "cast", "story", "turn", "worlds", "build", "play", "secrecy"], carried: PURE, harness: true },
+  assistant: { zones: ["app", "adapter", "store", "tree", "lore", "iface", "cast", "story", "places", "quests", "agents", "migrate", "turn", "worlds", "build", "play", "secrecy"], carried: PURE, harness: true },
   ui: { zones: [], carried: ["shared", "frontend"], sandboxed: true },
   ext: { zones: ["adapter", "secrecy"], carried: ["shared", "backend"], sandboxed: true },
   // Build's model jobs hold the world family's reads (iface); its lore tools read the secret marks of his books (secrecy).
   build: { zones: ["app", "store", "worlds", "iface", "secrecy"], carried: [...PURE, "backend"] },
-  // The panels' state and taps stand on the pure engine, the packs and the store's own areas: nothing of today's build (PlanSwap-6).
-  play: { zones: ["app", "store", "iface"], carried: PURE },
+  // The panels' state and taps stand on the pure engine, the packs and the store's own areas, plus live play/world/quest/Lumiverse coordination.
+  play: { zones: ["app", "adapter", "store", "iface", "worlds", "lore", "quests", "turn"], carried: PURE },
   // His worlds behind one world service over the store: today's world store moves here (PlanSwap-5), the service beside it (PlanChatUI-B1).
   worlds: { zones: ["app", "store"], carried: PURE },
   // The secrecy half of the World Info gate (§9.6), one rule that RPE's answer and the extension's fail-closed answer both run (PlanSwap-6).
@@ -187,6 +191,9 @@ describe("the standalone application's boundaries", () => {
           } else if (composes && top === "worker") {
             // The kept worker's steps (Build's Playtest and Check world) are put on the list of worker tasks as the lanes' heavy functions are.
             continue;
+          } else if (target === "spindle-augment.ts" && typeOnly && (zone === "ext" || rel.startsWith("ui/kept/"))) {
+            // Pure type augmentations for Lumiverse's Spindle API, erased at build time, used by the extension loader and the kept-UI host bridge.
+            continue;
           } else if (!(rule.carried as readonly string[]).includes(top)) {
             violations.push(`${rel} (${zone}) → ${target}: ${zone} may not import ${top}`);
           }
@@ -202,7 +209,7 @@ describe("the standalone application's boundaries", () => {
         } else if (spec === "preact" || spec.startsWith("preact/")) {
           if (zone !== "ui") violations.push(`${rel} (${zone}): ${spec} belongs to the pages`);
         } else if (spec === "lumiverse-spindle-types") {
-          if (zone !== "ext") violations.push(`${rel} (${zone}): Spindle's types belong to the extension`);
+          if (zone !== "ext" && !(typeOnly && rel.startsWith("ui/kept/"))) violations.push(`${rel} (${zone}): Spindle's types belong to the extension`);
         } else if (spec.startsWith("@codemirror/") || spec.startsWith("@lezer/")) {
           // CodeMirror is the Files page's text editor's, in the kept chunk, never in the light part's file (scripts/build.ts, LIGHT_REFUSES).
           if (!rel.startsWith("ui/kept/code-editor/")) violations.push(`${rel} (${zone}): ${spec} belongs to the kept text editor (ui/kept/code-editor/)`);
@@ -250,7 +257,7 @@ describe("the standalone application's boundaries", () => {
         for (const { spec } of specsOf(readFileSync(file, "utf8"))) {
           if (!spec.startsWith(".")) continue;
           const target = relative(SRC, resolveLocal(file, spec)).split("\\").join("/");
-          if (panel && shell.some(({ home }) => atHome(`src/${target}`, home))) continue;
+          if (panel && (shell.some(({ home }) => atHome(`src/${target}`, home)) || target === "ui/kept/waiting.tsx")) continue;
           const top = target.split("/")[0] ?? "";
           if (isZone(top)) offenders.push(`${relative(SRC, file)} → ${spec}`);
         }

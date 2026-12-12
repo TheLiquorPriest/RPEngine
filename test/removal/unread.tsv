@@ -8,3 +8,4 @@ src/cli/main.ts	new URL(KIT_FILE, import.meta.url).href	the CLI's agent kit, the
 src/cli/follow.ts	`data:text/javascript;base64,${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")}`	the agent kit's own bytes, hashed and loaded as a data URL, so nothing can swap the file between the check and the load
 scripts/proof/route/check.ts	join(root, file)	the proof's own scripts, found on disk when the check runs
 scripts/proof/route/runner.ts	file	the proof's own scripts, found on disk when a run loads them
+src/ui/kept/host-file.ts	/* @vite-ignore */ url	the kept UI chunk fetched from Lumiverse's extension widget route as a blob URL and imported at runtime

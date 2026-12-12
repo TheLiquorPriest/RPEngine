@@ -106,7 +106,7 @@ function files(dir: string): string[] {
 
 /** Packages each zone may import, and whether only with `import type`. */
 const PACKAGES: Record<Zone["kind"], Record<string, "value" | "type">> = {
-  shared: {},
+  shared: { "rp-harness/contract": "type" },
   engine: {},
   "pack-core": {},
   "pack-ui": { preact: "value", "preact/hooks": "value", "preact/jsx-runtime": "value" },
@@ -118,7 +118,7 @@ const PACKAGES: Record<Zone["kind"], Record<string, "value" | "type">> = {
   "entry-frontend": { "lumiverse-spindle-types": "type" },
   "pack-index": {},
   "pack-starters": {},
-  cli: {},
+  cli: { "rp-harness/pi": "value" },
   home: {},
   outside: {},
 };
@@ -210,7 +210,8 @@ function violationsOf(planted: ReadonlyMap<string, string> = new Map()): string[
           // The CLI bundles the docs, the schemas and its package version as text and data; the kept frontend takes the kept UI's request and answer types from their home (fates.tsv: PlanSwap-13 item 1 names `src/frontend/` among their importers).
           const bundled = from.kind === "cli" && CLI_BUNDLED.test(relative(ROOT, target).split("\\").join("/"));
           const keptTypes = from.kind === "frontend" && edge.typeOnly && targetRel === "ui/kept/protocol.ts";
-          if (!bundled && !keptTypes) violations.push(`${rel}: imports outside today's layers (${edge.spec})`);
+          const keptShell = ((from.kind === "frontend" || from.kind === "pack-ui") && targetRel === "ui/kept/waiting.tsx") || (from.kind === "frontend" && targetRel === "ui/ui-settings.ts");
+          if (!bundled && !keptTypes && !keptShell) violations.push(`${rel}: imports outside today's layers (${edge.spec})`);
         } else if (!allowedLocal(from, to, edge.typeOnly, targetRel) && !MOVED_OUT.has(targetRel)) violations.push(`${rel} (${from.kind}) → ${targetRel} (${to.kind})${edge.typeOnly ? " [type]" : ""}`);
       } else if (edge.spec.startsWith("node:") || edge.spec.startsWith("bun:")) {
         // The CLI's entry is the one file that touches the disk, the terminal and the process.

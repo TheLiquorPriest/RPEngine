@@ -5,14 +5,13 @@ import { type App, lineLog, openApp } from "../app";
 import { copyUpdate, isInstalledCopy, recordedSource } from "../app-copy";
 import { currentKeys, NO_OWNER } from "../auth";
 import type { CliIO, CliOptions } from "../cli";
-import type { AppConfig, DataPaths } from "../config";
+import { type AppConfig, CHECK_ENV, type DataPaths } from "../config";
 import { accountSystemctl, rpeServiceOf } from "../up";
 import { type AppFile, startCheck, versionOf } from "../update";
 import { beginRun, endRun, type EndingAsk, readRun, startedLine } from "../run-record";
 import { runLine } from "./run-line";
 import { updateSettingsOf } from "./update-settings";
 import { takeLock } from "./writer";
-import { CHECK_ENV } from "./check";
 
 /** Whether this process is the one RPE's service runs (its unit's main process), which the account's manager starts again when it exits. */
 async function runByService(paths: DataPaths, io: CliIO): Promise<boolean> {
