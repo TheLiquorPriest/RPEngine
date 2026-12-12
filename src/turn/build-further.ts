@@ -17,6 +17,7 @@ import { isGone, placeOfEntity } from "../engine/scope";
 import type { NearLookPort } from "../iface/near";
 import { deliverCallFor, livePromiseOf, livePromises, placeSliceOf, standsInOrOn } from "../places";
 import { type BuildFurtherMode, type DueSource, ownerPlaceOf, scenePlaceOf, standing, type Store } from "../store";
+import { FoldAway } from "../store/away";
 import type { TreeFiles } from "../tree";
 import type { Writes } from "./kv";
 import type { TurnLedgerStore } from "./ledger";
@@ -281,7 +282,7 @@ export class BuildFurtherService {
     chat: string,
     ask: { name?: string; all?: boolean; pressed?: boolean },
   ): Promise<DeliverPromisesResult> {
-    const outstanding = this.listPromises(user, chat);
+    const outstanding = await this.d.store.offThread(() => this.listPromises(user, chat));
     const scope: Scope = { user, chat, session: NO_SESSION };
     const settings = await turnSettings(this.d.files, scope, this.d.log);
     if (settings.permissions.engine === "never") {
@@ -412,7 +413,8 @@ export class BuildFurtherService {
       let view = headView;
       try {
         if (u.turn(turnId) !== null) view = u.viewAt(turnId);
-      } catch {
+      } catch (error) {
+        if (error instanceof FoldAway) throw error;
         // Fallback to headView.
       }
       const places = new Set<string>();
@@ -444,67 +446,93 @@ export class BuildFurtherService {
     return null;
   }
 
-  /** Collects candidate places that the story has played in (for one turn or across the whole chat path). */
-  #playedPlaces(user: string, chat: string, onlyTurn?: string): string[] {
+  /** Collects candidate places that the story has played in (for one turn or across the whole chat path), off RPE's main thread. */
+  async #playedPlaces(user: string, chat: string, onlyTurn?: string): Promise<string[]> {
     const u = this.d.store.user(user);
     if (u.chat(chat) === null) return [];
-    const view = u.view(chat);
-    const folded = u.headState(chat);
-    const doc = this.d.store.env.worlds(folded.state.world.revision);
-    if (doc === undefined) return [];
-    const ctx = this.d.store.env.registry.context(doc, folded.state.world);
-
-    const found = new Set<string>();
-    const addRef = (raw: string | null | undefined, atView = view): void => {
-      if (raw === null || raw === undefined || raw === "") return;
-      const res = atView.resolve(raw) ?? view.resolve(raw) ?? (raw.startsWith("place:") ? raw : null);
-      for (let at = res; at !== null; at = view.parentOf(at)) {
-        if (at.startsWith("place:")) {
-          found.add(at);
-          return;
-        }
-      }
-    };
 
     const turns =
       onlyTurn !== undefined
         ? [onlyTurn]
         : u.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
 
-    for (const turnId of turns) {
-      try {
-        const tView = u.viewAt(turnId);
-        addRef(scenePlaceOf(tView), tView);
-        addRef(ownerPlaceOf(tView), tView);
-      } catch {
-        // Ignore turns that cannot fold cleanly.
-      }
-      try {
-        const spots = this.d.db
-          .query<{ value: string }, [string, string]>(
-            "SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'spot'",
-          )
-          .all(user, turnId);
-        for (const s of spots) addRef(s.value);
-      } catch {
-        // Ignore.
-      }
-    }
+    // Lifted outside `offThread` so `FoldAway` retries resume from the next unvisited turn without refolding earlier turns or thrashing `headState`.
+    const visited = new Set<string>();
+    const turnPlaces = new Set<string>();
+    const spotValues: string[] = [];
 
-    if (onlyTurn === undefined) {
-      addRef(scenePlaceOf(view));
-      addRef(ownerPlaceOf(view));
-      for (const [id, def] of Object.entries(ctx.world.places)) {
-        if (madeOf(def) !== null) found.add(`place:${id}`);
+    await this.d.store.offThread(() => {
+      for (const turnId of turns) {
+        if (visited.has(turnId)) continue;
+        try {
+          const tView = u.viewAt(turnId);
+          const addFrom = (raw: string | null | undefined): void => {
+            if (raw === null || raw === undefined || raw === "") return;
+            const res = tView.resolve(raw) ?? (raw.startsWith("place:") ? raw : null);
+            for (let at = res; at !== null; at = tView.parentOf(at)) {
+              if (at.startsWith("place:")) {
+                turnPlaces.add(at);
+                return;
+              }
+            }
+            spotValues.push(raw);
+          };
+          addFrom(scenePlaceOf(tView));
+          addFrom(ownerPlaceOf(tView));
+        } catch (error) {
+          if (error instanceof FoldAway) throw error;
+          // Ignore turns that cannot fold cleanly.
+        }
+        try {
+          const spots = this.d.db
+            .query<{ value: string }, [string, string]>(
+              "SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'spot'",
+            )
+            .all(user, turnId);
+          for (const s of spots) spotValues.push(s.value);
+        } catch {
+          // Ignore.
+        }
+        visited.add(turnId);
       }
-    }
+    });
 
-    // Keep only live, non-promised places.
-    return [...found].filter((ref) => {
-      const id = ref.slice("place:".length);
-      if (own(ctx.world.places, id) === undefined) return false;
-      if (livePromiseOf(folded.state, ctx, ref) !== null) return false;
-      return true;
+    return await this.d.store.offThread(() => {
+      const view = u.view(chat);
+      const folded = u.headState(chat);
+      const doc = this.d.store.env.worlds(folded.state.world.revision);
+      if (doc === undefined) return [];
+      const ctx = this.d.store.env.registry.context(doc, folded.state.world);
+
+      const found = new Set<string>(turnPlaces);
+      const addRef = (raw: string | null | undefined): void => {
+        if (raw === null || raw === undefined || raw === "") return;
+        const res = view.resolve(raw) ?? (raw.startsWith("place:") ? raw : null);
+        for (let at = res; at !== null; at = view.parentOf(at)) {
+          if (at.startsWith("place:")) {
+            found.add(at);
+            return;
+          }
+        }
+      };
+
+      for (const s of spotValues) addRef(s);
+
+      if (onlyTurn === undefined) {
+        addRef(scenePlaceOf(view));
+        addRef(ownerPlaceOf(view));
+        for (const [id, def] of Object.entries(ctx.world.places)) {
+          if (madeOf(def) !== null) found.add(`place:${id}`);
+        }
+      }
+
+      // Keep only live, non-promised places.
+      return [...found].filter((ref) => {
+        const id = ref.slice("place:".length);
+        if (own(ctx.world.places, id) === undefined) return false;
+        if (livePromiseOf(folded.state, ctx, ref) !== null) return false;
+        return true;
+      });
     });
   }
 
@@ -514,7 +542,6 @@ export class BuildFurtherService {
     const scope: Scope = { user, chat, session: NO_SESSION };
     const settings = await turnSettings(this.d.files, scope, this.d.log);
     if (u.chat(chat) === null) return { mode: settings.worldState.buildFurther, places: [] };
-    const view = u.view(chat);
 
     const rows = new Map<string, BuildFurtherRow>();
     try {
@@ -527,33 +554,37 @@ export class BuildFurtherService {
       // Minimal DB.
     }
 
-    const placeRefs = new Set<string>(this.#playedPlaces(user, chat));
+    const placeRefs = new Set<string>(await this.#playedPlaces(user, chat));
     // Also include any place explicitly held or running so the user sees its status.
     for (const r of rows.values()) {
       if (r.status === "held" || r.status === "running") placeRefs.add(r.place_ref);
     }
 
-    const places: BuildFurtherPlace[] = [];
-    for (const ref of placeRefs) {
-      const row = rows.get(ref);
-      if (row !== undefined && (row.status === "built" || row.status === "left")) continue;
-      const id = ref.slice("place:".length);
-      const name = view.nameOf(ref) ?? row?.place_name ?? id;
-      const parent = view.parentOf(ref);
-      const parentName = parent !== null && parent !== "world" ? view.nameOf(parent) : null;
-      const status: BuildFurtherPlace["status"] =
-        row?.status === "held" ? "held" : row?.status === "running" ? "running" : "ready";
-      places.push({
-        ref,
-        id,
-        name,
-        parent: parent === "world" ? null : parent,
-        parentName,
-        status,
-        heldForTurn: status === "held" ? (row?.held_for_turn ?? null) : null,
-        job: status === "running" ? (row?.job ?? null) : null,
-      });
-    }
+    const places = await this.d.store.offThread(() => {
+      const view = u.view(chat);
+      const out: BuildFurtherPlace[] = [];
+      for (const ref of placeRefs) {
+        const row = rows.get(ref);
+        if (row !== undefined && (row.status === "built" || row.status === "left")) continue;
+        const id = ref.slice("place:".length);
+        const name = view.nameOf(ref) ?? row?.place_name ?? id;
+        const parent = view.parentOf(ref);
+        const parentName = parent !== null && parent !== "world" ? view.nameOf(parent) : null;
+        const status: BuildFurtherPlace["status"] =
+          row?.status === "held" ? "held" : row?.status === "running" ? "running" : "ready";
+        out.push({
+          ref,
+          id,
+          name,
+          parent: parent === "world" ? null : parent,
+          parentName,
+          status,
+          heldForTurn: status === "held" ? (row?.held_for_turn ?? null) : null,
+          job: status === "running" ? (row?.job ?? null) : null,
+        });
+      }
+      return out;
+    });
 
     return { mode: settings.worldState.buildFurther, places };
   }
@@ -666,7 +697,7 @@ export class BuildFurtherService {
     chat: string,
     ask: { place: string; pressed?: boolean; why?: string; ignoreTurn?: string },
   ): Promise<BuildFurtherStartResult> {
-    const place = this.#resolvePlace(user, chat, ask.place);
+    const place = await this.d.store.offThread(() => this.#resolvePlace(user, chat, ask.place));
     const scope: Scope = { user, chat, session: NO_SESSION };
     const settings = await turnSettings(this.d.files, scope, this.d.log);
     if (settings.permissions.engine === "never") {
@@ -674,7 +705,7 @@ export class BuildFurtherService {
     }
 
     const pressed = ask.pressed !== false;
-    const blockingTurn = this.activeTurnAtPlace(user, chat, place.ref, ask.ignoreTurn);
+    const blockingTurn = await this.d.store.offThread(() => this.activeTurnAtPlace(user, chat, place.ref, ask.ignoreTurn));
     if (blockingTurn !== null) {
       const now = this.d.now();
       await this.d.writes.run((db) => {
@@ -718,7 +749,7 @@ export class BuildFurtherService {
 
     const started: JobView[] = [];
     for (const row of heldRows) {
-      const stillBlocked = this.activeTurnAtPlace(user, chat, row.place_ref, releasedTurn);
+      const stillBlocked = await this.d.store.offThread(() => this.activeTurnAtPlace(user, chat, row.place_ref, releasedTurn));
       if (stillBlocked !== null) {
         if (stillBlocked !== row.held_for_turn) {
           await this.d.writes.run((db) => {
@@ -754,7 +785,7 @@ export class BuildFurtherService {
 
   /** Marks `place` as dismissed ("Leave it") so it leaves "Could be built further" and never auto-builds. */
   async leavePlace(user: string, chat: string, place: string): Promise<{ left: true; place: { ref: string; id: string; name: string } }> {
-    const resolved = this.#resolvePlace(user, chat, place);
+    const resolved = await this.d.store.offThread(() => this.#resolvePlace(user, chat, place));
     const now = this.d.now();
     await this.d.writes.run((db) => {
       db.run(
@@ -787,7 +818,7 @@ export class BuildFurtherService {
     const mode = settings.worldState.buildFurther;
     if (mode === "asked") return [];
 
-    const played = this.#playedPlaces(user, chat, turn);
+    const played = await this.#playedPlaces(user, chat, turn);
     if (played.length === 0) return [];
 
     const existing = new Map<string, string>();
@@ -811,13 +842,19 @@ export class BuildFurtherService {
       if (courseText.trim() === "") return [];
     }
 
-    const view = u.view(chat);
+    const namesByRef =
+      mode === "weighed"
+        ? await this.d.store.offThread(() => {
+            const view = u.view(chat);
+            return new Map(played.map((ref) => [ref, view.nameOf(ref)]));
+          })
+        : null;
     const results: BuildFurtherStartResult[] = [];
     for (const ref of played) {
       if (existing.has(ref)) continue;
       if (mode === "weighed") {
         const id = ref.slice("place:".length).toLowerCase();
-        const name = (view.nameOf(ref) ?? id).toLowerCase();
+        const name = (namesByRef?.get(ref) ?? id).toLowerCase();
         if (!courseText.includes(name) && !courseText.includes(id)) continue;
       }
       const why =
@@ -848,16 +885,27 @@ export class BuildFurtherService {
   async renderPromiseContext(scope: Scope, rawRef: string): Promise<string | null> {
     const u = this.d.store.user(scope.user);
     if (u.chat(scope.chat) === null) return null;
-    const folded = u.headState(scope.chat);
-    const doc = this.d.store.env.worlds(folded.state.world.revision);
-    if (doc === undefined) return null;
-    const ctx = this.d.store.env.registry.context(doc, folded.state.world);
-    const all = livePromises(folded.state, ctx);
-    const needle = rawRef.trim().toLowerCase();
-    const mark = all.find(
-      (m) => m.ref.toLowerCase() === needle || m.id.toLowerCase() === needle || m.name.toLowerCase() === needle,
-    );
-    if (mark === undefined) return null;
+    const loaded = await this.d.store.offThread(() => {
+      const folded = u.headState(scope.chat);
+      const doc = this.d.store.env.worlds(folded.state.world.revision);
+      if (doc === undefined) return null;
+      const ctx = this.d.store.env.registry.context(doc, folded.state.world);
+      const all = livePromises(folded.state, ctx);
+      const needle = rawRef.trim().toLowerCase();
+      const mark = all.find(
+        (m) => m.ref.toLowerCase() === needle || m.id.toLowerCase() === needle || m.name.toLowerCase() === needle,
+      );
+      if (mark === undefined) return null;
+      return {
+        folded,
+        ctx,
+        mark,
+        stands: standsInOrOn(folded.state, ctx, mark.ref),
+        parentRef: u.view(scope.chat).parentOf(mark.ref),
+      };
+    });
+    if (loaded === null) return null;
+    const { folded, mark, stands, parentRef } = loaded;
 
     const lines: string[] = [];
     lines.push(`# Promise: ${mark.name} [${mark.id}] (${mark.what})`);
@@ -865,7 +913,6 @@ export class BuildFurtherService {
     if (mark.for !== undefined) lines.push(`For: ${mark.for}`);
     lines.push(`Settled: ${mark.settled.length > 0 ? mark.settled.join("; ") : "nothing yet"}`);
     lines.push(`Owed: ${mark.owed.join(", ")}`);
-    const stands = standsInOrOn(folded.state, ctx, mark.ref);
     if (stands.length > 0) lines.push(`In or on it now: ${stands.join(", ")}`);
     lines.push(`Deliver call: world_apply with ${deliverCallFor(mark)}`);
 
@@ -890,7 +937,6 @@ export class BuildFurtherService {
 
     // Lore and story record around it via four-source near look.
     if (this.d.nearLook !== undefined) {
-      const parentRef = u.view(scope.chat).parentOf(mark.ref);
       const placeId = mark.ref.startsWith("place:") ? mark.id : parentRef?.startsWith("place:") ? parentRef.slice("place:".length) : undefined;
       const near = await this.d.nearLook({
         scope,
@@ -927,16 +973,21 @@ export class BuildFurtherService {
   async renderBuildFurtherContext(scope: Scope, rawRef: string): Promise<string | null> {
     const u = this.d.store.user(scope.user);
     if (u.chat(scope.chat) === null) return null;
-    const view = u.view(scope.chat);
-    const resolved = view.resolve(rawRef.trim()) ?? (rawRef.trim().startsWith("place:") ? rawRef.trim() : null);
-    if (resolved === null || !resolved.startsWith("place:")) return null;
-    const placeId = resolved.slice("place:".length);
-    const folded = u.headState(scope.chat);
-    const doc = this.d.store.env.worlds(folded.state.world.revision);
-    if (doc === undefined) return null;
-    const ctx = this.d.store.env.registry.context(doc, folded.state.world);
-    const placeDef = own(ctx.world.places, placeId);
-    if (placeDef === undefined) return null;
+    const loaded = await this.d.store.offThread(() => {
+      const view = u.view(scope.chat);
+      const resolved = view.resolve(rawRef.trim()) ?? (rawRef.trim().startsWith("place:") ? rawRef.trim() : null);
+      if (resolved === null || !resolved.startsWith("place:")) return null;
+      const placeId = resolved.slice("place:".length);
+      const folded = u.headState(scope.chat);
+      const doc = this.d.store.env.worlds(folded.state.world.revision);
+      if (doc === undefined) return null;
+      const ctx = this.d.store.env.registry.context(doc, folded.state.world);
+      const placeDef = own(ctx.world.places, placeId);
+      if (placeDef === undefined) return null;
+      return { resolved, placeId, folded, ctx, placeDef };
+    });
+    if (loaded === null) return null;
+    const { resolved, placeId, folded, ctx, placeDef } = loaded;
 
     const lines: string[] = [];
     lines.push(`# Place to build further: ${placeDef.name} [${placeId}]`);

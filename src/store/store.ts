@@ -43,7 +43,7 @@ import { chainOf, comparePaths, keptOf, matchTurn, mergeKept, nodeKey, toldWith,
 import { BLANK_REVISION, blankWorld } from "./blank";
 import { UserWorlds, type WorldChange, type WorldRevisionRow } from "./worlds";
 import { KEPT_BY_NODE, migrateStore, missingStoreTables } from "./schema";
-import { askersOf, AwayAsked, barOn, barred, FoldAway, inPlace, type AwayFold, type AwayHeld, type FoldJob, type StoreAway, type StoreBrief } from "./away";
+import { askersOf, barOn, barred, FoldAway, inPlace, type AwayFold, type AwayHeld, type FoldJob, type StoreAway, type StoreBrief } from "./away";
 import { TreeView } from "./view";
 import { TrialStore } from "./trials";
 import { letGo, STRETCH_MS } from "./prepare";
@@ -144,6 +144,9 @@ interface MarksSince {
   newest: string;
   base: string;
   named: Map<string, string>;
+  /** Monotonic write sequence in this epoch (`0` at `base`) and each mark's sequence number, so worker folds of untouched nodes stay valid across concurrent writes. */
+  seq: number;
+  markSeq: Map<string, number>;
   steps: MarkStep[];
 }
 
@@ -361,6 +364,7 @@ interface ChainRow {
 /** A chat's path as its last comparison took it, read from the text its row keeps, with its entries by message id. */
 interface ComparedPath {
   text: string;
+  stamp: number;
   entries: readonly PathEntry[];
   byMessage: ReadonlyMap<string, PathEntry>;
 }
@@ -580,6 +584,12 @@ export class Store {
   readonly thread: "rpe" | "worker" | null;
   /** @internal Whether a fold with no state held on its path throws `FoldAway` too: set by `afar` for the one synchronous read it makes. */
   guarding = false;
+  /** Per-key retry budget for `afar` / `offThread`: distinct historical turns never hit a flat 512 ceiling, while an oscillating or unservable node still falls back promptly. */
+  private static readonly AWAY_KEY_REPEATS = 3;
+  /** Incremented whenever `dropCaches()` runs, so derived caches (e.g. `scenesOf` / `stagesAt`) reset alongside the store's own. */
+  private cacheEpochCount = 0;
+  /** Monotonic counter for `ComparedPath.stamp`, changing whenever a chat's stored path text changes. */
+  private pathStampSeq = 0;
   /** By user and node, the folds a thread runs now, which a second asker of the same waits for (`foldAway`); and the last one asked, after which the next runs. */
   private readonly goingAway = new Map<string, Promise<void>>();
   private lastAway: Promise<unknown> = Promise.resolve();
@@ -714,8 +724,14 @@ export class Store {
     }
   }
 
+  /** Monotonic epoch incremented on `dropCaches()`, so derived caches stay aligned with the store's own cache lifecycle. */
+  get cacheEpoch(): number {
+    return this.cacheEpochCount;
+  }
+
   /** Lets go of everything held in memory: folded states, snapshots waiting for a write, and the paths read last. */
   dropCaches(): void {
+    this.cacheEpochCount++;
     this.folds.clear();
     this.byChat.clear();
     this.held.clear();
@@ -770,16 +786,20 @@ export class Store {
   async afar<T>(read: () => T): Promise<T> {
     const away = this.away;
     if (away === null) return read();
-    for (const asked = new AwayAsked(); ; ) {
+    const seen = new Map<string, number>();
+    for (;;) {
       let job: FoldJob | null = null;
       this.guarding = true;
       try {
         return read();
       } catch (error) {
         if (!(error instanceof FoldAway)) throw error;
-        // The same fold refused again: what the thread held did not serve, and the read folds in place (below, the guard down), as it
-        // did before the bar.
-        if (asked.again(error.job)) job = error.job;
+        const key = "node" in error.job ? error.job.node : error.job.end;
+        const tries = (seen.get(key) ?? 0) + 1;
+        seen.set(key, tries);
+        // The same fold refused repeatedly: what the thread held did not serve, and the read folds in place (below, the guard down), as it
+        // did before the bar. Distinct nodes along a long path keep offloading without hitting a fixed total ceiling.
+        if (tries <= Store.AWAY_KEY_REPEATS) job = error.job;
       } finally {
         this.guarding = false;
       }
@@ -812,15 +832,37 @@ export class Store {
    * failed), the read is made with its folds in place, as before the bar. Where no thread is given, `read` is made once.
    */
   async offThread<T>(read: () => T): Promise<T> {
-    for (const asked = new AwayAsked(); ; ) {
+    if (this.away === null) return read();
+    const seen = new Map<string, number>();
+    for (;;) {
       try {
         return barred(read);
       } catch (error) {
         if (!(error instanceof FoldAway)) throw error;
-        const away = asked.again(error.job) ? this.awayFor(error) : null;
+        const key = "node" in error.job ? error.job.node : error.job.end;
+        const tries = (seen.get(key) ?? 0) + 1;
+        seen.set(key, tries);
+        const away = tries <= Store.AWAY_KEY_REPEATS ? this.awayFor(error) : null;
         if (away === null || !(await away.then(() => true, () => false))) return inPlace(read);
       }
     }
+  }
+
+  /**
+   * Prewarms folded states for `turns` off RPE's main thread so subsequent reads find the newest turns held without synchronous folds
+   * and any intermediate snapshots along the path are discovered off-thread.
+   */
+  async prewarmStates(user: string, turns: readonly string[]): Promise<void> {
+    if (turns.length === 0) return;
+    const u = this.user(user);
+    const done = new Set<string>();
+    await this.afar(() => {
+      for (const turn of turns) {
+        if (done.has(turn)) continue;
+        u.stateAt(turn);
+        done.add(turn);
+      }
+    });
   }
 
   /** @internal Whether a fold over `workerFoldAt` changes is refused here: where a thread is given, inside work that may be made again (`barred`, `afar`). */
@@ -849,7 +891,6 @@ export class Store {
 
   /** Runs `job` on a thread and holds what it gave (`foldAway`). */
   private async foldAwayNow(away: StoreAway, job: FoldJob): Promise<void> {
-    const before = new Map(this.db.query<{ chat: string; mark: string }, [string]>("SELECT chat, mark FROM fold_mark WHERE user = ?").all(job.user).map((r) => [r.chat, r.mark]));
     const done = await away.run({ path: away.path, ...this.forThreads }, job);
     // What the thread folded came across as objects all new here: frozen a stretch at a time, so holding them (`keep`) walks none.
     await freezeInStretches(done.folds.map((f) => f.folded));
@@ -859,8 +900,19 @@ export class Store {
     const here = (chat: string, node: string, mark: string): string | null => {
       const read = mark.startsWith(NODE_MARK) ? mark.slice(NODE_MARK.length) : mark;
       const now = this.markOf(job.user, chat);
-      if (read !== (before.get(chat) ?? "") || read !== now) return null;
-      return mark.startsWith(NODE_MARK) || stored.has(node) ? this.nodeMark(job.user, chat, node, now) : mark;
+      if (read === now) {
+        return mark.startsWith(NODE_MARK) || stored.has(node) ? this.nodeMark(job.user, chat, node, now) : mark;
+      }
+      // Concurrent writes on a later turn move `fold_mark`, but a stored node untouched since `read` still matches the worker's exact fold.
+      if (!stored.has(node)) return null;
+      const since = this.sinceOf(`${job.user}\u0000${chat}`, now);
+      if (since === undefined || since === null) return null;
+      const readSeq = since.markSeq.get(read);
+      if (readSeq === undefined) return null;
+      const touched = since.named.get(node);
+      const nodeSeq = touched === undefined ? 0 : (since.markSeq.get(touched) ?? Number.POSITIVE_INFINITY);
+      if (nodeSeq > readSeq) return null;
+      return this.nodeMark(job.user, chat, node, now);
     };
     for (const f of done.folds) {
       const mark = f.chat === null || f.mark === null ? f.mark : here(f.chat, f.key.slice(prefix.length), f.mark);
@@ -917,15 +969,31 @@ export class Store {
       const was = this.sinceOf(group, before);
       // A write that names no nodes, or one after marks this store did not leave, starts again: every node holds under the new mark.
       if (nodes === undefined || was === null || (was?.named.size ?? 0) + nodes.size > NODES_NAMED_MOST) {
-        this.marksSince.set(group, { newest: mark, base: mark, named: new Map(), steps: [{ mark, whole: was === null || was === undefined ? undefined : { ...was, steps: [] } }] });
+        this.marksSince.set(group, {
+          newest: mark,
+          base: mark,
+          named: new Map(),
+          seq: 0,
+          markSeq: new Map([[mark, 0]]),
+          steps: [{ mark, whole: was === null || was === undefined ? undefined : { ...was, steps: [] } }],
+        });
         continue;
       }
       // The first write this store makes to the chat: every node's state as it stands now holds under the mark the chat had.
-      const since = was ?? { newest: before, base: before, named: new Map<string, string>(), steps: [] };
+      const since = was ?? { newest: before, base: before, named: new Map<string, string>(), seq: 0, markSeq: new Map([[before, 0]]), steps: [] };
       since.steps.push({ mark, was: since.newest, named: [...nodes].map((node) => [node, since.named.get(node)]) });
       if (since.steps.length > MARK_STEPS) since.steps.shift();
       since.newest = mark;
+      since.seq++;
+      since.markSeq.set(mark, since.seq);
       for (const node of nodes) since.named.set(node, mark);
+      if (since.markSeq.size > NODES_NAMED_MOST) {
+        const keep = new Set<string>([since.base, since.newest, ...since.named.values()]);
+        for (const old of since.markSeq.keys()) {
+          if (since.markSeq.size <= NODES_NAMED_MOST / 2) break;
+          if (!keep.has(old)) since.markSeq.delete(old);
+        }
+      }
       this.marksSince.set(group, since);
     }
   }
@@ -951,6 +1019,7 @@ export class Store {
         continue;
       }
       since.newest = step.was;
+      since.markSeq.delete(step.mark);
       for (const [node, had] of step.named.reverse()) {
         if (had === undefined) since.named.delete(node);
         else since.named.set(node, had);
@@ -1192,7 +1261,7 @@ export class Store {
     const hit = this.compared.get(key);
     if (hit !== undefined && hit.text === text) return hit;
     const entries = pathOf(text);
-    const read: ComparedPath = { text, entries, byMessage: new Map(entries.map((e) => [e.message, e])) };
+    const read: ComparedPath = { text, stamp: ++this.pathStampSeq, entries, byMessage: new Map(entries.map((e) => [e.message, e])) };
     this.compared.delete(key);
     this.compared.set(key, read);
     for (const oldest of this.compared.keys()) {
@@ -1866,6 +1935,11 @@ export class UserStore {
   /** The chat's path; empty for a chat the store does not hold, as an untouched chat's is. */
   path(chat: string): PathEntry[] {
     return pathOf(this.chatRead(chat).path);
+  }
+
+  /** Monotonic stamp that changes whenever `chat`'s stored path text changes (or caches are dropped). */
+  pathStamp(chat: string): number {
+    return this.store.comparedPath(this.id, chat, this.chatRead(chat).path).stamp;
   }
 
   /**
@@ -3315,43 +3389,74 @@ export class UserStore {
    */
   private foldNode(node: string): { folded: Folded; upto: number } {
     const own = this.db
-      .query<{ chat: string; mark: string | null }, [string, string]>(
-        "SELECT t.chat, m.mark FROM path_node n JOIN turn t ON t.user = n.user AND t.id = n.turn LEFT JOIN fold_mark m ON m.user = t.user AND m.chat = t.chat WHERE n.user = ?1 AND n.key = ?2",
+      .query<{ chat: string; mark: string | null; prev: string | null; turn: string; depth: number; created: number; baseSnap: number; cacheSnap: number }, [string, string, string]>(
+        `SELECT t.chat, m.mark, n.prev, n.turn, n.depth, t.created,
+           EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND s.kind = 'base') AS baseSnap,
+           EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND s.kind = 'cache' AND s.fingerprint = ?3) AS cacheSnap
+         FROM path_node n JOIN turn t ON t.user = n.user AND t.id = n.turn
+         LEFT JOIN fold_mark m ON m.user = t.user AND m.chat = t.chat WHERE n.user = ?1 AND n.key = ?2`,
       )
-      .get(this.id, node);
+      .get(this.id, node, this.store.fingerprint);
     if (!own) throw new StoreInputError(`no path node ${node}`);
     const mark = this.store.nodeMark(this.id, own.chat, node, own.mark ?? "");
     const hit = this.store.cached(this.cacheKey(node), mark, own.mark ?? "");
     if (hit) return { folded: hit.folded, upto: hit.upto };
-    // The path back to the nearest stored snapshot this code may use, or to the start, each node with its turn's chat and that chat's mark.
-    const chain = this.db
-      .query<{ key: string; prev: string | null; turn: string; depth: number; snap: number; chat: string; created: number; mark: string | null }, [string, string, string]>(
-        `WITH RECURSIVE up(key, prev, turn, depth, snap) AS (
-           SELECT n.key, n.prev, n.turn, n.depth, EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND (s.kind = 'base' OR s.fingerprint = ?2))
-           FROM path_node n WHERE n.user = ?1 AND n.key = ?3
-           UNION ALL
-           SELECT n.key, n.prev, n.turn, n.depth, EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND (s.kind = 'base' OR s.fingerprint = ?2))
-           FROM path_node n JOIN up ON n.user = ?1 AND n.key = up.prev WHERE up.snap = 0)
-         SELECT up.key, up.prev, up.turn, up.depth, up.snap, t.chat, t.created, m.mark FROM up JOIN turn t ON t.user = ?1 AND t.id = up.turn
-         LEFT JOIN fold_mark m ON m.user = ?1 AND m.chat = t.chat ORDER BY up.depth`,
-      )
-      .all(this.id, this.store.fingerprint, node);
-    if (chain.length === 0) throw new StoreInputError(`no path node ${node}`);
-    const at = new Map(chain.map((c) => [c.key, { chat: c.chat, mark: this.store.nodeMark(this.id, c.chat, c.key, c.mark ?? ""), now: c.mark ?? "" }]));
+    type FoldChainRow = { key: string; prev: string | null; turn: string; depth: number; snap: number; chat: string; created: number; mark: string | null };
+    let chain: FoldChainRow[];
     // Start from the latest state held in memory, else the stored snapshot, else the chat's start.
     let from = -1;
     let start: { state: StoreState; upto: number; notApplied: Folded["notApplied"]; rebased: string[] } | null = null;
     // The held state the fold starts from, itself: a fold that adds nothing to it gives it back, with the view held over it.
     let base: StoreState | null = null;
-    for (let i = chain.length - 2; i >= 0; i--) {
-      const c = chain[i];
-      const of = c === undefined ? undefined : at.get(c.key);
-      const held = c === undefined || of === undefined ? null : this.store.cached(this.cacheKey(c.key), of.mark, of.now);
-      if (!held) continue;
-      from = i;
-      start = { state: draft(held.folded.state), upto: held.upto, notApplied: [...held.folded.notApplied], rebased: [...held.folded.rebased] };
-      base = held.folded.state;
-      break;
+    // When `prev` is already held in memory and `node` has no overriding `base` snapshot, step one turn forward from `prev` instead
+    // of stopping at a stored `cache` snapshot and bouncing a sequential walk onto a worker thread every `snapshotEvery` turns.
+    const prevHeld = own.baseSnap === 0 && own.prev !== null ? this.heldAt(own.prev) : null;
+    const prevRow =
+      prevHeld === null || own.prev === null
+        ? null
+        : this.db
+            .query<FoldChainRow, [string, string]>(
+              `SELECT n.key, n.prev, n.turn, n.depth, 0 AS snap, t.chat, t.created, m.mark
+               FROM path_node n JOIN turn t ON t.user = n.user AND t.id = n.turn
+               LEFT JOIN fold_mark m ON m.user = t.user AND m.chat = t.chat WHERE n.user = ?1 AND n.key = ?2`,
+            )
+            .get(this.id, own.prev);
+    if (prevHeld !== null && prevRow !== null) {
+      chain = [
+        prevRow,
+        { key: node, prev: own.prev, turn: own.turn, depth: own.depth, snap: own.cacheSnap, chat: own.chat, created: own.created, mark: own.mark },
+      ];
+      from = 0;
+      start = { state: draft(prevHeld.folded.state), upto: prevHeld.upto, notApplied: [...prevHeld.folded.notApplied], rebased: [...prevHeld.folded.rebased] };
+      base = prevHeld.folded.state;
+    } else {
+      // The path back to the nearest stored snapshot this code may use, or to the start, each node with its turn's chat and that chat's mark.
+      chain = this.db
+        .query<FoldChainRow, [string, string, string]>(
+          `WITH RECURSIVE up(key, prev, turn, depth, snap) AS (
+             SELECT n.key, n.prev, n.turn, n.depth, EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND (s.kind = 'base' OR s.fingerprint = ?2))
+             FROM path_node n WHERE n.user = ?1 AND n.key = ?3
+             UNION ALL
+             SELECT n.key, n.prev, n.turn, n.depth, EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND (s.kind = 'base' OR s.fingerprint = ?2))
+             FROM path_node n JOIN up ON n.user = ?1 AND n.key = up.prev WHERE up.snap = 0)
+           SELECT up.key, up.prev, up.turn, up.depth, up.snap, t.chat, t.created, m.mark FROM up JOIN turn t ON t.user = ?1 AND t.id = up.turn
+           LEFT JOIN fold_mark m ON m.user = ?1 AND m.chat = t.chat ORDER BY up.depth`,
+        )
+        .all(this.id, this.store.fingerprint, node);
+    }
+    if (chain.length === 0) throw new StoreInputError(`no path node ${node}`);
+    const at = new Map(chain.map((c) => [c.key, { chat: c.chat, mark: this.store.nodeMark(this.id, c.chat, c.key, c.mark ?? ""), now: c.mark ?? "" }]));
+    if (!start) {
+      for (let i = chain.length - 2; i >= 0; i--) {
+        const c = chain[i];
+        const of = c === undefined ? undefined : at.get(c.key);
+        const held = c === undefined || of === undefined ? null : this.store.cached(this.cacheKey(c.key), of.mark, of.now);
+        if (!held) continue;
+        from = i;
+        start = { state: draft(held.folded.state), upto: held.upto, notApplied: [...held.folded.notApplied], rebased: [...held.folded.rebased] };
+        base = held.folded.state;
+        break;
+      }
     }
     // No state held on its path: the fold reads a stored snapshot whole, or makes the chat's start, which on a chat with a large world
     // holds the thread however few turns follow. A caller that can wait for a thread has it folded there (`Store.afar`).
@@ -3414,7 +3519,7 @@ export class UserStore {
     const began = performance.now();
     const result = foldSteps(this.store.envOf(this.id), start, steps, (step, state, upto, notApplied, rebased) => {
       // Every `snapshotEvery` turns along a path, once its turn is no longer open, where none is stored.
-      if (step.n % every !== 0 || turns.get(step.turn)?.status === "open" || (stored !== null && step.node === first.key)) return;
+      if (step.n % every !== 0 || turns.get(step.turn)?.status === "open" || (stored !== null && step.node === first.key) || (own.cacheSnap === 1 && step.node === node)) return;
       const doc: SnapshotDoc = { state, notApplied: [...(start?.notApplied ?? []), ...notApplied], rebased: [...(start?.rebased ?? []), ...rebased] };
       const of = at.get(step.node) ?? { chat: own.chat, mark };
       snaps.push([step.node, upto, snapshotRows(doc), of.chat, of.mark]);

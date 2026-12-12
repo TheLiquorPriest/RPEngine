@@ -434,6 +434,11 @@ export function castClock(store: Store, user: string, chat: string, turn: string
   return { now: state.clock, text: (at) => (shown ? formatClock(cal, at, placeOffset(world, at, here)) : null), day: (at) => (shown ? formatDay(cal, at, placeOffset(world, at, here)) : null) };
 }
 
+/** Async off-thread version of `castClock`: runs long uncached folds on a worker thread so RPE's event loop is never blocked. */
+export function castClockOffThread(store: Store, user: string, chat: string, turn: string | null): Promise<CastClock | null> {
+  return store.offThread(() => castClock(store, user, chat, turn));
+}
+
 /** A row's date in story time as answers and views show it (`{ date }`), or nothing: it has none, or the clock shows none yet. */
 export function datedAt(clock: CastClock | null, at: number | null): { date: string } | Record<string, never> {
   const text = at === null || clock === null ? null : clock.text(at);

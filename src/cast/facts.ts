@@ -17,7 +17,7 @@
 
 import type { AgentRef, FactDef, FactValue, JsonValue, Scope } from "rp-harness/contract";
 import type { Store, UserStore } from "../store";
-import { type CastSettings, castClock } from "./kit";
+import { type CastSettings, castClock, castClockOffThread } from "./kit";
 import { castAt, type CastAt } from "./path";
 import { perceivedTurn } from "./perceive";
 import type { JsonObject } from "../shared/json";
@@ -326,7 +326,7 @@ export function castFacts(deps: {
         };
       }
       const at = castAt(user, scope.chat, scope.turn ?? null);
-      const record = CastRecord.read(deps.store, scope.user, at);
+      const record = await deps.store.offThread(() => CastRecord.read(deps.store, scope.user, at));
       // Only the turns RPE played are counted (`playedOf`, plan §7.3): a turn a migration carried was the previous build's to play, owes
       // no perception of RPE's, and its stage is not asked; what its characters took from it is in the mind files carried with them (§15.2).
       const played = user.playedOf([...at.turns, ...(scope.turn === undefined ? [] : [scope.turn])]);
@@ -413,7 +413,10 @@ export function castFacts(deps: {
       }
       if (wanted.proposed) values["cast.growth.proposed"] = growthProposed(record, characters);
       if (wanted.growthWaits) values["cast.growth.waiting"] = growthWaiting(record, characters, at, played, scope.turn ?? null, groupOf);
-      if (wanted.lacking) values["cast.base.lacking"] = baseLacking(deps.store, scope, turn, onStageNow, groupOf, await deps.playerMind(scope));
+      if (wanted.lacking) {
+        const pm = await deps.playerMind(scope);
+        values["cast.base.lacking"] = await deps.store.offThread(() => baseLacking(deps.store, scope, turn, onStageNow, groupOf, pm));
+      }
       if (wanted.history) values["scene.history.owed"] = historyOwed(record, turn === null || deps.closedIn === undefined ? [] : await deps.closedIn({ user: scope.user, chat: scope.chat }, turn), characterNamed, groupOf);
       if (wanted.carried) {
         values["scene.opened.carried"] = await sceneOpenedCarried({
@@ -460,7 +463,7 @@ async function waitingValues(input: WaitingInput): Promise<Record<string, FactVa
   const out: Record<string, FactValue> = {};
   // A perception's size as its character's own agent is handed it, which a take-in's batches are cut by: the same measure wherever a backlog is said.
   const count = (await input.deps.tokens?.(scope)) ?? null;
-  const reading = { record: input.record, clock: castClock(input.deps.store, scope.user, scope.chat, scope.turn ?? null) };
+  const reading = { record: input.record, clock: await castClockOffThread(input.deps.store, scope.user, scope.chat, scope.turn ?? null) };
   const size = count === null ? null : (item: Untaken["item"]): number => perceptionTokens(reading, item, count);
   // Each row with the address of the session that plays its character (`sessionOf`): what a word or a job for its memory work goes to.
   const rowOf = (w: Waiting, untaken: readonly Untaken[], more: JsonObject = {}) => ({ name: w.character.name, group: groupOf(w.character), held: { ...heldOf(at, played, w.character.name, groupOf(w.character), untaken, size), session: input.addressOf(w.character) as string, ...more } });
@@ -521,8 +524,10 @@ async function dreamDue(input: WaitingInput): Promise<FactValue> {
   const { deps, scope, at, played, waiting, groupOf } = input;
   const u = deps.store.user(scope.user);
   const hours = (await deps.settings(scope)).dreamAfterHours;
-  const now = castClock(deps.store, scope.user, scope.chat, scope.turn ?? null)?.now ?? null;
-  const ctx = worldAt(deps.store, scope.user, scope.turn ?? null, null, scope.chat);
+  const { now, ctx } = await deps.store.offThread(() => ({
+    now: castClock(deps.store, scope.user, scope.chat, scope.turn ?? null)?.now ?? null,
+    ctx: worldAt(deps.store, scope.user, scope.turn ?? null, null, scope.chat),
+  }));
   const rows: { name: string; group: Group; held: JsonObject }[] = [];
   const asked = waiting.flatMap((w) => {
     // Where it is counted from: its last dream, else its first perception on a turn RPE played; a character that has perceived nothing has lived nothing to dream of.
@@ -616,10 +621,48 @@ async function sceneOpenedCarried(input: {
   if (agent === undefined || agent.plays === undefined || turn === null || present.length === 0) {
     return { count: 0, names: [] };
   }
-  const scenes = await deps.scenes({ user: scope.user, chat: scope.chat }, [...earlier, turn], turn);
-  const current = scenes.of.get(turn) ?? null;
-  if (current === null || scenes.closed.has(current.id)) return { count: 0, names: [] };
+  const names = await deps.store.offThread(() => {
+    const reading: OwnReading = {
+      store: deps.store,
+      user: scope.user,
+      chat: scope.chat,
+      chats,
+      turn,
+      job: agent.job ?? null,
+      record,
+      clock: castClock(deps.store, scope.user, scope.chat, turn),
+    };
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (who: string): void => {
+      const k = nameKey(who);
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(who);
+      }
+    };
+    if (playsGroup(agent)) {
+      const presentKeys = new Set(present.map(nameKey));
+      const members = groupsOn(record, characters).get(groupKey(agent.plays!))?.members ?? [];
+      for (const m of members) {
+        if (!presentKeys.has(nameKey(m.character.name))) continue;
+        for (const carried of carriedToward(reading, m.character, present)) add(carried.who);
+      }
+    } else {
+      const self = findCharacter(deps.store.db, scope.user, chats, agent.plays!);
+      if (self === null) return [];
+      for (const carried of carriedToward(reading, self, present)) add(carried.who);
+    }
+    return out;
+  });
+  if (names.length === 0) return { count: 0, names: [] };
 
+  // Check whether `turn` itself lies in an open scene before walking `earlier` turns.
+  const atTurn = await deps.scenes({ user: scope.user, chat: scope.chat }, [turn], turn);
+  const current = atTurn.of.get(turn) ?? null;
+  if (current === null || atTurn.closed.has(current.id)) return { count: 0, names: [] };
+
+  const scenes = earlier.length === 0 ? atTurn : await deps.scenes({ user: scope.user, chat: scope.chat }, [...earlier, turn], turn);
   const sceneTurns = [...earlier.filter((t) => scenes.of.get(t)?.id === current.id), turn];
   if (deps.priorPieceInScene !== undefined) {
     if (await deps.priorPieceInScene({ user: scope.user, chat: scope.chat, turns: sceneTurns, agent })) {
@@ -629,36 +672,5 @@ async function sceneOpenedCarried(input: {
     return { count: 0, names: [] };
   }
 
-  const reading: OwnReading = {
-    store: deps.store,
-    user: scope.user,
-    chat: scope.chat,
-    chats,
-    turn,
-    job: agent.job ?? null,
-    record,
-    clock: castClock(deps.store, scope.user, scope.chat, turn),
-  };
-  const names: string[] = [];
-  const seen = new Set<string>();
-  const add = (who: string): void => {
-    const k = nameKey(who);
-    if (!seen.has(k)) {
-      seen.add(k);
-      names.push(who);
-    }
-  };
-  if (playsGroup(agent)) {
-    const presentKeys = new Set(present.map(nameKey));
-    const members = groupsOn(record, characters).get(groupKey(agent.plays))?.members ?? [];
-    for (const m of members) {
-      if (!presentKeys.has(nameKey(m.character.name))) continue;
-      for (const carried of carriedToward(reading, m.character, present)) add(carried.who);
-    }
-  } else {
-    const self = findCharacter(deps.store.db, scope.user, chats, agent.plays);
-    if (self === null) return { count: 0, names: [] };
-    for (const carried of carriedToward(reading, self, present)) add(carried.who);
-  }
-  return names.length > 0 ? { count: 1, names } : { count: 0, names: [] };
+  return { count: 1, names };
 }
