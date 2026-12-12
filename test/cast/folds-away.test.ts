@@ -16,7 +16,7 @@ import { hashJson } from "../../src/shared/hash";
 import type { FoldDone, FoldJob, StoreBrief } from "../../src/store/away";
 import { foldAway } from "../../src/store/away-thread";
 import { STORY_STORE_AREA } from "../../src/story";
-import { scenesOf, type SceneRef, type Stage, stagesAt } from "../../src/turn/stage";
+import { namedStretches, scenesOf, type SceneRef, type Stage, stagesAt } from "../../src/turn/stage";
 import { inventedWorld } from "../store/fixtures";
 import { CHAT, openBench, USER } from "./rig";
 
@@ -114,4 +114,92 @@ test("the stage and the scene of a backlog longer than the states a chat holds a
   expect(stages).toEqual(stagesAt(store, USER, CHAT, turns));
   expect(scenes).toEqual(scenesOf(store, USER, CHAT, turns));
   store.close();
+});
+
+test("cast_query, self_read, look, recall, and ranges (namedStretches) fold >600-change history off-thread with 0 guardLong warnings", async () => {
+  const file = join(folder, "cast-tools-offthread.db");
+  const away = threadOn(file);
+  const said: string[] = [];
+  const world = inventedWorld();
+  const b = await openBench({}, world, {
+    file,
+    store: { away, workerFoldAt: 500, snapshotEvery: 10_000, turnStatesKept: 0, log: (message) => said.push(message) },
+  });
+  await b.t.writes.run(() => b.t.s.putWorld(hashJson(world), world));
+
+  try {
+    const first = await b.t.begin();
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal", person: "bram" }] }, first.id);
+    await b.call("perceive", { perceptions: [{ who: "Bram", reach: "whole", content: "Rain drums on the copper eaves." }] }, first.id);
+    await b.call(
+      "remember",
+      { memories: [{ text: "Rain on the copper eaves kept me awake.", gist: "Rain kept me awake.", weight: 2 }] },
+      first.id,
+      { id: "bram-1", definition: "character", plays: "Bram" },
+    );
+    await b.t.tie(first);
+
+    // Record >600 changes along the chat path so any cold fold exceeds `workerFoldAt = 500`.
+    for (let i = 0; i < 13; i++) {
+      const turn = await b.t.begin();
+      await b.t.writes.run(() =>
+        b.t.s.addChanges(
+          turn.id,
+          Array.from({ length: 50 }, () => ({ lane: "engine" as const, op: "clock", value: { type: "clock", minutes: 1, cause: "tick" } })),
+        ),
+      );
+      await b.t.tie(turn);
+    }
+
+    const head = await b.t.begin();
+    const bramAgent = { id: "bram-1", definition: "character", plays: "Bram" };
+
+    // 1. cast_query
+    b.t.store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const q = await b.call("cast_query", { who: "Bram" }, head.id);
+    expect(q.error).toBeFalsy();
+    expect(away.jobs.length).toBeGreaterThan(0);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    // 2. self_read
+    b.t.store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const sr = await b.call("self_read", {}, head.id, bramAgent);
+    expect(sr.error).toBeFalsy();
+    expect(away.jobs.length).toBeGreaterThan(0);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    // 3. look
+    b.t.store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const lk = await b.call("look", {}, head.id, bramAgent);
+    expect(lk.error).toBeFalsy();
+    expect(away.jobs.length).toBeGreaterThan(0);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    // 4. recall
+    b.t.store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const rc = await b.call("recall", { cue: "copper" }, head.id, bramAgent);
+    expect(rc.error).toBeFalsy();
+    expect(away.jobs.length).toBeGreaterThan(0);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    // 5. ranges (`store.afar(() => namedStretches(...))`, matching `src/turn/area.ts`)
+    b.t.store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const stretches = await b.t.store.afar(() => namedStretches(b.t.store, USER, CHAT, head.id, null));
+    expect(typeof stretches).toBe("object");
+    expect(away.jobs.length).toBeGreaterThan(0);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+  } finally {
+    await b.t.writes.close();
+    b.t.store.close();
+  }
 });

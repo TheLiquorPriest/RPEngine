@@ -618,27 +618,82 @@ const MAX_READER_SOURCE_NAME = 80;
 
 /** Maximum number of parked reader sources cached across Pi Durable park/wake cycles. */
 const MAX_READER_SOURCE_CACHE = 256;
+/** Maximum total UTF-8 bytes held across all parked reader sources (16 MB). */
+const READER_SOURCE_MAX_BYTES = 16 * 1024 * 1024;
+/** Maximum UTF-8 bytes for a single parked reader source (4 MB); larger payloads are not cached. */
+const READER_SOURCE_SINGLE_MAX_BYTES = 4 * 1024 * 1024;
+/** Time-to-live for a parked reader source before automatic eviction (5 minutes). */
+const READER_SOURCE_TTL_MS = 5 * 60_000;
+
+export const READER_SOURCE_LIMITS = {
+  maxEntries: MAX_READER_SOURCE_CACHE,
+  maxBytes: READER_SOURCE_MAX_BYTES,
+  singleMaxBytes: READER_SOURCE_SINGLE_MAX_BYTES,
+  ttlMs: READER_SOURCE_TTL_MS,
+} as const;
 
 interface CachedReaderSource {
   sourceName: string;
   text: string;
+  bytes: number;
   at: number;
 }
 
 /**
  * Memoizes pre-reader tool output across Pi Durable park/wake cycles for the same `(run, callId)`
  * so re-entering `hostTool.run` after a parked `ctx.reader` wakes does not re-execute `spec.run`.
- * Bounded oldest-first to `MAX_READER_SOURCE_CACHE` entries so parked-then-aborted runs never leak.
+ * Bounded oldest-first by entry count (`256`), total bytes (`16 MB`), single-entry size (`4 MB`),
+ * and TTL (`5 min`) so parked-then-aborted runs never accumulate unbounded memory.
  */
 const READER_SOURCE_CACHE = new Map<string, CachedReaderSource>();
+let readerSourceBytes = 0;
 
-function rememberReaderSource(key: string, entry: CachedReaderSource): void {
+function deleteReaderSource(key: string): void {
+  const existing = READER_SOURCE_CACHE.get(key);
+  if (existing === undefined) return;
   READER_SOURCE_CACHE.delete(key);
-  READER_SOURCE_CACHE.set(key, entry);
-  for (const oldest of READER_SOURCE_CACHE.keys()) {
-    if (READER_SOURCE_CACHE.size <= MAX_READER_SOURCE_CACHE) break;
-    READER_SOURCE_CACHE.delete(oldest);
+  readerSourceBytes = Math.max(0, readerSourceBytes - existing.bytes);
+}
+
+function pruneExpiredReaderSources(now: number): void {
+  for (const [key, entry] of READER_SOURCE_CACHE) {
+    if (now - entry.at > READER_SOURCE_TTL_MS) deleteReaderSource(key);
   }
+}
+
+function readReaderSource(key: string, now = Date.now()): CachedReaderSource | undefined {
+  const entry = READER_SOURCE_CACHE.get(key);
+  if (entry === undefined) return undefined;
+  if (now - entry.at > READER_SOURCE_TTL_MS) {
+    deleteReaderSource(key);
+    return undefined;
+  }
+  return entry;
+}
+
+function rememberReaderSource(key: string, sourceName: string, text: string, now = Date.now()): void {
+  pruneExpiredReaderSources(now);
+  deleteReaderSource(key);
+  const bytes = Buffer.byteLength(text, "utf8") + Buffer.byteLength(sourceName, "utf8");
+  if (bytes > READER_SOURCE_SINGLE_MAX_BYTES) return;
+  READER_SOURCE_CACHE.set(key, { sourceName, text, bytes, at: now });
+  readerSourceBytes += bytes;
+  for (const oldest of READER_SOURCE_CACHE.keys()) {
+    if (READER_SOURCE_CACHE.size <= MAX_READER_SOURCE_CACHE && readerSourceBytes <= READER_SOURCE_MAX_BYTES) break;
+    deleteReaderSource(oldest);
+  }
+}
+
+/** @internal Inspects current parked reader source cache usage (for tests and diagnostics). */
+export function readerSourceCacheStats(now = Date.now()): { entries: number; bytes: number } {
+  pruneExpiredReaderSources(now);
+  return { entries: READER_SOURCE_CACHE.size, bytes: readerSourceBytes };
+}
+
+/** @internal Clears all parked reader sources (for tests). */
+export function clearReaderSourceCache(): void {
+  READER_SOURCE_CACHE.clear();
+  readerSourceBytes = 0;
 }
 
 function isParkedResult(result: ToolResult): boolean {
@@ -716,19 +771,19 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
       try {
         const readerCacheKey = asks !== undefined && ctx.callId !== "" ? `${ctx.run ?? ""}\0${ctx.callId}` : null;
-        const cachedSource = readerCacheKey !== null ? READER_SOURCE_CACHE.get(readerCacheKey) : undefined;
+        const cachedSource = readerCacheKey !== null ? readReaderSource(readerCacheKey) : undefined;
         if (asks !== undefined && cachedSource !== undefined) {
           if (ctx.reader === undefined) {
-            READER_SOURCE_CACHE.delete(readerCacheKey!);
+            deleteReaderSource(readerCacheKey!);
             return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
           }
           try {
             const answered = await ctx.reader(asks, [{ name: cachedSource.sourceName, text: cachedSource.text }]);
             if (isParkedResult(answered)) return answered;
-            READER_SOURCE_CACHE.delete(readerCacheKey!);
+            deleteReaderSource(readerCacheKey!);
             return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
           } catch (error) {
-            READER_SOURCE_CACHE.delete(readerCacheKey!);
+            deleteReaderSource(readerCacheKey!);
             if (ctx.signal.aborted) throw error;
             return faultAnswer(lines, spec.name, error, area.failed, ctx.scope.turn ?? "");
           }
@@ -748,14 +803,14 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
           if (ctx.reader === undefined) return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
           const sourceName = readerSourceName(spec.name, rest);
           const text = answerText(whole);
-          if (readerCacheKey !== null) rememberReaderSource(readerCacheKey, { sourceName, text, at: Date.now() });
+          if (readerCacheKey !== null) rememberReaderSource(readerCacheKey, sourceName, text);
           try {
             const answered = await ctx.reader(asks, [{ name: sourceName, text }]);
             if (isParkedResult(answered)) return answered;
-            if (readerCacheKey !== null) READER_SOURCE_CACHE.delete(readerCacheKey);
+            if (readerCacheKey !== null) deleteReaderSource(readerCacheKey);
             return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
           } catch (error) {
-            if (readerCacheKey !== null) READER_SOURCE_CACHE.delete(readerCacheKey);
+            if (readerCacheKey !== null) deleteReaderSource(readerCacheKey);
             if (ctx.signal.aborted) throw error;
             return faultAnswer(lines, spec.name, error, area.failed, ctx.scope.turn ?? "");
           }

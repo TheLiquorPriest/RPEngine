@@ -278,7 +278,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         // The messages RPE hid in Lumiverse and holds as its own, from its record (plan 3.2.1 item 11).
         rpeHidden: async (chat) => made().hide.rpeHidden(owner(), chat),
         storyFrom: async (chat) => (await chatSettings(chat)).storyFrom,
-        ranges: async (chat, turn) => namedStretches(made().store, owner(), chat, turn, made().prompts.keptAt(owner(), chat, turn)),
+        ranges: async (chat, turn) => await made().store.afar(() => namedStretches(made().store, owner(), chat, turn, made().prompts.keptAt(owner(), chat, turn))),
         summarized: async (chat) => made().prompts.summarized(owner(), chat),
         // `chat_search` by meaning: the chat's messages in the index of vectors (`src/search/meaning.ts`), on his embedding connection.
         meaning: (chat, text, limit, docs) => made().meaning.nearest(owner(), chat, "chat", text, limit, docs),

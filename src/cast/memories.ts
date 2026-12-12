@@ -21,7 +21,7 @@ import { textOf } from "../iface/texts";
 import { PROVENANCE_PROPERTIES, type Provenance, type Stamp } from "../iface/source";
 import { isRecord } from "../shared/json";
 import { sessionDisplayName } from "../shared/session-name";
-import { type CastCall, type CastClock, type CastSettings, type CastToolSpec, datedAt, findCastOverwrites, readingOr, reportCastOverwrites } from "./kit";
+import { type CastCall, type CastClock, type CastSettings, type CastToolSpec, datedAt, findCastOverwrites, readingOrOffThread, reportCastOverwrites } from "./kit";
 import { dimmedOf, memoriesNow, type MemoryNow, strongestFirst, touches, weightOf } from "./memory";
 import { type CastItem, type CastWrite, dreamItemId, writeCast } from "./record";
 import { MINDS_FILE } from "./carried";
@@ -61,8 +61,8 @@ const DREAM_READS: Reads = { reads: ["keep", "fade", "connect", "who", ...PROVEN
 const CONNECTION_READS: Reads = { reads: ["memories", ...MEMORY_FIELDS, ...PROVENANCE_READS], needs: ["memories", "text", "gist"], newNeeds: [] };
 
 /** Each memory named, as it stands after the call; one the call wrote (`named`: by id, its write) with the source its write was recorded with. */
-function after(call: CastCall, reply: Reply, self: Self, named: ReadonlyMap<string, { stamp?: Stamp } | undefined>): JsonObject[] | null {
-  const reading = readingOr(call, reply);
+async function after(call: CastCall, reply: Reply, self: Self, named: ReadonlyMap<string, { stamp?: Stamp } | undefined>): Promise<JsonObject[] | null> {
+  const reading = await readingOrOffThread(call, reply);
   if (reading === null) return null;
   const now = new Map(memoriesNow(reading.record, self.character.id, self.now, call.settings).map((m) => [m.item.id, m]));
   return [...named].flatMap(([id, write]) => {
@@ -111,7 +111,7 @@ async function recall(args: JsonObject, call: CastCall): Promise<Reply> {
   if (value.cue === undefined) needed(it, ["cue"]);
   if (it.fatal.length > 0) return refused(reply, [it], () => RECALL_READS);
   const cue = value.cue as string;
-  const self = selfOr(call, reply, args.who);
+  const self = await selfOr(call, reply, args.who);
   if (self === null) return reply;
   leftOut(reply, it, RECALL_READS.reads);
   const from = typeof value.skip === "number" ? value.skip : 0;
@@ -144,7 +144,7 @@ async function recall(args: JsonObject, call: CastCall): Promise<Reply> {
     );
     saidLeft(reply, call.settings, leaving);
   } else reply.line("recall_not_kept", { lane: CAST_LANE, top: value.top === true });
-  const shown = after(call, reply, self, new Map(back.map((m) => [m.item.id, undefined])));
+  const shown = await after(call, reply, self, new Map(back.map((m) => [m.item.id, undefined])));
   if (shown === null) return reply;
   reply.data({ cue, memories: shown });
   const rest = touched.length - from - back.length;
@@ -203,7 +203,7 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   // The carried files the call names as filed, at its top: a text or a list of texts. A call may do nothing but that.
   const naming = listOf(args.filed).filter((said) => !(typeof said === "string" && said.trim() === ""));
   if (!Array.isArray(list) || (list.length === 0 && naming.length === 0)) return reply.line("no_memories_sent", {}).fail();
-  const self = selfOr(call, reply, args.who);
+  const self = await selfOr(call, reply, args.who);
   if (self === null) return reply;
   const items: ItemRead[] = [];
   const writes: CastWrite[] = [];
@@ -351,7 +351,7 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
       });
     }
   }
-  const shown = after(call, reply, self, new Map(written.map((r, i) => [r.item, writes[i]])));
+  const shown = await after(call, reply, self, new Map(written.map((r, i) => [r.item, writes[i]])));
   if (shown === null) return reply;
   return reply.data({ memories: shown }).receipt({ memories: written.flatMap((r, i) => (numbered.has(i) ? [{ n: numbered.get(i) ?? 0, id: r.item }] : [])) });
 }
@@ -384,7 +384,7 @@ async function reflect(args: JsonObject, call: CastCall): Promise<Reply> {
   readOwnSource(call, it, args);
   needed(it, REFLECT_READS.needs.filter((f) => value[f] === undefined));
   if (it.fatal.length > 0) return refused(reply, [it], () => REFLECT_READS);
-  const self = selfOr(call, reply, group ? args.who : undefined);
+  const self = await selfOr(call, reply, group ? args.who : undefined);
   if (self === null) return reply;
   const { from: named, growth, top, ...fields } = value;
   const from = ownIds(self, it, "memory", "from", named, true);
@@ -403,7 +403,7 @@ async function reflect(args: JsonObject, call: CastCall): Promise<Reply> {
   saidLeft(reply, call.settings, leaving);
   leftOut(reply, it, REFLECT_READS.reads);
   sourceLines(reply, [it], call.agent.definition);
-  const shown = after(call, reply, self, new Map([[written.id, stampOn(it.prov)]]));
+  const shown = await after(call, reply, self, new Map([[written.id, stampOn(it.prov)]]));
   if (shown === null) return reply;
   const proposed: JsonObject = written.growth !== null ? { proposed_growth: written.growth } : {};
   return reply.data({ realization: shown[0] ?? null, ...proposed }).receipt({}, { realization: written.id, ...proposed });
@@ -450,7 +450,7 @@ async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
   }
   const readsOf = (op: string): Reads => (op === "dream" ? DREAM_READS : CONNECTION_READS);
   if (items.some((x) => x.fatal.length > 0)) return refused(reply, items, readsOf);
-  const self = selfOr(call, reply, args.who);
+  const self = await selfOr(call, reply, args.who);
   if (self === null) return reply;
   const keep = new Set(ownIds(self, it, "memory", "keep", value.keep, false));
   const fade = new Set(ownIds(self, it, "memory", "fade", value.fade, false));
@@ -501,7 +501,7 @@ async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
   // The dream names where it comes from only when it wrote something of its own: what it settled, dimmed or raised.
   sourceLines(reply, dreamWrites > 0 ? items : items.filter((x) => x !== it), call.agent.definition);
   const made = rows.filter((r) => !byId.has(r.item)).map((r) => r.item);
-  const shown = after(call, reply, self, new Map([...rows.filter((r) => byId.has(r.item)), ...rows.filter((r) => !byId.has(r.item))].map((r) => [r.item, writes[rows.indexOf(r)]])));
+  const shown = await after(call, reply, self, new Map([...rows.filter((r) => byId.has(r.item)), ...rows.filter((r) => !byId.has(r.item))].map((r) => [r.item, writes[rows.indexOf(r)]])));
   if (shown === null) return reply;
   const settled = writes.filter((w) => w.value.settled !== undefined).map((w) => w.item);
   // A receipt keeps the ids the dream made longest, then those it raised and dimmed, then all it settled.

@@ -167,7 +167,7 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
 
   // The character the calling agent plays, and no other: an agent that plays nobody is told so, and one asked of anyone else is told why
   // not; an ensemble's agent reads the member `who` names, and is told the members' names where it names none of them.
-  const self = selfOr(call, reply, args.who);
+  const self = await selfOr(call, reply, args.who);
   if (self === null) return reply;
   topLeft(call, reply, args, Object.keys(READ_PROPERTIES).filter((key) => key !== "who"));
   const { db } = call.deps.store;

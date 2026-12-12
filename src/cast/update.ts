@@ -36,7 +36,7 @@ import type { Lane } from "../store";
 import { nearestOf } from "../iface/reading";
 import { PROVENANCE_PROPERTIES, type Provenance, provenanceData } from "../iface/source";
 import { type Beat, beatsAt, resolveBeats } from "./beats";
-import { baseView, type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, growthOver, itemView, nearIds, nearOf, type NearSettings, readingOr, reportCastOverwrites, sourceView, whoView } from "./kit";
+import { baseView, type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, growthOver, itemView, nearIds, nearOf, type NearSettings, readingOrOffThread, reportCastOverwrites, sourceView, whoView } from "./kit";
 import { LORE_STAMP, PROVENANCE_READS, readSource, shownReads, sourceLines, stampOn } from "./source";
 import {
   addCharacter,
@@ -759,11 +759,11 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   if (call.right === "own" && call.agent.plays === undefined) return reply.line("plays_none", { tool: call.tool }).fail();
   const list = args.operations;
   if (!Array.isArray(list) || list.length === 0) return reply.line("no_operations", {}).fail();
-  const cast = readingOr(call, reply);
+  const cast = await readingOrOffThread(call, reply);
   if (cast === null) return reply;
   const { store, writes } = call.deps;
   const scope = { user: call.scope.user, chat: call.scope.chat };
-  const preState = castPreState(call);
+  const preState = await store.afar(() => castPreState(call));
   const preChars = charactersOf(store.db, scope.user, cast.chats);
 
   const nearOnlyIdx = new Set<number>();
@@ -872,7 +872,7 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   for (const [key, name] of fresh) if (!castHere.has(`new:${key}`)) reply.line("added", { who: name });
 
   // How each part now stands, read again as the turn sees it.
-  const after = readingOr(call, reply);
+  const after = await readingOrOffThread(call, reply);
   if (after === null) return reply;
   await reportCastOverwrites(call, reply, castOverwrites);
   const operations: JsonObject[] = [];

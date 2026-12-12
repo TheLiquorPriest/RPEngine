@@ -11,7 +11,7 @@ import type { Reply } from "../iface/kit";
 import { textOf } from "../iface/texts";
 import { groupKey } from "../shared/cast-group";
 import { groupsOn, memberNamed, playsGroup } from "./ensemble";
-import { type CastCall, type CastReading, nearIds, nearOf, type NearSettings, readingOr } from "./kit";
+import { type CastCall, type CastReading, nearIds, nearOf, type NearSettings, readingOrOffThread } from "./kit";
 import { type CastWriter, type Character, charactersOf, findCharacter, MIND_KINDS } from "./record";
 import { isUnread, type ItemRead, type Kind, readArg, type Unread } from "./update";
 
@@ -61,8 +61,8 @@ export function ownCastTarget(call: CastCall, cast: CastReading, asked: string):
  * ensemble's agent acts for the member of its group `who` names, by id or name, among the characters whose casting names that group at
  * the call's reading: without `who`, or naming anyone else, it is answered with the members' names.
  */
-export function selfOr(call: CastCall, reply: Reply, who?: JsonValue): Self | null {
-  const reading = readingOr(call, reply);
+export async function selfOr(call: CastCall, reply: Reply, who?: JsonValue): Promise<Self | null> {
+  const reading = await readingOrOffThread(call, reply);
   if (reading === null) return null;
   const plays = call.agent.plays;
   if (plays === undefined) {

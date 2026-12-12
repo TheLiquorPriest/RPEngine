@@ -21,7 +21,7 @@ import { applyChecked, type FoldEnv, type Item, type Outcome } from "../store/fo
 import type { TrialAgentRef, TrialCallRecord, TrialDraw, TrialRow } from "../store/trials";
 import type { ChangeInput, ChangeRow, StoreState } from "../store/types";
 import { attempt, type Asked, readCall, readOperation, refusal } from "./apply";
-import { readingOr, unreadable } from "./fixed";
+import { readingOrOffThread, unreadable } from "./fixed";
 import { type Call, Reply, TEXT, type ToolSpec, YES_NO } from "./kit";
 import { type Unread, WRITE_OPS_BY_NAME } from "./ops";
 import { prepareStage } from "./ops-stage";
@@ -187,7 +187,7 @@ export async function runInTrial(
   if (call.trial === true) {
     // Dry run: answer what would happen against the turn's current staged state and keep nothing.
     const first = call.reply();
-    const base = readingOr({ ...call, trial: undefined, wakingWindow: undefined }, first);
+    const base = await readingOrOffThread({ ...call, trial: undefined, wakingWindow: undefined }, first);
     if (base === null) return first;
     await prepareBases(call, asked);
     const beatHours = await prepareStage(call, asked);
@@ -212,7 +212,7 @@ export async function runInTrial(
   // Named trial: must belong to the caller session and be open on this turn.
   const trialName = typeof call.trial === "string" ? call.trial.trim() : "";
   const first = call.reply();
-  const baseCheck = readingOr({ ...call, trial: undefined, wakingWindow: undefined }, first);
+  const baseCheck = await readingOrOffThread({ ...call, trial: undefined, wakingWindow: undefined }, first);
   if (baseCheck === null) return first;
   const turn = baseCheck.turn;
   if (turn === null) return call.reply().line("trial_none", { name: trialName, trials: "" }).fail();
@@ -607,7 +607,7 @@ export const TRIAL: ToolSpec = {
     const actions = [openName !== undefined, keepName !== undefined, dropName !== undefined, listFlag].filter(Boolean).length;
     if (actions !== 1) return reply.line("needs_one_field", { fields: ["open", "keep", "drop", "list"] }).fail();
 
-    const stagedReading = readingOr({ ...call, trial: undefined, wakingWindow: undefined }, reply);
+    const stagedReading = await readingOrOffThread({ ...call, trial: undefined, wakingWindow: undefined }, reply);
     if (stagedReading === null) return reply;
     const turn = stagedReading.turn;
     if (turn === null) return reply.line("no_turn", { id: call.scope.turn ?? "", exist: "" }).fail();

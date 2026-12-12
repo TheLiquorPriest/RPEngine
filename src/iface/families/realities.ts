@@ -13,7 +13,7 @@ import { kindsNotDefined, travel as travelAct } from "../../engine/realities";
 import { isGone } from "../../engine/scope";
 import { inCommon, type RealityListed, selfIn } from "../../store/realities";
 import { type ChangeRow, FIRST_REALITY, STORE_OPS } from "../../store/types";
-import { readingOr, unreadable } from "../fixed";
+import { readingOrOffThread, unreadable } from "../fixed";
 import { type Call, OBJECT, type Reply, TEXT, TEXTS, type ToolSpec, YES_NO } from "../kit";
 import { find, isUnread, missed, missedData, named, textArg, type OpContext, type Unread } from "../ops";
 import { clockText } from "../ops-time";
@@ -148,7 +148,7 @@ const realityOpen: ToolSpec = {
     if (name === undefined) return reply.line("needs_field", { field: "name" }).fail();
     const prov = provenanceOf(args, call.agent);
     if ("field" in prov) return reply.line("unreadable", { field: prov.field, value: JSON.stringify(prov.value), choices: textOf(prov.choices) }).fail();
-    const r = readingOr(call, reply);
+    const r = await readingOrOffThread(call, reply);
     if (r === null) return reply;
     const opening = await openingOf(call, r, args, name);
     if ("line" in opening) {
@@ -192,7 +192,7 @@ const realityLink: ToolSpec = {
     if (worldSaid === undefined) return reply.line("needs_field", { field: "world" }).fail();
     const prov = provenanceOf(args, call.agent);
     if ("field" in prov) return reply.line("unreadable", { field: prov.field, value: JSON.stringify(prov.value), choices: textOf(prov.choices) }).fail();
-    const r = readingOr(call, reply);
+    const r = await readingOrOffThread(call, reply);
     if (r === null) return reply;
     const listed = reached(r, call).find((x) => x.id === r.reality) as RealityListed;
     const reality = realityText(listed);

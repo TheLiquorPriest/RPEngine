@@ -14,7 +14,7 @@ import { textOf } from "../iface/texts";
 import { isRecord } from "../shared/json";
 import { IMPORTED_KIND } from "./carried";
 import { askOf, knownOf, minds, secretsShown, whoKnows } from "./knowledge";
-import { baseView, type CastCall, type CastReading, CAST_START_DEFAULTS, type CastToolSpec, growthOver, itemView, nearOf, readingOr, sourceView, whoView } from "./kit";
+import { baseView, type CastCall, type CastReading, CAST_START_DEFAULTS, type CastToolSpec, growthOver, itemView, nearOf, readingOrOffThread, sourceView, whoView } from "./kit";
 import { perceptionView } from "./perceive";
 import { baseHistory, baseOf, bindingsOf, type CastItem, type CastRecord, castingInForce, castingItemId, castOn, type Character, charactersOf, findCharacter, nameKey, type RowPart } from "./record";
 import { listOf } from "./self";
@@ -288,7 +288,7 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   if (knownAbout !== undefined && playing) return reply.line("known_about_person", { tool: call.tool }).fail();
   if (playing && part === "notes") return reply.line("notes_kept", { tool: call.tool }).fail();
 
-  const reading = readingOr(call, reply);
+  const reading = await readingOrOffThread(call, reply);
   if (reading === null) return reply;
 
   // `known_about`: what each named person has said and learned of one matter across memories, knowledge, and perceptions.

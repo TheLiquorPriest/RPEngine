@@ -28,7 +28,7 @@ import { prepareStage, STAGE_OP } from "./ops-stage";
 import { THING_OPS } from "./ops-things";
 import { TIME_OPS } from "./ops-time";
 import { VALUE_OPS } from "./ops-values";
-import { readingOr, unreadable } from "./fixed";
+import { readingOr, readingOrOffThread, unreadable } from "./fixed";
 import { nearestOf, type Reading } from "./reading";
 import { emitImprovisedLine, PROVENANCE_PROPERTIES, type Provenance, provenanceOf } from "./source";
 import { type Fields, textOf } from "./texts";
@@ -562,7 +562,7 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   // Pure look-before-making call (`near: true`): writes nothing, declares no lanes, searches all four sources (`4.01-means.md` §4.2, task 4.66 (a)).
   if (nearOps.length > 0 && writeOps.length === 0) {
     const reply = call.reply();
-    const base = readingOr(call, reply);
+    const base = await readingOrOffThread(call, reply);
     if (base === null) return reply;
     const operations: JsonObject[] = [];
     for (const a of nearOps) {
@@ -584,7 +584,7 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   // Non-trial writes always target the turn's staged state (never implicitly a table's trial via `wakingWindow`).
   let stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
   const first = stagedCall.reply();
-  const base = readingOr(stagedCall, first);
+  const base = await readingOrOffThread(stagedCall, first);
   if (base === null) return first;
   // (S17Story, places) The entries bound to a place a call writes a base of, as Lumiverse holds them now: what the base is drawn against.
   await prepareBases(stagedCall, writeOps);
@@ -735,7 +735,7 @@ async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLa
   if (asked === null) return [];
   const writing = asked.filter((a) => !isWorldNearLook(a.def.name, a.args));
   if (writing.length === 0) return [];
-  const base = readingOr(stagedCall, first);
+  const base = await readingOrOffThread(stagedCall, first);
   if (base === null) return [];
   await prepareBases(stagedCall, writing);
   const beatHours = await prepareStage(stagedCall, writing);

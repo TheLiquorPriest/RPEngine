@@ -35,7 +35,7 @@ import { ALIVE, type FieldDef, formatMoney, formatTemperature, lifeStateOf } fro
 import { clockRecorded } from "../store/blank";
 import type { StoreState } from "../store/types";
 import { groupsOn, memberNamed, playsGroup } from "./ensemble";
-import { type CastCall, type CastToolSpec, readingOr } from "./kit";
+import { type CastCall, type CastToolSpec, readingOrOffThread } from "./kit";
 import { type Character, charactersOf, findCharacter, nameKey } from "./record";
 import { personOfCharacter } from "./secrets";
 import { topLeft } from "./self";
@@ -215,8 +215,8 @@ function directContainer(state: Readonly<WorldState>, id: EntityId): EntityId | 
 }
 
 /** Resolves the caller's character for `look` (single character via `plays`, or ensemble member via `who` with `look_who`). */
-function callerCharacter(call: CastCall, reply: Reply, who: JsonValue | undefined): { character: Character } | null {
-  const reading = readingOr(call, reply);
+async function callerCharacter(call: CastCall, reply: Reply, who: JsonValue | undefined): Promise<{ character: Character } | null> {
+  const reading = await readingOrOffThread(call, reply);
   if (reading === null) return null;
   const plays = call.agent.plays;
   if (plays === undefined) {
@@ -281,11 +281,11 @@ function findVisibleTarget(
 
 async function look(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
-  const resolved = callerCharacter(call, reply, args.who);
+  const resolved = await callerCharacter(call, reply, args.who);
   if (resolved === null) return reply;
   topLeft(call, reply, args, ["at"]);
 
-  const storeState = stateForLook(call);
+  const storeState = await call.deps.store.afar(() => stateForLook(call));
   if (storeState === null) return reply.line("look_nowhere", {});
   const worldState = storeState.world;
   const doc = call.deps.store.env.worlds(worldState.revision);

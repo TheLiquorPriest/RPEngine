@@ -107,3 +107,35 @@ test("cold-start single-pass path handles empty extra, hidden, spindle_role syst
   expect(warm).toEqual(coldAfter);
   expect(warm?.[0]?.hidden).toBe(true);
 });
+
+test("warm path reuses cached LvStep instances across unrelated PRAGMA data_version bumps and still catches mutations", async () => {
+  const db = new StandInDb();
+  closing.push(() => db.close());
+  const base = rows();
+  // Include a large `extra` payload and revision > 1 so `revision` sits past overflow pages in SQLite.
+  base.messages = [
+    { id: "m1", chat_id: "chat-a", index_in_chat: 0, is_user: 1, name: "Me", content: "Hello.", swipes: json(["Hello."]), extra: json({ pad: "x".repeat(32_000) }), revision: 3 },
+    { id: "m2", chat_id: "chat-a", index_in_chat: 1, is_user: 0, name: "Mara", content: "Hi there.", swipes: json(["Hi there.", "Alt."]), swipe_id: 1, extra: json({ pad: "y".repeat(32_000) }), revision: 4 },
+  ];
+  db.write(base);
+
+  const reader = createDbReader({ path: db.path, user: USER, sleep: async () => undefined, log: () => undefined });
+  closing.push(() => reader.close());
+  const first = await reader.path("chat-a");
+  expect(first?.map((s) => s.revision)).toEqual([3, 4]);
+
+  // Bump PRAGMA data_version via an unrelated table write (settings).
+  db.run("INSERT INTO settings (key, value, user_id) VALUES ('unrelated', '1', ?)", USER);
+  const afterUnrelated = await reader.path("chat-a");
+  expect(afterUnrelated).toEqual(first);
+  // Warm fast path reuses the exact cached LvStep objects without rebuilding.
+  expect(afterUnrelated?.[0]).toBe(first?.[0]);
+  expect(afterUnrelated?.[1]).toBe(first?.[1]);
+
+  // Editing content + revision on m2 reloads m2 (including its new revision) while keeping m1's cached step.
+  db.run("UPDATE messages SET content = ?, swipes = ?, revision = 5 WHERE id = 'm2'", "Updated.", json(["Hi there.", "Updated."]));
+  const afterEdit = await reader.path("chat-a");
+  expect(afterEdit?.[0]).toEqual(first?.[0]);
+  expect(afterEdit?.[1]?.revision).toBe(5);
+  expect(afterEdit?.[1]?.shown.hash).not.toBe(first?.[1]?.shown.hash);
+});
