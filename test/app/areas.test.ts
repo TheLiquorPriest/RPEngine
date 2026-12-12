@@ -17,6 +17,7 @@ import { compose } from "../../src/app/compose";
 import { UPDATE_SETTINGS } from "../../src/app/update";
 import { SERVER_SETTINGS } from "../../src/app/config";
 import { PAGE_SETTINGS } from "../../src/app/page-settings";
+import { MCP_SERVER_SETTINGS } from "../../src/app/mcp-settings";
 import { CAST_SETTINGS } from "../../src/cast";
 import { COMPANY_SETTINGS } from "../../src/company/settings";
 import { IFACE_SETTINGS } from "../../src/iface";
@@ -42,7 +43,7 @@ const COMPOSE = join(SRC, "app/compose.ts");
 
 /** Each area of RPE by name: the file that registers it, and the settings its file lists. */
 const OWN: Readonly<Record<string, { file: string; settings: readonly Setting[] }>> = {
-  app: { file: "app/area.ts", settings: [...UPDATE_SETTINGS, ...SERVER_SETTINGS, ...PAGE_SETTINGS] },
+  app: { file: "app/area.ts", settings: [...UPDATE_SETTINGS, ...SERVER_SETTINGS, ...PAGE_SETTINGS, ...MCP_SERVER_SETTINGS] },
   store: { file: "store/area.ts", settings: STORE_SETTINGS },
   lore: { file: "lore/area.ts", settings: LORE_SETTINGS },
   iface: { file: "iface/area.ts", settings: IFACE_SETTINGS },
@@ -102,8 +103,8 @@ describe("each area registers from a file of its own", () => {
     };
     const app = await bed.open({ areas: composition.areas.map(noting) });
 
-    // Every area is one of RPE's own, and each is registered from its own folder's `area.ts`.
-    expect(composition.areas.map((a) => a.name).sort()).toEqual([...Object.keys(OWN), "history-lines"].sort());
+    // Every area is one of RPE's own, and each is registered from its own folder's `area.ts` (plus the two inline startup hooks in compose.ts: `history-lines` and `carry`).
+    expect(composition.areas.map((a) => a.name).sort()).toEqual([...Object.keys(OWN), "history-lines", "carry"].sort());
     const compositionSource = readFileSync(COMPOSE, "utf8");
     for (const [name, { file }] of Object.entries(OWN)) {
       expect({ name, file, exists: existsSync(join(SRC, file)) }).toEqual({ name, file, exists: true });
@@ -121,7 +122,7 @@ describe("each area registers from a file of its own", () => {
     // The app's own area adds the Settings routes, over the whole registry, once every area is mounted, and when it mounts the backups list, the service's routes (how many turns and jobs run, an app file's arrival) and the sign-in's (the proof, the trade, the Lumiverse sign-in, the sign-out).
     expect({ name: "app", routes: (added.get("app") ?? []).sort() }).toEqual({
       name: "app",
-      routes: ["GET /api/v1/backups", "GET /api/v1/backups/next", "GET /api/v1/command/busy", "GET /api/v1/service", "GET /api/v1/service/log", "GET /api/v1/service/timings", "GET /api/v1/settings", "GET /api/v1/settings/profile/naming", "GET /api/v1/settings/values", "GET /api/v1/status/proof", "GET /api/v1/switches", "POST /api/v1/backups", "POST /api/v1/command/backup", "POST /api/v1/ext/arrived", "POST /api/v1/service/memory/free", "POST /api/v1/service/restart", "POST /api/v1/signin/end", "POST /api/v1/signin/lumiverse", "POST /api/v1/signin/session", "PUT /api/v1/settings", "PUT /api/v1/settings/many", "PUT /api/v1/settings/profile"],
+      routes: ["GET /api/v1/backups", "GET /api/v1/backups/next", "GET /api/v1/command/busy", "GET /api/v1/service", "GET /api/v1/service/log", "GET /api/v1/service/timings", "GET /api/v1/settings", "GET /api/v1/settings/profile/naming", "GET /api/v1/settings/values", "GET /api/v1/status/proof", "GET /api/v1/switches", "POST /api/v1/backups", "POST /api/v1/command/backup", "POST /api/v1/ext/arrived", "POST /api/v1/service/memory/free", "POST /api/v1/service/restart", "POST /api/v1/settings/carry", "POST /api/v1/signin/end", "POST /api/v1/signin/lumiverse", "POST /api/v1/signin/session", "PUT /api/v1/settings", "PUT /api/v1/settings/many", "PUT /api/v1/settings/profile"],
     });
     expect({ name: "store", routes: added.get("store") ?? [] }).toEqual({ name: "store", routes: [] });
     // The iface area adds the one route of a level's typed systems.

@@ -46,6 +46,8 @@ export const GLOBAL_CONFIG_FILE = "RPE-global.yml";
 export const SHIPPED_FOLDER = "defaults";
 /** The folder of the config's lock, which every writer of config.json takes. */
 export const CONFIG_LOCK_FOLDER = "config-lock";
+/** Set to "1" in the environment of the `serve` a check starts: its data folder is a scratch copy, so its start takes no copy of the database before its migrations. */
+export const CHECK_ENV = "RPE_CHECK";
 
 /** Where each thing RPE keeps is, under one data folder. */
 export interface DataPaths {

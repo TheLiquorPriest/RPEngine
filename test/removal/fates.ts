@@ -64,7 +64,7 @@ export const OLD_FILES = ["src/backend.ts", "src/frontend.ts", "src/spindle-augm
 export const TOOL_FOLDERS = ["scripts", "dev"] as const;
 
 /** The standalone application's own folders under `src/`, the homes made for what moves out of today's build among them. */
-export const NEW_ZONES = ["app", "adapter", "store", "iface", "cast", "story", "lore", "turn", "ui", "ext", "migrate", "tree", "build", "play", "worlds", "secrecy", "assistant", "company"] as const;
+export const NEW_ZONES = ["app", "adapter", "store", "iface", "cast", "story", "lore", "turn", "ui", "ext", "migrate", "tree", "build", "play", "worlds", "secrecy", "assistant", "company", "agents", "places", "quests", "search"] as const;
 
 /** A package of the rebuild, as the planners named them (`PlanSwap-8`, `PlanChatUI-B3`, `PlanTurnKinds-21`). */
 export const PACKAGE = /^Plan[A-Z][A-Za-z]*-[A-Z]?\d+$/;

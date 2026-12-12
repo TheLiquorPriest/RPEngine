@@ -1271,24 +1271,24 @@ test/shared/speed-presets.test.ts	removed	PlanSwap-10	settings	a test of a remov
 # file's, the fourth field, is the package that holds it. What the fence still lists of their imports
 # names the package that ends each.
 dev/preview/character-fixture.ts	kept	tools	PlanSwap-9	the character pickers' data, which test/frontend reads
-dev/preview/combat-fixture.ts	kept	tools	PlanSwap-7	a fixture of a kept view, read by mock-backend.ts
-dev/preview/fixtures.ts	kept	tools	PlanSwap-7	the preview of kept UI; PlanSwap-7 puts it on kept code
+dev/preview/combat-fixture.ts	removed	PlanSwap-7	ui	old preview fixture removed with mock-backend.ts
+dev/preview/fixtures.ts	removed	PlanSwap-7	ui	old preview fixture removed with main.ts
 dev/preview/harness-fixture.ts	removed	PlanSwap-7	gate	previews today's harness pages; imports LumiAH and the texts registry, and goes with its entry in main.ts
 dev/preview/index.html	kept	tools	PlanScenarios-2	the preview's fake Lumiverse page
 dev/preview/live-fixture.ts	removed	PlanSwap-9	ui	the old half of the preview: a fixture of a removed view
-dev/preview/main.ts	kept	tools	PlanSwap-7	the preview of kept UI; PlanSwap-7 puts it on kept code
-dev/preview/mock-backend.ts	kept	tools	PlanSwap-7	the preview of kept UI; PlanSwap-7 puts it on kept code
+dev/preview/main.ts	removed	PlanSwap-7	ui	old preview entry removed when preview moved to the new pages
+dev/preview/mock-backend.ts	removed	PlanSwap-7	ui	old preview mock backend removed when preview moved to the new pages
 dev/preview/mock-host.ts	kept	tools	PlanScenarios-2	the preview's fake Lumiverse page
 dev/preview/pickers.tsx	removed	PlanSwap-9	ui	the old half of the preview: a fixture of a removed view
-dev/preview/profile-fixture.ts	kept	tools	PlanSwap-7	a fixture of a kept view, read by mock-backend.ts
-dev/preview/routines-fixture.ts	kept	tools	PlanSwap-7	a fixture of a kept view, read by mock-backend.ts
+dev/preview/profile-fixture.ts	removed	PlanSwap-7	ui	old preview fixture removed with mock-backend.ts
+dev/preview/routines-fixture.ts	removed	PlanSwap-7	ui	old preview fixture removed with mock-backend.ts
 dev/preview/routines-player-fixture.ts	removed	PlanSwap-9	ui	the old half of the preview: a fixture of a removed view
 dev/preview/serve.ts	kept	tools	PlanPages-2	serves and types the preview
 dev/preview/story-fixture.ts	removed	PlanSwap-9	ui	the old half of the preview: a fixture of a removed view
 dev/preview/themes.ts	kept	tools	PlanScenarios-2	the preview's fake Lumiverse page
 dev/preview/tsconfig.json	kept	tools	PlanPages-2	serves and types the preview
 dev/preview/ui/drawer-main.ts	kept	tools	PlanPages-2	the new pages' preview
-dev/preview/ui/mock-build.ts	kept	tools	PlanPages-2	the new pages' preview
+dev/preview/ui/mock-build.ts	removed	PlanSwap-9	ui	Build's old single-route preview mock, removed when preview moved to the new pages
 dev/preview/ui/mock-migration.ts	kept	tools	PlanPages-2	the new pages' preview
 dev/preview/ui/mock-play.ts	kept	tools	PlanChatUI-P5	the Play page's preview routes
 dev/preview/ui/mock-records.ts	kept	tools	PlanPages-2	the new pages' preview
@@ -1485,3 +1485,48 @@ src/shared/lore-kinds.ts	kept	under
 src/shared/map-config.ts	kept	under
 src/shared/map-settings.ts	kept	under
 src/shared/page-voice.ts	kept	under
+scripts/perf/bigchat-load.ts	kept	tools	PlanSwap-14	measures large-chat store loading
+scripts/perf/fold-shape.ts	kept	tools	PlanSwap-14	measures fold shape timings
+scripts/perf/long-chat.ts	kept	tools	PlanSwap-14	measures long-chat performance
+scripts/perf/shape.ts	kept	tools	PlanSwap-14	shared perf measurement shapes
+scripts/perf/state-parts.ts	kept	tools	PlanSwap-14	measures state part timings
+scripts/perf/turn-parts-run.ts	kept	tools	PlanSwap-14	runs turn-parts performance benchmark
+scripts/perf/turn-parts.ts	kept	tools	PlanSwap-14	measures turn part timings
+scripts/release.sh	kept	tools	PlanApp-5	cuts, rehearses and publishes RPE builds
+src/engine/offered.ts	kept	engine
+src/engine/realities.ts	kept	engine
+src/engine/standing.ts	kept	engine
+src/frontend/build/modifier-cell.tsx	kept	builder
+src/frontend/read-apart.ts	kept	hud
+src/frontend/realities.tsx	kept	hud
+src/packs/d20/core/actions.ts	kept	packs
+src/packs/d20/core/functions.ts	kept	packs
+src/packs/d20/core/index.ts	kept	packs
+src/packs/d20/core/model.ts	kept	packs
+src/packs/d20/core/modifiers.ts	kept	packs
+src/packs/d20/core/odds.ts	kept	packs
+src/packs/d20/core/procedures.ts	kept	packs
+src/packs/d20/core/records.ts	kept	packs
+src/packs/d20/core/sheet.ts	kept	packs
+src/packs/d20/ui/index.ts	kept	packs
+src/packs/d20/ui/panel.tsx	kept	packs
+src/packs/starters/fantasy_town_rules.ts	kept	starters
+src/packs/starters/modern_slice_of_life_rules.ts	kept	starters
+src/packs/starters/mystery_manor_rules.ts	kept	starters
+src/packs/starters/rules.ts	kept	starters
+src/shared/backup-words.ts	kept	under
+src/shared/cast-group.ts	kept	under
+src/shared/d20.ts	kept	under
+src/shared/definition-file.ts	kept	under
+src/shared/external.ts	kept	under
+src/shared/improvise.ts	kept	under
+src/shared/job-apply.ts	kept	under
+src/shared/mcp-settings.ts	kept	under
+src/shared/moves.ts	kept	under
+src/shared/picture-failures.ts	kept	under
+src/shared/preparing.ts	kept	under
+src/shared/profiles/classic-revised.ts	kept	under
+src/shared/profiles/d20-common.ts	kept	under
+src/shared/session-name.ts	kept	under
+src/shared/tool-mark.ts	kept	under
+src/shared/usage-sum.ts	kept	under

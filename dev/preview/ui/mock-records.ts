@@ -46,7 +46,7 @@ const inChat = <T extends { chat: string }>(value: T, chat: string): T => ({ ...
 async function castAnswer(request: Request, chat: string, character: string | undefined, strike: boolean): Promise<Response> {
   if (character === undefined) return request.method === "GET" ? answer(200, { ...CAST, chat, characters: [inChat(record.character, chat), inChat(TOBIN, chat)] }) : refuse(405, "The cast's list takes GET.");
   const none = { items: [], total: 0, before: 0, after: 0 };
-  if (character === TOBIN.id && !strike) return answer(200, { ...structuredClone(ODILE_RECORD), chat, character: inChat(TOBIN, chat), sources: [], base: [], castings: [], mind: none, memories: none, knowledge: none, perceptions: none, files: none } satisfies CharacterReply);
+  if (character === TOBIN.id && !strike) return answer(200, { ...structuredClone(ODILE_RECORD), chat, character: inChat(TOBIN, chat), sources: [], base: [], castings: [], mind: none, memories: none, knowledge: { ...none, carried: [] }, perceptions: none, files: none } satisfies CharacterReply);
   if (character !== record.character.id) return refuse(404, `Chat ${chat} knows no character ${character}.`);
   if (!strike) return answer(200, { ...record, chat, character: inChat(record.character, chat) });
   const body = (await request.json().catch(() => null)) as CastStrikeAsk | null;

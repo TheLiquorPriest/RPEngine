@@ -47,7 +47,6 @@ import { observeCells, sightOf } from "./seen";
 import { forget, touchedAnyRelation, touchedAspect, touchedField, touchedRelation } from "./touched";
 import { visibilityOf } from "./visibility";
 import { carryDraft, chatDraftOf, NO_DRAFT } from "./world-draft";
-import { carrySpace } from "../packs/space/core/grid-play";
 import { clampLevels } from "./world-state";
 import { say } from "../shared/lines";
 
@@ -552,10 +551,11 @@ export function migrate(state: WorldState, body: Extract<MarkerBody, { kind: "mi
   const to = revisionDoc(env, body.to);
   // This chat's own changes to the world go with it to the new revision (`world-draft.ts`).
   if (chatDraftOf(state) !== NO_DRAFT) carryDraft(state, to);
-  if (body.merge) return [...applyUpgrade(state, planUpgrade(state, env, body.to), body.merge, env), ...carrySpace(state, to)];
+  const carrySpace = () => optionalService(env.types.context(to, state), "space.carry")?.(state, to) ?? [];
+  if (body.merge) return [...applyUpgrade(state, planUpgrade(state, env, body.to), body.merge, env), ...carrySpace()];
   const lag = definitionsLag(state);
   if (lag === null && body.to !== state.revision) setLag(state, state.revision);
   else if (lag === body.to) setLag(state, null);
   state.revision = body.to;
-  return carrySpace(state, to);
+  return carrySpace();
 }

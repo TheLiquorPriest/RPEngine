@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { isRecord } from "../../shared/json";
 import type { CliIO, CliOptions } from "../cli";
 import type { AppConfig, DataPaths } from "../config";
-import { DATABASE_FILE, FILES_FOLDER, SHIPPED_FOLDER } from "../config";
+import { CHECK_ENV, DATABASE_FILE, FILES_FOLDER, SHIPPED_FOLDER } from "../config";
 import { openDatabase } from "../database";
 import { migrate, Migrations } from "../migrations";
 import { APP_MIGRATIONS } from "../schema";
@@ -16,8 +16,7 @@ import { guardSwitches } from "../switches";
 import { STATUS_PATH } from "../app";
 import { portFree } from "./ports";
 
-/** Set to "1" in the environment of the `serve` a check starts: its data folder is a scratch copy, so its start takes no copy of the database before its migrations. */
-export const CHECK_ENV = "RPE_CHECK";
+export { CHECK_ENV };
 
 /** A copy of RPE's database made in `to`: where a running RPE has its log beside the file, copied whole under SQLite's locks. */
 async function copyDatabase(paths: DataPaths, to: string): Promise<void> {

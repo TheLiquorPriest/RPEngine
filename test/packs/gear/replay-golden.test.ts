@@ -3,13 +3,14 @@
 // Mystery Manor's search and take), each with the world revision it was played on, fold to the
 // state hashes that build left, in both folds and after every operation. The things model changes
 // only how an op is resolved, never how a recorded event folds. A state is hashed as that build kept
-// it: the tabletop rules' level (`d20`), a domain added since, which a world without it reads as off,
-// is left out.
+// it: fields added to folded state since (the `d20` realism level, `economy.outside_payers`, and
+// journal entries' `payer`) are left out.
 
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { isRecord, type JsonValue } from "../../../src/shared/json";
 import { hashJson } from "../../../src/shared/hash";
 import type { LedgerEvent, Rec } from "../../../src/shared/ledger";
 import type { WorldDoc } from "../../../src/shared/world";
@@ -37,10 +38,23 @@ interface Golden {
 
 const ledgers = JSON.parse(readFileSync(join(DIR, "ledgers.json"), "utf8")) as Record<string, Golden>;
 
-/** A state's hash as the recording build kept the state: without the tabletop rules' level, which it had no domain for. */
+/** A state's hash as the recording build kept the state: without fields added since (`d20`, `economy.outside_payers`, journal `payer`). */
 function recordedHash(state: Readonly<WorldState>): string {
   const { d20: _added, ...levels } = state.realism.levels;
-  return hashJson({ ...state, realism: { ...state.realism, levels } });
+  const econ = state.packs.economy;
+  if (!isRecord(econ)) return hashJson({ ...state, realism: { ...state.realism, levels } });
+  const { outside_payers: _payers, journal, ...econRest } = econ;
+  let cleanJournal: Record<string, JsonValue> | undefined;
+  if (isRecord(journal)) {
+    cleanJournal = Object.fromEntries(
+      Object.entries(journal).map(([acct, rows]) => [
+        acct,
+        Array.isArray(rows) ? rows.map((row) => (isRecord(row) ? Object.fromEntries(Object.entries(row).filter(([k]) => k !== "payer")) : row)) : rows,
+      ]),
+    );
+  }
+  const cleanEcon = { ...econRest, ...(cleanJournal ? { journal: cleanJournal } : {}) };
+  return hashJson({ ...state, realism: { ...state.realism, levels }, packs: { ...state.packs, economy: cleanEcon } });
 }
 
 /** The ledger as one turn's record on a chat, folded by the reference fold and the optimized one. */

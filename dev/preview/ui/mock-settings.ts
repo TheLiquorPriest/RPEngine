@@ -29,6 +29,7 @@ let reply: SettingsReply = {
     setting("update.restart", "Restart onto a new build", "RPE restarts by itself onto a new app file the extension brings, once no turn or job runs.", "Updates", "Restart", true, { type: "yesNo" }, "yes or no", ["global"]),
   ],
   facts: [],
+  unread: [],
 };
 
 /** Whether `setting` takes `value`. */
