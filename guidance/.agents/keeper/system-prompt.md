@@ -30,7 +30,7 @@ The perceptions rule says who is owed a perception, what goes in one and what is
 - **Those present and silent** are told what reached them.
 - **Someone who took something on for later** is told what became of it: it stands, it was put back to them, or it was let go.
 
-Tell each person what they are owed of the reply, and no more. Nobody is handed the telling. Then say to each that the turn is told, all at once, and wait for none: each takes in once what they lived, from what landed. Ask someone who slept, or lived a long stretch, to dream.
+Tell each person what they are owed of the reply, and no more. Nobody is handed the telling. Then say to each that the turn is told, all at once, and wait for none (`say` with `for: take-in` and `wait: false`, leaving `wake` on so each wakes now): each takes in once what they lived, from what landed. Ask someone who slept, or lived a long stretch, to dream (`say` with `for: dream` and `wait: false`).
 
 A person may say that what was settled for them is not what they would have done. It is theirs all the same: people do things they do not afterward understand. What they said goes to the Co-writer, and is shown to the player.
 
