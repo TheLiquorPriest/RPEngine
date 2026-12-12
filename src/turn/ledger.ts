@@ -1580,6 +1580,13 @@ export class TurnLedgerStore {
     }
     void this.#queue((db) => {
       db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'owed_begun', ?, ?, NULL)", [user, turn, lane, String(at)]);
+      // If the Author explicitly wakes `@clerk` with `for: "owed"` (e.g. alongside `reply_release`), ensure the `engine` owed row exists so completion closes it and failures keep it open/retryable.
+      if (lane === "clerk") {
+        db.run(
+          "INSERT OR IGNORE INTO turn_ledger_owed (user, turn, chat, item, lane, person, created) SELECT user, turn, chat, 'engine', 'clerk', NULL, ? FROM turn_ledger WHERE user = ? AND turn = ?",
+          [at, user, turn],
+        );
+      }
     }, "recording owed piece begun on ledger");
   }
 
@@ -2640,9 +2647,14 @@ export class TurnLedgerStore {
       // Check `engine` owed condition: staged engine writes, time passed, Promises made/touched,
       // or explicit engine/GM/Clerk cues (spots, beat hours, trials, GM/Clerk stretches/speech).
       // Quiet pure-dialogue or ruling turns with zero world movement do not needlessly wake `@clerk`.
+      const laneOf = (raw: string): string => raw.replace(/^@/, "");
       const hasEngineActivity =
         pieces.some((p) => p.definition === "gm" || p.definition === "co-gm" || p.key === "gm" || p.key === "clerk") ||
-        speeches.some((s) => s.to === "gm" || s.to === "clerk" || s.from === "gm" || s.from === "clerk") ||
+        speeches.some((s) => {
+          const to = laneOf(s.to);
+          const from = laneOf(s.from);
+          return to === "gm" || to === "clerk" || from === "gm" || from === "clerk";
+        }) ||
         (this.d.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind IN ('spot:table', 'spot:beat', 'hour')").get(user, turn)?.n ?? 0) > 0 ||
         (this.d.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM trial WHERE user = ? AND turn = ?").get(user, turn)?.n ?? 0) > 0;
       const owesEngine = stagedAnything || touchedPromise || promisedAnything || clockMoved || hasEngineActivity;

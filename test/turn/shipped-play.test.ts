@@ -10,10 +10,11 @@
 //   7b. `402: Insufficient Balance` credit error during `@clerk` owed stretch handled passively with `owed_failed` notice and zero `@author` failure-notice wake ping-pong.
 // Every name is invented.
 
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { CreateHarnessOptions } from "rp-harness";
 import type { JsonObject } from "rp-harness/contract";
 import { type Answer, gate, type RecordedRequest, rigModels, scriptedModel } from "rp-harness/testing/rig";
@@ -23,13 +24,17 @@ import { dataPaths, openApp, SecretsFile } from "../../src/app";
 import { compose } from "../../src/app/compose";
 import { configOf, prepareDataFolder } from "../../src/app/config";
 import { addCharacter, CastRecord, pinCasting } from "../../src/cast";
+import { writeBase } from "../../src/cast/record";
 import { castAt } from "../../src/cast/path";
+import { contentId } from "../../src/engine/ledger/path";
 import { startExtension } from "../../src/ext/start";
-import type { ApiRoutes } from "../../src/shared/api";
+import type { ApiRoutes, HousekeepingPreviewReply } from "../../src/shared/api";
 import { hashJson } from "../../src/shared/hash";
 import { storySliceOf } from "../../src/story/fold";
 import { StoryRecord } from "../../src/story/record";
 import { storyAt } from "../../src/story/path";
+import { CHATS_FOLDER, TreeChats } from "../../src/tree";
+import { SESSION_DATABASE } from "../../src/tree/session-database";
 import { REAL_CLOCK } from "../ext/rig";
 import { world } from "../iface/rig";
 import { StandInDb } from "../standin/db";
@@ -205,6 +210,12 @@ async function openGracefulShippedBed(options: { answers: Answer[]; global?: str
     model,
     logged,
     until,
+    stop: async () => {
+      await current.close();
+    },
+    reopen: async () => {
+      current = await startApp();
+    },
     restart: async () => {
       await current.close();
       current = await startApp();
@@ -1226,4 +1237,989 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     expect(led.owed.find((o) => o.item === "engine")?.status).toBe("open");
     expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
   }), 30_000);
+
+  test("WS5 #1: crossed-over post-swipe standing cast session (rph.view + handoffWindow + 2 off-turn stretches) auto-heals at a table while a genuine stretch error reports real error text instead of 'it was stopped'", async () => {
+    let authorStep = 0;
+    let directorStep = 0;
+    let refereeStep = 0;
+    let wrenStep = 0;
+    let orinStep = 0;
+    let narratorStep = 0;
+    let keeperStep = 0;
+    let clerkStep = 0;
+    let wrenId = "";
+    let orinId = "";
+    let wrenSwipeReq = "";
+    let refereeWrenRes: { tool: string; error: boolean; text: string } | undefined;
+    let refereeOrinRes: { tool: string; error: boolean; text: string } | undefined;
+    let authorListenRes: { tool: string; error: boolean; text: string } | undefined;
+
+    const gbed = await openGracefulShippedBed({
+      global: "offscreen:\n  on: false\n",
+      answers: routeAnswers((req): Answer => {
+        const text = reqText(req);
+        if (text.includes("You are one person of the story:")) {
+          if (text.includes("Orin Dale")) {
+            orinStep += 1;
+            return { pieces: [], end: { error: "400: Synthetic cast stretch fault on Orin" } };
+          }
+          wrenStep += 1;
+          if (wrenStep === 1) return words("Wren Turn 1: the headland bell is clear.");
+          if (wrenStep === 2) return words("Wren Turn 2: mist rises over the rocks.");
+          if (wrenStep === 3) return words("Wren off-turn 1: coiled the harbor rope.");
+          if (wrenStep === 4) return words("Wren off-turn 2: checked the storm shutters.");
+          wrenSwipeReq = text;
+          return words("Wren auto-healed at play/quay: I kept the watch and hold the brass key.");
+        }
+        if (text.includes("You lead a table the way someone leads a game for friends.")) {
+          refereeStep += 1;
+          if (refereeStep === 1) {
+            return call(
+              "window",
+              {
+                make: {
+                  name: "play/quay",
+                  life: "turn",
+                  members: [
+                    { who: `@character:${wrenId}`, as: "writer" },
+                    { who: `@character:${orinId}`, as: "writer" },
+                    { who: "@author", as: "reader" },
+                  ],
+                  parts: [{ name: "scene", text: "Low fog rolls along the stone quay after the swipe." }],
+                },
+              },
+              "ws5-1-make-quay",
+            );
+          }
+          if (refereeStep === 2) {
+            return call("say", { to: "play/quay", text: "Wren, report your watch after the swipe.", hear: [`@character:${wrenId}`], wait: true }, "ws5-1-say-wren");
+          }
+          if (refereeStep === 3) {
+            refereeWrenRes = toolResultsOf(req).find((r) => r.tool === "say");
+            return call("say", { to: "play/quay", text: "Orin, what did you hear on the jetty?", hear: [`@character:${orinId}`], wait: true }, "ws5-1-say-orin");
+          }
+          if (refereeStep === 4) {
+            refereeOrinRes = toolResultsOf(req).find((r) => r.tool === "say");
+            return words("Table play/quay closed: Wren answered cleanly; Orin failed with an error.");
+          }
+          return words("Table closed.");
+        }
+        if (text.includes("You are the director of this story:")) {
+          directorStep += 1;
+          if (directorStep === 1) {
+            return call("delegate", { agent: "director", for: "referee", brief: "Referee play/quay with Wren and Orin." }, "ws5-1-del-ref");
+          }
+          return words("Director received referee report for play/quay.");
+        }
+        if (text.includes("You are the narrator of this chat:")) {
+          narratorStep += 1;
+          if (narratorStep === 1) return words("Turn one: Wren rings the headland bell.");
+          if (narratorStep === 2) return words("Turn two original: mist obscures the quay.");
+          return words("Turn two swipe: Wren stands steady at the stone quay with the brass key.");
+        }
+        if (text.includes("You are the keeper:")) {
+          keeperStep += 1;
+          return words(`Keeper recorded turn ${keeperStep}.`);
+        }
+        if (text.includes("You are the Clerk:")) {
+          clerkStep += 1;
+          return words(`Clerk reconciled turn ${clerkStep}.`);
+        }
+        authorStep += 1;
+        // Turn 1: talk to Wren, write & release.
+        if (authorStep === 1) {
+          return {
+            pieces: [
+              { text: "<intent>Turn 1 watch check.</intent>\nWorkflow: scene." },
+              { call: "workflow", args: { name: "scene" }, id: "ws5-1-wf1" },
+              { call: "say", args: { to: `@character:${wrenId}`, text: "TURN1_WREN_MARKER check the headland bell.", wait: true }, id: "ws5-1-t1-wren" },
+            ],
+          };
+        }
+        if (authorStep === 2) return call("write_reply", { part: "p1", brief: "Write Turn 1 with Wren." }, "ws5-1-wr1");
+        if (authorStep === 3) {
+          return {
+            pieces: [
+              { call: "reply_release", args: {}, id: "ws5-1-rel1" },
+              { call: "say", args: { to: "@keeper", text: "Record Turn 1.", for: "owed", wait: false }, id: "ws5-1-k1" },
+              { call: "say", args: { to: "@clerk", text: "Reconcile Turn 1.", for: "owed", wait: false }, id: "ws5-1-c1" },
+            ],
+          };
+        }
+        if (authorStep === 4) return words("Turn 1 closed.");
+        // Turn 2 (will be swiped): talk to Wren, write & release.
+        if (authorStep === 5) {
+          return {
+            pieces: [
+              { text: "<intent>Turn 2 mist check.</intent>\nWorkflow: scene." },
+              { call: "workflow", args: { name: "scene" }, id: "ws5-1-wf2" },
+              { call: "say", args: { to: `@character:${wrenId}`, text: "SWIPED_T2_WREN_MARKER report the mist.", wait: true }, id: "ws5-1-t2-wren" },
+            ],
+          };
+        }
+        if (authorStep === 6) return call("write_reply", { part: "p1", brief: "Write Turn 2 original." }, "ws5-1-wr2");
+        if (authorStep === 7) {
+          return {
+            pieces: [
+              { call: "reply_release", args: {}, id: "ws5-1-rel2" },
+              { call: "say", args: { to: "@keeper", text: "Record Turn 2.", for: "owed", wait: false }, id: "ws5-1-k2" },
+              { call: "say", args: { to: "@clerk", text: "Reconcile Turn 2.", for: "owed", wait: false }, id: "ws5-1-c2" },
+            ],
+          };
+        }
+        if (authorStep === 8) return words("Turn 2 closed.");
+        // Turn 2 Swipe (production table):
+        if (authorStep === 9) {
+          return {
+            pieces: [
+              { text: "<intent>Swipe Turn 2 at a table.</intent>\nWorkflow: production." },
+              { call: "workflow", args: { name: "production" }, id: "ws5-1-wf3" },
+              {
+                call: "window",
+                args: {
+                  make: {
+                    name: "outline",
+                    life: "turn",
+                    parts: [
+                      { name: "end", text: "Wren reports cleanly at play/quay." },
+                      { name: "b01", text: `tabletop\n@character:${wrenId} and @character:${orinId} at play/quay.` },
+                    ],
+                  },
+                },
+                id: "ws5-1-out3",
+              },
+              { call: "say", args: { to: `@character:${orinId}`, text: "Follow up on the jetty report.", wait: false }, id: "ws5-1-orin-async" },
+            ],
+          };
+        }
+        if (authorStep === 10) {
+          return {
+            pieces: [
+              { call: "listen", args: { until: [`@character:${orinId}`] }, id: "ws5-1-listen-orin" },
+              { call: "say", args: { to: "@director", text: "Play beat b01 at play/quay with Wren and Orin.", wait: true }, id: "ws5-1-dir3" },
+            ],
+          };
+        }
+        if (authorStep === 11) {
+          authorListenRes = toolResultsOf(req).find((r) => r.tool === "listen");
+          return call("write_reply", { part: "p1", beats: ["b01"], brief: "Write Turn 2 swipe at play/quay." }, "ws5-1-wr3");
+        }
+        if (authorStep === 12) {
+          return {
+            pieces: [
+              { call: "reply_release", args: {}, id: "ws5-1-rel3" },
+              { call: "say", args: { to: "@keeper", text: "Record Turn 2 swipe.", for: "owed", wait: false }, id: "ws5-1-k3" },
+              { call: "say", args: { to: "@clerk", text: "Reconcile Turn 2 swipe.", for: "owed", wait: false }, id: "ws5-1-c3" },
+            ],
+          };
+        }
+        return words("Swipe turn closed.");
+      }, 64),
+    });
+
+    try {
+      const seeded = await gbed.current.app.writes.run((db) => {
+        const w = addCharacter(db, USER, CHAT, "Wren Hale", Date.now());
+        pinCasting(db, USER, w.id, "principal", { chat: CHAT, now: Date.now() });
+        const o = addCharacter(db, USER, CHAT, "Orin Dale", Date.now());
+        pinCasting(db, USER, o.id, "principal", { chat: CHAT, now: Date.now() });
+        return { w, o };
+      });
+      wrenId = seeded.w.id;
+      orinId = seeded.o.id;
+
+      const waitSettled = async (genId: string) => {
+        const turn = await gbed.until("turn row settled", () => {
+          const run = gbed.current.turns.runs.byGeneration(USER, genId);
+          const row = run === null ? null : gbed.current.turns.store.user(USER).turn(run.turn);
+          return row !== null && row.status !== "open" && gbed.current.turns.runs.ofChat(USER, CHAT).length === 0 ? row : null;
+        });
+        await gbed.until("keeper and clerk owed jobs done", async () => {
+          const list = await gbed.current.turns.harness.jobs.list({ user: USER, chat: CHAT });
+          return (
+            list.jobs.some((j) => j.agent === "keeper" && j.owed === true && j.scope.turn === turn.id && j.state === "done") &&
+            list.jobs.some((j) => j.agent === "clerk" && j.owed === true && j.scope.turn === turn.id && j.state === "done")
+          );
+        });
+        await gbed.current.turns.ledger.settled();
+        return turn;
+      };
+
+      // Turn 1 & Turn 2:
+      gbed.host.send(CHAT, "Check the headland bell.");
+      const g1 = await gbed.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+      expect(g1.error).toBeNull();
+      const t1 = await waitSettled(g1.generationId!);
+
+      gbed.host.send(CHAT, "Check the mist on the rocks.");
+      const g2 = await gbed.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+      expect(g2.error).toBeNull();
+      const t2 = await waitSettled(g2.generationId!);
+
+      // Housekeeping now -> By hand (writes handoffWindow pi.reset + rph.input + rph.window):
+      const handRes = await gbed.current.page<{ results: { key: string; action: string }[] }>(
+        "POST",
+        `/api/v1/chats/${CHAT}/sessions/housekeeping`,
+        { how: "hand", preview: false },
+      );
+      expect(handRes.status).toBe(200);
+
+      // Run 2 off-turn stretches on `character:<wrenId>`:
+      for (const [idx, text] of [
+        [1, "OFF_TURN_ONE_MARKER coil the harbor rope."],
+        [2, "OFF_TURN_TWO_MARKER check the storm shutters."],
+      ] as const) {
+        const started = await gbed.current.turns.harness.jobs.start(
+          { user: USER, chat: CHAT, session: `off-wren-${idx}` },
+          { agent: "character", plays: wrenId, brief: text },
+        );
+        expect("refused" in started).toBe(false);
+        if ("refused" in started) throw new Error(`off-turn job refused: ${JSON.stringify(started)}`);
+        await gbed.until(`off-turn job ${idx} done`, async () => (await gbed.current.turns.harness.jobs.get(USER, started.id))?.state === "done");
+      }
+
+      // Close the app, then mutate `rph.sqlite` offline into the exact 1.2.2.4.11 crossed-over broken cross-conversation fork state:
+      // - `s1` (`t1`) marked as pre-patch `rph.view` (`conversation: undefined` + `rph.view` entry)
+      // - `s2` (`t2`) mutated with `handoffWindow` `last` entry (`conversation: undefined`)
+      // - `C_fork` forked from `C_orig` at `s2.last`, leaving `sOff1` on `C_orig` past `C_fork`'s fork point and `sOff2` on `C_fork`!
+      const chats = new TreeChats(gbed.current.app.db, gbed.current.app.writes, gbed.current.app.paths.files);
+      const folders = chats.folders(USER, CHAT);
+      expect(folders).not.toBeNull();
+      const rphDbPath = join(gbed.current.app.paths.files, CHATS_FOLDER, folders!.character, folders!.chat, SESSION_DATABASE);
+      await gbed.stop();
+
+      const rphDb = new Database(rphDbPath);
+      try {
+        const wrenKey = `character:${wrenId}`;
+        const readDoc = (kind: string, keyValue: string) => {
+          const doc = rphDb.query<{ id: number }, [string, string]>("SELECT id FROM documents WHERE kind = ? AND key_value = ? ORDER BY created_at DESC LIMIT 1").get(kind, keyValue);
+          if (!doc) throw new Error(`Missing durable doc ${kind}:${keyValue}`);
+          const rev = rphDb.query<{ seq: number; content: string }, [number]>("SELECT seq, content FROM document_revisions WHERE document_id = ? ORDER BY seq DESC LIMIT 1").get(doc.id);
+          if (!rev) throw new Error(`Missing revision for ${kind}:${keyValue}`);
+          return { docId: doc.id, seq: rev.seq, data: JSON.parse(rev.content) as Record<string, unknown> };
+        };
+        const writeDoc = (docId: number, seq: number, data: Record<string, unknown>) => {
+          rphDb.run("UPDATE document_revisions SET content = ? WHERE document_id = ? AND seq = ?", [JSON.stringify(data), docId, seq]);
+        };
+
+        const idxDoc = readDoc("rph.standing", wrenKey);
+        const stretches = idxDoc.data.stretches as string[];
+        expect(stretches.length).toBeGreaterThanOrEqual(5);
+        const [s1Id, s2Id, sHandoffId, sOff1Id, sOff2Id] = stretches as [string, string, string, string, string];
+        const s1Doc = readDoc("rph.stretch", s1Id);
+        const s2Doc = readDoc("rph.stretch", s2Id);
+        const sHandoffDoc = readDoc("rph.stretch", sHandoffId);
+        const sOff1Doc = readDoc("rph.stretch", sOff1Id);
+        const sOff2Doc = readDoc("rph.stretch", sOff2Id);
+        expect(sHandoffDoc.data.handoff).toBe(true);
+        const keyDoc = readDoc("rph.key", `standing:${wrenKey}`);
+        const cOrig = Number(keyDoc.data.id);
+
+        // Find entries on `cOrig` to locate `s1`'s `rph.said`, `handoffWindow`'s `rph.window`, and `sOff2`'s entries.
+        const entries = rphDb
+          .query<{ id: number; head: number | null; commit_seq: number; record: string }, [number]>("SELECT id, head, commit_seq, record FROM entries WHERE conversation_id = ? ORDER BY id ASC")
+          .all(cOrig)
+          .map((e) => {
+            const parsed = JSON.parse(e.record) as { kind?: string; entry?: { kind?: string }; [k: string]: unknown };
+            return { ...e, parsed, entryKind: parsed.entry?.kind ?? parsed.kind ?? "" };
+          });
+        const s1Said = entries.find((e) => e.entryKind === "rph.said" && e.id >= Number(s1Doc.data.from) && e.id <= Number(s1Doc.data.last));
+        const handoffWinId = Number(sHandoffDoc.data.last);
+        const handoffWin = entries.find((e) => e.id === handoffWinId && e.entryKind === "rph.window");
+        expect(s1Said).toBeDefined();
+        expect(handoffWin).toBeDefined();
+
+        // Allocate fresh record_ids via durable_metadata.
+        const meta = rphDb.query<{ next_id: string; next_seq: number }, []>("SELECT next_id, next_seq FROM durable_metadata WHERE singleton = 1").get()!;
+        let nextId = Number(meta.next_id);
+        let nextSeq = meta.next_seq;
+        const allocId = (type: "conversation" | "entry") => {
+          const id = nextId++;
+          rphDb.run("INSERT INTO record_ids (id, record_type) VALUES (?, ?)", [id, type]);
+          return id;
+        };
+
+        // 1. Convert `s1`'s `rph.stretch` marker into an earlier-build `rph.view` entry pointing at `s1Said.id` and clear `s1.conversation` so `isEarlierBuild === true`.
+        const s1Marker = entries.find((e) => e.entryKind === "rph.stretch" && e.id >= Number(s1Doc.data.from) && e.id <= Number(s1Doc.data.last));
+        expect(s1Marker).toBeDefined();
+        const viewRecord =
+          s1Marker!.parsed.entry !== undefined
+            ? { ...s1Marker!.parsed, entry: { ...(s1Marker!.parsed.entry as Record<string, unknown>), kind: "rph.view", data: { items: [{ e: s1Said!.id, i: 0 }] } } }
+            : { ...s1Marker!.parsed, kind: "rph.view", data: { items: [{ e: s1Said!.id, i: 0 }] } };
+        rphDb.run("UPDATE entries SET record = ? WHERE id = ?", [JSON.stringify(viewRecord), s1Marker!.id]);
+        delete s1Doc.data.conversation;
+        writeDoc(s1Doc.docId, s1Doc.seq, s1Doc.data);
+
+        // 2. Simulate 1.2.2.4.11 `handoffWindow` mutating `s2.last` onto `handoffWin.id` (removing the separate handoff stretch and clearing `s2.conversation`).
+        s2Doc.data.last = handoffWin!.id;
+        delete s2Doc.data.conversation;
+        writeDoc(s2Doc.docId, s2Doc.seq, s2Doc.data);
+
+        // 3. Create `cFork` forked from `cOrig` at `handoffWin.id` (BEFORE `sOff1`!), leave `sOff1` on `cOrig`, and move `sOff2` entries onto `cFork`.
+        const cFork = allocId("conversation");
+        const origConv = JSON.parse(
+          rphDb.query<{ record: string }, [number]>("SELECT record FROM conversations WHERE id = ?").get(cOrig)!.record,
+        ) as Record<string, unknown>;
+        const forkConv = {
+          ...origConv,
+          id: cFork,
+          parentConversationId: cOrig,
+          forkAfterEntryId: handoffWin!.id,
+        };
+        rphDb.run("INSERT INTO conversations (id, owner_conversation_id, owner_task_id, record) VALUES (?, NULL, NULL, ?)", [cFork, JSON.stringify(forkConv)]);
+        const sOff2From = Number(sOff2Doc.data.from);
+        const sOff2Last = Number(sOff2Doc.data.last);
+        rphDb.run("UPDATE entries SET conversation_id = ? WHERE conversation_id = ? AND id >= ? AND id <= ?", [cFork, cOrig, sOff2From, sOff2Last]);
+        for (const row of rphDb.query<{ id: number; record: string }, [number]>("SELECT id, record FROM entries WHERE conversation_id = ?").all(cFork)) {
+          const rec = JSON.parse(row.record) as Record<string, unknown>;
+          rec.conversationId = cFork;
+          rphDb.run("UPDATE entries SET record = ? WHERE id = ?", [JSON.stringify(rec), row.id]);
+        }
+
+        sOff1Doc.data.turn = "";
+        sOff1Doc.data.base = s2Id;
+        sOff1Doc.data.conversation = cOrig;
+        writeDoc(sOff1Doc.docId, sOff1Doc.seq, sOff1Doc.data);
+
+        sOff2Doc.data.turn = "";
+        sOff2Doc.data.base = s2Id;
+        sOff2Doc.data.replayed = [sOff1Id];
+        sOff2Doc.data.conversation = cFork;
+        writeDoc(sOff2Doc.docId, sOff2Doc.seq, sOff2Doc.data);
+
+        keyDoc.data.id = cFork;
+        writeDoc(keyDoc.docId, keyDoc.seq, keyDoc.data);
+
+        idxDoc.data.stretches = [s1Id, s2Id, sOff1Id, sOff2Id];
+        idxDoc.data.conversations = [cOrig, cFork];
+        writeDoc(idxDoc.docId, idxDoc.seq, idxDoc.data);
+
+        rphDb.run("UPDATE durable_metadata SET next_id = ?, next_seq = ? WHERE singleton = 1", [String(nextId), nextSeq + 1]);
+      } finally {
+        rphDb.close();
+      }
+
+      // Reopen on the mutated 1.2.2.4.11 broken SQLite DB and swipe Turn 2!
+      await gbed.reopen();
+      const gSwipe = await gbed.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET, type: "swipe", message: t2.message! });
+      expect(gSwipe.error).toBeNull();
+      expect(gSwipe.reply?.content).toContain("Wren stands steady at the stone quay");
+      await waitSettled(gSwipe.generationId!);
+
+      // 1. Wren auto-healed cleanly across C_orig/C_fork and ran at `play/quay`!
+      expect(directorStep).toBeGreaterThanOrEqual(2);
+      expect(refereeStep).toBeGreaterThanOrEqual(4);
+      expect(wrenStep).toBe(5);
+      expect(refereeWrenRes?.error).toBe(false);
+      expect(refereeWrenRes?.text).toContain("Wren auto-healed at play/quay");
+      expect(wrenSwipeReq).toContain("TURN1_WREN_MARKER");
+      expect(wrenSwipeReq).toContain("OFF_TURN_ONE_MARKER");
+      expect(wrenSwipeReq).toContain("OFF_TURN_TWO_MARKER");
+      expect(wrenSwipeReq).not.toContain("SWIPED_T2_WREN_MARKER");
+
+      // 2. Orin's genuine stretch failure reported the real error text in both waited `say` and `said_failed` (NEVER falsely "it was stopped")!
+      expect(orinStep).toBeGreaterThanOrEqual(1);
+      expect(refereeOrinRes?.text).toContain("Synthetic cast stretch fault on Orin");
+      expect(refereeOrinRes?.text).not.toContain("it was stopped");
+      expect(authorListenRes?.text).toContain("The work your words to");
+      expect(authorListenRes?.text).toContain("it failed");
+      expect(authorListenRes?.text).toContain("Synthetic cast stretch fault on Orin");
+      expect(authorListenRes?.text).not.toContain("it was stopped");
+      expect(await gbed.current.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
+    } finally {
+      await gbed.close();
+    }
+  }, 45_000);
+
+  test("WS5 #2: reader on >6,000-token cast_query/story_query JSON (>300-char args) doors cleanly without ENAMETOOLONG, enforces confinement, reads pretty-printed lines, and works from character and ensemble sessions", () => runWithBed(async (bed) => {
+    let authorStep = 0;
+    let narratorStep = 0;
+    let wrenStep = 0;
+    let ensembleStep = 0;
+    let readerRuns = 0;
+    let wrenId = "";
+    let adaId = "";
+    let bramId = "";
+    let storyDoorPath = "";
+    let castDoorPath = "";
+    let outsideReadRefusal = "";
+    let outsideFindRefusal = "";
+    let grepHitLine = 0;
+    let readerFileReadParams: string[] = [];
+    let authorStoryAnswer = "";
+    let authorCastAnswer = "";
+    let wrenSelfAnswer = "";
+    let ensembleSelfAnswer = "";
+
+    // Track per-reader call count by system+user brief signature.
+    const readerStepByBrief = new Map<string, number>();
+
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      allRules: true,
+      global: "offscreen:\n  on: false\n",
+      answers: routeAnswers((req): Answer => {
+        const text = reqText(req);
+        if (text.includes("You are handed a question and the texts it is about.")) {
+          const firstUser = req.messages.find((m) => m.role === "user");
+          const briefText = typeof firstUser?.content === "string" ? firstUser.content : JSON.stringify(firstUser?.content ?? "");
+          const step = (readerStepByBrief.get(briefText) ?? 0) + 1;
+          readerStepByBrief.set(briefText, step);
+          if (step === 1) readerRuns += 1;
+
+          // Extract the exact handed `cache/given/...` path from the door outline in the reader's prompt (trim trailing punctuation/brackets).
+          const pathMatch =
+            /`((?:turns\/|sessions\/|workspace\/)[^`]+\/cache\/given\/[^`]+)`/.exec(briefText) ??
+            /((?:turns\/|sessions\/|workspace\/)[^\s`"')<>\]\n]+\/cache\/given\/[^\s`"')<>\]\n]+)/.exec(briefText);
+          const handedPath = (pathMatch?.[1] ?? "").replace(/[.,;\]]+$/, "");
+
+          if (briefText.includes("Which beat mentions the copper astrolabe?")) {
+            storyDoorPath = handedPath;
+            const fileReadTool = req.tools.find((t) => t.name === "file_read");
+            const props = (fileReadTool?.parameters as { properties?: Record<string, unknown> } | undefined)?.properties ?? {};
+            readerFileReadParams = Object.keys(props);
+            if (step === 1) {
+              // Probe confinement: try reading outside AND finding outside its handed `cache/given/` path!
+              return {
+                pieces: [
+                  { call: "file_read", args: { path: "@shipped/ALL-AGENTS.md" }, id: "ws5-2-out-read" },
+                  { call: "file_find", args: { by: "list", path: "persistent-workspace" }, id: "ws5-2-out-find" },
+                ],
+              };
+            }
+            if (step === 2) {
+              const res = toolResultsOf(req);
+              outsideReadRefusal = res.find((r) => r.tool === "file_read")?.text ?? "";
+              outsideFindRefusal = res.find((r) => r.tool === "file_find")?.text ?? "";
+              return call("file_find", { by: "grep", path: handedPath, pattern: "copper astrolabe" }, "ws5-2-story-grep");
+            }
+            if (step === 3) {
+              const grepRes = toolResultsOf(req).find((r) => r.tool === "file_find")?.text ?? "";
+              const lineMatch = /:(\d+):/.exec(grepRes) ?? /\bline\s+(\d+)\b/i.exec(grepRes);
+              grepHitLine = Number(lineMatch?.[1] ?? 0);
+              return call("file_read", { path: handedPath, how: "part", start: Math.max(1, grepHitLine - 2), end: grepHitLine + 2 }, "ws5-2-story-part");
+            }
+            const partText = toolResultsOf(req).find((r) => r.tool === "file_read")?.text ?? "";
+            return words(`Found in pretty-printed story JSON at line ${grepHitLine}: ${partText.includes("copper astrolabe") ? "Wren hid the copper astrolabe beneath the winch." : "missing"}`);
+          }
+
+          if (briefText.includes("Which cast memory mentions the silver compass?")) {
+            castDoorPath = handedPath;
+            if (step === 1) return call("file_find", { by: "grep", path: handedPath, pattern: "silver compass" }, "ws5-2-cast-grep");
+            if (step === 2) {
+              const grepRes = toolResultsOf(req).find((r) => r.tool === "file_find")?.text ?? "";
+              const lineMatch = /:(\d+):/.exec(grepRes) ?? /\bline\s+(\d+)\b/i.exec(grepRes);
+              const ln = Number(lineMatch?.[1] ?? 1);
+              return call("file_read", { path: handedPath, how: "part", start: Math.max(1, ln - 2), end: ln + 2 }, "ws5-2-cast-part");
+            }
+            const partText = toolResultsOf(req).find((r) => r.tool === "file_read")?.text ?? "";
+            return words(`Cast memory confirmed: ${partText.includes("silver compass") ? "Wren pocketed the silver compass at dusk." : "missing"}`);
+          }
+
+          if (briefText.includes("What memory mentions the iron lantern?")) {
+            if (step === 1 && handedPath !== "") {
+              return call("file_find", { by: "grep", path: handedPath, pattern: "iron lantern" }, "ws5-2-wren-grep");
+            }
+            const resText = step === 1 ? briefText : (toolResultsOf(req).find((r) => r.tool === "file_find")?.text ?? "");
+            return words(`Wren reader confirmed: ${resText.includes("iron lantern") ? "Wren lit the iron lantern on the jetty." : "missing"}`);
+          }
+
+          if (briefText.includes("What memory mentions the brass bell?")) {
+            if (step === 1 && handedPath !== "") {
+              return call("file_find", { by: "grep", path: handedPath, pattern: "brass bell" }, "ws5-2-ens-grep");
+            }
+            const resText = step === 1 ? briefText : (toolResultsOf(req).find((r) => r.tool === "file_find")?.text ?? "");
+            return words(`Ensemble reader confirmed: ${resText.includes("brass bell") ? "Ada tolled the brass bell before the squall." : "missing"}`);
+          }
+
+          return words("Reader answered.");
+        }
+
+        if (text.includes("You are one person of the story:")) {
+          wrenStep += 1;
+          if (wrenStep === 1) {
+            return call("self_read", { part: "memories", question: "What memory mentions the iron lantern?" }, "ws5-2-wren-self");
+          }
+          wrenSelfAnswer = toolResultsOf(req).find((r) => r.tool === "self_read")?.text ?? "";
+          return words(`Wren answered from reader: ${wrenSelfAnswer}`);
+        }
+
+        if (text.includes("Your tools act for one member at a time:")) {
+          ensembleStep += 1;
+          if (ensembleStep === 1) {
+            return call("self_read", { who: "Ada Vance", part: "memories", question: "What memory mentions the brass bell?" }, "ws5-2-ens-self");
+          }
+          ensembleSelfAnswer = toolResultsOf(req).find((r) => r.tool === "self_read")?.text ?? "";
+          return words(`Ensemble answered from reader: ${ensembleSelfAnswer}`);
+        }
+
+        if (text.includes("You are the narrator of this chat:")) {
+          narratorStep += 1;
+          if (narratorStep === 1) return words("The harbor log opens for the evening watch.");
+          return words("The harbor log confirms the copper astrolabe, the silver compass, the iron lantern, and the brass bell.");
+        }
+        if (text.includes("You are the keeper:")) return words("Keeper recorded the turn.");
+        if (text.includes("You are the Clerk:")) return words("Clerk reconciled the turn.");
+
+        authorStep += 1;
+        // Turn 0 (seed turn so our 65 beats + 65 Wren memories + 65 Ada memories stand cleanly on the chat's live path):
+        if (authorStep === 1) {
+          return {
+            pieces: [
+              { text: "<intent>Open the evening watch log.</intent>\nWorkflow: line." },
+              { call: "workflow", args: { name: "line" }, id: "ws5-2-wf0" },
+              { call: "write_reply", args: { part: "p1", brief: "Open the harbor log." }, id: "ws5-2-wr0" },
+            ],
+          };
+        }
+        if (authorStep === 2) {
+          return {
+            pieces: [
+              { call: "reply_release", args: {}, id: "ws5-2-rel0" },
+              { call: "say", args: { to: "@keeper", text: "Record Turn 0.", for: "owed", wait: false }, id: "ws5-2-k0" },
+            ],
+          };
+        }
+        if (authorStep === 3) return words("Turn 0 closed.");
+        // Turn 1: `story_query` (>6,000-token pretty JSON + `question:`), `cast_query` (>300-char `who: string[]` + `question:`), plus character & ensemble `self_read(question:)`:
+        if (authorStep === 4) {
+          return {
+            pieces: [
+              { text: "<intent>Verify large JSON reader dooring and cast/ensemble readers.</intent>\nWorkflow: scene." },
+              { call: "workflow", args: { name: "scene" }, id: "ws5-2-wf" },
+              {
+                call: "story_query",
+                args: { part: "beat", question: "Which beat mentions the copper astrolabe?" },
+                id: "ws5-2-sq",
+              },
+            ],
+          };
+        }
+        if (authorStep === 5) {
+          authorStoryAnswer = toolResultsOf(req).find((r) => r.tool === "story_query")?.text ?? "";
+          const manyWho = Array.from({ length: 40 }, (_, i) => (i % 2 === 0 ? wrenId : "Ada Vance"));
+          expect(JSON.stringify(manyWho).length).toBeGreaterThan(300);
+          return call(
+            "cast_query",
+            { who: manyWho, part: "perceptions", question: "Which cast memory mentions the silver compass?" },
+            "ws5-2-cq",
+          );
+        }
+        if (authorStep === 6) {
+          authorCastAnswer = toolResultsOf(req).find((r) => r.tool === "cast_query")?.text ?? "";
+          return {
+            pieces: [
+              { call: "say", args: { to: `@character:${wrenId}`, text: "Check your memories for the iron lantern.", wait: true }, id: "ws5-2-say-wren" },
+              { call: "say", args: { to: "@ensemble:harbor-watch", text: "Ada Vance, check your memories for the brass bell.", wait: true }, id: "ws5-2-say-ens" },
+            ],
+          };
+        }
+        if (authorStep === 7) return call("write_reply", { part: "p1", brief: "Write the harbor log confirmation." }, "ws5-2-wr");
+        if (authorStep === 8) {
+          return {
+            pieces: [
+              { call: "reply_release", args: {}, id: "ws5-2-rel" },
+              { call: "say", args: { to: "@keeper", text: "Record Turn 1.", for: "owed", wait: false }, id: "ws5-2-k1" },
+            ],
+          };
+        }
+        return words("Turn closed.");
+      }, 64),
+    });
+    await playsWorld(b, world());
+
+    const longPlaceFilter = `harbor-watch-quay-section-${"north-breakwater-".repeat(18)}`;
+    const seeded = await b.app.writes.run((db) => {
+      const w = addCharacter(db, USER, CHAT, "Wren Hale", Date.now());
+      pinCasting(db, USER, w.id, "principal", { chat: CHAT, now: Date.now() });
+      const a = addCharacter(db, USER, CHAT, "Ada Vance", Date.now());
+      pinCasting(db, USER, a.id, "supporting", { chat: CHAT, group: "Harbor Watch", now: Date.now() });
+      const br = addCharacter(db, USER, CHAT, "Bram Cole", Date.now());
+      pinCasting(db, USER, br.id, "supporting", { chat: CHAT, group: "Harbor Watch", now: Date.now() });
+      return { w, a, br };
+    });
+    wrenId = seeded.w.id;
+    adaId = seeded.a.id;
+    bramId = seeded.br.id;
+
+    // Play Turn 0, then record >6,000 tokens of story beats and >6,000 tokens of memories for Wren and Ada directly onto `t0.id` so every query sees them on the live chat path!
+    b.host.send(CHAT, "Open the harbor log.");
+    const g0 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(g0.error).toBeNull();
+    const t0 = await settledTurn(b, g0.generationId!);
+    await waitOwedLanded(b, ["keeper"], t0.id);
+
+    const filler = "Salt spray drifted over the weathered granite seawall while the tide creaked beneath the timber pilings and harbor lanterns swung in steady arcs. ".repeat(10);
+    await b.app.writes.run(() => {
+      const u = b.turns.store.user(USER);
+      const beatOps = Array.from({ length: 65 }, (_, i) => ({
+        lane: "story" as const,
+        op: "story.write",
+        value: {
+          part: "beat",
+          item: `bt-big-${i}`,
+          value: {
+            text:
+              i === 42
+                ? `${filler}Wren hid the copper astrolabe beneath the winch on the lower quay.`
+                : `${filler}Routine watch entry ${i} along the breakwater.`,
+          },
+        },
+        by: "keeper",
+      }));
+      const wrenPercOps = Array.from({ length: 20 }, (_, i) => ({
+        lane: "story" as const,
+        op: "cast.write",
+        value: {
+          character: wrenId,
+          part: "perception",
+          item: `wp-${i}`,
+          value: {
+            content:
+              i === 12
+                ? `${filler.repeat(2)}Wren pocketed the silver compass at dusk on the lower stone jetty.`
+                : `${filler.repeat(2)}Wren observed tide marker ${i} along the breakwater.`,
+          },
+        },
+        by: "keeper",
+      }));
+      const wrenMemOps = Array.from({ length: 65 }, (_, i) => ({
+        lane: "story" as const,
+        op: "cast.write",
+        value: {
+          character: wrenId,
+          part: "memory",
+          item: `wm-${i}`,
+          value: {
+            content:
+              i === 37
+                ? `${filler}Wren pocketed the silver compass at dusk and lit the iron lantern on the jetty.`
+                : `${filler}Wren logged tide watch ${i} at the stone steps.`,
+            importance: 0.7,
+            strength: 0.8,
+          },
+        },
+        by: "character",
+      }));
+      const adaMemOps = Array.from({ length: 65 }, (_, i) => ({
+        lane: "story" as const,
+        op: "cast.write",
+        value: {
+          character: adaId,
+          part: "memory",
+          item: `am-${i}`,
+          value: {
+            content:
+              i === 48
+                ? `${filler}Ada tolled the brass bell before the squall swept Gannet Harbor.`
+                : `${filler}Ada inspected mooring post ${i} along the quay.`,
+            importance: 0.7,
+            strength: 0.8,
+          },
+        },
+        by: "ensemble",
+      }));
+      u.record({ kind: "turn", turn: t0.id }, [
+        { lane: "story", op: "cast.write", value: { character: adaId, part: "casting", item: `casting:${adaId}`, value: { as: "supporting", group: "Harbor Watch", parked: false } }, by: "author" },
+        { lane: "story", op: "cast.write", value: { character: bramId, part: "casting", item: `casting:${bramId}`, value: { as: "supporting", group: "Harbor Watch", parked: false } }, by: "author" },
+        ...beatOps,
+        ...wrenPercOps,
+        ...wrenMemOps,
+        ...adaMemOps,
+      ]);
+    });
+
+    b.host.send(CHAT, "Check the harbor records and ask Wren and the Harbor Watch.");
+    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(gen.error).toBeNull();
+    expect(gen.reply?.content).toContain("copper astrolabe");
+    await settledTurn(b, gen.generationId!);
+
+    // 1. Both >300-char raw-JSON queries doored cleanly into short hashed `cache/given/` filenames (zero ENAMETOOLONG)!
+    expect(storyDoorPath).toContain("/cache/given/");
+    expect(basename(storyDoorPath).length).toBeLessThanOrEqual(120);
+    expect(castDoorPath).toContain("/cache/given/");
+    expect(basename(castDoorPath).length).toBeLessThanOrEqual(120);
+    expect(b.logged.some((l) => `${l.message} ${JSON.stringify(l.fields ?? {})}`.includes("ENAMETOOLONG"))).toBe(false);
+
+    // 2. Pretty-printed JSON matched on a line > 1, reader `file_read` omitted `into` and `question`, and confinement refused both outside paths!
+    expect(grepHitLine).toBeGreaterThan(1);
+    expect(readerFileReadParams).not.toContain("into");
+    expect(readerFileReadParams).not.toContain("question");
+    expect(outsideReadRefusal.toLowerCase()).toMatch(/refus|outside|handed|may only|cannot|not allowed/);
+    expect(outsideFindRefusal.toLowerCase()).toMatch(/refus|outside|handed|may only|cannot|not allowed/);
+
+    // 3. All four readers (`story_query`, `cast_query`, `character` `self_read`, `ensemble` `self_read`) answered accurately!
+    expect(readerRuns).toBe(4);
+    expect(authorStoryAnswer).toContain("Wren hid the copper astrolabe beneath the winch.");
+    expect(authorCastAnswer).toContain("Wren pocketed the silver compass at dusk.");
+    expect(wrenSelfAnswer).toContain("Wren lit the iron lantern on the jetty.");
+    expect(ensembleSelfAnswer).toContain("Ada tolled the brass bell before the squall.");
+    expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
+  }), 45_000);
+
+  test("WS5 #3: delegated co-writer (for: lore) receives live briefing:lore-map and delegated editor receives reply:part on shipped folder definitions", () => runWithBed(async (bed) => {
+    let authorStep = 0;
+    let loreCoWriterReq = "";
+    let editorReq = "";
+    let narratorStep = 0;
+
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      allRules: true,
+      global: "offscreen:\n  on: false\n",
+      answers: routeAnswers((req): Answer => {
+        const text = reqText(req);
+        if (text.includes("You were started to look into the lore for someone of the company.")) {
+          loreCoWriterReq = text;
+          return words("Lore review: the Headland lantern burns seal oil and rotates every twelve seconds.");
+        }
+        if (text.includes("A draft has been written, and before it goes to the player you read it.")) {
+          editorReq = text;
+          return words("Editor review: Part p1 lands cleanly and matches Bram's clipped harbor cadence.");
+        }
+        if (text.includes("You are the narrator of this chat:")) {
+          narratorStep += 1;
+          return words('"Oil holds till dawn," Bram mutters, tapping the brass lantern glass.');
+        }
+        if (text.includes("You are the keeper:")) return words("Keeper recorded the turn.");
+        if (text.includes("You are the Clerk:")) return words("Clerk reconciled the turn.");
+
+        authorStep += 1;
+        if (authorStep === 1) {
+          return {
+            pieces: [
+              { text: "<intent>Check harbor lore with co-writer and edit draft with editor.</intent>\nWorkflow: scene." },
+              { call: "workflow", args: { name: "scene" }, id: "ws5-3-wf" },
+              {
+                call: "window",
+                args: {
+                  make: {
+                    name: "outline",
+                    life: "turn",
+                    parts: [{ name: "b01", text: "told\n@character:Bram checks the headland lantern glass." }],
+                  },
+                },
+                id: "ws5-3-out",
+              },
+              {
+                call: "window",
+                args: { make: { name: "told", life: "turn", parts: [{ name: "b01", text: "Bram wiped salt spray off the brass lantern glass." }] } },
+                id: "ws5-3-told",
+              },
+              { call: "delegate", args: { agent: "co-writer", for: "lore", brief: "Inspect the harbor lore map for the headland lantern.", wait: true }, id: "ws5-3-cw" },
+            ],
+          };
+        }
+        if (authorStep === 2) {
+          return call("write_reply", { part: "p1", beats: ["b01"], brief: "Write Bram checking the headland lantern glass." }, "ws5-3-wr");
+        }
+        if (authorStep === 3) {
+          return call("delegate", { agent: "editor", brief: "Review draft part p1 against Bram's voice and beat b01.", wait: true }, "ws5-3-ed");
+        }
+        if (authorStep === 4) {
+          return call("reply_release", {}, "ws5-3-rel");
+        }
+        return words("Turn closed.");
+      }, 32),
+    });
+    await playsWorld(b, world());
+
+    // Attach a live World Info book to the chat and seed Bram with speech voice lines!
+    b.db.run("INSERT INTO world_books (id, name, user_id) VALUES (?, ?, ?)", "wb-ws5-harbor", "Harbor Almanac", USER);
+    b.db.run(
+      "INSERT INTO world_book_entries (id, world_book_id, uid, key, content, comment) VALUES (?, ?, ?, ?, ?, ?)",
+      "wbe-ws5-lantern",
+      "wb-ws5-harbor",
+      "1",
+      JSON.stringify(["lantern"]),
+      "The brass headland lantern burns seal oil and rotates every twelve seconds.",
+      "Headland lantern",
+    );
+    b.db.run("UPDATE chats SET metadata = ? WHERE id = ?", JSON.stringify({ chat_world_book_ids: ["wb-ws5-harbor"] }), CHAT);
+
+    const bram = await b.app.writes.run((db) => {
+      const c = addCharacter(db, USER, CHAT, "Bram", Date.now());
+      pinCasting(db, USER, c.id, "principal", { chat: CHAT, now: Date.now() });
+      writeBase(db, { user: USER, chat: CHAT, turn: null, by: "author", agent: "author", now: Date.now() }, c.id, { lines: "Clipped harbor cadence, blunt consonants." }, {});
+      return c;
+    });
+    await b.app.writes.run(() => {
+      const u = b.turns.store.user(USER);
+      const tSeed = u.beginTurn({ chat: CHAT, kind: "new" });
+      u.record({ kind: "turn", turn: tSeed.id }, [
+        { lane: "story", op: "cast.write", value: { character: bram.id, part: "casting", item: `casting:${bram.id}`, value: { as: "principal", group: null, parked: false } }, by: "author" },
+      ]);
+      u.tieTurn(tSeed.id, { message: "m-greeting", hash: contentId(GREETING).hash, date: Date.now() });
+    });
+
+    b.host.send(CHAT, "I look up toward the headland lantern as Bram checks the glass.");
+    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(gen.error).toBeNull();
+    expect(gen.reply?.content).toContain("Oil holds till dawn");
+    await settledTurn(b, gen.generationId!);
+
+    expect(narratorStep).toBe(1);
+    // 1. Delegated `co-writer` (`for: lore`) received live `briefing:lore-map`!
+    expect(loreCoWriterReq).toContain("Headland lantern");
+    expect(loreCoWriterReq).not.toContain("briefing:lore-map (missing)");
+
+    // 2. Delegated `editor` received live `reply:part` (`p1`, beat `b01`, told text, and Bram's speech voice)!
+    expect(editorReq).toContain("## What the part p1 stands on");
+    expect(editorReq).toContain("### b01 (told)");
+    expect(editorReq).toContain("Bram wiped salt spray off the brass lantern glass.");
+    expect(editorReq).toContain("### How Bram speaks");
+    expect(editorReq).toContain("Clipped harbor cadence, blunt consonants.");
+    expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
+  }), 30_000);
+
+  test("WS5 #4: standing author turn:start extracts the real player message over post-history <critical_guidance> and Housekeeping By hand preserves post-update open-scene piece items on a tree_carried chat", () => runWithBed(async (bed) => {
+    let authorStep = 0;
+    let wrenStep = 0;
+    let narratorStep = 0;
+    let wrenId = "";
+    const authorTurnStarts: string[] = [];
+
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      allRules: true,
+      global: "offscreen:\n  on: false\n",
+      answers: routeAnswers((req): Answer => {
+        const text = reqText(req);
+        if (text.includes("You are one person of the story:")) {
+          wrenStep += 1;
+          return words(`Wren reply ${wrenStep}: the foghorn bell has a hairline crack near the rim.`);
+        }
+        if (text.includes("You are the narrator of this chat:")) {
+          narratorStep += 1;
+          return words(`Turn ${narratorStep} reply: Wren taps the cracked foghorn bell.`);
+        }
+        if (text.includes("You are the keeper:")) return words("Keeper recorded the turn.");
+        if (text.includes("You are the Clerk:")) return words("Clerk reconciled the turn.");
+
+        authorStep += 1;
+        // Capture `# This turn` whenever the newest user message carries a fresh `turn:start` block.
+        const lastMsg = req.messages.at(-1);
+        const lastText =
+          lastMsg?.role === "user"
+            ? typeof lastMsg.content === "string"
+              ? lastMsg.content
+              : JSON.stringify(lastMsg.content).replaceAll("\\n", "\n")
+            : "";
+        const startIdx = lastText.indexOf("# This turn");
+        if (startIdx !== -1) {
+          const saidIdx = lastText.indexOf("## Said to you since you last worked", startIdx);
+          authorTurnStarts.push(saidIdx >= 0 ? lastText.slice(startIdx, saidIdx) : lastText.slice(startIdx));
+        }
+
+        const stepInTurn = ((authorStep - 1) % 4) + 1;
+        if (stepInTurn === 1) {
+          return {
+            pieces: [
+              { text: `<intent>Play turn step ${authorStep}.</intent>\nWorkflow: line.` },
+              { call: "workflow", args: { name: "line" }, id: `ws5-4-wf-${authorStep}` },
+              { call: "say", args: { to: `@character:${wrenId}`, text: `Check the foghorn bell (${authorStep}).`, wait: true }, id: `ws5-4-wren-${authorStep}` },
+            ],
+          };
+        }
+        if (stepInTurn === 2) {
+          return call("write_reply", { part: "p1", brief: `Write Wren tapping the bell (${authorStep}).` }, `ws5-4-wr-${authorStep}`);
+        }
+        if (stepInTurn === 3) {
+          return {
+            pieces: [
+              { call: "reply_release", args: {}, id: `ws5-4-rel-${authorStep}` },
+              { call: "say", args: { to: "@keeper", text: `Record turn (${authorStep}).`, for: "owed", wait: false }, id: `ws5-4-k-${authorStep}` },
+            ],
+          };
+        }
+        return words("Turn closed.");
+      }, 36),
+    });
+    await playsWorld(b, world());
+
+    const wren = await b.app.writes.run((db) => {
+      const c = addCharacter(db, USER, CHAT, "Wren Hale", Date.now());
+      pinCasting(db, USER, c.id, "principal", { chat: CHAT, now: Date.now() });
+      return c;
+    });
+    wrenId = wren.id;
+
+    // Configure preset with a post-history `role: "user"` `<critical_guidance>` block AFTER `chat_history`!
+    b.host.presets.set(PRESET, {
+      id: PRESET,
+      name: "Lamp",
+      blocks: [
+        { id: "b-main", name: "Main", role: "system", content: "You narrate a lighthouse on Gannet Rock, one scene at a time." },
+        { id: "b-history", name: "Chat History", role: "system", content: "", marker: "chat_history" },
+        { id: "b-post", name: "Critical Guidance", role: "user", content: `<critical_guidance>${"Never break formatting rules. ".repeat(200)}</critical_guidance>` },
+      ],
+    });
+
+    // Turn 1 (pre-update):
+    b.host.send(CHAT, "I ask Wren whether the foghorn bell is cracked.");
+    const g1 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(g1.error).toBeNull();
+    const t1 = await settledTurn(b, g1.generationId!);
+
+    // Seed `tree_carried` crossing row strictly AFTER Turn 1 and BEFORE Turn 2!
+    const updateAt = Date.now() + 1;
+    await b.app.writes.run((db) => {
+      db.run(
+        "INSERT OR REPLACE INTO tree_carried (user, level, scope_key, key_json, value_json, at) VALUES (?, 'chat', ?, '\"legacy\"', 'true', ?)",
+        [USER, CHAT, updateAt],
+      );
+      db.run("UPDATE turn_run SET received = ? WHERE user = ? AND turn = ?", [updateAt - 10_000, USER, t1.id]);
+    });
+
+    // Turn 2 (post-update) opens a post-update scene `sc-post-bell`!
+    b.host.send(CHAT, "I follow Wren into the lantern room to inspect the crack.");
+    const g2 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(g2.error).toBeNull();
+    const t2 = await settledTurn(b, g2.generationId!);
+    await b.app.writes.run((db) => {
+      db.run("UPDATE turn_run SET received = ? WHERE user = ? AND turn = ?", [updateAt + 10_000, USER, t2.id]);
+      b.turns.store.user(USER).record({ kind: "turn", turn: t2.id }, [
+        { lane: "story", op: "story.write", value: { part: "scene", item: "sc-post-bell", value: { title: "Lantern Room Inspection", who: ["Wren Hale"] } }, by: "keeper" },
+      ]);
+    });
+
+    // 1. Standing `author` `turn:start` extracted BOTH real player messages and NEVER `<critical_guidance>`!
+    expect(authorTurnStarts.length).toBeGreaterThanOrEqual(2);
+    expect(authorTurnStarts[0]).toContain("## The player's message");
+    expect(authorTurnStarts[0]).toContain("I ask Wren whether the foghorn bell is cracked.");
+    expect(authorTurnStarts[0]).not.toContain("<critical_guidance>");
+    expect(authorTurnStarts[1]).toContain("## The player's message");
+    expect(authorTurnStarts[1]).toContain("I follow Wren into the lantern room to inspect the crack.");
+    expect(authorTurnStarts[1]).not.toContain("<critical_guidance>");
+
+    // 2. Housekeeping preview & By hand on a `tree_carried` chat clears pre-update Turn 1 (`piece:<t1>`)
+    //    while PRESERVING post-update open-scene Turn 2 (`piece:<t2>` / `scene:sc-post-bell`) with 0 model calls!
+    const preview = await b.page<HousekeepingPreviewReply>("GET", `/api/v1/chats/${CHAT}/sessions/housekeeping`);
+    expect(preview.status).toBe(200);
+    const wrenPlan = preview.body.sessions.find((s) => s.key === `character:${wrenId}`);
+    expect(wrenPlan).toBeDefined();
+    expect(wrenPlan!.handPieces).toContain(`piece:${t1.id}`);
+    expect(wrenPlan!.handPieces).not.toContain(`piece:${t2.id}`);
+    expect(wrenPlan!.handItems.some((n) => n.startsWith(`piece:${t2.id}`))).toBe(false);
+    expect(wrenPlan!.handItems).not.toContain("scene:sc-post-bell");
+
+    const reqsBeforeHand = b.model.requests.length;
+    const handRes = await b.page<{ results: { key: string; action: string }[] }>(
+      "POST",
+      `/api/v1/chats/${CHAT}/sessions/housekeeping`,
+      { how: "hand", preview: false },
+    );
+    expect(handRes.status).toBe(200);
+    expect(b.model.requests.length).toBe(reqsBeforeHand);
+
+    // Turn 3 after By-hand housekeeping runs cleanly on both standing Author and Wren!
+    b.host.send(CHAT, "Wren, does the crack run through the bronze?");
+    const g3 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(g3.error).toBeNull();
+    await settledTurn(b, g3.generationId!);
+    expect(wrenStep).toBe(3);
+    expect(narratorStep).toBe(3);
+    expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
+  }), 35_000);
 });
