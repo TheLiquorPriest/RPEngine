@@ -2470,7 +2470,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
 
     await b.app.writes.run(() => {
       const u = b.turns.store.user(USER);
-      const ops: Parameters<typeof u.record>[1] = [
+      const ops: Array<Parameters<typeof u.record>[1][number]> = [
         { lane: "story", op: "story.write", value: { part: "beat", item: "bt-t13-1", value: { text: "The lantern glass was wiped before dusk." } }, by: "keeper" },
         { lane: "story", op: "story.write", value: { part: "beat", item: "bt-t13-2", value: { text: "The harbor skiff returned at low water." } }, by: "keeper" },
       ];
