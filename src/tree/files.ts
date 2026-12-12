@@ -331,6 +331,8 @@ type CachedRead =
   | { kind: "missing"; missingAt: string | null; result: Extract<FileRead, { status: "missing" }> };
 
 interface CachedList {
+  /** Layer level of this listing, so watcher-covered `@shipped/` listings skip per-call stat syscalls. */
+  level: LayerLevel;
   /** Directories (or the nearest missing path) whose existence/mtime govern this listing. */
   dirs: { disk: string; stamp: string | null }[];
   /** Non-shipped file entries validated on hit when small, so external in-place size edits stay fresh. */
@@ -353,6 +355,8 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   const settingsCache = new Map<string, { stamps: (string | null)[]; settings: TreeSettings }>();
   let movedCache: { folderStamp: string | null; fileStamps: { path: string; stamp: string | null }[]; moved: Moved } | null = null;
   let cacheGen = 0;
+  /** Active native watchers covering `@shipped/`; while > 0, immutable shipped files/listings trust watcher invalidation without per-call `lstat`. */
+  let shippedWatched = 0;
   const movesFolder = join(deps.files, SHIPPED_FOLDER, MOVES_FOLDER);
   const invalidateCaches = (): void => {
     cacheGen += 1;
@@ -404,6 +408,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   };
   const locKeyOf = (loc: ChatLocation): string => `${loc.character ?? ""}\0${loc.chat ?? ""}\0${loc.jobs === true ? "1" : "0"}`;
   async function cachedMovedTable(): Promise<Moved> {
+    if (shippedWatched > 0 && movedCache !== null) return movedCache.moved;
     const gen = cacheGen;
     const folder = join(deps.files, SHIPPED_FOLDER, MOVES_FOLDER);
     const folderInfo = await d.info(folder).catch(() => undefined);
@@ -583,6 +588,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (listCacheKey !== undefined) {
       const cached = listCache.get(listCacheKey);
       if (cached !== undefined) {
+        if (cached.level === "shipped" && shippedWatched > 0) return cached.result;
         const dirStamps = await Promise.all(cached.dirs.map(async (dir) => statStamp(await d.info(dir.disk).catch(() => undefined))));
         const dirsOk = dirStamps.every((s, i) => s === cached.dirs[i]?.stamp);
         if (dirsOk) {
@@ -612,7 +618,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         const empty = found(hits);
         if (listCacheKey !== undefined) {
           const missDisk = at.disk === null ? null : (at.missingAt ?? at.disk);
-          rememberList(gen, listCacheKey, { dirs: missDisk === null ? [] : [{ disk: missDisk, stamp: null }], files: [], result: empty });
+          rememberList(gen, listCacheKey, { level: at.level, dirs: missDisk === null ? [] : [{ disk: missDisk, stamp: null }], files: [], result: empty });
         }
         return empty;
       }
@@ -627,7 +633,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         const size = at.size ?? info?.size;
         const res = found(size === undefined ? [] : [fileHit(at.level, at.rest, size)]);
         if (listCacheKey !== undefined) {
-          rememberList(gen, listCacheKey, { dirs: [{ disk: at.disk, stamp: statStamp(info) }], files: [], result: res });
+          rememberList(gen, listCacheKey, { level: at.level, dirs: [{ disk: at.disk, stamp: statStamp(info) }], files: [], result: res });
         }
         return res;
       }
@@ -656,7 +662,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       }
       const res = found(hits);
       if (listCacheKey !== undefined && !root && (!trackFiles || walkedFiles.length <= 16)) {
-        rememberList(gen, listCacheKey, { dirs: walkedDirs, files: trackFiles ? walkedFiles : [], result: res });
+        rememberList(gen, listCacheKey, { level: at.level, dirs: walkedDirs, files: trackFiles ? walkedFiles : [], result: res });
       }
       return res;
     }
@@ -874,7 +880,8 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       return viewPath(target.level, [...target.rest, ...below]);
     };
     let told = Promise.resolve();
-    return d.watch(
+    const coversShipped = mapped.some((m) => m.level === "shipped");
+    const watcher = await d.watch(
       mapped.map((m) => ({ path: m.disk, recursive: m.recursive, ...(m.exclude !== undefined ? { exclude: m.exclude } : {}) })),
       (change) => {
         if (change.kind === "paths") {
@@ -891,6 +898,20 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
           .catch(() => onChange({ kind: "overflow" }));
       },
     );
+    if (!coversShipped || watcher.mode !== "native") return watcher;
+    shippedWatched += 1;
+    let released = false;
+    const origStop = watcher.stop.bind(watcher);
+    return {
+      mode: watcher.mode,
+      async stop(ctx) {
+        if (!released) {
+          released = true;
+          shippedWatched = Math.max(0, shippedWatched - 1);
+        }
+        return await origStop(ctx);
+      },
+    };
   }
 
   return {
@@ -930,6 +951,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
             const now = await d.info(cached.missingAt).catch(() => undefined);
             if (now === undefined) return cached.result;
           } else {
+            if (cached.result.level === "shipped" && shippedWatched > 0) return cached.result;
             const now = await d.info(cached.disk).catch(() => undefined);
             if (now !== undefined && now.kind === "file" && sameFile(cached.info, now) && cached.info.size === now.size && cached.info.mtimeMs === now.mtimeMs) {
               return cached.result;
