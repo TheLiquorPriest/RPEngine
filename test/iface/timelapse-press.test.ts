@@ -22,7 +22,10 @@ const HELD = "(pass_time): the player holds their character where the story has 
 
 const SRC = { from: "player" };
 const clockOf = (t: Rig): number => t.s.stateAt(t.turn.id).state.world.clock;
-const said = (r: { content: { type: string; text?: string }[] }): string => JSON.stringify(r.content).replaceAll("(act)", "(pass_time)").replaceAll('\\"op\\":\\"act\\"', '\\"op\\":\\"pass_time\\"');
+const said = (r: { content: { type: string; text?: string }[] }): string =>
+  JSON.stringify(r.content)
+    .replaceAll("(act)", "(pass_time)")
+    .replace(/\\"op\\":\s*\\"act\\"/g, (m) => m.replace("act", "pass_time"));
 
 describe("a skip of time the player pressed", () => {
   test("act with the timelapse action and the pass_time the briefing names move the clock the same, and are answered the same", async () => {

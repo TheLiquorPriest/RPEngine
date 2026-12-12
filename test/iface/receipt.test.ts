@@ -78,7 +78,7 @@ async function fileRead(callId: string): Promise<string | null> {
 const wholeText = (r: ToolResult): string => [...texts(r), ...(r.reports ?? [])].join("\n");
 
 /** The ids two tables draw apart (a turn's, a fact's, a made thing's), made one: two calls of the same operations then answer the same. A turn's id first, since its own letters may read as a fact's id. */
-const sameIds = (text: string): string => text.replace(/"turn":"[0-9a-f-]{36}"/g, '"turn":"0"').replace(/"f-[0-9a-f]{12}"/g, '"f-0"').replace(/thing_brass_key_[0-9a-f]+/g, "thing_brass_key_0");
+const sameIds = (text: string): string => text.replace(/"turn":\s*"[0-9a-f-]{36}"/g, '"turn":"0"').replace(/"f-[0-9a-f]{12}"/g, '"f-0"').replace(/thing_brass_key_[0-9a-f]+/g, "thing_brass_key_0");
 
 describe("a receipt", () => {
   test("says what was written and under which ids, with every report line and nothing the call sent, and names the file that holds the whole answer", async () => {
@@ -132,7 +132,8 @@ describe("a receipt", () => {
       expect.stringContaining(`is in ${KEPT}call-2.md`),
     ]);
     expect(receipt.details).toMatchObject({ parts: ["line", "data", "line", "line"], receipt: { path: `${KEPT}call-2.md`, left: 5 } });
-    expect((JSON.parse((await fileRead("call-2"))?.split("\n")[1] ?? "{}") as JsonObject).operations).toHaveLength(4);
+    const saved = (await fileRead("call-2")) ?? "";
+    expect((JSON.parse(saved.slice(saved.indexOf("{"), saved.lastIndexOf("}") + 1)) as JsonObject).operations).toHaveLength(4);
 
     // A size the reports alone pass: no id is listed, and no report is cut.
     const least = await call(await rig({ receipts: keeper(0) }), "world_apply", CALL, "call-3");

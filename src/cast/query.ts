@@ -161,7 +161,7 @@ function says(item: CastItem, words: readonly string[]): boolean {
 function castList(call: CastCall, reading: CastReading, reply: Reply): Reply {
   const members = castOn(reading.record, charactersOf(call.deps.store.db, call.scope.user, reading.chats));
   if (members.length === 0) return reply.line("no_cast", {});
-  return reply.data({ cast: members.map((m) => ({ ...whoView(m.character), casting: m.as, ...(m.pinned ? { pinned: true } : {}), ...(m.line !== null ? { line: m.line } : {}) })) });
+  return reply.data({ cast: members.map((m) => ({ ...whoView(m.character), casting: m.as, ...(m.pinned ? { pinned: true } : {}), ...(m.line !== null ? { line: m.line } : {}) })) }, { pretty: true });
 }
 
 /** The items a turn wrote, by character, each character's in the order they were first written (struck ones only when asked): an item is the turn's where any one of its writes is. */
@@ -234,9 +234,14 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
         items: hits.map((h): JsonObject => ({ kind: h.kind, ...(h.id !== undefined ? { id: h.id } : {}), line: h.line, from: h.from })),
       });
     }
-    return reply.data({ matter: knownAbout, people: peopleData });
+    return reply.data({ matter: knownAbout, people: peopleData }, { pretty: true });
   }
-  if (Array.isArray(args.who)) return unreadable("who", args.who);
+  let multiWho: string[] | null = null;
+  if (Array.isArray(args.who)) {
+    if (args.who.some((x) => typeof x !== "string")) return unreadable("who", args.who);
+    const cleaned = (args.who as string[]).map((x) => x.trim()).filter((x) => x !== "");
+    if (cleaned.length > 0) multiWho = cleaned;
+  }
   const history = args.history === true;
   const words = typeof args.words === "string" ? args.words.toLowerCase().split(/\s+/).filter((w) => w !== "") : [];
   // A question of knowledge may name a secret by the id the lore shows it by: it is asked of the fact that id is.
@@ -279,20 +284,20 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
    * the answer is for the whole cast: a part with nothing in it is then left out, and the lines that say what is left out name the character. Says
    * whether the character holds anything of what was asked.
    */
-  const readRows = (character: Character, into: JsonObject, across: string | null): boolean => {
+  const readRows = (character: Character, into: JsonObject, across: string | null, omitEmpty = across !== null): boolean => {
     let held = false;
     for (const name of parts) {
       const rowPart = ROWS[name];
       if (rowPart === undefined) continue;
       // What a character knows, read whole, is the one reading of it (`knownOf`), read apart below in its place among the parts.
       if (rowPart === "knowledge" && wrote === null) {
-        if (across === null) into[name] = [];
+        if (!omitEmpty) into[name] = [];
         continue;
       }
       const matches = (wrote === null ? reading.record.of(character.id, rowPart, history) : (wrote.get(character.id) ?? []).filter((item) => item.part === rowPart)).filter(
         (item) => (rowPart !== "relationship" || towardThem(item)) && says(item, words) && (rowPart !== "knowledge" || ask.fact === null || item.fields.secret === ask.fact),
       );
-      if (across !== null && matches.length === 0) continue;
+      if (omitEmpty && matches.length === 0) continue;
       held ||= matches.length > 0;
       const shown = matches.slice(skip, skip + call.settings.queryItems);
       const view = (item: CastItem): JsonObject => (rowPart === "perception" ? { ...perceptionView(reading, item), ...(history ? { history: itemView(reading, item, true).history ?? [] } : {}) } : itemView(reading, item, history));
@@ -309,11 +314,84 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   const castingOf = (character: Character): CastItem | undefined => (wrote === null ? reading.record.items.get(castingItemId(character.id)) : wrote.get(character.id)?.find((item) => item.part === "casting"));
   /** The answer's data, then what the gists show of how much, then what is left out. */
   const answered = (data: JsonObject): Reply => {
-    reply.data(data);
+    reply.data(data, { pretty: true });
     if (brief.length > 0) reply.line("gists", { items: brief.length, ...(brief.length === 1 ? { one: true } : {}), ...(brief.some((g) => g.first !== undefined) ? { first: true } : {}), ...(tokens !== undefined ? { shown: tokens(JSON.stringify(brief)), whole: sizeOf(full, tokens) ?? 0 } : {}) });
     for (const m of more) reply.line("more", m);
     return reply;
   };
+  /** Builds the full requested parts view for one resolved character. */
+  const queryOne = async (character: Character, across: string | null): Promise<JsonObject> => {
+    const casting = castingInForce(reading.record, character);
+    const castingNow: JsonObject | null = casting === null ? null : { as: casting.as, ...(casting.pinned ? { pinned: true } : {}), ...(casting.line !== null ? { line: casting.line } : {}) };
+    const data: JsonObject = { character: { ...whoView(character), casting: castingNow } };
+    if (casting === null) reply.line("not_cast", { who: character.name });
+
+    if (parts.includes("sources") || parts.includes("base")) {
+      const base = baseOf(db, user, character.id, call.scope.chat);
+      const states = await sourcesNow(call.deps.sources, { user, chat: call.scope.chat }, bindingsOf(db, user, character.id), base.values());
+      if (parts.includes("sources")) data.sources = states.map(sourceView);
+      if (parts.includes("base")) {
+        const older = states.filter((s) => s.newer);
+        // Growth is laid over the base wherever the base is shown.
+        const growth = growthOver(reading, character.id);
+        const versions = baseView(base, history ? baseHistory(db, user, character.id, call.scope.chat) : null);
+        const shown = gists ? Object.fromEntries(Object.entries(versions).map(([name, v]) => [name, Array.isArray(v) ? v.map((one) => gist(GISTS.base, one as JsonObject)) : gist(GISTS.base, v as JsonObject)])) : versions;
+        data.base = { ...shown, ...(growth.length > 0 ? { growth: gists ? growth.map((g) => gist(GISTS.growth, g)) : growth } : {}), ...(older.length > 0 ? { older_than: older.map(sourceView) } : {}) };
+      }
+    }
+    if (parts.includes("casting") && (history || turn !== null)) {
+      const item = castingOf(character);
+      if (item !== undefined) data.casting = itemView(reading, item, true);
+    }
+
+    readRows(character, data, across, false);
+    // Asked of the whole record: what waits on it (`recordWaits`), as the Cast page counts it: the perceptions not taken in, the carried
+    // files not filed by name, and what is on its mind with its size and whether all of it is shown to its own agent whole.
+    if (part === undefined && turn === null) {
+      const { tokens: count, start } = call.deps;
+      const size = count === undefined ? null : { tokens: count, mindTokens: start?.mindTokens === undefined ? CAST_START_DEFAULTS.mindTokens : start.mindTokens, clock: reading.clock };
+      // What a job going on has in hand, and when its record was last put in order, from the chat's jobs as the Cast page reads them.
+      const { at } = reading.record;
+      const began = at.turn === null ? Number.POSITIVE_INFINITY : (reading.user.turn(at.turn)?.created ?? Number.POSITIVE_INFINITY);
+      const jobs = call.deps.jobs === undefined ? [] : await call.deps.jobs({ user, chat: call.scope.chat }, 0);
+      const [w] = recordWaits(reading.record, [character], reading.user.playedOf(at.turns), jobsAt(jobs, at, began, playedByIn(db, user, reading.chats)), size);
+      if (w !== undefined) data.waits = { perceptions: w.untaken.length, files: w.files, mind: w.mind };
+    }
+    // What it knows, as every reader of it reads it: its rows, what filing its carried notes will carry, and the lore secrets it holds.
+    if (parts.includes("knowledge") && wrote === null) {
+      const ctx = minds(call);
+      const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, ask, { struck: history, secrets: true, row: (item) => itemView(reading, item, history) }));
+      const shown = known.slice(skip, skip + call.settings.queryItems);
+      data.knowledge = gists ? shown.map((k) => gist(GISTS.knowledge, k)) : shown;
+      const rest = known.slice(skip + shown.length);
+      const left = rest.length > 0 ? sizeOf(rest, tokens) : undefined;
+      if (rest.length > 0) more.push({ count: rest.length, part: "knowledge", ...(across !== null ? { who: across } : {}), skip: skip + shown.length, ...(left !== undefined ? { tokens: left } : {}) });
+    }
+    return data;
+  };
+  // Multiple characters requested via `who: string[]`: resolve each in order and return their requested parts under `characters`.
+  if (multiWho !== null) {
+    const allChars = charactersOf(db, user, reading.chats);
+    const targets: Character[] = [];
+    const seen = new Set<string>();
+    const near = nearOf(call);
+    for (const said of multiWho) {
+      const found = findCharacter(db, user, reading.chats, said);
+      if (found === null) {
+        return reply.line("no_character", { who: said, near: textOf(nearestOf(said, allChars.map((c) => c.name), near).slice(0, near.nearMatches)) }).fail();
+      }
+      if (!seen.has(found.id)) {
+        seen.add(found.id);
+        targets.push(found);
+      }
+    }
+    const characters: JsonObject = {};
+    for (const c of targets) {
+      const key = characters[c.name] === undefined ? c.name : `${c.name} (${c.id})`;
+      characters[key] = await queryOne(c, c.name);
+    }
+    return answered({ characters });
+  }
   // With no one named, the cast; asked of knowledge (or of a secret), who across the cast knows it; asked of a turn, each character that wrote in it, by name.
   if (typeof args.who !== "string" || args.who.trim() === "") {
     if (turn !== null) {
@@ -323,68 +401,21 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
         const casting = parts.includes("casting") ? castingOf(c) : undefined;
         if (casting !== undefined) mine.casting = itemView(reading, casting, true);
         // A name two characters of the line share keeps both, the second by its id.
-        if (readRows(c, mine, c.name) || casting !== undefined) characters[characters[c.name] === undefined ? c.name : `${c.name} (${c.id})`] = mine;
+        if (readRows(c, mine, c.name, true) || casting !== undefined) characters[characters[c.name] === undefined ? c.name : `${c.name} (${c.id})`] = mine;
       }
       return answered({ characters });
     }
     if (part !== "knowledge" && typeof args.secret !== "string") return castList(call, reading, reply);
     const knowers = await whoKnows(call, reading, charactersOf(db, user, reading.chats), ask);
     if (knowers.length === 0) return reply.line("no_knowers", {});
-    return reply.data({ knowers });
+    return reply.data({ knowers }, { pretty: true });
   }
   const character = findCharacter(db, user, reading.chats, args.who);
   if (character === null) {
     const near = nearOf(call);
     return reply.line("no_character", { who: args.who.trim(), near: textOf(nearestOf(args.who, charactersOf(db, user, reading.chats).map((c) => c.name), near).slice(0, near.nearMatches)) }).fail();
   }
-
-  const casting = castingInForce(reading.record, character);
-  const castingNow: JsonObject | null = casting === null ? null : { as: casting.as, ...(casting.pinned ? { pinned: true } : {}), ...(casting.line !== null ? { line: casting.line } : {}) };
-  const data: JsonObject = { character: { ...whoView(character), casting: castingNow } };
-  if (casting === null) reply.line("not_cast", { who: character.name });
-
-  if (parts.includes("sources") || parts.includes("base")) {
-    const base = baseOf(db, user, character.id, call.scope.chat);
-    const states = await sourcesNow(call.deps.sources, { user, chat: call.scope.chat }, bindingsOf(db, user, character.id), base.values());
-    if (parts.includes("sources")) data.sources = states.map(sourceView);
-    if (parts.includes("base")) {
-      const older = states.filter((s) => s.newer);
-      // Growth is laid over the base wherever the base is shown.
-      const growth = growthOver(reading, character.id);
-      const versions = baseView(base, history ? baseHistory(db, user, character.id, call.scope.chat) : null);
-      const shown = gists ? Object.fromEntries(Object.entries(versions).map(([name, v]) => [name, Array.isArray(v) ? v.map((one) => gist(GISTS.base, one as JsonObject)) : gist(GISTS.base, v as JsonObject)])) : versions;
-      data.base = { ...shown, ...(growth.length > 0 ? { growth: gists ? growth.map((g) => gist(GISTS.growth, g)) : growth } : {}), ...(older.length > 0 ? { older_than: older.map(sourceView) } : {}) };
-    }
-  }
-  if (parts.includes("casting") && (history || turn !== null)) {
-    const item = castingOf(character);
-    if (item !== undefined) data.casting = itemView(reading, item, true);
-  }
-
-  readRows(character, data, null);
-  // Asked of the whole record: what waits on it (`recordWaits`), as the Cast page counts it: the perceptions not taken in, the carried
-  // files not filed by name, and what is on its mind with its size and whether all of it is shown to its own agent whole.
-  if (part === undefined && turn === null) {
-    const { tokens: count, start } = call.deps;
-    const size = count === undefined ? null : { tokens: count, mindTokens: start?.mindTokens === undefined ? CAST_START_DEFAULTS.mindTokens : start.mindTokens, clock: reading.clock };
-    // What a job going on has in hand, and when its record was last put in order, from the chat's jobs as the Cast page reads them.
-    const { at } = reading.record;
-    const began = at.turn === null ? Number.POSITIVE_INFINITY : (reading.user.turn(at.turn)?.created ?? Number.POSITIVE_INFINITY);
-    const jobs = call.deps.jobs === undefined ? [] : await call.deps.jobs({ user, chat: call.scope.chat }, 0);
-    const [w] = recordWaits(reading.record, [character], reading.user.playedOf(at.turns), jobsAt(jobs, at, began, playedByIn(db, user, reading.chats)), size);
-    if (w !== undefined) data.waits = { perceptions: w.untaken.length, files: w.files, mind: w.mind };
-  }
-  // What it knows, as every reader of it reads it: its rows, what filing its carried notes will carry, and the lore secrets it holds.
-  if (parts.includes("knowledge") && wrote === null) {
-    const ctx = minds(call);
-    const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, ask, { struck: history, secrets: true, row: (item) => itemView(reading, item, history) }));
-    const shown = known.slice(skip, skip + call.settings.queryItems);
-    data.knowledge = gists ? shown.map((k) => gist(GISTS.knowledge, k)) : shown;
-    const rest = known.slice(skip + shown.length);
-    const left = rest.length > 0 ? sizeOf(rest, tokens) : undefined;
-    if (rest.length > 0) more.push({ count: rest.length, part: "knowledge", skip: skip + shown.length, ...(left !== undefined ? { tokens: left } : {}) });
-  }
-  return answered(data);
+  return answered(await queryOne(character, null));
 }
 
 export const CAST_QUERY: CastToolSpec = {

@@ -30,6 +30,9 @@ export const NEAR_CAST_OPS: ReadonlySet<string> = new Set(["cast", "base", "hist
 /** Default maximum bearing lines shown before summarizing overflow with `near_more`. */
 export const DEFAULT_NEAR_BEAR_LIMIT = 12;
 
+/** Maximum story-slice bearing hits retained per `localNearSearch` call, keeping `story_record` / post-make near lists tight and relevant. */
+export const MAX_STORY_NEAR_BEARS = 10;
+
 /** Something that already stands near the name and kind being made (`near_stands` / `near_found`). */
 export interface NearStanding {
   id: string;
@@ -185,12 +188,42 @@ export function renderNear(reply: Reply, lines: Lines, result: NearResult, opts:
 
 // ---------------------------------------------------------------- local world & slice search (pure/iface-safe)
 
-/** Normalized lowercase tokens of a phrase. */
+/** Common English stopwords excluded from `nearTokens()` so lexical overlap never floods on articles, pronouns, prepositions, or helper verbs. */
+export const NEAR_STOPWORDS: ReadonlySet<string> = new Set([
+  "the", "and", "for", "that", "with", "from", "this", "have", "has", "had",
+  "was", "were", "are", "been", "being", "will", "would", "could", "should",
+  "into", "onto", "upon", "over", "under", "about", "after", "before", "between",
+  "through", "during", "without", "within", "along", "around", "behind", "beside",
+  "near", "here", "there", "where", "when", "what", "which", "while", "who",
+  "whom", "whose", "why", "how", "not", "but", "nor", "yet", "then", "than",
+  "also", "just", "only", "very", "more", "most", "some", "any", "each", "every",
+  "both", "all", "other", "such", "same", "too", "now", "out", "off", "down",
+  "back", "away", "again", "still", "even", "well", "much", "many", "one", "two",
+  "first", "last", "his", "her", "hers", "him", "she", "they", "them", "their",
+  "theirs", "its", "our", "ours", "your", "yours", "you", "we", "us", "me",
+  "my", "mine", "myself", "himself", "herself", "itself", "themselves", "does",
+  "did", "doing", "done", "can", "may", "might", "must", "shall", "get", "got",
+  "getting", "make", "made", "making", "say", "said", "says", "see", "saw",
+  "seen", "come", "came", "go", "went", "gone", "going", "take", "took", "taken",
+  "give", "gave", "given", "know", "knew", "known", "think", "thought", "look",
+  "looked", "looking", "want", "wanted", "use", "used", "find", "found", "tell",
+  "told", "ask", "asked", "seem", "seemed", "feel", "felt", "leave", "left",
+  "keep", "kept", "let", "put", "set", "turn", "turned", "move", "moved",
+  "stand", "stood", "sit", "sat", "in", "on", "at", "to", "of", "by", "as",
+  "is", "be", "it", "or", "an", "if", "no", "so", "up", "do", "he", "am",
+  "re", "ve", "ll", "don", "doesn", "didn", "won", "wouldn", "couldn", "shouldn",
+]);
+
+/** Distinct normalized lowercase content tokens of a phrase (excluding common English stopwords). */
 export function nearTokens(text: string): string[] {
-  return text
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((t) => t.length >= 2);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const token of text.toLowerCase().replace(/['’]s\b/g, "").split(/[^\p{L}\p{N}]+/u)) {
+    if (token.length < 2 || NEAR_STOPWORDS.has(token) || seen.has(token)) continue;
+    seen.add(token);
+    out.push(token);
+  }
+  return out;
 }
 
 /** Case/whitespace-folded key for exact or near-name comparison. */
@@ -376,6 +409,18 @@ export function localNearSearch(
   const storyItems = isRecord(storyArea) && isRecord(storyArea.items) ? storyArea.items : {};
   const placeRef = ask.placeId !== undefined ? `place:${ask.placeId}` : null;
   const foldedPlace = ask.placeName !== undefined ? foldText(ask.placeName) : null;
+  interface StoryCand {
+    id: string;
+    part: string;
+    fields: JsonObject;
+    joined: string;
+    tokenSet: Set<string>;
+    seq: number;
+  }
+  const visibleStory: StoryCand[] = [];
+  const docFreq = new Map<string, number>();
+  const queryTokenSet = new Set(wordTokens);
+  let storySeq = 0;
   for (const [id, raw] of Object.entries(storyItems)) {
     if (!isRecord(raw) || raw.dropped === true || !isRecord(raw.fields)) continue;
     const part = typeof raw.part === "string" ? raw.part : "story";
@@ -393,15 +438,32 @@ export function localNearSearch(
       else if (Array.isArray(v)) for (const x of v) if (typeof x === "string" && x.trim() !== "") texts.push(x);
     }
     const joined = texts.join(" ");
-    const itemTokens = nearTokens(joined);
+    const tokenSet = new Set(nearTokens(joined));
+    for (const qt of queryTokenSet) {
+      if (tokenSet.has(qt)) docFreq.set(qt, (docFreq.get(qt) ?? 0) + 1);
+    }
+    visibleStory.push({ id, part, fields, joined, tokenSet, seq: storySeq++ });
+  }
+  const totalStory = visibleStory.length;
+  const minWordOverlap = wordTokens.length < 2 ? Number.POSITIVE_INFINITY : Math.min(wordTokens.length, wordTokens.length >= 4 ? 3 : 2);
+  const scoredStoryBears: { score: number; seq: number; bear: NearBearing }[] = [];
+  for (const { id, part, fields, joined, tokenSet, seq } of visibleStory) {
     const title = typeof fields.title === "string" ? fields.title : typeof fields.who === "string" ? fields.who : typeof fields.text === "string" ? clipLine(fields.text, 80) : id;
     const namesHit =
       (typeof fields.title === "string" && namesNear(ask.name, fields.title, nearDistance)) ||
       (typeof fields.who === "string" && namesNear(ask.name, fields.who, nearDistance)) ||
       (Array.isArray(fields.who) && fields.who.some((w) => typeof w === "string" && namesNear(ask.name, w, nearDistance))) ||
       (typeof fields.by === "string" && namesNear(ask.name, fields.by, nearDistance));
-    const textHit = nameTokens.length > 0 && nameTokens.every((t) => itemTokens.includes(t));
-    const wordsHit = wordTokens.length >= 2 && wordTokens.filter((t) => itemTokens.includes(t)).length >= Math.min(2, wordTokens.length);
+    const textHit = nameTokens.length > 0 && nameTokens.every((t) => tokenSet.has(t));
+    const matchedWords = wordTokens.filter((t) => tokenSet.has(t));
+    let raritySum = 0;
+    let hasSpecificToken = totalStory < 10;
+    for (const t of matchedWords) {
+      const df = docFreq.get(t) ?? 1;
+      raritySum += Math.log((totalStory + 1) / (df + 1)) + 1;
+      if (df <= Math.ceil(totalStory * 0.5)) hasSpecificToken = true;
+    }
+    const wordsHit = matchedWords.length >= minWordOverlap && hasSpecificToken;
     const placeHit =
       (placeRef !== null && fields.place_ref === placeRef) ||
       (foldedPlace !== null && foldedPlace !== "" && typeof fields.place === "string" && foldText(fields.place) === foldedPlace) ||
@@ -417,14 +479,26 @@ export function localNearSearch(
       });
     } else if (namesHit || textHit || placeHit || (NEAR_STORY_OPS.has(ask.kind) && wordsHit)) {
       const snippet = clipLine(typeof fields.text === "string" ? fields.text : typeof fields.summary === "string" ? fields.summary : joined, 120);
-      addBear({
-        kind: "story",
-        part,
-        id,
-        line: `${snippet} (story_query ${JSON.stringify({ id })})`,
-        open: `story_query ${JSON.stringify({ id })}`,
+      const coverage = wordTokens.length > 0 ? matchedWords.length / wordTokens.length : 0;
+      const partBoost = part === "beat" ? 0 : 4;
+      const score = (namesHit ? 100 : 0) + (textHit ? 60 : 0) + (placeHit ? 25 : 0) + raritySum * 5 + coverage * 10 + partBoost;
+      scoredStoryBears.push({
+        score,
+        seq,
+        bear: {
+          kind: "story",
+          part,
+          id,
+          line: `${snippet} (story_query ${JSON.stringify({ id })})`,
+          open: `story_query ${JSON.stringify({ id })}`,
+        },
       });
     }
+  }
+  scoredStoryBears.sort((a, b) => b.score - a.score || b.seq - a.seq);
+  const storyCap = Math.min(limit, MAX_STORY_NEAR_BEARS);
+  for (const entry of scoredStoryBears.slice(0, storyCap)) {
+    addBear(entry.bear);
   }
 
   const shownBears = bears.slice(0, limit);

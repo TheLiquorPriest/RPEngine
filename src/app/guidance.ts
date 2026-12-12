@@ -146,7 +146,7 @@ function offKey(entry: string, layers: readonly Layer[]): string {
   return kind === undefined ? s : `${kind}/${s.slice(slash + 1)}`;
 }
 
-export function loadGuidance(files: Pick<FilesPort, "layers" | "read">, scope: Scope | UserScope): Guidance {
+export function loadGuidance(files: Pick<FilesPort, "layers" | "read"> & Partial<Pick<FilesPort, "find">>, scope: Scope | UserScope): Guidance {
   let layers: Promise<Layer[]> | undefined;
   let off: Promise<Set<string>> | undefined;
   const memo = new Map<string, Promise<unknown>>();
@@ -180,14 +180,33 @@ export function loadGuidance(files: Pick<FilesPort, "layers" | "read">, scope: S
       }
       return names;
     })());
+  /** Cached directory index per `(layer, kind)` (depth 2) so probing missing override layers does not issue hundreds of redundant `files.read` calls. */
+  const layerIndex = (layer: Layer, kind: "prompts" | "tools" | "skills"): Promise<Set<string> | null> =>
+    once(`index:${layer.level}:${kind}`, async () => {
+      if (files.find === undefined) return null;
+      const folder = layer.folders[kind]?.replace(/\/+$/, "");
+      if (folder === undefined) return new Set<string>();
+      const found = await files.find(scope, { by: "list", path: `${layer.mount}${folder}`, depth: 2, limit: Number.POSITIVE_INFINITY });
+      if (found.status !== "found") return null;
+      const set = new Set<string>();
+      for (const hit of found.hits) {
+        if (hit.type === "file") set.add(hit.path.toLowerCase());
+      }
+      return set;
+    });
   /** The nearest level's file of a kind and name, unless switched off: its text and where it is. */
   const nearest = (kind: "prompts" | "tools" | "skills", name: string): Promise<{ text: string; path: string; level: LayerLevel } | undefined> =>
     once(`${kind}/${name}`, async () => {
       if ((await switchedOff()).has(`${kind}/${name}`)) return undefined;
+      const depth = name.split("/").length + (kind === "skills" ? 1 : 0);
       for (const layer of [...(await levels())].reverse()) {
         const folder = layer.folders[kind]?.replace(/\/+$/, "");
         if (folder === undefined) continue;
         const path = `${layer.mount}${folder}/${name}${kind === "skills" ? "/SKILL.md" : ".md"}`;
+        if (depth <= 2) {
+          const indexed = await layerIndex(layer, kind);
+          if (indexed !== null && !indexed.has(path.toLowerCase())) continue;
+        }
         const read = await files.read(scope, path);
         if (read.status === "read") return { text: read.text, path, level: layer.level };
       }

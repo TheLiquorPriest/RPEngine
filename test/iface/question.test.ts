@@ -84,6 +84,27 @@ describe("world_query asked a question", () => {
     const plain = await call(t, "world_query", { at: "thornbury" });
     expect(await call(t, "world_query", { at: "thornbury", question: "  " }, () => SAID)).toEqual(plain);
   });
+
+  test("long reader source labels are capped with a SHA-256 suffix and a throwing reader returns a clean faultAnswer", async () => {
+    const t = await rig({});
+    const asked: Asked[] = [];
+    const longAt = "thornbury";
+    const extra = "x".repeat(250);
+    const ok = await call(t, "world_query", { at: longAt, note: extra, question: "Summarize?" }, (one) => {
+      asked.push(one);
+      return SAID;
+    });
+    expect(ok.error).toBeUndefined();
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.sources[0]!.name.length).toBeLessThanOrEqual(80);
+    expect(asked[0]!.sources[0]!.name).toMatch(/-[0-9a-f]{12}$/);
+
+    const faulted = await call(t, "world_query", { at: "thornbury", question: "Will this throw?" }, () => {
+      throw new Error("reader boom");
+    });
+    expect(faulted.error).toBe(true);
+    expect((faulted.details as JsonObject).fault).toMatchObject({ tool: "world_query", error: "reader boom" });
+  });
 });
 
 test("the tools that take a question say so in their schemas, each with its file's words, and no other tool of the engine's does", async () => {

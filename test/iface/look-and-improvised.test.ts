@@ -19,6 +19,7 @@ import { CAST_STORE_AREA } from "../../src/cast/fold";
 import { charactersOf } from "../../src/cast/record";
 import { CAST_MIGRATIONS } from "../../src/cast/schema";
 import { engineTools, gridMoves, mapLines, shippedTexts, stateScan } from "../../src/iface/index";
+import { MAX_STORY_NEAR_BEARS, nearTokens } from "../../src/iface/near";
 import type { IndexedEntry } from "../../src/lore/indexing";
 import { whereOf } from "../../src/packs/space/core/grid-play";
 import { PLACE_STORE_AREA } from "../../src/places/fold";
@@ -396,6 +397,44 @@ describe("Task 4.66 (a): near: true look before making across all four sources",
     const placeReports = (dupPlace.reports ?? []).join("\n");
     expect(placeReports).toContain("stood under that name already");
     expect(placeReports).toContain("place_remove");
+  });
+
+  test("nearTokens filters English stopwords and story_record near caps and ranks story beat bearings instead of flooding", async () => {
+    expect(nearTokens("The watchman was in the square with a lantern and had been waiting for her")).toEqual(["watchman", "square", "lantern", "waiting"]);
+
+    const r = await fourSourceRig();
+    // Seed 30 unrelated historical beats full of common English words + 15 noisy beats + 2 specifically relevant beats.
+    const ops: JsonObject[] = [];
+    for (let i = 0; i < 30; i++) {
+      ops.push({ op: "beat", text: `He was in the hall with them and would have been there after the rain ${i}.`, source: SRC });
+    }
+    for (let i = 0; i < 15; i++) {
+      ops.push({ op: "beat", text: `The harbor bell rang over the stone pier at dusk during patrol ${i}.`, source: SRC });
+    }
+    ops.push({ op: "beat", text: "The silver astrolabe vanished from the observatory dome during the eclipse.", source: SRC });
+    ops.push({ op: "beat", text: "A broken astrolabe gear was discovered beside the observatory stairs.", source: SRC });
+    expect((await r.call("story_record", { operations: ops })).error).toBeUndefined();
+
+    // Query with stopwords + rare specific words: matches only the 2 astrolabe/observatory beats, NOT the 30 stopword beats!
+    const specific = await r.call("story_record", {
+      operations: [{ op: "canon", text: "The silver astrolabe in the observatory was hidden after the eclipse.", near: true }],
+    });
+    expect(specific.error).toBeUndefined();
+    const specNear = ((dataOf(specific).operations as JsonObject[])[0] as JsonObject).near as JsonObject;
+    const specBears = (specNear.bears as JsonObject[]).filter((b) => b.kind === "story");
+    expect(specBears.length).toBeGreaterThanOrEqual(1);
+    expect(specBears.length).toBeLessThanOrEqual(MAX_STORY_NEAR_BEARS);
+    expect(String(specBears[0]?.line)).toContain("astrolabe");
+    expect(specBears.some((b) => String(b.line).includes("after the rain"))).toBe(false);
+
+    // Broad query matching > 10 beats is strictly capped at MAX_STORY_NEAR_BEARS (<= 10).
+    const broad = await r.call("story_record", {
+      operations: [{ op: "canon", text: "The harbor bell rang over the stone pier at dusk during patrol.", near: true }],
+    });
+    expect(broad.error).toBeUndefined();
+    const broadNear = ((dataOf(broad).operations as JsonObject[])[0] as JsonObject).near as JsonObject;
+    const broadStoryBears = (broadNear.bears as JsonObject[]).filter((b) => b.kind === "story");
+    expect(broadStoryBears.length).toBeLessThanOrEqual(MAX_STORY_NEAR_BEARS);
   });
 });
 

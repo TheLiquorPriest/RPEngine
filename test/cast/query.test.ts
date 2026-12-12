@@ -171,4 +171,21 @@ describe("cast_query of a character with no part", () => {
     // Asked of one part, or of one turn, it is not given.
     expect(dataOf(await b.call("cast_query", { who: "Mira", part: "mind" }, null)).waits).toBeUndefined();
   });
+
+  test("who accepts string[] across general cast_query parts and emits pretty-printed multi-line JSON for large payloads", async () => {
+    const { b } = await threeTurns();
+    const res = await b.play("cast_query", { who: ["Mira", "Bram"], part: "mind" }, null);
+    expect(res.error).toBeUndefined();
+    const rawJson = texts(res).find((t) => t.startsWith("{")) ?? "";
+    expect(rawJson).toContain("\n  ");
+    const held = characters(dataOf(res));
+    expect(Object.keys(held)).toEqual(["Mira", "Bram"]);
+    expect(textsOf(held.Mira?.mind)).toEqual(["The tide is late.", "Ask the ferryman.", "A letter is overdue."]);
+    expect(textsOf(held.Bram?.mind)).toEqual(["The cellar floods."]);
+
+    // Unknown name in array fails cleanly with near suggestions.
+    const missed = await b.play("cast_query", { who: ["Mira", "Nobody"], part: "mind" }, null);
+    expect(missed.error).toBe(true);
+    expect(texts(missed).join("\n")).toContain("Nobody");
+  });
 });
