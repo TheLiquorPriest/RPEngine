@@ -120,8 +120,15 @@ async function dueFields(deps: OffscreenDeps, scope: Scope, job: string | null):
   const { user, chat } = scope;
   const turn = scope.turn ?? null;
   const u = store.user(user);
-  if (u.chat(chat) === null) return { none: true };
   const s = await deps.settings(scope);
+  if (u.chat(chat) === null) {
+    if (!s.on) return { off: true };
+    return {
+      shortest: s.shortestMinutes,
+      ...(s.longestMinutes !== null ? { longest: s.longestMinutes } : {}),
+      nobody: true,
+    };
+  }
   const read = await store.offThread((): { done: JsonObject } | { done: null; head: JsonObject; many: boolean; places: { key: string | null; where: string | null; reality: RealityListed | null; together: boolean; people: JsonObject[] }[]; path: ReturnType<typeof storyAt> } => {
     const clock = castClock(store, user, chat, turn);
     const head: JsonObject = { ...(clock !== null && clock.text(clock.now) !== null ? { clock: clock.text(clock.now) } : {}) };

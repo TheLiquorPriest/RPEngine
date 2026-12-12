@@ -28,8 +28,6 @@ process.env.RPE_TEST_LIMIT_MS = String(LIMIT_MS);
 const MESSAGES = 10_000;
 /** Turns measured, each after the one before has settled. */
 const TURNS = 3;
-/** The shipped progress line that tells the player a request waits for the turn before (`.prompts/progress.md`, `waiting_previous`). */
-const WAITING = "Finishing the last turn's work first.";
 
 /** The player says something and asks for a reply; gives the turn once its end is recorded and no run of the chat goes on. */
 async function playTurn(b: TurnBed, said: string) {
@@ -96,11 +94,19 @@ describe(`intake on a chat of ${MESSAGES} messages`, () => {
       return answer(request, sink, signal);
     };
     const files = b.turns.files;
+    const recordFirst = (scope: object, path: string): void => {
+      const turn = "turn" in scope && typeof scope.turn === "string" ? scope.turn : undefined;
+      if (rpeFolderFile(path) && turn !== undefined && !folderFirst.has(turn)) folderFirst.set(turn, b.model.requests.length);
+    };
     const write = files.write;
     files.write = async (scope, path, op, by) => {
-      const turn = "turn" in scope ? scope.turn : undefined;
-      if (rpeFolderFile(path) && turn !== undefined && !folderFirst.has(turn)) folderFirst.set(turn, b.model.requests.length);
+      recordFirst(scope, path);
       return await write(scope, path, op, by);
+    };
+    const update = files.update;
+    files.update = async (scope, path, change) => {
+      recordFirst(scope, path);
+      return await update(scope, path, change);
     };
   }, LIMIT_MS);
 
@@ -139,7 +145,7 @@ describe("the run's timings", () => {
       { pieces: [{ hold: after }, { text: "Noted." }] },
       replying("Wren looks up."),
     ];
-    const w = await openTurnBed({ answers });
+    const w = await openTurnBed({ answers, global: "turn:\n  onNextMessage: wait\n" });
     try {
       // The first turn's end is held as it is recorded, where RPE reads back the reply Lumiverse saved, to tie the turn to it.
       const reads = w.composition.door.lumiverse()!.reads;
@@ -156,16 +162,25 @@ describe("the run's timings", () => {
       w.host.send(CHAT, "I climb the stairs.");
       const first = await w.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
       expect(first.error).toBeNull();
-      await w.until("the first turn's end to be held, its run still at work", () => holding && w.turns.runs.ofChat(USER, CHAT).length === 1);
+      // The first turn's reply has released and its post-release close is held on `after`, while its end recording is held on `recorded`.
+      await w.until("the first turn's end to be held, its reply released and its close still at work", () => holding && w.turns.runs.ofChat(USER, CHAT).length === 0);
 
-      // A second request: its intake waits for the first turn's end to be recorded, then for its run.
+      // A second request: its intake waits for the first turn's end to be recorded, then for its post-release close at the next-message gate.
+      const waitingEnd = Promise.withResolvers<void>();
+      const settled = w.turns.lane.settled.bind(w.turns.lane);
+      w.turns.lane.settled = () => {
+        waitingEnd.resolve();
+        return settled();
+      };
       w.host.send(CHAT, "I ask about the boat.");
       const second = w.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-      await w.until("the second request's intake to begin", () => w.turns.lane.intakesGoing() === 1);
+      await waitingEnd.promise;
       const endLetGo = Date.now();
       recorded.resolve();
-      const generation = await w.until("the second request to be shown the wait for the first turn's run", () =>
-        [...w.host.streams.keys()].find((g) => g !== first.generationId && (w.host.streams.get(g)?.reasoning ?? "").includes(WAITING)),
+      const generation = await w.until("the second request to be shown the wait for the first turn's close", () =>
+        w.turns.nextMessage.pending(USER, CHAT)?.state === "waiting"
+          ? [...w.host.streams.keys()].find((g) => g !== first.generationId && (w.host.streams.get(g)?.reasoning ?? "").includes("Holding your message until the last turn is recorded"))
+          : undefined,
       );
       const runLetGo = Date.now();
       after.open();

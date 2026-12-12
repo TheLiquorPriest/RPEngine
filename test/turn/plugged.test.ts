@@ -26,33 +26,33 @@ function history(): ChatMessage[] {
 }
 
 describe("the engine's tools and the history window, in the Author's request", () => {
-  test("the Author's first request declares the engine's tools it holds, each worded by its file, and leaves the ones it reaches by search to tool_search", async () => {
+  test("the Author's first request declares the tools its shipped definition holds, each worded by its file, and leaves the ones it reaches by search to tool_search", async () => {
     const b = await bed({ answers: [ANSWER] });
     b.host.send(CHAT, "I ask Wren what the barometer says.");
     expect((await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET })).error).toBeNull();
 
     const tools = b.model.requests[0]!.tools;
     const names = tools.map((t) => t.name);
-    for (const name of ["world_query", "world_apply", "tool_search", "tool_use"]) expect(names).toContain(name);
-    for (const name of ["world_search", "roll"]) expect(names).not.toContain(name);
-    const shipped = await Bun.file(new URL("../../guidance/.tools/world_query.md", import.meta.url)).text();
+    for (const name of ["story_query", "story_record", "cast_query", "gap_check", "tool_search", "tool_use"]) expect(names).toContain(name);
+    for (const name of ["world_query", "world_apply", "world_search", "roll"]) expect(names).not.toContain(name);
+    const shipped = await Bun.file(new URL("../../guidance/.tools/story_query.md", import.meta.url)).text();
     const body = shipped.slice(shipped.indexOf("\n---\n") + 5).trim();
-    expect(tools.find((t) => t.name === "world_query")?.description).toBe(body);
+    expect(tools.find((t) => t.name === "story_query")?.description).toBe(body);
   });
 
-  test("with a window of 3 in the user's settings, the Author holds only the latest 3 messages of the chat; with none set, all of them", async () => {
+  test("with a window of 3 in the user's settings, the prompt sent to RPE holds only the latest 3 messages of the chat; with none set, all of them", async () => {
     const said = "HIST-07 I ask whether the boat came.";
     const narrow = await bed({ answers: [ANSWER], messages: history(), global: "history:\n  window: 3\n" });
     narrow.host.send(CHAT, said);
     expect((await narrow.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET })).error).toBeNull();
-    const kept = JSON.stringify(narrow.model.requests[0]!.messages);
+    const kept = JSON.stringify(narrow.requests[0]!.prompt);
     expect(["HIST-00", "HIST-01", "HIST-02", "HIST-03", "HIST-04"].filter((mark) => kept.includes(mark))).toEqual([]);
     for (const mark of ["HIST-05", "HIST-06", "HIST-07"]) expect(kept).toContain(mark);
 
     const whole = await bed({ answers: [ANSWER], messages: history() });
     whole.host.send(CHAT, said);
     expect((await whole.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET })).error).toBeNull();
-    const all = JSON.stringify(whole.model.requests[0]!.messages);
+    const all = JSON.stringify(whole.requests[0]!.prompt);
     for (let i = 0; i <= 7; i++) expect(all).toContain(`HIST-0${i}`);
   });
 });

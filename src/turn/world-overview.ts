@@ -127,7 +127,6 @@ export async function compiledSpot(
   const turn = scope.turn ?? (store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null);
   const statePart = await guidance.part(PARTS.worldState);
   if (statePart === undefined) return null;
-  if (turn === null && store.chat(scope.chat) === null) return null;
   const layout = await deps.files.read(scope, statePart.source.path);
   if (layout.status !== "read") return null;
   const part = readPart(layout.text, "world-state");
