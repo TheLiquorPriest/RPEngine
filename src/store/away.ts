@@ -73,6 +73,11 @@ export interface AwayFailure {
   change: number | null;
 }
 
+/** A deterministic store input or joined-turn refusal, typed so it crosses worker serialization with its class and fields intact. */
+export type AwayStoreError =
+  | { kind: "input"; message: string }
+  | { kind: "joined"; turn: string; joined: string };
+
 /** What a thread answers for one job. */
 export interface FoldDone {
   folds: AwayFold[];
@@ -80,6 +85,8 @@ export interface FoldDone {
   failures: AwayFailure[];
   /** What the fold said for people (a walk cut short), to be said again where the store's log is. */
   logs: { message: string; data: Record<string, unknown> }[];
+  /** Deterministic store refusal (`StoreInputError` / `JoinedTurnError`), reconstructed on the caller's thread. */
+  refused?: AwayStoreError;
 }
 
 /** Where a long fold runs: the database file it reads, and a way to run a job there. */

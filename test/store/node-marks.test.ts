@@ -14,7 +14,7 @@ import type { StoreAway } from "../../src/store/away";
 import { foldAway } from "../../src/store/away-thread";
 import { migrateStore, storedWorlds } from "../../src/store";
 import { openStore, type UserStore } from "../../src/store/store";
-import type { TurnRow } from "../../src/store/types";
+import { JoinedTurnError, StoreInputError, type TurnRow } from "../../src/store/types";
 import { engine, goTo, hashOf, inventedWorld, make, play, POV, registry, shown, testStore, tick, USER } from "./fixtures";
 import type { SeenMessage } from "../../src/store";
 import { STORY_STORE_AREA } from "../../src/story";
@@ -377,6 +377,83 @@ describe("branches that share history", () => {
     s.sync("c", shown(["u1", "in"], ["m1", "Into the hall.", 11], ["u2", "down"], ["m2", "Down the stairs.", 2]));
     const stored = openStore({ areas: [STORY_STORE_AREA], db: store.db, registry: registry(), worlds: (r) => worlds.get(r) }).user(USER).turnStart("c", lines, { follows: "m2" });
     expect(JSON.parse(JSON.stringify(asked.state))).toEqual(JSON.parse(JSON.stringify(stored.state)));
+  });
+
+  test("stateKey(chat, null) distinguishes an actual same-tail swipe rebase without advancing fold_mark while preserving fixed-turn and mark semantics", () => {
+    let at = 100;
+    const { s, store, revision } = testStore({ now: () => ++at });
+    try {
+      s.createChat({ id: "c", revision });
+      const emptyKey = s.stateKey("c", null);
+      const start = s.headState("c").state.world.clock;
+      const t1 = play(s, "c", "m1", "At the gate.", 1, engine(tick(10)));
+      play(s, "c", "m2", "Left path.", 2, engine(tick(20)));
+      play(s, "c", "m2", "Right path.", 12, engine(tick(80)), { target: "m2" });
+      // Sync back to the first swipe of m2 before playing m3, so m3's own `t3.node` sits on the first swipe.
+      s.sync("c", shown(["u1", "start"], ["m1", "At the gate.", 1], ["u2", "choose"], ["m2", "Left path.", 2]));
+      const t3 = play(s, "c", "m3", "At the bridge.", 3, engine(tick(5)));
+      s.sync("c", shown(["u1", "start"], ["m1", "At the gate.", 1], ["u2", "choose"], ["m2", "Left path.", 2], ["u3", "go"], ["m3", "At the bridge.", 3]));
+
+      const headA = s.chat("c")?.head ?? null;
+      expect(headA).not.toBeNull();
+      const markBefore = store.markOf(s.id, "c");
+      const headKeyBefore = s.stateKey("c", null);
+      const turnKeyBefore = s.stateKey("c", t3.id);
+      expect(headKeyBefore).not.toBe(emptyKey);
+      expect(s.headState("c").state.world.clock).toBe(start + 35);
+
+      // Flip earlier swipe m2 -> "Right path.", rebasing the exact same final turn `t3` onto a new path_node without advancing fold_mark.
+      s.sync("c", shown(["u1", "start"], ["m1", "At the gate.", 1], ["u2", "choose"], ["m2", "Right path.", 12], ["u3", "go"], ["m3", "At the bridge.", 3]));
+
+      const headB = s.chat("c")?.head ?? null;
+      expect(headB).not.toBeNull();
+      expect(headB).not.toBe(headA);
+      const headTurnA = store.db.query<{ turn: string }, [string, string]>("SELECT turn FROM path_node WHERE user = ? AND key = ?").get(s.id, headA as string)?.turn;
+      const headTurnB = store.db.query<{ turn: string }, [string, string]>("SELECT turn FROM path_node WHERE user = ? AND key = ?").get(s.id, headB as string)?.turn;
+      expect(headTurnA).toBe(t3.id);
+      expect(headTurnB).toBe(t3.id);
+      expect(s.turn(t3.id)?.node).toBe(headA as string);
+      expect(store.markOf(s.id, "c")).toBe(markBefore);
+
+      // Active head stateKey MUST change to distinguish `headB`, while fixed-turn `stateKey("c", t3.id)` stays unchanged.
+      const headKeyAfter = s.stateKey("c", null);
+      expect(headKeyAfter).not.toBe(headKeyBefore);
+      expect(s.headState("c").state.world.clock).toBe(start + 95);
+      expect(s.stateKey("c", t3.id)).toBe(turnKeyBefore);
+
+      // Mark-advancing writes (owner changes, turn changes on shared source of a branch) renew head stateKey cleanly.
+      s.addOwnerChanges("c", engine(tick(3)));
+      const headKeyAfterOwner = s.stateKey("c", null);
+      expect(headKeyAfterOwner).not.toBe(headKeyAfter);
+
+      const branch = s.branchChat({ id: "b", from: "c", map: { u1: "bu1", m1: "bm1", u2: "bu2", m2: "bm2", u3: "bu3", m3: "bm3" } });
+      expect(branch.head).toBe(headB);
+      const branchKeyBefore = s.stateKey("b", null);
+      s.addChanges(t1.id, engine(tick(1)));
+      expect(s.stateKey("b", null)).not.toBe(branchKeyBefore);
+
+      // Fixed-turn error semantics (`StoreInputError` for missing turn, `JoinedTurnError` for joined turn) remain intact.
+      expect(() => s.stateKey("c", "no-such-turn")).toThrow(StoreInputError);
+      const held = s.beginTurn({ chat: "c", kind: "continue", target: null });
+      s.joinTurn(held.id, t3.id);
+      let joinedErr: unknown = null;
+      try {
+        s.stateKey("c", held.id);
+      } catch (e) {
+        joinedErr = e;
+      }
+      expect(joinedErr).toBeInstanceOf(JoinedTurnError);
+      expect((joinedErr as JoinedTurnError).turn).toBe(held.id);
+      expect((joinedErr as JoinedTurnError).joined).toBe(t3.id);
+
+      // Clearing the chat's path moves head to null and switches back to the empty-chat revision key format.
+      const keyBeforeClear = s.stateKey("c", null);
+      s.sync("c", []);
+      expect(s.chat("c")?.head).toBeNull();
+      expect(s.stateKey("c", null)).not.toBe(keyBeforeClear);
+    } finally {
+      store.close();
+    }
   });
 });
 
