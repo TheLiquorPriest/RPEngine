@@ -5,6 +5,7 @@
 // reading, as everything of the cast is, so a group follows the path as the session it names does.
 
 import type { AgentRef } from "rp-harness/contract";
+import type { ReadContext } from "../engine/registry";
 import { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX, groupKey } from "../shared/cast-group";
 import type { Store } from "../store";
 import { nearIds, type NearSettings } from "./kit";
@@ -79,12 +80,18 @@ export function isUserCharacter(
   chat: string,
   character: Pick<Character, "id" | "name" | "person">,
   turn: string | null = null,
+  preReadCtx?: ReadContext | null,
 ): boolean {
   if (bindingsOf(store.db, user, character.id).some((b) => b.kind === "persona")) return true;
   const u = store.user(user);
-  if (u.chat(chat) === null) return false;
+  const chatRow = u.chat(chat);
+  if (chatRow === null) return false;
+  if (preReadCtx === undefined && chatRow.revision !== null) {
+    const doc = store.env.worlds(chatRow.revision);
+    if (doc !== undefined && (character.person === doc.pov || character.id === doc.pov)) return true;
+  }
   const atTurn = turn !== null && u.turn(turn) !== null ? turn : null;
-  const ctx = worldAt(store, user, atTurn, null, chat);
+  const ctx = preReadCtx !== undefined ? preReadCtx : worldAt(store, user, atTurn, null, chat);
   if (ctx === null) return false;
   if (character.person === ctx.world.pov || character.id === ctx.world.pov) return true;
   const person = personOfCharacter(ctx, character);

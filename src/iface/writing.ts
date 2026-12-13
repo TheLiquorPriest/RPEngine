@@ -539,18 +539,36 @@ function unsaid(changed: readonly JsonObject[], sent: readonly JsonValue[]): Jso
  * that), then every thing that changed, without the texts the call itself sent (`extra.sent`, its operations' arguments). How each
  * thing now stands, and the lane and provenance the call sent, are the whole answer's.
  */
-export function answerDraft(draft: Draft, done: Committed, reply: Reply, extra: { operations?: JsonObject[]; added?: ReadonlyMap<number, JsonObject>; short?: ReadonlyMap<number, JsonObject>; sent?: readonly JsonValue[]; useViewIn?: boolean } = {}): Reply {
+export interface AnswerDraftExtra {
+  operations?: JsonObject[];
+  added?: ReadonlyMap<number, JsonObject>;
+  short?: ReadonlyMap<number, JsonObject>;
+  sent?: readonly JsonValue[];
+  useViewIn?: boolean;
+  /** Pre-resolved post-commit tree view (e.g. resolved off-thread by `answerDraftOffThread`). */
+  view?: TreeView | null;
+  /** Pre-captured joined-turn error when the post-commit view could not be read. */
+  joined?: JoinedTurnError;
+}
+
+export function answerDraft(draft: Draft, done: Committed, reply: Reply, extra: AnswerDraftExtra = {}): Reply {
   const store = draft.call.deps.store;
   let view: TreeView | null = null;
-  try {
-    const turn = draft.base.turn;
-    const job = draft.call.agent.job ?? null;
-    // A call in a trial or a reality the scene is not in reads how things now stand in its own state.
-    if (extra.useViewIn === true || done.state !== done.whole) view = store.viewIn(done.state);
-    else view = turn === null ? store.viewHeadFor(draft.call.scope.chat, job) : store.viewFor(turn.id, job);
-  } catch (error) {
-    if (!(error instanceof JoinedTurnError)) throw error;
-    reply.line("turn_joined", { id: error.turn, into: error.joined });
+  if (extra.joined !== undefined) {
+    reply.line("turn_joined", { id: extra.joined.turn, into: extra.joined.joined });
+  } else if (extra.view !== undefined) {
+    view = extra.view;
+  } else {
+    try {
+      const turn = draft.base.turn;
+      const job = draft.call.agent.job ?? null;
+      // A call in a trial or a reality the scene is not in reads how things now stand in its own state.
+      if (extra.useViewIn === true || done.state !== done.whole) view = store.viewIn(done.state);
+      else view = turn === null ? store.viewHeadFor(draft.call.scope.chat, job) : store.viewFor(turn.id, job);
+    } catch (error) {
+      if (!(error instanceof JoinedTurnError)) throw error;
+      reply.line("turn_joined", { id: error.turn, into: error.joined });
+    }
   }
   const changed = changedBetween(draft.base.state, done.state, draft.base.doc, draft.inputs.map((i) => i.value), draft.base.lines, draft.call.deps.env);
   const operations: JsonObject[] = [...(extra.operations ?? [])];
@@ -597,4 +615,27 @@ export function answerDraft(draft: Draft, done: Committed, reply: Reply, extra: 
   reply.data({ operations, changed, now }).receipt({ operations: receipt, changed: unsaid(changed, extra.sent ?? []) });
   reply.details = { ...reply.details, changes: done.rows.map((r) => r.id) };
   return reply;
+}
+
+/**
+ * Like `answerDraft`, resolving the post-commit `TreeView` off RPE's main thread via `deps.offThread`
+ * when `extra.useViewIn !== true && done.state === done.whole` so large turn nodes never trigger a
+ * synchronous main-thread fold after `commit`.
+ */
+export async function answerDraftOffThread(draft: Draft, done: Committed, reply: Reply, extra: Omit<AnswerDraftExtra, "view" | "joined"> = {}): Promise<Reply> {
+  if (extra.useViewIn === true || done.state !== done.whole || draft.call.deps.offThread === undefined) {
+    return answerDraft(draft, done, reply, extra);
+  }
+  const store = draft.call.deps.store;
+  const turn = draft.base.turn;
+  const job = draft.call.agent.job ?? null;
+  let view: TreeView | null = null;
+  let joined: JoinedTurnError | undefined;
+  try {
+    view = await draft.call.deps.offThread(() => (turn === null ? store.viewHeadFor(draft.call.scope.chat, job) : store.viewFor(turn.id, job)));
+  } catch (error) {
+    if (!(error instanceof JoinedTurnError)) throw error;
+    joined = error;
+  }
+  return answerDraft(draft, done, reply, { ...extra, ...(joined !== undefined ? { joined } : { view }) });
 }

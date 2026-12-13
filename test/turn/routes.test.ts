@@ -468,6 +468,20 @@ describe("a turn's runs, its folder, and the world", () => {
       expect(pt.body.trace.length).toBeGreaterThan(0);
       expect(recordRuns).toEqual([piece.run]);
       expect(pt.body.trace.every((rec) => rec.run === piece.run && rec.agent?.id === piece.agent)).toBe(true);
+
+      // 1b. pieceTrace honors `tail` query parameter, slicing to the last N records and reporting `total` / `truncated`.
+      if (pt.body.trace.length > 1) {
+        const tailed = await b.page<ApiRoutes["GET /api/v1/chats/:chat/turns/:turn/pieces/:piece/trace"]["reply"]>(
+          "GET",
+          `/api/v1/chats/${CHAT}/turns/${turn.id}/pieces/${encodeURIComponent(piece.id)}/trace?tail=1`,
+        );
+        expect(tailed.status).toBe(200);
+        expect(replyProblems(b.app, "GET /api/v1/chats/:chat/turns/:turn/pieces/:piece/trace", tailed.body)).toEqual([]);
+        expect(tailed.body.trace).toHaveLength(1);
+        expect(tailed.body.trace[0]?.seq).toBe(pt.body.trace.at(-1)!.seq);
+        expect(tailed.body.total).toBe(pt.body.trace.length);
+        expect(tailed.body.truncated).toBe(true);
+      }
     } finally {
       realRecordsSpy.mockRestore();
     }

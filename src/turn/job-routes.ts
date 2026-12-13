@@ -882,14 +882,25 @@ export function jobRoutes(deps: JobRoutesDeps) {
       access: "page",
       group: "jobs",
       does: "One job: its record, its run's trace, what its run spent by agent, and how full each of its agents' windows is while it runs.",
+      query: {
+        trace: opt(shape.oneOf("all", "line", "none"), 'Which trace records to include: "all" (default) returns the full trace; "line" returns lifecycle records without model traffic; "none" omits trace records.'),
+      },
       reply: jobShownReply,
       long: true,
-      handle: async ({ user, params }) => {
+      handle: async ({ user, params, query }) => {
         const job = await jobOf(user, params.job);
         const { scope } = job;
+        const traceMode = query.trace ?? "all";
+        const JOB_LINE_KINDS = new Set(["run_started", "agent_started", "paused", "resumed", "run_ended", "job"]);
         // A job's run is traced under its own id: in its turn's folder for a job a turn started, in its own session's for his own (a job of no chat's at the user's level).
+        const readTrace =
+          traceMode === "none"
+            ? Promise.resolve([])
+            : traceMode === "line"
+              ? turns.trace.kept(scope, job.id).then((records) => records.filter((r) => r.run === job.id && JOB_LINE_KINDS.has(r.event.kind)))
+              : turns.trace.records(scope, job.id).then((records) => records.filter((r) => r.run === job.id));
         const [trace, spent, allWaits, liveDoc, graph] = await Promise.all([
-          turns.trace.records(scope, job.id).then((records) => records.filter((r) => r.run === job.id)),
+          readTrace,
           turns.harness.usage.run(user, job.id).then((got) => got ?? null),
           turns.harness.live.waiting(user, ofChat(scope) ? scope.chat : undefined),
           readLiveDoc(turns.harness.watches, { user, ...(ofChat(scope) ? { chat: scope.chat } : { session: scope.session }), run: job.id }),

@@ -254,6 +254,17 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-more-list>button[aria-current=page]{background:var(--lre-accent-soft);color:var(--lre-accent-text);font-weight:600}
 
 /* The Live page: a run's agents by lane, each standing session a box holding its stretches, your words to it and its agents; the chat's standing sessions and shared windows as cards. All wrap to the column, the drawer's included. */
+.rpe-page[data-page=live]{max-width:100%;overflow-x:clip}
+.rpe-live-card{padding:var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg);background:var(--lre-surface);display:flex;flex-direction:column;gap:var(--lre-s2);min-width:0}
+.rpe-live-steer{display:flex;align-items:flex-end;gap:var(--lre-s2);min-width:0}
+.rpe-live-steer>textarea.lre-input{flex:1 1 auto;min-width:0;min-height:38px;resize:vertical}
+.rpe-live-steer>.lre-btn{flex:none}
+@media (pointer:coarse){.rpe-live-steer>textarea.lre-input{font-size:max(16px,var(--lre-fs-md));min-height:44px}.rpe-live-steer>.lre-btn{min-height:44px}}
+.rpe-live-pills{display:flex;flex-wrap:wrap;gap:var(--lre-s1);min-width:0}
+.rpe-live-pill{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1);padding:2px var(--lre-s2);border:1px solid var(--lre-hairline);border-radius:var(--lre-r);background:var(--lre-well);font-size:var(--lre-fs-sm);max-width:100%;overflow-wrap:anywhere}
+.rpe-live-owed-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--lre-s1) var(--lre-s2);padding:var(--lre-s1) 0;border-top:1px solid var(--lre-hairline);min-width:0}
+.rpe-live-owed-row:first-child{border-top:0;padding-top:0}
+.rpe-live-piece-trace{padding:var(--lre-s2);border-top:1px solid var(--lre-hairline);background:var(--lre-well);border-radius:0 0 var(--lre-r-sm) var(--lre-r-sm);min-width:0;overflow-x:auto}
 .rpe-lane{display:flex;flex-direction:column;gap:var(--lre-s2);min-width:0}
 .rpe-session{border:1px solid var(--lre-hairline);border-left:3px solid var(--lre-accent-soft);border-radius:var(--lre-r-lg);background:var(--lre-surface);min-width:0}
 .rpe-session>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1) var(--lre-s2);min-height:var(--lre-tap);padding:var(--lre-s2) var(--lre-s3);cursor:pointer;list-style:none}

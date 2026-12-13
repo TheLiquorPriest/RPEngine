@@ -664,7 +664,7 @@ One piece's trace records alone, read on demand by the piece id shown on the tur
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `turn`, `piece` |
-| Query | none |
+| Query | `tail` (may be left out): `number`, When set, return at most the last `tail` trace records of this piece, with `total` and `truncated` indicating whether earlier records were omitted |
 | Body | none |
 | Reply | [`PieceTraceReply`](#piecetracereply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -3279,7 +3279,7 @@ One job: its record, its run's trace, what its run spent by agent, and how full 
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `job` |
-| Query | none |
+| Query | `trace` (may be left out): `"all" | "line" | "none"`, Which trace records to include: "all" (default) returns the full trace; "line" returns lifecycle records without model traffic; "none" omits trace records |
 | Body | none |
 | Reply | [`JobShownReply`](#jobshownreply) |
 | Long | over TCP it answers at once, status 202, with `{ answer: <id> }`, and its reply is read from `GET /api/v1/answers/:id` once ready |
@@ -11083,6 +11083,10 @@ export interface PieceTraceReply {
   run: string;
   agent: string;
   trace: TraceRecord[];
+  /** Total trace records for this piece before tail slicing (present when `tail` is requested). */
+  total?: number;
+  /** True when `tail` omitted earlier records of this piece. */
+  truncated?: boolean;
 }
 ```
 

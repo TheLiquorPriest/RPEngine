@@ -107,7 +107,7 @@ export interface CastViewInput {
    * read: what the outline lays perceptions out by under their day. A scene's title is the record's words, never the character's, so
    * none is given. Absent: by day alone.
    */
-  scenes?: (turns: readonly string[]) => ReadonlyMap<string, string | null>;
+  scenes?: (turns: readonly string[]) => ReadonlyMap<string, string | null> | Promise<ReadonlyMap<string, string | null>>;
   /**
    * For `perceived-since`: the turn of the stretch the session goes on from, and when that stretch began, in milliseconds (RPH's
    * `AttachMoment.stretch`). Absent or null: a session's first stretch, given every perception not yet taken in.
@@ -240,8 +240,10 @@ export async function castViews(names: readonly string[], input: CastViewInput):
   const chats = chatLine(user, input.chat);
   const character = findCharacter(db, input.user, chats, input.character);
   if (character === null) return asked.map((name) => ({ name, text: "" }));
-  const record = CastRecord.read(input.store, input.user, castAt(user, input.chat, input.turn), input.job ?? null);
-  const clock = castClock(input.store, input.user, input.chat, input.turn);
+  const { record, clock } = await input.store.offThread(() => ({
+    record: CastRecord.read(input.store, input.user, castAt(user, input.chat, input.turn), input.job ?? null),
+    clock: castClock(input.store, input.user, input.chat, input.turn),
+  }));
   const settings: CastViewSettings = { ...CAST_VIEW_DEFAULTS, ...(input.settings ?? {}) };
   const casting = castingInForce(record, character);
   const head: ViewFields = { name: character.name, ...(casting !== null ? { casting: casting.as } : {}), ...(casting?.line != null ? { line: casting.line } : {}) };
@@ -521,7 +523,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
           earlier: waiting,
           held: whole,
           clock,
-          sceneOf: input.scenes?.([...new Set(waiting.map((p) => perceivedTurn(p.item)))]) ?? new Map(),
+          sceneOf: (await input.scenes?.([...new Set(waiting.map((p) => perceivedTurn(p.item)))])) ?? new Map(),
           memories: memoriesNow(record, character.id, clock?.now ?? null, settings).map((m) => ({ tier: m.tier, tokens: size(memoryView(m, clock)) })),
           absent,
           knowledge: ownKnowledge(reading, character).map(size),

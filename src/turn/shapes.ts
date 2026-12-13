@@ -788,7 +788,14 @@ type TurnLedgerMirrored = Holds<Mutually<Infer<typeof turnLedgerReply>, TurnLedg
 export const pieceTraceReply = shape.named(
   "PieceTraceReply",
   "One piece's trace records alone, read on demand by piece id.",
-  shape.object({ piece: T, run: T, agent: T, trace: shape.list(traceRecord) }),
+  shape.object({
+    piece: T,
+    run: T,
+    agent: T,
+    trace: shape.list(traceRecord),
+    total: opt(N, "Total trace records for this piece before tail slicing (present when `tail` is requested)."),
+    truncated: opt(shape.yesNo(), "True when `tail` omitted earlier records of this piece."),
+  }),
 );
 
 // ---------------------------------------------------------------- going on with a stopped turn (`resume.ts`, `TurnLane.goOn`)

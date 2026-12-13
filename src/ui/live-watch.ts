@@ -125,17 +125,22 @@ export function onChatChange(client: Pick<RpeClient, "follow">, chat: string, on
   });
 }
 
+/** Options for `watchChat`: `traceMode` defaults to `"all"` for full trace watching; `"none"` or `"line"` avoids downloading full trace payloads. */
+export interface WatchChatOptions {
+  readonly traceMode?: "all" | "line" | "none";
+}
+
 /** Watches a chat's runs, every one going on, the latest turn's and the newest job's, for the Live page; with no chat (null), the jobs of no chat. */
-export function watchChat(client: RpeClient, chat: string | null, timers: Timers, onChange: (watched: Watched) => void, limits: () => WatchLimits): () => void {
-  return watch(client, chat, null, timers, onChange, limits);
+export function watchChat(client: RpeClient, chat: string | null, timers: Timers, onChange: (watched: Watched) => void, limits: () => WatchLimits, options?: WatchChatOptions): () => void {
+  return watch(client, chat, null, timers, onChange, limits, options?.traceMode ?? "all");
 }
 
 /** Watches one turn of a chat, each of its runs, for the Turn page. */
 export function watchTurn(client: RpeClient, chat: string, turn: string, timers: Timers, onChange: (watched: Watched) => void, limits: () => WatchLimits): () => void {
-  return watch(client, chat, turn, timers, onChange, limits);
+  return watch(client, chat, turn, timers, onChange, limits, "all");
 }
 
-function watch(client: RpeClient, chat: string | null, only: string | null, timers: Timers, onChange: (watched: Watched) => void, limits: () => WatchLimits): () => void {
+function watch(client: RpeClient, chat: string | null, only: string | null, timers: Timers, onChange: (watched: Watched) => void, limits: () => WatchLimits, traceMode: "all" | "line" | "none" = "all"): () => void {
   let model: LiveModel = EMPTY_LIVE;
   let loading = true;
   let problem: string | null = null;
@@ -200,7 +205,8 @@ function watch(client: RpeClient, chat: string | null, only: string | null, time
     reading.add(turn);
     let got: TurnReply | null = null;
     try {
-      got = replyOf(await client.call("GET /api/v1/chats/:chat/turns/:turn", { chat, turn }, { query: at }));
+      const query = traceMode === "all" ? at : { ...at, trace: traceMode };
+      got = replyOf(await client.call("GET /api/v1/chats/:chat/turns/:turn", { chat, turn }, { query }));
     } catch (error) {
       problem = errorWords(error);
     } finally {
@@ -244,7 +250,7 @@ function watch(client: RpeClient, chat: string | null, only: string | null, time
     }
     jobsReading.add(job);
     try {
-      const got = await client.call("GET /api/v1/jobs/:job", { job });
+      const got = await client.call("GET /api/v1/jobs/:job", { job }, traceMode === "all" ? undefined : { query: { trace: traceMode } });
       // The Live page does not take back a run it let go.
       if (!letGo.some((l) => l.run === job)) for (const record of got.trace) model = applyRecord(model, record);
       problem = null;

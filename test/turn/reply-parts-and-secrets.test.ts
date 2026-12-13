@@ -872,4 +872,97 @@ describe("Patch 3.2.2.4.03 regression: reply:part on delegated editor", () => {
     expect(p2Rendered).toContain("### b02 (campfire)");
     expect(p2Rendered).not.toContain("### b01");
   }, 20_000);
+
+  test("when outline window is omitted, reply:part falls back to on-stage characters, told notes, and ledger pieces, including seed temperament and seed-only voices", async () => {
+    let step = 0;
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      global: "turn:\n  lead: storyteller\nreply:\n  releaseParts: true\n",
+      answers: routeAnswers((req) => {
+        const text = reqText(req);
+        if (text.includes("You are the folder Narrator.")) {
+          return words("Bram nods across the room while Odile watches the hearth.");
+        }
+        step += 1;
+        if (step === 1) {
+          return calls(
+            {
+              call: "cast_update",
+              args: {
+                operations: [
+                  { op: "cast", who: "Wren Mercer", as: "principal", person: "wren" },
+                  { op: "base", who: "Wren Mercer", lines: "Player voice should not be added by fallback." },
+                  { op: "cast", who: "Bram", as: "principal", person: "bram" },
+                  { op: "base", who: "Bram", seed: "Weathered dockmaster with dry humour and blunt patience.", lines: "Short clipped sentences, sea salt in every phrase." },
+                  { op: "cast", who: "Odile", as: "principal", person: "odile" },
+                  { op: "base", who: "Odile", seed: "Watchful apothecary who measures words like tinctures." },
+                  { op: "cast", who: "Tamsin", as: "supporting" },
+                  { op: "base", who: "Tamsin", lines: "Quick quiet whispers, always glancing toward the stairs." },
+                ],
+              },
+              id: "no-out-cu",
+            },
+            {
+              call: "window",
+              args: {
+                make: {
+                  name: "told",
+                  life: "turn",
+                  parts: [{ name: "note", text: "Tamsin slid the brass key under the cellar door before leaving." }],
+                },
+              },
+              id: "no-out-told",
+            },
+          );
+        }
+        if (step === 2) {
+          // Deliberately skip creating an `outline` window and go straight to `write_reply`.
+          return call("write_reply", { part: "p1", brief: "Write the direct exchange." }, "no-out-wr");
+        }
+        if (step === 3) {
+          return call("reply_release", {}, "no-out-rr");
+        }
+        return words("Done.");
+      }),
+    });
+    await playsWorld(b, world());
+    await installPartWriterCompany(b);
+
+    // Seed an open scene naming Bram, Odile, and the POV character Wren Mercer on stage.
+    b.host.send(CHAT, "I pause by the hearth and wait for Bram.");
+    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(gen.error).toBeNull();
+    const turn = await settledTurn(b, gen.generationId!);
+
+    const { writeStory } = await import("../../src/story");
+    await b.app.writes.run(() => {
+      writeStory(b.turns.store, { user: USER, chat: CHAT, turn: turn.id, by: "author", agent: "author-1", job: null }, [
+        { part: "scene", item: null, value: { title: "Hearthside", place: "The Common Room", who: ["Wren Mercer", "Bram", "Odile"] } },
+      ]);
+    }, "opening scene for no-outline reply:part fallback test");
+
+    const { renderReplyPart } = await import("../../src/turn/part-view");
+    const scope = { user: USER, chat: CHAT, session: sessionOf(b, turn.id), turn: turn.id };
+    const rendered = await renderReplyPart(
+      { store: b.turns.store, files: b.turns.files, ledger: b.turns.ledger, windows: () => b.turns.harness.windows, log: b.app.log },
+      scope,
+      { id: "prose-no-out", definition: "prose" },
+      "p1",
+      { task: "Write p1.", reply: { part: "p1" }, preview: true },
+    );
+
+    expect(rendered).not.toBeNull();
+    // On-stage non-user characters appear with both `Temperament:` (`seed`) and `lines`, plus seed-only fallback!
+    expect(rendered).toContain("### How Bram speaks");
+    expect(rendered).toContain("Temperament: Weathered dockmaster with dry humour and blunt patience.");
+    expect(rendered).toContain("Short clipped sentences, sea salt in every phrase.");
+    expect(rendered).toContain("### How Odile speaks");
+    expect(rendered).toContain("Temperament: Watchful apothecary who measures words like tinctures.");
+    // Told window notes and mentioned characters are preserved even without an outline window.
+    expect(rendered).toContain("Tamsin slid the brass key under the cellar door before leaving.");
+    expect(rendered).toContain("### How Tamsin speaks");
+    expect(rendered).toContain("Quick quiet whispers, always glancing toward the stairs.");
+    // User/POV character is excluded from the fallback voice list.
+    expect(rendered).not.toContain("### How Wren Mercer speaks");
+  }, 20_000);
 });

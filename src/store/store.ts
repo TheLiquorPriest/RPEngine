@@ -2387,20 +2387,27 @@ export class UserStore {
     const outcomes: Outcome[] = inputs.map((_, i) => (refused?.has(i) === true ? { applied: false, reports: [refused.get(i) as Report] } : (landed.get(i) ?? { applied: false, reports: [] })));
     const now = this.store.now();
     let ord = (existing.at(-1)?.ord ?? -1) + 1;
+    const allJob = given.length > 0 && given.every((c) => Boolean(c.job));
     const through = this.foldsThrough(turn);
-    const ids = this.write(through, () => {
-      const put = this.db.query("INSERT INTO change (user, turn, ord, lane, op, value, by, handle, standing, precision, source, cite, job, applied, reports, told, created, reality) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-      const made = inputs.map((c, i) => {
-        const o = outcomes[i] ?? { applied: false, reports: [] };
-        const cite = c.cite === undefined || c.cite === null ? null : JSON.stringify(c.cite);
-        return Number(put.run(this.id, turnId, ord++, c.lane, c.op, JSON.stringify(c.value), c.by ?? null, c.handle ?? null, c.standing ?? null, c.precision ?? null, normSource(c.source), cite, c.job ?? null, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, toldOf(c), now, realityColumn(c)).lastInsertRowid);
-      });
-      this.keepRealities(slices, outcomes, made);
-      this.dropSnapshotsThrough(turnId);
-      return made;
-    }, this.nodesThrough(turnId));
-    // The state inside the turn now, held under the mark the write left its node: it stands only if the write does. A job's changes are not the turn's.
+    const ids = this.write(
+      through,
+      () => {
+        const put = this.db.query("INSERT INTO change (user, turn, ord, lane, op, value, by, handle, standing, precision, source, cite, job, applied, reports, told, created, reality) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        const made = inputs.map((c, i) => {
+          const o = outcomes[i] ?? { applied: false, reports: [] };
+          const cite = c.cite === undefined || c.cite === null ? null : JSON.stringify(c.cite);
+          return Number(put.run(this.id, turnId, ord++, c.lane, c.op, JSON.stringify(c.value), c.by ?? null, c.handle ?? null, c.standing ?? null, c.precision ?? null, normSource(c.source), cite, c.job ?? null, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, toldOf(c), now, realityColumn(c)).lastInsertRowid);
+        });
+        this.keepRealities(slices, outcomes, made);
+        this.dropSnapshotsThrough(turnId);
+        return made;
+      },
+      this.nodesThrough(turnId),
+    );
+    // The state inside the turn now, held under the mark the write left its node: it stands only if the write does.
+    // Pending job writes do not change `turn.node`'s non-job state, so re-keep `inside.folded` under its new node mark.
     if (jobs.length === 0) this.store.keep(this.cacheKey(turn.node), { ...inside.folded, state }, Math.max(inside.upto, ...ids), this.id, turn.chat, this.store.nodeMark(this.id, turn.chat, turn.node));
+    else if (allJob) this.store.keep(this.cacheKey(turn.node), inside.folded, inside.upto, this.id, turn.chat, this.store.nodeMark(this.id, turn.chat, turn.node));
     const rows = this.db.query<ChangeDb, [string, string]>("SELECT * FROM change WHERE user = ?1 AND id IN (SELECT value FROM json_each(?2)) ORDER BY ord").all(this.id, JSON.stringify(ids)).map(changeOf);
     return { changes: rows, state };
   }

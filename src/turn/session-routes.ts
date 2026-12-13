@@ -439,7 +439,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
     /** A chat's sessions in the order they were opened, a page at a time. */
     async list(user: string, chat: string, ask: { after?: string | undefined; limit?: number | undefined }) {
       const page = await sessions.list(user, chat, { ...(ask.after === undefined ? {} : { after: ask.after }), ...(ask.limit === undefined ? {} : { limit: ask.limit }) });
-      const namer = page.sessions.some((s) => s.kind === "standing") ? new ChatSessionNamer(turns.store, user, chat) : undefined;
+      const namer = page.sessions.some((s) => s.kind === "standing") ? await ChatSessionNamer.createOffThread(turns.store, user, chat) : undefined;
       return { items: page.sessions.map((s) => shown(user, s, namer)), next: page.next ?? null };
     },
     /** Standing sessions of a chat with display names, sheet links, window sizes, largest items, and last tidy times (ordered people -> heads -> Author). */

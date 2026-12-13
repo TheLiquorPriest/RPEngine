@@ -200,9 +200,14 @@ export interface LorePath {
    * it; at `turn`, those of the turns it was made after and the turn itself, so a turn sees what it wrote before its reply is tied.
    */
   overlays(user: string, chat: string, turn?: string): readonly OverlayRow[];
+  /** Optional off-thread variant of `overlays` so async lore reads never stall RPE's main thread on cold folds. */
+  overlaysOffThread?(user: string, chat: string, turn?: string): Promise<readonly OverlayRow[]>;
 }
 
 /** The chats' paths as the store keeps them, read as the story record reads its own (plan §6.3). */
 export function storePath(store: Store): LorePath {
-  return { overlays: (user, chat, turn) => overlayRows(store, user, chat, turn ?? null) };
+  return {
+    overlays: (user, chat, turn) => overlayRows(store, user, chat, turn ?? null),
+    overlaysOffThread: (user, chat, turn) => store.offThread(() => overlayRows(store, user, chat, turn ?? null)),
+  };
 }

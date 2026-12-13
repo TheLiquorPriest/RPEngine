@@ -16,7 +16,7 @@ import type { LoreIndex } from "./indexing";
 import type { Lore } from "./lore";
 
 /** The members of the group a reader plays, by the cast's id and name, in the cast's order (none where no casting names it); null for a reader that plays no group. */
-export type GroupMembers = (scope: Scope, reader: AgentRef) => readonly { id: string; name: string }[] | null;
+export type GroupMembers = (scope: Scope, reader: AgentRef) => readonly { id: string; name: string }[] | null | Promise<readonly { id: string; name: string }[] | null>;
 
 /** The chat's narrator secret view (`secrets.narrator.knowledge`, `secrets.narrator.secrets`) when `reader` is writing the telling; null otherwise. */
 export type NarratorViewFor = (scope: Scope, reader: AgentRef) => Promise<NarratorView | null>;
@@ -33,7 +33,7 @@ export function lorePort(
   return {
     async read(scope, ids, who) {
       const view = narratorView === undefined ? null : await narratorView(scope, who);
-      const group = members?.(scope, who) ?? null;
+      const group = (await members?.(scope, who)) ?? null;
       if (view !== null && leavesOutSecrets(view)) {
         if (group !== null) return readByAny(group, ids, await Promise.all(group.map((m) => readNarrator(scope, ids, view, m.id))));
         return readNarrator(scope, ids, view, who.plays);
@@ -43,7 +43,7 @@ export function lorePort(
     },
     async search(scope, query, who) {
       const view = narratorView === undefined ? null : await narratorView(scope, who);
-      const group = members?.(scope, who) ?? null;
+      const group = (await members?.(scope, who)) ?? null;
       if (view !== null && leavesOutSecrets(view)) {
         if (group !== null) return foundByAny(await Promise.all(group.map((m) => lore.searchAsNarrator(scope, query, view, m.id))), query.limit);
         return lore.searchAsNarrator(scope, query, view, who.plays);

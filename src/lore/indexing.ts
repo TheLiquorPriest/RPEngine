@@ -371,8 +371,12 @@ export class LoreIndex {
    * line `read_note` (the note and the turn it was written on) after the entry's text, or as the note stands where the part has none.
    * A note travels with the entry to every reader, as it does to every part of the lore map.
    */
+  private async overlaysAt(user: string, chat: string, turn?: string): Promise<readonly OverlayRow[]> {
+    return this.deps.path.overlaysOffThread !== undefined ? await this.deps.path.overlaysOffThread(user, chat, turn) : this.deps.path.overlays(user, chat, turn);
+  }
+
   private async noted(at: LoreAt, entries: LoreEntry[]): Promise<LoreEntry[]> {
-    const notes = overlayNoted(this.deps.path.overlays(at.user, at.chat, at.turn), entries.map((e) => e.id));
+    const notes = overlayNoted(await this.overlaysAt(at.user, at.chat, at.turn), entries.map((e) => e.id));
     if (notes.size === 0) return entries;
     const lines = await this.lines(at);
     return entries.map((e) => {
@@ -383,7 +387,7 @@ export class LoreIndex {
 
   /** The overlays on the chat's path as the Lore page lists them: each with its entry (and the entry's title where the chat's lore holds it), its note, the turn that wrote it and who wrote it, in the path's order. */
   async overlays(at: LoreAt): Promise<(OverlayRow & { title: string | null })[]> {
-    const rows = this.deps.path.overlays(at.user, at.chat, at.turn);
+    const rows = await this.overlaysAt(at.user, at.chat, at.turn);
     if (rows.length === 0) return [];
     const titles = new Map((await this.deps.lore.catalog(at)).map((e) => [e.id, e.title]));
     return rows.map((r) => ({ ...r, title: titles.get(r.entry) ?? null }));
@@ -423,7 +427,7 @@ export class LoreIndex {
     const first1 = first.inPrompt.map(described);
     const first3 = first.world.map(described);
 
-    const at = this.deps.lore.worldAt(ask);
+    const at = await this.deps.lore.worldAtOffThread(ask);
     const shown = new Set([...first1, ...first3].map((l) => l.id));
     const persons = this.personsOf(ask, entries, at);
     const boundTo = new Map<string, string[]>();
@@ -442,7 +446,7 @@ export class LoreIndex {
       return e === undefined ? [] : [{ ...described({ id, title: e.title }), bound: to }];
     });
     // The story's notes travel with the entry: every part that shows an entry shows what the story has moved past in it, each note with the turn it was written on. So do its secrets, each by id with who holds it.
-    const notes = overlayNoted(this.deps.path.overlays(ask.user, ask.chat, ask.turn), [...first1, ...first3, ...bound4].map((l) => l.id));
+    const notes = overlayNoted(await this.overlaysAt(ask.user, ask.chat, ask.turn), [...first1, ...first3, ...bound4].map((l) => l.id));
     // Each entry the map shows, read once as the lead reads it in full: its secrets, and its size where the asker counts (`ask.tokens`).
     const read = await this.noted(ask, await this.deps.lore.read(ask, [...new Set([...first1, ...first3, ...bound4].map((l) => l.id))]));
     const whole = new Map(read.map((e) => [e.id, e.text] as const));
@@ -477,7 +481,7 @@ export class LoreIndex {
     const kept = this.#joined.get(chat);
     const same = kept !== undefined && kept.catalog.length === catalog.length && kept.catalog.every((e, i) => e === catalog[i]);
     const held = same && kept.written === written ? kept.held : this.rows(at.user, catalog);
-    const bound = this.bindings(at, catalog);
+    const bound = await this.bindings(at, catalog);
     if (same && held === kept.held && sameBound(kept.bound, bound)) return [...kept.entries];
     const entries = catalog.map((entry) => joined(entry, held.get(placeOf(entry)), bound.get(entry.id)));
     this.#joined.set(chat, { catalog, written, held, bound, entries });
@@ -506,8 +510,8 @@ export class LoreIndex {
    * What each entry is bound to as it reads now: the binding store's rows in force, each by the name its record has now (a record
    * the world no longer has, or a cast character no longer there, reads as unlinked), and the world's own pins of it.
    */
-  private bindings(at: LoreAt, catalog: readonly LoreCatalogEntry[]): Map<string, Bound> {
-    const world = this.deps.lore.worldAt(at);
+  private async bindings(at: LoreAt, catalog: readonly LoreCatalogEntry[], preReadWorld?: WorldAt | null): Promise<Map<string, Bound>> {
+    const world = preReadWorld !== undefined ? preReadWorld : await this.deps.lore.worldAtOffThread(at);
     const stored = storedBindings(this.deps.db, at.user);
     // Each record's name, read once however many entries are bound to it.
     const names = new Map<string, { what: string; linked: boolean }>();
@@ -706,10 +710,11 @@ export class LoreIndex {
    * when the reader plays no one in the chat's world.
    */
   async knownTo(at: LoreAt, plays: string): Promise<LoreEntry[] | null> {
-    const person = this.deps.lore.personPlayed(at, plays);
+    const world = await this.deps.lore.worldAtOffThread(at);
+    const person = this.deps.lore.personPlayed(at, plays, world);
     if (person === null) return null;
     const all = await this.entries(at);
-    const persons = this.personsOf(at, all);
+    const persons = this.personsOf(at, all, world);
     const refs = new Set([`entity:${person.id}`]);
     const bound = all.filter((e) => isBoundTo(e, refs, persons));
     return bound.length === 0 ? [] : this.noted(at, await this.deps.lore.readAs(at, person.id, bound.map((e) => e.id)));
@@ -733,7 +738,7 @@ export class LoreIndex {
       const entry = catalog.get(l.id);
       return entry === undefined ? [] : [{ entry, lines: l }];
     });
-    const world = this.deps.lore.worldAt(at);
+    const world = await this.deps.lore.worldAtOffThread(at);
     await this.deps.writes.run((db) => {
       const put = db.query<unknown, [string, string, string, string, string | null, string | null, string, string, string, number]>(
         `INSERT INTO lore_index (user, world, entry, revision, kind, line, related, fields, by, written) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -750,7 +755,7 @@ export class LoreIndex {
     if (job !== undefined) for (const { entry, lines: l } of kept) this.#claims.delete(claimOf(at.user, { ...entry, revision: l.revision }));
     await this.keepFiles(at);
     const held = this.rows(at.user, kept.map((k) => k.entry));
-    const bound = this.bindings(at, kept.map((k) => k.entry));
+    const bound = await this.bindings(at, kept.map((k) => k.entry), world);
     return lines.map((l): LoreIndexOutcome => {
       const entry = catalog.get(l.id);
       return entry === undefined ? { id: l.id, unknown: true } : { id: l.id, kept: joined(entry, held.get(placeOf(entry)), bound.get(entry.id)) };
@@ -767,7 +772,7 @@ export class LoreIndex {
       if (given === undefined || given === null) return null;
       return typeof given === "string" ? given : JSON.stringify(given);
     };
-    const world = this.deps.lore.worldAt(at);
+    const world = await this.deps.lore.worldAtOffThread(at);
     await this.deps.writes.run((db) => {
       db.query<unknown, [string, string, string]>("INSERT OR IGNORE INTO lore_index_own (user, world, entry) VALUES (?, ?, ?)").run(at.user, entry.world, entry.id);
       for (const field of LORE_INDEX_FIELDS) {
@@ -779,7 +784,7 @@ export class LoreIndex {
     }, "keeping your edit of the lore index");
     this.#linesWritten++;
     await this.keepFiles(at);
-    return joined(entry, this.rows(at.user, [entry]).get(placeOf(entry)), this.bindings(at, [entry]).get(entry.id));
+    return joined(entry, this.rows(at.user, [entry]).get(placeOf(entry)), (await this.bindings(at, [entry], world)).get(entry.id));
   }
 
   /**

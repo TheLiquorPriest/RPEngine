@@ -3,7 +3,7 @@
 // switch's setter is not here: switching on anything that runs a command or calls out is the
 // command line's alone (cli.ts, switches.ts).
 
-export { appRoutes, BUILDS_PATH, lineLog, openApp, SESSION_PATH, STATUS_PATH, UPDATE_PATH, type App, type Area, type AreaTables, type OpenAppOptions } from "./app";
+export { appRoutes, BUILDS_PATH, DEFAULT_STOP_TIMEOUT_MS, lineLog, openApp, SESSION_PATH, STATUS_PATH, UPDATE_PATH, type App, type Area, type AreaTables, type CloseAppOptions, type OpenAppOptions } from "./app";
 export { appArea } from "./area";
 export { gatherHooks, gatherSettings, type AssistantServices, type DoorFills, type Fills, type Hooks, type ViewHook } from "./hooks";
 export { type AppFile, type BuildsStatus, type RestartState } from "./update";

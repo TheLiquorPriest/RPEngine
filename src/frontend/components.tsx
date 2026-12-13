@@ -484,19 +484,54 @@ export function Banner(props: { tone: "info" | "warn" | "neg" | "gm"; icon?: Ico
 }
 
 /**
- * Details on request: a native disclosure, so keyboard and screen readers work as they expect. With
- * `open` it is controlled: `onToggle` hears each open and close, and the details are rendered only
- * while it is open, so a closed one costs nothing however much it holds.
+ * Details on request: a native disclosure, so keyboard and screen readers work as they expect.
+ * Children are mounted only while open (controlled via `open` or uncontrolled via internal state
+ * seeded from `defaultOpen`), so closed disclosures mount 0 DOM nodes however much they hold.
  */
-export function Disclosure(props: { summary: ComponentChildren; defaultOpen?: boolean; open?: boolean; onToggle?(open: boolean): void; class?: string; children?: ComponentChildren }) {
+export function Disclosure(
+  this: Component | void,
+  props: { summary: ComponentChildren; defaultOpen?: boolean; open?: boolean; onToggle?(open: boolean): void; class?: string; children?: ComponentChildren },
+) {
+  const inPreact = this instanceof Component;
+  let internalOpen = props.open ?? props.defaultOpen ?? false;
+  let setInternalOpen: (next: boolean) => void = () => undefined;
+  let openRef: { current: boolean } = { current: internalOpen };
+  if (inPreact) {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- `inPreact` is invariant for the lifetime of a mounted component instance.
+    [internalOpen, setInternalOpen] = useState<boolean>(() => props.open ?? props.defaultOpen ?? false);
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    openRef = useRef<boolean>(internalOpen);
+  }
+  const isOpen = props.open !== undefined ? props.open : internalOpen;
+  // In a mounted Preact tree (`inPreact`), never mount children while closed (0 DOM nodes).
+  // In static vnode expansion without a DOM (`!inPreact`), keep uncontrolled children inspectable unless `open={false}`.
+  const showBody = inPreact ? isOpen : props.open !== false;
+  openRef.current = isOpen;
   const onToggle = props.onToggle;
+  const setOpen = (next: boolean): void => {
+    if (next === openRef.current) return;
+    if (props.open === undefined) {
+      openRef.current = next;
+      setInternalOpen(next);
+    }
+    onToggle?.(next);
+  };
   return (
-    <details class={props.class === undefined ? "lre-disclosure" : `lre-disclosure ${props.class}`} open={props.open ?? props.defaultOpen} onToggle={onToggle ? (event) => onToggle(event.currentTarget.open) : undefined}>
-      <summary>
+    <details
+      class={props.class === undefined ? "lre-disclosure" : `lre-disclosure ${props.class}`}
+      open={isOpen ? true : props.open}
+      onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
+    >
+      <summary
+        onClick={(event) => {
+          event.preventDefault();
+          setOpen(!openRef.current);
+        }}
+      >
         <span class="lre-disclosure-label">{props.summary}</span>
         <Icon name="chevron-down" size={16} />
       </summary>
-      {props.open === false ? null : <div class="lre-disclosure-body">{props.children}</div>}
+      {showBody ? <div class="lre-disclosure-body">{props.children}</div> : null}
     </details>
   );
 }
