@@ -930,7 +930,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       make: ({ scope, texts, wording, settings, tokens, receipts, asked }) =>
         engineTools({
           store: store.user(scope.user),
-          offThread: <T>(read: () => T) => store.offThread(read),
+          offThread: <T>(read: () => T) => store.afar(read),
           env: store.envOf(scope.user),
           writes: app.writes,
           files: texts,
@@ -1423,7 +1423,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         // Shared windows and files are judged by the harness's own rules (membership and Places.own).
         if (ref.startsWith("window:") || ref.startsWith("file:") || (!ref.includes(":") && ref !== "ruleset")) return undefined;
         const at = joined(scope);
-        if (ownTo(eventsDeps, at, { plays: played.id, definition: played.definition }, ref)) return true;
+        if (await store.afar(() => ownTo(eventsDeps, at, { plays: played.id, definition: played.definition }, ref))) return true;
         if (ref.startsWith("lore:")) {
           const id = ref.slice("lore:".length);
           const entries = await lorePorts.read(at, [id], { id: `${played.definition}:${played.id}`, definition: played.definition, plays: played.id });

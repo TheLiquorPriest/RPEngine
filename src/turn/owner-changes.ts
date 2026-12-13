@@ -18,7 +18,7 @@ import { isRecord, type JsonObject, type JsonValue } from "../shared/json";
 import { fixGroupOf, type OffstageSettings, toldByDefault } from "../shared/offstage";
 import { parseItemFix, type ItemFix } from "../shared/things";
 import type { WorldDoc } from "../shared/world";
-import type { ChangeRow, Part, UserStore } from "../store";
+import type { ChangeRow, Part, Store } from "../store";
 import { RPE_GUIDANCE } from "../tree";
 import { changeSaid } from "./card-words";
 
@@ -94,17 +94,18 @@ function saidOf(changes: readonly ChangeRow[], answers: Part, registry: Registry
  * out-of-play settings, `world` the world his edits were made on (for an action's label, its money's decimals and the names its changes
  * are said with, as they stand where the turn begins).
  */
-export async function ownerEditsBefore(store: UserStore, chat: string, turn: string, tell: OffstageSettings, world: WorldDoc | undefined, registry: Registry): Promise<OwnerEditTold[]> {
-  const placed = store.changesBefore(turn).filter((p) => p.change.chat !== null && p.change.job === null);
+export async function ownerEditsBefore(store: Store, user: string, chat: string, turn: string, tell: OffstageSettings, world: WorldDoc | undefined, registry: Registry): Promise<OwnerEditTold[]> {
+  const u = store.user(user);
+  const placed = await store.afar(() => u.changesBefore(turn).filter((p) => p.change.chat !== null && p.change.job === null));
   if (placed.length === 0) return [];
-  const mine = store.ownerChanges(chat);
+  const mine = u.ownerChanges(chat);
   const editOf = (c: ChangeRow): string | null => (isRecord(c.cite) && typeof c.cite.tap === "string" ? c.cite.tap : null);
   const decimals = world?.currency.decimals ?? 0;
   // Each edit by its key: his edit's own id; an Undo by what it undid, his edit's id or the change of a turn it took back.
   const edits = new Map<string, { undid: ChangeRow | null; of: string | null; request: JsonValue | undefined; choice: boolean | null; applied: ChangeRow[]; notApplied: ChangeRow[] }>();
   for (const { change, applied } of placed) {
     const cite = isRecord(change.cite) ? change.cite : {};
-    const undid = typeof cite.undoes === "number" ? store.change(cite.undoes) : null;
+    const undid = typeof cite.undoes === "number" ? u.change(cite.undoes) : null;
     const of = undid === null ? null : editOf(undid);
     const key = editOf(change) ?? (of !== null ? `undo:${of}` : undid !== null ? `undoes:${undid.id}` : `change:${change.id}`);
     const entry = edits.get(key) ?? { undid, of, request: undefined, choice: null, applied: [], notApplied: [] };
@@ -123,7 +124,7 @@ export async function ownerEditsBefore(store: UserStore, chat: string, turn: str
   const told = [...edits].filter(([, e]) => (e.of !== null ? toldOf(e.of) : e.undid !== null || (e.choice ?? toldByGroup(e.request, tell, decimals))));
   if (told.length === 0) return [];
   const answers = await playAnswers(RPE_GUIDANCE);
-  const state = store.startOf(turn).state.world;
+  const state = await store.afar(() => u.startOf(turn).state.world);
   const said = (changes: readonly ChangeRow[]) => saidOf(changes, answers, registry, world, state);
   return told.map(([edit, e]) => {
     const undo = e.undid !== null;

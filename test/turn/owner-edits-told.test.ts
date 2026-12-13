@@ -14,7 +14,7 @@ import { RPE_GUIDANCE } from "../../src/tree";
 import { changeSaid } from "../../src/turn/card-words";
 import { ownerEditsBefore } from "../../src/turn/owner-changes";
 import { openSet, type OpenSet, shippedTexts } from "../guidance/set";
-import { CHAT, GUIDANCE, registry } from "../play/bed";
+import { CHAT, GUIDANCE, registry, USER } from "../play/bed";
 import { rig } from "../play/undo-rig";
 
 let set: OpenSet;
@@ -38,7 +38,7 @@ test("the next turn is told each edit of the player's by what was pressed and wh
   // His changes are placed before the first turn begun after them: it begins a second later, by the clock the store reads.
   setSystemTime(new Date(Date.now() + 1000));
   const next = await r.writes.run(() => r.s.beginTurn({ chat: CHAT, kind: "normal" }), "the next turn").finally(() => setSystemTime());
-  const told = (await ownerEditsBefore(r.s, CHAT, next.id, TAP_DEFAULTS.tell, r.doc, registry())).map((e) => notices.line("player_edit", e.fields));
+  const told = (await ownerEditsBefore(r.store, USER, CHAT, next.id, TAP_DEFAULTS.tell, r.doc, registry())).map((e) => notices.line("player_edit", e.fields));
   expect(told).toEqual([
     "Before this turn, the player pressed Name the party, on Brindlemere. Recorded: Accounts the world gave, opened. Recorded: Brindlemere appears. Recorded: Jordan Ellis named the party Brindlemere.",
     "Before this turn, the player pressed Name the party, on Harbour Crew. Recorded: Brindlemere is now called Harbour Crew. Recorded: Jordan Ellis named the party Harbour Crew.",
@@ -55,7 +55,7 @@ test("the clock's Pause and Resume are told by what was pressed and where the cl
   for (const to of [true, false]) expect((await r.time({ control: "pause", scope: all, to })).applied).toBe(true);
   setSystemTime(new Date(Date.now() + 1000));
   const next = await r.writes.run(() => r.s.beginTurn({ chat: CHAT, kind: "normal" }), "the next turn").finally(() => setSystemTime());
-  const told = (await ownerEditsBefore(r.s, CHAT, next.id, TAP_DEFAULTS.tell, r.doc, registry())).map((e) => notices.line("player_edit", e.fields));
+  const told = (await ownerEditsBefore(r.store, USER, CHAT, next.id, TAP_DEFAULTS.tell, r.doc, registry())).map((e) => notices.line("player_edit", e.fields));
   expect(told).toEqual([
     "Before this turn, the player used the clock's controls (Pause clock: the clock is paused for this scene, and the world state says so while it is).",
     "Before this turn, the player used the clock's controls (Resume clock: the clock is running, and the world state says it is paused only while it is).",

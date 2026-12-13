@@ -387,7 +387,7 @@ export function worldOps(turns: Turns) {
       const s = turns.store.user(user);
       if (s.chat(chat) === null) throw new RouteError(404, `Chat ${chat} is not on RPE.`);
       const scope: Scope = { user, chat, session: NO_SESSION };
-      const folded = s.headState(chat);
+      const folded = await turns.store.afar(() => s.headState(chat));
       const doc = turns.store.env.worlds(folded.state.world.revision);
       const ctx = doc ? turns.store.env.registry.context(doc, folded.state.world) : null;
 
@@ -489,6 +489,10 @@ export function worldOps(turns: Turns) {
     /** Starts Clerk `for: "deliver"` job(s) for one named Promise or all outstanding Promises oldest first (4.70). */
     async deliverPromises(user: string, chat: string, ask: Infer<typeof deliverPromisesAsk>): Promise<Infer<typeof deliverPromisesReply>> {
       const scope: Scope = { user, chat, session: NO_SESSION };
+      await turns.store.afar(() => {
+        const u = turns.store.user(user);
+        if (u.chat(chat) !== null) u.headState(chat);
+      });
       const started = await turns.buildFurther.deliverPromises(user, chat, {
         ...(ask.name !== undefined ? { name: ask.name } : {}),
         ...(ask.all !== undefined ? { all: ask.all } : {}),
@@ -507,6 +511,10 @@ export function worldOps(turns: Turns) {
     /** Starts a Clerk `for: "build-further"` job for `place`, or holds it while an active turn plays in that place (4.70). */
     async startBuildFurther(user: string, chat: string, ask: Infer<typeof buildFurtherAsk>): Promise<Infer<typeof startBuildFurtherReply>> {
       const scope: Scope = { user, chat, session: NO_SESSION };
+      await turns.store.afar(() => {
+        const u = turns.store.user(user);
+        if (u.chat(chat) !== null) u.headState(chat);
+      });
       const res = await turns.buildFurther.startBuildFurther(user, chat, { place: ask.place, pressed: true });
       const shared = res.job === null ? null : readConfig(await portTexts(turns.files, scope), turns.env.log, PAGE_SETTINGS);
       return {
@@ -518,6 +526,10 @@ export function worldOps(turns: Turns) {
     },
     /** Marks a place as dismissed ("Leave it") so it leaves "Could be built further" (4.70). */
     async leaveBuildFurther(user: string, chat: string, ask: Infer<typeof buildFurtherAsk>): Promise<Infer<typeof leaveBuildFurtherReply>> {
+      await turns.store.afar(() => {
+        const u = turns.store.user(user);
+        if (u.chat(chat) !== null) u.headState(chat);
+      });
       return await turns.buildFurther.leavePlace(user, chat, ask.place);
     },
   };
@@ -571,7 +583,7 @@ export function worldRoutes(turns: Turns) {
       },
       reply: betweenReply,
       joined: true,
-      handle: ({ user, params, query }) => ops.between(user, params.chat, query),
+      handle: ({ user, params, query }) => turns.store.afar(() => ops.between(user, params.chat, query)),
     }),
     route({
       method: "GET",
@@ -593,8 +605,14 @@ export function worldRoutes(turns: Turns) {
         const scope: Scope = { user, chat: params.chat, session: NO_SESSION, ...(query.turn !== undefined ? { turn: query.turn } : {}) };
         const settings = (await turnSettings(turns.files, scope, turns.env.log)).engine;
         const env = turns.store.envOf(user);
-        const call = { scope, agent: PAGE_READER, lines: Lines.none(), deps: { store: s, env, search: indexedSearch(turns.stateIndex, { user, chat: params.chat }) }, settings };
-        const reading = Reading.of(call);
+        const call = {
+          scope,
+          agent: PAGE_READER,
+          lines: Lines.none(),
+          deps: { store: s, env, search: indexedSearch(turns.stateIndex, { user, chat: params.chat }), offThread: <T>(read: () => T) => turns.store.afar(read) },
+          settings,
+        };
+        const reading = await turns.store.afar(() => Reading.of(call));
         // A chat the store does not hold has nothing to find, as an untouched chat has.
         if (!(reading instanceof Reading)) return { words, hits: [], more: 0 };
         const found = await worldSearchFound(call, reading, words, query.kind);
@@ -641,12 +659,14 @@ export function worldRoutes(turns: Turns) {
         const tab = params.kind;
         if (!Object.hasOwn(KINDS, tab)) throw new RouteError(404, `Browse lists ${Object.keys(KINDS).join(", ")}; there is no ${tab}.`);
         const sort = KINDS[tab as KindTab];
-        const folded = query.turn === undefined ? s.headState(params.chat) : s.stateAt(query.turn);
-        const looked = stateIn(folded.state, params.chat, query.reality, turns.store.env.worlds);
-        const view = looked === folded.state ? (query.turn === undefined ? s.view(params.chat) : s.viewAt(query.turn)) : s.viewIn(looked);
-        const world = looked.world;
-        // Where one away went, by the name of the reality, as the pages offer them.
-        const realities = new Map(realitiesShown(folded.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
+        const { looked, view, world, realities } = await turns.store.afar(() => {
+          const folded = query.turn === undefined ? s.headState(params.chat) : s.stateAt(query.turn);
+          const inReal = stateIn(folded.state, params.chat, query.reality, turns.store.env.worlds);
+          const v = inReal === folded.state ? (query.turn === undefined ? s.view(params.chat) : s.viewAt(query.turn)) : s.viewIn(inReal);
+          // Where one away went, by the name of the reality, as the pages offer them.
+          const rels = new Map(realitiesShown(folded.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
+          return { looked: inReal, view: v, world: inReal.world, realities: rels };
+        });
         const level = (at: string): string => {
           const ref = view.resolve(at);
           if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
@@ -666,9 +686,13 @@ export function worldRoutes(turns: Turns) {
         if (sort === "quest") {
           // The quests as a reading of the turn (or the head) lists them, the world's then the story's.
           const scope: Scope = { user, chat: params.chat, session: NO_SESSION, ...(query.turn !== undefined ? { turn: query.turn } : {}) };
-          const reading = Reading.of({ scope, agent: PAGE_READER, lines: Lines.none(), deps: { store: s, env: turns.store.envOf(user) }, settings: (await turnSettings(turns.files, scope, turns.env.log)).engine });
+          const engineSettings = (await turnSettings(turns.files, scope, turns.env.log)).engine;
+          const listed = await turns.store.afar(() => {
+            const reading = Reading.of({ scope, agent: PAGE_READER, lines: Lines.none(), deps: { store: s, env: turns.store.envOf(user) }, settings: engineSettings });
+            return reading instanceof Reading ? reading.quests() : [];
+          });
           const names = (q: QuestListed, ref: string): boolean => q.names.some((n) => n === ref || n === ref.replace(/^(place|entity):/, ""));
-          rows = (reading instanceof Reading ? reading.quests() : [])
+          rows = listed
             .filter((q) => (at === null || names(q, at)) && holder === null && (query.here !== true || (here !== null && names(q, here))) && query.tier === undefined && gone !== "only")
             .map((q) => ({ ref: q.ref, id: q.id, name: q.name, what: q.kind, where: null, whereName: null, place: null, placeName: null, tier: null, gone: false, open: q.open, stage: q.stage }));
         } else {
@@ -729,7 +753,7 @@ export function worldRoutes(turns: Turns) {
       group: "state",
       does: "Lists the chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' section.",
       reply: worldPromisesReply,
-      handle: ({ user, params }) => ops.listPromises(user, params.chat),
+      handle: ({ user, params }) => turns.store.afar(() => ops.listPromises(user, params.chat)),
     }),
     route({
       method: "POST",

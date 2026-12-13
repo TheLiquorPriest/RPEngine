@@ -3264,7 +3264,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     if (!again) {
       const revision = store.chat(chat)?.revision ?? null;
       const world = revision === null ? undefined : this.#d.store.env.worlds(revision);
-      for (const e of await ownerEditsBefore(store, chat, turn.id, found.tell, world, this.#d.store.env.registry)) add("player-edit", notices?.line("player_edit", e.fields));
+      for (const e of await ownerEditsBefore(this.#d.store, user, chat, turn.id, found.tell, world, this.#d.store.env.registry)) add("player-edit", notices?.line("player_edit", e.fields));
     }
     // A question that waits for his word (a lane set to Confirm) is told at each turn's start while it waits, in the notices part's words.
     for (const q of this.#d.approvals.waitingIn(user, chat)) add("awaiting", notices?.line("approval_waiting", { tool: q.tool, lane: q.lane, ...(q.turn !== null ? { turn: q.turn } : {}) }), q.turn === null ? {} : { turn: q.turn });

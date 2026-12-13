@@ -219,37 +219,40 @@ async function dueView(r: Reading, agent: AgentRef): Promise<string | null> {
 
   const { store } = r.deps;
   const { user, chat } = r.scope;
-  const u = store.user(user);
-  if (u.chat(chat) !== null) {
+  const realityLines = await store.afar((): ViewLine[] => {
+    const out: ViewLine[] = [];
+    const u = store.user(user);
+    if (u.chat(chat) === null) return out;
     const turn = r.scope.turn ?? world.turn;
     const state = (turn === null ? u.headFor(chat, agent.job ?? null) : agent.job === undefined ? u.stateAt(turn) : u.stateFor(turn, agent.job)).state;
     const realities = realitiesOf(state, store.env.worlds);
-    if (realities.length > 1) {
-      const chats = chatLine(u, chat);
-      const record = CastRecord.read(store, user, castAt(u, chat, turn), agent.job ?? null);
-      const withPrincipal = new Set<string>();
-      for (const character of charactersOf(store.db, user, chats)) {
-        const casting = castingInForce(record, character);
-        if (casting?.as !== "principal") continue;
-        const rid = character.person === null ? null : personRealityId(state, realities, character.person);
-        withPrincipal.add(rid ?? realities[0]?.id ?? "");
-      }
-      for (const rel of realities) {
-        if (rel.scene || withPrincipal.has(rel.id)) continue;
-        const there = inReality(state, rel.id);
-        const doc = there === undefined ? undefined : store.env.worlds(there.world.revision);
-        const clock =
-          there !== undefined && doc !== undefined && clockRecorded(there)
-            ? formatClock(calendarOf(store.env.registry.context(doc, there.world).world), there.world.clock)
-            : null;
-        stepLines.push({
-          kind: realitiesDial === "engine" ? "reality_runs" : "reality_rests",
-          depth: 0,
-          fields: { name: rel.name, reality: rel.id, ...(clock !== null ? { clock } : {}) },
-        });
-      }
+    if (realities.length <= 1) return out;
+    const chats = chatLine(u, chat);
+    const record = CastRecord.read(store, user, castAt(u, chat, turn), agent.job ?? null);
+    const withPrincipal = new Set<string>();
+    for (const character of charactersOf(store.db, user, chats)) {
+      const casting = castingInForce(record, character);
+      if (casting?.as !== "principal") continue;
+      const rid = character.person === null ? null : personRealityId(state, realities, character.person);
+      withPrincipal.add(rid ?? realities[0]?.id ?? "");
     }
-  }
+    for (const rel of realities) {
+      if (rel.scene || withPrincipal.has(rel.id)) continue;
+      const there = inReality(state, rel.id);
+      const doc = there === undefined ? undefined : store.env.worlds(there.world.revision);
+      const clock =
+        there !== undefined && doc !== undefined && clockRecorded(there)
+          ? formatClock(calendarOf(store.env.registry.context(doc, there.world).world), there.world.clock)
+          : null;
+      out.push({
+        kind: realitiesDial === "engine" ? "reality_runs" : "reality_rests",
+        depth: 0,
+        fields: { name: rel.name, reality: rel.id, ...(clock !== null ? { clock } : {}) },
+      });
+    }
+    return out;
+  });
+  stepLines.push(...realityLines);
   stepLines.push({ kind: worldDial === "engine" ? "world_step" : "world_step_off", depth: 0, fields: {} });
   const stepText = stepLines.flatMap((line) => wordLine(part, line) ?? []).join("\n");
 
@@ -310,7 +313,7 @@ function rulesetView(deps: EventsDeps, scope: Scope): string | null {
  */
 async function rulesetIndexView(r: Reading): Promise<string | null> {
   const layout = await r.guidance().part(PARTS.rulesetIndex);
-  const at = layout?.format === "template" ? worldAt(r.deps, r.scope) : null;
+  const at = layout?.format === "template" ? await r.deps.store.afar(() => worldAt(r.deps, r.scope)) : null;
   if (layout?.format !== "template" || at === null) return null;
   const ruleset = rulesetPlayed(r.deps.store.env.registry, at.doc, at.state.world);
   const settings = await turnSettings(r.deps.files, r.scope, r.deps.log);
@@ -331,8 +334,11 @@ async function sceneDigestView(r: Reading): Promise<string | null> {
   if (layout?.format !== "template") return null;
   const { user, chat } = r.scope;
   const turn = r.scope.turn ?? null;
-  const shownFrom = namedStretches(r.deps.store, user, chat, turn, r.deps.kept(user, chat, turn))[SCENE_WINDOW]?.from ?? null;
-  const { text } = sceneDigest({ store: r.deps.store, user, chat, turn, layout, shownFrom });
+  const kept = r.deps.kept(user, chat, turn);
+  const { text } = await r.deps.store.afar(() => {
+    const shownFrom = namedStretches(r.deps.store, user, chat, turn, kept)[SCENE_WINDOW]?.from ?? null;
+    return sceneDigest({ store: r.deps.store, user, chat, turn, layout, shownFrom });
+  });
   return text !== "" ? text : nothing(layout);
 }
 
@@ -345,7 +351,8 @@ async function sceneDigestView(r: Reading): Promise<string | null> {
 async function drawnMap(deps: EventsDeps, scope: Scope): Promise<string | null> {
   const settings = await turnSettings(deps.files, scope, deps.log);
   const wording = await mapWording(guidanceTexts(deps.files, scope, deps.log));
-  return drawnLayer(deps.store, scope, mapView(wording, settings.map))?.text ?? noMapWords(wording) ?? null;
+  const map = mapView(wording, settings.map);
+  return (await deps.store.afar(() => drawnLayer(deps.store, scope, map)))?.text ?? noMapWords(wording) ?? null;
 }
 
 /** A turn's reply as saved, by its latest run that wrote into the chat; null before it has gone out. */
@@ -371,21 +378,24 @@ const CAST_KNOWN_VIEW = /^cast:known(?:\(([^)]*)\))?$/;
 
 /** Renders `cast:prepare`: who the user's character is (base/persona) + the player's own messages newest-first as lines by name. */
 async function castPrepareView(deps: EventsDeps, scope: Scope, agent: AgentRef): Promise<string> {
-  const u = deps.store.user(scope.user);
-  const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
-  const chars = charactersOf(deps.store.db, scope.user, chats);
-  const userChar =
-    (agent.plays !== undefined ? findCharacter(deps.store.db, scope.user, chats, agent.plays) : null) ??
-    chars.find((c) => isUserCharacter(deps.store, scope.user, scope.chat, c)) ??
-    null;
-  const lines: string[] = [];
-  if (userChar !== null) {
-    lines.push(`# ${userChar.name} [${userChar.id}]`);
-    const base = baseOf(deps.store.db, scope.user, userChar.id, scope.chat);
-    for (const [part, ver] of base) {
-      if (ver.text.trim() !== "") lines.push(`## ${part}\n${ver.text.trim()}`);
+  const lines = await deps.store.afar(() => {
+    const u = deps.store.user(scope.user);
+    const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
+    const chars = charactersOf(deps.store.db, scope.user, chats);
+    const userChar =
+      (agent.plays !== undefined ? findCharacter(deps.store.db, scope.user, chats, agent.plays) : null) ??
+      chars.find((c) => isUserCharacter(deps.store, scope.user, scope.chat, c)) ??
+      null;
+    const out: string[] = [];
+    if (userChar !== null) {
+      out.push(`# ${userChar.name} [${userChar.id}]`);
+      const base = baseOf(deps.store.db, scope.user, userChar.id, scope.chat);
+      for (const [part, ver] of base) {
+        if (ver.text.trim() !== "") out.push(`## ${part}\n${ver.text.trim()}`);
+      }
     }
-  }
+    return out;
+  });
   const messages = (await deps.playerMessages?.(scope).catch(() => [])) ?? [];
   if (messages.length > 0) {
     lines.push("## Player messages (newest first)");
@@ -430,15 +440,17 @@ function castKnownView(deps: EventsDeps, scope: Scope, rawNames: string | undefi
 async function turnView(r: Reading, ref: string, agent: AgentRef, moment: AttachMoment): Promise<string | null | undefined> {
   if (ref === CAST_PREPARE_VIEW) return await castPrepareView(r.deps, r.scope, agent);
   const knownMatch = CAST_KNOWN_VIEW.exec(ref);
-  if (knownMatch !== null) return castKnownView(r.deps, r.scope, knownMatch[1]);
+  if (knownMatch !== null) return await r.deps.store.afar(() => castKnownView(r.deps, r.scope, knownMatch[1]));
   switch (ref) {
     case VIEWS.start:
       return (await r.deps.turnStart?.(r.scope, agent, moment, r.guidance())) ?? null;
     case VIEWS.storyBrief: {
       const layout = await r.guidance().part(PARTS.storyBrief);
       if (layout?.format !== "template") return null;
-      const onStage = stageAt(r.deps.store, r.scope.user, r.scope.chat, r.scope.turn ?? null)?.who;
-      const { text } = storyBrief({ store: r.deps.store, user: r.scope.user, chat: r.scope.chat, turn: r.scope.turn ?? null, ...(onStage !== undefined ? { stage: onStage } : {}), layout });
+      const { text } = await r.deps.store.afar(() => {
+        const onStage = stageAt(r.deps.store, r.scope.user, r.scope.chat, r.scope.turn ?? null)?.who;
+        return storyBrief({ store: r.deps.store, user: r.scope.user, chat: r.scope.chat, turn: r.scope.turn ?? null, ...(onStage !== undefined ? { stage: onStage } : {}), layout });
+      });
       return text !== "" ? text : nothing(layout);
     }
     case VIEWS.sceneDigest:
@@ -446,24 +458,26 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
     case VIEWS.due:
       return await dueView(r, agent);
     case VIEWS.books: {
-      const at = worldAt(r.deps, r.scope);
-      if (at === null) return null;
-      const ctx = r.deps.store.env.registry.context(at.doc, at.state.world);
-      const findings = bookFindingsOf(ctx);
-      if (findings.wrongAccountCharges.length === 0 && findings.outsidePayers.length === 0) return "";
-      const nameOf = (id: string): string => own(at.state.world.entities, id)?.name ?? id;
-      const money = (cents: number): string => formatMoney(Math.abs(cents), at.doc.currency);
-      const lines: string[] = [];
-      for (const c of findings.wrongAccountCharges) {
-        lines.push(`- [${c.id}] ${nameOf(c.payer)} paid ${money(c.cents)} (${c.memo || "charge"}) from ${nameOf(c.account)} (${c.owner ? `${nameOf(c.owner)}'s` : "another's"} account) — check with money_move`);
-      }
-      for (const o of findings.outsidePayers) {
-        lines.push(`- ${nameOf(o.party)} paid ${money(o.cents)} (${o.memo || "payment"}) from outside accounts (no accounts kept yet — use fill_in_detail)`);
-      }
-      return lines.join("\n");
+      return await r.deps.store.afar(() => {
+        const at = worldAt(r.deps, r.scope);
+        if (at === null) return null;
+        const ctx = r.deps.store.env.registry.context(at.doc, at.state.world);
+        const findings = bookFindingsOf(ctx);
+        if (findings.wrongAccountCharges.length === 0 && findings.outsidePayers.length === 0) return "";
+        const nameOf = (id: string): string => own(at.state.world.entities, id)?.name ?? id;
+        const money = (cents: number): string => formatMoney(Math.abs(cents), at.doc.currency);
+        const lines: string[] = [];
+        for (const c of findings.wrongAccountCharges) {
+          lines.push(`- [${c.id}] ${nameOf(c.payer)} paid ${money(c.cents)} (${c.memo || "charge"}) from ${nameOf(c.account)} (${c.owner ? `${nameOf(c.owner)}'s` : "another's"} account) — check with money_move`);
+        }
+        for (const o of findings.outsidePayers) {
+          lines.push(`- ${nameOf(o.party)} paid ${money(o.cents)} (${o.memo || "payment"}) from outside accounts (no accounts kept yet — use fill_in_detail)`);
+        }
+        return lines.join("\n");
+      });
     }
     case VIEWS.ruleset:
-      return rulesetView(r.deps, r.scope);
+      return await r.deps.store.afar(() => rulesetView(r.deps, r.scope));
     case VIEWS.rulesetIndex:
       return await rulesetIndexView(r);
     case VIEWS.reply: {
@@ -539,13 +553,15 @@ async function turnResult(r: Reading): Promise<string | null> {
   const layout = turn === undefined ? undefined : await r.guidance().part(PARTS.turnResult);
   if (turn === undefined || layout?.format !== "template") return null;
   const { store } = r.deps;
-  const record = StoryRecord.read(store, user, storyAt(store.user(user), chat, turn));
-  const beats = record.of("beat").flatMap((beat) => (beat.opened === turn && typeof beat.fields.text === "string" ? [{ text: beat.fields.text }] : []));
-  const changes = store.user(user).changes(turn);
-  const lane = (of: Lane) => changes.filter((c) => c.lane === of).map((c) => ({ op: c.op, value: JSON.stringify(c.value), ...(c.applied ? {} : { refused: true }) }));
-  const [engine, story] = [lane("engine"), lane("story")];
-  if (beats.length === 0 && engine.length === 0 && story.length === 0) return nothing(layout);
-  return layout.render({ beats, engine, story }).text.trim();
+  return await store.afar(() => {
+    const record = StoryRecord.read(store, user, storyAt(store.user(user), chat, turn));
+    const beats = record.of("beat").flatMap((beat) => (beat.opened === turn && typeof beat.fields.text === "string" ? [{ text: beat.fields.text }] : []));
+    const changes = store.user(user).changes(turn);
+    const lane = (of: Lane) => changes.filter((c) => c.lane === of).map((c) => ({ op: c.op, value: JSON.stringify(c.value), ...(c.applied ? {} : { refused: true }) }));
+    const [engine, story] = [lane("engine"), lane("story")];
+    if (beats.length === 0 && engine.length === 0 && story.length === 0) return nothing(layout);
+    return layout.render({ beats, engine, story }).text.trim();
+  });
 }
 
 /**
@@ -555,7 +571,7 @@ async function turnResult(r: Reading): Promise<string | null> {
  */
 async function knownView(deps: EventsDeps, scope: Scope, agent: AgentRef, guidance: Guidance): Promise<string> {
   if (playsGroup(agent)) {
-    const group = await deps.store.offThread(() => groupOf(deps, scope, agent));
+    const group = await deps.store.afar(() => groupOf(deps, scope, agent));
     const members = (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
     return await loreKnownBlock(deps.loreIndex, scope, agent, loadGuidance(deps.files, scope).as(agent.definition), members);
   }
@@ -678,9 +694,9 @@ async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: s
   if (ensemble && named === MEMBERS) return await membersView(deps, scope, agent, names, moment, apart);
   // An ensemble's agent plays no one character: `self` names nobody for it, and the characters whose views are its own are its members.
   const character = named === SELF ? (ensemble ? undefined : agent.plays) : named;
-  const group = ensemble ? await deps.store.offThread(() => groupOf(deps, scope, agent)) : null;
+  const group = ensemble ? await deps.store.afar(() => groupOf(deps, scope, agent)) : null;
   const plays = ensemble ? (group === null || character === undefined ? undefined : memberNamed(group, character)?.character.id) : agent.plays;
-  const itsOwn = agent.plays !== undefined && (await deps.store.offThread(() => ownTo(deps, scope, { plays: agent.plays!, definition: agent.definition, ...(agent.job !== undefined ? { job: agent.job } : {}) }, ref)));
+  const itsOwn = agent.plays !== undefined && (await deps.store.afar(() => ownTo(deps, scope, { plays: agent.plays!, definition: agent.definition, ...(agent.job !== undefined ? { job: agent.job } : {}) }, ref)));
   const perceivedApart = names.includes("outline") && character !== undefined && apart.some((who) => {
     const of = who === SELF ? (ensemble ? undefined : agent.plays) : who === MEMBERS && ensemble ? plays : who;
     return of !== undefined && sameCharacter(deps, scope, of, character);
@@ -708,7 +724,7 @@ async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, charact
   };
   if (character === undefined) return none({});
   const turn = scope.turn ?? null;
-  const { stage, cues } = await deps.store.offThread(() => {
+  const { stage, cues } = await deps.store.afar(() => {
     const st = stageAt(deps.store, scope.user, scope.chat, turn);
     return {
       stage: st,
@@ -727,13 +743,13 @@ async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, charact
     layouts,
     // Given to the agent that plays the character, the views are its own start: made from what the character may know, and sized by the chat's settings where it can open what they hold back.
     ...(of.plays !== undefined ? { own: { plays: of.plays, ...((await deps.tools(scope, agent.definition)).includes(SELF_READ.name) ? { ...settings.castStart, foldTokens: settings.worldState.foldTokens } : WHOLE_START) } } : {}),
-    scenes: (turns) => deps.store.offThread(() => scenesAcross(deps.store, scope.user, scope.chat, turn, turns)),
+    scenes: (turns) => deps.store.afar(() => scenesAcross(deps.store, scope.user, scope.chat, turn, turns)),
     ...(stretch?.since !== undefined ? { since: stretch.since } : {}),
     ...(stretch?.sinceAt !== undefined ? { sinceAt: stretch.sinceAt } : {}),
     ...(of.perceivedApart ? { perceivedApart: true } : {}),
   });
   // What waits to be taken in, as work, and the views that take an argument (`src/cast/take-in.ts`): each in its place among the names.
-  const waiting = await deps.store.offThread(() => takeInViews(names, read, { ...(plan?.format === "template" ? { plan } : {}), ...(layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}), ...(layouts.imported !== undefined ? { imported: layouts.imported } : {}) }));
+  const waiting = await deps.store.afar(() => takeInViews(names, read, { ...(plan?.format === "template" ? { plan } : {}), ...(layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}), ...(layouts.imported !== undefined ? { imported: layouts.imported } : {}) }));
   const texts = new Map<string, string>([...views, ...waiting].map((view) => [view.name, view.text]));
   const text = names
     .map((name) => texts.get(name) ?? "")
@@ -763,10 +779,10 @@ async function jobMembers(deps: EventsDeps, scope: Scope, group: Group, id: stri
 async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, names: readonly string[], moment: AttachMoment, apart: readonly string[]): Promise<string | null> {
   const layout = await loadGuidance(deps.files, scope).as(agent.definition).part(CAST_MEMBERS);
   if (layout?.format !== "template") return null;
-  const here = agent.plays === undefined ? null : await deps.store.offThread(() => castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null));
+  const here = agent.plays === undefined ? null : await deps.store.afar(() => castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null));
   const group = here === null || agent.plays === undefined ? undefined : groupsOn(here.record, here.characters).get(groupKey(agent.plays));
   if (here === null || group === undefined) return nothing(layout);
-  const stage = await deps.store.offThread(() => stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null));
+  const stage = await deps.store.afar(() => stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null));
   // A job of the group's session is for the members its brief names, and those alone; a stretch of a turn plays those on stage and
   // those its moment names.
   const playing = agent.job === undefined ? membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? ""]) : await jobMembers(deps, scope, group, agent.job);
@@ -991,7 +1007,10 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
       // out, and RPH says so. What cannot be read leaves out its name alone. A name the call of an agent that plays a character added
       // is given only where it is that character's own to hold (`ownTo`): the rest is left out as a name nothing gives.
       const { handedBy } = moment;
-      const asked = refs.flatMap(({ ref, own, from }) => (own || (handedBy !== undefined && from === "delegate" && !ownTo(deps, at, { plays: handedBy }, ref)) ? [] : [ref]));
+      const asked =
+        handedBy === undefined
+          ? refs.flatMap(({ ref, own }) => (own ? [] : [ref]))
+          : await deps.store.afar(() => refs.flatMap(({ ref, own, from }) => (own || (from === "delegate" && !ownTo(deps, at, { plays: handedBy }, ref)) ? [] : [ref])));
       const given = await givenViews(deps, at, agent, asked, moment);
       const blocks = given.flatMap(({ ref, text }) => (text === null ? [] : [blockOf(ref, text)]));
       if (canonicalDefinitionName(agent.definition) === "co-writer" && deps.coWriterObjections !== undefined) {

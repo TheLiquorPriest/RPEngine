@@ -6,7 +6,7 @@
 
 import { type Infer, route, RouteError, shape } from "../app";
 import { leftLines, playAnswers } from "../play/service";
-import { JoinedTurnError, type Report, type UserStore } from "../store";
+import { JoinedTurnError, LANES, type Report, type UserStore } from "../store";
 import { RPE_GUIDANCE } from "../tree";
 import { answerOf, type ApprovalRow } from "./approvals";
 import type { Turns } from "./lane";
@@ -122,25 +122,27 @@ export function reviewOps(turns: Turns) {
       // What an undo would leave is said in the play answers' words, as the play page says it; each change in the GM view's words, with the names the world has where the turn stands, and each report in the engine's answers' words.
       const words = await playAnswers(RPE_GUIDANCE);
       const engine = await engineAnswers(RPE_GUIDANCE);
-      const at = s.stateAt(turn).state.world;
-      const doc = turns.store.env.worlds(at.revision);
-      const lanes = s.reviewCard(turn).map((l) => ({
-        lane: l.lane,
-        changes: l.changes.map(({ change, undo, undoneBy }) => ({
-          id: String(change.id),
-          op: change.op,
-          words: changeWords(words, turns.store.env.registry, doc, at, change),
-          applied: change.applied && !dropped,
-          by: change.by,
-          source: change.source,
-          standing: change.standing,
-          value: change.value,
-          reports: change.reports,
-          reportWords: change.reports.map((r) => reportWords(engine, words, change.applied && !dropped, r)),
-          undo: dropped ? { ops: [], left: [], leftWords: [], words: "" } : { ...undo, leftWords: leftLines(words, undo.left), words: undoWords(words, undo.ops) },
-          undoneBy: undoneBy.map(String),
-        })),
-      }));
+      const lanes = await turns.store.afar(() => {
+        const at = s.stateAt(turn).state.world;
+        const doc = turns.store.env.worlds(at.revision);
+        return s.reviewCard(turn).map((l) => ({
+          lane: l.lane,
+          changes: l.changes.map(({ change, undo, undoneBy }) => ({
+            id: String(change.id),
+            op: change.op,
+            words: changeWords(words, turns.store.env.registry, doc, at, change),
+            applied: change.applied && !dropped,
+            by: change.by,
+            source: change.source,
+            standing: change.standing,
+            value: change.value,
+            reports: change.reports,
+            reportWords: change.reports.map((r) => reportWords(engine, words, change.applied && !dropped, r)),
+            undo: dropped ? { ops: [], left: [], leftWords: [], words: "" } : { ...undo, leftWords: leftLines(words, undo.left), words: undoWords(words, undo.ops) },
+            undoneBy: undoneBy.map(String),
+          })),
+        }));
+      });
       const imported = turns.approvals.chipsOf(user, chat, turn);
       return { turn, dropped, lanes, questions: turns.approvals.ofTurn(user, chat, turn).map(questionOf), imported };
     },
@@ -148,8 +150,15 @@ export function reviewOps(turns: Turns) {
     async undoChange(user: string, chat: string, turn: string, change: string) {
       const s = held(user, chat, turn);
       const id = Number(change);
-      if (!Number.isInteger(id) || !s.reviewCard(turn).some((l) => l.changes.some((c) => c.change.id === id))) throw new RouteError(404, `Turn ${turn} has no change ${change}.`);
-      if (s.turn(turn)?.status === "dropped") throw new RouteError(409, "This turn was dropped with nothing saved, so none of its changes stands, and there is nothing of it to undo.");
+      if (!Number.isInteger(id) || !s.changes(turn).some((c) => LANES.includes(c.lane) && c.id === id)) throw new RouteError(404, `Turn ${turn} has no change ${change}.`);
+      const turnRow = s.turn(turn);
+      if (turnRow?.status === "dropped") throw new RouteError(409, "This turn was dropped with nothing saved, so none of its changes stands, and there is nothing of it to undo.");
+      if (turnRow?.status !== "open") {
+        await turns.store.afar(() => {
+          s.startOf(turn);
+          s.headState(chat);
+        });
+      }
       const undone = await turns.writes.run(() => s.undo(id), "undoing a change from the turn's card");
       return await undoAnswer(undone);
     },

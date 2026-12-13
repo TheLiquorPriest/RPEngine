@@ -544,7 +544,7 @@ export function systemsRoutes(takes: SystemsTakes) {
       },
       reply: systemsReply,
       joined: true,
-      handle: ({ user, params, query }) => systemsAt(takes.store, user, params.chat, query.at, query.turn ?? null),
+      handle: ({ user, params, query }) => takes.store.afar(() => systemsAt(takes.store, user, params.chat, query.at, query.turn ?? null)),
     }),
   ] as const;
 }
