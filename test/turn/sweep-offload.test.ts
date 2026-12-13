@@ -27,7 +27,7 @@ import { QUEST_STORE_AREA } from "../../src/quests";
 import { hashJson } from "../../src/shared/hash";
 import { MAP_DEFAULTS } from "../../src/shared/map-config";
 import { TAP_DEFAULTS } from "../../src/play/settings";
-import { migrateStore, openStore, StateIndex, timeDue } from "../../src/store";
+import { JoinedTurnError, migrateStore, openStore, StateIndex, StoreInputError, timeDue } from "../../src/store";
 import { foldAway } from "../../src/store/away-thread";
 import type { FoldJob, StoreBrief } from "../../src/store/away";
 import { STORY_STORE_AREA, writeStory } from "../../src/story";
@@ -35,7 +35,8 @@ import { RPE_GUIDANCE } from "../../src/tree/shipped";
 import { Approvals } from "../../src/turn/approvals";
 import { BuildFurtherService } from "../../src/turn/build-further";
 import { givenViews, ownTo, toldOf, turnEvents, type EventsDeps } from "../../src/turn/events";
-import { TurnLedgerStore } from "../../src/turn/ledger";
+import { promisesOfTurnOffThread, TurnLedgerStore } from "../../src/turn/ledger";
+import { createNearLook } from "../../src/turn/near";
 import { renderTurnOwed, renderTurnStaged, type OwedViewDeps } from "../../src/turn/owed-views";
 import { ownerEditsBefore } from "../../src/turn/owner-changes";
 import { OwnJobs } from "../../src/turn/own-jobs";
@@ -43,6 +44,7 @@ import { renderReplyPart, type PartViewDeps } from "../../src/turn/part-view";
 import { reviewOps, reviewRoutes } from "../../src/turn/review";
 import { turnOps, turnRoutes } from "../../src/turn/routes";
 import { Runs } from "../../src/turn/runs";
+import { ChatSessionNamer } from "../../src/turn/session-names";
 import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
 import { renderTurnStart, TurnStartStore, type TurnStartDeps } from "../../src/turn/turn-start";
 import { worldOps, worldRoutes } from "../../src/turn/world-routes";
@@ -993,7 +995,34 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
         const baseStartText = await renderTurnStart(makeStartDeps(b.baseStore, false), openScope, authorAgent, { task: "", stretch: { key: "author", first: true } });
         expect(startText).toEqual(baseStartText);
 
-        // 6. Failure non-masking: simulated worker failure thrown from Store.afar MUST NOT be masked!
+        // 6. Failure non-masking + M1 missing-world/joined-turn degradation in part-view loadWorldCtx
+        const missingWorldStore = Object.assign(Object.create(Object.getPrototypeOf(b.store)), b.store, {
+          afar: async () => {
+            throw new StoreInputError("Simulated missing world revision");
+          },
+        });
+        const joinedTurnStore = Object.assign(Object.create(Object.getPrototypeOf(b.store)), b.store, {
+          afar: async () => {
+            throw new JoinedTurnError(b.headTurn, b.prevTurn);
+          },
+        });
+        const degradedMissing = await renderReplyPart(
+          { ...partDeps, store: missingWorldStore },
+          scope,
+          { id: "narrator-1", definition: "narrator", key: "narrator" },
+          "p1",
+          { task: "", reply: { part: "p1", beats: ["b01"] } },
+        );
+        expect(degradedMissing).toContain("## What the part p1 stands on");
+        const degradedJoined = await renderReplyPart(
+          { ...partDeps, store: joinedTurnStore },
+          scope,
+          { id: "narrator-1", definition: "narrator", key: "narrator" },
+          "p1",
+          { task: "", reply: { part: "p1", beats: ["b01"] } },
+        );
+        expect(degradedJoined).toContain("## What the part p1 stands on");
+
         const failingStore = Object.assign(Object.create(Object.getPrototypeOf(b.store)), b.store, {
           afar: async () => {
             throw new Error("Simulated worker failure");
@@ -1012,6 +1041,205 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
         ).rejects.toThrow("Simulated worker failure");
         starts.get(USER, openTurn)!.delivered = false;
         await expect(renderTurnStart(makeStartDeps(failingStore, false), openScope, authorAgent, { task: "", stretch: { key: "author", first: true } })).rejects.toThrow("Simulated worker failure");
+      } finally {
+        await b.close();
+      }
+    });
+
+    test(`[${mode.label}] ledger (read & onReleased), session-names, near, build-further cold entry points`, async () => {
+      const b = await buildSweepBed(`delta-${mode.workerFoldAt}`, mode.workerFoldAt);
+      try {
+        const files = shippedFilesPort();
+        const runs = new Runs(b.db, b.writes);
+        const makeLedger = (storeRef: typeof b.store) =>
+          new TurnLedgerStore({
+            db: b.db,
+            writes: b.writes,
+            store: storeRef,
+            runs,
+            files,
+            windows: () => ({ read: async () => undefined }),
+            live: () => ({ waiting: async () => [], running: () => [] }),
+            now: () => 50_000,
+            log: NO_LOG,
+          });
+        const ledger = makeLedger(b.store);
+        const baseLedger = makeLedger(b.baseStore);
+
+        // 1. ledger.ts:657 promisesOfTurnOffThread + TurnLedgerStore.read
+        await b.reset();
+        const promises = await promisesOfTurnOffThread(b.store, USER, CHAT, b.prevTurn);
+        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(guardWarnings(b.logs)).toEqual([]);
+        expect(promises.map((p) => p.ref)).toEqual(["place:cellar"]);
+        expect(promises).toEqual(await promisesOfTurnOffThread(b.baseStore, USER, CHAT, b.prevTurn));
+
+        await b.reset();
+        const readSnap = await ledger.read(USER, CHAT, b.prevTurn);
+        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(guardWarnings(b.logs)).toEqual([]);
+        expect(readSnap.promises.map((p) => p.ref)).toEqual(["place:cellar"]);
+        expect(readSnap.promises).toEqual((await baseLedger.read(USER, CHAT, b.prevTurn)).promises);
+
+        // 2. ledger.ts:2693,2700,2725 onReleased (CastRecord + StoryRecord + promisesOfTurnOffThread + clockMoved)
+        const relTurn = await b.writes.run(() => {
+          const t = b.u.beginTurn({ chat: CHAT, kind: "normal", target: null });
+          b.u.addChanges(t.id, engine(tick(45)));
+          return t.id;
+        });
+        await b.reset();
+        await ledger.onReleased({ user: USER, chat: CHAT, session: "s-1", turn: relTurn }, { by: { id: "author-1", definition: "author" }, form: "tags", length: 24 }, 60_000);
+        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(guardWarnings(b.logs)).toEqual([]);
+        const relLedger = await ledger.read(USER, CHAT, relTurn);
+        expect(relLedger.owed.some((o) => o.item === "engine")).toBe(true);
+
+        // 3. session-names.ts:30 ChatSessionNamer.createOffThread
+        await b.reset();
+        const namer = await ChatSessionNamer.createOffThread(b.store, USER, CHAT);
+        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(guardWarnings(b.logs)).toEqual([]);
+        const baseNamer = await ChatSessionNamer.createOffThread(b.baseStore, USER, CHAT);
+        expect(namer.resolve({ key: `character:${b.wrenId}` })).toEqual(baseNamer.resolve({ key: `character:${b.wrenId}` }));
+        expect(namer.resolve({ key: `character:${b.bramId}` })).toEqual(baseNamer.resolve({ key: `character:${b.bramId}` }));
+
+        // 4. near.ts:129,175 createNearLook (foldedStateOf + CastRecord.read)
+        const emptyLoreIndex = {
+          entries: async () => [],
+          search: async () => [],
+        } as unknown as LoreIndex;
+        const makeNear = (storeRef: typeof b.store) =>
+          createNearLook({
+            store: storeRef,
+            loreIndex: emptyLoreIndex,
+            lorePorts: { read: async () => [], search: async () => [] },
+          });
+        const near = makeNear(b.store);
+        const baseNear = makeNear(b.baseStore);
+        await b.reset();
+        const nearRes = await near({
+          scope: { user: USER, chat: CHAT, session: "s-1", turn: b.headTurn },
+          agent: { id: "keeper-1", definition: "keeper" },
+          name: "Bram",
+          kind: "knowledge",
+          words: "cellar latch",
+          readTool: "cast_query",
+        });
+        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(guardWarnings(b.logs)).toEqual([]);
+        expect(nearRes.stands.some((s) => s.in === "cast")).toBe(true);
+        expect(nearRes).toEqual(
+          await baseNear({
+            scope: { user: USER, chat: CHAT, session: "s-1", turn: b.headTurn },
+            agent: { id: "keeper-1", definition: "keeper" },
+            name: "Bram",
+            kind: "knowledge",
+            words: "cellar latch",
+            readTool: "cast_query",
+          }),
+        );
+
+        // 5. build-further.ts:464,500,708,752,888,976 (candidates, renderPromiseContext, renderBuildFurtherContext, startBuildFurther activeTurnAtPlace, releaseHeld)
+        const ownJobs = new OwnJobs({ db: b.db, writes: b.writes, log: NO_LOG, now: () => 50_000, jobs: () => ({ list: async () => ({ jobs: [] }) }) });
+        let launchedJobs = 0;
+        const makeBuildFurther = (storeRef: typeof b.store) =>
+          new BuildFurtherService({
+            db: b.db,
+            writes: b.writes,
+            store: storeRef,
+            runs,
+            ledger: makeLedger(storeRef),
+            files: files as never,
+            harness: () => ({
+              jobs: {
+                start: async () => {
+                  launchedJobs++;
+                  return { id: `bf-job-${launchedJobs}`, scope: { user: USER, chat: CHAT }, agent: "clerk", brief: "bf", startedBy: "user", state: "running", started: 50_000, usage: { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } } as never;
+                },
+              } as never,
+              definitions: { list: async () => [{ name: "clerk", off: false }] as never },
+              windows: { read: async () => undefined },
+            }),
+            ownJobs,
+            due: timeDue(storeRef),
+            now: () => 50_000,
+            log: NO_LOG,
+          });
+        const bf = makeBuildFurther(b.store);
+        const baseBf = makeBuildFurther(b.baseStore);
+
+        await b.reset();
+        const cands = await bf.candidates(USER, CHAT);
+        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(guardWarnings(b.logs)).toEqual([]);
+        expect(cands).toEqual(await baseBf.candidates(USER, CHAT));
+
+        const scope: Scope = { user: USER, chat: CHAT, session: "s-1" };
+        await b.reset();
+        const promCtx = await bf.renderPromiseContext(scope, "place:cellar");
+        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(guardWarnings(b.logs)).toEqual([]);
+        expect(promCtx).toContain("# Promise: The Cellar [cellar]");
+        expect(promCtx).toEqual(await baseBf.renderPromiseContext(scope, "place:cellar"));
+
+        await b.reset();
+        const bfCtx = await bf.renderBuildFurtherContext(scope, "place:common_room");
+        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(guardWarnings(b.logs)).toEqual([]);
+        expect(bfCtx).toContain("# Place to build further:");
+        expect(bfCtx).toEqual(await baseBf.renderBuildFurtherContext(scope, "place:common_room"));
+
+        // startBuildFurther via live external entry worldOps.startBuildFurther holds when active open turn `relTurn` is at common_room,
+        // then releaseHeld with another open turn `otherOpenTurn` (at cellar) exercises :752 activeTurnAtPlace cold fold and releases the held job!
+        const otherOpenTurn = await b.writes.run(() => {
+          const t = b.u.beginTurn({ chat: CHAT, kind: "normal", target: null });
+          b.u.addChanges(t.id, engine(goTo(POV, "cellar")));
+          return t.id;
+        });
+        await b.writes.run((db) => {
+          db.run("INSERT OR REPLACE INTO turn_ledger (user, turn, chat, session, message, released_at, created) VALUES (?, ?, ?, 's-1', '{}', NULL, 50000)", [USER, relTurn, CHAT]);
+          db.run("INSERT OR REPLACE INTO turn_ledger (user, turn, chat, session, message, released_at, created) VALUES (?, ?, ?, 's-1', '{}', NULL, 50001)", [USER, otherOpenTurn, CHAT]);
+        });
+        const wOps = worldOps({ store: b.store, buildFurther: bf } as never);
+        await b.reset();
+        const started = await wOps.startBuildFurther(USER, CHAT, { place: "common_room" });
+        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(guardWarnings(b.logs)).toEqual([]);
+        expect(started.held).toBe(true);
+        expect(started.heldForTurn).toBe(relTurn);
+
+        await b.reset();
+        launchedJobs = 0;
+        const released = await bf.releaseHeld(USER, CHAT, relTurn);
+        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(guardWarnings(b.logs)).toEqual([]);
+        expect(released).toHaveLength(1);
+        expect(launchedJobs).toBe(1);
+
+        // 6. Failure non-masking on ledger.ts:657 & :2693/:2725
+        const failingStore = Object.assign(Object.create(Object.getPrototypeOf(b.store)), b.store, {
+          afar: async () => {
+            throw new Error("Simulated worker failure");
+          },
+        });
+        await expect(promisesOfTurnOffThread(failingStore, USER, CHAT, b.prevTurn)).rejects.toThrow("Simulated worker failure");
+        const failTurn = await b.writes.run(() => b.u.beginTurn({ chat: CHAT, kind: "normal", target: null }).id);
+        const failWarnings: string[] = [];
+        const failingLedger = new TurnLedgerStore({
+          db: b.db,
+          writes: b.writes,
+          store: failingStore,
+          runs,
+          files,
+          windows: () => ({ read: async () => undefined }),
+          live: () => ({ waiting: async () => [], running: () => [] }),
+          now: () => 50_000,
+          log: { ...NO_LOG, warn: (m, f) => failWarnings.push(`${m} ${JSON.stringify(f ?? {})}`) },
+        });
+        await failingLedger.onReleased({ user: USER, chat: CHAT, session: "s-1", turn: failTurn }, { by: { id: "author-1", definition: "author" }, form: "tags", length: 11 }, 61_000);
+        expect(failWarnings.some((w) => w.includes("Simulated worker failure"))).toBe(true);
+        const failRow = b.db.query<{ released_at: number | null }, [string, string]>("SELECT released_at FROM turn_ledger WHERE user = ? AND turn = ?").get(USER, failTurn);
+        expect(failRow?.released_at ?? null).toBeNull();
       } finally {
         await b.close();
       }

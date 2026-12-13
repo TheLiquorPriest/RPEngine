@@ -461,7 +461,7 @@ export class BuildFurtherService {
     const turnPlaces = new Set<string>();
     const spotValues: string[] = [];
 
-    await this.d.store.offThread(() => {
+    await this.d.store.afar(() => {
       for (const turnId of turns) {
         if (visited.has(turnId)) continue;
         try {
@@ -497,7 +497,7 @@ export class BuildFurtherService {
       }
     });
 
-    return await this.d.store.offThread(() => {
+    return await this.d.store.afar(() => {
       const view = u.view(chat);
       const folded = u.headState(chat);
       const doc = this.d.store.env.worlds(folded.state.world.revision);
@@ -705,7 +705,7 @@ export class BuildFurtherService {
     }
 
     const pressed = ask.pressed !== false;
-    const blockingTurn = await this.d.store.offThread(() => this.activeTurnAtPlace(user, chat, place.ref, ask.ignoreTurn));
+    const blockingTurn = await this.d.store.afar(() => this.activeTurnAtPlace(user, chat, place.ref, ask.ignoreTurn));
     if (blockingTurn !== null) {
       const now = this.d.now();
       await this.d.writes.run((db) => {
@@ -749,7 +749,7 @@ export class BuildFurtherService {
 
     const started: JobView[] = [];
     for (const row of heldRows) {
-      const stillBlocked = await this.d.store.offThread(() => this.activeTurnAtPlace(user, chat, row.place_ref, releasedTurn));
+      const stillBlocked = await this.d.store.afar(() => this.activeTurnAtPlace(user, chat, row.place_ref, releasedTurn));
       if (stillBlocked !== null) {
         if (stillBlocked !== row.held_for_turn) {
           await this.d.writes.run((db) => {
@@ -885,7 +885,7 @@ export class BuildFurtherService {
   async renderPromiseContext(scope: Scope, rawRef: string): Promise<string | null> {
     const u = this.d.store.user(scope.user);
     if (u.chat(scope.chat) === null) return null;
-    const loaded = await this.d.store.offThread(() => {
+    const loaded = await this.d.store.afar(() => {
       const folded = u.headState(scope.chat);
       const doc = this.d.store.env.worlds(folded.state.world.revision);
       if (doc === undefined) return null;
@@ -973,7 +973,7 @@ export class BuildFurtherService {
   async renderBuildFurtherContext(scope: Scope, rawRef: string): Promise<string | null> {
     const u = this.d.store.user(scope.user);
     if (u.chat(scope.chat) === null) return null;
-    const loaded = await this.d.store.offThread(() => {
+    const loaded = await this.d.store.afar(() => {
       const view = u.view(scope.chat);
       const resolved = view.resolve(rawRef.trim()) ?? (rawRef.trim().startsWith("place:") ? rawRef.trim() : null);
       if (resolved === null || !resolved.startsWith("place:")) return null;

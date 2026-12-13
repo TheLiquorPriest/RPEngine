@@ -534,7 +534,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         // The ensemble group an agent (or its helper/reader) plays, resolved from the cast along the chat's line.
         async castGroup(scope, plays) {
           const turn = scope.turn !== undefined && store.user(scope.user).turn(scope.turn)?.chat === scope.chat ? scope.turn : null;
-          return await store.offThread(() => groupAt(store, scope.user, scope.chat, turn, plays)?.key ?? null);
+          return await store.afar(() => groupAt(store, scope.user, scope.chat, turn, plays)?.key ?? null);
         },
         characterCalls,
         carried: (user, loc) => carriedKeysFor(app.db, user, loc),
@@ -1078,7 +1078,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     loreIndex,
     async (scope, reader) => {
       if (!playsGroup(reader)) return null;
-      const group = reader.plays === undefined ? null : await store.offThread(() => groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays!, reader.job ?? null));
+      const group = reader.plays === undefined ? null : await store.afar(() => groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays!, reader.job ?? null));
       return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
     },
     async (scope, reader) => {
