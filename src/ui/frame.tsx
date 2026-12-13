@@ -473,7 +473,7 @@ export function PageFailed(props: { error: unknown; route: Route; onAgain(): voi
               : `RPE on the server runs build ${running}, which is older than this page needs: these pages are build ${app.build}. Update RPE on the Runtime page; this page opens once RPE runs build ${app.build}.`}
         </span>
       </Banner>
-      <Disclosure summary="What failed">
+      <Disclosure summary="What failed" defaultOpen>
         <code class="lre-id">{errorWords(props.error)}</code>
       </Disclosure>
     </div>

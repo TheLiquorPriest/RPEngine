@@ -11,27 +11,22 @@
 // opens, so all it did since it began is there however late the page comes. With no chat open, the page
 // watches his jobs of no chat the same way.
 
-import { useEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, RefObject } from "preact";
-import type { LiveRunsReply, LiveWatchSummary, RunWait, TaskGraphNodeSummary, WaitView } from "../../../shared/api";
-import { useApp, useNow } from "../../app";
-import { replyOf } from "../../client";
-import { useThrottledRead } from "./throttled-read";
+import type { LiveRunsReply, LiveWatchSummary, RunWait, WaitView } from "../../../shared/api";
 import { WaitStatusList } from "../../wait-view";
 import { JOB_STATE_WORDS } from "../jobs/words";
 import { Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
-import { type Follow, useFollowNewest } from "../../live-follow";
-import { type RunNode, shownRuns, stopOf, type ToldRun } from "../../live-model";
-import { type FailureShown, type LetGo, NOTHING_WATCHED, watchChat, type Watched } from "../../live-watch";
-import { RunExtras } from "./controls";
+import { type Follow } from "../../live-follow";
+import { type RunNode, stopOf, type ToldRun } from "../../live-model";
+import { type FailureShown, type LetGo } from "../../live-watch";
 import { FailureLines } from "./failures";
-import { OutsideRuns, SharedWindows, StandingSessions } from "./sessions";
-import { type NoticeLines, NO_NOTICES, useNoticeLines } from "../../notice-words";
+import { ChatLivePage, NoChatJobsLivePage } from "./ledger-live";
+import { OutsideRuns } from "./sessions";
+import { type NoticeLines, NO_NOTICES } from "../../notice-words";
 import { AgentTree, ReplyBox, RunHead, runTitle, STATUS_WORDS } from "../../trace-view";
 import type { PageEntry } from "../../page-entry";
-import { useUiSetting } from "../../ui-settings";
 import { Written } from "../../markdown";
-import { counted, errorWords } from "../../words";
+import { counted } from "../../words";
 
 /** A Stop pressed on the Live page: the chat and the run (by RPH's own id for it) it was pressed for, and why it did not go through, in RPE's words, once that is known. */
 export interface StopPress {
@@ -252,78 +247,7 @@ export function LiveView(props: LiveViewProps) {
 }
 
 export function LivePage(props: { chat: string | null }) {
-  const app = useApp();
-  const { chat } = props;
-  const [watched, setWatched] = useState<Watched>(NOTHING_WATCHED);
-  const [stops, setStops] = useState<readonly StopPress[]>([]);
-  const [dismissed, setDismissed] = useState<ReadonlySet<number>>(new Set());
-  const notices = useNoticeLines(chat);
-  // What the watch is held to is read when it is used, so a setting changed meanwhile holds at once.
-  const limits = useRef({ renderMs: 0, keepRuns: 0, keepFailures: 0 });
-  limits.current = { renderMs: useUiSetting("redrawMs"), keepRuns: useUiSetting("keepRuns"), keepFailures: useUiSetting("keepFailures") };
-  const root = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    setWatched(NOTHING_WATCHED);
-    setStops([]);
-    setDismissed(new Set());
-    return watchChat(app.client, chat, app.timers, setWatched, () => limits.current);
-  }, [chat]);
-  const liveRuns = useThrottledRead(
-    () => app.client.call("GET /api/v1/live/runs", {}, chat === null ? {} : { query: { chat } }),
-    [chat],
-    [watched.model.touched, watched.loading],
-    app.timers,
-  );
-  const runs = shownRuns(watched.model);
-  const now = useNow(runs.some((run) => run.outcome === null));
-  const follow = useFollowNewest(root, watched);
-
-  const pressStop = (run: RunNode): void => {
-    const target = stopOf(run);
-    if (target === null || ("turn" in target && chat === null)) return;
-    const press: StopPress = { chat, run: run.run, problem: null };
-    setStops((held) => [...held.filter((s) => s.run !== run.run), press]);
-    // RPE's answer counts only while this press is the page's own: not once the page has left the chat, or Stop was pressed again.
-    const answered = (next: StopPress | null): void => setStops((held) => held.flatMap((s) => (s !== press ? [s] : next === null ? [] : [next])));
-    const failed = (error: unknown): void => answered({ ...press, problem: errorWords(error) });
-    if ("job" in target) app.client.call("POST /api/v1/jobs/:job/cancel", { job: target.job }).then(undefined, failed);
-    else if (chat !== null) {
-      app.client.call("POST /api/v1/chats/:chat/turns/:turn/stop", { chat, turn: target.turn }).then(replyOf).then((answer) => {
-        if (!answer.stopped) answered(null);
-      }, failed);
-    }
-  };
-
-  return (
-    <LiveView
-      chat={chat}
-      runs={runs}
-      letGo={watched.letGo}
-      failures={watched.failures.filter((failure) => !dismissed.has(failure.seq))}
-      onDismiss={(seq) => setDismissed((held) => new Set([...held, seq]))}
-      behind={watched.behind}
-      loading={watched.loading}
-      problem={watched.problem}
-      now={Math.max(now, ...runs.map((run) => run.lastAt ?? 0))}
-      stops={stops}
-      notices={notices}
-      outside={watched.model.outside}
-      liveRuns={liveRuns.value}
-      panels={
-        <>
-          {chat === null ? null : <StandingSessions chat={chat} runs={runs} touched={watched.model.touched} />}
-          <SharedWindows chat={chat} runs={runs} outside={watched.model.outside} />
-        </>
-      }
-      onStop={pressStop}
-      onOpenTurn={(turn) => {
-        if (chat !== null) app.go({ page: "turns", chat, at: [turn] });
-      }}
-      extras={chat === null ? undefined : (run) => <RunExtras chat={chat} run={run} />}
-      follow={follow}
-      root={root}
-    />
-  );
+  return props.chat === null ? <NoChatJobsLivePage /> : <ChatLivePage chat={props.chat} />;
 }
 
 export const entry: PageEntry = { id: "live", title: "Live", icon: "pulse", shells: ["web", "drawer"], needsChat: false, withChat: true, often: true, order: 20, render: (route) => <LivePage chat={route.chat ?? null} /> };

@@ -244,8 +244,8 @@ function SessionCard(props: { chat: string; view: StandingShown; seen: SessionSe
   );
 }
 
-/** The chat's standing sessions, read again whenever the page's records say how one stands may have moved (`touched`) and after each press. */
-export function StandingSessions(props: { chat: string; runs: readonly RunNode[]; touched: number }) {
+/** The chat's standing sessions, read again whenever the page's records say how one stands may have moved (`touched`) and after each press. Active/inbox-waiting sessions show directly; idle sessions stay collapsed so large casts never flood narrow screens. */
+export function StandingSessions(props: { chat: string; runs?: readonly RunNode[]; touched: number }) {
   const app = useApp();
   const { chat } = props;
   const read = useThrottledRead(
@@ -256,18 +256,30 @@ export function StandingSessions(props: { chat: string; runs: readonly RunNode[]
   );
   const sessions = read.value?.sessions ?? [];
   if (sessions.length === 0 && read.problem === null) return null;
-  const seen = sessionsSeen(props.runs);
+  const seen = sessionsSeen(props.runs ?? []);
+  const active = sessions.filter((view) => view.state !== "idle" || view.atWork !== undefined || view.waiting.words + view.waiting.payloads > 0);
+  const idle = sessions.filter((view) => !active.includes(view));
+  const summaryMeta = `${active.length} at work, ${idle.length} idle`;
   return (
-    <Section id="standing" title="Standing sessions">
+    <Section id="standing" title="Standing sessions" aside={<span class="rpe-meta lre-num">{summaryMeta}</span>}>
       {read.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="The chat's standing sessions could not be read">
           <span>{read.problem}</span>
         </Banner>
       )}
       <div class="lre-stack">
-        {sessions.map((view) => (
+        {active.map((view) => (
           <SessionCard key={view.key} chat={chat} view={view} seen={seen.get(view.key)} onPressed={read.again} />
         ))}
+        {idle.length === 0 ? null : (
+          <Disclosure summary={`Idle sessions (${idle.length})`}>
+            <div class="lre-stack" data-idle-sessions>
+              {idle.map((view) => (
+                <SessionCard key={view.key} chat={chat} view={view} seen={seen.get(view.key)} onPressed={read.again} />
+              ))}
+            </div>
+          </Disclosure>
+        )}
       </div>
     </Section>
   );

@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../../app";
-import { Banner, Button } from "../../../frontend/components";
+import { Banner, Button, Disclosure } from "../../../frontend/components";
 import { replyOf } from "../../client";
 import { type RunNode, pausedIn } from "../../live-model";
 import { useRead } from "../../reading";
@@ -26,7 +26,41 @@ export function sessionsOf(run: RunNode): { session: string; agent: string }[] {
   return out;
 }
 
-export function RunExtras(props: { chat: string; run: RunNode }) {
+/**
+ * Lazy turn-files drawer: fetches `GET /api/v1/chats/:chat/turns/:turn/files` ONLY when the user
+ * opens the `"Turn files"` disclosure, and cancels/unmounts cleanly when closed.
+ */
+export function TurnFilesDrawer(props: { chat: string; turn: string; stamp?: number }) {
+  const app = useApp();
+  const { chat, turn, stamp = 0 } = props;
+  const [open, setOpen] = useState(false);
+  const [folder, setFolder] = useState<FolderShown>(NO_FOLDER);
+  const reader = useRef<FolderReader | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      reader.current?.stop();
+      reader.current = null;
+      return;
+    }
+    const reading = readFolder(app.client, chat, turn, setFolder);
+    reader.current = reading;
+    return () => {
+      reading.stop();
+      reader.current = null;
+    };
+  }, [chat, turn, open, stamp]);
+
+  return (
+    <div data-live-turn-files>
+      <Disclosure summary="Turn files" open={open} onToggle={setOpen}>
+        <Folder folder={folder} onOpenFile={(name) => reader.current?.open(name)} onCloseFile={() => reader.current?.close()} />
+      </Disclosure>
+    </div>
+  );
+}
+
+export function RunExtras(props: { chat: string; run: RunNode; folderStamp?: number }) {
   const app = useApp();
   const { chat, run } = props;
   const turn = run.turn;
@@ -35,33 +69,9 @@ export function RunExtras(props: { chat: string; run: RunNode }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const [text, setText] = useState("");
-  const [folder, setFolder] = useState<FolderShown>(NO_FOLDER);
-  const reader = useRef<FolderReader | null>(null);
-  const [stamp, setStamp] = useState(0);
   const state = useRead(running ? () => app.client.call("GET /api/v1/chats/:chat/turns/:turn/live", { chat, turn: turn as string }).then(replyOf) : null, [chat, turn, running]);
   const [held, setHeld] = useState<boolean | null>(null);
   const paused = pausedIn(run) ?? held ?? state.value?.paused ?? false;
-  // A file written or changed in the turn's folder is read afresh: the live view says so, nothing polls.
-  useEffect(() => {
-    if (!running) return;
-    return app.client.follow(chat, {
-      events(events) {
-        if (events.some((event) => event.kind === "folder" && event.data.turn === turn)) setStamp((n) => n + 1);
-      },
-      reset: () => setStamp((n) => n + 1),
-      refused: () => undefined,
-    });
-  }, [chat, turn, running]);
-  useEffect(() => {
-    setFolder(NO_FOLDER);
-    if (turn === null) return;
-    const reading = readFolder(app.client, chat, turn, setFolder);
-    reader.current = reading;
-    return () => {
-      reading.stop();
-      reader.current = null;
-    };
-  }, [chat, turn, stamp]);
   if (!running || turn === null) return null;
   const act = <T,>(what: string, go: () => Promise<T>, done: (res: T) => void): void => {
     if (busy !== null) return;
@@ -124,15 +134,17 @@ export function RunExtras(props: { chat: string; run: RunNode }) {
         </Banner>
       )}
       <div class="lre-stack" data-live-files>
-        <Folder folder={folder} onOpenFile={(name) => reader.current?.open(name)} onCloseFile={() => reader.current?.close()} />
+        <TurnFilesDrawer chat={chat} turn={turn} stamp={props.folderStamp} />
         {sessions.length === 0 ? null : (
-          <div class="lre-inline rpe-wrap" data-sessions>
-            {sessions.map((s) => (
-              <Button key={s.session} size="sm" variant="ghost" onClick={() => app.go({ page: "sessions", chat, at: [s.session] })}>
-                {s.agent}'s session
-              </Button>
-            ))}
-          </div>
+          <Disclosure summary={`Run sessions (${sessions.length})`}>
+            <div class="lre-inline rpe-wrap" data-sessions>
+              {sessions.map((s) => (
+                <Button key={s.session} size="sm" variant="ghost" onClick={() => app.go({ page: "sessions", chat, at: [s.session] })}>
+                  {s.agent}'s session
+                </Button>
+              ))}
+            </div>
+          </Disclosure>
         )}
       </div>
     </div>

@@ -905,7 +905,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       search: (s, q, who) => lorePorts.search(s, q, who),
     },
     chatSearch: async (s, q) => (await chatNow(s)).search(s, q),
-    personPlayed: (at, plays) => lore.personPlayed(at, plays),
+    personPlayed: (at, plays) => lore.personPlayedOffThread(at, plays),
   });
   // Promise delivery and building-further service with active-turn place hold (task 4.70).
   const buildFurther = new BuildFurtherService({
@@ -1076,14 +1076,14 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const lorePorts = lorePort(
     lore,
     loreIndex,
-    (scope, reader) => {
+    async (scope, reader) => {
       if (!playsGroup(reader)) return null;
-      const group = reader.plays === undefined ? null : groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null);
+      const group = reader.plays === undefined ? null : await store.offThread(() => groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays!, reader.job ?? null));
       return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
     },
     async (scope, reader) => {
       const at = { user: scope.user, chat: scope.chat, ...(scope.turn !== undefined ? { turn: scope.turn } : {}) };
-      const world = lore.worldAt(at);
+      const world = await lore.worldAtOffThread(at);
       const { narrator } = await secretSettings({ user: scope.user, chat: scope.chat, world: world?.world ?? null });
       if (!leavesOutSecrets(narrator)) return null;
       if (reader.definition === "narrator" || reader.key === "narrator") return narrator;

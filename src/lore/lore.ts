@@ -443,6 +443,12 @@ export class Lore {
     return world === null ? null : this.personIn(at, world, plays);
   }
 
+  /** Async off-thread version of `personPlayed` so cold world folds never run on RPE's main thread. */
+  async personPlayedOffThread(at: LoreAt, plays: string): Promise<{ id: EntityId; name: string } | null> {
+    const world = await this.worldAtOffThread(at);
+    return world === null ? null : this.personIn(at, world, plays);
+  }
+
   /** The name of the cast's character `said` names (its id or its name), in the chat or one it was branched from; null for none. Its person in the world, where it is one, is `personPlayed`. */
   castName(at: LoreAt, said: string): string | null {
     return this.worlds.castName?.(at.user, at.chat, said) ?? null;
@@ -493,7 +499,7 @@ export class Lore {
   }
 
   /** Off-thread world read for async lore operations so folds never stall the main thread. */
-  private async worldAtOffThread(at: LoreAt): Promise<WorldAt | null> {
+  async worldAtOffThread(at: LoreAt): Promise<WorldAt | null> {
     return this.worlds.atOffThread !== undefined ? await this.worlds.atOffThread(at.user, at.chat, at.turn) : this.worlds.at(at.user, at.chat, at.turn);
   }
 

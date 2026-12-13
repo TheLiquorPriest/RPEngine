@@ -4,7 +4,9 @@
 // an ensemble's group name, or its lane's canonical name through `4.62`'s moves helper.
 
 import { groupAt, isUserCharacter } from "../cast/ensemble";
-import { charactersOf, chatLine, findCharacter, type Character } from "../cast/record";
+import { bindingsOf, charactersOf, chatLine, findCharacter, type Character } from "../cast/record";
+import { worldAt } from "../cast/secrets";
+import type { ReadContext } from "../engine/registry";
 import { canonicalDefinitionName, laneDisplayName, standingRoleOf, type StandingRole, UNDERSTUDY_NAME } from "../shared/session-name";
 import type { Store } from "../store";
 
@@ -23,6 +25,11 @@ export class ChatSessionNamer {
   readonly #understudyIds = new Set<string>();
   readonly #chats: string[];
 
+  /** Constructs a `ChatSessionNamer` off-thread so cold world folds never run on RPE's main thread. */
+  static createOffThread(store: Store, user: string, chat: string): Promise<ChatSessionNamer> {
+    return store.offThread(() => new ChatSessionNamer(store, user, chat));
+  }
+
   constructor(
     private readonly store: Store,
     private readonly user: string,
@@ -31,10 +38,23 @@ export class ChatSessionNamer {
     const u = store.user(user);
     this.#chats = chatLine(u, chat);
     const chars = charactersOf(store.db, user, this.#chats);
+    const chatRow = u.chat(chat);
+    const doc = chatRow !== null && chatRow.revision !== null ? store.env.worlds(chatRow.revision) : undefined;
+    let ctx: ReadContext | null | undefined;
     for (const c of chars) {
       this.#byId.set(c.id, c);
       this.#byNameLower.set(c.name.trim().toLowerCase(), c);
-      if (isUserCharacter(store, user, chat, c)) this.#understudyIds.add(c.id);
+      if (bindingsOf(store.db, user, c.id).some((b) => b.kind === "persona")) {
+        this.#understudyIds.add(c.id);
+        continue;
+      }
+      if (chatRow === null) continue;
+      if (doc !== undefined && (c.person === doc.pov || c.id === doc.pov)) {
+        this.#understudyIds.add(c.id);
+        continue;
+      }
+      if (ctx === undefined) ctx = worldAt(store, user, null, null, chat);
+      if (isUserCharacter(store, user, chat, c, null, ctx)) this.#understudyIds.add(c.id);
     }
   }
 

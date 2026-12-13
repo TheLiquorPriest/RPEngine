@@ -324,7 +324,7 @@ export async function resolveStandingSession(
   const query = raw.trim();
   if (query === "") throw new RouteError(400, "Name a session by its key, by whom it plays, or by its id.");
   const standing = await turns.harness.sessions.standing(user, chat);
-  const namer = new ChatSessionNamer(turns.store, user, chat);
+  const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
   const clean = query.replace(/^@/, "");
   const cleanLower = clean.toLowerCase();
   const canonical = canonicalDefinitionName(clean);
@@ -360,7 +360,7 @@ export async function listStandingSessions(turns: Turns, user: string, chat: str
   for (const r of running) {
     for (const s of r.sessions) atWorkByKey.set(s.key, { state: s.state, stretch: s.stretch, agent: s.agent });
   }
-  const namer = new ChatSessionNamer(turns.store, user, chat);
+  const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
 
   const enriched = await Promise.all(
     standing.map(async (view): Promise<StandingSessionSummary> => {
@@ -549,7 +549,7 @@ async function executeHandOnSession(
 /** Builds a preview of Housekeeping now for the entire chat (doing nothing). */
 export async function previewHousekeeping(turns: Turns, user: string, chat: string): Promise<HousekeepingPreview> {
   const standing = await turns.harness.sessions.standing(user, chat);
-  const namer = new ChatSessionNamer(turns.store, user, chat);
+  const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
   const ctx = currentSceneContext(turns, user, chat);
   let afterUpdate = false;
 
@@ -607,7 +607,7 @@ export async function previewHousekeeping(turns: Turns, user: string, chat: stri
 /** Runs Housekeeping now (`hand` = zero model calls; `ask` = `for: "tidy"` ordered people -> heads -> Author). */
 export async function runHousekeeping(turns: Turns, user: string, chat: string, how: "hand" | "ask"): Promise<HousekeepingResult> {
   const standing = await turns.harness.sessions.standing(user, chat);
-  const namer = new ChatSessionNamer(turns.store, user, chat);
+  const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
   const ctx = currentSceneContext(turns, user, chat);
 
   // Gather holding + ordering: people first (largest first), then heads, Author last.

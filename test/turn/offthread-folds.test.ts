@@ -18,7 +18,7 @@ import { castClockOffThread } from "../../src/cast/kit";
 import { addCharacter, castingItemId, writeCast } from "../../src/cast/record";
 import { worldAtOffThread } from "../../src/cast/secrets";
 import { engineTools, shippedTexts, stateScan } from "../../src/iface/index";
-import { EntryNumbers, LORE_MIGRATIONS, Lore, type LoreBooks, type LoreTurns, storeWorlds } from "../../src/lore";
+import { EntryNumbers, LORE_MIGRATIONS, Lore, LoreIndex, lorePort, storePath, storeWorlds, type LoreBooks, type LoreTurns } from "../../src/lore";
 import { PLACE_OPS, PLACE_STORE_AREA } from "../../src/places";
 import { promisesRead } from "../../src/places/promises";
 import { QUEST_STORE_AREA } from "../../src/quests";
@@ -29,7 +29,9 @@ import type { FoldJob, StoreBrief } from "../../src/store/away";
 import { STORY_STORE_AREA, writeStory } from "../../src/story";
 import { RPE_GUIDANCE } from "../../src/tree/shipped";
 import { BuildFurtherService } from "../../src/turn/build-further";
+import { givenViews, type EventsDeps } from "../../src/turn/events";
 import { TurnLedgerStore, promisesOfTurnOffThread } from "../../src/turn/ledger";
+import { createNearLook } from "../../src/turn/near";
 import { OwnJobs } from "../../src/turn/own-jobs";
 import { Runs } from "../../src/turn/runs";
 import { closedScenesAt, countedOn, scenesOf, stagesAt, stagesAtOffThread, type SceneRef, type Stage } from "../../src/turn/stage";
@@ -563,6 +565,146 @@ describe("WS4 (Part C): off-thread folds with 0 main-thread guardLong fallbacks"
       h.logs.length = 0;
       const readLedger = await ledger.read(USER, CHAT, promiseTurn);
       expect(readLedger.promises.map((p) => p.ref)).toEqual(["place:cellar"]);
+      expect(h.jobs.length).toBeGreaterThan(0);
+      expect(guardWarnings(h.logs)).toEqual([]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("pending-job writes preserve turn.node fold cache with 0 guardLong warnings across subsequent non-job writes and reads", async () => {
+    const h = await buildHeavyChat("pending-job-cache");
+    try {
+      // Warm headTurn off-thread first so turn.node is cached in memory.
+      h.store.dropCaches();
+      h.jobs.length = 0;
+      h.logs.length = 0;
+      await h.store.offThread(() => h.u.stateAt(h.headTurn));
+      expect(h.jobs.length).toBeGreaterThan(0);
+      expect(guardWarnings(h.logs)).toEqual([]);
+
+      const jobsBeforePending = h.jobs.length;
+      const bramId = (await h.writes.run(() => addCharacter(h.db, USER, CHAT, "Tamsin", 4, "tamsin"))).id;
+
+      // Record several pending-job changes on headTurn (like an offscreen director job during post-reply settling).
+      for (let i = 0; i < 5; i++) {
+        await h.writes.run(() =>
+          h.u.addChanges(
+            h.headTurn,
+            engine(tick(1)).map((c) => ({ ...c, job: "offscreen-dir-1" })),
+          ),
+        );
+      }
+
+      // Immediately perform non-job reads (`stateAt`, `stateFor`) and a non-job `writeCast` on `headTurn`:
+      // `turn.node` must still be hot in memory -> 0 worker refolds and 0 main-thread guardLong warnings!
+      const stateAfter = h.u.stateAt(h.headTurn);
+      expect(stateAfter.state.world.clock).toBeGreaterThan(0);
+      const jobState = h.u.stateFor(h.headTurn, "offscreen-dir-1");
+      expect(jobState.state.world.clock).toBe(stateAfter.state.world.clock + 5);
+
+      await h.writes.run(() =>
+        writeCast(h.store, { user: USER, chat: CHAT, turn: h.headTurn, by: "keeper", agent: "keeper-1", job: null, at: null, now: 10 }, [
+          { character: bramId, part: "perception", item: null, value: { text: "Tamsin heard the bell.", reach: "direct", turn: h.headTurn } },
+        ]),
+      );
+
+      expect(h.jobs.length).toBe(jobsBeforePending);
+      expect(guardWarnings(h.logs)).toEqual([]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("LoreIndex.entries (bindings), createNearLook (runWorldNear/runStoryNear), TurnLedgerStore #handleTrace (spoke), and givenViews (castNamed) trigger 0 guardLong warnings", async () => {
+    const h = await buildHeavyChat("post-reply-stacks");
+    try {
+      const files = shippedFilesPort();
+      const emptyBooks: LoreBooks = {
+        attached: async () => [],
+        book: async () => null,
+        entries: async () => [],
+        entry: async () => null,
+      };
+      const emptyTurns: LoreTurns = { activated: async () => null };
+      const lore = new Lore({
+        worlds: storeWorlds(h.store),
+        books: emptyBooks,
+        turns: emptyTurns,
+        numbers: new EntryNumbers(h.db, h.writes),
+      });
+      const loreIndex = new LoreIndex({
+        db: h.db,
+        writes: h.writes,
+        lore,
+        path: storePath(h.store),
+      });
+      const ports = lorePort(lore, loreIndex, undefined, async (scope) => {
+        await lore.worldAtOffThread({ user: scope.user, chat: scope.chat, ...(scope.turn !== undefined ? { turn: scope.turn } : {}) });
+        return null;
+      });
+      const nearLook = createNearLook({
+        store: h.store,
+        loreIndex,
+        lorePorts: { read: ports.read, search: ports.search },
+        personPlayed: (at, plays) => lore.personPlayedOffThread(at, plays),
+      });
+
+      const scope: Scope = { user: USER, chat: CHAT, session: "s-1", turn: h.headTurn };
+      const agent: AgentRef = { id: "clerk-1", definition: "clerk", key: "clerk" };
+
+      // 1. Cold `LoreIndex.entries` (`bindings`) + `createNearLook` (`runWorldNear` / `runStoryNear`).
+      h.store.dropCaches();
+      h.jobs.length = 0;
+      h.logs.length = 0;
+      await nearLook({ scope, agent, name: "cellar", kind: "place", words: "stone floor" });
+      expect(h.jobs.length).toBeGreaterThan(0);
+      expect(guardWarnings(h.logs)).toEqual([]);
+
+      // 2. Cold `TurnLedgerStore` `#handleTrace` on a `spoke` event (`ChatSessionNamer` / `isUserCharacter`).
+      const ledger = new TurnLedgerStore({
+        db: h.db,
+        writes: h.writes,
+        store: h.store,
+        runs: new Runs(h.db, h.writes),
+        files,
+        windows: () => ({ read: async () => undefined }),
+        live: () => ({ waiting: async () => [], running: () => [] }),
+        now: () => 50_000,
+        log: NO_LOG,
+      });
+      h.store.dropCaches();
+      h.jobs.length = 0;
+      h.logs.length = 0;
+      ledger.record({
+        seq: 1,
+        run: "run-spoke",
+        at: 50_100,
+        scope,
+        agent: { id: "char-1", definition: "character", key: "character:bram", plays: "Bram" },
+        event: { kind: "spoke", to: "keeper", text: "I would not have left the hearth so soon.", wait: false, wake: false, urgent: false },
+      });
+      await ledger.settled();
+      expect(guardWarnings(h.logs)).toEqual([]);
+
+      // 3. Cold `givenViews` -> `castNamed` -> `castText` -> `stageAt`.
+      const eventsDeps = {
+        db: h.db,
+        writes: h.writes,
+        store: h.store,
+        files,
+        sources: async () => null,
+        loreIndex,
+        tools: async () => [],
+        log: NO_LOG,
+      } as unknown as EventsDeps;
+      h.store.dropCaches();
+      h.jobs.length = 0;
+      h.logs.length = 0;
+      const views = await givenViews(eventsDeps, scope, { id: "bram-1", definition: "character", plays: "Bram" }, ["cast:self(base,mind)"], {
+        task: "Take in the scene at the cellar.",
+      });
+      expect(views).toHaveLength(1);
       expect(h.jobs.length).toBeGreaterThan(0);
       expect(guardWarnings(h.logs)).toEqual([]);
     } finally {

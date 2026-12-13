@@ -642,8 +642,8 @@ export function turnOps(deps: TurnRoutesDeps) {
       if (!struck) throw new RouteError(404, `Turn ${turn} has no engine fault ${faultId}.`);
       return { struck, fault: faultId };
     },
-    /** One piece's trace records alone, read on demand by piece id (4.56 (e)). */
-    async pieceTrace(user: string, chat: string, turn: string, pieceId: string) {
+    /** One piece's trace records alone, read on demand by piece id (4.56 (e)); optional `tail` caps the response to the newest N records. */
+    async pieceTrace(user: string, chat: string, turn: string, pieceId: string, tail?: number) {
       const r = turnOf(user, chat, turn);
       const piece = turns.ledger.pieceOf(user, turn, pieceId);
       if (piece === null) throw new RouteError(404, `Turn ${turn} has no piece ${pieceId}.`);
@@ -658,6 +658,11 @@ export function turnOps(deps: TurnRoutesDeps) {
       const records = raw
         .filter((rec) => rec.run === piece.run && rec.agent?.id === piece.agent)
         .sort((a, b) => a.at - b.at || a.seq - b.seq);
+      if (tail !== undefined) {
+        const truncated = records.length > tail;
+        const trace = truncated ? records.slice(-tail) : records;
+        return { piece: piece.id, run: piece.run, agent: piece.agent, trace, total: records.length, truncated };
+      }
       return { piece: piece.id, run: piece.run, agent: piece.agent, trace: records };
     },
     /** Reads bytes of a kept picture belonging to `turn`, verifying ownership, picture membership, and allowed picture MIME type. */
@@ -762,9 +767,12 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       access: "page",
       group: "turns",
       does: "One piece's trace records alone, read on demand by the piece id shown on the turn's ledger.",
+      query: {
+        tail: shape.optional(shape.whole({ least: 1 }), "When set, return at most the last `tail` trace records of this piece, with `total` and `truncated` indicating whether earlier records were omitted."),
+      },
       reply: pieceTraceReply,
       joined: true,
-      handle: ({ user, params }) => ops.pieceTrace(user, params.chat, params.turn, params.piece),
+      handle: ({ user, params, query }) => ops.pieceTrace(user, params.chat, params.turn, params.piece, query.tail),
     }),
     route({
       method: "POST",

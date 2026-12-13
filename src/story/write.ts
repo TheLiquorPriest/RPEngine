@@ -545,12 +545,12 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
   const list = args.operations;
   if (!Array.isArray(list) || list.length === 0) return reply.line("no_operations", {}).fail();
   const turn = call.scope.turn ?? null;
-  const record = recordOr(call, reply);
-  if (record === null) return reply;
   const { store, writes } = call.deps;
+  const record = await store.offThread(() => recordOr(call, reply));
+  if (record === null) return reply;
   let view: TreeView | undefined;
   const placeRef = (words: string) => placeRefOf((view ??= treeOf(call)), words);
-  const preState = storyPreState(call);
+  const preState = await store.offThread(() => storyPreState(call));
 
   const nearOnlyIdx = new Set<number>();
   for (const [i, raw] of list.entries()) {
@@ -575,7 +575,7 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
 
   const reading: Reading = {
     record,
-    clock: storyClock(store, call.scope.user, call.scope.chat, turn),
+    clock: await store.offThread(() => storyClock(store, call.scope.user, call.scope.chat, turn)),
     turn,
     lines: call.lines,
     agent: call.agent,

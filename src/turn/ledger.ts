@@ -924,6 +924,22 @@ export class TurnLedgerStore {
   readonly #carriedFrom = new Map<string, string>();
   /** In-flight `workflow` tool calls keyed by `run\0callId` -> workflow name, committed on clean `tool_ended`. */
   readonly #workflowCalls = new Map<string, string>();
+  /** Short-lived off-thread `ChatSessionNamer` cache per `(user, chat)` so `#handleTrace` never triggers synchronous folds. */
+  readonly #namers = new Map<string, { mark: string; at: number; pending: Promise<ChatSessionNamer> }>();
+
+  #namerOffThread(user: string, chat: string): Promise<ChatSessionNamer> {
+    const key = `${user}\0${chat}`;
+    const mark = this.d.store.markOf(user, chat);
+    const now = this.d.now();
+    const cached = this.#namers.get(key);
+    if (cached !== undefined && cached.mark === mark && now - cached.at < 5_000) return cached.pending;
+    const pending = ChatSessionNamer.createOffThread(this.d.store, user, chat).catch((err) => {
+      if (this.#namers.get(key)?.pending === pending) this.#namers.delete(key);
+      throw err;
+    });
+    this.#namers.set(key, { mark, at: now, pending });
+    return pending;
+  }
 
   constructor(private readonly d: TurnLedgerDeps) {}
 
@@ -1343,7 +1359,7 @@ export class TurnLedgerStore {
         mode = "kept";
       }
     }
-    const namer = new ChatSessionNamer(this.d.store, input.user, input.chat);
+    const namer = await this.#namerOffThread(input.user, input.chat);
     const resolved = namer.resolveRef(input.who);
     const whoName = resolved.displayName || input.who.trim();
     const characterId = input.characterId ?? resolved.characterId;
@@ -2064,48 +2080,57 @@ export class TurnLedgerStore {
         }, "recording inter-session speech on ledger");
         if (scope.chat !== undefined && event.from !== "owner" && event.text.trim() !== "") {
           const chatId = scope.chat;
-          try {
-            const namer = new ChatSessionNamer(this.d.store, user, chatId);
-            const fromRes = namer.resolve({ key: from, definition: agent?.definition, plays: agent?.plays });
-            // 4.73 (c): record what the understudy says or does at a table (or when played during a turn).
-            const toClean = event.to.trim().replace(/^@/, "");
-            const isTableWindow = event.window === true && toClean.startsWith("play/");
-            const isPlaySpeech = isTableWindow || (!event.window && toClean !== "keeper" && toClean !== "clerk" && canonicalDefinitionName(toClean) !== "co-writer");
-            if (fromRes.isUnderstudy === true && isPlaySpeech) {
-              const char = fromRes.characterId !== undefined ? namer.findPerson(fromRes.characterId) : null;
-              const playKey = `${isTableWindow ? toClean : "direct"}:${record.at}:${Math.random().toString(36).slice(2, 6)}`;
-              const payload = {
-                who: from,
-                ...(fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {}),
-                name: char?.name ?? fromRes.displayName,
-                window: isTableWindow ? toClean : null,
-                text: trimCompact(event.text, 300),
-                at: record.at,
-              };
-              void this.#queue((db) => {
-                db.run(
-                  "INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'understudy_table_play', ?, ?, ?)",
-                  [user, turn, playKey, JSON.stringify(payload), chatId],
-                );
-              }, "recording understudy table play on ledger");
-            }
-            // 4.73 (d): capture a person's word that what was settled for them is not what they would have done.
-            const targetDef = canonicalDefinitionName(toClean);
-            const isObjectionTarget = !event.window && (targetDef === "co-writer" || targetDef === "keeper");
-            const isObjectionSpeaker = fromRes.role === "person" || canonicalDefinitionName(from) === "keeper";
-            if (isObjectionTarget && isObjectionSpeaker && looksLikeObjection(event.text)) {
-              void this.recordObjection({
-                user,
-                chat: chatId,
-                turn,
-                who: fromRes.role === "person" ? (fromRes.characterId ? `character:${fromRes.characterId}` : from) : from,
-                ...(fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {}),
-                words: trimCompact(event.text, 400),
-              });
-            }
-          } catch {
-            // Best-effort classification; never interrupt trace recording.
-          }
+          const spokeText = event.text;
+          const spokeTo = event.to;
+          const spokeIsWindow = event.window === true;
+          const spokeAt = record.at;
+          const agentDef = agent?.definition;
+          const agentPlays = agent?.plays;
+          const classify = this.#namerOffThread(user, chatId)
+            .then((namer) => {
+              const fromRes = namer.resolve({ key: from, definition: agentDef, plays: agentPlays });
+              // 4.73 (c): record what the understudy says or does at a table (or when played during a turn).
+              const toClean = spokeTo.trim().replace(/^@/, "");
+              const isTableWindow = spokeIsWindow && toClean.startsWith("play/");
+              const isPlaySpeech = isTableWindow || (!spokeIsWindow && toClean !== "keeper" && toClean !== "clerk" && canonicalDefinitionName(toClean) !== "co-writer");
+              if (fromRes.isUnderstudy === true && isPlaySpeech) {
+                const char = fromRes.characterId !== undefined ? namer.findPerson(fromRes.characterId) : null;
+                const playKey = `${isTableWindow ? toClean : "direct"}:${spokeAt}:${Math.random().toString(36).slice(2, 6)}`;
+                const payload = {
+                  who: from,
+                  ...(fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {}),
+                  name: char?.name ?? fromRes.displayName,
+                  window: isTableWindow ? toClean : null,
+                  text: trimCompact(spokeText, 300),
+                  at: spokeAt,
+                };
+                void this.#queue((db) => {
+                  db.run(
+                    "INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'understudy_table_play', ?, ?, ?)",
+                    [user, turn, playKey, JSON.stringify(payload), chatId],
+                  );
+                }, "recording understudy table play on ledger");
+              }
+              // 4.73 (d): capture a person's word that what was settled for them is not what they would have done.
+              const targetDef = canonicalDefinitionName(toClean);
+              const isObjectionTarget = !spokeIsWindow && (targetDef === "co-writer" || targetDef === "keeper");
+              const isObjectionSpeaker = fromRes.role === "person" || canonicalDefinitionName(from) === "keeper";
+              if (isObjectionTarget && isObjectionSpeaker && looksLikeObjection(spokeText)) {
+                return this.recordObjection({
+                  user,
+                  chat: chatId,
+                  turn,
+                  who: fromRes.role === "person" ? (fromRes.characterId ? `character:${fromRes.characterId}` : from) : from,
+                  ...(fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {}),
+                  words: trimCompact(spokeText, 400),
+                });
+              }
+            })
+            .catch(() => {
+              // Best-effort classification; never interrupt trace recording.
+            });
+          this.#pending.add(classify);
+          void classify.finally(() => this.#pending.delete(classify));
         }
         if (event.wait && event.callId !== undefined && agent !== undefined) {
           const live = this.#agents.get(this.#agentKey(record.run, agent.id));
@@ -2330,30 +2355,38 @@ export class TurnLedgerStore {
         // 4.73 (c): when the understudy answers during play (not an owed/background job), record what it said or did.
         if (event.status === "done" && scope.chat !== undefined && !wasOwed && agent.job === undefined && finalText !== null && finalText.trim() !== "") {
           const chatId = scope.chat;
-          try {
-            const namer = new ChatSessionNamer(this.d.store, user, chatId);
-            const fromRes = namer.resolve({ key: agent.key, definition: agent.definition, plays: agent.plays });
-            if (fromRes.isUnderstudy === true) {
-              const char = fromRes.characterId !== undefined ? namer.findPerson(fromRes.characterId) : null;
-              const playKey = `piece:${record.run}:${agent.id}`;
-              const payload = {
-                who: agent.key ?? agent.id,
-                ...(fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {}),
-                name: char?.name ?? fromRes.displayName,
-                window: null,
-                text: trimCompact(finalText, 300),
-                at: endAt,
-              };
-              void this.#queue((db) => {
-                db.run(
-                  "INSERT OR IGNORE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'understudy_table_play', ?, ?, ?)",
-                  [user, turn, playKey, JSON.stringify(payload), chatId],
-                );
-              }, "recording understudy piece play on ledger");
-            }
-          } catch {
-            // Best-effort classification; never interrupt trace recording.
-          }
+          const agentKey = agent.key;
+          const agentDef = agent.definition;
+          const agentPlays = agent.plays;
+          const agentId = agent.id;
+          const runId = record.run;
+          const classify = this.#namerOffThread(user, chatId)
+            .then((namer) => {
+              const fromRes = namer.resolve({ key: agentKey, definition: agentDef, plays: agentPlays });
+              if (fromRes.isUnderstudy === true) {
+                const char = fromRes.characterId !== undefined ? namer.findPerson(fromRes.characterId) : null;
+                const playKey = `piece:${runId}:${agentId}`;
+                const payload = {
+                  who: agentKey ?? agentId,
+                  ...(fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {}),
+                  name: char?.name ?? fromRes.displayName,
+                  window: null,
+                  text: trimCompact(finalText, 300),
+                  at: endAt,
+                };
+                void this.#queue((db) => {
+                  db.run(
+                    "INSERT OR IGNORE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'understudy_table_play', ?, ?, ?)",
+                    [user, turn, playKey, JSON.stringify(payload), chatId],
+                  );
+                }, "recording understudy piece play on ledger");
+              }
+            })
+            .catch(() => {
+              // Best-effort classification; never interrupt trace recording.
+            });
+          this.#pending.add(classify);
+          void classify.finally(() => this.#pending.delete(classify));
         }
         // Task 4.56 (c): a piece that was stopped or failed closes nothing; only a clean end (`done`) closes owed items.
         if (event.status === "done" && scope.chat !== undefined) {
@@ -3270,7 +3303,7 @@ export class TurnLedgerStore {
       : fallbackMessage(latest, now);
 
     // Resolve human-readable display names for every session, agent, and person appearing on this ledger.
-    const namer = new ChatSessionNamer(this.d.store, user, chat);
+    const namer = await this.#namerOffThread(user, chat);
     const names: Record<string, LedgerNameEntry> = {};
     const recordName = (rawKey: string, info?: { key?: string | null; definition?: string | null; plays?: string | null }): LedgerNameEntry => {
       const clean = rawKey.trim().replace(/^@/, "");

@@ -555,7 +555,8 @@ async function turnResult(r: Reading): Promise<string | null> {
  */
 async function knownView(deps: EventsDeps, scope: Scope, agent: AgentRef, guidance: Guidance): Promise<string> {
   if (playsGroup(agent)) {
-    const members = (groupOf(deps, scope, agent)?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
+    const group = await deps.store.offThread(() => groupOf(deps, scope, agent));
+    const members = (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
     return await loreKnownBlock(deps.loreIndex, scope, agent, loadGuidance(deps.files, scope).as(agent.definition), members);
   }
   const text = await loreKnownBlock(deps.loreIndex, scope, agent, guidance);
@@ -677,9 +678,9 @@ async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: s
   if (ensemble && named === MEMBERS) return await membersView(deps, scope, agent, names, moment, apart);
   // An ensemble's agent plays no one character: `self` names nobody for it, and the characters whose views are its own are its members.
   const character = named === SELF ? (ensemble ? undefined : agent.plays) : named;
-  const group = ensemble ? groupOf(deps, scope, agent) : null;
+  const group = ensemble ? await deps.store.offThread(() => groupOf(deps, scope, agent)) : null;
   const plays = ensemble ? (group === null || character === undefined ? undefined : memberNamed(group, character)?.character.id) : agent.plays;
-  const itsOwn = agent.plays !== undefined && ownTo(deps, scope, { plays: agent.plays, definition: agent.definition, ...(agent.job !== undefined ? { job: agent.job } : {}) }, ref);
+  const itsOwn = agent.plays !== undefined && (await deps.store.offThread(() => ownTo(deps, scope, { plays: agent.plays!, definition: agent.definition, ...(agent.job !== undefined ? { job: agent.job } : {}) }, ref)));
   const perceivedApart = names.includes("outline") && character !== undefined && apart.some((who) => {
     const of = who === SELF ? (ensemble ? undefined : agent.plays) : who === MEMBERS && ensemble ? plays : who;
     return of !== undefined && sameCharacter(deps, scope, of, character);
@@ -707,26 +708,32 @@ async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, charact
   };
   if (character === undefined) return none({});
   const turn = scope.turn ?? null;
-  const stage = stageAt(deps.store, scope.user, scope.chat, turn);
+  const { stage, cues } = await deps.store.offThread(() => {
+    const st = stageAt(deps.store, scope.user, scope.chat, turn);
+    return {
+      stage: st,
+      cues: [...new Set([...(st === null ? [] : stageCues(st)), ...namedIn(deps.store, scope.user, scope.chat, turn, [moment.task, moment.message ?? ""])])],
+    };
+  });
   const read = { store: deps.store, user: scope.user, chat: scope.chat, turn, job: agent.job ?? null, character, tokens: tokenCount(settings.charsPerToken), settings: settings.cast };
   const { stretch } = moment;
   const views = await castViews(names, {
     ...read,
     present: stage?.who ?? [],
     // What comes to mind is cued by who and what is really there (R-144): the stage's place and things, and what the moment the lead handed the agent names.
-    cues: [...new Set([...(stage === null ? [] : stageCues(stage)), ...namedIn(deps.store, scope.user, scope.chat, turn, [moment.task, moment.message ?? ""])])],
+    cues,
     sources: deps.sources,
     ...(deps.search !== undefined ? { search: deps.search } : {}),
     layouts,
     // Given to the agent that plays the character, the views are its own start: made from what the character may know, and sized by the chat's settings where it can open what they hold back.
     ...(of.plays !== undefined ? { own: { plays: of.plays, ...((await deps.tools(scope, agent.definition)).includes(SELF_READ.name) ? { ...settings.castStart, foldTokens: settings.worldState.foldTokens } : WHOLE_START) } } : {}),
-    scenes: (turns) => scenesAcross(deps.store, scope.user, scope.chat, turn, turns),
+    scenes: (turns) => deps.store.offThread(() => scenesAcross(deps.store, scope.user, scope.chat, turn, turns)),
     ...(stretch?.since !== undefined ? { since: stretch.since } : {}),
     ...(stretch?.sinceAt !== undefined ? { sinceAt: stretch.sinceAt } : {}),
     ...(of.perceivedApart ? { perceivedApart: true } : {}),
   });
   // What waits to be taken in, as work, and the views that take an argument (`src/cast/take-in.ts`): each in its place among the names.
-  const waiting = takeInViews(names, read, { ...(plan?.format === "template" ? { plan } : {}), ...(layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}), ...(layouts.imported !== undefined ? { imported: layouts.imported } : {}) });
+  const waiting = await deps.store.offThread(() => takeInViews(names, read, { ...(plan?.format === "template" ? { plan } : {}), ...(layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}), ...(layouts.imported !== undefined ? { imported: layouts.imported } : {}) }));
   const texts = new Map<string, string>([...views, ...waiting].map((view) => [view.name, view.text]));
   const text = names
     .map((name) => texts.get(name) ?? "")
@@ -756,10 +763,10 @@ async function jobMembers(deps: EventsDeps, scope: Scope, group: Group, id: stri
 async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, names: readonly string[], moment: AttachMoment, apart: readonly string[]): Promise<string | null> {
   const layout = await loadGuidance(deps.files, scope).as(agent.definition).part(CAST_MEMBERS);
   if (layout?.format !== "template") return null;
-  const here = agent.plays === undefined ? null : castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null);
+  const here = agent.plays === undefined ? null : await deps.store.offThread(() => castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null));
   const group = here === null || agent.plays === undefined ? undefined : groupsOn(here.record, here.characters).get(groupKey(agent.plays));
   if (here === null || group === undefined) return nothing(layout);
-  const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
+  const stage = await deps.store.offThread(() => stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null));
   // A job of the group's session is for the members its brief names, and those alone; a stretch of a turn plays those on stage and
   // those its moment names.
   const playing = agent.job === undefined ? membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? ""]) : await jobMembers(deps, scope, group, agent.job);

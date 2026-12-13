@@ -2873,7 +2873,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     // record holds no scene open at the turn. Views that cannot be read are told in this briefing in their place, and the log says why.
     const said = (await guidance.part(PARTS.briefing))?.header[ON_STAGE_VIEWS];
     const named = Array.isArray(said) ? said.flatMap((name) => (typeof name === "string" && name.trim() !== "" ? [name.trim()] : [])) : [];
-    const stage = named.length === 0 ? null : stageAt(this.#d.store, scope.user, scope.chat, scope.turn);
+    const stage = named.length === 0 ? null : await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
     if (stage !== null && stage.who.length > 0) {
       try {
         const input = { store: this.#d.store, user: scope.user, chat: scope.chat, turn: scope.turn, present: stage.who, sources: this.#d.sources, ...(this.#d.search !== undefined ? { search: this.#d.search } : {}), layouts: await castLayouts(guidance, named), tokens: tokenCount(settings.charsPerToken), settings: settings.cast };
@@ -2902,7 +2902,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     }
     if (briefPart?.format === "template") {
       // Its arcs are the principals' among those on stage as the turn reads them (R-56).
-      const onStage = stageAt(this.#d.store, scope.user, scope.chat, scope.turn)?.who;
+      const onStage = (await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn)))?.who;
       const brief = storyBrief({ ...point, ...(onStage !== undefined ? { stage: onStage } : {}), layout: briefPart });
       if (brief.text.trim() !== "") blocks.push({ name: BLOCKS.storyBrief, text: brief.text });
     }
@@ -3006,7 +3006,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * hold anything. None where the story record holds no scene open at the turn. Growth is read apart, since the base lays it over itself.
    */
   async #castFolder(scope: Scope & { turn: string }, guidance: Guidance, settings: TurnSettings): Promise<CastFolder[]> {
-    const stage = stageAt(this.#d.store, scope.user, scope.chat, scope.turn);
+    const stage = await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
     if (stage === null || stage.who.length === 0) return [];
     // Every view but the outlines and a standing session's own: the two the briefing lists, whose whole forms the folder holds, the character's own, whose lines name calls only its own agent makes, and what is new to its session, laid for it at its stretch. Its mind is whole here, so the mind asked whole is no second view of it.
     const all = (Object.keys(CAST_VIEWS) as CastViewName[]).filter((v) => v !== "outline" && !v.endsWith("-outline") && v !== "perceived-since" && v !== "present" && v !== "mind:all");

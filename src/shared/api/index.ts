@@ -3709,6 +3709,10 @@ export interface PieceTraceReply {
   run: string;
   agent: string;
   trace: TraceRecord[];
+  /** Total trace records for this piece before tail slicing (present when `tail` is requested). */
+  total?: number;
+  /** True when `tail` omitted earlier records of this piece. */
+  truncated?: boolean;
 }
 
 /** What the place is and looks like, in the words that stand: the Author's or the player's own, or, until one is written, the world's. `world` says whose; `older`: an entry bound to the place changed, went or was bound since the base was drawn. */
@@ -8683,7 +8687,7 @@ export interface ApiRoutes {
   /** One piece's trace records alone, read on demand by the piece id shown on the turn's ledger. */
   "GET /api/v1/chats/:chat/turns/:turn/pieces/:piece/trace": {
     params: { chat: string; turn: string; piece: string };
-    query: Record<string, never>;
+    query: { tail?: number };
     body: undefined;
     reply: PieceTraceReply;
     paged: false;
@@ -9423,7 +9427,7 @@ export interface ApiRoutes {
   /** One job: its record, its run's trace, what its run spent by agent, and how full each of its agents' windows is while it runs. */
   "GET /api/v1/jobs/:job": {
     params: { job: string };
-    query: Record<string, never>;
+    query: { trace?: "all" | "line" | "none" };
     body: undefined;
     reply: JobShownReply;
     paged: false;

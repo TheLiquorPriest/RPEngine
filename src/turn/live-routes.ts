@@ -245,7 +245,7 @@ export function liveOps(turns: Turns) {
     /** The chat's standing sessions, each with its display name, sheet link, and the run its stretch works in now. */
     async standing(user: string, chat: string) {
       const standing = await turns.harness.sessions.standing(user, chat);
-      const namer = new ChatSessionNamer(turns.store, user, chat);
+      const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
       return { sessions: sessionsShown(standing, turns.harness.live.running(user).filter((r) => r.scope.chat === chat), namer) };
     },
     /** His words to a standing session (`@<key>`) or into a shared window (its name), answered with what became of them. */

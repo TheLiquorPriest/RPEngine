@@ -34,7 +34,7 @@ export interface NearLookDeps {
   loreIndex: Pick<LoreIndex, "entries">;
   lorePorts: Pick<LorePort, "read" | "search">;
   chatSearch?: (scope: Scope, query: ChatQuery) => Promise<ChatHit[]>;
-  personPlayed?: (at: { user: string; chat: string; turn?: string }, plays: string) => { id: string; name: string } | null;
+  personPlayed?: (at: { user: string; chat: string; turn?: string }, plays: string) => { id: string; name: string } | null | Promise<{ id: string; name: string } | null>;
   nearDistance?: number;
 }
 
@@ -126,9 +126,9 @@ export function createNearLook(deps: NearLookDeps): NearLookPort {
   return async (ask: NearAsk): Promise<NearResult> => {
     const limit = Math.min(ask.limit ?? DEFAULT_NEAR_BEAR_LIMIT, MAX_NEAR_BEAR_CAP);
     const { scope, agent } = ask;
-    const state = foldedStateOf(deps.store, ask);
+    const state = ask.state !== undefined ? ask.state : await deps.store.offThread(() => foldedStateOf(deps.store, ask));
     const env = deps.store.envOf(scope.user);
-    const viewer = agent.plays === undefined ? null : (deps.personPlayed?.({ user: scope.user, chat: scope.chat, ...(scope.turn !== undefined ? { turn: scope.turn } : {}) }, agent.plays) ?? null);
+    const viewer = agent.plays === undefined ? null : ((await deps.personPlayed?.({ user: scope.user, chat: scope.chat, ...(scope.turn !== undefined ? { turn: scope.turn } : {}) }, agent.plays)) ?? null);
 
     // 1. World records + story slice (strictly respecting caller visibility, stopword-filtered & ranked)
     const base = localNearSearch(state, env, { ...ask, limit: Number.MAX_SAFE_INTEGER }, { nearDistance, viewerEntityId: viewer?.id ?? null });
@@ -172,7 +172,7 @@ export function createNearLook(deps: NearLookDeps): NearLookPort {
           }
         }
         if (NEAR_CAST_OPS.has(ask.kind)) {
-          const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), agent.job ?? null);
+          const castRec = await deps.store.offThread(() => CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), agent.job ?? null));
           const queryTokens = nearTokens([ask.name, ask.words ?? ""].join(" "));
           for (const c of chars) {
             if (!namesNear(ask.name, c.name, nearDistance)) continue;
