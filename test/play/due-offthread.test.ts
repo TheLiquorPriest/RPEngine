@@ -277,7 +277,7 @@ describe("PlayService.due and turnDue", () => {
     const f = openPlayFixture("due-small-cache-stale", {
       workerFoldAt: 2,
       snapshotEvery: 10_000,
-      statesPerChat: 2,
+      statesPerChat: 1,
       onAway: () => {
         const hook = injectWrite;
         injectWrite = null;
@@ -299,7 +299,7 @@ describe("PlayService.due and turnDue", () => {
     const baseline = openNoWorkerService(f.file);
     cleanups.push(() => baseline.close());
 
-    // 1. Cold read with statesPerChat: 2 (< 5 turns) where both startOf(target) and stateAt(target) exceed workerFoldAt (2).
+    // 1. Cold read with statesPerChat: 1 (< 2 states needed in one closure; served by the bounded per-call overlay) where both startOf(target) and stateAt(target) exceed workerFoldAt (2).
     f.store.dropCaches();
     f.resetCounts();
     const res = await turnDue(f.store, USER, target.id, 50, SAY);

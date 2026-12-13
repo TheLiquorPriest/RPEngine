@@ -44,7 +44,7 @@ import { tidyHolds } from "../play/path-events";
 import type { ActivatedRead, TurnLoreMap } from "../lore/indexing";
 import { isRecord, type JsonValue } from "../shared/json";
 import { playAnswers } from "../play/service";
-import { type ChangeRow, clockRecorded, type DueSource, type MapText, type PathReport, type Report, REVISE_TURN, type ShownMessage, type Store, StoreInputError, type StoreState, type TreeView, type TurnRow, type UserStore, worldState, type WorldStateInput, worldStateFolds } from "../store";
+import { type ChangeRow, clockRecorded, type DueSource, type MapText, type PathReport, type Report, REVISE_TURN, type ShownMessage, type Store, StoreInputError, type StoreState, type TreeView, type TurnRow, type UserStore, worldState, type WorldStateInput } from "../store";
 import { aboutOf } from "../store/fold";
 import { type SceneSession, sceneSession, storyBrief, storyCoverage, storyRecordParts } from "../story";
 import { storyAt } from "../story/path";
@@ -231,8 +231,8 @@ export function drawnLayer(store: Store, scope: Scope, map: MapText): { grid: st
  * the host's record of each place it shows in full (`src/places`), and, with the chat's tidy-up on, the holds that cannot be, each with
  * the fix the tidy-up would make, listed and never applied (R-173). The turn's briefing and the World page's Overview both take them.
  */
-export function worldStateBeside(store: Store, user: string, chat: string, turn: string, settings: Pick<TurnSettings, "places" | "map" | "taps">, given?: StoreState, times?: Map<string, string | null>): Required<Pick<WorldStateInput, "placeLines" | "holds">> {
-  return { placeLines: placeLinesAt(store.user(user), store.env, chat, turn, settings.places, settings.map, given, times), holds: tidyHolds(store, user, turn, settings.taps.tidy, given) };
+export function worldStateBeside(store: Store, user: string, chat: string, turn: string, settings: Pick<TurnSettings, "places" | "map" | "taps">, given?: StoreState, times?: Map<string, string | null>, missedCache?: Map<string, Set<number>>): Required<Pick<WorldStateInput, "placeLines" | "holds">> {
+  return { placeLines: placeLinesAt(store.user(user), store.env, chat, turn, settings.places, settings.map, given, times), holds: tidyHolds(store, user, turn, settings.taps.tidy, given, missedCache) };
 }
 
 /** The first `count` words of a text, joined by single spaces. */
@@ -943,7 +943,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       if (resuming === null) {
         // The knowledge switch and threshold in force are recorded at the turn's start where the state there differs, so every reader
         // judges a secret by what held at its point of the path.
-        const startWorld = (await this.#d.store.offThread(() => store.stateFor(begun.id, null))).state.world;
+        const startWorld = (await this.#d.store.afar(() => store.stateFor(begun.id, null))).state.world;
         const knowledge = knowledgeChange(startWorld, await this.#d.secretSettings({ user, chat, world: this.#d.store.env.worlds(startWorld.revision) ?? null }));
         if (knowledge.length > 0) await this.#d.writes.run(() => store.record(store.writeTarget({ chat, turn: begun.id }), knowledge), "recording the knowledge settings");
       }
@@ -2852,15 +2852,43 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         // the session was given already is left out; what this block printed is kept for the session's next turn.
         const drawnGiven = await this.#drawnGiven(scope, settings.lead, maps);
         const u = this.#d.store.user(scope.user);
-        // The states it reads are folded first where a long fold of one runs on a worker thread, so the world state finds them held.
-        await this.#d.store.afar(() => worldStateFolds(u, scope.turn));
         // A place shown in full carries its base's lines (`src/places`): its features, access and what the story changed of it; with the
         // chat's tidy-up on, the holds that cannot be, each with the fix the tidy-up would make: listed, never applied (R-173).
+        // Pure reads run together inside `Store.afar` with read-local `times` / `missedCache` projections so retries cannot thrash or mix
+        // stale state; keeping rendered values stays outside the retryable read so it runs once.
         const times = new Map<string, string | null>();
-        const { placeLines, holds } = worldStateBeside(this.#d.store, scope.user, scope.chat, scope.turn, settings, undefined, times);
+        const missedCache = new Map<string, Set<number>>();
+        let timesMark: string | null = null;
+        let renderedFields: JsonObject | null = null;
+        const state = await this.#d.store.afar(() => {
+          const mark = u.stateKey(scope.chat, scope.turn);
+          if (mark !== timesMark) {
+            times.clear();
+            timesMark = mark;
+          }
+          renderedFields = null;
+          const given = u.stateAt(scope.turn).state;
+          const { placeLines, holds } = worldStateBeside(this.#d.store, scope.user, scope.chat, scope.turn, settings, given, times, missedCache);
+          return worldState(u, {
+            chat: scope.chat,
+            turn: scope.turn,
+            layout: layout.text,
+            map: maps,
+            drawnGiven,
+            placeLines,
+            holds,
+            due: this.#d.due,
+            settings: settings.worldState,
+            charsPerToken: settings.charsPerToken,
+            rendered: (fields) => {
+              renderedFields = fields;
+            },
+          });
+        });
         // The values the layout was rendered with are kept as the part's last fields (the Prompts preview reads them there).
-        const rendered = (fields: JsonObject): void => void this.#d.harness().parts.keep(scope, "prompt", PARTS.worldState, fields).catch((error: unknown) => this.#d.log.warn("The world state's rendered values could not be kept.", { turn: scope.turn, error: words(error) }));
-        const state = await this.#d.store.offThread(() => worldState(u, { chat: scope.chat, turn: scope.turn, layout: layout.text, map: maps, drawnGiven, placeLines, holds, due: this.#d.due, settings: settings.worldState, charsPerToken: settings.charsPerToken, rendered }));
+        if (renderedFields !== null) {
+          void this.#d.harness().parts.keep(scope, "prompt", PARTS.worldState, renderedFields).catch((error: unknown) => this.#d.log.warn("The world state's rendered values could not be kept.", { turn: scope.turn, error: words(error) }));
+        }
         this.#drawnAfter.set(`${scope.user}\n${scope.turn}`, { ...drawnGiven, ...state.drawnShown });
         if (state.text.trim() !== "") blocks.push({ name: BLOCKS.worldState, text: state.text.trimEnd() });
       } catch (error) {
@@ -2873,7 +2901,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     // record holds no scene open at the turn. Views that cannot be read are told in this briefing in their place, and the log says why.
     const said = (await guidance.part(PARTS.briefing))?.header[ON_STAGE_VIEWS];
     const named = Array.isArray(said) ? said.flatMap((name) => (typeof name === "string" && name.trim() !== "" ? [name.trim()] : [])) : [];
-    const stage = named.length === 0 ? null : await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
+    const stage = named.length === 0 ? null : await this.#d.store.afar(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
     if (stage !== null && stage.who.length > 0) {
       try {
         const input = { store: this.#d.store, user: scope.user, chat: scope.chat, turn: scope.turn, present: stage.who, sources: this.#d.sources, ...(this.#d.search !== undefined ? { search: this.#d.search } : {}), layouts: await castLayouts(guidance, named), tokens: tokenCount(settings.charsPerToken), settings: settings.cast };
@@ -2897,13 +2925,15 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const soFar =
         keptFrom === null
           ? null
-          : storySoFar({ record: storyRecordParts(point), keptFrom, settings: settings.storySoFar, tokens: tokenCount(settings.charsPerToken), layout: soFarPart });
+          : await this.#d.store.afar(() => storySoFar({ record: storyRecordParts(point), keptFrom, settings: settings.storySoFar, tokens: tokenCount(settings.charsPerToken), layout: soFarPart }));
       if (soFar !== null && soFar.text.trim() !== "") blocks.push({ name: BLOCKS.storySoFar, text: soFar.text.trimEnd() });
     }
     if (briefPart?.format === "template") {
       // Its arcs are the principals' among those on stage as the turn reads them (R-56).
-      const onStage = (await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn)))?.who;
-      const brief = storyBrief({ ...point, ...(onStage !== undefined ? { stage: onStage } : {}), layout: briefPart });
+      const brief = await this.#d.store.afar(() => {
+        const onStage = stageAt(this.#d.store, scope.user, scope.chat, scope.turn)?.who;
+        return storyBrief({ ...point, ...(onStage !== undefined ? { stage: onStage } : {}), layout: briefPart });
+      });
       if (brief.text.trim() !== "") blocks.push({ name: BLOCKS.storyBrief, text: brief.text });
     }
     // What the lead is not given (plan §4.2 "A prompt with pictures", Y6): of its prompt, and of this briefing, each told by its line of
@@ -2995,8 +3025,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     if (left !== undefined && parent !== null && this.#d.runs.ofTurn(scope.user, parent).some((r) => r.session === scope.session)) return left;
     // The lead's opening (`opening:` in its definition, R-163) lists each item as a `given` part of its stack.
     const stack = lead === null ? [] : await this.#d.harness().definitions.stack(scope, lead);
-    // A fold too long for RPE's thread (the head's, after a change of the past) is made on a worker thread first (`offThread`).
-    const opening = stack.some((p) => p.kind === "given" && p.part === DRAWN_MAP && p.left === undefined) ? await this.#d.store.offThread(() => drawnLayer(this.#d.store, scope, map)) : null;
+    // A cold or long fold (the head's, after a change of the past) runs on a worker thread (`afar`).
+    const opening = stack.some((p) => p.kind === "given" && p.part === DRAWN_MAP && p.left === undefined) ? await this.#d.store.afar(() => drawnLayer(this.#d.store, scope, map)) : null;
     return opening === null ? {} : { [opening.grid]: opening.drawn };
   }
 
@@ -3006,7 +3036,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * hold anything. None where the story record holds no scene open at the turn. Growth is read apart, since the base lays it over itself.
    */
   async #castFolder(scope: Scope & { turn: string }, guidance: Guidance, settings: TurnSettings): Promise<CastFolder[]> {
-    const stage = await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
+    const stage = await this.#d.store.afar(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
     if (stage === null || stage.who.length === 0) return [];
     // Every view but the outlines and a standing session's own: the two the briefing lists, whose whole forms the folder holds, the character's own, whose lines name calls only its own agent makes, and what is new to its session, laid for it at its stretch. Its mind is whole here, so the mind asked whole is no second view of it.
     const all = (Object.keys(CAST_VIEWS) as CastViewName[]).filter((v) => v !== "outline" && !v.endsWith("-outline") && v !== "perceived-since" && v !== "present" && v !== "mind:all");
@@ -3042,7 +3072,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   async #storyTime(user: string, chat: string, turn: string): Promise<{ clock: number; text: string } | null> {
     const store = this.#d.store.user(user);
     if (store.chat(chat) === null) return null;
-    const { state } = await this.#d.store.offThread(() => store.stateAt(turn));
+    const { state } = await this.#d.store.afar(() => store.stateAt(turn));
     const world = clockRecorded(state) ? this.#d.store.env.worlds(state.world.revision) : undefined;
     return world === undefined ? null : { clock: state.world.clock, text: formatClock(calendarOf(world), state.world.clock) };
   }
@@ -3129,8 +3159,16 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const flipped = of("flipped");
     const ended = again ? [] : jobsEndedBetween(this.#d.store.db, user, chat, (turn.parent === null ? null : store.turn(turn.parent))?.created ?? Number.MIN_SAFE_INTEGER, turn.created);
     const answers = flipped.length > 0 || ended.length > 0 ? await playAnswers(RPE_GUIDANCE) : null;
-    // The head's state, folded on a worker thread where it is too long for RPE's (after a change of the past), and held for `namesOf` below.
-    const head = answers === null ? null : (await this.#d.store.offThread(() => store.headState(chat))).state.world;
+    // The head's state and view, folded on a worker thread where cold or too long for RPE's (after a change of the past), and held for `namesOf` below.
+    const headRead =
+      answers === null
+        ? null
+        : await this.#d.store.afar(() => {
+            const folded = store.headState(chat);
+            return { world: folded.state.world, view: this.#d.store.viewOf(folded.state) };
+          });
+    if (headRead !== null) headView = headRead.view;
+    const head = headRead?.world ?? null;
     const headDoc = head === null ? undefined : this.#d.store.env.worlds(head.revision);
     const wordsOf = (change: { op: string; value: JsonValue }): string | undefined => (answers === null || head === null ? undefined : changeSaid(answers, this.#d.store.env.registry, headDoc, head, change));
     for (const f of flipped) {
