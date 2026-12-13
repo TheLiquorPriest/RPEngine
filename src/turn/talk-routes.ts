@@ -9,7 +9,7 @@ import { type Exactly, type Holds, type Infer, type Mutually, route, RouteError,
 import { agentRef } from "../app/live";
 import type { Turns } from "./lane";
 import { undoAnswer, undoReply } from "./review";
-import { changeWordsAfar } from "../play/gm-read";
+import { changeWords } from "../play/gm-read";
 import { talkShown } from "./talk";
 
 const T = shape.text();
@@ -119,7 +119,7 @@ export function talkRoutes(turns: Turns) {
         const page = await api().read(scope, { ...(query.before !== undefined ? { before: query.before } : {}), ...(query.limit !== undefined ? { limit: query.limit } : {}) });
         const changes = turns.talks.changes(user, params.talk);
         const ids = [...changes.values()].flat();
-        const known: ChangesKnown = { undone: turns.talks.undone(user, ids), ops: turns.talks.ops(user, ids), words: await changeWordsAfar(turns.store, user, ids), together: turns.talks.together(user, ids) };
+        const known: ChangesKnown = { undone: turns.talks.undone(user, ids), ops: turns.talks.ops(user, ids), words: await changeWords(turns.store, user, ids), together: turns.talks.together(user, ids) };
         return { talk: talkShown(view), entries: page.entries.map((e) => entryShown(e, changes, known)), before: page.before ?? null };
       },
     }),

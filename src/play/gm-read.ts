@@ -39,16 +39,20 @@ const HISTORY = 12;
 /** The parts RPE's store gives no source for: the characters' minds are the cast record's, on the Cast page. */
 const NOT_HERE: readonly GmReadPart[] = ["minds"];
 
+/** Bounded retries when concurrent writes move the chat's head between reading head context and path events. */
+const HEAD_PATH_RETRIES = 4;
+
 /** The events on the chat's path to its head: every turn's applied changes and what was placed before each, then his changes since the head turn began. */
 export function pathEventsAtHead(s: UserStore, chat: string, missedCache?: Map<string, Set<number>>): PathEvent[] {
   const head = headTurn(s, chat);
   const out: PathEvent[] = head === null ? [] : pathEventsBefore(s, head, missedCache);
   const seen = new Set(out.map((e) => e.unit));
   const turn = out.reduce((n, e) => Math.max(n, e.turn), 0) + 1;
-  let missed = missedCache?.get("");
+  const headKey = `head:${s.stateKey(chat, null)}`;
+  let missed = missedCache?.get(headKey);
   if (missed === undefined) {
     missed = new Set(s.headState(chat).notApplied.map((n) => n.change));
-    missedCache?.set("", missed);
+    missedCache?.set(headKey, missed);
   }
   const put = (origin: PathEvent["origin"], id: number, op: string, value: JsonValue, applied: boolean): void => {
     const event = applied && !missed.has(id) && !seen.has(`change:${id}`) ? eventOf(op, value) : null;
@@ -58,19 +62,6 @@ export function pathEventsAtHead(s: UserStore, chat: string, missedCache?: Map<s
   if (head !== null) for (const c of s.changes(head)) put(c.job !== null ? "agent" : "turn", c.id, c.op, c.value, c.applied);
   for (const c of s.ownerChanges(chat)) if (row === null || c.created >= row.created) put("fix", c.id, c.op, c.value, c.applied);
   return out;
-}
-
-/**
- * Guarded version of `pathEventsAtHead` that checks `stateKey(chat, null)` against `expectedMark` and memoizes per-turn
- * `notApplied` sets across `Store.afar` retries so long histories never thrash past small held-state caches.
- */
-async function pathEventsAtHeadAfar(store: Store, user: string, chat: string, expectedMark: string): Promise<{ stale: true } | { stale: false; path: PathEvent[] }> {
-  const s = store.user(user);
-  const missedCache = new Map<string, Set<number>>();
-  return await store.afar((): { stale: true } | { stale: false; path: PathEvent[] } => {
-    if (s.stateKey(chat, null) !== expectedMark) return { stale: true };
-    return { stale: false, path: pathEventsAtHead(s, chat, missedCache) };
-  });
 }
 
 /**
@@ -104,50 +95,11 @@ function editsOf(s: UserStore, chat: string, ctx: ReadContext): GmView["edits"] 
 
 /**
  * Each of `ids` in its own words, by the road GM → Edits words an edit (`editsOf`): a marker of his by its `mark_*` line, an event by its
- * author line, read on the head of the chat it was made in. A change of no chat, of a chat that plays no world, or one no line words, is
- * left out.
+ * author line, read on the head of the chat it was made in. Groups changes by chat and folds each chat's head in its own `Store.afar` call
+ * so cold or over-bar folds run off-thread without evicting earlier chats. A change of no chat, of a chat that plays no world, or one no
+ * line words, is left out.
  */
-export function changeWords(store: Store, user: string, ids: readonly number[]): Map<number, string> {
-  const out = new Map<number, string>();
-  const s = store.user(user);
-  const contexts = new Map<string, ReadContext | null>();
-  const contextOf = (chat: string): ReadContext | null => {
-    if (!contexts.has(chat)) {
-      let ctx: ReadContext | null = null;
-      try {
-        ctx = chatContext(store, user, chat);
-      } catch (error) {
-        if (!(error instanceof RouteError)) throw error;
-        // A chat that plays no world, or whose world is not kept: its changes keep their kind alone.
-      }
-      contexts.set(chat, ctx);
-    }
-    return contexts.get(chat) ?? null;
-  };
-  readPass(() => {
-    for (const id of ids) {
-      const c = s.change(id);
-      const ctx = c === null || c.chat === null ? null : contextOf(c.chat);
-      if (c === null || ctx === null) continue;
-      if (c.op === STORE_OPS.marker && isRecord(c.value)) {
-        const marker = c.value as unknown as MarkerBody;
-        const words = markerLines(ctx.state, [marker])[0];
-        if (words !== undefined) out.set(id, words);
-        continue;
-      }
-      const event = eventOf(c.op, c.value);
-      const words = event === null ? undefined : authorLines(ctx.registry, ctx.world, ctx.state, [event], 1)[0];
-      if (words !== undefined) out.set(id, words);
-    }
-  });
-  return out;
-}
-
-/**
- * Guarded version of `changeWords`: groups changes by chat and folds each chat's head in its own `Store.afar` call so cold or
- * over-bar folds run off-thread without evicting earlier chats.
- */
-export async function changeWordsAfar(store: Store, user: string, ids: readonly number[]): Promise<Map<number, string>> {
+export async function changeWords(store: Store, user: string, ids: readonly number[]): Promise<Map<number, string>> {
   const out = new Map<number, string>();
   if (ids.length === 0) return out;
   const s = store.user(user);
@@ -496,11 +448,11 @@ export function gmThingsOps(deps: GmReadDeps) {
     (await store.afar(() => readPass(() => run(chatContext(store, user, chat, reality))))) as unknown as JsonValue;
   /**
    * Reads the chat's head context and, when looking at the scene's reality, its path events across two guarded `Store.afar` steps
-   * checked by `stateKey(chat, null)`, so a small held-state cache never thrashes between the head state and historical turns.
+   * checked by `stateKey(chat, null)` with bounded stale retries so continuous writes cannot spin indefinitely.
    */
   const headWithPath = async (user: string, chat: string, reality: string | null): Promise<{ ctx: ReadContext; away: string | null; path: PathEvent[] }> => {
     const s = store.user(user);
-    for (;;) {
+    for (let attempt = 0; attempt < HEAD_PATH_RETRIES; attempt++) {
       const first = await store.afar(() => {
         const ctx = chatContext(store, user, chat, reality);
         const mark = s.stateKey(chat, null);
@@ -508,9 +460,14 @@ export function gmThingsOps(deps: GmReadDeps) {
         return { ctx, mark, away };
       });
       if (first.away !== null) return { ctx: first.ctx, away: first.away, path: [] };
-      const events = await pathEventsAtHeadAfar(store, user, chat, first.mark);
+      const missedCache = new Map<string, Set<number>>();
+      const events = await store.afar((): { stale: true } | { stale: false; path: PathEvent[] } => {
+        if (s.stateKey(chat, null) !== first.mark) return { stale: true };
+        return { stale: false, path: pathEventsAtHead(s, chat, missedCache) };
+      });
       if (!events.stale) return { ctx: first.ctx, away: first.away, path: events.path };
     }
+    throw new RouteError(409, "The chat's state changed repeatedly while reading its history; read it again.");
   };
   /**
    * Tidy up's run at the chat's head: every finding of the kept finder, less those he left, at most `things.maxTidyFindings`; in a

@@ -344,6 +344,110 @@ describe("world:since", () => {
       store.close();
     }
   });
+
+  test("world:since retries on key drift without mixing pre-write changes and post-write due, and rejects under continuous writes", async () => {
+    const file = join(dir, "drift-since.db");
+    let onAwayJob: ((job: FoldJob) => void) | null = null;
+    const away = {
+      path: file,
+      run: async (brief: StoreBrief, job: FoldJob) => {
+        const done = foldAway({ brief, job }, [STORY_STORE_AREA]);
+        onAwayJob?.(job);
+        return done;
+      },
+    };
+    const said: string[] = [];
+    const { store, s, world, revision } = testStore({
+      db: file,
+      away,
+      workerFoldAt: 2,
+      snapshotEvery: 10_000,
+      statesPerChat: 2,
+      turnStatesKept: 0,
+      log: (message) => said.push(message),
+    });
+    const noWorker = testStore({
+      db: file,
+      workerFoldAt: 2,
+      snapshotEvery: 10_000,
+      statesPerChat: 2,
+      turnStatesKept: 0,
+    });
+    try {
+      s.putWorld(revision, world);
+      s.createChat({ id: CHAT, revision });
+      const turns: TurnRow[] = [];
+      for (let i = 1; i <= 4; i++) {
+        turns.push(
+          play(
+            s,
+            CHAT,
+            `md-${i}`,
+            `Drift turn ${i}.`,
+            i,
+            engine(tick(30), tick(30), goTo("bram", i % 2 === 0 ? "cellar" : "market_square")),
+          ),
+        );
+      }
+      const makeDeps = (st: typeof store): SinceDeps => ({
+        store: st,
+        parts,
+        sizes: async () => ({ tokens: tokensOf, most: null, dueItems: 10 }),
+        reply: () => null,
+        chat: () => null,
+        log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+      });
+      const scope: Scope = { user: USER, chat: CHAT, session: "s-drift", turn: turns[3]!.id };
+      const moment: AttachMoment = { task: "Check drift.", stretch: { key: "gm", first: false, since: turns[0]!.id, sinceAt: 0 } };
+
+      // 1. Single concurrent write mid-loop: after scopeRead folds turns[3] (job 1), `turnDue` folds turns[1] (job 2) -> mutate turns[3]
+      // by taking back one clock tick & Bram's move, so pre-write changes must be discarded and retried cleanly to match post-write output.
+      store.dropCaches();
+      said.length = 0;
+      let jobN = 0;
+      let mutated = false;
+      onAwayJob = () => {
+        jobN++;
+        if (!mutated && jobN === 2) {
+          mutated = true;
+          store.db.run("PRAGMA query_only = OFF");
+          try {
+            s.takeBack(turns[3]!.id, 0);
+          } finally {
+            store.db.run("PRAGMA query_only = ON");
+          }
+        }
+      };
+      const retried = (await sinceView(makeDeps(store), scope, GM, "world:since", moment)) ?? "";
+      onAwayJob = null;
+      expect(mutated).toBe(true);
+      const cleanPostWrite = (await sinceView(makeDeps(noWorker.store), scope, GM, "world:since", moment)) ?? "";
+      expect(retried).toBe(cleanPostWrite);
+      expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+      // 2. Continuous writes on every `turnDue` fold cause `world:since` to reject after bounded retries instead of looping or returning mixed output.
+      const turn1Node = s.path(CHAT)[1]!.node;
+      store.dropCaches();
+      let continuousWrites = 0;
+      onAwayJob = (job) => {
+        if ("node" in job && job.node === turn1Node) {
+          continuousWrites++;
+          store.db.run("PRAGMA query_only = OFF");
+          try {
+            s.addOwnerChanges(CHAT, engine(goTo("odile", continuousWrites % 2 === 0 ? "common_room" : "cellar")));
+          } finally {
+            store.db.run("PRAGMA query_only = ON");
+          }
+        }
+      };
+      await expect(sinceView(makeDeps(store), scope, GM, "world:since", moment)).rejects.toThrow("world:since");
+      onAwayJob = null;
+      expect(continuousWrites).toBe(4);
+    } finally {
+      noWorker.store.close();
+      store.close();
+    }
+  });
 });
 
 describe("story:since and turn:since", () => {

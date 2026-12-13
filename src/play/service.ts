@@ -58,7 +58,7 @@ import { formatMoney, type ParamDef, type WorldDoc } from "../shared/world";
 import { type ChangeRow, factStore, JoinedTurnError, type Part, readPart, type Report, type Store, type UserStore } from "../store";
 import { FACT_ABOUT } from "../store/facts";
 import { STORE_OPS } from "../store/types";
-import { type DueRead, type Say, turnDueAfar } from "./due";
+import { type DueRead, type Say, turnDue } from "./due";
 import { RunEnds, stateChanged } from "./live";
 import type { PanelAsk, RequestRecord, Requests, TapFrom } from "../turn/requests";
 import { editId, type Head, headOf, PLAYER, recordOwnerEdit, Refused, type Resolved } from "./owner-edits";
@@ -457,7 +457,7 @@ export class PlayService {
     if (row.joined != null) throw new JoinedTurnError(at, row.joined);
     const [part, settings] = await Promise.all([this.part(), this.deps.settings(user, chat)]);
     const say: Say = (line, fields = {}) => part.lines.get(line)?.render(part.header, fields) ?? "";
-    return await turnDueAfar(this.deps.store, user, at, settings.dueItems, say);
+    return await turnDue(this.deps.store, user, at, settings.dueItems, say);
   }
 
   /**
@@ -817,8 +817,12 @@ export class PlayService {
   private async undone(user: string, chat: string, undo: string): Promise<{ done: boolean; left: readonly Report[] }> {
     const s = this.deps.store.user(user);
     const edit = editId(undo);
-    // Prewarm the chat's head off-thread before acquiring the write transaction so a cold undo never folds on RPE's thread inside writes.run.
-    if (s.chat(chat)?.world != null && s.ownerChanges(chat).some((c) => isRecord(c.cite) && c.cite.tap === edit)) {
+    // Prewarm the chat's head off-thread before acquiring the write transaction when an undoable edit exists, so cold undo never folds inside writes.run.
+    const pre = s.ownerChanges(chat);
+    const matching = pre.filter((c) => isRecord(c.cite) && c.cite.tap === edit);
+    const matchingIds = new Set(matching.map((c) => c.id));
+    const alreadyUndone = pre.some((c) => isRecord(c.cite) && typeof c.cite.undoes === "number" && matchingIds.has(c.cite.undoes));
+    if (matching.length > 0 && !alreadyUndone && s.chat(chat)?.world != null) {
       await this.deps.store.afar(() => {
         if (s.chat(chat)?.world != null) s.headState(chat);
       });

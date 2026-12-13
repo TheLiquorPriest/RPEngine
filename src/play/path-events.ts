@@ -21,8 +21,9 @@ function originOf(c: ChangeRow): HistorySource {
 
 /**
  * The events on the path `turn` was made on, before it: each turn before it, after what was placed before that turn, then what was
- * placed before `turn` itself. When `missedCache` is given, each turn's `notApplied` set is memoized by turn id across `Store.afar`
- * retries (in chronological order so each fold builds on the previous turn without evicting earlier work).
+ * placed before `turn` itself. When `missedCache` is given, missed change ids are memoized under stale-safe `foldKey` marks across
+ * `Store.afar` retries (in chronological order so each fold builds on the previous turn without evicting earlier work), retaining only
+ * each ancestor's own placed missed ids rather than cumulative `notApplied` per turn.
  */
 export function pathEventsBefore(store: UserStore, turn: string, missedCache?: Map<string, Set<number>>): PathEvent[] {
   const at = store.turn(turn);
@@ -31,20 +32,30 @@ export function pathEventsBefore(store: UserStore, turn: string, missedCache?: M
   for (let t = at.parent === null ? null : store.turn(at.parent); t !== null; t = t.parent === null ? null : store.turn(t.parent)) if (t.joined === null) chain.unshift(t);
   const ids = [...chain.map((t) => t.id), turn];
   const placed = store.placedAlong(ids);
-  const missedAt = (id: string): Set<number> => {
-    let m = missedCache?.get(id);
-    if (m === undefined) {
-      m = new Set(store.stateAt(id).notApplied.map((n) => n.change));
-      missedCache?.set(id, m);
-    }
-    return m;
-  };
-  // Populate `notApplied` sets chronologically (only for ancestors that actually have placed changes, then `turn` itself) so small caches fold forward cleanly.
+  // Populate missed ids chronologically: for chain ancestors with placed changes, project onto their actual placed ids only (avoiding
+  // quadratic cumulative `notApplied` retention), then read `turn`'s own `notApplied` set; key cache entries by `foldKey`.
   const placedMissed = new Map<string, Set<number>>();
   for (const t of chain) {
-    if ((placed.get(t.id)?.length ?? 0) > 0) placedMissed.set(t.id, missedAt(t.id));
+    const before = placed.get(t.id);
+    if (before === undefined || before.length === 0) continue;
+    const key = `placed:${store.foldKey(t.id)}`;
+    let m = missedCache?.get(key);
+    if (m === undefined) {
+      const placedIds = new Set(before.map((c) => c.id));
+      m = new Set<number>();
+      for (const n of store.stateAt(t.id).notApplied) {
+        if (placedIds.has(n.change)) m.add(n.change);
+      }
+      missedCache?.set(key, m);
+    }
+    placedMissed.set(t.id, m);
   }
-  const missed = missedAt(turn);
+  const turnKey = `turn:${store.foldKey(turn)}`;
+  let missed = missedCache?.get(turnKey);
+  if (missed === undefined) {
+    missed = new Set(store.stateAt(turn).notApplied.map((n) => n.change));
+    missedCache?.set(turnKey, missed);
+  }
   const out: PathEvent[] = [];
   const put = (n: number, c: ChangeRow, extraMissed?: Set<number>): void => {
     const event = c.applied && !missed.has(c.id) && !(extraMissed?.has(c.id) ?? false) ? eventOf(c.op, c.value) : null;

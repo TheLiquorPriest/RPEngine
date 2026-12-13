@@ -1,8 +1,8 @@
-// Guarded off-thread reads across `src/play/` and `PlayService.due` / `turnDueAfar` (Patch 3.2.2.4.12):
+// Guarded off-thread reads across `src/play/` and `PlayService.due` / `turnDue` (Patch 3.2.2.4.12):
 // proves over-bar and merely-cold snapshot reads offload via `Store.afar`, async I/O and writes are never replayed,
-// small held-state caches (`statesPerChat: 1` / `2`) preserve spans, order, quest trails, path events and stale-mark
-// consistency without whole-walk thrash, and concurrent `GET /api/v1/status` stays responsive in an in-process `openApp`
-// rig while due and `world:since` fold on worker threads. Every name, chat and turn here is invented.
+// small held-state caches preserve spans, order, quest trails, path events and stale-mark consistency without
+// whole-walk thrash or mixed pre/post-write output, bounded stale retries reject under continuous writes, and
+// concurrent `GET /api/v1/status` stays responsive in an in-process `openApp` rig. Every name, chat and turn here is invented.
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -16,11 +16,12 @@ import { configOf, prepareDataFolder } from "../../src/app/config";
 import { shippedTexts } from "../../src/iface/texts";
 import { STARTER_WORLDS } from "../../src/packs/index";
 import { PlayService, type PlayDeps } from "../../src/play";
-import { turnDue, turnDueAfar } from "../../src/play/due";
-import { changeWordsAfar, gmReads, gmThingsOps } from "../../src/play/gm-read";
+import { turnDue } from "../../src/play/due";
+import { changeWords, gmReads, gmThingsOps } from "../../src/play/gm-read";
 import { mapTravelRoutes } from "../../src/play/map-travel";
 import { mapWalkRoutes } from "../../src/play/map-walk";
 import { OwnService } from "../../src/play/own";
+import { pathEventsBefore } from "../../src/play/path-events";
 import { TAP_DEFAULTS } from "../../src/play/settings";
 import { thingsOps } from "../../src/play/things";
 import { QUEST_STORE_AREA } from "../../src/quests";
@@ -204,7 +205,7 @@ function openNoWorkerService(file: string): { store: Store; service: PlayService
   };
 }
 
-describe("PlayService.due and turnDueAfar", () => {
+describe("PlayService.due and turnDue", () => {
   test("guards both over-bar and merely-cold snapshot reads via Store.afar, preserves spans/order/repeated parity, isolates async I/O, and never masks refusals", async () => {
     const f = openPlayFixture("due-over-bar-and-cold", { workerFoldAt: 30, snapshotEvery: 5 });
     await f.makeWorld("modern_slice_of_life");
@@ -271,12 +272,12 @@ describe("PlayService.due and turnDueAfar", () => {
     await expect(f.service.due(USER, CHAT, openCont.id)).rejects.toBeInstanceOf(JoinedTurnError);
   });
 
-  test("turnDueAfar handles statesPerChat: 1 without ping-pong thrash and retries cleanly on stale mark from concurrent write", async () => {
+  test("turnDue runs in one guarded closure under small cache and stays consistent when a concurrent write lands mid-fold", async () => {
     let injectWrite: (() => void) | null = null;
     const f = openPlayFixture("due-small-cache-stale", {
       workerFoldAt: 2,
       snapshotEvery: 10_000,
-      statesPerChat: 1,
+      statesPerChat: 2,
       onAway: () => {
         const hook = injectWrite;
         injectWrite = null;
@@ -295,23 +296,24 @@ describe("PlayService.due and turnDueAfar", () => {
       );
     }
     const target = turns[4]!;
+    const baseline = openNoWorkerService(f.file);
+    cleanups.push(() => baseline.close());
 
-    // 1. Cold read with statesPerChat: 1 where both startOf(target) and stateAt(target) exceed workerFoldAt (2).
+    // 1. Cold read with statesPerChat: 2 (< 5 turns) where both startOf(target) and stateAt(target) exceed workerFoldAt (2).
     f.store.dropCaches();
     f.resetCounts();
-    const res = await turnDueAfar(f.store, USER, target.id, 50, SAY);
+    const res = await turnDue(f.store, USER, target.id, 50, SAY);
     expect(res.span).not.toBeNull();
     expect(f.jobs.length).toBeGreaterThan(0);
     expect(f.jobs.length).toBeLessThanOrEqual(2);
     expect(guardWarnings(f.logs)).toEqual([]);
-    expect(res).toEqual(turnDue(f.store, USER, target.id, 50, SAY));
+    expect(res).toEqual(await turnDue(baseline.store, USER, target.id, 50, SAY));
 
-    // 2. Concurrent write lands after Step 1 (startOf) folds -> foldKey(target) advances -> Step 2 sees stale mark and retries cleanly.
+    // 2. Concurrent write lands after startOf folds -> turnDue folds the updated target atomically in one closure without mixing spans/changes.
     const beforeSpan = res.span!;
     f.store.dropCaches();
     f.resetCounts();
     injectWrite = () => {
-      // Take back the second clock tick (ord > 0) on target right after startOf's worker fold finishes, advancing foldKey(target) without folding.
       f.db.run("PRAGMA query_only = OFF");
       try {
         f.store.user(USER).takeBack(target.id, 0);
@@ -319,12 +321,198 @@ describe("PlayService.due and turnDueAfar", () => {
         f.db.run("PRAGMA query_only = ON");
       }
     };
-    const updated = await turnDueAfar(f.store, USER, target.id, 50, SAY);
+    const updated = await turnDue(f.store, USER, target.id, 50, SAY);
     expect(updated.span).not.toBeNull();
     expect(updated.span!.to).not.toBe(beforeSpan.to);
     expect(f.jobs.length).toBeGreaterThanOrEqual(1);
     expect(guardWarnings(f.logs)).toEqual([]);
-    expect(updated).toEqual(turnDue(f.store, USER, target.id, 50, SAY));
+    expect(updated).toEqual(await turnDue(baseline.store, USER, target.id, 50, SAY));
+  });
+
+  test("chatView never mixes old folded state with new quest trails, bounds stale retries on view and headWithPath, and pathEventsBefore projects ancestor missedCache by foldKey", async () => {
+    let onAwayJob: ((job: FoldJob) => void) | null = null;
+    const f = openPlayFixture("bounded-retries-and-projections", {
+      workerFoldAt: 2,
+      snapshotEvery: 10_000,
+      statesPerChat: 3,
+      onAway: (job) => onAwayJob?.(job),
+    });
+    const { doc } = await f.makeWorld("modern_slice_of_life");
+    const trackId = Object.keys(doc.tracks)[0]!;
+    const track = doc.tracks[trackId]!;
+    const stageIds = Object.keys(track.stages).filter((k) => k !== track.start);
+    const stage1 = stageIds[0] ?? track.start;
+    const stage2 = stageIds[1] ?? stage1;
+
+    const turns: TurnRow[] = [];
+    for (let i = 1; i <= 5; i++) {
+      if (i === 2 && stage1 !== track.start) {
+        // Place the initial quest stage move as an owner change before turn 2 so `trailsOf` -> `valueHistories` must fold turn 2 off-thread.
+        await f.writes.run(() =>
+          f.store.user(USER).addOwnerChanges(CHAT, [
+            { lane: "engine", op: "stage", value: { type: "stage", track: trackId, from: track.start, to: stage1, outcome: "met", why: "first clue logged" }, by: "player", source: "player" },
+          ]),
+        );
+      }
+      const changes: ChangeInput[] = [
+        engineChange({ type: "clock", minutes: 30, cause: "advance" }),
+        engineChange({ type: "set", entity: "marcus_delgado", field: "place", value: i % 2 === 0 ? "alder_automotive" : "bluebird_coffee" }),
+      ];
+      if (i === 1) {
+        // Record an invalid engine change that ends up in cumulative `notApplied` so we can verify ancestor projection skips it.
+        changes.push(engineChange({ type: "set", entity: "nonexistent_ghost", field: "place", value: "bluebird_coffee" }));
+      }
+      turns.push(await f.playTurn(changes));
+      if (i === 2 || i === 3) {
+        await f.writes.run(() =>
+          f.store.user(USER).addOwnerChanges(CHAT, [
+            { lane: "engine", op: "set", value: { type: "set", entity: "danny_okafor", field: "place", value: i === 2 ? "alder_automotive" : "bluebird_coffee" }, by: "player", source: "player" },
+          ]),
+        );
+      }
+    }
+
+    // 1. chatView mid-build write: inject a clock + quest-stage write right when `trailsOf` folds turn 2 (the 3rd away job after head + prev).
+    const writeOnce = (extraMinutes: number): void => {
+      f.db.run("PRAGMA query_only = OFF");
+      try {
+        const s = f.store.user(USER);
+        const batch: ChangeInput[] = [
+          { lane: "engine", op: "clock", value: { type: "clock", minutes: extraMinutes, cause: "advance" }, by: "player", source: "player" },
+        ];
+        if (stage2 !== stage1) {
+          batch.push({ lane: "engine", op: "stage", value: { type: "stage", track: trackId, from: stage1, to: stage2, outcome: "met", why: "concurrent stage move" }, by: "player", source: "player" });
+        }
+        s.addOwnerChanges(CHAT, batch);
+      } finally {
+        f.db.run("PRAGMA query_only = ON");
+      }
+    };
+    f.store.dropCaches();
+    f.resetCounts();
+    let injectedViewWrite = false;
+    let awayCount = 0;
+    onAwayJob = () => {
+      awayCount++;
+      // Jobs 1..2 fold headState + startOf; job 3 is `trailsOf` folding the earlier quest turn.
+      if (!injectedViewWrite && awayCount === 3) {
+        injectedViewWrite = true;
+        writeOnce(45);
+      }
+    };
+    const retriedView = await f.service.state(USER, CHAT, null);
+    onAwayJob = null;
+    expect(injectedViewWrite).toBe(true);
+    expect(guardWarnings(f.logs)).toEqual([]);
+    // The returned view reflects the post-write clock AND post-write quest stage/trail (never old folded state mixed with new trails),
+    // and IS cached under the new stateKey.
+    const postHead = (await f.store.afar(() => f.store.user(USER).headState(CHAT))).state.world;
+    expect(retriedView.hud?.clock.minutes).toBe(postHead.clock);
+    const questsPanel = retriedView.panels["story.quests"] as { active?: { id: string; stage?: string; past?: { why: string | null }[] }[] };
+    const shownTrack = questsPanel.active?.find((t) => t.id === trackId);
+    expect(shownTrack).toBeDefined();
+    expect(shownTrack?.stage).toBe(track.stages[stage2]?.label ?? stage2);
+    expect(shownTrack?.past?.some((p) => p.why === "concurrent stage move")).toBe(true);
+    const jobsAfterRetry = f.jobs.length;
+    const cachedView = await f.service.state(USER, CHAT, null);
+    expect(cachedView.panels).toBe(retriedView.panels);
+    expect(f.jobs.length).toBe(jobsAfterRetry);
+
+    // 2. Continuous writes on every `trailsOf` fold cause chatView to reject cleanly with 409 after bounded retries (never spinning forever).
+    // Use a 2-slot cache so `headState` + `startOf` naturally evict the historical quest turn on every retry attempt.
+    let contAway: ((job: FoldJob) => void) | null = null;
+    const fc = openPlayFixture("bounded-retries-continuous", {
+      workerFoldAt: 2,
+      snapshotEvery: 10_000,
+      statesPerChat: 2,
+      onAway: (job) => contAway?.(job),
+    });
+    await fc.makeWorld("modern_slice_of_life");
+    for (let i = 1; i <= 5; i++) {
+      if (i === 2 && stage1 !== track.start) {
+        await fc.writes.run(() =>
+          fc.store.user(USER).addOwnerChanges(CHAT, [
+            { lane: "engine", op: "stage", value: { type: "stage", track: trackId, from: track.start, to: stage1, outcome: "met", why: "first clue logged" }, by: "player", source: "player" },
+          ]),
+        );
+      }
+      await fc.playTurn([
+        engineChange({ type: "clock", minutes: 30, cause: "advance" }),
+        engineChange({ type: "set", entity: "marcus_delgado", field: "place", value: i % 2 === 0 ? "alder_automotive" : "bluebird_coffee" }),
+      ]);
+      if (i === 2 || i === 3) {
+        await fc.writes.run(() =>
+          fc.store.user(USER).addOwnerChanges(CHAT, [
+            { lane: "engine", op: "set", value: { type: "set", entity: "danny_okafor", field: "place", value: i === 2 ? "alder_automotive" : "bluebird_coffee" }, by: "player", source: "player" },
+          ]),
+        );
+      }
+    }
+    const mutateCont = (n: number): void => {
+      fc.db.run("PRAGMA query_only = OFF");
+      try {
+        fc.store.user(USER).addOwnerChanges(CHAT, [
+          { lane: "engine", op: "clock", value: { type: "clock", minutes: 1, cause: "advance" }, by: "player", source: "player" },
+          { lane: "engine", op: "set", value: { type: "set", entity: "danny_okafor", field: "place", value: n % 2 === 0 ? "alder_automotive" : "bluebird_coffee" }, by: "player", source: "player" },
+        ]);
+      } finally {
+        fc.db.run("PRAGMA query_only = ON");
+      }
+    };
+    const fcPath = fc.store.user(USER).path(CHAT);
+    const headNode = fcPath[fcPath.length - 1]!.node;
+    const prevNode = fcPath[fcPath.length - 2]!.node;
+    fc.store.dropCaches();
+    fc.resetCounts();
+    let viewWrites = 0;
+    contAway = (job) => {
+      if ("node" in job && job.node !== headNode && job.node !== prevNode) {
+        viewWrites++;
+        mutateCont(viewWrites);
+      }
+    };
+    await expect(fc.service.state(USER, CHAT, null)).rejects.toMatchObject({ status: 409 });
+    contAway = null;
+    expect(viewWrites).toBe(4);
+
+    // 3. Continuous writes between head context and pathEventsAtHead cause gmThingsOps.tidy (`headWithPath`) to reject cleanly with 409 after bounded retries.
+    const gmThings = gmThingsOps(fc.deps);
+    fc.store.dropCaches();
+    fc.resetCounts();
+    let headPathWrites = 0;
+    contAway = (job) => {
+      if ("node" in job && job.node !== headNode && job.node !== prevNode) {
+        headPathWrites++;
+        mutateCont(headPathWrites);
+      }
+    };
+    await expect(gmThings.tidy(USER, CHAT)).rejects.toMatchObject({ status: 409 });
+    contAway = null;
+    expect(headPathWrites).toBe(4);
+
+    // 4. pathEventsBefore projects ancestor missedCache entries onto actual placed change IDs only (not cumulative notApplied) and keys by foldKey.
+    const s = f.store.user(USER);
+    const missedCache = new Map<string, Set<number>>();
+    const headId = turns[4]!.id;
+    pathEventsBefore(s, headId, missedCache);
+    const placedEntries = [...missedCache.entries()].filter(([k]) => k.startsWith("placed:"));
+    const turnEntries = [...missedCache.entries()].filter(([k]) => k.startsWith("turn:"));
+    expect(placedEntries.length).toBeGreaterThan(0);
+    expect(turnEntries).toHaveLength(1);
+    const ghostChange = s.changes(turns[0]!.id).find((c) => !c.applied || (typeof c.value === "object" && c.value !== null && "entity" in c.value && c.value.entity === "nonexistent_ghost"));
+    expect(ghostChange).toBeDefined();
+    // Cumulative notApplied id from turn 1 must NOT be retained inside later ancestors' placed projection sets.
+    for (const [key, set] of placedEntries) {
+      expect(key).toContain(USER);
+      expect(set.has(ghostChange!.id)).toBe(false);
+    }
+    // Mutating head turn changes its foldKey, so reusing missedCache creates a fresh turn entry rather than serving the old key.
+    const oldTurnKey = turnEntries[0]![0];
+    await f.writes.run(() => s.takeBack(headId, 0));
+    pathEventsBefore(s, headId, missedCache);
+    const newTurnKey = `turn:${s.foldKey(headId)}`;
+    expect(newTurnKey).not.toBe(oldTurnKey);
+    expect(missedCache.has(newTurnKey)).toBe(true);
   });
 });
 
@@ -394,7 +582,7 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     expect(f.jobs.length).toBeGreaterThan(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
-    // 5. GM reads (`part`, `day`, `changed`), `gmThingsOps` (`list`, `tidy`, `leave`), `thingsOps`, `map-travel`, `map-walk`, `OwnService.values`, `changeWordsAfar`.
+    // 5. GM reads (`part`, `day`, `changed`), `gmThingsOps` (`list`, `tidy`, `leave`), `thingsOps`, `map-travel`, `map-walk`, `OwnService.values`, `changeWords`.
     const gm = gmReads(f.deps);
     f.store.dropCaches();
     f.resetCounts();
@@ -466,12 +654,12 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     const ownerChangeIds = f.store.user(USER).ownerChanges(CHAT).map((c) => c.id);
     f.store.dropCaches();
     f.resetCounts();
-    const worded = await changeWordsAfar(f.store, USER, ownerChangeIds);
+    const worded = await changeWords(f.store, USER, ownerChangeIds);
     expect(worded.size).toBeGreaterThan(0);
     expect(f.jobs.length).toBeGreaterThan(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
-    // 6. Owner edit (`tap` -> `recordOwnerEdit`) and `undoEdit` prewarm cold head off-thread without replaying writes.
+    // 6. Owner edit (`tap` -> `recordOwnerEdit`) and `undoEdit` prewarm cold head off-thread without replaying writes, and repeat undo skips redundant prewarm.
     f.store.dropCaches();
     f.resetCounts();
     const beforeOwnerCount = f.store.user(USER).ownerChanges(CHAT).length;
@@ -489,6 +677,14 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     expect(undone.applied).toBe(true);
     expect(f.store.user(USER).ownerChanges(CHAT).length).toBe(afterTapCount + 1);
     expect(f.jobs.length).toBeGreaterThan(0);
+    expect(guardWarnings(f.logs)).toEqual([]);
+
+    // Repeat undo of an already-undone edit is a no-op and does not trigger a redundant prewarm fold.
+    f.store.dropCaches();
+    f.resetCounts();
+    const repeatUndone = await f.service.undoEdit(USER, CHAT, tapped.undo!);
+    expect(repeatUndone.applied).toBe(false);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
   });
 });
