@@ -1,0 +1,19 @@
+Copyright (c) 2026 TheLiquorPriest. All rights reserved.
+
+1. Ownership and Reservation of Rights
+All rights, title, and intellectual property ownership in this software, its source code, compiled or bundled artifacts, system architecture, agent definitions, shipped prompts and guidance files, documentation, and underlying concepts across RPEngine (RPE), RPHarness (rp-harness / RPH), and official host adapters (including LumiRPEngine) are exclusively reserved by the author (TheLiquorPriest) for all purposes.
+
+2. Permitted Personal Use of Unmodified Software
+Permission is granted, free of charge, to download, install, and run unmodified copies of this software (whether obtained from an official release repository or built unmodified from this official source repository) solely for personal, non-commercial use. You may configure settings, build worlds, layer local configuration or prompt overrides for your own installation, and create personal stories, characters, and roleplay content using the software; your own stories, worlds, characters, and user data remain yours.
+
+3. Restrictions
+Except for the limited personal use expressly permitted in Section 2, no license or right is granted—whether express, implied, by estoppel, or otherwise—under any copyright, patent, trademark, trade secret, or other intellectual property right. Without prior written permission from the author, you may not:
+  (a) sell, license, lease, host as a paid or monetized service, or otherwise use any part of this software, its source or built files, its shipped guidance, or its architecture for commercial gain or profit;
+  (b) copy, modify for distribution, fork into a public or shared derivative, extract subsystems or prompt/guidance architectures from, or create derivative works or unauthorized derivative projects based on this software or its concepts; or
+  (c) redistribute modified or unmodified copies of this software, in whole or in part, within another product, package, hosted platform, or distribution.
+
+4. Third-Party Components
+Third-party libraries and adapted works included in or referenced by this repository remain governed by their own licenses and permissions as documented in NOTICE and THIRD-PARTY-NOTICES.md.
+
+5. Disclaimer of Warranty and Limitation of Liability
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
