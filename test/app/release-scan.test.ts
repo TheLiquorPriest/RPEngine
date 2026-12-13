@@ -70,6 +70,7 @@ async function makeTempRepo(options: { withReleaseFiles?: boolean } = {}): Promi
     await writeFile(join(repo, ".gitignore"), ".verify/\n.verify.last-cut\ndist/\n");
     await mkdir(join(repo, "docs"), { recursive: true });
     await writeFile(join(repo, "docs", "guide.md"), "# Guide\n");
+    await writeFile(join(repo, "LICENSE"), "Copyright (c) 2026 Example. All rights reserved.\n");
     await writeFile(join(repo, "README.md"), "# Example\n");
     await writeFile(join(repo, "NOTICE"), "Notice\n");
     await writeFile(join(repo, "THIRD-PARTY-NOTICES.md"), "Third-party notices\n");
@@ -262,5 +263,6 @@ done
     expect(clean.code).toBe(0);
     expect(clean.out).toContain("dry run: the tree is in");
     expect(existsSync(join(repo, ".verify", ".tree", "dist", "rpe.js"))).toBe(true);
+    expect(existsSync(join(repo, ".verify", ".tree", "LICENSE"))).toBe(true);
   });
 });

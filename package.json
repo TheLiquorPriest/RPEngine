@@ -40,6 +40,7 @@
     "@earendil-works/pi-codemode@1.8.0": "patches/@earendil-works%2Fpi-codemode@1.8.0.patch"
   },
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "build": "\"$npm_execpath\" scripts/build.ts",
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p dev/preview",

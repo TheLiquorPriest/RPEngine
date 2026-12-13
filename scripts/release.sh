@@ -226,7 +226,7 @@ EOF
   remove "$tree"; mkdir -p "$tree"
   cp -R "$V/dist" "$tree/dist"
   cp -R "$V/docs" "$tree/docs"
-  cp "$V/README.md" "$V/CHANGELOG.md" "$V/NOTICE" "$V/THIRD-PARTY-NOTICES.md" "$tree/"
+  cp "$V/LICENSE" "$V/README.md" "$V/CHANGELOG.md" "$V/NOTICE" "$V/THIRD-PARTY-NOTICES.md" "$tree/"
   RPE_VERSION="$version" RPE_SEMVER="$a.$b.$c+$d.$aa" "$BUN" -e '
     const dir = process.argv[1], out = process.argv[2];
     const manifest = JSON.parse(await Bun.file(dir + "/spindle.json").text());
@@ -234,7 +234,7 @@ EOF
     await Bun.write(out + "/spindle.json", JSON.stringify(manifest, null, 2) + "\n");
     // No dependencies are declared: Lumiverse installs none for an extension whose built files are tracked.
     const pkg = JSON.parse(await Bun.file(dir + "/package.json").text());
-    const lean = { name: pkg.name, version: process.env.RPE_SEMVER, private: true, type: pkg.type, engines: pkg.engines, bin: pkg.bin };
+    const lean = { name: pkg.name, version: process.env.RPE_SEMVER, private: true, license: "SEE LICENSE IN LICENSE", type: pkg.type, engines: pkg.engines, bin: pkg.bin };
     await Bun.write(out + "/package.json", JSON.stringify(lean, null, 2) + "\n");
   ' "$V" "$tree"
   nofinder "$tree"
