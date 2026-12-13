@@ -439,4 +439,49 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("POST /api/v1/connections/models for openai-codex (signin) and openai (signin) includes gpt-6.3-astra with xhigh effort", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rpe-catalog-models-"));
+    const bed = await makeBed();
+    const host = await createFolderHost({ dir: join(dir, "host"), user: OWNER });
+    let harness: ReturnType<typeof createHarness> | undefined;
+    let server: RunningServer | undefined;
+    try {
+      const app = await bed.open({
+        areas: [
+          {
+            name: "connections",
+            mount: (a) => {
+              const fetchStub = (async () => Response.json({}, { status: 401 })) as unknown as typeof globalThis.fetch;
+              harness = createHarness({ ...host, models: a.models }, { fetch: fetchStub });
+              a.routes.add("connections", connectionRoutes(harness.models, NO_TAG_CHECKS, () => a.config.lumiverse.user ?? "", a.log));
+            },
+          },
+        ],
+      });
+      server = await app.start();
+      const headers = { ...bearer(await makeKey(app, "web")), "content-type": "application/json" };
+
+      for (const provider of ["openai-codex", "openai"] as const) {
+        const res = await fetch(`${server.url}/api/v1/connections/models`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ provider, auth: "signin" }),
+        });
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { connection: string; models: { id: string; name?: string; efforts?: readonly string[] }[] };
+        expect(body.connection).toBe(provider);
+        const astra = body.models.find((m) => m.id === "gpt-6.3-astra");
+        expect(astra).toBeDefined();
+        expect(astra?.name).toBe("GPT-6.3 Astra");
+        expect(astra?.efforts).toContain("xhigh");
+      }
+    } finally {
+      await server?.stop();
+      await harness?.close();
+      await bed.remove();
+      await host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

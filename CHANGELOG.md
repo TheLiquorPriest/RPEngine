@@ -2,6 +2,14 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.4.11 (patch of "Drogo", alpha), 13 Dec 2026
+
+Carries RPH 1.2.2.4.20, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
+
+**Changed**
+
+- **Updated built-in model catalogs (`GPT-6.3 Astra` and latest provider entries):** backported the `@earendil-works/pi-ai` `1.10.0` model catalogs onto RPH's `1.8.0` runtime so `gpt-6.3-astra` ("GPT-6.3 Astra", with its context limits and thinking-effort choices) appears natively in model dropdowns for **OpenAI**, **OpenAI Codex** (ChatGPT Plus/Pro OAuth), **Azure**, **OpenRouter**, and **Vercel AI Gateway**, alongside updated **OpenRouter**, **Bedrock**, **Fireworks**, **MiniMax**, **OpenCode**, **Radius**, **Together**, **Hugging Face**, **NVIDIA**, and **Baseten** model lists.
+
 ## 3.2.2.4.10 (patch of "Drogo", alpha), 13 Dec 2026
 
 Carries RPH 1.2.2.4.19, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
