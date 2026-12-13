@@ -104,32 +104,37 @@ function changesFor(store: Store, world: WorldDoc, state: StoreState, changes: r
   return [...lines];
 }
 
-/** What the turn's time brought due on its chat, `most` of it listed, in the words `say` gives. */
-export function turnDue(store: Store, user: string, turn: string, most: number, say: Say): DueRead {
+/**
+ * What the turn's time brought due on its chat, `most` of it listed, in the words `say` gives: guarded via one synchronous
+ * `Store.afar` closure so both cold and over-bar folds of the turn's start and end states run off-thread atomically.
+ */
+export async function turnDue(store: Store, user: string, turn: string, most: number, say: Say): Promise<DueRead> {
   const s = store.user(user);
-  const start = s.startOf(turn).state;
-  const end = s.stateAt(turn).state;
-  const from = start.world.clock;
-  const to = end.world.clock;
-  if (to <= from) return { turn, span: null, items: [], more: 0 };
-  const world = store.env.worlds(start.world.revision);
-  const listing = timeDue(store).due(start, { from, to }, null, most);
-  const changes = s.changes(turn);
-  const schedules = new Set(world === undefined ? [] : chatSchedulesIn(store.env.registry.context(world, start.world)).map((schedule) => schedule.id));
-  return {
-    turn,
-    span: { from: printed(world, start, from, from), to: printed(world, end, to, from) },
-    items: listing.items.map((item) => {
-      const where = item.where ?? null;
-      const who = item.who ?? [];
-      return {
-        label: say(`due_kind_${item.kind}`) || plain(item.kind),
-        words: world === undefined ? plain(item.kind) : dueWords(item, world, start, schedules, say),
-        when: printed(world, start, item.at, from),
-        at: where ?? (who[0] === undefined ? null : `entity:${who[0]}`),
-        changes: world === undefined ? [] : changesFor(store, world, end, changes, item),
-      };
-    }),
-    more: listing.more,
-  };
+  return await store.afar(() => {
+    const start = s.startOf(turn).state;
+    const end = s.stateAt(turn).state;
+    const from = start.world.clock;
+    const to = end.world.clock;
+    if (to <= from) return { turn, span: null, items: [], more: 0 };
+    const changes = s.changes(turn);
+    const world = store.env.worlds(start.world.revision);
+    const listing = timeDue(store).due(start, { from, to }, null, most);
+    const schedules = new Set(world === undefined ? [] : chatSchedulesIn(store.env.registry.context(world, start.world)).map((schedule) => schedule.id));
+    return {
+      turn,
+      span: { from: printed(world, start, from, from), to: printed(world, end, to, from) },
+      items: listing.items.map((item) => {
+        const where = item.where ?? null;
+        const who = item.who ?? [];
+        return {
+          label: say(`due_kind_${item.kind}`) || plain(item.kind),
+          words: world === undefined ? plain(item.kind) : dueWords(item, world, start, schedules, say),
+          when: printed(world, start, item.at, from),
+          at: where ?? (who[0] === undefined ? null : `entity:${who[0]}`),
+          changes: world === undefined ? [] : changesFor(store, world, end, changes, item),
+        };
+      }),
+      more: listing.more,
+    };
+  });
 }

@@ -22,13 +22,15 @@ export function mapWalkRoutes(store: Store) {
       does: "What a step to a square of the grid the player's character stands on would take: its minutes, or the reason there is no way there.",
       query: { x: shape.whole({ least: 0 }), y: shape.whole({ least: 0 }) },
       reply: shape.object({ minutes: shape.number(), disabled: shape.optional(shape.text(), "Why the square cannot be walked to; left out where it can.") }),
-      handle: ({ user, params, query }) =>
-        readPass(() => {
-          const ctx = chatContext(store, user, params.chat);
-          const odds = actionOdds(ctx.registry, ctx.world, ctx.state, { action: "step", params: { x: query.x, y: query.y } });
-          if (odds.available) return { minutes: odds.duration };
-          return { minutes: 0, disabled: odds.failed !== null && odds.failed.code !== "requirement" ? odds.failed.reason : NO_WAY };
-        }),
+      handle: async ({ user, params, query }) =>
+        await store.afar(() =>
+          readPass(() => {
+            const ctx = chatContext(store, user, params.chat);
+            const odds = actionOdds(ctx.registry, ctx.world, ctx.state, { action: "step", params: { x: query.x, y: query.y } });
+            if (odds.available) return { minutes: odds.duration };
+            return { minutes: 0, disabled: odds.failed !== null && odds.failed.code !== "requirement" ? odds.failed.reason : NO_WAY };
+          }),
+        ),
     }),
   ];
 }

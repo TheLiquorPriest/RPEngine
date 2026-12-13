@@ -14,9 +14,13 @@ import { OFFSCREEN_PART, OFFSCREEN_VIEW, type OffscreenDeps, offscreenView } fro
 import { COMPANY_DEFAULTS, type OffscreenSettings } from "../../src/company/settings";
 import { SHIPPED_GUIDANCE } from "../../src/iface/texts";
 import type { TurnRow } from "../../src/store";
-import { writeStory } from "../../src/story/record";
+import type { FoldJob, StoreBrief } from "../../src/store/away";
+import { foldAway } from "../../src/store/away-thread";
+import { CAST_MIGRATIONS, CAST_STORE_AREA } from "../../src/cast";
+import { STORY_STORE_AREA, writeStory } from "../../src/story";
 import { type Bench, CHAT, openBench, USER } from "../cast/rig";
-import { engine, tick } from "../store/fixtures";
+import { engine, goTo, play, POV, testStore, tick } from "../store/fixtures";
+import { addCharacter, castingItemId, writeCast } from "../../src/cast/record";
 
 const GM: AgentRef = { id: "gm-1", definition: "gm", key: "gm" };
 
@@ -151,5 +155,96 @@ describe("offscreen:due", () => {
     expect(off).not.toContain("Bram");
     expect(await offscreenView(deps(p), scopeAt(p.now), { id: "c-1", definition: "character", plays: "Bram" }, OFFSCREEN_VIEW)).toBeNull();
     expect(await offscreenView(deps(p), scopeAt(p.now), GM, "world:since")).toBeNull();
+  });
+
+  test("offscreen:due guards both merely-cold snapshot reads and over-bar folds via Store.afar without replaying async settings/jobs I/O", async () => {
+    const file = join(dir, "offscreen-afar.db");
+    const jobs: FoldJob[] = [];
+    const away = {
+      path: file,
+      run: async (brief: StoreBrief, job: FoldJob) => {
+        jobs.push(job);
+        return foldAway({ brief, job }, [STORY_STORE_AREA, CAST_STORE_AREA]);
+      },
+    };
+    const said: string[] = [];
+    const { store, s, world, revision } = testStore({
+      db: file,
+      away,
+      areas: [STORY_STORE_AREA, CAST_STORE_AREA],
+      workerFoldAt: 40,
+      snapshotEvery: 5,
+      turnStatesKept: 0,
+      log: (message) => said.push(message),
+    });
+    for (const step of CAST_MIGRATIONS) {
+      if ("sql" in step && typeof step.sql === "string") store.db.exec(step.sql);
+      else if ("up" in step && typeof step.up === "function") step.up(store.db, USER);
+    }
+    try {
+      s.putWorld(revision, world);
+      s.createChat({ id: CHAT, revision });
+      const turns: TurnRow[] = [];
+      for (let i = 1; i <= 6; i++) {
+        // 15 changes per turn on turns 1..4 -> 60 changes (> workerFoldAt 40) for over-bar check; snapshot at turn 5 -> turn 6 has only 2 changes (<= 40, merely cold).
+        const changes = i <= 4 ? Array.from({ length: 15 }, () => tick(5)) : [tick(60), goTo(POV, "common_room")];
+        turns.push(play(s, CHAT, `mo-${i}`, `Offscreen turn ${i}.`, i, engine(...changes)));
+      }
+      const bram = addCharacter(store.db, USER, CHAT, "Bram", 1, "bram").id;
+      writeStory(store, { user: USER, chat: CHAT, turn: turns[0]!.id, by: "author", agent: "author-1", job: null }, [
+        { part: "scene", item: null, value: { title: "Morning at the inn", place: "The Common Room", who: ["Wren"] } },
+      ]);
+      writeCast(store, { user: USER, chat: CHAT, turn: turns[0]!.id, by: "author", agent: "author-1", job: null, at: null, now: 1 }, [
+        { character: bram, part: "casting", item: castingItemId(bram), value: { as: "principal" } },
+        { character: bram, part: "away", item: `away:${bram}`, value: { place: "Market Square", intention: "Check the stalls." } },
+      ]);
+      // Persist snapshot at turn 5 so turn 6 is merely cold (2 changes <= 40).
+      s.stateAt(turns[4]!.id);
+      s.storeHeld();
+
+      let settingsCalls = 0;
+      let jobsCalls = 0;
+      const offDeps: OffscreenDeps = {
+        store,
+        parts,
+        settings: async () => {
+          settingsCalls++;
+          return { ...COMPANY_DEFAULTS.offscreen };
+        },
+        jobs: async () => {
+          jobsCalls++;
+          return [];
+        },
+        log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+      };
+
+      // 1. Over-bar (turn 4, > 40 changes, no prior snapshot).
+      store.dropCaches();
+      jobs.length = 0;
+      said.length = 0;
+      settingsCalls = 0;
+      jobsCalls = 0;
+      const overBar = (await offscreenView(offDeps, scopeAt(turns[3]!), GM, OFFSCREEN_VIEW)) ?? "";
+      expect(overBar).toContain("Bram");
+      expect(jobs.length).toBeGreaterThan(0);
+      expect(settingsCalls).toBe(1);
+      expect(jobsCalls).toBe(1);
+      expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+      // 2. Merely cold (turn 6, 2 changes <= workerFoldAt 40 after snapshot at turn 5).
+      store.dropCaches();
+      jobs.length = 0;
+      said.length = 0;
+      settingsCalls = 0;
+      jobsCalls = 0;
+      const cold = (await offscreenView(offDeps, scopeAt(turns[5]!), GM, OFFSCREEN_VIEW)) ?? "";
+      expect(cold).toContain("Bram");
+      expect(jobs.length).toBeGreaterThan(0);
+      expect(settingsCalls).toBe(1);
+      expect(jobsCalls).toBe(1);
+      expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
+    } finally {
+      store.close();
+    }
   });
 });

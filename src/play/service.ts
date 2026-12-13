@@ -389,7 +389,7 @@ export class PlayService {
   }
 
   /** The realities open in the chat at its head, or at `turn`, the scene's first, as the pages offer them; one alone for a chat that never opened another. */
-  realities(user: string, chat: string, turn: string | null): RealityShown[] {
+  async realities(user: string, chat: string, turn: string | null): Promise<RealityShown[]> {
     const s = this.deps.store.user(user);
     if (turn !== null) {
       const row = s.turn(turn);
@@ -397,7 +397,7 @@ export class PlayService {
       if (row.joined != null) throw new JoinedTurnError(turn, row.joined);
     }
     if (s.chat(chat)?.world == null) return [];
-    return realitiesShown((turn === null ? s.headState(chat) : s.stateAt(turn)).state, this.deps.store.env.worlds);
+    return await this.deps.store.afar(() => realitiesShown((turn === null ? s.headState(chat) : s.stateAt(turn)).state, this.deps.store.env.worlds));
   }
 
   /**
@@ -443,7 +443,8 @@ export class PlayService {
   /** An item of a panel read apart at the chat's head, built from the state the view is built from and kept with it (`chatViewItem`). */
   private async viewItem(user: string, chat: string, panel: string, id: string): Promise<JsonValue | null> {
     const { taps, map } = await this.deps.settings(user, chat);
-    return chatViewItem({ store: this.deps.store, user, chat, turn: null, offstage: taps.tell, map, knowledge: knowledgeOf(taps) }, panel, id);
+    const knowledge = knowledgeOf(taps);
+    return await this.deps.store.afar(() => chatViewItem({ store: this.deps.store, user, chat, turn: null, offstage: taps.tell, map, knowledge }, panel, id));
   }
 
   /** What `turn`'s time brought due, or the chat's newest turn's where none is named (`due.ts`); a chat RPE does not hold has no turn yet. */
@@ -454,9 +455,9 @@ export class PlayService {
     const row = s.turn(at);
     if (row?.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${at}.`);
     if (row.joined != null) throw new JoinedTurnError(at, row.joined);
-    const part = await this.part();
+    const [part, settings] = await Promise.all([this.part(), this.deps.settings(user, chat)]);
     const say: Say = (line, fields = {}) => part.lines.get(line)?.render(part.header, fields) ?? "";
-    return turnDue(this.deps.store, user, at, (await this.deps.settings(user, chat)).dueItems, say);
+    return await turnDue(this.deps.store, user, at, settings.dueItems, say);
   }
 
   /**
@@ -532,7 +533,7 @@ export class PlayService {
    * words, a chip, a command or Send now, played now. Undefined for a tap that manages, which is recorded as his edit.
    */
   private async requested(user: string, chat: string, r: ActionAsk & { offstage?: boolean }): Promise<{ held: RequestRecord | null } | Played | undefined> {
-    const { registry, world } = headOf(this.deps.store, user, chat);
+    const { registry, world } = await this.deps.store.afar(() => headOf(this.deps.store, user, chat));
     const action = r.action === TIMELAPSE_ACTION ? undefined : (own(world.actions, r.action) ?? registry.actions.get(r.action));
     if (action !== undefined && playsOffstage(r.action, r, action.mechanical === true)) return undefined;
     const from = tapFrom(r.source);
@@ -615,7 +616,7 @@ export class PlayService {
    * An unknown action is not there, and an id his character cannot know of names no one (`unfit.ts`).
    */
   private async pressed(user: string, chat: string, tap: PanelTap, text: string): Promise<PanelAsk> {
-    const { registry, world, state } = headOf(this.deps.store, user, chat);
+    const { registry, world, state } = await this.deps.store.afar(() => headOf(this.deps.store, user, chat));
     const ask = (what: string, on: string[], values: JsonObject = tap.values): PanelAsk => ({ action: tap.action, values, from: tap.from, what, on: on.length > 0 ? on.join(", ") : null });
     if (tap.action === TIMELAPSE_ACTION) {
       const label = tap.values.label;
@@ -813,10 +814,20 @@ export class PlayService {
    * it, taking back what the units before recorded. Whether anything was recorded: nothing, for an edit undone already. It finds the
    * edit among his own changes of the chat, which keep their place whatever turns left the path since, and waits for no run.
    */
-  private undone(user: string, chat: string, undo: string): Promise<{ done: boolean; left: readonly Report[] }> {
+  private async undone(user: string, chat: string, undo: string): Promise<{ done: boolean; left: readonly Report[] }> {
     const s = this.deps.store.user(user);
     const edit = editId(undo);
-    return this.deps.writes.run(() => {
+    // Prewarm the chat's head off-thread before acquiring the write transaction when an undoable edit exists, so cold undo never folds inside writes.run.
+    const pre = s.ownerChanges(chat);
+    const matching = pre.filter((c) => isRecord(c.cite) && c.cite.tap === edit);
+    const matchingIds = new Set(matching.map((c) => c.id));
+    const alreadyUndone = pre.some((c) => isRecord(c.cite) && typeof c.cite.undoes === "number" && matchingIds.has(c.cite.undoes));
+    if (matching.length > 0 && !alreadyUndone && s.chat(chat)?.world != null) {
+      await this.deps.store.afar(() => {
+        if (s.chat(chat)?.world != null) s.headState(chat);
+      });
+    }
+    return await this.deps.writes.run(() => {
       const own = s.ownerChanges(chat);
       const all = own.filter((c) => isRecord(c.cite) && c.cite.tap === edit);
       if (all.length === 0) throw new Refused("not_found", { line: "no_undo" });

@@ -20,7 +20,7 @@ describe("what a turn's time brought due", () => {
     const turn = await bed.turn(async (apply) => {
       await apply([{ op: "pass_time", minutes: 600, ...SAID }, { op: "move", who: "marcus_delgado", to: "alder_automotive", ...SAID }, { op: "move", who: "marcus_delgado", to: "bluebird_coffee", ...SAID }]);
     });
-    const read = turnDue(bed.store, USER, turn.id, 50, say);
+    const read = await turnDue(bed.store, USER, turn.id, 50, say);
     expect(read.items.length).toBeGreaterThan(0);
     // No raw id of a routine block, no id of anyone or anywhere, in what is shown.
     for (const item of read.items) expect(`${item.label} ${item.words}`).not.toMatch(/_/);

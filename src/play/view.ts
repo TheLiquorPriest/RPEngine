@@ -11,6 +11,7 @@
 // none of them does, RPE does. A chat RPE plays on no world is answered as today answers a chat that is
 // not a world's.
 
+import { RouteError } from "../app";
 import { playedWorld } from "../engine/places-in-play";
 import { passInStretches, readPass, type PassInStretches } from "../engine/read-pass";
 import { placeOfEntity } from "../engine/scope";
@@ -128,13 +129,24 @@ interface ViewParts {
  */
 const built = new Map<string, Built>();
 const VIEWS_KEPT = 4;
+/** Bounded retries when concurrent writes move the chat's state between folding the view's state and reading its quest trails. */
+const VIEW_STALE_RETRIES = 4;
 
 /**
  * What a state view builds from a state, as one read pass run in stretches that let RPE's thread go between them (DESIGN §9.6: one
  * pass, so what one panel reads the others find): a panel a stretch, and a panel of many pages alike (`PanelViewDef.items`) a page at a
- * time; then the quests' trails, the scene, the HUD (which reads the panels), the palette and the controls.
+ * time; then the quests' trails, the scene, the HUD (which reads the panels), the palette and the controls. Returns `{ stale: true }`
+ * when the chat's `stateKey` drifted before quest trails completed so the caller retries cleanly instead of mixing old state with new trails.
  */
-async function buildParts(input: ChatViewInput, s: UserStore, folded: Folded, world: WorldDoc, state: WorldState, elapsed: number): Promise<ViewParts & { pass: PassInStretches }> {
+async function buildParts(
+  input: ChatViewInput,
+  s: UserStore,
+  folded: Folded,
+  world: WorldDoc,
+  state: WorldState,
+  elapsed: number,
+  expectedStateKey: string,
+): Promise<{ stale: true } | { stale: false; parts: ViewParts & { pass: PassInStretches } }> {
   const registry = input.store.env.registry;
   const pass = passInStretches();
   const ctx: ReadContext = registry.context(world, state);
@@ -187,11 +199,6 @@ async function buildParts(input: ChatViewInput, s: UserStore, folded: Folded, wo
   let shown: StateView["scene"] | null = null;
   const parts: Partial<ViewParts> = {};
   steps.push(() => {
-    // The quest log lists, under each world quest it holds, the stages that quest was moved past: the pages' own reading of them (`withTrails`).
-    const log = panels["story.quests"];
-    if (log !== undefined) panels["story.quests"] = withPast(log, withTrails(questViews(world.tracks, questSliceOf(folded.state)), world.tracks, trailsOf(s, input.store.env, input.chat, input.turn, world.tracks, state.tracks)));
-  });
-  steps.push(() => {
     shown = scene(world, state, elapsed, registry);
     // The HUD names the reality its values are of where the chat holds more than one: the one looked into, else the scene's.
     const looked = elsewhere(folded.state, input.reality);
@@ -211,8 +218,20 @@ async function buildParts(input: ChatViewInput, s: UserStore, folded: Folded, wo
   });
   // Each step is taken when it is reached, so the pages a panel's first step adds run in their place.
   await inStretches(steps, (step) => step(), (stretch) => pass.run(stretch));
+  // The quest log lists, under each world quest it holds, the stages that quest was moved past (`withTrails`), guarded via `Store.afar`
+  // and checked against `expectedStateKey` so the view never mixes old folded state with post-write quest trails.
+  const log = panels["story.quests"];
+  if (log !== undefined) {
+    const missed = new Map<string, Set<number>>();
+    const trailsRead = await input.store.afar((): { stale: true } | { stale: false; trails: ReturnType<typeof trailsOf> } => {
+      if (s.stateKey(input.chat, input.turn) !== expectedStateKey) return { stale: true };
+      return { stale: false, trails: trailsOf(s, input.store.env, input.chat, input.turn, world.tracks, state.tracks, missed) };
+    });
+    if (trailsRead.stale) return { stale: true };
+    panels["story.quests"] = withPast(log, withTrails(questViews(world.tracks, questSliceOf(folded.state)), world.tracks, trailsRead.trails));
+  }
   if (shown === null || parts.hud === undefined || parts.palette === undefined || parts.controls === undefined) throw new Error("the state view's parts were not all built");
-  return { panels, scene: shown, hud: parts.hud, palette: parts.palette, controls: parts.controls, pass };
+  return { stale: false, parts: { panels, scene: shown, hud: parts.hud, palette: parts.palette, controls: parts.controls, pass } };
 }
 
 export async function chatView(input: ChatViewInput): Promise<StateView> {
@@ -230,26 +249,48 @@ export async function chatView(input: ChatViewInput): Promise<StateView> {
     built.delete(key);
     built.set(key, kept);
   } else {
-    const folded = input.turn === null ? s.headState(chat) : s.stateAt(input.turn);
     const reality = input.reality ?? null;
-    const looked = stateIn(folded.state, chat, reality, store.env.worlds);
-    const state = looked.world;
-    const doc = store.env.worlds(state.revision) ?? (row.revision === null || state !== folded.state.world ? undefined : store.env.worlds(row.revision));
-    if (doc === undefined) return notWorldView(chat);
-    // The world as the state plays it (ITEMS-SPEC §6.2): with the places play made.
-    const world = playedWorld(doc, state);
-    // The scene's elapsed time is what the turn shown moved the clock by: in a reality looked into, its own clock, from where it stood when the turn began (none where it opened in the turn).
-    const at = input.turn ?? headTurn(s, chat);
-    const elapsed = at === null ? 0 : state.clock - (inReality(s.startOf(at).state, reality)?.world.clock ?? state.clock);
-    kept = { ...(await buildParts(input, s, folded, world, state, elapsed)), world, revision: state.revision, worldId: looked.reality?.world.id ?? row.world, lag: definitionsLag(state), place: placeOfEntity(state, world.pov), held: realitiesHeld(folded.state) };
-    // A view whose stretches the lines were given again between is answered once and not kept: some of it may be worded with the old ones.
-    if (linesGiven() === lines) {
-      built.set(key, kept);
-      for (const old of built.keys()) {
-        if (built.size <= VIEWS_KEPT) break;
-        built.delete(old);
+    for (let attempt = 0; attempt < VIEW_STALE_RETRIES; attempt++) {
+      const read = await store.afar(() => {
+        const latest = s.chat(chat);
+        if (latest === null || latest.world === null) return { none: true as const };
+        const sk = s.stateKey(chat, input.turn);
+        const f = input.turn === null ? s.headState(chat) : s.stateAt(input.turn);
+        const looked = stateIn(f.state, chat, reality, store.env.worlds);
+        const wState = looked.world;
+        const doc = store.env.worlds(wState.revision) ?? (latest.revision === null || wState !== f.state.world ? undefined : store.env.worlds(latest.revision));
+        if (doc === undefined) return { none: true as const };
+        const at = input.turn ?? headTurn(s, chat);
+        return { none: false as const, sk, f, wState, doc, worldId: looked.reality?.world.id ?? latest.world, at };
+      });
+      if (read.none) return notWorldView(chat);
+      // The scene's elapsed time is what the turn shown moved the clock by: in a reality looked into, its own clock, from where it stood when the turn began (none where it opened in the turn).
+      const elapsed =
+        read.at === null
+          ? { stale: false as const, value: 0 }
+          : await store.afar(() => {
+              if (s.stateKey(chat, input.turn) !== read.sk) return { stale: true as const };
+              return { stale: false as const, value: read.wState.clock - (inReality(s.startOf(read.at!).state, reality)?.world.clock ?? read.wState.clock) };
+            });
+      if (elapsed.stale) continue;
+      // The world as the state plays it (ITEMS-SPEC §6.2): with the places play made.
+      const world = playedWorld(read.doc, read.wState);
+      const builtParts = await buildParts(input, s, read.f, world, read.wState, elapsed.value, read.sk);
+      if (builtParts.stale) continue;
+      kept = { ...builtParts.parts, world, revision: read.wState.revision, worldId: read.worldId, lag: definitionsLag(read.wState), place: placeOfEntity(read.wState, world.pov), held: realitiesHeld(read.f.state) };
+      // A view whose stretches the lines were given again between, or whose state moved mid-build, is answered once and not kept under a stale key.
+      const finalRow = s.chat(chat);
+      if (linesGiven() === lines && finalRow !== null && s.stateKey(chat, input.turn) === read.sk) {
+        const storeKey = viewKey(s, finalRow, lines, input);
+        built.set(storeKey, kept);
+        for (const old of built.keys()) {
+          if (built.size <= VIEWS_KEPT) break;
+          built.delete(old);
+        }
       }
+      break;
     }
+    if (kept === undefined) throw new RouteError(409, "The chat's state changed repeatedly while building its view; read it again.");
   }
   const packs: Record<PackId, number> = {};
   for (const pack of registry.packs) packs[pack.id] = pack.version;

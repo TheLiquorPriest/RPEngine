@@ -113,10 +113,10 @@ const gmRead: AssistantSpec = {
       const id = textOf(args, "id");
       let answer: { part: string; id: string | null; value: JsonValue; key?: string };
       if (part === "own_values") answer = { part, id: null, value: (await desk.values(user, chat)) as unknown as JsonValue };
-      else if (part === "routines_changed") answer = { part, id: null, value: desk.changed(user, chat) };
+      else if (part === "routines_changed") answer = { part, id: null, value: await desk.changed(user, chat) };
       else if (part === "day") {
         if (id === undefined) return reply.line("needs_person").fail();
-        answer = { part, id, value: desk.day(user, chat, id, "gm", wholeOf(args, "day")) };
+        answer = { part, id, value: await desk.day(user, chat, id, "gm", wholeOf(args, "day")) };
       } else {
         const ids = textOf(args, "ids");
         const kind = textOf(args, "kind");

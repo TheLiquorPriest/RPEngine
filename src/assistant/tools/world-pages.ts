@@ -134,7 +134,7 @@ export const family: AssistantFamily = {
       required: [],
       example: {},
       async run(args, call) {
-        return await reading(call, (user, chat) => seen(call, "things_read", thingsOps(call.deps.turns().store).list(user, chat), args, chat));
+        return await reading(call, async (user, chat) => seen(call, "things_read", await thingsOps(call.deps.turns().store).list(user, chat), args, chat));
       },
     },
     {
@@ -146,10 +146,10 @@ export const family: AssistantFamily = {
       required: ["thing"],
       example: { thing: "a-thing-id" },
       async run(args, call) {
-        return await reading(call, (user, chat) => {
+        return await reading(call, async (user, chat) => {
           const thing = text(args.thing);
           if (thing === "") return call.reply().line("thing_needed").fail();
-          return seen(call, "thing_read", thingsOps(call.deps.turns().store).thing(user, chat, thing), args, chat, { thing });
+          return seen(call, "thing_read", await thingsOps(call.deps.turns().store).thing(user, chat, thing), args, chat, { thing });
         });
       },
     },
@@ -162,7 +162,7 @@ export const family: AssistantFamily = {
       required: [],
       example: {},
       async run(args, call) {
-        return await reading(call, (user, chat) => seen(call, "catalog_read", thingsOps(call.deps.turns().store).types(user, chat), args, chat));
+        return await reading(call, async (user, chat) => seen(call, "catalog_read", await thingsOps(call.deps.turns().store).types(user, chat), args, chat));
       },
     },
     {
@@ -176,7 +176,7 @@ export const family: AssistantFamily = {
       async run(args, call) {
         const things = call.deps.services.gmthings?.();
         if (things === undefined) return call.reply().line("not_given").fail();
-        return await reading(call, (user, chat) => seen(call, "gm_things_read", things.list(user, chat), args, chat));
+        return await reading(call, async (user, chat) => seen(call, "gm_things_read", await things.list(user, chat), args, chat));
       },
     },
     {
@@ -190,10 +190,10 @@ export const family: AssistantFamily = {
       async run(args, call) {
         const things = call.deps.services.gmthings?.();
         if (things === undefined) return call.reply().line("not_given").fail();
-        return await reading(call, (user, chat) => {
+        return await reading(call, async (user, chat) => {
           const thing = text(args.thing);
           if (thing === "") return call.reply().line("thing_needed").fail();
-          return seen(call, "gm_thing_read", things.thing(user, chat, thing), args, chat, { thing });
+          return seen(call, "gm_thing_read", await things.thing(user, chat, thing), args, chat, { thing });
         });
       },
     },

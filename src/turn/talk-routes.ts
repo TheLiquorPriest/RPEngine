@@ -119,7 +119,7 @@ export function talkRoutes(turns: Turns) {
         const page = await api().read(scope, { ...(query.before !== undefined ? { before: query.before } : {}), ...(query.limit !== undefined ? { limit: query.limit } : {}) });
         const changes = turns.talks.changes(user, params.talk);
         const ids = [...changes.values()].flat();
-        const known: ChangesKnown = { undone: turns.talks.undone(user, ids), ops: turns.talks.ops(user, ids), words: changeWords(turns.store, user, ids), together: turns.talks.together(user, ids) };
+        const known: ChangesKnown = { undone: turns.talks.undone(user, ids), ops: turns.talks.ops(user, ids), words: await changeWords(turns.store, user, ids), together: turns.talks.together(user, ids) };
         return { talk: talkShown(view), entries: page.entries.map((e) => entryShown(e, changes, known)), before: page.before ?? null };
       },
     }),
