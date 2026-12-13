@@ -8,7 +8,7 @@ import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
 import type { Touch } from "../engine/registry";
 import { eventOf, type FoldEnv } from "./fold";
-import type { Store, UserStore } from "./store";
+import type { UserStore } from "./store";
 import { STORE_OPS, type ChangeRow } from "./types";
 
 /** One change that wrote a value, as its history lists it. */
@@ -121,6 +121,7 @@ export function valueHistories(store: UserStore, env: Pick<FoldEnv, "registry" |
       if (m === undefined) {
         // Key this read's projection by `foldKey(t)` so a concurrent state or mark change invalidates it while keeping only
         // the placed change ids that failed to apply at `t` (no folded states held across retries past `statesPerChat`).
+        // `placed.get(t)` is unfiltered by `asked` or `naming`, so this projection is complete across any track/value selection.
         const key = store.foldKey(t);
         m = missed.get(key);
         if (m === undefined) {
@@ -134,13 +135,15 @@ export function valueHistories(store: UserStore, env: Pick<FoldEnv, "registry" |
   };
   const own = store.ownChanges(walked, naming);
   for (const [i, t] of walked.entries()) {
-    for (const c of placed?.get(t) ?? []) take(c, t, i + 1, tookEffect(t));
+    const effect = tookEffect(t);
+    for (const c of placed?.get(t) ?? []) take(c, t, i + 1, effect);
     // A job's write on a turn counts where it takes effect, among what is placed before a later turn.
     for (const c of own.get(t) ?? []) take(c, t, i + 1, recorded);
   }
   // A turn begun and not yet tied to its reply stands after the turn it follows: what was placed before it and its own changes count there.
   if (opened !== null) {
-    for (const c of placed?.get(opened) ?? []) take(c, opened, end + 1, tookEffect(opened));
+    const effect = tookEffect(opened);
+    for (const c of placed?.get(opened) ?? []) take(c, opened, end + 1, effect);
     for (const c of store.ownChanges([opened], naming).get(opened) ?? []) take(c, opened, end + 1, recorded);
   }
   // At the head, his own edits after the path's last turn.
@@ -154,13 +157,4 @@ export function valueHistories(store: UserStore, env: Pick<FoldEnv, "registry" |
     }
   }
   return outs;
-}
-
-/**
- * Runs `valueHistories` inside `Store.afar`, keeping only this read's mark-keyed placed-change projections across off-thread
- * retries so reads spanning more than `statesPerChat` turns neither thrash nor block RPE's main thread.
- */
-export async function valueHistoriesAfar(store: Store, user: string, chat: string, asked: readonly ValueAsked[], turn?: string): Promise<ValueWrite[][]> {
-  const missed = new Map<string, Set<number>>();
-  return await store.afar(() => valueHistories(store.user(user), store.env, chat, asked, turn, missed));
 }

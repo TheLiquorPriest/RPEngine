@@ -2,14 +2,14 @@
 // joined-turn errors, no-worker mode, off-thread cold/long reads past `statesPerChat` without LRU thrashing, minimal per-read
 // projections, and invalidation when a turn's state or mark changes concurrently. Every name is invented.
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JoinedTurnError, type ChangeInput, type Store } from "../../src/store";
 import type { FoldJob, StoreBrief } from "../../src/store/away";
 import { foldAway } from "../../src/store/away-thread";
-import { valueHistories, valueHistoriesAfar } from "../../src/store/history";
+import { type ValueAsked, valueHistories } from "../../src/store/history";
 import { STORE_OPS } from "../../src/store/types";
 import { STORY_STORE_AREA } from "../../src/story";
 import { engine, goTo, play, POV, shown, testStore, tick } from "./fixtures";
@@ -19,6 +19,11 @@ afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 const GUARD_WARNINGS = (logs: readonly string[]): string[] =>
   logs.filter((m) => m.includes("A fold over the bar ran on RPE's thread") || m.includes("A long fold could not run on a worker thread"));
+
+const readHistory = (store: Store, user: string, chat: string, asked: readonly ValueAsked[], turn?: string) => {
+  const missed = new Map<string, Set<number>>();
+  return store.afar(() => valueHistories(store.user(user), store.env, chat, asked, turn, missed));
+};
 
 const valueWrite = (key: string, value: string, extra: Partial<ChangeInput> = {}): ChangeInput => ({
   lane: "engine",
@@ -76,8 +81,8 @@ describe("valueHistories semantics", () => {
         [null, 5, "value", "owner-at-head", true, null],
       ]);
 
-      // No-worker mode (`store.away === null`): `valueHistoriesAfar` matches `valueHistories` identically.
-      const [afarHead] = await valueHistoriesAfar(store, s.id, "c", [{ ref: "world", part: "weather_vane" }]);
+      // No-worker mode (`store.away === null`): guarded read matches sync `valueHistories` identically.
+      const [afarHead] = await readHistory(store, s.id, "c", [{ ref: "world", part: "weather_vane" }]);
       expect(afarHead).toEqual(headHist);
 
       // Querying up to t4 omits the trailing owner edit at head.
@@ -195,7 +200,7 @@ describe("valueHistories off-thread, thrashing resistance, and mark invalidation
       store.dropCaches();
       jobs.length = 0;
       logs.length = 0;
-      const [first] = await valueHistoriesAfar(store, s.id, "c", [{ ref: "world", part: "tide_mark" }]);
+      const [first] = await readHistory(store, s.id, "c", [{ ref: "world", part: "tide_mark" }]);
       expect(first).toHaveLength(13);
       expect(first!.map((w) => [w.turn, w.n, w.value, w.applied])).toEqual(
         turns.slice(1, 14).map((id, idx) => [id, idx + 2, `placed-before-${idx + 2}`, true]),
@@ -207,7 +212,7 @@ describe("valueHistories off-thread, thrashing resistance, and mark invalidation
 
       // 2. Repeated read (cold again and warm): identical result, 0 guard warnings, no thrashing.
       const jobsAfterFirst = jobs.length;
-      const [second] = await valueHistoriesAfar(store, s.id, "c", [{ ref: "world", part: "tide_mark" }]);
+      const [second] = await readHistory(store, s.id, "c", [{ ref: "world", part: "tide_mark" }]);
       expect(second).toEqual(first);
       expect(jobs.length - jobsAfterFirst).toBeLessThanOrEqual(13);
       expect(GUARD_WARNINGS(logs)).toEqual([]);
@@ -284,7 +289,7 @@ describe("valueHistories off-thread, thrashing resistance, and mark invalidation
       const foldKeyBefore = s.foldKey(t2.id);
 
       // Baseline before concurrent write: job-cloak placed before t2 applied (t1 had linked `cloak worn_by bram`).
-      const [before] = await valueHistoriesAfar(store, s.id, "c", [{ ref: "entity:cloak", part: "worn_by" }]);
+      const [before] = await readHistory(store, s.id, "c", [{ ref: "entity:cloak", part: "worn_by" }]);
       expect(before!.find((w) => w.change.job === "job-cloak")?.applied).toBe(true);
 
       // Now drop caches and run again. When the worker finishes folding t3 (AFTER t2's `missed` entry was already cached under
@@ -301,13 +306,63 @@ describe("valueHistories off-thread, thrashing resistance, and mark invalidation
         }
       };
 
-      const [after] = await valueHistoriesAfar(store, s.id, "c", [{ ref: "entity:cloak", part: "worn_by" }]);
+      const [after] = await readHistory(store, s.id, "c", [{ ref: "entity:cloak", part: "worn_by" }]);
       expect(mutated).toBe(true);
       expect(s.foldKey(t2.id)).not.toBe(foldKeyBefore);
       // t2 was folded once before mutation and once again after its foldKey changed!
       expect(jobs.filter((j) => "node" in j && j.node === t2Node).length).toBeGreaterThanOrEqual(2);
       expect(after!.find((w) => w.change.job === "job-cloak")?.applied).toBe(false);
       expect(GUARD_WARNINGS(logs)).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("fetches foldKey once per turn across multiple placed writes and keeps shared missed complete across different selections", () => {
+    let clock = 30_000;
+    const { store, s, world, revision } = testStore({ now: () => (clock += 100) });
+    try {
+      s.putWorld(revision, world);
+      s.createChat({ id: "c", revision });
+
+      const t1 = play(s, "c", "m1", "Turn 1.", 1, engine(tick(5)));
+      // Place 3 matching owner writes on `world/tide_mark` plus 2 failing job unlinks on two DIFFERENT targets before turn 2!
+      s.addOwnerChanges("c", [
+        valueWrite("tide_mark", "a", { by: "player", source: "player" }),
+        valueWrite("tide_mark", "b", { by: "player", source: "player" }),
+        valueWrite("tide_mark", "c", { by: "player", source: "player" }),
+      ]);
+      s.addChanges(t1.id, [
+        { lane: "engine", op: "unlink", value: { type: "unlink", from: "cloak", rel: "worn_by", to: "tam" }, job: "job-miss-1" },
+        { lane: "engine", op: "unlink", value: { type: "unlink", from: "satchel", rel: "in", to: "bram" }, job: "job-miss-2" },
+      ]);
+      s.endJob("job-miss-1");
+      s.endJob("job-miss-2");
+      const t2 = play(s, "c", "m2", "Turn 2.", 2, engine(tick(5)));
+
+      // 1. Multiple matching placed writes on turn 2 call `foldKey(t2)` AT MOST ONCE (hoisted outside the per-change loop).
+      const foldKeySpy = spyOn(s, "foldKey");
+      try {
+        const [tides] = valueHistories(s, store.env, "c", [{ ref: "world", part: "tide_mark" }]);
+        expect(tides!.map((w) => w.value)).toEqual(["a", "b", "c"]);
+        expect(foldKeySpy).toHaveBeenCalledTimes(1);
+        expect(foldKeySpy).toHaveBeenCalledWith(t2.id);
+      } finally {
+        foldKeySpy.mockRestore();
+      }
+
+      // 2. A shared `missed` map populated by selection A (`entity:cloak / worn_by`) is complete for selection B (`entity:satchel / in`).
+      const sharedMissed = new Map<string, Set<number>>();
+      const [firstSel] = valueHistories(s, store.env, "c", [{ ref: "entity:cloak", part: "worn_by" }], undefined, sharedMissed);
+      expect(firstSel!.find((w) => w.change.job === "job-miss-1")?.applied).toBe(false);
+      const stateSpy = spyOn(s, "stateAt");
+      try {
+        const [secondSel] = valueHistories(s, store.env, "c", [{ ref: "entity:satchel", part: "in" }], undefined, sharedMissed);
+        expect(secondSel!.find((w) => w.change.job === "job-miss-2")?.applied).toBe(false);
+        expect(stateSpy).not.toHaveBeenCalled();
+      } finally {
+        stateSpy.mockRestore();
+      }
     } finally {
       store.close();
     }

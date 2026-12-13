@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { shippedTexts } from "../../src/iface/texts";
 import { QUEST_STORE_AREA, recordQuests } from "../../src/quests";
 import { questRoutes, questsOps } from "../../src/quests/routes";
-import { trailsOfAfar } from "../../src/quests/trail";
+import { trailsOf } from "../../src/quests/trail";
 import type { JournalAnswer, QuestAnswer, QuestsPage } from "../../src/quests/shapes";
 import type { LedgerEvent } from "../../src/shared/ledger";
 import { JoinedTurnError, type TurnRow } from "../../src/store";
@@ -137,7 +137,7 @@ describe("off-thread quest trails and routes", () => {
     };
   }
 
-  test("journal, list, quest, and trailsOfAfar offload cold/long placed track trails past statesPerChat without thrashing or warnings, and preserve errors", async () => {
+  test("journal, list, and quest offload cold/long placed track trails past statesPerChat without thrashing or warnings, preserve filtered single-quest parity, and keep errors unmasked", async () => {
     const file = join(folder, "long-quests.db");
     const jobs: FoldJob[] = [];
     const logs: string[] = [];
@@ -183,6 +183,12 @@ describe("off-thread quest trails and routes", () => {
           ]);
         }
       }
+      // Also move `errand` and open a story quest so filtered single-quest/page lookups are cross-checked against full journal/trails!
+      s.addChanges(turns[2]!, engine({ type: "stage", track: "errand", from: "asked", to: "done", why: "Handed over at dusk." } as LedgerEvent));
+      recordQuests(store, { user: USER, chat: CHAT, turn: turns[3]!, by: "gm", agent: "gm-1", job: null }, [
+        { op: "open", stand: "story-q", quest: "story-q", value: { kind: "quest", name: "The broken lantern" } },
+      ]);
+
       // Head turn (turn 12) after all placed stage moves.
       const head = play(s, CHAT, "m-head", "Reached the gate.", 12, engine(tick(5), tick(5), tick(5)));
       const headNode = s.turn(head.id)!.node!;
@@ -203,7 +209,7 @@ describe("off-thread quest trails and routes", () => {
       expect(jobs.length).toBeLessThanOrEqual(12);
       expect(GUARD_WARNINGS(logs)).toEqual([]);
 
-      // 2. Cold `list` (paged) and `quest` (single world quest without duplicate headState fold):
+      // 2. Cold `list` (paged) and `quest` (single world quest + single story quest without duplicate headState fold):
       store.dropCaches();
       jobs.length = 0;
       logs.length = 0;
@@ -211,15 +217,20 @@ describe("off-thread quest trails and routes", () => {
       expect(page1.items).toHaveLength(1);
       expect(page1.next).not.toBeNull();
       const page2 = await ops.list(USER, CHAT, { after: page1.next ?? undefined, limit: 10 });
-      const dispatchRow = [...page1.items, ...page2.items].find((q) => q.id === "dispatch");
+      const listed = [...page1.items, ...page2.items];
+      const dispatchRow = listed.find((q) => q.id === "dispatch");
+      const errandRow = listed.find((q) => q.id === "errand");
+      const storyRow = listed.find((q) => q.name === "The broken lantern");
       expect(dispatchRow).toMatchObject({ open: false, closed: { outcome: "met", why: "Cleared leg 9." } });
+      expect(errandRow).toMatchObject({ open: false, closed: { outcome: "met", why: "Handed over at dusk." } });
+      expect(storyRow).toMatchObject({ open: true, world: false });
       expect(GUARD_WARNINGS(logs)).toEqual([]);
 
       store.dropCaches();
       jobs.length = 0;
       logs.length = 0;
       const one = await ops.quest(USER, CHAT, "dispatch");
-      expect(one.quest).toMatchObject({ id: "dispatch", open: false, closed: { outcome: "met", why: "Cleared leg 9." } });
+      expect(one.quest).toEqual(dispatchRow!);
       expect(one.history).toHaveLength(10);
       expect(one.history[0]).toMatchObject({ op: "stage", value: { from: "s0", to: "s1", state: "met", why: "Cleared leg 0." } });
       expect(one.history[9]).toMatchObject({ op: "stage", value: { from: "s9", to: "s10", state: "met", why: "Cleared leg 9." } });
@@ -227,18 +238,28 @@ describe("off-thread quest trails and routes", () => {
       expect(jobs.filter((j) => "node" in j && j.node === headNode).length).toBeLessThanOrEqual(1);
       expect(GUARD_WARNINGS(logs)).toEqual([]);
 
+      // Single-quest lookup by name on the other world track and on the story quest matches paged list & journal identically!
+      const errandOne = await ops.quest(USER, CHAT, "The sealed letter");
+      expect(errandOne.quest).toEqual(errandRow!);
+      expect(errandOne.history).toMatchObject([{ op: "stage", value: { from: "asked", to: "done", state: "met", why: "Handed over at dusk." } }]);
+      const storyOne = await ops.quest(USER, CHAT, "The broken lantern");
+      expect(storyOne.quest).toEqual(storyRow!);
+      expect(storyOne.history.map((h) => h.op)).toEqual(["open"]);
+
       // 3. Repeated read returns identical answer with 0 guard warnings.
       const oneAgain = await ops.quest(USER, CHAT, "dispatch");
       expect(oneAgain).toEqual(one);
       expect(GUARD_WARNINGS(logs)).toEqual([]);
 
-      // 4. `trailsOfAfar` direct helper returns identical 10-step trail with 0 guard warnings.
+      // 4. Direct guarded `trailsOf` via local closure matches `ops.quest` history with 0 guard warnings.
       store.dropCaches();
       jobs.length = 0;
       logs.length = 0;
       const nowTracks = (await store.afar(() => s.headState(CHAT))).state.world.tracks;
-      const trails = await trailsOfAfar(store, USER, CHAT, null, world.tracks, nowTracks);
+      const missed = new Map<string, Set<number>>();
+      const trails = await store.afar(() => trailsOf(s, store.env, CHAT, null, world.tracks, nowTracks, missed));
       expect(trails.dispatch).toHaveLength(10);
+      expect(trails.errand).toHaveLength(1);
       expect(GUARD_WARNINGS(logs)).toEqual([]);
 
       // 5. Errors are preserved unmasked (`no_turn` 404, `quest_gone` 409, `no_quest` 404, `JoinedTurnError`).

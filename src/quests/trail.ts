@@ -7,7 +7,7 @@
 import type { TrackState } from "../engine/state";
 import { isRecord, type JsonObject, type JsonValue } from "../shared/json";
 import type { TrackDef } from "../shared/world";
-import type { Store, UserStore } from "../store";
+import type { UserStore } from "../store";
 import type { FoldEnv } from "../store/fold";
 import { valueHistories } from "../store/history";
 import { isTerminal } from "../engine/tracks";
@@ -56,15 +56,6 @@ export function trailsOf(store: UserStore, env: Pick<FoldEnv, "registry" | "area
     if (moves.length > 0) out[id] = moves;
   }
   return out;
-}
-
-/**
- * Runs `trailsOf` inside `Store.afar`, keeping only this read's mark-keyed placed-change projections across off-thread retries so
- * quest trails spanning more than `statesPerChat` turns neither thrash nor block RPE's main thread.
- */
-export async function trailsOfAfar(store: Store, user: string, chat: string, turn: string | null, tracks: Readonly<Record<string, TrackDef>>, now: Readonly<Record<string, TrackState>>): Promise<QuestTrails> {
-  const missed = new Map<string, Set<number>>();
-  return await store.afar(() => trailsOf(store.user(user), store.env, chat, turn, tracks, now, missed));
 }
 
 const callOf = (move: QuestMove): QuestCallDoc => ({ state: move.state, why: move.why, turn: move.turn, n: move.n, by: move.by });

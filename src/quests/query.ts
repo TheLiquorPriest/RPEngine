@@ -127,7 +127,7 @@ export function queryQuests(call: Call, reading: Reading, reply: Reply, said: un
 }
 
 /** The quests `world_search` finds for the words, as the search gives its hits. */
-export function searchedQuests(_call: ReadingCall, reading: Reading, words: string, _missed?: Map<string, Set<number>>): StateHit[] {
+export function searchedQuests(_call: ReadingCall, reading: Reading, words: string): StateHit[] {
   // `searchQuests` inspects only name, objective, why, stakes, rewards, and stage labels/conditions, none of which depend on trails.
   return searchQuests(questViews(reading.doc.tracks, questSliceOf(reading.state)), words).map((h) => ({ ref: h.ref, name: h.name, what: h.what, matched: h.matched }));
 }

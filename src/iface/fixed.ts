@@ -552,8 +552,7 @@ export const WORLD_SEARCH: ToolSpec = {
 export async function worldSearchFound(call: ReadingCall & { deps: Pick<EngineDeps, "search" | "offThread"> }, reading: Reading, words: string, kind: SearchKind | undefined): Promise<StateHit[]> {
   const stateKind = kind === undefined || kind === "quest" ? undefined : kind;
   const fromState = kind === "quest" ? [] : await call.deps.search.search(reading.state, call.deps.env, words, { ...(stateKind !== undefined ? { kind: stateKind } : {}), limit: Number.MAX_SAFE_INTEGER });
-  const questMissed = new Map<string, Set<number>>();
-  const fromQuests = kind === undefined || kind === "quest" ? await runOffThread(call.deps, () => searchedQuests(call, reading, words, questMissed)) : [];
+  const fromQuests = kind === undefined || kind === "quest" ? searchedQuests(call, reading, words) : [];
   return [...fromState, ...fromQuests];
 }
 
