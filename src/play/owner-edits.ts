@@ -113,6 +113,12 @@ export async function recordOwnerEdit(deps: OwnerEditDeps, user: string, chat: s
   const s = deps.store.user(user);
   const { env } = deps.store;
   const edit = crypto.randomUUID();
+  // Prewarm the head state off-thread before acquiring the write transaction so cold or long folds never block writes.run or replay writes.
+  if (s.chat(chat)?.world != null) {
+    await deps.store.afar(() => {
+      if (s.chat(chat)?.world != null) s.headState(chat);
+    });
+  }
   const out = await deps.writes.run((): OwnerEdited => {
     const row = s.chat(chat);
     if (row === null || row.world === null) throw new Refused("not_world_chat", { line: "not_world" });

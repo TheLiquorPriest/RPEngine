@@ -36,25 +36,25 @@ const answer = shape.json();
  * today's pure read asked of the played world and the state at the chat's head, and the routes call them.
  */
 export function thingsOps(store: Store) {
-  const read = <T>(user: string, chat: string, run: (ctx: ReadContext) => T): JsonValue => readPass(() => run(chatContext(store, user, chat))) as unknown as JsonValue;
+  const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T): Promise<JsonValue> => (await store.afar(() => readPass(() => run(chatContext(store, user, chat))))) as unknown as JsonValue;
   return {
     read,
     /** The chat's things at its head: each thing in play with who has it, where it stands and why it is theirs. */
-    list: (user: string, chat: string): JsonValue => read(user, chat, (ctx) => thingsList(ctx)),
+    list: async (user: string, chat: string): Promise<JsonValue> => await read(user, chat, (ctx) => thingsList(ctx)),
     /** The catalog the player's + Add offers: the types of things and the vehicle classes the chat's world has, and the pickers that go with them. */
-    types: (user: string, chat: string): JsonValue => read(user, chat, (ctx) => ({ types: thingTypes(ctx), pick: thingPicks(ctx) })),
+    types: async (user: string, chat: string): Promise<JsonValue> => await read(user, chat, (ctx) => ({ types: thingTypes(ctx), pick: thingPicks(ctx) })),
     /** The ids of the chat's things that the words name. */
-    find: (user: string, chat: string, words: string): JsonValue => read(user, chat, (ctx) => findThingIds(ctx, words)),
+    find: async (user: string, chat: string, words: string): Promise<JsonValue> => await read(user, chat, (ctx) => findThingIds(ctx, words)),
     /** A thing's page: what it is, where it stands, who has it and why, what it holds, its rest and its history (404 for an id that is no thing). */
-    thing: (user: string, chat: string, entity: string): JsonValue =>
-      read(user, chat, (ctx) => {
+    thing: async (user: string, chat: string, entity: string): Promise<JsonValue> =>
+      await read(user, chat, (ctx) => {
         const thing = thingPage(ctx, entity);
         if (thing === null) throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
         return { thing, pick: thingPicks(ctx) };
       }),
     /** A person's things: what they carry, wear and keep, and where each is (404 for an id that is no person). */
-    person: (user: string, chat: string, entity: string): JsonValue =>
-      read(user, chat, (ctx) => {
+    person: async (user: string, chat: string, entity: string): Promise<JsonValue> =>
+      await read(user, chat, (ctx) => {
         const person = personThings(ctx, entity);
         if (person === null) throw new RouteError(404, `Chat ${chat} has no person ${entity}.`);
         return { person, pick: thingPicks(ctx) };

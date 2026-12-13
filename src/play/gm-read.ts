@@ -9,7 +9,7 @@
 import { route, RouteError, shape } from "../app";
 import { buildGmRoster, buildGmWorldPart, type GmPick, type GmWorldPart, gmWorldPartCount } from "../engine/gm-view";
 import { authorLines, markerLines } from "../engine/player-events";
-import { withHistoryLines } from "../iface";
+import { historyLines } from "../iface/history-lines";
 import { readPass } from "../engine/read-pass";
 import type { ReadContext } from "../engine/registry";
 import { gmThingExtras, gmThingsList, keepPlaces, keepThings, madePlaceViews, madeThings, type PathEvent } from "../engine/thing-gm";
@@ -19,6 +19,7 @@ import { routineChanges, routineGmView, routinePlayerView } from "../packs/castl
 import { GM_IDS_MAX, GM_IDS_PARTS, GM_KEYED_PARTS, GM_KIND_PARTS, GM_OUTLINE, GM_PARTS, GM_ROSTER, type GmOutline, type GmPartAnswer, type GmReadPart, keyedItem } from "../shared/gm-parts";
 import { isRecord, type JsonValue } from "../shared/json";
 import type { LedgerEvent, MarkerBody } from "../shared/ledger";
+import { withLines } from "../shared/lines";
 import type { GmView } from "../shared/state-view";
 import type { WorldDoc } from "../shared/world";
 import type { Store, UserStore } from "../store";
@@ -39,12 +40,16 @@ const HISTORY = 12;
 const NOT_HERE: readonly GmReadPart[] = ["minds"];
 
 /** The events on the chat's path to its head: every turn's applied changes and what was placed before each, then his changes since the head turn began. */
-export function pathEventsAtHead(s: UserStore, chat: string): PathEvent[] {
+export function pathEventsAtHead(s: UserStore, chat: string, missedCache?: Map<string, Set<number>>): PathEvent[] {
   const head = headTurn(s, chat);
-  const out: PathEvent[] = head === null ? [] : pathEventsBefore(s, head);
+  const out: PathEvent[] = head === null ? [] : pathEventsBefore(s, head, missedCache);
   const seen = new Set(out.map((e) => e.unit));
   const turn = out.reduce((n, e) => Math.max(n, e.turn), 0) + 1;
-  const missed = new Set(s.headState(chat).notApplied.map((n) => n.change));
+  let missed = missedCache?.get("");
+  if (missed === undefined) {
+    missed = new Set(s.headState(chat).notApplied.map((n) => n.change));
+    missedCache?.set("", missed);
+  }
   const put = (origin: PathEvent["origin"], id: number, op: string, value: JsonValue, applied: boolean): void => {
     const event = applied && !missed.has(id) && !seen.has(`change:${id}`) ? eventOf(op, value) : null;
     if (event !== null) out.push({ turn, origin, unit: `change:${id}`, event });
@@ -53,6 +58,19 @@ export function pathEventsAtHead(s: UserStore, chat: string): PathEvent[] {
   if (head !== null) for (const c of s.changes(head)) put(c.job !== null ? "agent" : "turn", c.id, c.op, c.value, c.applied);
   for (const c of s.ownerChanges(chat)) if (row === null || c.created >= row.created) put("fix", c.id, c.op, c.value, c.applied);
   return out;
+}
+
+/**
+ * Guarded version of `pathEventsAtHead` that checks `stateKey(chat, null)` against `expectedMark` and memoizes per-turn
+ * `notApplied` sets across `Store.afar` retries so long histories never thrash past small held-state caches.
+ */
+async function pathEventsAtHeadAfar(store: Store, user: string, chat: string, expectedMark: string): Promise<{ stale: true } | { stale: false; path: PathEvent[] }> {
+  const s = store.user(user);
+  const missedCache = new Map<string, Set<number>>();
+  return await store.afar((): { stale: true } | { stale: false; path: PathEvent[] } => {
+    if (s.stateKey(chat, null) !== expectedMark) return { stale: true };
+    return { stale: false, path: pathEventsAtHead(s, chat, missedCache) };
+  });
 }
 
 /**
@@ -98,7 +116,8 @@ export function changeWords(store: Store, user: string, ids: readonly number[]):
       let ctx: ReadContext | null = null;
       try {
         ctx = chatContext(store, user, chat);
-      } catch {
+      } catch (error) {
+        if (!(error instanceof RouteError)) throw error;
         // A chat that plays no world, or whose world is not kept: its changes keep their kind alone.
       }
       contexts.set(chat, ctx);
@@ -121,6 +140,53 @@ export function changeWords(store: Store, user: string, ids: readonly number[]):
       if (words !== undefined) out.set(id, words);
     }
   });
+  return out;
+}
+
+/**
+ * Guarded version of `changeWords`: groups changes by chat and folds each chat's head in its own `Store.afar` call so cold or
+ * over-bar folds run off-thread without evicting earlier chats.
+ */
+export async function changeWordsAfar(store: Store, user: string, ids: readonly number[]): Promise<Map<number, string>> {
+  const out = new Map<number, string>();
+  if (ids.length === 0) return out;
+  const s = store.user(user);
+  const byChat = new Map<string, { id: number; op: string; value: JsonValue }[]>();
+  for (const id of ids) {
+    const c = s.change(id);
+    if (c === null || c.chat === null) continue;
+    const list = byChat.get(c.chat) ?? [];
+    list.push({ id, op: c.op, value: c.value });
+    byChat.set(c.chat, list);
+  }
+  for (const [chat, changes] of byChat) {
+    const words = await store.afar(() => {
+      let ctx: ReadContext | null = null;
+      try {
+        ctx = chatContext(store, user, chat);
+      } catch (error) {
+        if (!(error instanceof RouteError)) throw error;
+        // A chat that plays no world, or whose world is not kept: its changes keep their kind alone.
+      }
+      if (ctx === null) return [] as [number, string][];
+      const built: [number, string][] = [];
+      readPass(() => {
+        for (const c of changes) {
+          if (c.op === STORE_OPS.marker && isRecord(c.value)) {
+            const marker = c.value as unknown as MarkerBody;
+            const line = markerLines(ctx.state, [marker])[0];
+            if (line !== undefined) built.push([c.id, line]);
+            continue;
+          }
+          const event = eventOf(c.op, c.value);
+          const line = event === null ? undefined : authorLines(ctx.registry, ctx.world, ctx.state, [event], 1)[0];
+          if (line !== undefined) built.push([c.id, line]);
+        }
+      });
+      return built;
+    });
+    for (const [id, line] of words) out.set(id, line);
+  }
   return out;
 }
 
@@ -229,18 +295,20 @@ function draftOf(raw: JsonValue): Pick<WorldDoc, "entities" | "places"> {
  */
 export function gmReads(deps: GmReadDeps) {
   const { store } = deps;
-  const read = <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): JsonValue => readPass(() => run(chatContext(store, user, chat, reality))) as unknown as JsonValue;
+  const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): Promise<JsonValue> =>
+    (await store.afar(() => readPass(() => run(chatContext(store, user, chat, reality))))) as unknown as JsonValue;
   return {
     read,
 
     /** One part of the GM view of the chat at its head (the outline, the roster, one of the view's parts, one entity, party or organization of them), his edits worded in the chat's own history lines; in the reality looked into, where one is named. */
     async part(user: string, chat: string, ask: GmPartQuery, since: string | null, reality: string | null = null) {
-      return await withHistoryLines(deps.texts(user, chat), () => gmPart(store, user, chat, ask, since, reality));
+      const lines = await historyLines(deps.texts(user, chat));
+      return await store.afar(() => withLines(lines, () => gmPart(store, user, chat, ask, since, reality)));
     },
 
     /** A person's usual day at the chat's head: as far as the player character may know them (`player`), or the GM's, with why each block is there, at `day` where given; in the reality looked into, where one is named. */
-    day(user: string, chat: string, entity: string, view: "player" | "gm", day?: number, reality: string | null = null): JsonValue {
-      return read(
+    async day(user: string, chat: string, entity: string, view: "player" | "gm", day?: number, reality: string | null = null): Promise<JsonValue> {
+      return await read(
         user,
         chat,
         (ctx) => {
@@ -257,8 +325,8 @@ export function gmReads(deps: GmReadDeps) {
     },
 
     /** Whose routines or schedules the chat changed, by him or by the story; in the reality looked into, where one is named. */
-    changed(user: string, chat: string, reality: string | null = null): JsonValue {
-      return read(user, chat, (ctx) => ({ changed: routineChanges(ctx) }), reality);
+    async changed(user: string, chat: string, reality: string | null = null): Promise<JsonValue> {
+      return await read(user, chat, (ctx) => ({ changed: routineChanges(ctx) }), reality);
     },
   };
 }
@@ -374,22 +442,25 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       reply: answer,
       // It answers a patch for the page to send to Build, and keeps nothing of the chat.
       takesChat: false,
-      handle: ({ user, params, body }) => {
-        const s = deps.store.user(user);
-        if (s.chat(params.chat)?.world != null) {
-          const head = s.headState(params.chat).state;
-          const away = elsewhere(head, body.reality);
-          if (away !== null) {
-            const named = new Map(realitiesShown(head, deps.store.env.worlds).map((r) => [r.id, r.name]));
-            throw new RouteError(409, `This page showed ${named.get(away) ?? away}, but the scene is in ${named.get(sceneOf(head)) ?? sceneOf(head)}: what this chat made is kept in the world only from where the scene is. Nothing was kept.`);
-          }
-        }
+      handle: async ({ user, params, body }) => {
         const draft = draftOf(body.draft);
-        return read(user, params.chat, (ctx) => {
-          const placed = keepPlaces(ctx, body.places, draft);
-          const kept = keepThings(ctx, body.things, draft, new Set(placed.result.places));
-          return { ops: [...placed.ops, ...kept.ops], kept: { things: kept.result.things, places: placed.result.places, skipped: [...placed.result.skipped, ...kept.result.skipped], notes: kept.result.notes } };
-        });
+        return (await deps.store.afar(() => {
+          const s = deps.store.user(user);
+          if (s.chat(params.chat)?.world != null) {
+            const head = s.headState(params.chat).state;
+            const away = elsewhere(head, body.reality);
+            if (away !== null) {
+              const named = new Map(realitiesShown(head, deps.store.env.worlds).map((r) => [r.id, r.name]));
+              throw new RouteError(409, `This page showed ${named.get(away) ?? away}, but the scene is in ${named.get(sceneOf(head)) ?? sceneOf(head)}: what this chat made is kept in the world only from where the scene is. Nothing was kept.`);
+            }
+          }
+          return readPass(() => {
+            const ctx = chatContext(deps.store, user, params.chat);
+            const placed = keepPlaces(ctx, body.places, draft);
+            const kept = keepThings(ctx, body.things, draft, new Set(placed.result.places));
+            return { ops: [...placed.ops, ...kept.ops], kept: { things: kept.result.things, places: placed.result.places, skipped: [...placed.result.skipped, ...kept.result.skipped], notes: kept.result.notes } };
+          });
+        })) as unknown as JsonValue;
       },
     }),
     route({
@@ -421,41 +492,51 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
  */
 export function gmThingsOps(deps: GmReadDeps) {
   const { store } = deps;
-  const read = <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): JsonValue => readPass(() => run(chatContext(store, user, chat, reality))) as unknown as JsonValue;
+  const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): Promise<JsonValue> =>
+    (await store.afar(() => readPass(() => run(chatContext(store, user, chat, reality))))) as unknown as JsonValue;
+  /**
+   * Reads the chat's head context and, when looking at the scene's reality, its path events across two guarded `Store.afar` steps
+   * checked by `stateKey(chat, null)`, so a small held-state cache never thrashes between the head state and historical turns.
+   */
+  const headWithPath = async (user: string, chat: string, reality: string | null): Promise<{ ctx: ReadContext; away: string | null; path: PathEvent[] }> => {
+    const s = store.user(user);
+    for (;;) {
+      const first = await store.afar(() => {
+        const ctx = chatContext(store, user, chat, reality);
+        const mark = s.stateKey(chat, null);
+        const away = elsewhere(s.headState(chat).state, reality);
+        return { ctx, mark, away };
+      });
+      if (first.away !== null) return { ctx: first.ctx, away: first.away, path: [] };
+      const events = await pathEventsAtHeadAfar(store, user, chat, first.mark);
+      if (!events.stale) return { ctx: first.ctx, away: first.away, path: events.path };
+    }
+  };
   /**
    * Tidy up's run at the chat's head: every finding of the kept finder, less those he left, at most `things.maxTidyFindings`; in a
    * reality looked into, what does not add up there as it stands, the path's events being the scene's.
    */
   const tidy = async (user: string, chat: string, reality: string | null = null): Promise<JsonValue> => {
     const { taps } = await deps.settings(user, chat);
-    const s = store.user(user);
-    const away = elsewhere(s.headState(chat).state, reality);
-    const path = away === null ? pathEventsAtHead(s, chat) : [];
-    return read(user, chat, (ctx) => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) }), reality);
+    const { ctx, path } = await headWithPath(user, chat, reality);
+    return readPass(() => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) })) as unknown as JsonValue;
   };
   return {
     tidy,
     /** GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs; in the reality looked into, where one is named. */
-    list: (user: string, chat: string, reality: string | null = null): JsonValue => read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) }), reality),
+    list: async (user: string, chat: string, reality: string | null = null): Promise<JsonValue> => await read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) }), reality),
     /**
      * A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat
      * over the path's events, its findings). In a reality looked into, the thing as it is there, with no history and no findings: the
      * path's events are the scene's.
      */
-    thing: (user: string, chat: string, entity: string, reality: string | null = null): JsonValue => {
-      const s = store.user(user);
-      const away = elsewhere(s.headState(chat).state, reality);
-      const path = away === null ? pathEventsAtHead(s, chat) : [];
-      return read(
-        user,
-        chat,
-        (ctx) => {
-          const thing = thingPage(ctx, entity);
-          if (thing === null) throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
-          return { thing, pick: thingPicks(ctx), gm: gmThingExtras(ctx.registry, ctx, path, entity, away === null ? tidyFindings(ctx, path) : [], HISTORY) };
-        },
-        reality,
-      );
+    thing: async (user: string, chat: string, entity: string, reality: string | null = null): Promise<JsonValue> => {
+      const { ctx, away, path } = await headWithPath(user, chat, reality);
+      return readPass(() => {
+        const thing = thingPage(ctx, entity);
+        if (thing === null) throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
+        return { thing, pick: thingPicks(ctx), gm: gmThingExtras(ctx.registry, ctx, path, entity, away === null ? tidyFindings(ctx, path) : [], HISTORY) };
+      }) as unknown as JsonValue;
     },
     /** Leave it, or bring it back: the finding's key put in the chat's `things.tidyLeft` (newest last, the oldest gone past `things.maxTidyLeft`), or taken out; then Tidy up's run as it stands. */
     leave: async (user: string, chat: string, ask: { key: string; left: boolean }): Promise<JsonValue> => {

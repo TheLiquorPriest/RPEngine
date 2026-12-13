@@ -129,7 +129,7 @@ async function dueFields(deps: OffscreenDeps, scope: Scope, job: string | null):
       nobody: true,
     };
   }
-  const read = await store.offThread((): { done: JsonObject } | { done: null; head: JsonObject; many: boolean; places: { key: string | null; where: string | null; reality: RealityListed | null; together: boolean; people: JsonObject[] }[]; path: ReturnType<typeof storyAt> } => {
+  const read = await store.afar((): { done: JsonObject } | { done: null; head: JsonObject; many: boolean; places: { key: string | null; where: string | null; reality: RealityListed | null; together: boolean; people: JsonObject[] }[]; path: ReturnType<typeof storyAt> } => {
     const clock = castClock(store, user, chat, turn);
     const head: JsonObject = { ...(clock !== null && clock.text(clock.now) !== null ? { clock: clock.text(clock.now) } : {}) };
     if (!s.on) return { done: { ...head, off: true } };

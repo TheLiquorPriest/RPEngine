@@ -158,8 +158,10 @@ export class OwnService {
    */
   async values(user: string, chat: string): Promise<OwnShown> {
     try {
-      const head = headOf(this.deps.store, user, chat);
-      return shown(head.world, head.state);
+      return await this.deps.store.afar(() => {
+        const head = headOf(this.deps.store, user, chat);
+        return shown(head.world, head.state);
+      });
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
       if (error.code === "not_world_chat") return { world: false };

@@ -49,6 +49,12 @@ export class RulesService {
     const say = (line: string, fields: Record<string, unknown> = {}): string => answerWords(part, line, fields);
     const work: RulesDeps = { worlds: this.deps.worlds, s: this.deps.store.user(user), registry: this.deps.store.env.registry, writes: this.deps.writes, user, chat };
     try {
+      // Prewarm the chat's head off-thread before `applyRules` reads it so cold or over-bar folds never run on RPE's thread or replay writes.
+      if (work.s.chat(chat)?.world != null) {
+        await this.deps.store.afar(() => {
+          if (work.s.chat(chat)?.world != null) work.s.headState(chat);
+        });
+      }
       const made = await applyRules(work, { rules: ask.rules, take: [], preview: ask.preview === true });
       const words: string[] = [];
       if (made.preview) words.push(say("rules_plan", { rules: made.rules.label, added: made.added.length, same: made.same, kept: made.kept.length }));

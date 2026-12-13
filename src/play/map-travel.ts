@@ -40,15 +40,17 @@ export function mapTravelRoutes(store: Store) {
       group: "state",
       does: "The quickest way's minutes to each place the player's character knows and can go to from where it is now, for the map's list of places.",
       reply: shape.object({ ways: shape.list(shape.object({ to: T, minutes: shape.number() })) }),
-      handle: ({ user, params }) =>
-        readPass(() => {
-          const quickest = new Map<string, number>();
-          for (const way of travelWays(chatContext(store, user, params.chat), null)) {
-            if (way.disabled !== undefined) continue;
-            quickest.set(way.to, Math.min(way.minutes, quickest.get(way.to) ?? Number.POSITIVE_INFINITY));
-          }
-          return { ways: [...quickest].map(([to, minutes]): QuickestWay => ({ to, minutes })) };
-        }),
+      handle: async ({ user, params }) =>
+        await store.afar(() =>
+          readPass(() => {
+            const quickest = new Map<string, number>();
+            for (const way of travelWays(chatContext(store, user, params.chat), null)) {
+              if (way.disabled !== undefined) continue;
+              quickest.set(way.to, Math.min(way.minutes, quickest.get(way.to) ?? Number.POSITIVE_INFINITY));
+            }
+            return { ways: [...quickest].map(([to, minutes]): QuickestWay => ({ to, minutes })) };
+          }),
+        ),
     }),
     route({
       method: "GET",
@@ -57,7 +59,7 @@ export function mapTravelRoutes(store: Store) {
       group: "state",
       does: "Every way the player's character could go from where it is now to one place, for that place's sheet: the walk and each vehicle's trip, worked out for that place alone.",
       reply: shape.object({ options: shape.list(travelWay) }),
-      handle: ({ user, params }) => readPass(() => ({ options: travelWays(chatContext(store, user, params.chat), params.place) })),
+      handle: async ({ user, params }) => await store.afar(() => readPass(() => ({ options: travelWays(chatContext(store, user, params.chat), params.place) }))),
     }),
   ];
 }

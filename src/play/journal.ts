@@ -18,7 +18,7 @@ import { hashParts } from "../shared/hash";
 import { isRecord } from "../shared/json";
 import type { JournalNote } from "../shared/ledger";
 import { withLines } from "../shared/lines";
-import { inStretches, JoinedTurnError, type ChangeRow, type PathEntry, type Store, type UserStore } from "../store";
+import { JoinedTurnError, letGo, STRETCH_MS, type ChangeRow, type PathEntry, type Store, type UserStore } from "../store";
 import { eventOf } from "../store/fold";
 import { ENDED_MOST, endedRowless, type KeepTurnReads, storedTurnReads, type TurnReadMade, turnMark } from "../store/turn-reads";
 
@@ -170,13 +170,31 @@ async function notesFor(store: Store, user: string, asked: readonly PathEntry[],
       missing.delete(turn);
     }
   }
-  // The first state a note neither held nor stored reads is folded where a long fold runs on a worker thread (`Store.afar`): after a
-  // restart no state is held, and its fold reads a snapshot whole.
-  const cold = asked.find((entry) => entry.turn !== null && missing.has(entry.turn))?.turn ?? null;
-  if (cold !== null) await store.afar(() => s.stateAt(cold));
-  // Oldest first, so each turn's state folds on from the one before it.
+  // Oldest first, so each turn's state folds on from the one before it; each uncached turn is guarded individually via `Store.afar`
+  // so cold snapshots and over-bar folds never run on RPE's thread and small held-state caches never thrash across earlier turns.
   const made = new Map<string, TurnReadMade>();
-  const notes = await inStretches(asked, (entry) => notesOf(store, s, entry, words, wording, made, all), (stretch) => withLines(lines, stretch));
+  const notes: JournalNote[][] = [];
+  let stretchedAt = performance.now();
+  for (const entry of asked) {
+    if (performance.now() - stretchedAt >= STRETCH_MS) {
+      await letGo();
+      stretchedAt = performance.now();
+    }
+    const at = noteAt(s, entry, words, wording);
+    if (at === null || entry.turn === null) {
+      notes.push([]);
+      continue;
+    }
+    const hit = kept.get(at.held);
+    if (hit !== undefined) {
+      hold(kept, at.held, hit);
+      const node = s.turn(entry.turn)?.node;
+      if (all && node !== undefined) made.set(entry.turn, { node, mark: at.mark, key: at.worded, value: JSON.stringify(hit) });
+      notes.push(hit);
+      continue;
+    }
+    notes.push(await store.afar(() => withLines(lines, () => notesOf(store, s, entry, words, wording, made, all))));
+  }
   keep?.(store, user, "notes", made);
   return notes;
 }

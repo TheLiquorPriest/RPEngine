@@ -19,23 +19,46 @@ function originOf(c: ChangeRow): HistorySource {
   return c.job !== null ? "agent" : "turn";
 }
 
-/** The events on the path `turn` was made on, before it: each turn before it, after what was placed before that turn, then what was placed before `turn` itself. */
-export function pathEventsBefore(store: UserStore, turn: string): PathEvent[] {
+/**
+ * The events on the path `turn` was made on, before it: each turn before it, after what was placed before that turn, then what was
+ * placed before `turn` itself. When `missedCache` is given, each turn's `notApplied` set is memoized by turn id across `Store.afar`
+ * retries (in chronological order so each fold builds on the previous turn without evicting earlier work).
+ */
+export function pathEventsBefore(store: UserStore, turn: string, missedCache?: Map<string, Set<number>>): PathEvent[] {
   const at = store.turn(turn);
   if (at === null) return [];
   const chain: TurnRow[] = [];
   for (let t = at.parent === null ? null : store.turn(at.parent); t !== null; t = t.parent === null ? null : store.turn(t.parent)) if (t.joined === null) chain.unshift(t);
-  const missed = new Set(store.stateAt(turn).notApplied.map((n) => n.change));
+  const ids = [...chain.map((t) => t.id), turn];
+  const placed = store.placedAlong(ids);
+  const missedAt = (id: string): Set<number> => {
+    let m = missedCache?.get(id);
+    if (m === undefined) {
+      m = new Set(store.stateAt(id).notApplied.map((n) => n.change));
+      missedCache?.set(id, m);
+    }
+    return m;
+  };
+  // Populate `notApplied` sets chronologically (only for ancestors that actually have placed changes, then `turn` itself) so small caches fold forward cleanly.
+  const placedMissed = new Map<string, Set<number>>();
+  for (const t of chain) {
+    if ((placed.get(t.id)?.length ?? 0) > 0) placedMissed.set(t.id, missedAt(t.id));
+  }
+  const missed = missedAt(turn);
   const out: PathEvent[] = [];
-  const put = (n: number, c: ChangeRow): void => {
-    const event = c.applied && !missed.has(c.id) ? eventOf(c.op, c.value) : null;
+  const put = (n: number, c: ChangeRow, extraMissed?: Set<number>): void => {
+    const event = c.applied && !missed.has(c.id) && !(extraMissed?.has(c.id) ?? false) ? eventOf(c.op, c.value) : null;
     if (event !== null) out.push({ turn: n, origin: originOf(c), unit: `change:${c.id}`, event });
   };
   chain.forEach((t, i) => {
-    for (const p of store.changesBefore(t.id)) if (p.applied) put(i, p.change);
+    const before = placed.get(t.id) ?? [];
+    if (before.length > 0) {
+      const m = placedMissed.get(t.id);
+      for (const c of before) put(i, c, m);
+    }
     for (const c of store.changes(t.id)) put(i + 1, c);
   });
-  for (const p of store.changesBefore(turn)) if (p.applied) put(chain.length, p.change);
+  for (const c of placed.get(turn) ?? []) put(chain.length, c);
   return out;
 }
 
@@ -49,7 +72,7 @@ const TURN_KINDS = ["too_big", "worn_elsewhere"] as const;
  * Which things the two kinds find is the state's alone; only a thing too big to carry reads the path's events, for who bought it (its
  * fix), so the path is read only where one is found.
  */
-export function tidyHolds(store: Store, user: string, turn: string, tidy: TidySettings, given?: StoreState): TidyFinding[] {
+export function tidyHolds(store: Store, user: string, turn: string, tidy: TidySettings, given?: StoreState, missedCache?: Map<string, Set<number>>): TidyFinding[] {
   const s = store.user(user);
   const state = given ?? s.stateAt(turn).state;
   const doc = store.env.worlds(state.world.revision);
@@ -59,6 +82,6 @@ export function tidyHolds(store: Store, user: string, turn: string, tidy: TidySe
   const left = new Set(tidy.left);
   const ctx = store.env.registry.context(world, state.world);
   const found = tidyFindings(ctx, [], { kinds: TURN_KINDS });
-  const read = found.some((f) => f.kind === "too_big") ? tidyFindings(ctx, pathEventsBefore(s, turn), { kinds: TURN_KINDS }) : found;
+  const read = found.some((f) => f.kind === "too_big") ? tidyFindings(ctx, pathEventsBefore(s, turn, missedCache), { kinds: TURN_KINDS }) : found;
   return read.filter((f) => !left.has(f.key));
 }

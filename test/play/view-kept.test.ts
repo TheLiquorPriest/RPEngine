@@ -9,6 +9,7 @@ import type { JsonValue } from "../../src/shared/json";
 import { MAP_DEFAULTS } from "../../src/shared/map-config";
 import { installHistoryLines } from "../../src/iface/history-lines";
 import { shippedTexts } from "../../src/iface/texts";
+import { STORE_DEFAULTS } from "../../src/store";
 import { CHAT, makeBed, USER } from "./bed";
 
 describe("a chat's state view", () => {
@@ -43,16 +44,16 @@ describe("a chat's state view", () => {
     const bed = makeBed();
     await bed.plays("modern_slice_of_life");
     const turns = [];
-    for (let i = 0; i < 12; i++) turns.push(await bed.turn());
+    for (let i = 0; i < STORE_DEFAULTS.statesPerChat + 2; i++) turns.push(await bed.turn());
     const first = await bed.state();
     expect((await bed.state()).panels).toBe(first.panels);
     const org = Object.keys(first.panels["orgs.summary"] as object)[0] ?? "";
     const page = await bed.service.orgPage(USER, CHAT, org);
     expect(page).not.toBeNull();
-    // Reading every turn's state and start folds more states than the store holds for a chat: the head's is let go.
+    // Reading every earlier turn's state and start folds more states than the store holds for a chat: the head's is let go.
     const s = bed.store.user(USER);
     const head = s.headState(CHAT);
-    for (const t of turns) {
+    for (const t of turns.slice(0, -1)) {
       s.stateAt(t.id);
       s.startOf(t.id);
     }

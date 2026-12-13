@@ -152,7 +152,7 @@ export function playRoutes(play: PlayService) {
       query: { turn: shape.optional(shape.turnId(), "A turn's id: the realities as they stood at that turn; left out, at the chat's head.") },
       reply: shape.object({ realities: shape.list(realityShown) }),
       joined: true,
-      handle: ({ user, params, query }) => ({ realities: play.realities(user, params.chat, query.turn ?? null) }),
+      handle: async ({ user, params, query }) => ({ realities: await play.realities(user, params.chat, query.turn ?? null) }),
     }),
     route({
       method: "GET",

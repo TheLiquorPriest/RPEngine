@@ -22,9 +22,9 @@ import type { AgentRef, AttachMoment, ChatMessage, ChatPort, JsonObject, JsonVal
 import type { PromptPart, TemplatePart } from "../app/guidance";
 import { isSinceView, SINCE_VIEWS } from "../cast/since";
 import { newestWithin } from "../cast/zoom";
-import { turnDue, type Say } from "../play/due";
+import { turnDueAfar, type Say } from "../play/due";
 import { playAnswers } from "../play/service";
-import { PERSON_BY, type ChangeRow, type Lane, type Store, type UserStore } from "../store";
+import { letGo, PERSON_BY, STRETCH_MS, type ChangeRow, type Lane, type Store, type UserStore } from "../store";
 import { aboutOf } from "../store/fold";
 import { type StoryAt, storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
@@ -161,40 +161,46 @@ interface Reading {
 async function worldSince(r: Reading): Promise<string> {
   const answers = await playAnswers(RPE_GUIDANCE);
   const say: Say = (line, fields = {}) => answers.lines.get(line)?.render(answers.header, fields) ?? "";
-  return await r.deps.store.offThread(() => {
-    const { store } = r.deps;
-    const u = store.user(r.scope.user);
+  const { store } = r.deps;
+  const u = store.user(r.scope.user);
+  const scopeRead = await store.afar(() => {
     const along = changesAlong(u, r.w, "engine");
     const folded = r.scope.turn === undefined ? u.headState(r.scope.chat) : u.stateAt(r.scope.turn);
     const world = folded.state.world;
     const doc = store.env.worlds(world.revision);
-    const view = r.scope.turn === undefined ? u.view(r.scope.chat) : u.viewAt(r.scope.turn);
-    const entries: Entry[] = [];
-    for (const s of r.w.turns) {
-      const changes = along.get(s.turn) ?? [];
-      // What fell due is the turn's whole span; at the window's first turn, only where what it recorded since the stretch moved the clock.
-      const clocked = s.after === null || changes.some((c) => c.applied && c.op === "clock");
-      const due = clocked ? turnDue(store, r.scope.user, s.turn, r.sizes.dueItems, say) : null;
-      if (changes.length === 0 && (due === null || due.span === null)) continue;
-      const things = new Map<string, JsonObject[]>();
-      for (const c of changes) {
-        const name = aboutOf(store.env, c.op, c.value).map((ref) => view.nameOf(ref) ?? ref).join(", ");
-        const words = changeSaid(answers, store.env.registry, doc, world, c);
-        const list = things.get(name) ?? [];
-        list.push({ ...(words !== undefined ? { words } : { op: c.op, value: JSON.stringify(c.value) }), ...(c.applied ? {} : { refused: true }), ...madeBy(c) });
-        things.set(name, list);
-      }
-      const head = turnFields(r.w.at, s.turn);
-      const listed = [...things].map(([name, list]) => ({ ...(name !== "" ? { name } : {}), changes: list }));
-      const fell = due === null || due.span === null ? {} : { span: due.span, ...(due.items.length > 0 ? { due: due.items.map((d) => ({ label: d.label, words: d.words, when: d.when, ...(d.changes.length > 0 ? { answered: d.changes.join("; ") } : {}) })) } : {}), ...(due.more !== 0 ? { due_more: due.more === null ? true : due.more } : {}) };
-      const names = [...things.keys()].filter((name) => name !== "");
-      entries.push({
-        whole: { ...head, ...(listed.length > 0 ? { things: listed } : {}), ...fell },
-        line: { ...head, count: changes.length, one: changes.length === 1, ...(names.length > 0 ? { names: names.join("; ") } : {}), ...(due !== null && due.span !== null ? { clock: true } : {}) },
-      });
-    }
-    return laid(r, entries);
+    const view = store.viewOf(folded.state);
+    return { along, world, doc, view };
   });
+  const entries: Entry[] = [];
+  let stretchedAt = performance.now();
+  for (const s of r.w.turns) {
+    if (performance.now() - stretchedAt >= STRETCH_MS) {
+      await letGo();
+      stretchedAt = performance.now();
+    }
+    const changes = scopeRead.along.get(s.turn) ?? [];
+    // What fell due is the turn's whole span; at the window's first turn, only where what it recorded since the stretch moved the clock.
+    const clocked = s.after === null || changes.some((c) => c.applied && c.op === "clock");
+    const due = clocked ? await turnDueAfar(store, r.scope.user, s.turn, r.sizes.dueItems, say) : null;
+    if (changes.length === 0 && (due === null || due.span === null)) continue;
+    const things = new Map<string, JsonObject[]>();
+    for (const c of changes) {
+      const name = aboutOf(store.env, c.op, c.value).map((ref) => scopeRead.view.nameOf(ref) ?? ref).join(", ");
+      const words = changeSaid(answers, store.env.registry, scopeRead.doc, scopeRead.world, c);
+      const list = things.get(name) ?? [];
+      list.push({ ...(words !== undefined ? { words } : { op: c.op, value: JSON.stringify(c.value) }), ...(c.applied ? {} : { refused: true }), ...madeBy(c) });
+      things.set(name, list);
+    }
+    const head = turnFields(r.w.at, s.turn);
+    const listed = [...things].map(([name, list]) => ({ ...(name !== "" ? { name } : {}), changes: list }));
+    const fell = due === null || due.span === null ? {} : { span: due.span, ...(due.items.length > 0 ? { due: due.items.map((d) => ({ label: d.label, words: d.words, when: d.when, ...(d.changes.length > 0 ? { answered: d.changes.join("; ") } : {}) })) } : {}), ...(due.more !== 0 ? { due_more: due.more === null ? true : due.more } : {}) };
+    const names = [...things.keys()].filter((name) => name !== "");
+    entries.push({
+      whole: { ...head, ...(listed.length > 0 ? { things: listed } : {}), ...fell },
+      line: { ...head, count: changes.length, one: changes.length === 1, ...(names.length > 0 ? { names: names.join("; ") } : {}), ...(due !== null && due.span !== null ? { clock: true } : {}) },
+    });
+  }
+  return laid(r, entries);
 }
 
 /** The fields of a story write: its part and item, whether it opened the item, closed or dropped it, and what else it set. */
@@ -264,7 +270,7 @@ function openedIn(u: UserStore, record: StoryRecord, s: Span): Set<string> {
  */
 async function turnSince(r: Reading): Promise<string> {
   const result = await r.deps.parts(r.scope).part(PARTS.turnResult);
-  return await r.deps.store.offThread(() => {
+  return await r.deps.store.afar(() => {
     const { store } = r.deps;
     const u = store.user(r.scope.user);
     const record = StoryRecord.read(store, r.scope.user, r.w.at);
@@ -340,13 +346,13 @@ export async function sinceView(deps: SinceDeps, scope: Scope, agent: AgentRef, 
   if (layout?.format !== "template") return null;
   const port = ref === "chat:since" ? deps.chat() : null;
   if (ref === "chat:since" && port === null) return null;
-  const [w, sizes] = await Promise.all([deps.store.offThread(() => windowOf(deps.store, scope, moment)), deps.sizes(scope)]);
+  const [w, sizes] = await Promise.all([deps.store.afar(() => windowOf(deps.store, scope, moment)), deps.sizes(scope)]);
   const r: Reading = { deps, scope, w, sizes, layout };
   const text =
     ref === "world:since"
       ? await worldSince(r)
       : ref === "story:since"
-        ? await deps.store.offThread(() => storySince(r))
+        ? await deps.store.afar(() => storySince(r))
         : ref === "turn:since"
           ? await turnSince(r)
           : port === null
