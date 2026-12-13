@@ -137,7 +137,7 @@ export const family: AssistantFamily = {
         return await acting(call, async () => {
           const turn = text(args.turn);
           const said = typeof args.text === "string" ? args.text : "";
-          const done = liveOps(call.deps.turns()).say(call.scope.user, chat, turn, said);
+          const done = await liveOps(call.deps.turns()).say(call.scope.user, chat, turn, said);
           if (!done.done) return call.reply().line("run_not_say", { turn }).data({ chat, turn, done: false }).fail();
           return receipt(call.reply().line("run_said", { turn }).data({ chat, turn, done: true }), { changed: [`turn:${turn}`], changes: [] });
         });

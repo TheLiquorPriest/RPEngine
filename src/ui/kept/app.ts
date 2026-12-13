@@ -19,7 +19,7 @@ import { buildCatalog, type UiCatalog } from "../../frontend/ui-registry";
 import type { ChatId } from "../../shared/ids";
 import type { ErrorMessage, ResultMessage } from "../../shared/protocol";
 import { SHOW_IDS_KEY } from "../../frontend/app";
-import type { RpeClient } from "../client";
+import { replyOf, type RpeClient } from "../client";
 import type { Timers } from "../roads";
 import { createStore, type Readable, type Store } from "../store";
 import { openChatState } from "./chat-state";
@@ -289,6 +289,19 @@ export function keptApp(deps: KeptDeps): Kept {
     }
     return message.body as never;
   };
+  const steer = async (chat: string, text: string, turn?: string | null): Promise<{ done: boolean }> => {
+    let targetTurn = turn ?? null;
+    if (targetTurn === null) {
+      const overview = replyOf(await deps.client.call("GET /api/v1/live/runs", {}, { query: { chat } }));
+      targetTurn = overview.runs.find((r) => r.scope.chat === chat && typeof r.scope.turn === "string")?.scope.turn ?? null;
+    }
+    if (targetTurn === null) {
+      const latest = replyOf(await deps.client.call("GET /api/v1/chats/:chat/turns", { chat }, { query: { limit: 1 } })).turns[0];
+      if (latest !== undefined && latest.status === "running") targetTurn = latest.id;
+    }
+    if (targetTurn === null) return { done: false };
+    return replyOf(await deps.client.call("POST /api/v1/chats/:chat/turns/:turn/say", { chat, turn: targetTurn }, { body: { text } }));
+  };
   const app: App = {
     client,
     send,
@@ -303,6 +316,7 @@ export function keptApp(deps: KeptDeps): Kept {
     request,
     maps: keptMapHand(deps.client, () => state.read()),
     next: keptNextMessage(deps.client, () => state.read()),
+    steer,
     ...(deps.open === undefined ? {} : { open: deps.open }),
   };
   // A push that the draft moved past the one Build holds has it read again (DESIGN §23).

@@ -511,13 +511,10 @@ export function mergeCallsUsage(rows: readonly CallLedgerRow[]): { usage: Usage;
   return { usage, cutShort };
 }
 
-/**
- * Reads Promises made by `turn` directly from the store record (never stored in the ledger, task 4.56 (b), 4.69 (f)).
- * Inspects `place.promise` changes staged on `turn` and the fold-backed `place` area slice at `turn` and chat head.
- */
-export function promisesOfTurn(store: Store, user: string, chat: string, turn: string): LedgerPromise[] {
+/** Phase 1 of `promisesOfTurn`: extracts promise entries staged directly in `turn`'s applied changes (no fold). */
+function stagedPromisesOfTurn(store: Store, user: string, turn: string): { byRef: Map<string, LedgerPromise>; createdByRef: Map<string, number> } | null {
   const u = store.user(user);
-  if (u.turn(turn) === null) return [];
+  if (u.turn(turn) === null) return null;
   const changes = u.changes(turn);
   const byRef = new Map<string, LedgerPromise>();
   const createdByRef = new Map<string, number>();
@@ -567,61 +564,106 @@ export function promisesOfTurn(store: Store, user: string, chat: string, turn: s
     });
   }
 
+  return { byRef, createdByRef };
+}
+
+/** Phase 2 of `promisesOfTurn`: reconciles fold-backed `place` area Promises at `turn` and chat head (may fold). */
+function foldPromisesInto(
+  store: Store,
+  user: string,
+  chat: string,
+  turn: string,
+  byRef: Map<string, LedgerPromise>,
+  createdByRef: ReadonlyMap<string, number>,
+): void {
+  const u = store.user(user);
+  const atTurn = u.stateAt(turn).state;
+  const onChatPath = u.chat(chat) !== null && u.path(chat).some((e) => e.turn === turn);
+  const atHead = onChatPath ? u.headState(chat).state : atTurn;
+  const headDoc = store.env.worlds(atHead.world.revision);
+  const headCtx = headDoc !== undefined ? store.env.registry.context(headDoc, atHead.world) : null;
+  const isLiveAtHead = (ref: string): boolean => {
+    if (headCtx === null) return true;
+    if (ref.startsWith("place:")) return own(headCtx.world.places, ref.slice("place:".length)) !== undefined;
+    if (ref.startsWith("entity:")) {
+      const id = ref.slice("entity:".length);
+      return own(atHead.world.entities, id) !== undefined && !isGone(atHead.world, id);
+    }
+    return true;
+  };
+
+  const headPromises = placeSliceOf(atHead).promises ?? {};
+  const turnPromises = placeSliceOf(atTurn).promises ?? {};
+
+  for (const [ref, mark] of Object.entries(turnPromises)) {
+    if (mark.turn !== "" && mark.turn !== turn) continue;
+    const stillAtHead = Object.hasOwn(headPromises, ref) && isLiveAtHead(ref);
+    const settled = mark.settled.length > 0 ? mark.settled.join("; ") : null;
+    const headMark = stillAtHead ? headPromises[ref] : undefined;
+    byRef.set(ref, {
+      ref,
+      name: headMark?.name ?? mark.name,
+      kind: headMark?.what ?? mark.what,
+      settled: headMark !== undefined && headMark.settled.length > 0 ? headMark.settled.join("; ") : settled,
+      owed: headMark !== undefined ? [...headMark.owed] : [...mark.owed],
+      delivered: !stillAtHead,
+      ...(createdByRef.has(ref) ? { at: createdByRef.get(ref) } : {}),
+    });
+  }
+
+  // Reconcile fold-backed promises against head state (delivered if cleared at head or struck).
+  for (const [ref, p] of byRef) {
+    if (!Object.hasOwn(turnPromises, ref)) continue;
+    if (!isLiveAtHead(ref) || !Object.hasOwn(headPromises, ref)) {
+      p.delivered = true;
+    } else {
+      const hm = headPromises[ref];
+      if (hm !== undefined) {
+        p.delivered = false;
+        p.owed = [...hm.owed];
+        if (hm.settled.length > 0) p.settled = hm.settled.join("; ");
+      }
+    }
+  }
+}
+
+/**
+ * Reads Promises made by `turn` directly from the store record (never stored in the ledger, task 4.56 (b), 4.69 (f)).
+ * Inspects `place.promise` changes staged on `turn` and the fold-backed `place` area slice at `turn` and chat head.
+ */
+export function promisesOfTurn(store: Store, user: string, chat: string, turn: string): LedgerPromise[] {
+  const staged = stagedPromisesOfTurn(store, user, turn);
+  if (staged === null) return [];
+  const { byRef, createdByRef } = staged;
   // 2. Inspect fold-backed `place` area Promises at `turn` and at chat head (struck records filtered out).
   try {
-    const atTurn = u.stateAt(turn).state;
-    const onChatPath = u.chat(chat) !== null && u.path(chat).some((e) => e.turn === turn);
-    const atHead = onChatPath ? u.headState(chat).state : atTurn;
-    const headDoc = store.env.worlds(atHead.world.revision);
-    const headCtx = headDoc !== undefined ? store.env.registry.context(headDoc, atHead.world) : null;
-    const isLiveAtHead = (ref: string): boolean => {
-      if (headCtx === null) return true;
-      if (ref.startsWith("place:")) return own(headCtx.world.places, ref.slice("place:".length)) !== undefined;
-      if (ref.startsWith("entity:")) {
-        const id = ref.slice("entity:".length);
-        return own(atHead.world.entities, id) !== undefined && !isGone(atHead.world, id);
-      }
-      return true;
-    };
-
-    const headPromises = placeSliceOf(atHead).promises ?? {};
-    const turnPromises = placeSliceOf(atTurn).promises ?? {};
-
-    for (const [ref, mark] of Object.entries(turnPromises)) {
-      if (mark.turn !== "" && mark.turn !== turn) continue;
-      const stillAtHead = Object.hasOwn(headPromises, ref) && isLiveAtHead(ref);
-      const settled = mark.settled.length > 0 ? mark.settled.join("; ") : null;
-      const headMark = stillAtHead ? headPromises[ref] : undefined;
-      byRef.set(ref, {
-        ref,
-        name: headMark?.name ?? mark.name,
-        kind: headMark?.what ?? mark.what,
-        settled: headMark !== undefined && headMark.settled.length > 0 ? headMark.settled.join("; ") : settled,
-        owed: headMark !== undefined ? [...headMark.owed] : [...mark.owed],
-        delivered: !stillAtHead,
-        ...(createdByRef.has(ref) ? { at: createdByRef.get(ref) } : {}),
-      });
-    }
-
-    // Reconcile fold-backed promises against head state (delivered if cleared at head or struck).
-    for (const [ref, p] of byRef) {
-      if (!Object.hasOwn(turnPromises, ref)) continue;
-      if (!isLiveAtHead(ref) || !Object.hasOwn(headPromises, ref)) {
-        p.delivered = true;
-      } else {
-        const hm = headPromises[ref];
-        if (hm !== undefined) {
-          p.delivered = false;
-          p.owed = [...hm.owed];
-          if (hm.settled.length > 0) p.settled = hm.settled.join("; ");
-        }
-      }
-    }
+    foldPromisesInto(store, user, chat, turn, byRef, createdByRef);
   } catch {
     // A turn whose state cannot be folded (e.g. dropped or missing revision) contributes no folded promises.
   }
 
   return [...byRef.values()];
+}
+
+/**
+ * Async off-thread variant of `promisesOfTurn`: runs the `stateAt(turn)` + `headState(chat)` promise extraction
+ * inside `store.offThread(...)` so callers like `TurnLedgerStore.read` never trigger main-thread `guardLong` folds.
+ */
+export async function promisesOfTurnOffThread(store: Store, user: string, chat: string, turn: string): Promise<LedgerPromise[]> {
+  const staged = stagedPromisesOfTurn(store, user, turn);
+  if (staged === null) return [];
+  const { byRef, createdByRef } = staged;
+  try {
+    const folded = await store.offThread(() => {
+      const copy = new Map<string, LedgerPromise>([...byRef.entries()].map(([k, v]) => [k, { ...v, owed: [...v.owed] }]));
+      foldPromisesInto(store, user, chat, turn, copy, createdByRef);
+      return copy;
+    });
+    return [...folded.values()];
+  } catch {
+    // A turn whose state cannot be folded (e.g. dropped or missing revision) contributes no folded promises.
+    return [...byRef.values()];
+  }
 }
 
 // ---------------------------------------------------------------- SQLite row shapes
@@ -848,8 +890,8 @@ export interface TurnLedgerDeps {
   live: () => Pick<LiveApi, "waiting" | "running">;
   now: () => number;
   log: Log;
-  /** Optional hook to read Promises from the record (defaults to `promisesOfTurn`, extensible by 4.69). */
-  readPromises?: (user: string, chat: string, turn: string) => LedgerPromise[];
+  /** Optional hook to read Promises from the record (defaults to `promisesOfTurnOffThread`, extensible by 4.69). */
+  readPromises?: (user: string, chat: string, turn: string) => LedgerPromise[] | Promise<LedgerPromise[]>;
   /** Optional callback whenever a chat's chip-visible state changes (first-turn understudy notice, objection ask chip, played_for). */
   changed?: (chat: string) => void;
   /** Optional callback when an objection should trigger Co-writer revision (`cast.objections === "revise"` or user pressed "Have that part written again"). */
@@ -2631,13 +2673,16 @@ export class TurnLedgerStore {
       const changes = u.turn(turn) === null ? [] : u.changes(turn);
       const stagedAnything = changes.some((c) => c.lane === "engine" && c.applied);
       const touchedPromise = changes.some((c) => c.op === "place.promise" && c.applied);
-      const promises = (this.d.readPromises ?? ((uu, cc, tt) => promisesOfTurn(this.d.store, uu, cc, tt)))(user, chat, turn);
+      const promises =
+        this.d.readPromises !== undefined
+          ? await this.d.readPromises(user, chat, turn)
+          : await promisesOfTurnOffThread(this.d.store, user, chat, turn);
       const promisedAnything = promises.length > 0;
 
       let clockMoved = false;
       if (u.turn(turn) !== null) {
         try {
-          clockMoved = u.stateAt(turn).state.world.clock !== u.startOf(turn).state.world.clock;
+          clockMoved = await this.d.store.offThread(() => u.stateAt(turn).state.world.clock !== u.startOf(turn).state.world.clock);
         } catch {
           clockMoved = false;
         }
@@ -3163,7 +3208,10 @@ export class TurnLedgerStore {
     });
 
     // Promises read dynamically from the record (never held in ledger), enriched with begun/waiting/failure status.
-    const rawPromises = (this.d.readPromises ?? ((uu, cc, tt) => promisesOfTurn(this.d.store, uu, cc, tt)))(user, chat, turn);
+    const rawPromises =
+      this.d.readPromises !== undefined
+        ? await this.d.readPromises(user, chat, turn)
+        : await promisesOfTurnOffThread(this.d.store, user, chat, turn);
     const begunPromiseRefs = this.begunDeliveriesOfChat(user, chat);
     const failedPromises = this.deliveryFailuresOfChat(user, chat);
     let waitingEngineRows: { args: string; job: string | null }[] = [];

@@ -63,14 +63,14 @@ export function RunExtras(props: { chat: string; run: RunNode }) {
     };
   }, [chat, turn, stamp]);
   if (!running || turn === null) return null;
-  const act = (what: string, go: () => Promise<unknown>, done: () => void): void => {
+  const act = <T,>(what: string, go: () => Promise<T>, done: (res: T) => void): void => {
     if (busy !== null) return;
     setBusy(what);
     setProblem(null);
     go().then(
-      () => {
+      (res) => {
         setBusy(null);
-        done();
+        done(res);
       },
       (error: unknown) => {
         setBusy(null);
@@ -103,9 +103,14 @@ export function RunExtras(props: { chat: string; run: RunNode }) {
           busy={busy === "say"}
           disabled={text.trim() === ""}
           onClick={() =>
-            act("say", () => app.client.call("POST /api/v1/chats/:chat/turns/:turn/say", { chat, turn }, { body: { text } }).then(replyOf), () => {
-              setText("");
-              setSaid("Said: the lead hears it at its next model call.");
+            act("say", () => app.client.call("POST /api/v1/chats/:chat/turns/:turn/say", { chat, turn }, { body: { text } }).then(replyOf), (res) => {
+              if (res.done === true) {
+                setText("");
+                setSaid("Said: the Author hears it at its next step.");
+              } else {
+                setSaid(null);
+                setProblem("Could not reach the Author right now.");
+              }
             })
           }
         >

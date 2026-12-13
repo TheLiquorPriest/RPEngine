@@ -612,6 +612,9 @@ export function TurnPage(props: { chat: string; turn: string }) {
   const [actingImprovised, setActingImprovised] = useState<number | null>(null);
   const [mendingImprovised, setMendingImprovised] = useState<{ id: number; text: string } | null>(null);
   const [controlMessage, setControlMessage] = useState<string | null>(null);
+  const [steerText, setSteerText] = useState("");
+  const [steering, setSteering] = useState(false);
+  const [steerStatus, setSteerStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const notices = useNoticeLines(chat);
 
   // Refresh ledger & live status when the chat's runs or state change — never fetching full trace records by default.
@@ -620,6 +623,8 @@ export function TurnPage(props: { chat: string; turn: string }) {
     setPieceTraces(new Map());
     setSettle(NO_SETTLE);
     setControlMessage(null);
+    setSteerText("");
+    setSteerStatus(null);
     return onChatChange(app.client, chat, () => setReads((n) => n + 1));
   }, [chat, turn]);
 
@@ -769,6 +774,32 @@ export function TurnPage(props: { chat: string; turn: string }) {
       );
   };
 
+  const sendSteer = (): void => {
+    const trimmed = steerText.trim();
+    if (steering || trimmed === "") return;
+    setSteering(true);
+    setSteerStatus(null);
+    app.client
+      .call("POST /api/v1/chats/:chat/turns/:turn/say", { chat, turn }, { body: { text: trimmed } })
+      .then(replyOf)
+      .then(
+        (ans) => {
+          setSteering(false);
+          if (ans.done === true) {
+            setSteerText("");
+            setSteerStatus({ ok: true, text: "Sent to the Author." });
+            setReads((n) => n + 1);
+          } else {
+            setSteerStatus({ ok: false, text: "Could not reach the Author right now." });
+          }
+        },
+        (error: unknown) => {
+          setSteering(false);
+          setSteerStatus({ ok: false, text: errorWords(error) });
+        },
+      );
+  };
+
   const back = (): void => app.go({ page: "turns", chat });
   if (ledger === null) {
     return (
@@ -815,6 +846,7 @@ export function TurnPage(props: { chat: string; turn: string }) {
       pausing={pausing}
       stoppingOwed={stoppingOwed}
       controlMessage={controlMessage}
+      steer={{ text: steerText, busy: steering, status: steerStatus, onChange: setSteerText, onSend: sendSteer }}
       settle={
         !canRecordNow
           ? undefined

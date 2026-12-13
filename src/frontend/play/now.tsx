@@ -2,12 +2,14 @@
 // Keep report, a turn running), what needs the player's answer, and the quick actions. Scene
 // (scene.tsx) assembles the hub from these and its own card and Here list.
 
+import { useState } from "preact/hooks";
 import { type Chip, type ChipKind, type StateView, WHOLE_FILES_CHIP } from "../../shared/state-view";
 import { playAt, useApp } from "../app";
 import { chipRole, chipTone } from "../chip-roles";
 import { Badge, Banner, Button, List, ListRow, Section, useBusy } from "../components";
 import type { IconName } from "../../ui/icons";
 import { Icon } from "../../ui/icons";
+import { useSelect } from "../../ui/store";
 import { isMobile } from "../layout";
 import { visiblePanels } from "./play";
 
@@ -39,10 +41,70 @@ function useWatch(chatId: string): (() => void) | null {
   return open === undefined ? null : () => open({ page: "live", chat: chatId });
 }
 
+/** Compact inline steer form rendered while a turn is actively running. */
+export function SteerAuthorForm(props: { onSteer(text: string): Promise<{ done: boolean }> }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const send = (): void => {
+    const trimmed = text.trim();
+    if (busy || trimmed === "") return;
+    setBusy(true);
+    setStatus(null);
+    props.onSteer(trimmed).then(
+      (answer) => {
+        setBusy(false);
+        if (answer?.done === true) {
+          setText("");
+          setStatus({ ok: true, text: "Sent to the Author." });
+        } else {
+          setStatus({ ok: false, text: "Could not reach the Author right now." });
+        }
+      },
+      (error: unknown) => {
+        setBusy(false);
+        setStatus({ ok: false, text: error instanceof Error ? error.message : String(error) });
+      },
+    );
+  };
+  return (
+    <div class="lre-stack" data-steer-author>
+      <div class="lre-inline rpe-wrap">
+        <textarea
+          class="lre-input"
+          rows={1}
+          aria-label="Steer the Author"
+          placeholder="Steer the Author…"
+          value={text}
+          disabled={busy}
+          onInput={(e) => setText((e.currentTarget as HTMLTextAreaElement).value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              send();
+            }
+          }}
+        />
+        <Button size="sm" variant="primary" busy={busy} disabled={busy || text.trim() === ""} onClick={send}>
+          Steer
+        </Button>
+      </div>
+      {status === null ? null : (
+        <span class={status.ok ? "rpe-meta" : "lre-neg rpe-line"} role="status" data-steer-status>
+          {status.text}
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** A turn paused on the Live page, or running; nothing otherwise. */
 export function StatusBanners(props: { state: StateView }) {
   const { state } = props;
+  const app = useApp();
+  const activeTurn = useSelect(app.sync, (s) => (s.activity?.state === "running" ? s.activity.turn : null));
   const watch = useWatch(state.chatId);
+  const onSteer = app.steer === undefined ? undefined : (text: string) => app.steer!(state.chatId, text, activeTurn);
   if (state.status === "paused") {
     return (
       <div class="lre-play-status" data-lre-status="paused">
@@ -52,17 +114,18 @@ export function StatusBanners(props: { state: StateView }) {
       </div>
     );
   }
-  if (state.status === "in_flight") return <TurnRunning onWatch={watch} />;
+  if (state.status === "in_flight") return <TurnRunning onWatch={watch} onSteer={onSteer} />;
   return null;
 }
 
-/** A turn under way, without hooks: a change made now applies at once and the running turn goes on from where it began; the way to watch it on Live, where there is one. */
-export function TurnRunning(props: { onWatch: (() => void) | null }) {
+/** A turn under way, without hooks: a change made now applies at once and the running turn goes on from where it began; the way to watch it on Live, where there is one, and an inline Steer input when wired. */
+export function TurnRunning(props: { onWatch: (() => void) | null; onSteer?: (text: string) => Promise<{ done: boolean }> }) {
   return (
-    <div class="lre-play-status" data-lre-status="in_flight">
+    <div class="lre-play-status lre-stack" data-lre-status="in_flight">
       <Banner tone="info" icon="hourglass" title="A turn is running" actions={props.onWatch === null ? undefined : <Button icon="eye" size="sm" onClick={props.onWatch}>Watch it work</Button>}>
         A change you make now applies at once, and the running turn goes on from where it began.
       </Banner>
+      {props.onSteer === undefined ? null : <SteerAuthorForm onSteer={props.onSteer} />}
     </div>
   );
 }

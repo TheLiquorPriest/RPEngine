@@ -828,8 +828,8 @@ type MoreMirrored = Holds<Exactly<Infer<typeof turnMore>, TurnMore>>;
 
 export const goOnAsk = shape.named(
   "GoOnAsk",
-  "How a stopped turn goes on, each left out as it stood: the connection (by its name or id) and the model and effort of the lead's calls from here on, a point's call to go back to (what tools wrote after it stands), and more of the turn's limits.",
-  shape.object({ connection: opt(shape.text({ blank: false })), model: opt(shape.text({ blank: false })), effort: opt(effort), from: opt(shape.whole({ least: 1 })), more: opt(turnMore) }),
+  "How a stopped turn goes on, each left out as it stood: the connection (by its name or id) and the model and effort of the lead's calls from here on, a point's call to go back to (what tools wrote after it stands), more of the turn's limits, and optional words to steer the Author when it resumes.",
+  shape.object({ connection: opt(shape.text({ blank: false })), model: opt(shape.text({ blank: false })), effort: opt(effort), from: opt(shape.whole({ least: 1 })), more: opt(turnMore), say: opt(T) }),
 );
 
 export const goOnReply = shape.named(

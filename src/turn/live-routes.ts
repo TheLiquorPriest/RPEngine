@@ -233,9 +233,13 @@ export function liveOps(turns: Turns) {
       if (await turns.harness.live.letGoTurn(user, chat, turn)) return { done: true };
       return { done: run !== null && (await turns.harness.live.letGo(user, run)) };
     },
-    /** Says something to the Author while the turn runs: the lead hears it at its next model call as his words. */
-    say(user: string, chat: string, turn: string, text: string) {
+    /** Says something to the Author while the turn runs: routes through Pi Durable standing tell first (waking a parked lead if needed), falling back to legacy in-memory run say for custom non-standing leads. */
+    async say(user: string, chat: string, turn: string, text: string) {
       const run = runOf(user, chat, turn);
+      if (text.trim() === "") return { done: false };
+      const lead = turns.runs.running(user, turn)?.lead ?? "author";
+      const became = await turns.harness.live.tell(user, chat, `@${lead}`, text, { turn, wake: true, urgent: true });
+      if (became !== false) return { done: true };
       return { done: run !== null && turns.harness.live.say(user, run, text) };
     },
     /** The chat's standing sessions, each with its display name, sheet link, and the run its stretch works in now. */

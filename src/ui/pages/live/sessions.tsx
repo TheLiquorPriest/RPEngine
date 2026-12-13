@@ -57,7 +57,7 @@ function SayForm(props: { chat: string; to: string; window: boolean; onTold(): v
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [wake, setWake] = useState(!props.window);
-  const [urgent, setUrgent] = useState(false);
+  const [urgent, setUrgent] = useState(true);
   const [busy, setBusy] = useState(false);
   const [answer, setAnswer] = useState<{ words: string; ok: boolean } | null>(null);
   if (!open) {

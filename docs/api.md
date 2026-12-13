@@ -524,7 +524,7 @@ One file of a turn's folder, by its path below the folder, as text; no path leav
 
 ### `POST /api/v1/chats/:chat/turns/:turn/go-on`
 
-Goes on with a turn that stopped before it finished (Resume): Lumiverse is asked for the chat's reply again, as a continue of the message that holds what went out where it still shows it, else a regenerate of it, or a reply after the player's message where it is gone; the request it sends goes on with the turn's work, on another connection, model or effort, from an earlier point, or with more of its limits, as the body says. Answers the generation begun, or why nothing began.
+Goes on with a turn that stopped before it finished (Resume): Lumiverse is asked for the chat's reply again, as a continue of the message that holds what went out where it still shows it, else a regenerate of it, or a reply after the player's message where it is gone; the request it sends goes on with the turn's work, on another connection, model or effort, from an earlier point, with more of its limits, or with steer words for the Author, as the body says. Answers the generation begun, or why nothing began.
 
 | | |
 |---|---|
@@ -8242,7 +8242,7 @@ export interface GoingBackShown {
 
 ### `GoOnAsk`
 
-How a stopped turn goes on, each left out as it stood: the connection (by its name or id) and the model and effort of the lead's calls from here on, a point's call to go back to (what tools wrote after it stands), and more of the turn's limits.
+How a stopped turn goes on, each left out as it stood: the connection (by its name or id) and the model and effort of the lead's calls from here on, a point's call to go back to (what tools wrote after it stands), more of the turn's limits, and optional words to steer the Author when it resumes.
 
 ```ts
 export interface GoOnAsk {
@@ -8251,6 +8251,7 @@ export interface GoOnAsk {
   effort?: Effort;
   from?: number;
   more?: TurnMore;
+  say?: string;
 }
 ```
 

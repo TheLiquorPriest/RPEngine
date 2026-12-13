@@ -18,6 +18,7 @@ import { castClockOffThread } from "../../src/cast/kit";
 import { addCharacter, castingItemId, writeCast } from "../../src/cast/record";
 import { worldAtOffThread } from "../../src/cast/secrets";
 import { engineTools, shippedTexts, stateScan } from "../../src/iface/index";
+import { EntryNumbers, LORE_MIGRATIONS, Lore, type LoreBooks, type LoreTurns, storeWorlds } from "../../src/lore";
 import { PLACE_OPS, PLACE_STORE_AREA } from "../../src/places";
 import { promisesRead } from "../../src/places/promises";
 import { QUEST_STORE_AREA } from "../../src/quests";
@@ -28,7 +29,7 @@ import type { FoldJob, StoreBrief } from "../../src/store/away";
 import { STORY_STORE_AREA, writeStory } from "../../src/story";
 import { RPE_GUIDANCE } from "../../src/tree/shipped";
 import { BuildFurtherService } from "../../src/turn/build-further";
-import type { TurnLedgerStore } from "../../src/turn/ledger";
+import { TurnLedgerStore, promisesOfTurnOffThread } from "../../src/turn/ledger";
 import { OwnJobs } from "../../src/turn/own-jobs";
 import { Runs } from "../../src/turn/runs";
 import { closedScenesAt, countedOn, scenesOf, stagesAt, stagesAtOffThread, type SceneRef, type Stage } from "../../src/turn/stage";
@@ -74,6 +75,9 @@ function migrateAll(db: Database): void {
   for (const step of CAST_MIGRATIONS) {
     if ("sql" in step && typeof step.sql === "string") db.exec(step.sql);
     else if ("up" in step && typeof step.up === "function") step.up(db, USER);
+  }
+  for (const step of LORE_MIGRATIONS) {
+    if ("sql" in step && typeof step.sql === "string") db.exec(step.sql);
   }
 }
 
@@ -481,6 +485,84 @@ describe("WS4 (Part C): off-thread folds with 0 main-thread guardLong fallbacks"
       h.logs.length = 0;
       const rollRes = await callTool("roll", { who: "Bram", for: "spot the hidden latch", dice: "1d20+2", against: 12 });
       expect(rollRes.error).toBeFalsy();
+      expect(h.jobs.length).toBeGreaterThan(0);
+      expect(guardWarnings(h.logs)).toEqual([]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("Lore.find / catalog / held / loreMap and TurnLedgerStore.read (promisesOfTurnOffThread) offload folds with 0 main-thread guardLong warnings", async () => {
+    const h = await buildHeavyChat("lore-and-ledger");
+    try {
+      const files = shippedFilesPort();
+      const emptyBooks: LoreBooks = {
+        attached: async () => [],
+        book: async () => null,
+        entries: async () => [],
+        entry: async () => null,
+      };
+      const emptyTurns: LoreTurns = {
+        activated: async () => null,
+      };
+      const lore = new Lore({
+        worlds: storeWorlds(h.store),
+        books: emptyBooks,
+        turns: emptyTurns,
+        numbers: new EntryNumbers(h.db, h.writes),
+      });
+
+      // 1. Lore.find (via search) on cold cache
+      h.store.dropCaches();
+      h.jobs.length = 0;
+      h.logs.length = 0;
+      await lore.search({ user: USER, chat: CHAT, turn: h.headTurn }, { text: "cellar" });
+      expect(h.jobs.length).toBeGreaterThan(0);
+      expect(guardWarnings(h.logs)).toEqual([]);
+
+      // 2. Lore.catalog on cold cache
+      h.store.dropCaches();
+      h.jobs.length = 0;
+      h.logs.length = 0;
+      await lore.catalog({ user: USER, chat: CHAT, turn: h.headTurn });
+      expect(h.jobs.length).toBeGreaterThan(0);
+      expect(guardWarnings(h.logs)).toEqual([]);
+
+      // 3. Lore.held on cold cache
+      h.store.dropCaches();
+      h.jobs.length = 0;
+      h.logs.length = 0;
+      await lore.held({ user: USER, chat: CHAT, turn: h.headTurn }, "Wren Mercer");
+      expect(h.jobs.length).toBeGreaterThan(0);
+      expect(guardWarnings(h.logs)).toEqual([]);
+
+      // 4. promisesOfTurnOffThread & TurnLedgerStore.read on cold cache (promise recorded on turns[24])
+      const promiseTurn = h.turns[24]!;
+      h.store.dropCaches();
+      h.jobs.length = 0;
+      h.logs.length = 0;
+      const directPromises = await promisesOfTurnOffThread(h.store, USER, CHAT, promiseTurn);
+      expect(directPromises.map((p) => p.ref)).toEqual(["place:cellar"]);
+      expect(h.jobs.length).toBeGreaterThan(0);
+      expect(guardWarnings(h.logs)).toEqual([]);
+
+      const ledger = new TurnLedgerStore({
+        db: h.db,
+        writes: h.writes,
+        store: h.store,
+        runs: new Runs(h.db, h.writes),
+        files,
+        windows: () => ({ read: async () => undefined }),
+        live: () => ({ waiting: async () => [], running: () => [] }),
+        now: () => 50_000,
+        log: NO_LOG,
+      });
+
+      h.store.dropCaches();
+      h.jobs.length = 0;
+      h.logs.length = 0;
+      const readLedger = await ledger.read(USER, CHAT, promiseTurn);
+      expect(readLedger.promises.map((p) => p.ref)).toEqual(["place:cellar"]);
       expect(h.jobs.length).toBeGreaterThan(0);
       expect(guardWarnings(h.logs)).toEqual([]);
     } finally {
