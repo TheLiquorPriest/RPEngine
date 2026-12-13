@@ -2773,4 +2773,91 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
       directorHold.open();
     }
   }), 30_000);
+
+  test("4.09 #16: write_reply without an outline window wakes standing narrator for.part and delivers reply:part voice sheet (Temperament + lines) for on-stage c-* NPC", () => runWithBed(async (bed) => {
+    const NPC_NAME = "Bram Kell";
+    const NPC_SEED = "Gruff harbor watchman with salt-cured humour and blunt patience.";
+    const NPC_LINES = "Short clipped harbor cadence; drops pronouns when annoyed.";
+
+    let authorStep = 0;
+    let narratorStep = 0;
+    let narratorReqText = "";
+
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      allRules: true,
+      global: "offscreen:\n  on: false\n",
+      answers: routeAnswers((req): Answer => {
+        const text = reqText(req);
+        if (text.includes("You are the narrator of this chat:")) {
+          narratorStep += 1;
+          narratorReqText = text;
+          return words('Bram leans over the rain-slicked rail. "Tide\'s turning. Watch your footing."');
+        }
+        if (text.includes("You are the keeper:")) return words("Keeper recorded the turn.");
+        if (text.includes("You are the Clerk:")) return words("Clerk reconciled the turn.");
+
+        authorStep += 1;
+        if (authorStep === 1) {
+          // Deliberately skip creating an `outline` window and call `write_reply` directly.
+          return {
+            pieces: [
+              { text: "<intent>Wants: direct spoken exchange with Bram on the quay.\nLeaves: the mood.\nScope: one line.\nStory lane: scene continues.\nEngine lane: none.\nNeeds: direct write_reply without outline.</intent>\nWorkflow: line." },
+              { call: "workflow", args: { name: "line" }, id: "t16-wf" },
+              { call: "write_reply", args: { part: "p1", brief: "Write Bram's warning from the rain-slicked quay rail." }, id: "t16-wr" },
+            ],
+          };
+        }
+        if (authorStep === 2) {
+          return call("reply_release", {}, "t16-rel");
+        }
+        return words("Turn closed.");
+      }, 32),
+    });
+    await playsWorld(b, world());
+
+    const bram = await b.app.writes.run((db) => {
+      const c = addCharacter(db, USER, CHAT, NPC_NAME, Date.now());
+      pinCasting(db, USER, c.id, "principal", { chat: CHAT, now: Date.now() });
+      writeBase(
+        db,
+        { user: USER, chat: CHAT, turn: null, by: "author", agent: "author", now: Date.now() },
+        c.id,
+        { seed: NPC_SEED, lines: NPC_LINES },
+        {},
+      );
+      return c;
+    });
+    expect(bram.id).toMatch(/^c-/);
+
+    await b.app.writes.run(() => {
+      const u = b.turns.store.user(USER);
+      u.record({ kind: "owner", chat: CHAT }, [
+        { lane: "story", op: "cast.write", value: { character: bram.id, part: "casting", item: `casting:${bram.id}`, value: { as: "principal", group: null, parked: false } }, by: "author" },
+        { lane: "story", op: "story.write", value: { part: "scene", item: "sc-quay-t16", value: { title: "Rain on the Quay", who: [bram.id] } }, by: "keeper" },
+      ]);
+    });
+
+    b.host.send(CHAT, "I pause by the rail and wait for Bram to speak.");
+    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(gen.error).toBeNull();
+    expect(gen.reply?.content).toContain("Tide's turning.");
+    const turn = await settledTurn(b, gen.generationId!);
+    await b.turns.ledger.settled();
+
+    // Standing @narrator woke with `purpose: "part"` (`for: "part"`) and received `reply:part`
+    // containing the on-stage NPC's voice sheet (`### How Bram Kell speaks`, `Temperament:`, and `lines`),
+    // plus preset instructions loaded over `as.session`!
+    expect(narratorStep).toBe(1);
+    expect(narratorReqText).toContain("You narrate a lighthouse on Gannet Rock, one scene at a time.");
+    expect(narratorReqText).toContain(`### How ${NPC_NAME} speaks`);
+    expect(narratorReqText).toContain(`Temperament: ${NPC_SEED}`);
+    expect(narratorReqText).toContain(NPC_LINES);
+
+    const led = await b.turns.ledger.read(USER, CHAT, turn.id);
+    const narratorPiece = led.pieces.find((p) => p.definition === "narrator");
+    expect(narratorPiece).toBeDefined();
+    expect(narratorPiece?.purpose).toBe("part");
+    expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
+  }), 30_000);
 });

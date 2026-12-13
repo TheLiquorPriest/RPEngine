@@ -2,6 +2,20 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.4.09 (patch of "Drogo", alpha), 13 Dec 2026
+
+Carries RPH 1.2.2.4.18, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
+
+**Changed**
+
+- **Ledger-first mobile-safe Live page:** rebuilt the Live turn view around the turn ledger, lazy disclosure mounting, animation-frame scroll following, and bounded on-demand piece and job trace slices so watching long multi-agent turns and post-reply settling stays responsive and no longer crashes mobile browsers.
+- **Dialogue craft guidance and balanced post-reply cast upkeep:** tightened `WRITING.md` against buried dialogue summaries, echoed player rulings, status-report replies, and muted scene regulars, declared `for.owed` on `co-writer`, and kept post-reply cast perception and memory passes at medium effort by default.
+
+**Mended**
+
+- **Standing narrator `for.part` context and `reply:part` voice fallbacks:** `write_reply` now wakes the standing narrator with `purpose: "part"` so `reply:part`, style, and instructions load over `as.session`, and `reply:part` falls back to on-stage characters, `told` notes, and compact `seed` temperament cues whenever a turn or swipe omits an `outline` window.
+- **Post-reply main-thread fold elimination, canonical `owed` character keys, and bounded shutdown:** preserved turn-node fold caches across background job writes, moved remaining `Lore`, draft-answer, ledger-trace, and stage lookups off RPE's main thread, deduplicated `owed` character items to canonical `c-*` IDs, and bounded area stopping hooks during `app.close()` so self-restarts on Update complete cleanly.
+
 ## 3.2.2.4.08 (patch of "Drogo", alpha), 12 Dec 2026
 
 Carries RPH 1.2.2.4.17, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).

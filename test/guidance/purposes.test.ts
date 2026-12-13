@@ -81,6 +81,7 @@ const PRODUCT_RUNS: readonly { agent: string; run: RunAs; label: string }[] = [
   { agent: "director", run: { ways: ["session"], purpose: "tidy" }, label: "director for tidy" },
   // co-writer
   { agent: "co-writer", run: { ways: ["session"] }, label: "co-writer as session" },
+  { agent: "co-writer", run: { ways: ["session", "job"], purpose: "owed" }, label: "co-writer for owed" },
   { agent: "co-writer", run: { ways: ["helper"], purpose: "lore" }, label: "co-writer for lore" },
   { agent: "co-writer", run: { ways: ["helper"], purpose: "told" }, label: "co-writer for told" },
   { agent: "co-writer", run: { ways: ["session"], purpose: "tidy" }, label: "co-writer for tidy" },
