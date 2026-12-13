@@ -109,6 +109,8 @@ export interface LoreWorlds {
   readonly registry: Registry;
   /** The chat's world at `turn`, with what that turn has staged, else at the head of its path; null when the chat has no world. */
   at(user: string, chat: string, turn?: string): WorldAt | null;
+  /** Off-thread variant of `at`, backed by `store.offThread` so async lore reads do not trigger synchronous main-thread folds. */
+  atOffThread?(user: string, chat: string, turn?: string): Promise<WorldAt | null>;
   /**
    * The name of the cast's character `said` names, by its id or its name, in the chat or one it was
    * branched from; null when none is. Absent where no cast is kept.
@@ -172,19 +174,21 @@ export interface LoreTurns {
  */
 export function storeWorlds(store: Store, castName?: LoreWorlds["castName"]): LoreWorlds {
   const registry = store.env.registry;
+  const at = (user: string, chat: string, turn?: string): WorldAt | null => {
+    const s = store.user(user);
+    const row = s.chat(chat);
+    if (row === null || row.revision === null) return null;
+    if (turn !== undefined && s.turn(turn)?.chat !== chat) throw new StoreInputError(`turn ${turn} is not one of chat ${chat}'s`);
+    const folded = (turn === undefined ? s.headState(chat) : s.stateAt(turn)).state;
+    const state = folded.world;
+    const world = store.env.worlds(state.revision);
+    if (world === undefined) throw new Error(`The world revision ${state.revision} that chat ${chat} stands on is not available, so its lore cannot be read.`);
+    return { registry, world, state, horizon: horizonOf(store.env, folded).map((h) => h.at) };
+  };
   return {
     registry,
-    at(user, chat, turn) {
-      const s = store.user(user);
-      const row = s.chat(chat);
-      if (row === null || row.revision === null) return null;
-      if (turn !== undefined && s.turn(turn)?.chat !== chat) throw new StoreInputError(`turn ${turn} is not one of chat ${chat}'s`);
-      const folded = (turn === undefined ? s.headState(chat) : s.stateAt(turn)).state;
-      const state = folded.world;
-      const world = store.env.worlds(state.revision);
-      if (world === undefined) throw new Error(`The world revision ${state.revision} that chat ${chat} stands on is not available, so its lore cannot be read.`);
-      return { registry, world, state, horizon: horizonOf(store.env, folded).map((h) => h.at) };
-    },
+    at,
+    atOffThread: (user, chat, turn) => store.offThread(() => at(user, chat, turn)),
     ...(castName !== undefined ? { castName } : {}),
   };
 }

@@ -68,6 +68,7 @@ export function StandingSessionCard(props: StandingSessionCardProps) {
   const [panel, setPanel] = useState<"say" | "let_go" | "handoff" | null>(null);
   const [sayText, setSayText] = useState("");
   const [sayWake, setSayWake] = useState(false);
+  const [sayUrgent, setSayUrgent] = useState(session.atWork);
   const [holding, setHolding] = useState<StandingHoldingReply | null>(null);
   const [holdingLoading, setHoldingLoading] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -121,10 +122,16 @@ export function StandingSessionCard(props: StandingSessionCardProps) {
     if (sayText.trim() === "") return;
     run("say", async () => {
       const res = replyOf(
-        await app.client.call("POST /api/v1/chats/:chat/sessions/standing/:key/say", { chat, key: session.key }, { body: { text: sayText, wake: sayWake } }),
+        await app.client.call(
+          "POST /api/v1/chats/:chat/sessions/standing/:key/say",
+          { chat, key: session.key },
+          { body: { text: sayText, wake: sayWake, urgent: sayUrgent } },
+        ),
       );
-      setSayText("");
-      setPanel(null);
+      if (res.became !== null) {
+        setSayText("");
+        setPanel(null);
+      }
       return res.became === null ? "Could not reach that session." : `Said to ${res.displayName} (${res.became}).`;
     });
   };
@@ -223,7 +230,17 @@ export function StandingSessionCard(props: StandingSessionCardProps) {
       <p class="rpe-meta" data-session-last-tidy>{sessionLastTidyWords(session.lastTidyAt)}</p>
 
       <div class="lre-inline rpe-wrap" data-standing-presses>
-        <Button size="sm" variant="ghost" onClick={() => setPanel(panel === "say" ? null : "say")}>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            if (panel === "say") setPanel(null);
+            else {
+              setSayUrgent(session.atWork);
+              setPanel("say");
+            }
+          }}
+        >
           Speak to it
         </Button>
         <Button size="sm" variant="ghost" busy={busy === "tidy"} onClick={askTidy}>
@@ -259,6 +276,9 @@ export function StandingSessionCard(props: StandingSessionCardProps) {
           </label>
           <label class="lre-inline">
             <input type="checkbox" checked={sayWake} onChange={(e) => setSayWake((e.currentTarget as HTMLInputElement).checked)} /> Wake it now
+          </label>
+          <label class="lre-inline">
+            <input type="checkbox" checked={sayUrgent} onChange={(e) => setSayUrgent((e.currentTarget as HTMLInputElement).checked)} /> Urgent (deliver before next call while at work)
           </label>
           <div class="lre-inline">
             <Button size="sm" busy={busy === "say"} disabled={sayText.trim() === ""} onClick={sendSay}>

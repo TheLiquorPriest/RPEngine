@@ -1830,13 +1830,14 @@ export interface GoingBackShown {
   booksWhy: string | null;
 }
 
-/** How a stopped turn goes on, each left out as it stood: the connection (by its name or id) and the model and effort of the lead's calls from here on, a point's call to go back to (what tools wrote after it stands), and more of the turn's limits. */
+/** How a stopped turn goes on, each left out as it stood: the connection (by its name or id) and the model and effort of the lead's calls from here on, a point's call to go back to (what tools wrote after it stands), more of the turn's limits, and optional words to steer the Author when it resumes. */
 export interface GoOnAsk {
   connection?: string;
   model?: string;
   effort?: Effort;
   from?: number;
   more?: TurnMore;
+  say?: string;
 }
 
 /** What a press to go on with a stopped turn did: the generation Lumiverse began for it, how the reply was asked for (continue the message that holds what went out, regenerate it, or a reply after the player's message) and whether the reply shown is kept and written after (keep) or written whole again (drop); or why nothing began: nothing of the turn can be gone on with, it left the chat's path, a run of the chat goes on, a press of the chat waits already, no such point, or Lumiverse would not begin the reply (with its words). */
@@ -8589,7 +8590,7 @@ export interface ApiRoutes {
     long: false;
     joined: true;
   };
-  /** Goes on with a turn that stopped before it finished (Resume): Lumiverse is asked for the chat's reply again, as a continue of the message that holds what went out where it still shows it, else a regenerate of it, or a reply after the player's message where it is gone; the request it sends goes on with the turn's work, on another connection, model or effort, from an earlier point, or with more of its limits, as the body says. Answers the generation begun, or why nothing began. */
+  /** Goes on with a turn that stopped before it finished (Resume): Lumiverse is asked for the chat's reply again, as a continue of the message that holds what went out where it still shows it, else a regenerate of it, or a reply after the player's message where it is gone; the request it sends goes on with the turn's work, on another connection, model or effort, from an earlier point, with more of its limits, or with steer words for the Author, as the body says. Answers the generation begun, or why nothing began. */
   "POST /api/v1/chats/:chat/turns/:turn/go-on": {
     params: { chat: string; turn: string };
     query: Record<string, never>;

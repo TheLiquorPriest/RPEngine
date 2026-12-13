@@ -472,7 +472,7 @@ export class Lore {
   async loreMap(ask: LoreMapAsk): Promise<LoreMap> {
     const activated = (await this.turns.activated(ask.user, ask.chat, ask.turn)) ?? [];
     const inPrompt = (await this.named(ask.user, activated, (await this.settingsOf(ask)).lore.titleWords)).map(({ id, title, source, how }): LoreMapLine => ({ id, title, source, ...(how !== undefined ? { how } : {}) }));
-    const at = this.worlds.at(ask.user, ask.chat, ask.turn);
+    const at = await this.worldAtOffThread(ask);
     if (at === null) return { inPrompt, world: [] };
     // Every world key, looked for in each message once: what was found in a message is kept at its marks, and only the messages new
     // since, and the keys gained, are looked through again.
@@ -490,6 +490,11 @@ export class Lore {
   /** The chat's world where `at` stands, with the Author's horizon there; null for a chat with no world. */
   worldAt(at: LoreAt): WorldAt | null {
     return this.worlds.at(at.user, at.chat, at.turn);
+  }
+
+  /** Off-thread world read for async lore operations so folds never stall the main thread. */
+  private async worldAtOffThread(at: LoreAt): Promise<WorldAt | null> {
+    return this.worlds.atOffThread !== undefined ? await this.worlds.atOffThread(at.user, at.chat, at.turn) : this.worlds.at(at.user, at.chat, at.turn);
   }
 
   /** Every book of the user's, as his choice of books (`lore.books`) lists them; none where the host lists none. */
@@ -580,7 +585,7 @@ export class Lore {
     // The book entries a reader names are the ones bound to a character or attached for it: read as it may know them, switched off or not.
     const named = new Set(refs.flatMap((ref) => (ref?.kind === "book" ? [this.numbers.entry(at.user, ref.n)] : [])).filter((id): id is string => id !== null));
     const omitSecrets = narrator !== undefined && leavesOutSecrets(narrator);
-    const world = plays !== undefined || omitSecrets || refs.some((ref) => ref !== null) ? this.worlds.at(at.user, at.chat, at.turn) : null;
+    const world = plays !== undefined || omitSecrets || refs.some((ref) => ref !== null) ? await this.worldAtOffThread(at) : null;
     const as = plays === undefined || world === null ? undefined : this.personIn(at, world, plays)?.id;
     if (plays !== undefined && as === undefined) return [];
     const pov = world?.world.pov ?? null;
@@ -667,7 +672,7 @@ export class Lore {
   private async find(at: LoreAt, query: LoreQuery, plays?: string, narrator?: NarratorView): Promise<LoreHit[]> {
     const s = await this.settingsOf(at);
     const limit = Math.max(0, Math.floor(query.limit ?? s.lore.searchLimit));
-    const world = this.worlds.at(at.user, at.chat, at.turn);
+    const world = await this.worldAtOffThread(at);
     const as = plays === undefined || world === null ? undefined : this.personIn(at, world, plays)?.id;
     if (limit === 0 || (plays !== undefined && as === undefined)) return [];
     const omitSecrets = narrator !== undefined && leavesOutSecrets(narrator);
@@ -754,7 +759,7 @@ export class Lore {
    * catalogue, that catalogue is given again: a number once given is never given again.
    */
   async catalog(at: LoreAt): Promise<LoreCatalogEntry[]> {
-    const world = this.worlds.at(at.user, at.chat, at.turn);
+    const world = await this.worldAtOffThread(at);
     const s = await this.settingsOf(at);
     const gathered = await this.gatherRaw(at, world, () => true, s);
     const chat = `${at.user}\u0000${at.chat}`;
@@ -909,7 +914,7 @@ export class Lore {
    * `at` stands at. Null when it plays no one in the chat's world.
    */
   async held(at: LoreAt, plays: string): Promise<{ secrets: HeldSecret[]; budget: number } | null> {
-    const world = this.worlds.at(at.user, at.chat, at.turn);
+    const world = await this.worldAtOffThread(at);
     const person = world === null ? null : this.personIn(at, world, plays);
     if (world === null || person === null) return null;
     const s = await this.settingsOf(at);

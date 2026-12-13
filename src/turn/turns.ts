@@ -153,6 +153,8 @@ interface GoOnAsk {
   run: string;
   session: string;
   options: ResumeOptions;
+  /** Optional steer words kept for non-standing leads when `live.tell` returned `false`, delivered via `live.say` once `traceRun` starts. */
+  say?: string;
   as: GoOnAs;
   /** The message the reply goes on in, and what it held before (`keep`); null where none. */
   message: string | null;
@@ -1311,7 +1313,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // The intake's own line goes out before anything the harness says.
       await introduced;
       const wholeHoldMs = tagged.whole === true ? (settings.wholeHoldSet ? settings.wholeHoldSeconds * 1000 : (tagged.hold ?? settings.wholeHoldSeconds * 1000)) : null;
-      await this.#run(run, request, out, signal, { errors: lines(errors), notices: lines(notices), lastText: settings.lastText, hold: wholeHoldMs, heading, thinking, resumes: settings.resumeTurns }, afterFolder, resuming?.options);
+      await this.#run(run, request, out, signal, { errors: lines(errors), notices: lines(notices), lastText: settings.lastText, hold: wholeHoldMs, heading, thinking, resumes: settings.resumeTurns }, afterFolder, resuming?.options, resuming?.say);
       const early = this.#early.get(tag.generation);
       if (early !== undefined) {
         this.#early.delete(tag.generation);
@@ -3352,7 +3354,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
 
   // ---------------------------------------------------------------- the run
 
-  async #run(run: Run, request: TurnRequest, out: ReplyStream, signal: AbortSignal, ending: Ending, over: PromiseWithResolvers<void>, resume?: ResumeOptions): Promise<void> {
+  async #run(run: Run, request: TurnRequest, out: ReplyStream, signal: AbortSignal, ending: Ending, over: PromiseWithResolvers<void>, resume?: ResumeOptions, resumeSay?: string): Promise<void> {
     const { live, clock } = this.#d;
     const replied = Promise.withResolvers<void>();
     // Lumiverse was given the reply's end, its finish or its line: after it, the hold has nothing left to answer.
@@ -3502,6 +3504,29 @@ export class TurnLane implements TurnPlayer, ChatChanges {
             Math.max(0, run.received + hold - clock.now()),
           );
     run.started = clock.now();
+    // For custom non-standing leads where `live.tell` returned `false` on Resume-with-Steer, deliver via `live.say` once `traceRun` starts.
+    let unsubResumeSay: (() => void) | undefined;
+    if (resumeSay !== undefined) {
+      let delivered = false;
+      const trySay = (traceRun: string | null): void => {
+        if (delivered || traceRun === null) return;
+        if (this.#d.harness().live.say(run.user, traceRun, resumeSay)) {
+          delivered = true;
+          unsubResumeSay?.();
+          unsubResumeSay = undefined;
+        }
+      };
+      unsubResumeSay = this.#d.harness().live.subscribe({ user: run.user, chat: run.chat }, (item) => {
+        if (item.type !== "event") return;
+        const { record } = item;
+        if (record.scope.turn !== run.turn) return;
+        if (record.event.kind === "run_started" && (record.event.run === "turn" || (record.event.run === "stretch" && (run.lead == null || record.event.lead === run.lead)))) {
+          trySay(record.run);
+        } else if (run.traceRun !== null) {
+          trySay(run.traceRun);
+        }
+      });
+    }
     // A request that goes on with its turn's stopped run is answered through the seam to RPH's resume (`resume.ts`).
     void (resume === undefined ? this.#d.harness().answer(request, sink, run.stop.signal) : this.#d.resumes.answer(request, resume, sink, run.stop.signal))
       .then(
@@ -3519,6 +3544,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         },
       )
       .finally(async () => {
+        unsubResumeSay?.();
+        unsubResumeSay = undefined;
         this.#partCounts.delete(`${run.user}\0${run.turn}`);
         signal.removeEventListener("abort", onAbort);
         if (holding !== undefined) clock.clearTimeout(holding);
@@ -3840,7 +3867,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * player's message, and the reply is written whole (`drop`). Refused where the turn is not kept to go on with, a run of the chat goes
    * on, a press of the chat waits already, the point is none of the turn's, or Lumiverse would not begin the reply.
    */
-  async goOn(user: string, chat: string, turn: string, options: Omit<ResumeOptions, "shown">): Promise<GoOnAnswer> {
+  async goOn(user: string, chat: string, turn: string, options: Omit<ResumeOptions, "shown"> & { say?: string }): Promise<GoOnAnswer> {
     const key = `${user}\u0000${chat}`;
     if (this.#asks.has(key)) return { refused: "asked" };
     if (this.#d.runs.ofChat(user, chat).length > 0 || this.#intakes.has(key)) return { refused: "running" };
@@ -3848,6 +3875,14 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     if (kept === undefined) return { refused: this.#d.store.user(user).turn(turn)?.chat === chat ? "none" : "left" };
     const { row, resumable } = kept;
     if (options.from !== undefined && !resumable.points.some((p) => p.call === options.from)) return { refused: "point", call: options.from };
+    const { say: rawSay, ...resumeOptions } = options;
+    const say = typeof rawSay === "string" && rawSay.trim() !== "" ? rawSay.trim() : undefined;
+    let fallbackSay: string | undefined;
+    if (say !== undefined) {
+      const lead = resumable.lead.definition || "author";
+      const became = await this.#d.harness().live.tell(user, chat, `@${lead}`, say, { turn, wake: false, urgent: resumable.parked === true });
+      if (became === false) fallbackSay = say;
+    }
     const run = this.#d.runs.record(user, turn);
     const reads = this.#d.reads();
     const messageId = row.message ?? this.#d.store.user(user).turn(turn)?.message ?? null;
@@ -3859,7 +3894,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const as: GoOnAs = keep ? "continue" : message !== undefined ? "regenerate" : "new";
     const shown = keep ? "keep" : "drop";
     const started = this.#d.startGeneration(user, chat, { type: as === "new" ? "normal" : as, message: message?.id ?? null, connection: run?.lvConnection ?? null });
-    const ask: GoOnAsk = { turn, run: row.run, session: row.session, options: { ...options, shown }, as, message: message?.id ?? null, base: keep && text !== null ? text : "", started: started.then((id) => id, () => null) };
+    const ask: GoOnAsk = { turn, run: row.run, session: row.session, options: { ...resumeOptions, shown }, ...(fallbackSay !== undefined ? { say: fallbackSay } : {}), as, message: message?.id ?? null, base: keep && text !== null ? text : "", started: started.then((id) => id, () => null) };
     this.#asks.set(key, ask);
     try {
       return { started: { generation: await started, as, shown } };

@@ -921,7 +921,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       path: "/api/v1/chats/:chat/turns/:turn/go-on",
       access: "page",
       group: "turns",
-      does: "Goes on with a turn that stopped before it finished (Resume): Lumiverse is asked for the chat's reply again, as a continue of the message that holds what went out where it still shows it, else a regenerate of it, or a reply after the player's message where it is gone; the request it sends goes on with the turn's work, on another connection, model or effort, from an earlier point, or with more of its limits, as the body says. Answers the generation begun, or why nothing began.",
+      does: "Goes on with a turn that stopped before it finished (Resume): Lumiverse is asked for the chat's reply again, as a continue of the message that holds what went out where it still shows it, else a regenerate of it, or a reply after the player's message where it is gone; the request it sends goes on with the turn's work, on another connection, model or effort, from an earlier point, with more of its limits, or with steer words for the Author, as the body says. Answers the generation begun, or why nothing began.",
       body: goOnAsk,
       reply: goOnReply,
       joined: true,

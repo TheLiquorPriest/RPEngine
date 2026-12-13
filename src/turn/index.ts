@@ -37,6 +37,7 @@ export {
   parseOutline,
   pieceIdOf,
   promisesOfTurn,
+  promisesOfTurnOffThread,
   type TurnLedger,
   type TurnLedgerDeps,
   TurnLedgerStore,

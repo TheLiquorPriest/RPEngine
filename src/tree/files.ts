@@ -103,6 +103,8 @@ export interface TreeFilesDeps {
 export interface TreeFiles extends FilesPort {
   /** Where the port does its work on the disk: Pi's environment (`disk.env`) and what is done there through it. */
   readonly disk: HostDisk;
+  /** Lists, globs, or greps files in the view, optionally respecting an abort signal for traversal bounds. */
+  find(scope: Scope | UserScope, query: FileQuery, signal?: AbortSignal): Promise<Found | Refused>;
   /** Watches files of the view through Pi's environment. */
   watch(scope: Scope | UserScope, targets: readonly WatchTarget[], onChange: (change: FileChange) => void): Promise<FileWatcher | Refused>;
   /** The folder of the scope's turn on disk; null when the chat is not placed or the scope names no turn RPE knows. */
@@ -150,23 +152,59 @@ export interface Walked {
   bytes?: number;
 }
 
+/** Optional traversal bounds for `walk` and `filesAt` (deadline, entry cap, and abort signal). */
+export interface WalkBounds {
+  stopAt?: number;
+  maxEntries?: number;
+  signal?: AbortSignal;
+  visited?: number;
+  stopped?: boolean;
+}
+
+/** Upper bound on entries visited by a single `file_find({ by: "glob" })` walk before stopping with partial results. */
+export const GLOB_MAX_ENTRIES = 10_000;
+
+function walkStopped(bounds: WalkBounds | undefined): boolean {
+  if (bounds === undefined) return false;
+  if (bounds.stopped === true) return true;
+  if (bounds.signal?.aborted === true) {
+    bounds.stopped = true;
+    return true;
+  }
+  if (bounds.stopAt !== undefined && performance.now() >= bounds.stopAt) {
+    bounds.stopped = true;
+    return true;
+  }
+  if (bounds.maxEntries !== undefined && (bounds.visited ?? 0) >= bounds.maxEntries) {
+    bounds.stopped = true;
+    return true;
+  }
+  return false;
+}
+
 /** Everything below a folder, `depth` folders deep, in the order of their paths: no links, nothing but files and folders, and at a mounted level's top only what is in the view. */
-export async function* walk(loc: ChatLocation, level: LayerLevel, rest: readonly string[], disk: string, depth: number, d: HostDisk = defaultDisk()): AsyncGenerator<Walked> {
+export async function* walk(loc: ChatLocation, level: LayerLevel, rest: readonly string[], disk: string, depth: number, d: HostDisk = defaultDisk(), bounds?: WalkBounds): AsyncGenerator<Walked> {
+  if (walkStopped(bounds)) return;
   const entries = (await entriesOf(loc, level, rest, disk, d)).sort(byPath);
   for (const e of entries) {
+    if (walkStopped(bounds)) return;
+    if (bounds !== undefined) bounds.visited = (bounds.visited ?? 0) + 1;
     const below = [...rest, e.name];
     const at = join(disk, e.name);
     yield { rest: below, folder: e.folder, disk: at, bytes: e.bytes };
-    if (e.folder && depth > 1) yield* walk(loc, level, below, at, depth - 1, d);
+    if (e.folder && depth > 1) yield* walk(loc, level, below, at, depth - 1, d, bounds);
+    if (bounds?.stopped === true) return;
   }
 }
 
-async function* filesAt(loc: ChatLocation, at: Located & { disk: string }, d: HostDisk): AsyncGenerator<Walked> {
+async function* filesAt(loc: ChatLocation, at: Located & { disk: string }, d: HostDisk, bounds?: WalkBounds): AsyncGenerator<Walked> {
+  if (walkStopped(bounds)) return;
   if (at.is === "file") {
+    if (bounds !== undefined) bounds.visited = (bounds.visited ?? 0) + 1;
     yield { rest: at.rest, folder: false, disk: at.disk, ...(at.size !== undefined ? { bytes: at.size } : {}) };
     return;
   }
-  for await (const e of walk(loc, at.level, at.rest, at.disk, Number.POSITIVE_INFINITY, d)) if (!e.folder) yield e;
+  for await (const e of walk(loc, at.level, at.rest, at.disk, Number.POSITIVE_INFINITY, d, bounds)) if (!e.folder) yield e;
 }
 
 /** A file's path below the folder a find looked under; a file found itself is its own name. */
@@ -736,7 +774,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     return lookup.ok ? lookup.at.disk : null;
   }
 
-  async function find(scope: Scope | UserScope, query: FileQuery): Promise<Found | Refused> {
+  async function find(scope: Scope | UserScope, query: FileQuery, signal?: AbortSignal): Promise<Found | Refused> {
     const gen = cacheGen;
     const loc = location(scope);
     const limit = query.limit ?? (await cachedTreeSettings(loc)).findLimit;
@@ -831,13 +869,22 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
 
     if (query.by === "glob") {
       const glob = new Bun.Glob(query.pattern);
-      for await (const f of filesAt(loc, within, d)) {
+      const { grepMs } = settings;
+      const stopAt = performance.now() + grepMs;
+      const bounds: WalkBounds = { stopAt, maxEntries: GLOB_MAX_ENTRIES, ...(signal !== undefined ? { signal } : {}), visited: 0, stopped: false };
+      let late = false;
+      for await (const f of filesAt(loc, within, d, bounds)) {
         if (hits.length >= room) break;
+        if (signal?.aborted === true || performance.now() >= stopAt) {
+          late = true;
+          break;
+        }
         if (!glob.match(below(at, f.rest))) continue;
         const size = f.bytes ?? (await d.info(f.disk))?.size;
         if (size !== undefined) hits.push(fileHit(at.level, f.rest, size));
       }
-      return found(hits);
+      if (bounds.stopped === true) late = true;
+      return found(hits, late ? { time: { ms: grepMs } } : {});
     }
 
     const pattern = new RegExp(query.literal === true ? query.pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : query.pattern, query.ignoreCase === true ? "i" : "");
@@ -864,9 +911,10 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     };
     const overlap = grepLineChars >= 4 ? Math.min(Math.floor(grepLineChars / 4), 128) : 0;
     const chunkStep = Math.max(1, grepLineChars - overlap);
-    files: for await (const f of filesAt(loc, within, d)) {
+    const grepBounds: WalkBounds = { stopAt, ...(signal !== undefined ? { signal } : {}), stopped: false };
+    files: for await (const f of filesAt(loc, within, d, grepBounds)) {
       if (hits.length >= room) break;
-      if (performance.now() >= stopAt) {
+      if (signal?.aborted === true || performance.now() >= stopAt) {
         late = true;
         break;
       }
@@ -969,6 +1017,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       }
       if (hits.length < room && !(await flushBatch())) break files;
     }
+    if (grepBounds.stopped === true) late = true;
     const cutCount = hits.slice(0, limit).filter((hit) => cutLines.has(hit)).length;
     return found(hits, {
       ...(large > 0 ? { large: { files: large, bytes: grepBytes } } : {}),

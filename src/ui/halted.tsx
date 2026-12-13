@@ -118,14 +118,20 @@ export function HaltedOffer(props: HaltedOfferProps) {
   const [connections, setConnections] = useState<readonly ConnectionShown[] | null>(null);
   const [on, setOn] = useState<{ connection: string; model: string; effort: string }>({ connection: "", model: "", effort: "" });
   const [more, setMore] = useState<Partial<Record<keyof TurnMore, string>>>(() => moreOf(h));
+  const [steerText, setSteerText] = useState("");
   const quote = haltedQuote(h);
   const go = (ask: GoOnAsk): void => {
     setBusy(true);
-    props.client.call("POST /api/v1/chats/:chat/turns/:turn/go-on", { chat: props.chat, turn: h.turn }, { body: ask }).then(replyOf).then(
+    const trimmed = steerText.trim();
+    const body: GoOnAsk = trimmed !== "" ? { ...ask, say: trimmed } : ask;
+    props.client.call("POST /api/v1/chats/:chat/turns/:turn/go-on", { chat: props.chat, turn: h.turn }, { body }).then(replyOf).then(
       (answer) => {
         setBusy(false);
         setSaid(goOnWords(answer));
-        if ("started" in answer) props.onDone?.();
+        if ("started" in answer) {
+          setSteerText("");
+          props.onDone?.();
+        }
       },
       (error: unknown) => {
         setBusy(false);
@@ -202,6 +208,17 @@ export function HaltedOffer(props: HaltedOfferProps) {
           ))}
         </div>
       )}
+      <label class="lre-field" data-halted-steer>
+        <span class="label">Steer the Author on resume (optional)</span>
+        <textarea
+          class="lre-input"
+          rows={2}
+          placeholder="Optional note the Author hears before resuming…"
+          value={steerText}
+          disabled={busy}
+          onInput={(e) => setSteerText((e.currentTarget as HTMLTextAreaElement).value)}
+        />
+      </label>
       <div class="lre-inline rpe-wrap" data-halted-actions>
         <Button size="sm" variant="primary" busy={busy} onClick={plain}>
           {resumeLabel}

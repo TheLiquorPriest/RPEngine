@@ -65,6 +65,14 @@ export interface LedgerTurnViewProps {
   onChangeMend?(text: string): void;
   onCancelMend?(): void;
   onStrikeFault?(faultId: string): void;
+  /** Controlled inline "Steer the Author" state while the turn is running (lifted to `TurnPage` so `LedgerTurnView` stays hook-free). */
+  steer?: {
+    text: string;
+    busy: boolean;
+    status: { ok: boolean; text: string } | null;
+    onChange(text: string): void;
+    onSend(): void;
+  };
 }
 
 /** Looks up a display name and optional Cast sheet character id from the ledger's pre-resolved name table. */
@@ -479,6 +487,42 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
         <Banner tone="info" icon="info" title="Turn control">
           <span>{props.controlMessage}</span>
         </Banner>
+      ) : null}
+
+      {running && props.steer !== undefined ? (
+        <div class="lre-stack" data-turn-steer>
+          <div class="lre-inline rpe-wrap">
+            <textarea
+              class="lre-input"
+              rows={1}
+              aria-label="Steer the Author"
+              placeholder="Steer the Author…"
+              value={props.steer.text}
+              disabled={props.steer.busy}
+              onInput={(e) => props.steer!.onChange((e.currentTarget as HTMLTextAreaElement).value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  if (!props.steer!.busy && props.steer!.text.trim() !== "") props.steer!.onSend();
+                }
+              }}
+            />
+            <Button
+              size="sm"
+              variant="primary"
+              busy={props.steer.busy}
+              disabled={props.steer.busy || props.steer.text.trim() === ""}
+              onClick={props.steer.onSend}
+            >
+              Steer
+            </Button>
+          </div>
+          {props.steer.status === null ? null : (
+            <span class={props.steer.status.ok ? "rpe-meta" : "lre-neg rpe-line"} role="status" data-turn-steer-status>
+              {props.steer.status.text}
+            </span>
+          )}
+        </div>
       ) : null}
 
       {props.halted === undefined ? null : (

@@ -399,6 +399,8 @@ export interface App {
   maps?: MapHand;
   /** What waits for his next message, sent now or taken back, where the App is taken to RPE's typed routes; absent where it is not. */
   next?: NextMessage;
+  /** Sends an inline steer note to the Author of the chat's running turn (`POST /api/v1/chats/:chat/turns/:turn/say`), where the App is taken to RPE's typed routes; absent where it is not. */
+  steer?(chat: ChatId, text: string, turn?: string | null): Promise<{ done: boolean }>;
 }
 
 export const AppContext = createContext<App | null>(null);
