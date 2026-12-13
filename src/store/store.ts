@@ -43,7 +43,7 @@ import { chainOf, comparePaths, keptOf, matchTurn, mergeKept, nodeKey, toldWith,
 import { BLANK_REVISION, blankWorld } from "./blank";
 import { UserWorlds, type WorldChange, type WorldRevisionRow } from "./worlds";
 import { KEPT_BY_NODE, migrateStore, missingStoreTables } from "./schema";
-import { askersOf, barOn, barred, FoldAway, inPlace, type AwayFold, type AwayHeld, type FoldJob, type StoreAway, type StoreBrief } from "./away";
+import { askersOf, barOn, barred, FoldAway, FoldAwayFailed, foldJobKey, type AwayFold, type AwayHeld, type FoldJob, type StoreAway, type StoreBrief } from "./away";
 import { TreeView } from "./view";
 import { TrialStore } from "./trials";
 import { letGo, STRETCH_MS } from "./prepare";
@@ -337,6 +337,17 @@ interface Cached {
   upto: number;
 }
 
+/** A state returned by a worker fold and accepted under this store's current marks, for populating a call's bounded overlay. */
+interface KeptAwayFold {
+  key: string;
+  entry: Cached;
+}
+
+/** Whether `error` indicates the SQLite connection has already been closed (e.g. an externally owned `Database` closed before a microtask). */
+function isClosedDbError(error: unknown): boolean {
+  return error instanceof Error && /database has closed|cannot use a closed database|database is closed/i.test(error.message);
+}
+
 /**
  * A snapshot a user's fold found worth storing (or a turn's end kept, `tieTurn`), kept for the user's next write while the mark of the
  * chat it was folded under holds: its rows, or what makes them, worked out only when it is stored (`flush`), off the turn's own write.
@@ -586,15 +597,23 @@ export class Store {
   readonly thread: "rpe" | "worker" | null;
   /** @internal Whether a fold with no state held on its path throws `FoldAway` too: set by `afar` for the one synchronous read it makes. */
   guarding = false;
-  /** Per-key retry budget for `afar` / `offThread`: distinct historical turns never hit a flat 512 ceiling, while an oscillating or unservable node still falls back promptly. */
+  /** Per-key retry budget for `afar` / `offThread`: distinct historical turns never hit a flat 512 ceiling, while an oscillating or unservable node still stops promptly. */
   private static readonly AWAY_KEY_REPEATS = 3;
+  /** Bounded off-thread recovery retries after transient worker failures before surfacing `FoldAwayFailed`. */
+  private static readonly AWAY_WORKER_RETRIES = 2;
+  /** Hard bound on the per-call working-set overlay held only while one `afar`/`offThread` call is active, preventing cache-too-small thrashing without unbounded pins. */
+  private static readonly OVERLAY_MAX = 8;
+  /** Active per-call working-set overlay during a synchronous `afar`/`offThread` attempt, validated by mark and `cacheEpoch` and cleared in `finally`. */
+  private activeOverlay: { epoch: number; map: Map<string, Cached> } | null = null;
+  /** Users with a scheduled microtask to release committed `flushed` snapshot buffers once outside any transaction. */
+  private readonly releaseScheduled = new Set<string>();
   /** Incremented whenever `dropCaches()` runs, so derived caches (e.g. `scenesOf` / `stagesAt`) reset alongside the store's own. */
   private cacheEpochCount = 0;
   /** Monotonic counter for `ComparedPath.stamp`, changing whenever a chat's stored path text changes. */
   private pathStampSeq = 0;
-  /** By user and node, the folds a thread runs now, which a second asker of the same waits for (`foldAway`); and the last one asked, after which the next runs. */
-  private readonly goingAway = new Map<string, Promise<void>>();
-  private lastAway: Promise<unknown> = Promise.resolve();
+  /** By user and canonical job key, the folds a thread runs now, which a second asker of the same waits for (`foldAway`); and the last one asked, after which the next runs. */
+  private readonly goingAway = new Map<string, Promise<KeptAwayFold[]>>();
+  private lastAway: Promise<void> = Promise.resolve();
 
   constructor(options: StoreOptions) {
     if (typeof options.db === "string") {
@@ -731,12 +750,19 @@ export class Store {
     return this.cacheEpochCount;
   }
 
-  /** Lets go of everything held in memory: folded states, snapshots waiting for a write, and the paths read last. */
+  /** Lets go of everything held in memory: folded states, snapshots waiting for a write, committed flush buffers, and the paths read last. */
   dropCaches(): void {
     this.cacheEpochCount++;
     this.folds.clear();
     this.byChat.clear();
     this.held.clear();
+    let inTx = false;
+    try {
+      inTx = this.db.inTransaction;
+    } catch (error) {
+      if (!isClosedDbError(error)) throw error;
+    }
+    if (!inTx) this.flushed.clear();
     this.compared.clear();
     this.asked.clear();
     this.chains.clear();
@@ -779,73 +805,123 @@ export class Store {
   }
 
   /**
-   * Runs `read`, a call that only reads and may be made again, where a long fold runs on a worker thread and not here: one over more
-   * than `workerFoldAt` changes, and one with no state held on its path (a stored snapshot read whole, or the chat's start made). The
-   * fold is handed over, the states the thread held are held here when it answers, and the read is made again, now answered from
-   * memory. A read with nothing long in it is made once, as it always was; so is every read where no thread is given. Where the
-   * thread's fold fails, or the same fold is refused again, the read is made with its folds in place, as before the bar.
+   * Runs `read`, a synchronous pure read closure that may be made again, where both long folds (`> workerFoldAt` changes) and cold folds
+   * (no state held on path, stored snapshot read, cold world revision) run on a worker thread and not on RPE's main thread. The states
+   * the worker folded are validated against current marks and held here (and in a bounded per-call overlay during the call), and `read`
+   * runs again from memory. A warm read with nothing cold or long runs once synchronously; so does every read when no worker is configured.
+   * Transient worker failures recover off-thread up to `AWAY_WORKER_RETRIES` times; persistent worker failure or repeated refusal surfaces
+   * `FoldAwayFailed` cleanly without falling back to a costly main-thread fold.
    */
   async afar<T>(read: () => T): Promise<T> {
-    const away = this.away;
-    if (away === null) return read();
-    const seen = new Map<string, number>();
-    for (;;) {
-      let job: FoldJob | null = null;
-      this.guarding = true;
-      try {
-        return read();
-      } catch (error) {
-        if (!(error instanceof FoldAway)) throw error;
-        const key = "node" in error.job ? error.job.node : error.job.end;
-        const tries = (seen.get(key) ?? 0) + 1;
-        seen.set(key, tries);
-        // The same fold refused repeatedly: what the thread held did not serve, and the read folds in place (below, the guard down), as it
-        // did before the bar. Distinct nodes along a long path keep offloading without hitting a fixed total ceiling.
-        if (tries <= Store.AWAY_KEY_REPEATS) job = error.job;
-      } finally {
-        this.guarding = false;
-      }
-      if (job === null) return inPlace(read);
-      try {
-        await this.foldAway(away, job);
-      } catch (error) {
-        this.log?.("A long fold could not run on a worker thread, so it runs here.", { error: error instanceof Error ? error.message : String(error) });
-        return inPlace(read);
-      }
-    }
+    return this.runGuarded(read, true);
   }
 
   /**
-   * Where `error` is a fold this store refused to run on RPE's thread (`FoldAway`), runs it on a thread and holds what it gave, so what
-   * threw finds it held when it is made again: the promise of that, which rejects where the thread could not fold it. Null for any other
-   * error. What threw must have changed nothing outside the database, and its writes must be rolled back before this runs, with no write
-   * made until it is done: the thread reads the database as it stands, and what it folded is held only while the marks it read hold.
+   * Where `error` is a fold this store refused to run on RPE's thread (`FoldAway`), runs it on a thread (with bounded off-thread recovery
+   * for transient worker failures) and holds what it gave, so what threw finds it held when it is made again: the promise of that, which
+   * rejects with `FoldAwayFailed` on persistent worker failure (or rethrows deterministic input errors). Null for any other error.
    */
   awayFor(error: unknown): Promise<void> | null {
     if (!(error instanceof FoldAway) || this.away === null) return null;
-    return this.foldAway(this.away, error.job);
+    return this.foldAway(this.away, error.job).then(() => undefined);
   }
 
   /**
-   * Runs `read`, a call that only reads and may be made again, with the bar on (`barred`), holding RPE's thread for no long fold: one the
-   * store refuses to run here runs on a thread (`awayFor`) and the read is made again, for as long as each time it asks for another fold
-   * (a walk over many turns goes on from where it was refused, the states before held). A fold that is merely cold (a stored snapshot
-   * read, the chat's start made) runs here, unlike `afar`. Where that does not serve (the same fold refused again, the thread's fold
-   * failed), the read is made with its folds in place, as before the bar. Where no thread is given, `read` is made once.
+   * Runs `read`, a synchronous pure read closure that may be made again, with the bar on (`barred`), holding RPE's thread for no long fold
+   * (`> workerFoldAt` changes): one refused here runs on a thread (with bounded off-thread recovery on transient worker failure) and `read`
+   * runs again. A fold that is merely cold (`<= workerFoldAt` changes) runs here, unlike `afar`. Persistent worker failure or repeated
+   * refusal surfaces `FoldAwayFailed` cleanly without falling back to a costly main-thread fold. Where no worker is given, `read` runs once.
    */
   async offThread<T>(read: () => T): Promise<T> {
-    if (this.away === null) return read();
+    return this.runGuarded(read, false);
+  }
+
+  /** Runs a synchronous read closure and refuses accidental Promises/thenables inside a fold guard. */
+  private runSyncRead<T>(read: () => T): T {
+    const out = read();
+    if (typeof (out as PromiseLike<unknown> | null)?.then === "function") {
+      Promise.resolve(out).catch(() => undefined);
+      throw new StoreInputError("Guarded store reads must be synchronous; async work cannot run inside Store.afar or Store.offThread.");
+    }
+    return out;
+  }
+
+  /** Shared guarded execution loop for `afar` (`cold: true`) and `offThread` (`cold: false`). */
+  private async runGuarded<T>(read: () => T, cold: boolean): Promise<T> {
+    const away = this.away;
+    if (away === null) return this.runSyncRead(read);
     const seen = new Map<string, number>();
-    for (;;) {
-      try {
-        return barred(read);
-      } catch (error) {
-        if (!(error instanceof FoldAway)) throw error;
-        const key = "node" in error.job ? error.job.node : error.job.end;
+    const overlay: { epoch: number; map: Map<string, Cached> } = { epoch: this.cacheEpochCount, map: new Map() };
+    try {
+      for (;;) {
+        if (overlay.epoch !== this.cacheEpochCount) {
+          overlay.map.clear();
+          overlay.epoch = this.cacheEpochCount;
+        }
+        let refused: FoldAway | null = null;
+        const prevOverlay = this.activeOverlay;
+        const prevGuarding = this.guarding;
+        this.activeOverlay = overlay;
+        if (cold) this.guarding = true;
+        try {
+          return cold ? this.runSyncRead(read) : barred(() => this.runSyncRead(read));
+        } catch (error) {
+          if (!(error instanceof FoldAway)) throw error;
+          refused = error;
+        } finally {
+          if (cold) this.guarding = prevGuarding;
+          this.activeOverlay = prevOverlay;
+        }
+        const key = foldJobKey(refused.job);
         const tries = (seen.get(key) ?? 0) + 1;
         seen.set(key, tries);
-        const away = tries <= Store.AWAY_KEY_REPEATS ? this.awayFor(error) : null;
-        if (away === null || !(await away.then(() => true, () => false))) return inPlace(read);
+        if (tries > Store.AWAY_KEY_REPEATS) {
+          const message = `An off-thread fold for ${key} was refused ${tries} times without serving the read, so RPE did not fall back to folding on its main thread.`;
+          this.log?.(message, { key, tries, changes: refused.changes });
+          throw new FoldAwayFailed("repeated_refusal", refused.job, message, { cause: refused });
+        }
+        const kept = await this.foldAway(away, refused.job);
+        if (overlay.epoch !== this.cacheEpochCount) {
+          overlay.map.clear();
+          overlay.epoch = this.cacheEpochCount;
+        }
+        for (const item of kept) {
+          overlay.map.delete(item.key);
+          overlay.map.set(item.key, item.entry);
+          for (const oldest of overlay.map.keys()) {
+            if (overlay.map.size <= Store.OVERLAY_MAX) break;
+            overlay.map.delete(oldest);
+          }
+        }
+      }
+    } finally {
+      overlay.map.clear();
+    }
+  }
+
+  /** Whether an error from a worker fold is a deterministic input/state error that retrying will not fix. */
+  private isDeterministicFoldError(error: unknown): boolean {
+    if (error instanceof StoreInputError || error instanceof JoinedTurnError) return true;
+    return error instanceof Error && (error.name === "StoreInputError" || error.name === "JoinedTurnError");
+  }
+
+  /** Runs `job` off-thread with bounded recovery retries on transient worker failures; surfaces `FoldAwayFailed` on persistent failure. */
+  private async foldAwayWithRecovery(away: StoreAway, job: FoldJob): Promise<KeptAwayFold[]> {
+    const key = foldJobKey(job);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.enqueueFoldAway(away, job);
+      } catch (error) {
+        if (this.isDeterministicFoldError(error)) throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        if (attempt < Store.AWAY_WORKER_RETRIES) {
+          this.log?.("An off-thread fold failed transiently on a worker thread; retrying off-thread.", { key, attempt: attempt + 1, error: message });
+          await letGo();
+          continue;
+        }
+        const summary = `An off-thread fold for ${key} failed persistently on the worker thread after ${attempt + 1} attempts: ${message}`;
+        this.log?.(summary, { key, attempts: attempt + 1, error: message });
+        throw new FoldAwayFailed("worker_failed", job, summary, { cause: error });
       }
     }
   }
@@ -872,58 +948,87 @@ export class Store {
     return this.away !== null && (this.guarding || barOn());
   }
 
+  /** Serializes one worker fold attempt on `lastAway` without retaining the resolved fold payload once idle. */
+  private enqueueFoldAway(away: StoreAway, job: FoldJob): Promise<KeptAwayFold[]> {
+    const step = this.lastAway.then(() => this.foldAwayNow(away, job));
+    this.lastAway = step.then(() => undefined, () => undefined);
+    return step;
+  }
+
   /**
-   * Hands `job` to a thread and takes what it held: a state folded under a mark that moved since is not held, and a snapshot waits for the
-   * user's next write as any found by a fold here does. The thread's store wrote nothing, so it holds a node's state under the chat's
-   * mark as it read it (`nodeMark`); while that is the chat's mark still, the state is the node's as it stands, held here under the
-   * node's mark as this store's writes give it, as is a state the thread folded along a path given whole (a write's own, refused) at a
-   * node this database holds. A node only that write held keeps the chat's mark, and goes with the chat's next write.
+   * Hands `job` to a thread (coalesced across concurrent askers, including bounded transient recovery) and takes what it held: a state
+   * folded under a mark that moved since is not held, and a snapshot waits for the user's next write as any found by a fold here does.
+   * Clears the in-flight entry before settling so immediate retries after a stale write or persistent failure start a fresh worker run.
    */
-  private foldAway(away: StoreAway, job: FoldJob): Promise<void> {
-    // One fold on a thread at a time, so what threads hold is one fold's; a second asker of the same fold waits for the first's.
-    const key = `${job.user}\u0000${"node" in job ? job.node : job.end}`;
+  private foldAway(away: StoreAway, job: FoldJob): Promise<KeptAwayFold[]> {
+    // One coalesced recovery flight per canonical job key so concurrent askers share both the initial fold and any transient retry.
+    const key = `${job.user}\u0000${foldJobKey(job)}`;
     const going = this.goingAway.get(key);
     if (going !== undefined) return going;
-    const run = this.lastAway.then(() => this.foldAwayNow(away, job));
-    this.lastAway = run.catch(() => undefined);
+    let run!: Promise<KeptAwayFold[]>;
+    run = (async (): Promise<KeptAwayFold[]> => {
+      try {
+        return await this.foldAwayWithRecovery(away, job);
+      } finally {
+        if (this.goingAway.get(key) === run) this.goingAway.delete(key);
+      }
+    })();
     this.goingAway.set(key, run);
-    void run.catch(() => undefined).finally(() => this.goingAway.delete(key));
     return run;
   }
 
-  /** Runs `job` on a thread and holds what it gave (`foldAway`). */
-  private async foldAwayNow(away: StoreAway, job: FoldJob): Promise<void> {
-    const isStoredNodeJob = "node" in job;
-    const storedBefore = new Set(
-      isStoredNodeJob
-        ? this.db
-            .query<{ key: string }, [string, string]>(
-              `WITH RECURSIVE up(key, prev) AS (
-                 SELECT key, prev FROM path_node WHERE user = ?1 AND key = ?2
-                 UNION ALL SELECT n.key, n.prev FROM path_node n JOIN up ON n.user = ?1 AND n.key = up.prev)
-               SELECT key FROM up`,
-            )
-            .all(job.user, job.node)
-            .map((r) => r.key)
-        : this.db
-            .query<{ key: string }, [string, string]>("SELECT key FROM path_node WHERE user = ?1 AND key IN (SELECT value FROM json_each(?2))")
-            .all(job.user, JSON.stringify(job.nodes.map(([key]) => key)))
-            .map((r) => r.key),
-    );
+  /** Ancestor path-node keys (including `node`) currently stored for `user`. */
+  private storedAncestors(user: string, node: string): string[] {
+    return this.db
+      .query<{ key: string }, [string, string]>(
+        `WITH RECURSIVE up(key, prev) AS (
+           SELECT key, prev FROM path_node WHERE user = ?1 AND key = ?2
+           UNION ALL SELECT n.key, n.prev FROM path_node n JOIN up ON n.user = ?1 AND n.key = up.prev)
+         SELECT key FROM up`,
+      )
+      .all(user, node)
+      .map((r) => r.key);
+  }
+
+  /** Runs `job` on a thread and holds what it gave (`foldAway`), returning accepted entries for the caller's bounded overlay. */
+  private async foldAwayNow(away: StoreAway, job: FoldJob): Promise<KeptAwayFold[]> {
+    let isStoredNodeJob = false;
+    let storedBefore: Set<string>;
+    if ("node" in job && !("head" in job)) {
+      isStoredNodeJob = true;
+      storedBefore = new Set(this.storedAncestors(job.user, job.node));
+    } else if ("startOf" in job) {
+      isStoredNodeJob = true;
+      const node = this.db.query<{ node: string }, [string, string]>("SELECT node FROM turn WHERE user = ?1 AND id = ?2").get(job.user, job.startOf)?.node;
+      storedBefore = node === undefined ? new Set() : new Set(this.storedAncestors(job.user, node));
+    } else if ("head" in job) {
+      isStoredNodeJob = true;
+      storedBefore = job.node === null ? new Set() : new Set(this.storedAncestors(job.user, job.node));
+    } else if ("revision" in job) {
+      storedBefore = new Set();
+    } else {
+      storedBefore = new Set(
+        this.db
+          .query<{ key: string }, [string, string]>("SELECT key FROM path_node WHERE user = ?1 AND key IN (SELECT value FROM json_each(?2))")
+          .all(job.user, JSON.stringify(job.nodes.map(([key]) => key)))
+          .map((r) => r.key),
+      );
+    }
     const done = await away.run({ path: away.path, ...this.forThreads }, job);
     // What the thread folded came across as objects all new here: frozen a stretch at a time, so holding them (`keep`) walks none.
     await freezeInStretches(done.folds.map((f) => f.folded));
     const prefix = `${job.user}\u0000`;
-    const here = (chat: string, node: string, mark: string): string | null => {
-      const read = mark.startsWith(NODE_MARK) ? mark.slice(NODE_MARK.length) : mark;
+    const here = (chat: string, node: string | null, mark: string): string | null => {
+      const isNodeMark = mark.startsWith(NODE_MARK);
+      const read = isNodeMark ? mark.slice(NODE_MARK.length) : mark;
       const now = this.markOf(job.user, chat);
       if (read === now) {
-        return mark.startsWith(NODE_MARK) || storedBefore.has(node) ? this.nodeMark(job.user, chat, node, now) : mark;
+        if (node !== null && (isNodeMark || storedBefore.has(node))) return this.nodeMark(job.user, chat, node, now);
+        return now;
       }
-      // Concurrent writes on a later turn move `fold_mark`, but an already-stored `path_node` job whose node was untouched since `read`
-      // still matches the worker's exact fold. Unstored-path jobs never preserve across a mark advance because `nodesThrough` could not
-      // name the unstored end node if a concurrent write landed before `sync()` inserted it into `path_node`.
-      if (!isStoredNodeJob || !storedBefore.has(node)) return null;
+      // Concurrent writes on a later turn move `fold_mark`, but an already-stored `path_node` whose node was untouched since `read`
+      // still matches the worker's exact fold. Chat-marked folds (`laidOn`, unstored paths) never preserve across a mark advance.
+      if (!isStoredNodeJob || !isNodeMark || node === null || !storedBefore.has(node)) return null;
       const since = this.sinceOf(`${job.user}\u0000${chat}`, now);
       if (since === undefined || since === null) return null;
       const readSeq = since.markSeq.get(read);
@@ -933,10 +1038,13 @@ export class Store {
       if (nodeSeq > readSeq) return null;
       return this.nodeMark(job.user, chat, node, now);
     };
+    const kept: KeptAwayFold[] = [];
     for (const f of done.folds) {
-      const mark = f.chat === null || f.mark === null ? f.mark : here(f.chat, f.key.slice(prefix.length), f.mark);
+      const node = f.node !== undefined ? f.node : f.key.startsWith(prefix) ? f.key.slice(prefix.length) : null;
+      const mark = f.chat === null || f.mark === null ? f.mark : here(f.chat, node, f.mark);
       if (f.chat !== null && mark === null) continue;
       this.keep(f.key, f.folded, f.upto, job.user, f.chat, mark);
+      kept.push({ key: f.key, entry: { chat: f.chat, mark, folded: f.folded, upto: f.upto } });
     }
     this.hold(
       job.user,
@@ -947,14 +1055,17 @@ export class Store {
     );
     for (const said of done.logs) this.log?.(said.message, said.data);
     for (const f of done.failures) this.handlerFailed({ op: f.op, error: new Error(f.message), user: f.user, ...(f.chat === undefined ? {} : { chat: f.chat }), turn: f.turn, change: f.change });
+    return kept;
   }
 
-  /** @internal The states `user`'s folds hold of `nodes`, for a thread to hand back: only those its job asked for, never the chat's start it made on the way. */
-  takeFolds(user: string, nodes: readonly string[]): AwayFold[] {
-    return nodes.flatMap((node) => {
-      const key = `${user}\u0000${node}`;
+  /** @internal The states `user`'s folds hold of `taken`, for a thread to hand back: only those its job asked for, never extra intermediate states. */
+  takeFolds(user: string, taken: readonly (string | { key: string; node: string | null })[]): AwayFold[] {
+    return taken.flatMap((item) => {
+      const suffix = typeof item === "string" ? item : item.key;
+      const node = typeof item === "string" ? item : item.node;
+      const key = `${user}\u0000${suffix}`;
       const c = this.folds.get(key);
-      return c === undefined ? [] : [{ key, chat: c.chat, mark: c.mark, folded: c.folded, upto: c.upto }];
+      return c === undefined ? [] : [{ key, node, chat: c.chat, mark: c.mark, folded: c.folded, upto: c.upto }];
     });
   }
 
@@ -965,6 +1076,8 @@ export class Store {
 
   /** Closes the database if the store opened it; one it was handed stays open, its owner's to close. */
   close(): void {
+    this.flushed.clear();
+    this.dropCaches();
     if (this.owned) this.db.close();
   }
 
@@ -1060,16 +1173,30 @@ export class Store {
   /** @internal A state held in memory: one folded under one of `marks`, or one that holds under any. Reading it makes it, and its chat, the most recently read. */
   cached(key: string, ...marks: string[]): Cached | null {
     const hit = this.folds.get(key);
-    if (!hit || (hit.mark !== null && !marks.includes(hit.mark))) return null;
-    const group = key.slice(0, key.indexOf("\u0000") + 1) + (hit.chat ?? "~");
-    const keys = this.byChat.get(group);
-    if (keys) {
-      keys.delete(key);
-      keys.add(key);
-      this.byChat.delete(group);
-      this.byChat.set(group, keys);
+    if (hit && (hit.mark === null || marks.includes(hit.mark))) {
+      const group = key.slice(0, key.indexOf("\u0000") + 1) + (hit.chat ?? "~");
+      const keys = this.byChat.get(group);
+      if (keys) {
+        keys.delete(key);
+        keys.add(key);
+        this.byChat.delete(group);
+        this.byChat.set(group, keys);
+      }
+      return hit;
     }
-    return hit;
+    const ov = this.activeOverlay;
+    if (ov !== null && ov.epoch === this.cacheEpochCount) {
+      const local = ov.map.get(key);
+      if (local !== undefined) {
+        if (local.mark === null || marks.includes(local.mark)) {
+          ov.map.delete(key);
+          ov.map.set(key, local);
+          return local;
+        }
+        ov.map.delete(key);
+      }
+    }
+    return null;
   }
 
   /**
@@ -1112,7 +1239,7 @@ export class Store {
    * user's next write, and says so (`heldWaiting`).
    */
   hold(user: string, rows: readonly [string, number, SnapshotRows | (() => SnapshotRows), string, string][]): void {
-    if (rows.length === 0) return;
+    if (rows.length === 0 || this.snapshotsHeld === 0) return;
     let held = this.held.get(user);
     if (!held) {
       held = new Map();
@@ -1126,7 +1253,37 @@ export class Store {
       if (held.size <= this.snapshotsHeld) break;
       held.delete(oldest);
     }
+    if (held.size === 0) {
+      this.held.delete(user);
+      return;
+    }
     this.heldWaiting?.(user);
+  }
+
+  /**
+   * Reconciles `user`'s last flushed snapshots against the database: any missing from `snapshot` went with a rolled-back write and are
+   * restored into `held` (bounded by `snapshotsHeld`); committed ones are dropped so serialized snapshot bodies are not retained.
+   */
+  private reconcileFlushed(user: string): void {
+    const last = this.flushed.get(user);
+    if (last === undefined) return;
+    this.flushed.delete(user);
+    if (last.size === 0) return;
+    const there = new Set(
+      this.db
+        .query<{ node: string }, [string, string]>("SELECT node FROM snapshot WHERE user = ?1 AND kind = 'cache' AND node IN (SELECT value FROM json_each(?2))")
+        .all(user, JSON.stringify([...last.keys()]))
+        .map((r) => r.node),
+    );
+    const back = [...last].filter(([node]) => !there.has(node));
+    if (back.length === 0 || this.snapshotsHeld === 0) return;
+    const into = this.held.get(user) ?? new Map<string, HeldRow>();
+    for (const [node, row] of back) if (!into.has(node)) into.set(node, row);
+    for (const oldest of into.keys()) {
+      if (into.size <= this.snapshotsHeld) break;
+      into.delete(oldest);
+    }
+    if (into.size > 0) this.held.set(user, into);
   }
 
   /**
@@ -1134,18 +1291,8 @@ export class Store {
    * a node not stored yet (a question's fold of a path no comparison has stored) waits, under its mark, for the write that stores the node.
    */
   flush(user: string): void {
-    // Those the last flush stored that are not stored now went with a write rolled back after it: held again, as they were.
-    const last = this.flushed.get(user);
-    this.flushed.delete(user);
-    if (last !== undefined) {
-      const there = new Set(this.db.query<{ node: string }, [string, string]>("SELECT node FROM snapshot WHERE user = ?1 AND kind = 'cache' AND node IN (SELECT value FROM json_each(?2))").all(user, JSON.stringify([...last.keys()])).map((r) => r.node));
-      const back = [...last].filter(([node]) => !there.has(node));
-      if (back.length > 0) {
-        const into = this.held.get(user) ?? new Map<string, HeldRow>();
-        for (const [node, row] of back) if (!into.has(node)) into.set(node, row);
-        this.held.set(user, into);
-      }
-    }
+    // Those the last flush stored that are not stored now went with a write rolled back after it: held again, bounded by `snapshotsHeld`.
+    this.reconcileFlushed(user);
     const held = this.held.get(user);
     if (!held) return;
     this.held.delete(user);
@@ -1170,7 +1317,42 @@ export class Store {
     // The newest turns' states beyond `turnStatesKept` of each chat stored in go, but those every `snapshotEvery` turns.
     for (const chat of new Set([...put.values()].map((row) => row.chat))) for (const node of this.pruneTurnStates(user, chat)) put.delete(node);
     if (waiting.size > 0) this.held.set(user, waiting);
-    if (put.size > 0) this.flushed.set(user, put);
+    if (put.size > 0) {
+      this.flushed.set(user, put);
+      this.scheduleFlushedRelease(user);
+    }
+  }
+
+  /** Releases serialized `flushed` snapshot buffers once the outer write transaction has settled (committed or rolled back). */
+  private scheduleFlushedRelease(user: string): void {
+    if (this.releaseScheduled.has(user)) return;
+    this.releaseScheduled.add(user);
+    queueMicrotask(() => {
+      this.releaseScheduled.delete(user);
+      this.releaseFlushed(user);
+    });
+  }
+
+  private releaseFlushed(user: string): void {
+    if (!this.flushed.has(user)) return;
+    let inTx: boolean;
+    try {
+      inTx = this.db.inTransaction;
+    } catch (error) {
+      if (isClosedDbError(error)) {
+        this.flushed.delete(user);
+        return;
+      }
+      this.log?.("Checking transaction state before releasing flushed snapshots failed.", { user, error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    if (inTx) return;
+    try {
+      this.reconcileFlushed(user);
+    } catch (error) {
+      if (isClosedDbError(error)) return;
+      this.log?.("Reconciling flushed snapshots after commit failed.", { user, error: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   /**
@@ -2970,14 +3152,26 @@ export class UserStore {
    */
   startOf(turnId: string): Folded {
     const t = this.turnToWrite(turnId);
+    const current = this.store.markOf(this.id, t.chat);
+    const mark = this.store.nodeMark(this.id, t.chat, t.node, current);
+    const startKey = `${this.cacheKey(t.node)}\u0000^`;
+    const cachedStart = this.store.cached(startKey, mark, current);
+    if (cachedStart) return cachedStart.folded;
     const prev = this.db.query<{ prev: string | null }, [string, string]>("SELECT prev FROM path_node WHERE user = ? AND key = ?").get(this.id, t.node)?.prev ?? null;
     const before = prev === null ? this.initial(this.chatOrThrow(t.chat).revision) : this.foldNode(prev).folded;
     // What was placed just before it (jobs' changes, his own) is where it started.
     const { jobs, owner } = this.placedAt([t]).get(t.id) ?? { jobs: [], owner: [] };
     if (jobs.length === 0 && owner.length === 0) return before;
+    const placedCount = jobs.length + owner.length;
+    if (this.store.thread === "rpe" && placedCount > this.store.workerFoldAt) {
+      if (this.store.refusesLong()) throw new FoldAway({ user: this.id, startOf: t.id }, placedCount, this.store);
+      this.store.log?.("A fold over the bar ran on RPE's thread: what asked for it cannot wait for a worker thread.", { node: t.node, changes: placedCount, asked: askersOf(new Error().stack) });
+    }
     const state = draft(before.state);
     const done = foldSteps(this.store.envOf(this.id), { state, upto: 0 }, [{ node: t.node, turn: t.id, n: t.depth + 1, own: true, changes: [], jobs, owner }]);
-    return { ...before, state, notApplied: [...before.notApplied, ...done.notApplied] };
+    const folded: Folded = { ...before, state, notApplied: [...before.notApplied, ...done.notApplied] };
+    this.store.keep(startKey, folded, 0, this.id, t.chat, mark);
+    return folded;
   }
 
   /**
@@ -3070,7 +3264,7 @@ export class UserStore {
   private withOwner(chat: string, node: string | null, revision: string | null, jobs = false): Folded {
     const base = node === null ? this.initial(revision) : this.foldNode(node).folded;
     const turn = jobs && node !== null ? (this.db.query<{ turn: string }, [string, string]>("SELECT turn FROM path_node WHERE user = ? AND key = ?").get(this.id, node)?.turn ?? null) : null;
-    return this.laidOn(chat, node, turn, base, jobs, () => (node === null ? [] : this.chainRows(node)));
+    return this.laidOn(chat, node, turn, base, jobs, () => (node === null ? [] : this.chainRows(node)), () => ({ user: this.id, head: chat, node, jobs }));
   }
 
   /**
@@ -3078,7 +3272,7 @@ export class UserStore {
    * changes of `chat` that stand after it, and, when `jobs`, the ended jobs' changes no turn there began after. `path` gives the path's
    * nodes, oldest first, each with its turn, the turn's chat and when it began: read only where one of those may stand. Held for the chat.
    */
-  private laidOn(chat: string, end: string | null, turn: string | null, base: Folded, jobs: boolean, path: () => readonly { key: string; turn: string; depth: number; chat: string; created: number }[]): Folded {
+  private laidOn(chat: string, end: string | null, turn: string | null, base: Folded, jobs: boolean, path: () => readonly { key: string; turn: string; depth: number; chat: string; created: number }[], headJob?: () => FoldJob): Folded {
     // A chat none of whose line holds a change of his, and with no job ended since its end's turn began, is its end's state.
     const owner = this.ownerIn(chat);
     const due = jobs && turn !== null && this.jobEndedSince(turn);
@@ -3093,6 +3287,11 @@ export class UserStore {
     if (after.length === 0 && pending.length === 0) {
       this.store.keep(key, base, 0, this.id, chat, mark);
       return base;
+    }
+    const trailingCount = after.length + pending.length;
+    if (this.store.thread === "rpe" && trailingCount > this.store.workerFoldAt) {
+      if (headJob !== undefined && this.store.refusesLong()) throw new FoldAway(headJob(), trailingCount, this.store);
+      this.store.log?.("A fold over the bar ran on RPE's thread: what asked for it cannot wait for a worker thread.", { node: end ?? "~", changes: trailingCount, asked: askersOf(new Error().stack) });
     }
     const state = draft(base.state);
     const n = (rows.at(-1)?.depth ?? -1) + 2;
@@ -3372,6 +3571,8 @@ export class UserStore {
     const key = `${this.id}\u0000~${from}`;
     const hit = this.store.cached(key);
     if (hit) return hit.folded;
+    // Cold load of a stored world revision runs off-thread inside `Store.afar`, avoiding world-doc parsing and initial-state build on RPE's thread.
+    if (this.store.guarding && from !== BLANK_REVISION) throw new FoldAway({ user: this.id, revision: from }, null, this.store);
     const state = initialStoreState(this.store.env, from);
     if (!state) throw new StoreInputError(`the world revision ${from} is not available`);
     const folded: Folded = { node: null, state, notApplied: [], rebased: [] };
@@ -3495,12 +3696,13 @@ export class UserStore {
     const startsAt = start ? from : first.snap === 1 ? 0 : -1;
     const placed = this.jobsPlaced(node);
     const owner = this.ownerIn(own.chat) ? this.placeOwner(startsAt >= 0 ? chain.slice(startsAt) : chain, startsAt >= 0, null).before : new Map<string, OwnerChange[]>();
-    // Refused, where it is too long for RPE's thread, before the snapshot is read: the turns after where it starts, and what is placed along them.
+    // Refused, where it is too long for RPE's thread, before the snapshot is read: the turns after where it starts, what is placed along them, and any late changes on a base snapshot's turn.
     const ahead = chain.slice(startsAt + 1);
+    const lateCount = !start && first.snap === 1 ? this.lateChangesCount(first.key, first.turn) : 0;
     this.guardLong(
       node,
       ahead.map((c) => c.turn),
-      ahead.reduce((n, c) => n + (placed.get(c.key)?.length ?? 0) + (owner.get(c.key)?.length ?? 0), 0),
+      lateCount + ahead.reduce((n, c) => n + (placed.get(c.key)?.length ?? 0) + (owner.get(c.key)?.length ?? 0), 0),
       job,
     );
     // The newest change id in the stored snapshot the fold starts from; null when it starts elsewhere.
@@ -3605,6 +3807,8 @@ export class UserStore {
       rest.reduce((n, [key]) => n + (placed.get(key)?.length ?? 0) + (owner.get(key)?.length ?? 0), 0),
       () => ({ user: this.id, end, turn, nodes }),
     );
+    // Cold unstored path with no stored ancestor: offload initial world load and path replay under `Store.afar`.
+    if (deepest < 0 && this.store.guarding) throw new FoldAway({ user: this.id, end, turn, nodes }, null, this.store);
     const marks = new Map<string, string>();
     const markFor = (c: string): string => {
       const m = marks.get(c) ?? this.store.markOf(this.id, c);
@@ -3652,6 +3856,15 @@ export class UserStore {
     if (ms < LONG_FOLD_MS) return;
     const thread = this.store.thread;
     this.store.log?.(thread === "rpe" ? "A fold held RPE's thread long." : thread === "worker" ? "A fold ran long on a worker thread, not on RPE's own." : "A fold held the thread long.", { chat, node, turns, ms });
+  }
+
+  /** Count of changes recorded on `turn` after the stored snapshot at `node` (e.g. corrections after `setBase`). */
+  private lateChangesCount(node: string, turn: string): number {
+    const snap = this.db
+      .query<{ upto: number }, [string, string, string]>("SELECT upto FROM snapshot WHERE user = ?1 AND node = ?2 AND (kind = 'base' OR fingerprint = ?3) ORDER BY kind = 'base' DESC LIMIT 1")
+      .get(this.id, node, this.store.fingerprint);
+    if (!snap) return 0;
+    return this.db.query<{ n: number }, [string, string, number]>("SELECT COUNT(*) AS n FROM change WHERE user = ?1 AND turn = ?2 AND job IS NULL AND id > ?3").get(this.id, turn, snap.upto)?.n ?? 0;
   }
 
   /**
@@ -3705,16 +3918,40 @@ export class UserStore {
    * refused for the fold and made again may change the end's own turn before it folds there, which this thread cannot read; it then
    * folds that one turn from the state held before it.
    */
-  foldJob(job: FoldJob): string[] {
-    if ("node" in job) {
+  foldJob(job: FoldJob): { key: string; node: string | null }[] {
+    if ("node" in job && !("head" in job)) {
       this.foldNode(job.node);
-      return [job.node];
+      return [{ key: job.node, node: job.node }];
+    }
+    if ("revision" in job) {
+      this.initial(job.revision);
+      return [{ key: `~${job.revision}`, node: null }];
+    }
+    if ("startOf" in job) {
+      const t = this.turnToWrite(job.startOf);
+      const prev = this.db.query<{ prev: string | null }, [string, string]>("SELECT prev FROM path_node WHERE user = ? AND key = ?").get(this.id, t.node)?.prev ?? null;
+      this.startOf(job.startOf);
+      const out: { key: string; node: string | null }[] = [{ key: `${t.node}\u0000^`, node: t.node }];
+      if (prev !== null) out.push({ key: prev, node: prev });
+      else {
+        const rev = this.chatOrThrow(t.chat).revision;
+        if (rev !== null) out.push({ key: `~${rev}`, node: null });
+      }
+      return out;
+    }
+    if ("head" in job) {
+      const row = this.chatRead(job.head);
+      this.withOwner(job.head, job.node, row.revision, job.jobs);
+      const out: { key: string; node: string | null }[] = [{ key: `${job.node ?? "~"}\u0000@${job.head}${job.jobs ? "+jobs" : ""}`, node: null }];
+      if (job.node !== null) out.push({ key: job.node, node: job.node });
+      else if (row.revision !== null) out.push({ key: `~${row.revision}`, node: null });
+      return out;
     }
     const before = job.nodes.at(-2)?.[0] ?? null;
     const stored = before !== null && this.db.query<{ key: string }, [string, string]>("SELECT key FROM path_node WHERE user = ? AND key = ?").get(this.id, before) !== null;
     if (stored) this.foldNode(before);
     this.foldPath(job.end, job.turn, () => job.nodes);
-    return stored ? [before, job.end] : [job.end];
+    return stored ? [{ key: before, node: before }, { key: job.end, node: job.end }] : [{ key: job.end, node: job.end }];
   }
 
   /** The state the chat a turn was made in starts from (`initial`). */

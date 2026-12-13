@@ -1,13 +1,12 @@
-// A long fold, handed to a worker thread (plan §4.1 l.199: "so one turn never stalls another"). Wherever the application gives the store
-// a thread (`StoreAway`: RPE's own store), a fold over more changes than `store.workerFoldAt` is refused on RPE's thread inside work that
-// can be made again exactly once a thread has folded it (`barred`): a read of the store's (`Store.afar`, `Store.offThread`), a walk's
-// item (`inStretches`), the preparing pass's stretch, a queued write (rolled back whole), a page's GET until it commits a write
-// (`awayAgain`). There the store throws `FoldAway` naming the fold before it changes anything, a thread opens the database to read,
-// folds as the store does with the same packs and areas, and gives back the states it held and the snapshots it found worth storing,
-// which the store takes as its own (`Store.awayFor`); what threw is then made again and finds the state held. Where that does not serve
-// (the same fold refused again, the thread's fold failed), and in all other work, the fold runs in place as it always did, and the log
-// names what asked for it and how long it was, for a later pass to find. The store knows nothing of threads: the application gives it
-// a `StoreAway` that runs a job somewhere.
+// A long or cold fold, handed to a worker thread (plan §4.1 l.199: "so one turn never stalls another"). Wherever the application gives the store
+// a thread (`StoreAway`: RPE's own store), a fold over more changes than `store.workerFoldAt` (and any cold fold inside `Store.afar`) is refused
+// on RPE's thread inside work that can be made again exactly once a thread has folded it (`barred`, `Store.afar`, `Store.offThread`,
+// `inStretches`, the preparing pass's stretch, a queued write rolled back whole, a page's GET until it commits a write via `awayAgain`).
+// There the store throws `FoldAway` naming the fold before it changes anything, a thread opens the database to read, folds as the store does
+// with the same packs and areas, and gives back the states it held and the snapshots it found worth storing, which the store takes as its own
+// (`Store.awayFor`); what threw is then made again and finds the state held. Transient worker failures recover off-thread up to a bounded retry
+// count; persistent failure or repeated refusal surfaces `FoldAwayFailed` cleanly rather than running a costly fold on RPE's thread. The store
+// knows nothing of threads: the application gives it a `StoreAway` that runs a job somewhere.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SnapshotRows } from "./snapshot";
@@ -27,14 +26,34 @@ export interface StoreBrief {
   visitDepth: number | undefined;
 }
 
-/** A fold to run: the state at one stored node, or at the end of a path no node of which past `deepest` is stored (a question's, a swipe flipped). */
+/**
+ * A fold to run on a worker thread:
+ * - `node`: the state at one stored path node
+ * - `revision`: the initial state of one stored world revision
+ * - `startOf`: a turn's starting state (including placed job/owner changes)
+ * - `head`: a chat's head state with trailing owner (and optional pending job) changes
+ * - `end`/`nodes`: the state at the end of an unstored path (a question's, a swipe flipped, or inside an uncommitted write)
+ */
 export type FoldJob =
   | { user: string; node: string }
+  | { user: string; revision: string }
+  | { user: string; startOf: string }
+  | { user: string; head: string; node: string | null; jobs: boolean }
   | { user: string; end: string; turn: string; nodes: readonly (readonly [key: string, prev: string | null, turn: string, depth: number])[] };
 
-/** A state a thread held, to be held by the store: its key, the chat and mark it was folded under, and the newest change folded in. */
+/** Canonical key naming one `FoldJob` for coalescing and per-job refusal budgets. */
+export function foldJobKey(job: FoldJob): string {
+  if ("node" in job && !("head" in job)) return `node:${job.node}`;
+  if ("revision" in job) return `rev:${job.revision}`;
+  if ("startOf" in job) return `start:${job.startOf}`;
+  if ("head" in job) return `head:${job.head}:${job.node ?? "~"}:${job.jobs ? 1 : 0}`;
+  return `path:${job.end}`;
+}
+
+/** A state a thread held, to be held by the store: its key, its path node (when node-marked), the chat and mark it was folded under, and the newest change folded in. */
 export interface AwayFold {
   key: string;
+  node?: string | null;
   chat: string | null;
   mark: string | null;
   folded: Folded;
@@ -83,7 +102,7 @@ export class FoldAway extends Error {
   constructor(
     readonly job: FoldJob,
     /** The changes it would run over; null for a fold `afar` hands over for having no state held on its path. */
-    changes: number | null,
+    readonly changes: number | null,
     private readonly by: FoldsAway,
   ) {
     super(changes === null ? "A fold with no state held on its path was asked for where it runs on a worker thread." : `A fold over ${changes} changes was asked for on RPE's thread, which runs none that long; it runs on a worker thread for whoever waits for it.`);
@@ -98,6 +117,26 @@ export class FoldAway extends Error {
   }
 }
 
+/** Why an off-thread fold could not be served without falling back to RPE's main thread. */
+export type FoldAwayFailureReason = "worker_failed" | "repeated_refusal" | "unavailable";
+
+/**
+ * Thrown when a guarded read (`Store.afar`, `Store.offThread`, `awayAgain`, `inStretches`, `Preparer`) could not be served off-thread
+ * after bounded recovery (persistent worker failure, repeated refusal / stale writes / cache capacity exceeded, or no worker available).
+ * Distinct from `FoldAway` so outer `awayAgain` guards propagate it cleanly instead of replaying or falling back to RPE's main thread.
+ */
+export class FoldAwayFailed extends Error {
+  constructor(
+    readonly reason: FoldAwayFailureReason,
+    readonly job: FoldJob,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "FoldAwayFailed";
+  }
+}
+
 /** The calls a stack names, innermost first, by name: what asked for a fold, which a bundled build keeps where it keeps no file of its own for each. */
 export function askersOf(stack: string | undefined): string {
   return (stack ?? "")
@@ -107,29 +146,23 @@ export function askersOf(stack: string | undefined): string {
     .join(" ← ");
 }
 
-/** How many times running one asker may be refused the same fold, its thread's fold not serving it, before it gives up (`AwayAsked`). */
-const AWAY_REPEATS = 2;
-
-/** How many folds one asker may have run on a thread before it gives up, whatever they were (`AwayAsked`). */
-const AWAY_MOST = 512;
+/** How many times one asker may be refused the same fold key before it surfaces `FoldAwayFailed` (`AwayAsked`). */
+const AWAY_REPEATS = 3;
 
 /**
- * One asker's refused folds (`Store.afar`, `Store.offThread`, a walk): it asks again while each refusal names another fold (a walk goes
- * on from where it was refused, the states before held), and gives up once the same fold is refused `AWAY_REPEATS` times running (what
- * the thread held did not serve it) or `AWAY_MOST` were run.
+ * One asker's refused folds (`awayAgain`, `inStretches`, `Preparer`): distinct nodes along a long walk keep offloading without hitting a
+ * flat total ceiling, while an oscillating or unservable node (`A -> B -> A -> B` or continuous concurrent invalidation) stops after
+ * `AWAY_REPEATS` attempts per key.
  */
 export class AwayAsked {
-  private last = "";
-  private same = 0;
-  private all = 0;
+  private readonly seen = new Map<string, number>();
 
   /** Whether to have `job` run on a thread and ask again. */
   again(job: FoldJob): boolean {
-    const key = "node" in job ? job.node : job.end;
-    this.same = key === this.last ? this.same + 1 : 0;
-    this.last = key;
-    this.all++;
-    return this.same < AWAY_REPEATS && this.all <= AWAY_MOST;
+    const key = foldJobKey(job);
+    const tries = (this.seen.get(key) ?? 0) + 1;
+    this.seen.set(key, tries);
+    return tries <= AWAY_REPEATS;
   }
 }
 
@@ -187,9 +220,10 @@ export function unasked<T>(work: () => T): T {
 }
 
 /**
- * Runs `work` (a page's GET) with the bar on until it queues a write or returns: a fold it is refused runs on a thread, and the work is
- * made again, for as long as each refusal names another fold (`AwayAsked`); then, or where the thread's fold failed, it is made once
- * more with the bar off, its folds in place.
+ * Runs `work` (a page's GET) with the bar on until it queues a write or returns: a fold it is refused runs on a thread (with bounded
+ * transient-failure recovery inside `Store.awayFor`), and the work is made again, for as long as each refusal stays within per-key
+ * budgets (`AwayAsked`). Persistent worker failure or repeated refusal surfaces `FoldAwayFailed` cleanly without falling back to a costly
+ * main-thread fold.
  */
 export async function awayAgain<T>(work: () => Promise<T>): Promise<T> {
   const asked = new AwayAsked();
@@ -198,16 +232,15 @@ export async function awayAgain<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await asking.run(at, work);
     } catch (error) {
-      const away = error instanceof FoldAway && asked.again(error.job) ? error.away() : null;
+      if (!(error instanceof FoldAway)) throw error;
+      if (!asked.again(error.job)) {
+        throw new FoldAwayFailed("repeated_refusal", error.job, `An off-thread fold for ${foldJobKey(error.job)} was refused repeatedly without serving the request.`, { cause: error });
+      }
+      const away = error.away();
       if (away === null) {
-        if (error instanceof FoldAway) return await inPlace(work);
-        throw error;
+        throw new FoldAwayFailed("unavailable", error.job, `No worker thread was available to fold ${foldJobKey(error.job)}.`, { cause: error });
       }
-      try {
-        await away;
-      } catch {
-        return await inPlace(work);
-      }
+      await away;
     } finally {
       // What it started and did not wait for goes on with the bar off: a refusal there would reach no one to make it again.
       at.bar = false;

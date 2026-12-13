@@ -2,16 +2,20 @@
 // it is answered from a thread's fold, inside a write the write is rolled back, the fold made on a thread, and the write made again
 // once, landing as if it had found the state held; asked for anywhere else it runs in place, as before the bar, and the log says so.
 
+import { Database } from "bun:sqlite";
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WriteQueue } from "../../src/app/database";
-import { barred, FoldAway, type FoldJob, type StoreBrief } from "../../src/store/away";
+import { awayAgain, barred, FoldAway, FoldAwayFailed, type FoldJob, type StoreBrief } from "../../src/store/away";
 import { foldAway } from "../../src/store/away-thread";
-import { STORE_DEFAULTS } from "../../src/store/store";
+import { inStretches } from "../../src/store/prepare";
+import { migrateStore } from "../../src/store/schema";
+import { openStore, STORE_DEFAULTS } from "../../src/store/store";
+import { StoreInputError } from "../../src/store/types";
 import { STORY_STORE_AREA } from "../../src/story";
-import { engine, goTo, play, POV, shown, testStore, tick } from "./fixtures";
+import { engine, goTo, make, play, POV, registry, shown, testStore, tick, USER } from "./fixtures";
 
 const folder = mkdtempSync(join(tmpdir(), "rpe-away-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -295,5 +299,611 @@ test("cost-based cache snapshotting persists costly settled mid-interval folds, 
     expect(secondAway.folds.length).toBeGreaterThan(0);
   } finally {
     store.close();
+  }
+});
+
+test("afar offloads cold and long startOf (including open turn, first turn, and placed changes), stateAt (open turn), headState (empty chat and trailing owner changes), and afterHead", async () => {
+  const file = join(folder, "cold-and-long-paths.db");
+  const jobs: FoldJob[] = [];
+  const away = {
+    path: file,
+    run: async (brief: StoreBrief, job: FoldJob) => {
+      jobs.push(job);
+      return foldAway({ brief, job }, [STORY_STORE_AREA]);
+    },
+  };
+  const said: string[] = [];
+  let now = 100;
+  const { store, s, world, revision } = testStore({
+    db: file,
+    away,
+    workerFoldAt: 3,
+    snapshotEvery: 1000,
+    turnStatesKept: 0,
+    now: () => (now += 10),
+    log: (message) => said.push(message),
+  });
+  try {
+    s.putWorld(revision, world);
+    s.createChat({ id: "c", revision });
+
+    // 1. Cold `headState` on an empty chat offloads the world revision initial state.
+    store.dropCaches();
+    jobs.length = 0;
+    const emptyHead = await store.afar(() => s.headState("c"));
+    expect(emptyHead.node).toBeNull();
+    expect(jobs.some((j) => "revision" in j && j.revision === revision)).toBe(true);
+
+    // 2. Cold `startOf` on a first turn (open, prev === null) offloads the world revision.
+    const t1 = s.beginTurn({ chat: "c", kind: "normal" });
+    s.addChanges(t1.id, engine(tick(10), goTo(POV, "cellar")));
+    store.dropCaches();
+    jobs.length = 0;
+    const t1Start = await store.afar(() => s.startOf(t1.id));
+    expect(t1Start.state.world.clock).toBe(emptyHead.state.world.clock);
+    expect(jobs.some((j) => "revision" in j && j.revision === revision)).toBe(true);
+    s.tieTurn(t1.id, { message: "m1", hash: "h1", date: 1 });
+
+    // 3. Play a second settled turn, add an open turn after it with staged changes, and verify both `startOf(open)` and `stateAt(open)` hit the worker cleanly.
+    const t2 = play(s, "c", "m2", "Wait in cellar.", 2, engine(tick(20), make("lantern", "Lantern", POV)));
+    const open = s.beginTurn({ chat: "c", kind: "normal" });
+    s.addChanges(open.id, engine(tick(5), tick(5), tick(5), tick(5)));
+
+    store.dropCaches();
+    jobs.length = 0;
+    const openPair = await store.afar(() => ({
+      start: s.startOf(open.id).state.world.clock,
+      end: s.stateAt(open.id).state.world.clock,
+      parent: s.startOf(t2.id).state.world.clock,
+    }));
+    expect(openPair.parent).toBe(emptyHead.state.world.clock + 10);
+    expect(openPair.start).toBe(emptyHead.state.world.clock + 30);
+    expect(openPair.end).toBe(emptyHead.state.world.clock + 50);
+    expect(jobs.some((j) => "node" in j && !("head" in j) && j.node === t2.node)).toBe(true);
+    expect(jobs.some((j) => "node" in j && !("head" in j) && j.node === open.node)).toBe(true);
+    expect(jobs.some((j) => "node" in j && !("head" in j) && j.node === t1.node)).toBe(true);
+
+    // 4. `startOf(open)` with > `workerFoldAt` owner changes placed before the open turn hits a `startOf` worker job and serves retry.
+    s.dropTurn(open.id);
+    for (let i = 0; i < 4; i++) s.addOwnerChanges("c", engine(tick(3)));
+    const openAfterOwner = s.beginTurn({ chat: "c", kind: "normal" });
+    s.addChanges(openAfterOwner.id, engine(tick(7)));
+    said.length = 0;
+    store.dropCaches();
+    jobs.length = 0;
+    const startWithOwner = await store.afar(() => s.startOf(openAfterOwner.id));
+    expect(startWithOwner.state.world.clock).toBe(emptyHead.state.world.clock + 30 + 12);
+    expect(jobs.some((j) => "startOf" in j && j.startOf === openAfterOwner.id)).toBe(true);
+    // Warm retry serves from cache with zero additional worker jobs.
+    const jobsBeforeWarm = jobs.length;
+    expect((await store.afar(() => s.startOf(openAfterOwner.id))).state.world.clock).toBe(emptyHead.state.world.clock + 42);
+    expect(jobs.length).toBe(jobsBeforeWarm);
+
+    // 5. `headState` and `afterHead` with > `workerFoldAt` trailing owner changes hit `head` worker jobs and serve retry.
+    store.dropCaches();
+    jobs.length = 0;
+    const headRead = await store.afar(() => s.headState("c"));
+    expect(headRead.state.world.clock).toBe(emptyHead.state.world.clock + 42);
+    expect(jobs.some((j) => "head" in j && j.head === "c" && j.jobs === false)).toBe(true);
+
+    store.dropCaches();
+    jobs.length = 0;
+    const afterRead = await store.afar(() => s.afterHead("c"));
+    expect(afterRead.state.state.world.clock).toBe(emptyHead.state.world.clock + 42);
+    expect(jobs.some((j) => "head" in j && j.head === "c" && j.jobs === true)).toBe(true);
+
+    // 6. Late changes after a `base` snapshot exceeding `workerFoldAt` also offload in `offThread`.
+    const snapBase = structuredClone(s.stateAt(t2.id).state.world);
+    s.setBase(t2.id, snapBase);
+    s.addChanges(t2.id, engine(tick(1), tick(1), tick(1), tick(1)));
+    store.dropCaches();
+    jobs.length = 0;
+    const afterBaseLate = await store.offThread(() => s.stateAt(t2.id));
+    expect(afterBaseLate.state.world.clock).toBe(snapBase.clock + 4);
+    expect(jobs.some((j) => "node" in j && !("head" in j) && j.node === t2.node)).toBe(true);
+
+    expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
+
+test("transient worker failures recover off-thread without main-thread fallback; persistent failures surface FoldAwayFailed cleanly across afar, offThread, awayAgain, and inStretches", async () => {
+  const file = join(folder, "worker-failures.db");
+  let failRemaining = 0;
+  let attempts = 0;
+  let failWith: (() => Error) | null = null;
+  const away = {
+    path: file,
+    run: async (brief: StoreBrief, job: FoldJob) => {
+      attempts++;
+      if (failRemaining > 0) {
+        failRemaining--;
+        throw failWith ? failWith() : new Error("transient worker disconnect");
+      }
+      return foldAway({ brief, job }, [STORY_STORE_AREA]);
+    },
+  };
+  const said: string[] = [];
+  const { store, s, world, revision } = testStore({
+    db: file,
+    away,
+    workerFoldAt: 2,
+    snapshotEvery: 1000,
+    turnStatesKept: 0,
+    log: (message) => said.push(message),
+  });
+  try {
+    s.putWorld(revision, world);
+    s.createChat({ id: "c", revision });
+    const start = s.headState("c").state.world.clock;
+    const t1 = play(s, "c", "m1", "First.", 1, engine(tick(10), tick(5), goTo(POV, "cellar")));
+    const t2 = play(s, "c", "m2", "Second.", 2, engine(tick(10), tick(5), goTo(POV, "common_room")));
+
+    // 1. Transient failure (2 failures then success): `afar` recovers off-thread and returns exact result.
+    store.dropCaches();
+    attempts = 0;
+    failRemaining = 2;
+    failWith = null;
+    const recoveredAfar = await store.afar(() => s.stateAt(t2.id));
+    expect(recoveredAfar.state.world.clock).toBe(start + 30);
+    expect(attempts).toBe(3);
+
+    // 2. Transient failure (1 failure then success) under `offThread` and `awayAgain`.
+    store.dropCaches();
+    attempts = 0;
+    failRemaining = 1;
+    const recoveredOff = await store.offThread(() => s.stateAt(t2.id));
+    expect(recoveredOff.state.world.clock).toBe(start + 30);
+    expect(attempts).toBe(2);
+
+    store.dropCaches();
+    attempts = 0;
+    failRemaining = 1;
+    let routeRuns = 0;
+    const recoveredRoute = await awayAgain(async () => {
+      routeRuns++;
+      return s.stateAt(t2.id).state.world.clock;
+    });
+    expect(recoveredRoute).toBe(start + 30);
+    expect(attempts).toBe(2);
+    // `awayFor` recovered transiently off-thread so the route itself only ran once before recovery and once after!
+    expect(routeRuns).toBe(2);
+
+    // 3. Persistent worker failure: `afar` rejects with `FoldAwayFailed("worker_failed")` and NEVER runs a main-thread fallback.
+    store.dropCaches();
+    attempts = 0;
+    failRemaining = 99;
+    failWith = () => new Error("worker permanently broken");
+    let afarError: unknown;
+    try {
+      await store.afar(() => s.stateAt(t2.id));
+    } catch (error) {
+      afarError = error;
+    }
+    expect(afarError).toBeInstanceOf(FoldAwayFailed);
+    expect((afarError as FoldAwayFailed).reason).toBe("worker_failed");
+    expect((afarError as FoldAwayFailed).cause).toBeInstanceOf(Error);
+    expect(attempts).toBe(3);
+
+    // 4. Persistent failure inside `afar` nested inside `awayAgain`: `awayAgain` does NOT replay the route or fall back to main thread!
+    store.dropCaches();
+    attempts = 0;
+    failRemaining = 99;
+    let nestedRouteRuns = 0;
+    let nestedError: unknown;
+    try {
+      await awayAgain(async () => {
+        nestedRouteRuns++;
+        return await store.afar(() => s.stateAt(t2.id));
+      });
+    } catch (error) {
+      nestedError = error;
+    }
+    expect(nestedError).toBeInstanceOf(FoldAwayFailed);
+    expect(nestedRouteRuns).toBe(1);
+
+    // 5. Persistent failure under `offThread`, `awayAgain`, and `inStretches`: all surface `FoldAwayFailed("worker_failed")` cleanly.
+    store.dropCaches();
+    attempts = 0;
+    failRemaining = 99;
+    await expect(store.offThread(() => s.stateAt(t2.id))).rejects.toBeInstanceOf(FoldAwayFailed);
+    expect(attempts).toBe(3);
+
+    store.dropCaches();
+    attempts = 0;
+    failRemaining = 99;
+    await expect(awayAgain(async () => s.stateAt(t2.id))).rejects.toBeInstanceOf(FoldAwayFailed);
+    expect(attempts).toBe(3);
+
+    store.dropCaches();
+    attempts = 0;
+    failRemaining = 99;
+    await expect(inStretches([t1.id, t2.id], (id) => s.stateAt(id))).rejects.toBeInstanceOf(FoldAwayFailed);
+    expect(attempts).toBe(3);
+
+    // 6. Deterministic `StoreInputError` from worker is NOT retried and propagates directly (not masked).
+    store.dropCaches();
+    attempts = 0;
+    failRemaining = 99;
+    failWith = () => new StoreInputError("the world revision missing is not available");
+    await expect(store.afar(() => s.stateAt(t2.id))).rejects.toBeInstanceOf(StoreInputError);
+    expect(attempts).toBe(1);
+
+    // 7. Subsequent healthy request succeeds after prior rejections (`lastAway` queue was not poisoned).
+    store.dropCaches();
+    attempts = 0;
+    failRemaining = 0;
+    failWith = null;
+    expect((await store.afar(() => s.stateAt(t2.id))).state.world.clock).toBe(start + 30);
+    expect(attempts).toBe(1);
+
+    expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
+
+test("stale marks, concurrent requests, cache-too-small overlay, and repeated refusal never return stale state or fall back to main thread", async () => {
+  const file = join(folder, "concurrency-and-refusal.db");
+  let onAway: ((job: FoldJob) => void) | null = null;
+  let returnEmpty = false;
+  let failOnce = false;
+  let workerCalls = 0;
+  const away = {
+    path: file,
+    run: async (brief: StoreBrief, job: FoldJob) => {
+      workerCalls++;
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("transient glitch");
+      }
+      const done = foldAway({ brief, job }, [STORY_STORE_AREA]);
+      onAway?.(job);
+      if (returnEmpty) return { folds: [], held: [], failures: [], logs: [] };
+      return done;
+    },
+  };
+  const said: string[] = [];
+  let now = 500;
+  const { store, s, world, revision } = testStore({
+    db: file,
+    away,
+    workerFoldAt: 2,
+    statesPerChat: 1,
+    chatsHeld: 1,
+    snapshotEvery: 1000,
+    turnStatesKept: 0,
+    now: () => (now += 10),
+    log: (message) => said.push(message),
+  });
+  try {
+    s.putWorld(revision, world);
+    s.createChat({ id: "c1", revision });
+    s.createChat({ id: "c2", revision });
+    const startClock = s.headState("c1").state.world.clock;
+    const c1Turns: string[] = [];
+    for (let i = 1; i <= 12; i++) {
+      c1Turns.push(play(s, "c1", `m1-${i}`, `C1 turn ${i}.`, i, engine(tick(10), tick(5), goTo(POV, i % 2 === 0 ? "cellar" : "common_room"))).id);
+    }
+    const c2Turn = play(s, "c2", "m2-1", "C2 turn 1.", 1, engine(tick(7), tick(7), tick(7))).id;
+
+    // 1. Small cache (`statesPerChat = 1`): multi-node read (`startOf` + `stateAt`) succeeds via bounded per-call overlay, and no pin leaks after completion.
+    const tip = c1Turns.at(-1)!;
+    store.dropCaches();
+    workerCalls = 0;
+    const span = await store.afar(() => ({
+      from: s.startOf(tip).state.world.clock,
+      to: s.stateAt(tip).state.world.clock,
+    }));
+    expect(span.to - span.from).toBe(15);
+    expect(workerCalls).toBe(2);
+    // Shared cache still obeys `statesPerChat: 1` after `afar` returns (the earlier `prev` node was evicted from `folds` and overlay was cleared).
+    expect(() => barred(() => s.startOf(tip))).toThrow(FoldAway);
+
+    // 2. Concurrent requests for the SAME node coalesce onto one worker job; with a transient failure, they coalesce on both attempts and all succeed.
+    store.dropCaches();
+    workerCalls = 0;
+    failOnce = true;
+    const sameResults = await Promise.all(Array.from({ length: 4 }, () => store.afar(() => s.stateAt(tip).state.world.clock)));
+    expect(sameResults).toEqual([startClock + 180, startClock + 180, startClock + 180, startClock + 180]);
+    expect(workerCalls).toBe(2);
+
+    // 3. Concurrent requests across DIFFERENT chats under `chatsHeld = 1, statesPerChat = 1` do not evict each other into failure.
+    store.dropCaches();
+    workerCalls = 0;
+    const [r1, r2] = await Promise.all([
+      store.afar(() => ({ a: s.startOf(tip).state.world.clock, b: s.stateAt(tip).state.world.clock })),
+      store.afar(() => s.stateAt(c2Turn).state.world.clock),
+    ]);
+    expect(r1.b - r1.a).toBe(15);
+    expect(r2).toBe(startClock + 21);
+
+    // 4. Open turn concurrent write: stale worker fold of open turn is rejected and retried; untouched parent (`startOf`) is accepted on first try.
+    const open = s.beginTurn({ chat: "c1", kind: "normal" });
+    s.addChanges(open.id, engine(tick(2), tick(2), tick(2)));
+    store.dropCaches();
+    workerCalls = 0;
+    let mutatedOnce = false;
+    onAway = () => {
+      if (!mutatedOnce) {
+        mutatedOnce = true;
+        s.addChanges(open.id, engine(tick(100)));
+      }
+    };
+    const openStart = await store.afar(() => s.startOf(open.id).state.world.clock);
+    // Parent node was untouched by `addChanges(open.id)` -> accepted on first try!
+    expect(openStart).toBe(startClock + 180);
+    expect(workerCalls).toBe(1);
+
+    // 4a. Concurrent `addChanges` on open turn while worker folds `open.node`: stale worker fold does NOT overwrite `addChanges`'s fresh cached state!
+    store.dropCaches();
+    workerCalls = 0;
+    mutatedOnce = false;
+    onAway = () => {
+      if (!mutatedOnce) {
+        mutatedOnce = true;
+        s.addChanges(open.id, engine(tick(40)));
+      }
+    };
+    const openEnd = await store.afar(() => s.stateAt(open.id).state.world.clock);
+    expect(openEnd).toBe(startClock + 180 + 6 + 100 + 40);
+    expect(workerCalls).toBe(1);
+
+    // 4b. Concurrent `addChanges` + cache eviction while worker folds `open.node`: stale worker fold is rejected and a second worker fold runs for the fresh state!
+    store.dropCaches();
+    workerCalls = 0;
+    mutatedOnce = false;
+    onAway = () => {
+      if (!mutatedOnce) {
+        mutatedOnce = true;
+        s.addChanges(open.id, engine(tick(25)));
+        store.dropCaches();
+      }
+    };
+    const openEndAfterDrop = await store.afar(() => s.stateAt(open.id).state.world.clock);
+    expect(openEndAfterDrop).toBe(startClock + 180 + 6 + 100 + 40 + 25);
+    expect(workerCalls).toBe(2);
+    s.dropTurn(open.id);
+
+    // 5. Continuous concurrent writes invalidating `tip` on every worker fold (mutating an earlier turn `c1Turns[0]` invalidates `tip` without caching `tip`):
+    // stops after bounded retries with `FoldAwayFailed("repeated_refusal")` and never returns stale state or falls back to main thread.
+    store.dropCaches();
+    workerCalls = 0;
+    onAway = () => {
+      s.addChanges(c1Turns[0]!, engine(tick(1)));
+    };
+    let staleErr: unknown;
+    try {
+      await store.afar(() => s.stateAt(tip));
+    } catch (error) {
+      staleErr = error;
+    }
+    onAway = null;
+    expect(staleErr).toBeInstanceOf(FoldAwayFailed);
+    expect((staleErr as FoldAwayFailed).reason).toBe("repeated_refusal");
+    expect(workerCalls).toBe(3);
+
+    // 6. Concurrent owner change during `head` worker job: stale chat-marked fold is rejected and retry reflects the new owner change.
+    for (let i = 0; i < 4; i++) s.addOwnerChanges("c1", engine(tick(2)));
+    store.dropCaches();
+    workerCalls = 0;
+    let ownerMutated = false;
+    onAway = (job) => {
+      if ("head" in job && !ownerMutated) {
+        ownerMutated = true;
+        // Unguarded direct write simulating another writer landing while the worker folded `head`.
+        s.addOwnerChanges("c1", engine(tick(50)));
+        said.length = 0;
+      }
+    };
+    const freshHead = await store.afar(() => s.headState("c1").state.world.clock);
+    onAway = null;
+    expect(ownerMutated).toBe(true);
+    expect(freshHead).toBe(startClock + 180 + 3 + 8 + 50);
+
+    // 7. Pathological cache-too-small (12 unmemoized distinct cold turns exceeding both `statesPerChat: 1` and bounded `OVERLAY_MAX: 8`):
+    // fails cleanly with `FoldAwayFailed("repeated_refusal")` rather than pinning unboundedly or falling back to main thread.
+    store.dropCaches();
+    workerCalls = 0;
+    let tooSmallErr: unknown;
+    try {
+      await store.afar(() => c1Turns.map((id) => s.stateAt(id).state.world.clock));
+    } catch (error) {
+      tooSmallErr = error;
+    }
+    expect(tooSmallErr).toBeInstanceOf(FoldAwayFailed);
+    expect((tooSmallErr as FoldAwayFailed).reason).toBe("repeated_refusal");
+
+    // 8. Worker returning empty folds repeatedly: fails cleanly with `FoldAwayFailed("repeated_refusal")`.
+    store.dropCaches();
+    workerCalls = 0;
+    returnEmpty = true;
+    await expect(store.afar(() => s.stateAt(tip))).rejects.toBeInstanceOf(FoldAwayFailed);
+    expect(workerCalls).toBe(3);
+
+    // 9. `awayAgain` catches oscillating `A -> B -> A -> B` refusals without falling back to `inPlace`.
+    store.dropCaches();
+    workerCalls = 0;
+    returnEmpty = false;
+    let oscErr: unknown;
+    try {
+      await awayAgain(async () => [s.stateAt(c1Turns[0]!).state.world.clock, s.stateAt(c1Turns[1]!).state.world.clock]);
+    } catch (error) {
+      oscErr = error;
+    }
+    expect(oscErr).toBeInstanceOf(FoldAwayFailed);
+    expect((oscErr as FoldAwayFailed).reason).toBe("repeated_refusal");
+    expect(workerCalls).toBeLessThanOrEqual(6);
+
+    // 10. `inStretches` resets its refusal budget as items advance: legitimately re-reading an evicted node > 3 times across distinct items succeeds,
+    // while a single item oscillating between 2 uncached nodes under `statesPerChat: 1` fails fast with `FoldAwayFailed("repeated_refusal")`.
+    store.dropCaches();
+    workerCalls = 0;
+    const alternating = [tip, c2Turn, tip, c2Turn, tip, c2Turn, tip, c2Turn, tip];
+    const stretchClocks = await inStretches(alternating, (id) => s.stateAt(id).state.world.clock);
+    expect(stretchClocks).toHaveLength(alternating.length);
+    expect(stretchClocks[0]).toBe(startClock + 180 + 3);
+    expect(stretchClocks[1]).toBe(startClock + 21);
+    expect(stretchClocks.at(-1)).toBe(startClock + 180 + 3);
+    expect(workerCalls).toBe(alternating.length);
+
+    store.dropCaches();
+    workerCalls = 0;
+    let stuckItemErr: unknown;
+    try {
+      await inStretches([0], () => [s.stateAt(c1Turns[0]!).state.world.clock, s.stateAt(c1Turns[1]!).state.world.clock]);
+    } catch (error) {
+      stuckItemErr = error;
+    }
+    expect(stuckItemErr).toBeInstanceOf(FoldAwayFailed);
+    expect((stuckItemErr as FoldAwayFailed).reason).toBe("repeated_refusal");
+    expect(workerCalls).toBeLessThanOrEqual(6);
+
+    expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
+
+test("no-worker behavior, async-in-guard refusal, non-masking caller errors, and bounded snapshot/flushed/worker retention", async () => {
+  // 1. No-worker store preserves synchronous behavior and rejects async closures inside guard.
+  const noWorker = testStore({ snapshotEvery: 2, turnStatesKept: 0 });
+  try {
+    noWorker.s.createChat({ id: "c", revision: noWorker.revision });
+    const t1 = play(noWorker.s, "c", "m1", "One.", 1, engine(tick(10)));
+    const t2 = play(noWorker.s, "c", "m2", "Two.", 2, engine(tick(15)));
+    expect((await noWorker.store.afar(() => noWorker.s.stateAt(t2.id))).state.world.clock).toBe(noWorker.s.startOf(t1.id).state.world.clock + 25);
+    expect((await noWorker.store.offThread(() => noWorker.s.headState("c"))).state.world.clock).toBe(noWorker.s.startOf(t1.id).state.world.clock + 25);
+    await expect(noWorker.store.afar((async () => noWorker.s.headState("c")) as unknown as () => unknown)).rejects.toBeInstanceOf(StoreInputError);
+    await expect(noWorker.store.offThread((async () => noWorker.s.headState("c")) as unknown as () => unknown)).rejects.toBeInstanceOf(StoreInputError);
+    await expect(
+      noWorker.store.afar(() => {
+        throw new Error("caller domain boom");
+      }),
+    ).rejects.toThrow("caller domain boom");
+
+    // 2. Snapshot flush buffers release after commit without losing snapshots on rollback.
+    noWorker.store.dropCaches();
+    noWorker.s.dropSnapshots("c");
+    noWorker.s.stateAt(t2.id); // Holds periodic snapshot at depth 2 in memory.
+    expect(noWorker.store.takeHeld(noWorker.s.id).length).toBe(1);
+    // Re-hold and roll back a transaction that flushes it: snapshot must be restored to `held`, never silently lost!
+    noWorker.s.stateAt(t2.id);
+    noWorker.store.dropCaches();
+    noWorker.s.stateAt(t2.id);
+    expect(() =>
+      noWorker.store.db.transaction(() => {
+        noWorker.s.storeHeld();
+        throw new Error("rollback flush");
+      })(),
+    ).toThrow("rollback flush");
+    await Bun.sleep(5);
+    expect(noWorker.store.takeHeld(noWorker.s.id).length).toBe(1);
+    // Now commit `storeHeld`: snapshot lands in SQLite and `flushed` buffers release on the next microtask.
+    noWorker.s.storeHeld();
+    await Bun.sleep(5);
+    const persisted = noWorker.store.db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM snapshot WHERE user = ? AND kind = 'cache'").get(noWorker.s.id)?.n;
+    expect(persisted).toBe(1);
+    expect(noWorker.store.takeHeld(noWorker.s.id).length).toBe(0);
+  } finally {
+    noWorker.store.close();
+  }
+
+  // 3. `snapshotsHeld: 0` holds nothing and never triggers `heldWaiting`.
+  let waits = 0;
+  const zeroHeld = testStore({ snapshotEvery: 2, snapshotsHeld: 0, heldWaiting: () => waits++ });
+  try {
+    zeroHeld.s.createChat({ id: "c", revision: zeroHeld.revision });
+    play(zeroHeld.s, "c", "m1", "One.", 1, engine(tick(5)));
+    const t2 = play(zeroHeld.s, "c", "m2", "Two.", 2, engine(tick(5)));
+    zeroHeld.store.dropCaches();
+    zeroHeld.s.dropSnapshots("c");
+    zeroHeld.s.stateAt(t2.id);
+    expect(zeroHeld.store.takeHeld(zeroHeld.s.id)).toEqual([]);
+    expect(waits).toBe(0);
+  } finally {
+    zeroHeld.store.close();
+  }
+
+  // 4. `foldAway` on the worker cleans up read transaction, caches, and idle timer even when a job throws.
+  const file = join(folder, "worker-error-cleanup.db");
+  const ts = testStore({ db: file });
+  try {
+    ts.s.putWorld(ts.revision, ts.world);
+    ts.s.createChat({ id: "c", revision: ts.revision });
+    const t1 = play(ts.s, "c", "m1", "One.", 1, engine(tick(5)));
+    const brief: StoreBrief = { path: file, fingerprint: undefined, snapshotEvery: 25, statesPerChat: 24, snapshotsHeld: 32, kindChain: undefined, holderDepth: undefined, visitDepth: undefined };
+    expect(() => foldAway({ brief, job: { user: ts.s.id, node: "nonexistent-node" } }, [STORY_STORE_AREA], 20)).toThrow(StoreInputError);
+    // Next valid job on the same worker connection succeeds cleanly (no dangling SQLite transaction!).
+    const ok = foldAway({ brief, job: { user: ts.s.id, node: t1.node } }, [STORY_STORE_AREA], 20);
+    expect(ok.folds.length).toBe(1);
+    await Bun.sleep(50);
+  } finally {
+    ts.store.close();
+  }
+
+  // 5. Closing an externally owned `Database` BEFORE the post-flush release microtask fires (without calling `store.close()`) raises zero unhandled exceptions.
+  const externalDb = new Database(":memory:");
+  migrateStore(externalDb);
+  const extLogs: string[] = [];
+  const extStore = openStore({
+    db: externalDb,
+    registry: registry(),
+    worlds: () => undefined,
+    areas: [STORY_STORE_AREA],
+    snapshotEvery: 2,
+    turnStatesKept: 0,
+    log: (message) => extLogs.push(message),
+  });
+  const extUser = extStore.user(USER);
+  extUser.createChat({ id: "c" });
+  play(extUser, "c", "m1", "One.", 1, engine(tick(5)));
+  const extT2 = play(extUser, "c", "m2", "Two.", 2, engine(tick(5)));
+  extStore.dropCaches();
+  extUser.dropSnapshots("c");
+  extUser.stateAt(extT2.id); // Holds snapshot for flush.
+  const uncaught: unknown[] = [];
+  const onUncaught = (err: unknown) => uncaught.push(err);
+  process.on("uncaughtException", onUncaught);
+  process.on("unhandledRejection", onUncaught);
+  try {
+    extUser.storeHeld(); // Schedules `releaseFlushed` microtask.
+    externalDb.close(); // Close externally owned connection BEFORE microtask runs!
+    await Bun.sleep(10);
+    // Subsequent `dropCaches()` on already-closed external connection also succeeds cleanly.
+    extStore.dropCaches();
+    expect(uncaught).toEqual([]);
+    expect(extLogs).toEqual([]);
+  } finally {
+    process.off("uncaughtException", onUncaught);
+    process.off("unhandledRejection", onUncaught);
+  }
+
+  // 6. Consolidated rollback recovery in `flush()` enforces `snapshotsHeld` cap.
+  const capped = testStore({ snapshotEvery: 2, turnStatesKept: 0, snapshotsHeld: 1 });
+  try {
+    capped.s.createChat({ id: "c", revision: capped.revision });
+    play(capped.s, "c", "m1", "One.", 1, engine(tick(5)));
+    const ct2 = play(capped.s, "c", "m2", "Two.", 2, engine(tick(5)));
+    play(capped.s, "c", "m3", "Three.", 3, engine(tick(5)));
+    const ct4 = play(capped.s, "c", "m4", "Four.", 4, engine(tick(5)));
+    capped.store.dropCaches();
+    capped.s.dropSnapshots("c");
+    capped.s.stateAt(ct2.id); // Holds snapshot at depth 2.
+    expect(() =>
+      capped.store.db.transaction(() => {
+        capped.s.storeHeld(); // Flushes depth 2 -> `flushed` has depth 2.
+        throw new Error("rollback capped flush");
+      })(),
+    ).toThrow("rollback capped flush");
+    // Before microtask runs, fold depth 4 (holds depth 4 in `held`, size 1 == cap) and immediately flush synchronously:
+    // `reconcileFlushed` restores rolled-back depth 2 while respecting `snapshotsHeld = 1` cap.
+    capped.store.hold(capped.s.id, [[ct4.node, 0, { manifest: "{}", parts: [] }, "c", capped.store.nodeMark(capped.s.id, "c", ct4.node)]]);
+    capped.s.storeHeld();
+    await Bun.sleep(5);
+    expect(capped.store.takeHeld(capped.s.id).length).toBeLessThanOrEqual(1);
+  } finally {
+    capped.store.close();
   }
 });
