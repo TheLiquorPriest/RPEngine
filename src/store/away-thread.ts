@@ -9,6 +9,7 @@ import { ALL_PACKS } from "../packs/index";
 import type { AwayFailure, FoldDone, FoldJob, StoreBrief } from "./away";
 import type { StoreArea } from "./areas";
 import { openStore, type Store } from "./store";
+import { JoinedTurnError, StoreInputError } from "./types";
 import { storedWorlds } from "./worlds";
 
 interface Open {
@@ -87,6 +88,14 @@ export function foldAway(input: { brief: StoreBrief; job: FoldJob }, areas: read
   try {
     const taken = store.user(input.job.user).foldJob(input.job);
     return { folds: store.takeFolds(input.job.user, taken), held: store.takeHeld(input.job.user), failures: [...failures], logs: [...logs] };
+  } catch (error) {
+    if (error instanceof JoinedTurnError) {
+      return { folds: [], held: [], failures: [...failures], logs: [...logs], refused: { kind: "joined", turn: error.turn, joined: error.joined } };
+    }
+    if (error instanceof StoreInputError) {
+      return { folds: [], held: [], failures: [...failures], logs: [...logs], refused: { kind: "input", message: error.message } };
+    }
+    throw error;
   } finally {
     failures.length = 0;
     logs.length = 0;

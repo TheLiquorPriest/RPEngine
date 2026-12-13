@@ -901,8 +901,7 @@ export class Store {
 
   /** Whether an error from a worker fold is a deterministic input/state error that retrying will not fix. */
   private isDeterministicFoldError(error: unknown): boolean {
-    if (error instanceof StoreInputError || error instanceof JoinedTurnError) return true;
-    return error instanceof Error && (error.name === "StoreInputError" || error.name === "JoinedTurnError");
+    return error instanceof StoreInputError || error instanceof JoinedTurnError;
   }
 
   /** Runs `job` off-thread with bounded recovery retries on transient worker failures; surfaces `FoldAwayFailed` on persistent failure. */
@@ -1015,6 +1014,12 @@ export class Store {
       );
     }
     const done = await away.run({ path: away.path, ...this.forThreads }, job);
+    if (done.refused !== undefined) {
+      for (const said of done.logs) this.log?.(said.message, said.data);
+      for (const f of done.failures) this.handlerFailed({ op: f.op, error: new Error(f.message), user: f.user, ...(f.chat === undefined ? {} : { chat: f.chat }), turn: f.turn, change: f.change });
+      if (done.refused.kind === "joined") throw new JoinedTurnError(done.refused.turn, done.refused.joined);
+      throw new StoreInputError(done.refused.message);
+    }
     // What the thread folded came across as objects all new here: frozen a stretch at a time, so holding them (`keep`) walks none.
     await freezeInStretches(done.folds.map((f) => f.folded));
     const prefix = `${job.user}\u0000`;
@@ -1277,13 +1282,18 @@ export class Store {
     );
     const back = [...last].filter(([node]) => !there.has(node));
     if (back.length === 0 || this.snapshotsHeld === 0) return;
-    const into = this.held.get(user) ?? new Map<string, HeldRow>();
-    for (const [node, row] of back) if (!into.has(node)) into.set(node, row);
-    for (const oldest of into.keys()) {
-      if (into.size <= this.snapshotsHeld) break;
-      into.delete(oldest);
+    const existing = this.held.get(user);
+    const merged = new Map<string, HeldRow>();
+    // Older rolled-back rows sit ahead of newer held rows so trimming past `snapshotsHeld` evicts the oldest first.
+    for (const [node, row] of back) if (!existing?.has(node)) merged.set(node, row);
+    if (existing !== undefined) {
+      for (const [node, row] of existing) merged.set(node, row);
     }
-    if (into.size > 0) this.held.set(user, into);
+    for (const oldest of merged.keys()) {
+      if (merged.size <= this.snapshotsHeld) break;
+      merged.delete(oldest);
+    }
+    if (merged.size > 0) this.held.set(user, merged);
   }
 
   /**
@@ -3262,6 +3272,9 @@ export class UserStore {
    * `jobs`, the ended jobs' changes no turn there began after (what the next turn will start with, plan §10.9). Held for the chat.
    */
   private withOwner(chat: string, node: string | null, revision: string | null, jobs = false): Folded {
+    const mark = this.store.markOf(this.id, chat);
+    const hit = this.store.cached(`${this.cacheKey(node ?? "~")}\u0000@${chat}${jobs ? "+jobs" : ""}`, mark);
+    if (hit) return hit.folded;
     const base = node === null ? this.initial(revision) : this.foldNode(node).folded;
     const turn = jobs && node !== null ? (this.db.query<{ turn: string }, [string, string]>("SELECT turn FROM path_node WHERE user = ? AND key = ?").get(this.id, node)?.turn ?? null) : null;
     return this.laidOn(chat, node, turn, base, jobs, () => (node === null ? [] : this.chainRows(node)), () => ({ user: this.id, head: chat, node, jobs }));
@@ -3931,20 +3944,22 @@ export class UserStore {
       const t = this.turnToWrite(job.startOf);
       const prev = this.db.query<{ prev: string | null }, [string, string]>("SELECT prev FROM path_node WHERE user = ? AND key = ?").get(this.id, t.node)?.prev ?? null;
       this.startOf(job.startOf);
-      const out: { key: string; node: string | null }[] = [{ key: `${t.node}\u0000^`, node: t.node }];
+      const out: { key: string; node: string | null }[] = [];
       if (prev !== null) out.push({ key: prev, node: prev });
       else {
         const rev = this.chatOrThrow(t.chat).revision;
         if (rev !== null) out.push({ key: `~${rev}`, node: null });
       }
+      out.push({ key: `${t.node}\u0000^`, node: t.node });
       return out;
     }
     if ("head" in job) {
       const row = this.chatRead(job.head);
       this.withOwner(job.head, job.node, row.revision, job.jobs);
-      const out: { key: string; node: string | null }[] = [{ key: `${job.node ?? "~"}\u0000@${job.head}${job.jobs ? "+jobs" : ""}`, node: null }];
+      const out: { key: string; node: string | null }[] = [];
       if (job.node !== null) out.push({ key: job.node, node: job.node });
       else if (row.revision !== null) out.push({ key: `~${row.revision}`, node: null });
+      out.push({ key: `${job.node ?? "~"}\u0000@${job.head}${job.jobs ? "+jobs" : ""}`, node: null });
       return out;
     }
     const before = job.nodes.at(-2)?.[0] ?? null;

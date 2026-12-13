@@ -30,7 +30,8 @@ export function letGo(): Promise<void> {
  * `work` over each of `items` in order, letting the thread go every `STRETCH_MS` (`letGo`); `around` runs each stretch inside it (the
  * chat's lines a stretch is worded in, which hold only while synchronous work runs). Each item runs with the store's bar on (`barred`):
  * one whose fold is too long for RPE's thread (`FoldAway`) has it folded on a thread, and the walk goes on from that item, the states
- * before it held; where that did not serve, that item runs with its folds in place, as before the bar. What each item gave, in order.
+ * before it held; persistent worker failure or repeated refusal surfaces `FoldAwayFailed` cleanly without falling back to RPE's thread.
+ * What each item gave, in order.
  */
 export async function inStretches<I, T>(items: readonly I[], work: (item: I) => T, around: (stretch: () => void) => void = (stretch) => stretch()): Promise<T[]> {
   const out: T[] = [];

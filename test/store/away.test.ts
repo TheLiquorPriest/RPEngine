@@ -7,14 +7,18 @@ import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { lineLog, route, shape } from "../../src/app";
 import { WriteQueue } from "../../src/app/database";
+import { JOINED_STATUS } from "../../src/app/routes";
+import { Workers } from "../../src/app/workers/pool";
 import { awayAgain, barred, FoldAway, FoldAwayFailed, type FoldJob, type StoreBrief } from "../../src/store/away";
 import { foldAway } from "../../src/store/away-thread";
 import { inStretches } from "../../src/store/prepare";
 import { migrateStore } from "../../src/store/schema";
 import { openStore, STORE_DEFAULTS } from "../../src/store/store";
-import { StoreInputError } from "../../src/store/types";
+import { JoinedTurnError, StoreInputError } from "../../src/store/types";
 import { STORY_STORE_AREA } from "../../src/story";
+import { bearer, makeBed, makeKey } from "../app/helpers";
 import { engine, goTo, make, play, POV, registry, shown, testStore, tick, USER } from "./fixtures";
 
 const folder = mkdtempSync(join(tmpdir(), "rpe-away-"));
@@ -834,7 +838,9 @@ test("no-worker behavior, async-in-guard refusal, non-masking caller errors, and
     ts.s.createChat({ id: "c", revision: ts.revision });
     const t1 = play(ts.s, "c", "m1", "One.", 1, engine(tick(5)));
     const brief: StoreBrief = { path: file, fingerprint: undefined, snapshotEvery: 25, statesPerChat: 24, snapshotsHeld: 32, kindChain: undefined, holderDepth: undefined, visitDepth: undefined };
-    expect(() => foldAway({ brief, job: { user: ts.s.id, node: "nonexistent-node" } }, [STORY_STORE_AREA], 20)).toThrow(StoreInputError);
+    const refused = foldAway({ brief, job: { user: ts.s.id, node: "nonexistent-node" } }, [STORY_STORE_AREA], 20);
+    expect(refused.refused).toEqual({ kind: "input", message: "no path node nonexistent-node" });
+    expect(refused.folds).toEqual([]);
     // Next valid job on the same worker connection succeeds cleanly (no dangling SQLite transaction!).
     const ok = foldAway({ brief, job: { user: ts.s.id, node: t1.node } }, [STORY_STORE_AREA], 20);
     expect(ok.folds.length).toBe(1);
@@ -903,7 +909,341 @@ test("no-worker behavior, async-in-guard refusal, non-masking caller errors, and
     capped.s.storeHeld();
     await Bun.sleep(5);
     expect(capped.store.takeHeld(capped.s.id).length).toBeLessThanOrEqual(1);
+    // Newer held snapshot (`ct4.node`) survives cap ahead of older rolled-back (`ct2.node`) and is persisted.
+    const keptSnaps = capped.store.db.query<{ node: string }, [string]>("SELECT node FROM snapshot WHERE user = ? AND kind = 'cache'").all(capped.s.id).map((r) => r.node);
+    expect(keptSnaps).toEqual([ct4.node]);
   } finally {
     capped.store.close();
+  }
+});
+
+test("real Workers pool preserves deterministic StoreInputError and JoinedTurnError identity/fields across serialization without retries or replay", async () => {
+  const file = join(folder, "real-worker-errors.db");
+  const workers = new Workers({ threads: 1, name: "p412-errors", log: lineLog(() => {}) });
+  let workerCalls = 0;
+  let joinBeforeNextStartOf: (() => void) | null = null;
+  const away = {
+    path: file,
+    run: (brief: StoreBrief, job: FoldJob) => {
+      workerCalls++;
+      if ("startOf" in job && joinBeforeNextStartOf !== null) {
+        const trigger = joinBeforeNextStartOf;
+        joinBeforeNextStartOf = null;
+        trigger();
+      }
+      return workers.run("fold", { brief, job });
+    },
+  };
+  let now = 500;
+  const ts = testStore({ db: file, away, workerFoldAt: 2, snapshotEvery: 1000, turnStatesKept: 0, now: () => ++now });
+  try {
+    ts.s.putWorld(ts.revision, ts.world);
+    // 1. Missing world revision on a cold `headState` and cold `stateAt` through real `Workers`:
+    //    deterministic `StoreInputError` crosses structured clone with class and message intact, 1 worker attempt, zero retries.
+    ts.s.createChat({ id: "c-missing", revision: ts.revision });
+    const tm = play(ts.s, "c-missing", "mm1", "Turn before missing world.", 1, engine(tick(5), tick(5), tick(5)));
+    ts.s.createChat({ id: "c-missing-empty", revision: ts.revision });
+    ts.store.db.run("DELETE FROM world_part WHERE file = ?", [`rev/${ts.revision}.json`]);
+    ts.store.dropCaches();
+
+    workerCalls = 0;
+    let emptyRuns = 0;
+    const emptyErr = await ts.store
+      .afar(() => {
+        emptyRuns++;
+        return ts.s.headState("c-missing-empty");
+      })
+      .then(() => null, (e: unknown) => e);
+    expect(emptyErr).toBeInstanceOf(StoreInputError);
+    expect(emptyErr).not.toBeInstanceOf(FoldAwayFailed);
+    expect((emptyErr as StoreInputError).message).toContain(`the world revision ${ts.revision} is not available`);
+    expect(workerCalls).toBe(1);
+    expect(emptyRuns).toBe(1);
+
+    workerCalls = 0;
+    let nodeRuns = 0;
+    const nodeErr = await ts.store
+      .afar(() => {
+        nodeRuns++;
+        return ts.s.stateAt(tm.id);
+      })
+      .then(() => null, (e: unknown) => e);
+    expect(nodeErr).toBeInstanceOf(StoreInputError);
+    expect(nodeErr).not.toBeInstanceOf(FoldAwayFailed);
+    expect((nodeErr as StoreInputError).message).toContain(`the world revision ${ts.revision} is not available`);
+    expect(workerCalls).toBe(1);
+    expect(nodeRuns).toBe(1);
+
+    // 2. Concurrent `joinTurn` before a real worker executes `startOf` preserves `JoinedTurnError` identity and `.turn`/`.joined` fields.
+    ts.s.putWorld(ts.revision, ts.world);
+    ts.s.createChat({ id: "c-join", revision: ts.revision });
+    const t1 = play(ts.s, "c-join", "mj1", "First turn.", 1, engine(tick(5)));
+    ts.s.addChanges(t1.id, engine(tick(5), tick(5), tick(5)).map((c) => ({ ...c, job: "j-join" })));
+    ts.s.endJob("j-join");
+    const held = ts.s.beginTurn({ chat: "c-join", kind: "continue", target: null });
+    // Warm `t1.node` so `startOf(held.id)` immediately offloads `{ startOf: held.id }` to the real worker.
+    ts.s.stateAt(t1.id);
+
+    workerCalls = 0;
+    let startRuns = 0;
+    let sideEffects = 0;
+    joinBeforeNextStartOf = () => {
+      ts.s.joinTurn(held.id, t1.id);
+    };
+    const joinErr = await ts.store
+      .afar(() => {
+        startRuns++;
+        const out = ts.s.startOf(held.id);
+        sideEffects++;
+        return out;
+      })
+      .then(() => null, (e: unknown) => e);
+    expect(joinErr).toBeInstanceOf(JoinedTurnError);
+    expect(joinErr).toBeInstanceOf(StoreInputError);
+    expect(joinErr).not.toBeInstanceOf(FoldAwayFailed);
+    expect((joinErr as JoinedTurnError).turn).toBe(held.id);
+    expect((joinErr as JoinedTurnError).joined).toBe(t1.id);
+    expect(workerCalls).toBe(1);
+    expect(startRuns).toBe(1);
+    expect(sideEffects).toBe(0);
+
+    // 3. Persistent non-domain worker failure (unreadable DB path) still runs bounded retries and surfaces `FoldAwayFailed`.
+    const brokenAway = {
+      path: join(folder, "does-not-exist-dir", "missing.db"),
+      run: (brief: StoreBrief, job: FoldJob) => {
+        workerCalls++;
+        return workers.run("fold", { brief, job });
+      },
+    };
+    const brokenTs = testStore({ db: file, away: brokenAway, workerFoldAt: 2, snapshotEvery: 1000, turnStatesKept: 0 });
+    try {
+      workerCalls = 0;
+      const failErr = await brokenTs.store.afar(() => brokenTs.s.headState("c-join")).then(() => null, (e: unknown) => e);
+      expect(failErr).toBeInstanceOf(FoldAwayFailed);
+      expect((failErr as FoldAwayFailed).reason).toBe("worker_failed");
+      expect(workerCalls).toBe(3); // 1 initial + 2 bounded retries
+    } finally {
+      brokenTs.store.close();
+    }
+  } finally {
+    ts.store.close();
+    await workers.close();
+  }
+});
+
+test("real Workers pool with statesPerChat=1 hits mark-verified full head cache in withOwner before foldNode across awayAgain, inStretches, afar, jobs flag, and invalidation", async () => {
+  const file = join(folder, "real-worker-head-cache.db");
+  const workers = new Workers({ threads: 1, name: "p412-head", log: lineLog(() => {}) });
+  const jobsRun: FoldJob[] = [];
+  const away = {
+    path: file,
+    run: (brief: StoreBrief, job: FoldJob) => {
+      jobsRun.push(job);
+      return workers.run("fold", { brief, job });
+    },
+  };
+  let now = 1_000;
+  const ts = testStore({ db: file, away, statesPerChat: 1, workerFoldAt: 2, snapshotEvery: 1000, turnStatesKept: 0, now: () => ++now });
+  try {
+    ts.s.putWorld(ts.revision, ts.world);
+    ts.s.createChat({ id: "c", revision: ts.revision });
+    const start = ts.s.headState("c").state.world.clock;
+    // Turn adds 4 changes (+40), trailing owner changes add 3 (+30), ended pending job adds 3 (+300).
+    const t1 = play(ts.s, "c", "m1", "Turn one.", 1, engine(tick(10), tick(10), tick(10), tick(10)));
+    ts.s.addOwnerChanges("c", engine(tick(10), tick(10), tick(10)));
+    ts.s.addChanges(t1.id, engine(tick(100), tick(100), tick(100)).map((c) => ({ ...c, job: "j1" })));
+    ts.s.endJob("j1");
+
+    // 1. `awayAgain` at `statesPerChat=1`: succeeds without node<->head eviction ping-pong, and warm repeat makes 0 worker calls.
+    ts.store.dropCaches();
+    jobsRun.length = 0;
+    const head1 = await awayAgain(async () => ts.s.headState("c"));
+    expect(head1.state.world.clock).toBe(start + 70);
+    expect(jobsRun.some((j) => "head" in j && !j.jobs)).toBe(true);
+
+    jobsRun.length = 0;
+    const head1Warm = await awayAgain(async () => ts.s.headState("c"));
+    expect(head1Warm.state.world.clock).toBe(start + 70);
+    expect(jobsRun).toEqual([]);
+
+    // 2. `jobs` flag separation under the same chat mark: `afterHead` (`jobs: true`) does NOT hit the `jobs: false` head cache.
+    jobsRun.length = 0;
+    const after1 = await awayAgain(async () => ts.s.afterHead("c"));
+    expect(after1.state.state.world.clock).toBe(start + 370);
+    expect(jobsRun.some((j) => "head" in j && j.jobs)).toBe(true);
+
+    jobsRun.length = 0;
+    const after1Warm = await awayAgain(async () => ts.s.afterHead("c"));
+    expect(after1Warm.state.state.world.clock).toBe(start + 370);
+    expect(jobsRun).toEqual([]);
+
+    // 3. `inStretches` at `statesPerChat=1` reading both `headState` (`jobs: false`) and `afterHead` (`jobs: true`).
+    ts.store.dropCaches();
+    const stretchClocks = await inStretches([false, true], (withJobs) => (withJobs ? ts.s.afterHead("c").state.state.world.clock : ts.s.headState("c").state.world.clock));
+    expect(stretchClocks).toEqual([start + 70, start + 370]);
+
+    // 4. `Store.afar` at `statesPerChat=1`: cold read succeeds, warm second `afar` hits full head cache with 0 worker calls.
+    ts.store.dropCaches();
+    jobsRun.length = 0;
+    expect((await ts.store.afar(() => ts.s.headState("c"))).state.world.clock).toBe(start + 70);
+    expect(jobsRun.length).toBeGreaterThan(0);
+
+    jobsRun.length = 0;
+    expect((await ts.store.afar(() => ts.s.headState("c"))).state.world.clock).toBe(start + 70);
+    expect(jobsRun).toEqual([]);
+
+    // 5. Mark invalidation: new owner change invalidates `headState`, and new ended job invalidates `afterHead` without colliding with `headState`.
+    ts.s.addOwnerChanges("c", engine(tick(5)));
+    expect((await ts.store.afar(() => ts.s.headState("c"))).state.world.clock).toBe(start + 75);
+
+    ts.s.addChanges(t1.id, engine(tick(100)).map((c) => ({ ...c, job: "j2" })));
+    ts.s.endJob("j2");
+    expect((await ts.store.afar(() => ts.s.afterHead("c"))).state.state.world.clock).toBe(start + 475);
+    expect((await ts.store.afar(() => ts.s.headState("c"))).state.world.clock).toBe(start + 75);
+
+    // 6. Advancing `head` with a new turn invalidates the prior node's head cache cleanly.
+    play(ts.s, "c", "m2", "Turn two.", 2, engine(tick(10), tick(10), tick(10)));
+    expect((await ts.store.afar(() => ts.s.headState("c"))).state.world.clock).toBe(start + 505);
+  } finally {
+    ts.store.close();
+    await workers.close();
+  }
+});
+
+test("typed HTTP GET routes through real startServer and real Workers pool return 409 for worker-side JoinedTurnError without replay and 200 for statesPerChat=1 head/jobs reads", async () => {
+  const file = join(folder, "real-http-store.db");
+  const bed = await makeBed();
+  let ts: ReturnType<typeof testStore> | null = null;
+  try {
+    const app = await bed.open();
+    let now = 2_000;
+    let joinBeforeNextStartOf: (() => void) | null = null;
+    ts = testStore({
+      db: file,
+      statesPerChat: 1,
+      workerFoldAt: 2,
+      snapshotEvery: 1000,
+      turnStatesKept: 0,
+      now: () => ++now,
+      away: {
+        path: file,
+        run: (brief, job) => {
+          if ("startOf" in job && joinBeforeNextStartOf !== null) {
+            const trigger = joinBeforeNextStartOf;
+            joinBeforeNextStartOf = null;
+            trigger();
+          }
+          return app.workers.run("fold", { brief, job });
+        },
+      },
+    });
+    const { store, s: u, world, revision } = ts;
+    u.putWorld(revision, world);
+    u.createChat({ id: "c", revision });
+    const start = u.headState("c").state.world.clock;
+    const t1 = play(u, "c", "m1", "Turn one.", 1, engine(tick(10), tick(10), tick(10), tick(10)));
+    u.addOwnerChanges("c", engine(tick(10), tick(10), tick(10)));
+    u.addChanges(t1.id, engine(tick(100), tick(100), tick(100)).map((c) => ({ ...c, job: "j1" })));
+    u.endJob("j1");
+    const held = u.beginTurn({ chat: "c", kind: "continue", target: null });
+    const held2 = u.beginTurn({ chat: "c", kind: "continue", target: null });
+
+    let startHandlerRuns = 0;
+    let startSideEffects = 0;
+    let directStartRuns = 0;
+    let directSideEffects = 0;
+    app.routes.add("p412", [
+      route({
+        method: "GET",
+        path: "/api/v1/probe/p412/start/:turn",
+        access: "page",
+        group: "service",
+        does: "Reads a turn starting state off-thread via Store.afar.",
+        joined: true,
+        reply: shape.object({ clock: shape.whole() }),
+        handle: async ({ params }) => {
+          startHandlerRuns++;
+          const folded = await store.afar(() => u.startOf(params.turn ?? ""));
+          startSideEffects++;
+          return { clock: folded.state.world.clock };
+        },
+      }),
+      route({
+        method: "GET",
+        path: "/api/v1/probe/p412/start-direct/:turn",
+        access: "page",
+        group: "service",
+        does: "Reads a turn starting state directly under server GET awayAgain.",
+        joined: true,
+        reply: shape.object({ clock: shape.whole() }),
+        handle: ({ params }) => {
+          directStartRuns++;
+          const folded = u.startOf(params.turn ?? "");
+          directSideEffects++;
+          return { clock: folded.state.world.clock };
+        },
+      }),
+      route({
+        method: "GET",
+        path: "/api/v1/probe/p412/head/:chat",
+        access: "page",
+        group: "service",
+        does: "Reads a chat head state under the server GET awayAgain guard.",
+        query: { jobs: shape.optional(shape.yesNo()) },
+        reply: shape.object({ clock: shape.whole() }),
+        handle: ({ params, query }) => {
+          const chat = params.chat ?? "";
+          const clock = query.jobs === true ? u.afterHead(chat).state.state.world.clock : u.headState(chat).state.world.clock;
+          return { clock };
+        },
+      }),
+    ]);
+
+    const server = await app.start();
+    const page = bearer(await makeKey(app, "web"));
+
+    // 1. Concurrent `joinTurn` during real worker `startOf` yields typed HTTP 409 `{ joined: { turn, joined } }` with zero replay / zero side effects / zero 500 logs.
+    u.stateAt(t1.id);
+    joinBeforeNextStartOf = () => {
+      u.joinTurn(held.id, t1.id);
+    };
+    const joinedRes = await fetch(`${server.url}/api/v1/probe/p412/start/${held.id}`, { headers: page });
+    expect(joinedRes.status).toBe(JOINED_STATUS);
+    expect(joinedRes.headers.get("cache-control")).toBe("no-store");
+    expect(await joinedRes.json()).toEqual({ joined: { turn: held.id, joined: t1.id } });
+    expect(startHandlerRuns).toBe(1);
+    expect(startSideEffects).toBe(0);
+    expect(bed.logs.filter((line) => line.includes(" error "))).toEqual([]);
+
+    // 1b. Same worker-side `JoinedTurnError` under server `awayAgain` directly (no `Store.afar` wrapper) returns 409 without replay.
+    u.stateAt(t1.id);
+    joinBeforeNextStartOf = () => {
+      u.joinTurn(held2.id, t1.id);
+    };
+    const directJoinedRes = await fetch(`${server.url}/api/v1/probe/p412/start-direct/${held2.id}`, { headers: page });
+    expect(directJoinedRes.status).toBe(JOINED_STATUS);
+    expect(directJoinedRes.headers.get("cache-control")).toBe("no-store");
+    expect(await directJoinedRes.json()).toEqual({ joined: { turn: held2.id, joined: t1.id } });
+    expect(directStartRuns).toBe(1);
+    expect(directSideEffects).toBe(0);
+    expect(bed.logs.filter((line) => line.includes(" error "))).toEqual([]);
+
+    // 2. Typed HTTP GET routes exercising server `awayAgain` at `statesPerChat=1`, `jobs` flag separation, and invalidation.
+    store.dropCaches();
+    const headRes = await fetch(`${server.url}/api/v1/probe/p412/head/c`, { headers: page });
+    expect(headRes.status).toBe(200);
+    expect(await headRes.json()).toEqual({ clock: start + 70 });
+
+    const jobsRes = await fetch(`${server.url}/api/v1/probe/p412/head/c?jobs=true`, { headers: page });
+    expect(jobsRes.status).toBe(200);
+    expect(await jobsRes.json()).toEqual({ clock: start + 370 });
+
+    u.addOwnerChanges("c", engine(tick(5)));
+    const updatedRes = await fetch(`${server.url}/api/v1/probe/p412/head/c`, { headers: page });
+    expect(updatedRes.status).toBe(200);
+    expect(await updatedRes.json()).toEqual({ clock: start + 75 });
+  } finally {
+    ts?.store.close();
+    await bed.remove();
   }
 });
