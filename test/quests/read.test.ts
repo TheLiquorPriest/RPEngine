@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { JsonObject } from "rp-harness/contract";
 import { questSliceOf } from "../../src/quests";
 import { holdersOf } from "../../src/quests/holders";
@@ -123,5 +123,27 @@ describe("a quest the world defines, read by the Author", () => {
     expect(letter).toMatchObject({ status: "done" });
     const level = dataOf(await t.call("world_query", { at: "quests" }));
     expect((level.quests as { name: string; open: boolean }[]).find((q) => q.name === "The sealed letter")).toMatchObject({ open: false });
+  });
+
+  test("world_query on non-quest targets and world_search skip quest trail history walks", async () => {
+    const t = await rig();
+    await t.writes.run(() => t.s.addChanges(t.turn.id, engine({ type: "stage", track: "errand", from: "asked", to: "done", why: "Delivered." } as LedgerEvent)));
+    const ownSpy = spyOn(t.s, "ownChanges");
+    const placedSpy = spyOn(t.s, "placedAlong");
+    try {
+      await t.call("world_query", { at: "place:common_room" });
+      await t.call("world_query", { at: "world" });
+      const search = dataOf(await t.call("world_search", { words: "sealed letter", kind: "quest" }));
+      expect((search.hits as { name: string }[]).map((h) => h.name)).toEqual(["The sealed letter"]);
+      expect(ownSpy).not.toHaveBeenCalled();
+      expect(placedSpy).not.toHaveBeenCalled();
+
+      const quest = dataOf(await t.call("world_query", { at: "quest:errand" }));
+      expect(quest).toMatchObject({ status: "done", closed: { outcome: "met", why: "Delivered." } });
+      expect(ownSpy).toHaveBeenCalled();
+    } finally {
+      ownSpy.mockRestore();
+      placedSpy.mockRestore();
+    }
   });
 });

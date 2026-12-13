@@ -115,25 +115,35 @@ export function valueHistories(store: UserStore, env: Pick<FoldEnv, "registry" |
   // What stands placed before each turn, read for all of them at once; whether one took effect there is read from that turn's state
   // (`changesBefore` reads it so), only where it wrote what is asked.
   const placed = store.anyPlaced(chat) ? store.placedAlong(opened === null ? walked : [...walked, opened]) : null;
-  const tookEffect =
-    (t: string) =>
-    (c: ChangeRow): boolean => {
-      let m = missed.get(t);
+  const tookEffect = (t: string): ((c: ChangeRow) => boolean) => {
+    let m: Set<number> | undefined;
+    return (c: ChangeRow): boolean => {
       if (m === undefined) {
-        m = new Set(store.stateAt(t).notApplied.map((x) => x.change));
-        missed.set(t, m);
+        // Key this read's projection by `foldKey(t)` so a concurrent state or mark change invalidates it while keeping only
+        // the placed change ids that failed to apply at `t` (no folded states held across retries past `statesPerChat`).
+        // `placed.get(t)` is unfiltered by `asked` or `naming`, so this projection is complete across any track/value selection.
+        const key = store.foldKey(t);
+        m = missed.get(key);
+        if (m === undefined) {
+          const placedIds = new Set((placed?.get(t) ?? []).map((p) => p.id));
+          m = new Set(store.stateAt(t).notApplied.filter((x) => placedIds.has(x.change)).map((x) => x.change));
+          missed.set(key, m);
+        }
       }
       return !m.has(c.id);
     };
+  };
   const own = store.ownChanges(walked, naming);
   for (const [i, t] of walked.entries()) {
-    for (const c of placed?.get(t) ?? []) take(c, t, i + 1, tookEffect(t));
+    const effect = tookEffect(t);
+    for (const c of placed?.get(t) ?? []) take(c, t, i + 1, effect);
     // A job's write on a turn counts where it takes effect, among what is placed before a later turn.
     for (const c of own.get(t) ?? []) take(c, t, i + 1, recorded);
   }
   // A turn begun and not yet tied to its reply stands after the turn it follows: what was placed before it and its own changes count there.
   if (opened !== null) {
-    for (const c of placed?.get(opened) ?? []) take(c, opened, end + 1, tookEffect(opened));
+    const effect = tookEffect(opened);
+    for (const c of placed?.get(opened) ?? []) take(c, opened, end + 1, effect);
     for (const c of store.ownChanges([opened], naming).get(opened) ?? []) take(c, opened, end + 1, recorded);
   }
   // At the head, his own edits after the path's last turn.

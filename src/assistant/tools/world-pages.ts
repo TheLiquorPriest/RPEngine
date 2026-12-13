@@ -64,13 +64,13 @@ export const family: AssistantFamily = {
       required: ["ref", "part"],
       example: { ref: "entity:a-person-id", part: "a-field-name", limit: 20 },
       async run(args, call) {
-        return await reading(call, (user, chat) => {
+        return await reading(call, async (user, chat) => {
           const level = text(args.ref);
           const part = text(args.part);
           if (level === "" || part === "") return call.reply().line("history_needs_value").fail();
           const turn = text(args.turn);
           const cursor = text(args.cursor);
-          const page = plain(stateOps(call.deps.turns()).history(user, chat, { at: level, part, turn: turn === "" ? undefined : turn, limit: whole(args.limit), cursor: cursor === "" ? undefined : cursor }));
+          const page = plain(await stateOps(call.deps.turns()).history(user, chat, { at: level, part, turn: turn === "" ? undefined : turn, limit: whole(args.limit), cursor: cursor === "" ? undefined : cursor }));
           return seen(call, "history_read", page, args, chat, { level, part });
         });
       },
@@ -102,7 +102,7 @@ export const family: AssistantFamily = {
       required: [],
       example: {},
       async run(args, call) {
-        return await reading(call, (user, chat) => seen(call, "not_applied_read", plain(stateOps(call.deps.turns()).notApplied(user, chat)), args, chat));
+        return await reading(call, async (user, chat) => seen(call, "not_applied_read", plain(await stateOps(call.deps.turns()).notApplied(user, chat)), args, chat));
       },
     },
     {
