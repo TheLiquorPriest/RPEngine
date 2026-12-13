@@ -2,6 +2,24 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.4.08 (patch of "Drogo", alpha), 12 Dec 2026
+
+Carries RPH 1.2.2.4.17, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
+
+**Added**
+
+- **In-flight Author steering and resume-with-steer:** added inline **Steer the Author** controls in the Play drawer and Turn detail view alongside Live, and an optional steer instruction box inside **Resume as it stood** so a stopped or failed turn can be given course-correction directions as it resumes.
+
+**Changed**
+
+- **Reply-first priority, promised-room play, and post-reply record gating:** updated shipped guidance across the company so pre-reply work covers only what the prose directly stands on, non-spatial `campfire` tables and spoken `line` turns play directly in staged or promised places without pre-reply 2D floorplan build-outs, and bulk `@keeper` and `@clerk` sweeps and deliveries stay strictly after `reply_release`.
+
+**Mended**
+
+- **Owner steers waking parked `listen` waits:** urgent owner messages to `@author` (or any working standing session) now wake parked `listen` calls immediately even when `from` or `until` filters wait on busy lanes or helpers.
+- **Narrator `window:reply` drafts preserved over closing commentary:** when the narrator writes or edits a reply part through `window_write` on `reply` during `write_reply`, its closing summary message no longer overwrites the drafted prose.
+- **Bounded `file_find` glob walks, off-thread `Lore` and `Ledger` promise folds, and `Seat.laid` alignment:** bounded `file_find` glob traversal by time, entry count and abort signal, moved `Lore` world-state lookups and `Ledger` promise reads onto worker-thread folds, and aligned `rph.said` inbox formatting and empty `toolsAdded` system entries across compaction and stretches.
+
 ## 3.2.2.4.07 (patch of "Drogo", alpha), 12 Dec 2026
 
 Carries RPH 1.2.2.4.16, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).

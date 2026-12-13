@@ -2656,4 +2656,121 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     expect(readerStarts).toHaveLength(0);
     expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
   }), 30_000);
+
+  test("4.08 #15: urgent owner steer wakes parked author listen before busy director finishes, and narrator window_write(window: reply) prose survives closing commentary", () => runWithBed(async (bed) => {
+    const directorHold = gate();
+    const STEER_DIRECTIVE = "Keep the harbor lantern lit and move straight to the quay.";
+    const REAL_PROSE = "Rain glints across the slate quay while the brass harbor lantern swings steadily over the water.";
+    const CLOSING_SUMMARY = "Summary: I drafted the opening part via window_write on reply and confirmed continuity.";
+
+    let authorStep = 0;
+    let directorStarted = false;
+    let directorHoldOpened = false;
+    let narratorStep = 0;
+    let authorWokeBeforeDirector = false;
+    let authorSteerReqText = "";
+    let authorListenRes: { tool: string; error: boolean; text: string } | undefined;
+    let narratorWindowWriteRes: { tool: string; error: boolean; text: string } | undefined;
+
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      allRules: true,
+      global: "offscreen:\n  on: false\n",
+      answers: routeAnswers((req): Answer => {
+        const text = reqText(req);
+        if (text.includes("You are the director of this story:")) {
+          directorStarted = true;
+          return {
+            pieces: [
+              { hold: directorHold },
+              { text: "Director finished staging the quay after the reply was already underway." },
+            ],
+          };
+        }
+        if (text.includes("You are the narrator of this chat:")) {
+          narratorStep += 1;
+          if (narratorStep === 1) {
+            return call("window_write", { window: "reply", part: "opening", text: REAL_PROSE }, "t15-ww-opening");
+          }
+          narratorWindowWriteRes = toolResultsOf(req).find((r) => r.tool === "window_write");
+          return words(CLOSING_SUMMARY);
+        }
+        if (text.includes("You are the keeper:")) return words("Keeper recorded the turn.");
+        if (text.includes("You are the Clerk:")) return words("Clerk reconciled the turn.");
+
+        authorStep += 1;
+        if (authorStep === 1) {
+          return {
+            pieces: [
+              { text: "<intent>Stage the quay arrival and listen for director.</intent>\nWorkflow: scene." },
+              { call: "workflow", args: { name: "scene" }, id: "t15-wf" },
+              { call: "say", args: { to: "@director", text: "Stage the quay arrival before we write.", wait: false }, id: "t15-say-director" },
+            ],
+          };
+        }
+        if (authorStep === 2) {
+          return call("listen", { from: ["@director"] }, "t15-listen-director");
+        }
+        if (authorStep === 3) {
+          authorWokeBeforeDirector = !directorHoldOpened;
+          authorSteerReqText = text;
+          authorListenRes = toolResultsOf(req).find((r) => r.tool === "listen");
+          return call(
+            "write_reply",
+            { part: "opening", brief: "Write the harbor lantern scene on the slate quay following the owner's steer." },
+            "t15-write-reply",
+          );
+        }
+        if (authorStep === 4) {
+          return call("reply_release", {}, "t15-release");
+        }
+        return words("Turn closed.");
+      }, 32),
+    });
+    await playsWorld(b, world());
+
+    try {
+      b.host.send(CHAT, "I step onto the wet stones toward the harbor quay.");
+      const genPromise = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+
+      await b.until("author parked in listen while director is still busy", async () => {
+        if (!directorStarted) return false;
+        const views = await b.turns.harness.sessions.standing(USER, CHAT);
+        return views.find((v) => v.key === "author")?.state === "listening";
+      });
+
+      const activeRun = b.turns.runs.ofChat(USER, CHAT)[0];
+      expect(activeRun).toBeDefined();
+
+      // Send urgent owner steer over the HTTP route while @director is still gated and busy.
+      const steerRes = await b.page<{ done: boolean }>("POST", `/api/v1/chats/${CHAT}/turns/${activeRun!.turn}/say`, {
+        text: STEER_DIRECTIVE,
+      });
+      expect(steerRes.status).toBe(200);
+      expect(steerRes.body).toEqual({ done: true });
+
+      // Turn releases on the owner's steer BEFORE @director finishes!
+      const gen = await genPromise;
+      expect(gen.error).toBeNull();
+      expect(authorWokeBeforeDirector).toBe(true);
+      expect(authorListenRes?.error).toBe(false);
+      expect(authorSteerReqText).toContain(STEER_DIRECTIVE);
+
+      // @narrator wrote prose via window_write(window: "reply", part: "opening") and ended with closing commentary;
+      // the released reply preserves REAL_PROSE and never overwrites it with CLOSING_SUMMARY.
+      expect(narratorStep).toBe(2);
+      expect(narratorWindowWriteRes?.error).toBe(false);
+      expect(gen.reply?.content).toContain(REAL_PROSE);
+      expect(gen.reply?.content).not.toContain(CLOSING_SUMMARY);
+
+      // Now release @director and confirm the turn settles cleanly to idle.
+      directorHoldOpened = true;
+      directorHold.open();
+      await settledTurn(b, gen.generationId!);
+      expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
+    } finally {
+      directorHoldOpened = true;
+      directorHold.open();
+    }
+  }), 30_000);
 });

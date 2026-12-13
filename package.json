@@ -18,7 +18,7 @@
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     "preact": "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#0a280a6480164860e27770052f23c91a61e84977",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#c1f3f74dbed0c6522131b1c48df03edb41bfe76e",
     "typescript": "7.0.2"
   },
   "exports": {
