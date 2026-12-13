@@ -711,4 +711,54 @@ describe("WS4 (Part C): off-thread folds with 0 main-thread guardLong fallbacks"
       await h.close();
     }
   });
+
+  test("world_apply post-commit answerDraft resolves post-commit view off-thread with 0 main-thread guardLong warnings", async () => {
+    const h = await buildHeavyChat("answer-draft-offthread");
+    try {
+      let beatHookCalled = false;
+      const tools = new Map(
+        (
+          await engineTools({
+            store: h.u,
+            offThread: <T>(fn: () => T) => h.store.offThread(fn),
+            env: h.store.env,
+            writes: h.writes,
+            files: shippedTexts(),
+            search: stateScan,
+            // Evict store fold caches right between `commit(...)` and `answerDraftOffThread(...)` to force a post-commit refold!
+            recordBeatHour: async () => {
+              beatHookCalled = true;
+              h.store.dropCaches();
+              h.jobs.length = 0;
+              h.logs.length = 0;
+            },
+            ...PORTS,
+          })
+        ).map((t) => [t.name, t]),
+      );
+
+      const scope: Scope = { user: USER, chat: CHAT, session: "s-1", turn: h.headTurn };
+      const applyTool = tools.get("world_apply")!;
+      const ctx: ToolCtx = {
+        scope,
+        agent: { id: "clerk-1", definition: "clerk", key: "clerk" },
+        run: "run-apply-1",
+        callId: "call-apply-1",
+        signal: new AbortController().signal,
+        onUpdate: () => undefined,
+      };
+
+      const res = await applyTool.run(
+        { operations: [{ op: "pass_time", minutes: 10, beat: "b01" }] },
+        ctx,
+      );
+      expect(res.error).toBeFalsy();
+      expect(beatHookCalled).toBe(true);
+      // Post-commit `viewFor` inside `answerDraftOffThread` offloaded to a worker thread with 0 main-thread guardLong warnings!
+      expect(h.jobs.length).toBeGreaterThan(0);
+      expect(guardWarnings(h.logs)).toEqual([]);
+    } finally {
+      await h.close();
+    }
+  });
 });

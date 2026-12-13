@@ -909,4 +909,91 @@ describe("Patch 3.2.2.4.03 regressions: owesEngine gating, operation:save clobbe
     const afterPerc = await b.turns.ledger.read(USER, CHAT, turn.id);
     expect(afterPerc.owed.find((o) => o.item === `landed:character:${wren.id}`)?.status).toBe("closed");
   }, 15_000);
+
+  test("canonicalizes display-name character references in onReleased and take-in closure to one deduplicated character:<id> pair", async () => {
+    const b = await openTurnBed({
+      answers: [replying("Alden Hale sets the lantern down.")],
+      global: "offscreen:\n  on: false\n",
+    });
+    beds.push(b);
+    await playsWorld(b, world());
+
+    const { addCharacter } = await import("../../src/cast/record");
+    const alden = await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Alden Hale", Date.now()), "adding Alden Hale");
+
+    const turn = await b.app.writes.run((db) => {
+      const begun = b.turns.store.user(USER).beginTurn({ chat: CHAT, kind: "new" });
+      b.turns.ledger.beginTurn(db, {
+        user: USER,
+        turn: begun.id,
+        chat: CHAT,
+        session: "s-canon-1",
+        message: { text: "Ask Alden Hale about the tide.", id: "m-canon-1", kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: null, feedback: null, received: 10_000 },
+      });
+      return begun;
+    });
+    const scope = { user: USER, chat: CHAT, session: "s-canon-1", turn: turn.id };
+
+    // 1. A character piece with `key: null` and `plays: "Alden Hale"` (display name only).
+    const nameOnlyAgent: AgentRef = { id: "char-alden-name", definition: "character", plays: "Alden Hale" };
+    b.turns.ledger.record({
+      seq: 1,
+      at: 10_100,
+      run: "run-canon",
+      scope,
+      agent: nameOnlyAgent,
+      event: { kind: "agent_started", definition: "character", connection: "c", model: "m", session: "s-alden", given: [] },
+    });
+    // 2. A speech record referencing canonical `character:<id>` (`alden.id`) AND one referencing `character:Alden Hale`.
+    b.turns.ledger.record({
+      seq: 2,
+      at: 10_120,
+      run: "run-canon",
+      scope,
+      agent: { id: "author-1", definition: "author", key: "author" },
+      event: { kind: "spoke", to: `character:${alden.id}`, text: "What does the tide chart say?", wait: false, wake: false, urgent: false },
+    });
+    b.turns.ledger.record({
+      seq: 3,
+      at: 10_130,
+      run: "run-canon",
+      scope,
+      agent: { id: "author-1", definition: "author", key: "author" },
+      event: { kind: "spoke", to: "character:Alden Hale", text: "Check the second lantern.", wait: false, wake: false, urgent: false },
+    });
+    await b.turns.ledger.settled();
+
+    await b.turns.ledger.onReleased(scope, { length: 34, form: "tags", by: { id: "author-1", definition: "author", key: "author" } }, 10_200);
+    await b.turns.ledger.settled();
+
+    const released = await b.turns.ledger.read(USER, CHAT, turn.id);
+    const landedItems = released.owed.filter((o) => o.item.startsWith("landed:"));
+    const takeInItems = released.owed.filter((o) => o.item.startsWith("take-in:"));
+
+    // Exactly ONE deduplicated canonical `character:<id>` pair — zero `character:Alden Hale` duplicates!
+    expect(landedItems.map((o) => o.item)).toEqual([`landed:character:${alden.id}`]);
+    expect(takeInItems.map((o) => o.item)).toEqual([`take-in:character:${alden.id}`]);
+
+    // An incoming `take-in` piece with `key: null, plays: "Alden Hale"` resolves to canonical `character:<id>` and closes the owed row!
+    b.turns.ledger.record({
+      seq: 4,
+      at: 10_300,
+      run: "run-takein-name",
+      scope,
+      agent: { id: "char-alden-takein", definition: "character", plays: "Alden Hale" },
+      event: { kind: "agent_started", definition: "character", connection: "c", model: "m", session: "s-alden", for: "take-in", given: [] },
+    });
+    b.turns.ledger.record({
+      seq: 5,
+      at: 10_350,
+      run: "run-takein-name",
+      scope,
+      agent: { id: "char-alden-takein", definition: "character", plays: "Alden Hale" },
+      event: { kind: "agent_ended", status: "done", usage: { calls: 1, input: 100, cacheRead: 0, cacheWrite: 0, output: 20 } },
+    });
+    await b.turns.ledger.settled();
+
+    const afterTakeIn = await b.turns.ledger.read(USER, CHAT, turn.id);
+    expect(afterTakeIn.owed.find((o) => o.item === `take-in:character:${alden.id}`)?.status).toBe("closed");
+  }, 15_000);
 });

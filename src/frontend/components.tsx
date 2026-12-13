@@ -510,8 +510,10 @@ export function Disclosure(
   const onToggle = props.onToggle;
   const setOpen = (next: boolean): void => {
     if (next === openRef.current) return;
-    openRef.current = next;
-    if (props.open === undefined) setInternalOpen(next);
+    if (props.open === undefined) {
+      openRef.current = next;
+      setInternalOpen(next);
+    }
     onToggle?.(next);
   };
   return (

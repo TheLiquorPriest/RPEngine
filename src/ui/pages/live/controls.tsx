@@ -38,6 +38,10 @@ export function TurnFilesDrawer(props: { chat: string; turn: string; stamp?: num
   const reader = useRef<FolderReader | null>(null);
 
   useEffect(() => {
+    setFolder(NO_FOLDER);
+  }, [chat, turn]);
+
+  useEffect(() => {
     if (!open) {
       reader.current?.stop();
       reader.current = null;

@@ -117,8 +117,16 @@ export interface App {
   start(): Promise<RunningServer>;
   /** The server once it listens (its port and address, for the addresses a page is handed); null before. */
   listening(): RunningServer | null;
-  /** Runs each mounted area's `stopping`, in reverse order, then stops listening, lets the writes already queued land, closes the index file, stops the worker threads and closes the database. */
-  close(): Promise<void>;
+  /** Runs each mounted area's `stopping`, in reverse order (bounded per area by `stopTimeoutMs`, default 15 s), then stops listening, lets the writes already queued land, closes the index file, stops the worker threads and closes the database. */
+  close(options?: CloseAppOptions): Promise<void>;
+}
+
+/** Default upper bound (ms) for waiting on each area's `stopping` hook before warning and continuing shutdown. */
+export const DEFAULT_STOP_TIMEOUT_MS = 15_000;
+
+export interface CloseAppOptions {
+  /** Maximum time in milliseconds to wait for each area's `stopping` hook before warning and proceeding (default `15_000`). */
+  readonly stopTimeoutMs?: number;
 }
 
 export interface OpenAppOptions {
@@ -307,12 +315,36 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   let starting: Promise<RunningServer> | null = null;
   let closing: Promise<void> | null = null;
   const mounted: Area[] = [];
-  /** Runs one area's hook; a throw is logged, and the next goes on. */
+  /** Runs one area's `started` hook; a throw is logged, and the next goes on. */
   const hook = async (area: Area, moment: "started" | "stopping"): Promise<void> => {
     try {
       await area[moment]?.(app);
     } catch (error) {
       log.error(moment === "started" ? "an area failed once RPE was listening; RPE goes on serving" : "an area failed as RPE was stopping; RPE goes on stopping", { area: area.name, error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+  /** Runs one area's `stopping` hook bounded by `timeoutMs`; logs a warning and continues if it does not settle in time. */
+  const stopHook = async (area: Area, timeoutMs: number): Promise<void> => {
+    if (area.stopping === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
+    const work = hook(area, "stopping");
+    const bounded =
+      timeoutMs > 0 && Number.isFinite(timeoutMs)
+        ? new Promise<void>((resolve) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              resolve();
+            }, timeoutMs);
+          })
+        : null;
+    try {
+      await (bounded === null ? work : Promise.race([work, bounded]));
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+    if (timedOut) {
+      log.warn("an area's stopping hook did not settle in time; RPE goes on stopping", { area: area.name, timeoutMs });
     }
   };
   const app: App = {
@@ -359,11 +391,12 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
       }
     },
     listening: () => running,
-    close() {
+    close(options?: CloseAppOptions) {
+      const timeoutMs = options?.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
       closing ??= (async () => {
         // A start under way finishes its areas' `started` first, so each `stopping` comes after.
         await starting?.catch(() => undefined);
-        for (const area of [...mounted].reverse()) await hook(area, "stopping");
+        for (const area of [...mounted].reverse()) await stopHook(area, timeoutMs);
         const server = running;
         running = null;
         await server?.stop();

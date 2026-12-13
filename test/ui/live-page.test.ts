@@ -481,4 +481,105 @@ describe("mobile-safe ledger-first LivePage on a 250-piece settling turn", () =>
       page.close();
     }
   });
+
+  test("gates stale turn-1 snapshot immediately when turn-2 run_started and reply delta arrive while turn-2 HTTP snapshot is still in flight", async () => {
+    const page = openPage();
+    try {
+      let listener: LiveListener | null = null;
+      const turn1ReplyText = `TURN1_SETTLED_MARKER ${"A".repeat(490)}`;
+      const turn1Ledger = makeLedger({
+        turn: "turn-1",
+        state: "settled",
+        active: false,
+        usage: { calls: 9, input: 4_000, cacheRead: 2_000, cacheWrite: 0, output: 900, cost: { input: 0.01, output: 0.02, cacheRead: 0.01, cacheWrite: 0, total: 0.04 } },
+        pieces: [makePiece(1, { id: "run-1:author-1", agent: "author-1", definition: "author", key: "author", plays: null, state: "done" })],
+        owed: [],
+      });
+      const turn1Reply = makeTurnNoneReply("turn-1", "released");
+      turn1Reply.reply.text = turn1ReplyText;
+      turn1Reply.runs[0]!.reply.text = turn1ReplyText;
+
+      const turn2Gate = Promise.withResolvers<TurnReply>();
+      const client = {
+        call: ((key: string, params: Record<string, string>) => {
+          if (key === "GET /api/v1/chats/:chat/turns") return Promise.resolve({ turns: [{ id: "turn-1" }], more: false });
+          if (key === "GET /api/v1/chats/:chat/turns/:turn") {
+            if (params.turn === "turn-1") return Promise.resolve(turn1Reply);
+            return turn2Gate.promise;
+          }
+          if (key === "GET /api/v1/chats/:chat/turns/:turn/ledger") {
+            if (params.turn === "turn-1") return Promise.resolve(turn1Ledger);
+            return new Promise(() => undefined);
+          }
+          if (key === "GET /api/v1/live/runs") return Promise.resolve({ runs: [], waits: [], live: [], tasks: [] });
+          if (key === "GET /api/v1/chats/:chat/live/sessions") return Promise.resolve({ sessions: [] });
+          if (key === "GET /api/v1/jobs") return Promise.resolve({ items: [], next: null });
+          return Promise.reject(new Error(`unexpected route: ${key}`));
+        }) as RpeClient["call"],
+        follow: ((_chat: string, l: LiveListener) => {
+          listener = l;
+          return () => undefined;
+        }) as RpeClient["follow"],
+      };
+
+      const timers: Timers = { now: () => 10_000, setTimeout: () => 0, clearTimeout: () => undefined };
+      const app = { client, timers, go: () => undefined } as unknown as UiApp;
+
+      const root = page.document.createElement("div") as PageElement;
+      await act(() => {
+        render(h(AppContext.Provider, { value: app }, h(LivePage, { chat: CHAT })), root as unknown as HTMLElement);
+      });
+      await act(() => settle());
+
+      // Turn 1 is settled: Reply text is collapsed inside a closed Disclosure (`replyExpandedByDefault === false`).
+      expect(root.textContent).toContain("Settled — ready for next message");
+      expect(root.querySelector('[data-live-status-card]')?.getAttribute("data-turn")).toBe("turn-1");
+      expect(root.querySelector("[data-live-reply-text]")).toBeNull();
+      expect(root.textContent).toContain(`Reply text (${turn1ReplyText.length} chars)`);
+
+      // Turn 2 starts and streams a short reply chunk while Turn 2's HTTP snapshot is still in flight.
+      await act(() => {
+        listener?.events(
+          [
+            {
+              chat: CHAT,
+              seq: 101,
+              at: 11_000,
+              kind: "trace",
+              data: {
+                seq: 1,
+                run: "run-2",
+                at: 11_000,
+                scope: { user: "u1", chat: CHAT, session: "s1", turn: "turn-2" },
+                event: { kind: "run_started", run: "turn", turn: "new", lead: "author" },
+              },
+            },
+            {
+              chat: CHAT,
+              seq: 102,
+              at: 11_050,
+              kind: "reply",
+              data: { run: "run-2", from: 0, text: "Rain taps the harbour glass." },
+            },
+          ],
+          null,
+        );
+      });
+      await act(() => settle());
+
+      // Immediately shows turn-2's streaming reply expanded (`<pre data-live-reply-text>`), phase "Writing reply",
+      // and zero turn-1 text or metrics bleed!
+      expect(root.querySelector('[data-live-status-card]')?.getAttribute("data-turn")).toBe("turn-2");
+      expect(root.textContent).toContain("Writing reply");
+      const replyEl = root.querySelector("[data-live-reply-text]");
+      expect(replyEl).not.toBeNull();
+      expect(replyEl?.textContent).toBe("Rain taps the harbour glass.");
+      expect(root.textContent).not.toContain("TURN1_SETTLED_MARKER");
+      expect(root.textContent).toContain("0 calls");
+
+      await act(() => render(null, root as unknown as HTMLElement));
+    } finally {
+      page.close();
+    }
+  });
 });

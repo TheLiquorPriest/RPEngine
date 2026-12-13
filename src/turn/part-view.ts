@@ -17,12 +17,14 @@
 
 import type { AgentRef, AttachMoment, JsonObject, Log, Scope, SharedWindowView, WindowsApi } from "rp-harness/contract";
 import { type Fields, type Guidance, loadGuidance } from "../app/guidance";
-import { isUserCharacter } from "../cast/ensemble";
+import { groupAt, isUserCharacter } from "../cast/ensemble";
 import { baseOf, charactersOf, chatLine, findCharacter, type Character } from "../cast/record";
+import { worldAt } from "../cast/secrets";
 import type { Store } from "../store";
 import type { TreeFiles } from "../tree";
 import { extractPeopleKeys, normalizePersonKey, parseBeatFirstLine, type TurnLedgerStore } from "./ledger";
 import { turnSettings } from "./settings";
+import { stageAt } from "./stage";
 
 /** Bare view name for the current reply part (`reply:part`). */
 export const REPLY_PART_VIEW = "reply:part";
@@ -88,14 +90,36 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Resolves a character's speech/voice text whole from their cast base record (`lines`, falling back to `inner_voice`). */
+/** Maximum length for the single-line `Temperament:` excerpt drawn from a character's `seed` base record. */
+const VOICE_SEED_MAX_CHARS = 240;
+
+/** Formats a character's `seed` into a compact single-line excerpt truncated cleanly at <= 240 chars. */
+function compactSeedLine(seed: string): string {
+  const oneLine = seed.replace(/\s+/g, " ").trim();
+  if (oneLine.length <= VOICE_SEED_MAX_CHARS) return oneLine;
+  const cut = oneLine.slice(0, VOICE_SEED_MAX_CHARS - 1);
+  const lastSpace = cut.lastIndexOf(" ");
+  const clean = lastSpace > VOICE_SEED_MAX_CHARS * 0.6 ? cut.slice(0, lastSpace) : cut;
+  return `${clean.trimEnd()}…`;
+}
+
+/** Resolves a character's speech/voice text whole from their cast base record (`lines`, falling back to `inner_voice`, plus compact `seed` temperament). */
 function voiceOf(store: Store, user: string, chat: string, characterId: string): string | null {
   const base = baseOf(store.db, user, characterId, chat);
-  const lines = base.get("lines")?.text.trim();
-  if (lines !== undefined && lines !== "") return lines;
-  const inner = base.get("inner_voice")?.text.trim();
-  if (inner !== undefined && inner !== "") return inner;
-  return null;
+  const lines = base.get("lines")?.text.trim() ?? "";
+  const inner = base.get("inner_voice")?.text.trim() ?? "";
+  const seed = base.get("seed")?.text.trim() ?? "";
+  const speech = lines !== "" ? lines : inner;
+  if (speech === "") {
+    return seed !== "" ? `Temperament: ${compactSeedLine(seed)}` : null;
+  }
+  if (seed !== "" && !speech.includes(seed)) {
+    const compact = compactSeedLine(seed);
+    if (!speech.includes(compact)) {
+      return `Temperament: ${compact}\n\n${speech}`;
+    }
+  }
+  return speech;
 }
 
 /** Renders `reply:part` or `reply:part(<part>)` using `guidance/.prompts/part-given.md`. */
@@ -432,6 +456,101 @@ export async function renderReplyPart(
       ...(told !== undefined ? { told } : {}),
       ...(promised !== undefined ? { promised } : {}),
     });
+  }
+
+  // When the Author skipped writing an `outline` window (e.g. direct `write_reply` or rewrite swipe),
+  // fall back to on-stage characters, characters mentioned in `told`, and characters played in ledger
+  // pieces on this turn, and preserve any non-empty `told` notes so voices and settled details are kept.
+  if (selectedParts.length === 0) {
+    const stageTurn = u.turn(turnId) !== null ? turnId : null;
+    const ensembleKeys = new Set<string>();
+    if (ledger !== null) {
+      for (const p of ledger.pieces) {
+        const key = normalizePersonKey(p.key ?? p.plays ?? "", p.definition);
+        if (key !== null && key.startsWith("ensemble:")) ensembleKeys.add(key);
+      }
+    }
+    const fallbackCtx = await deps.store
+      .afar(() => {
+        const stage = stageAt(deps.store, scope.user, scope.chat, stageTurn);
+        const worldCtx = worldAt(deps.store, scope.user, stageTurn, null, scope.chat);
+        const ensembleMembers: Character[] = [];
+        for (const key of ensembleKeys) {
+          const group = groupAt(deps.store, scope.user, scope.chat, stageTurn, key);
+          if (group !== null) {
+            for (const member of group.members) ensembleMembers.push(member.character);
+          }
+        }
+        return { stage, worldCtx, ensembleMembers };
+      })
+      .catch(() => ({ stage: null, worldCtx: null, ensembleMembers: [] as Character[] }));
+
+    const isNonUser = (char: Character): boolean =>
+      !isUserCharacter(deps.store, scope.user, scope.chat, char, stageTurn, fallbackCtx.worldCtx);
+    const addFallbackChar = (char: Character | null): void => {
+      if (char !== null && !peopleSeen.has(char.id) && isNonUser(char)) {
+        peopleSeen.add(char.id);
+        peopleOrdered.push(char);
+      }
+    };
+    const addFallbackRaw = (raw: string): void => {
+      addFallbackChar(resolveCharacter(raw));
+    };
+    const scanFallbackText = (text: string): void => {
+      for (const key of extractPeopleKeys(text)) addFallbackRaw(key);
+      for (const c of allCharacters) {
+        if (peopleSeen.has(c.id) || c.name.trim() === "") continue;
+        if (new RegExp(`\\b${escapeRegExp(c.name.trim())}\\b`, "i").test(text)) {
+          addFallbackChar(c);
+        }
+      }
+    };
+
+    if (fallbackCtx.stage !== null) {
+      for (const who of fallbackCtx.stage.who) addFallbackRaw(who);
+    }
+
+    if (toldView !== undefined) {
+      const sortedToldParts = [...toldView.parts].sort((a, b) => a.order - b.order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const part of sortedToldParts) {
+        const settled = part.versions.at(-1)?.text.trim() ?? "";
+        if (settled === "") continue;
+        scanFallbackText(settled);
+        const hourFromWindow = hoursByBeat.get(part.name);
+        const hour = hourFromWindow !== undefined && hourFromWindow !== "" ? hourFromWindow : undefined;
+        beatsOut.push({
+          id: part.name,
+          text: "",
+          ...(hour !== undefined ? { hour } : {}),
+          told: { window: toldName, settled },
+        });
+      }
+      const convoLines: string[] = [];
+      for (const line of toldView.conversation) {
+        addFallbackRaw(line.from);
+        const txt = line.text.trim();
+        if (txt !== "") {
+          scanFallbackText(txt);
+          convoLines.push(txt);
+        }
+      }
+      if (beatsOut.length === 0 && convoLines.length > 0) {
+        beatsOut.push({
+          id: toldName,
+          text: "",
+          told: { window: toldName, settled: convoLines.join("\n") },
+        });
+      }
+    }
+
+    if (ledger !== null) {
+      for (const p of ledger.pieces) {
+        const key = normalizePersonKey(p.key ?? p.plays ?? "", p.definition);
+        if (key !== null && key.startsWith("character:")) addFallbackRaw(key);
+        else if (p.definition === "character" && p.plays !== null) addFallbackRaw(p.plays);
+      }
+    }
+    for (const member of fallbackCtx.ensembleMembers) addFallbackChar(member);
   }
 
   // How each person who speaks or acts in the part speaks, whole, once per person.

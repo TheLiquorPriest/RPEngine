@@ -91,21 +91,33 @@ export interface GroupedOwed {
   readonly takeInsWorking: number;
 }
 
-const NO_USAGE: Usage = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
-const EMPTY_REPLY: ReplySoFar = { text: "", progress: [], held: [] };
+/** Streaming reply state tracked per active run so a new turn or swipe run never hides behind a prior run's saved text. */
+interface LiveReplyState extends ReplySoFar {
+  readonly chat: string | null;
+  readonly run: string | null;
+}
 
-/** Settles a single streaming `reply` live event into `ReplySoFar` without touching `LiveModel`. */
-function applyReplyPiece(prev: ReplySoFar, data: unknown): ReplySoFar {
+const NO_USAGE: Usage = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+const EMPTY_REPLY: LiveReplyState = { chat: null, run: null, text: "", progress: [], held: [] };
+
+/** Settles a single streaming `reply` live event into `LiveReplyState` without touching `LiveModel`. */
+function applyReplyPiece(prev: LiveReplyState, chat: string, data: unknown): LiveReplyState {
   if (!isRecord(data) || typeof data.run !== "string") return prev;
+  const base: LiveReplyState =
+    prev.chat !== chat || (prev.run !== null && prev.run !== data.run)
+      ? { ...EMPTY_REPLY, chat, run: data.run }
+      : { ...prev, chat, run: data.run };
   if (typeof data.progress === "string" && typeof data.line === "number") {
-    if (prev.progress[data.line] === data.progress) return prev;
-    const progress = [...prev.progress];
+    if (base.progress[data.line] === data.progress && base.run === prev.run && base.chat === prev.chat) return prev;
+    const progress = [...base.progress];
     progress[data.line] = data.progress;
-    return { ...prev, progress: Array.from(progress, (line) => line ?? "") };
+    return { ...base, progress: Array.from(progress, (line) => line ?? "") };
   }
-  if (typeof data.from !== "number" || typeof data.text !== "string") return prev;
-  let out = prev.text;
-  let waiting = [...prev.held, { from: data.from, text: data.text }].sort((a, b) => a.from - b.from);
+  if (typeof data.from !== "number" || typeof data.text !== "string") {
+    return base.run === prev.run && base.chat === prev.chat ? prev : base;
+  }
+  let out = base.text;
+  let waiting = [...base.held, { from: data.from, text: data.text }].sort((a, b) => a.from - b.from);
   for (;;) {
     const at = waiting.findIndex((p) => p.from <= out.length);
     if (at < 0) break;
@@ -113,7 +125,7 @@ function applyReplyPiece(prev: ReplySoFar, data: unknown): ReplySoFar {
     out = out.slice(0, piece.from) + piece.text + out.slice(piece.from + piece.text.length);
     waiting = waiting.filter((_, i) => i !== at);
   }
-  return { text: out, progress: prev.progress, held: waiting };
+  return { chat, run: data.run, text: out, progress: base.progress, held: waiting };
 }
 
 /** Resolves a display name from `ledger.names` with clean fallback formatting. */
@@ -384,6 +396,7 @@ function BackgroundJobCard(props: { job: JobRow; now: number; notices: NoticeLin
 
 /** Primary snapshot read for a chat's Live page (never requests `trace=all`). */
 interface ChatLiveSnapshot {
+  readonly chat: string;
   readonly turnId: string | null;
   readonly turn: TurnReply | null;
   readonly ledger: TurnLedgerReply | null;
@@ -402,15 +415,19 @@ export function ChatLivePage(props: { chat: string }) {
   // Lightweight live stream state from a single `client.follow(chat, ...)` subscription.
   const [pulse, setPulse] = useState(0);
   const [folderStamp, setFolderStamp] = useState(0);
-  const [liveTurnId, setLiveTurnId] = useState<string | null>(null);
-  const [liveRun, setLiveRun] = useState<LiveRunPulse | null>(null);
+  const [liveTurnState, setLiveTurnState] = useState<{ chat: string; turn: string } | null>(null);
+  const [liveRunState, setLiveRunState] = useState<{ chat: string; pulse: LiveRunPulse } | null>(null);
   const [livePaused, setLivePaused] = useState<boolean | null>(null);
-  const [liveReply, setLiveReply] = useState<ReplySoFar>(EMPTY_REPLY);
+  const [liveReplyState, setLiveReplyState] = useState<LiveReplyState>(EMPTY_REPLY);
   const [liveWindows, setLiveWindows] = useState<readonly LiveWindowNote[]>([]);
   const [failures, setFailures] = useState<readonly FailureShown[]>([]);
   const [dismissed, setDismissed] = useState<ReadonlySet<number>>(new Set());
   const [behind, setBehind] = useState(0);
   const [followProblem, setFollowProblem] = useState<string | null>(null);
+
+  const liveTurnId = liveTurnState?.chat === chat ? liveTurnState.turn : null;
+  const liveRun = liveRunState?.chat === chat ? liveRunState.pulse : null;
+  const liveReply = liveReplyState.chat === chat ? liveReplyState : EMPTY_REPLY;
 
   // Top action controls state.
   const [stopping, setStopping] = useState(false);
@@ -430,15 +447,19 @@ export function ChatLivePage(props: { chat: string }) {
   pieceTracesRef.current = pieceTraces;
   const liveTurnRef = useRef<string | null>(null);
   liveTurnRef.current = liveTurnId;
+  const liveRunIdRef = useRef<string | null>(null);
+  liveRunIdRef.current = liveRun?.run ?? null;
 
   // Reset per-chat state when switching chats.
   useEffect(() => {
+    liveTurnRef.current = null;
+    liveRunIdRef.current = null;
     setPulse(0);
     setFolderStamp(0);
-    setLiveTurnId(null);
-    setLiveRun(null);
+    setLiveTurnState(null);
+    setLiveRunState(null);
     setLivePaused(null);
-    setLiveReply(EMPTY_REPLY);
+    setLiveReplyState(EMPTY_REPLY);
     setLiveWindows([]);
     setFailures([]);
     setDismissed(new Set());
@@ -475,7 +496,7 @@ export function ChatLivePage(props: { chat: string }) {
           }
           if (event.kind === "reply") {
             const data = event.data;
-            setLiveReply((prev) => applyReplyPiece(prev, data));
+            setLiveReplyState((prev) => applyReplyPiece(prev, chat, data));
             continue;
           }
           if (event.kind === "folder") {
@@ -498,8 +519,9 @@ export function ChatLivePage(props: { chat: string }) {
 
             if (turn !== null && turn !== liveTurnRef.current) {
               liveTurnRef.current = turn;
-              setLiveTurnId(turn);
-              setLiveReply(EMPTY_REPLY);
+              liveRunIdRef.current = null;
+              setLiveTurnState({ chat, turn });
+              setLiveReplyState(EMPTY_REPLY);
               setLivePaused(null);
               setControlMsg(null);
               setOpenPieces(new Set());
@@ -507,7 +529,11 @@ export function ChatLivePage(props: { chat: string }) {
             }
 
             if (kind === "run_started" && run !== null && turn !== null) {
-              setLiveRun({ run, turn, active: true, startedAt: at, endedAt: null, status: null, error: null });
+              if (liveRunIdRef.current !== run) {
+                liveRunIdRef.current = run;
+                setLiveReplyState((prev) => (prev.chat === chat && prev.run === run ? prev : { ...EMPTY_REPLY, chat, run }));
+              }
+              setLiveRunState({ chat, pulse: { run, turn, active: true, startedAt: at, endedAt: null, status: null, error: null } });
               setLivePaused(false);
             } else if (kind === "run_ended" && run !== null && turn !== null) {
               const outcome = isRecord(ev?.outcome) ? ev.outcome : null;
@@ -518,15 +544,21 @@ export function ChatLivePage(props: { chat: string }) {
                   : "released";
               const errObj = isRecord(outcome?.error) ? outcome.error : null;
               const errMsg = typeof errObj?.detail === "string" ? errObj.detail : typeof errObj?.code === "string" ? errObj.code : null;
-              setLiveRun((prev) => ({
-                run,
-                turn,
-                active: false,
-                startedAt: prev?.run === run ? prev.startedAt : at,
-                endedAt: at,
-                status,
-                error: errMsg,
-              }));
+              setLiveRunState((prev) => {
+                const prevPulse = prev?.chat === chat ? prev.pulse : null;
+                return {
+                  chat,
+                  pulse: {
+                    run,
+                    turn,
+                    active: false,
+                    startedAt: prevPulse?.run === run ? prevPulse.startedAt : at,
+                    endedAt: at,
+                    status,
+                    error: errMsg,
+                  },
+                };
+              });
               setLivePaused(false);
             } else if (kind === "paused") {
               setLivePaused(true);
@@ -573,7 +605,7 @@ export function ChatLivePage(props: { chat: string }) {
       const listed = replyOf(await app.client.call("GET /api/v1/chats/:chat/turns", { chat }, { query: { limit: 1 } }));
       const turnId = liveTurnRef.current ?? listed.turns[0]?.id ?? null;
       if (turnId === null) {
-        return { turnId: null, turn: null, ledger: null, liveStatus: null };
+        return { chat, turnId: null, turn: null, ledger: null, liveStatus: null };
       }
       const [turnRes, ledgerRes] = await Promise.all([
         app.client
@@ -597,7 +629,7 @@ export function ChatLivePage(props: { chat: string }) {
             .then(replyOf)
             .catch(() => null)
         : null;
-      return { turnId, turn: turnRes, ledger: ledgerRes, liveStatus };
+      return { chat, turnId, turn: turnRes, ledger: ledgerRes, liveStatus };
     },
     [chat, liveTurnId],
     [pulse],
@@ -643,13 +675,28 @@ export function ChatLivePage(props: { chat: string }) {
     LIVE_REFETCH_THROTTLE_MS,
   );
 
-  const snap = snapRead.value;
-  const turnId = liveTurnId ?? snap?.turnId ?? null;
+  const chatSnap = snapRead.value?.chat === chat ? snapRead.value : null;
+  const turnId = liveTurnId ?? chatSnap?.turnId ?? null;
+  const snap = turnId !== null && chatSnap?.turnId === turnId ? chatSnap : null;
   const turn = snap?.turn ?? null;
   const ledger = snap?.ledger ?? null;
   const liveStatus = snap?.liveStatus ?? null;
   const liveRuns = liveRunsRead.value ?? null;
   const jobs = jobsRead.value ?? [];
+
+  // Clear `liveReply.run` once a matching `snap` for that run settles or `savedReplyText` catches up.
+  useEffect(() => {
+    const activeRun = liveReply.run;
+    if (activeRun === null || snap === null || snap.turn === null) return;
+    const matchedRun = snap.turn.runs.find((r) => r.run === activeRun || r.id === activeRun);
+    if (matchedRun === undefined) return;
+    const savedLen = (snap.turn.reply.text ?? "").length;
+    const runSettled = matchedRun.status !== "running";
+    const caughtUp = liveReply.text.length > 0 && savedLen >= liveReply.text.length;
+    if (runSettled || caughtUp) {
+      setLiveReplyState((prev) => (prev.chat === chat && prev.run === activeRun ? { ...prev, run: null } : prev));
+    }
+  }, [chat, snap, liveReply.run, liveReply.text.length]);
 
   const phase = livePhaseOf({ ledger, turn, liveStatus, liveRun });
   const hasActivePieces = ledger?.pieces.some((p) => p.state === "working" || p.state === "waiting") ?? false;
@@ -876,11 +923,21 @@ export function ChatLivePage(props: { chat: string }) {
 
   // Reply text merges live streaming buffer with `turn?trace=none`'s saved reply.
   const savedReplyText = turn?.reply.text ?? "";
-  const replyText = liveReply.text.length >= savedReplyText.length ? liveReply.text : savedReplyText;
-  const replyProgress = liveReply.progress.length >= (turn?.reply.progress.length ?? 0) ? liveReply.progress : (turn?.reply.progress ?? []);
+  const replyText =
+    liveReply.run !== null && liveReply.text.length > 0
+      ? liveReply.text
+      : liveReply.text.length >= savedReplyText.length
+        ? liveReply.text
+        : savedReplyText;
+  const replyProgress =
+    liveReply.run !== null && liveReply.progress.length > 0
+      ? liveReply.progress
+      : liveReply.progress.length >= (turn?.reply.progress.length ?? 0)
+        ? liveReply.progress
+        : (turn?.reply.progress ?? []);
   const parts = ledger?.parts ?? [];
   const hasReplySection = parts.length > 0 || replyText !== "" || replyProgress.length > 0;
-  const replyExpandedByDefault = ledger === null || ledger.state === "open";
+  const replyExpandedByDefault = ledger === null || ledger.state === "open" || (liveReply.run !== null && liveReply.text.length > 0);
 
   const hasWaitInfo =
     waiting.primary !== null ||

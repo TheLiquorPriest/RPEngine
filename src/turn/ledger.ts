@@ -28,7 +28,7 @@ import { portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
 import { groupAt } from "../cast/ensemble";
 import { CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_UNDERSTUDY, type ObjectionMode, objectionsOf, type UnderstudyMode } from "../cast/kit";
-import { CastRecord, charactersOf, chatLine, findCharacter } from "../cast/record";
+import { CastRecord, type Character, charactersOf, chatLine, findCharacter } from "../cast/record";
 import { castAt } from "../cast/path";
 import { perceivedTurn } from "../cast/perceive";
 import { isGone } from "../engine/scope";
@@ -2256,10 +2256,16 @@ export class TurnLedgerStore {
               const closer: LedgerOwedClosure = { piece: pieceIdOf(record.run, agent.id), run: record.run, agent: agent.id, turn, at: record.at };
               void this.#closePersonItemsByCall(user, scope.chat, "landed", perc.people, perc.targetTurn, closer);
             } else if (event.tool === "remember" || event.tool === "reflect" || event.tool === "dream") {
-              const person = normalizePersonKey(agent.key ?? agent.plays ?? "", agent.definition);
-              if (person !== null) {
+              const cast = this.#loadCastIndex(user, scope.chat);
+              const people = [
+                ...new Set([
+                  ...this.#personMatchKeys(user, scope.chat, agent.key ?? null, agent.definition, cast),
+                  ...this.#personMatchKeys(user, scope.chat, agent.plays ?? null, agent.definition, cast),
+                ]),
+              ];
+              if (people.length > 0) {
                 const closer: LedgerOwedClosure = { piece: pieceIdOf(record.run, agent.id), run: record.run, agent: agent.id, turn, at: record.at };
-                void this.#closePersonItemsByCall(user, scope.chat, "take-in", [person], null, closer);
+                void this.#closePersonItemsByCall(user, scope.chat, "take-in", people, null, closer);
               }
             }
           }
@@ -2647,9 +2653,10 @@ export class TurnLedgerStore {
       // Determine people who played, were asked, or were settled in a told beat -> `landed:<person>`, and everyone who lived something -> `take-in:<person>`.
       const landedPeople = new Set<string>();
       const livedPeople = new Set<string>();
+      const castIndex = this.#loadCastIndex(user, chat);
 
       const addPerson = (raw: string, def?: string): void => {
-        const key = normalizePersonKey(raw, def);
+        const key = this.#canonicalPersonKey(user, chat, raw, def, castIndex);
         if (key !== null) {
           landedPeople.add(key);
           livedPeople.add(key);
@@ -2901,16 +2908,58 @@ export class TurnLedgerStore {
     }, `closing ${prefix} items by call`);
   }
 
+  /** Reads the chat's lightweight SQLite cast character index (zero store folds). */
+  #loadCastIndex(user: string, chat: string): { chats: string[]; chars: Character[] } {
+    if (chat === "") return { chats: [], chars: [] };
+    const u = this.d.store.user(user);
+    if (u.chat(chat) === null) return { chats: [], chars: [] };
+    const chats = chatLine(u, chat);
+    const chars = chats.length > 0 ? charactersOf(this.d.store.db, user, chats) : [];
+    return { chats, chars };
+  }
+
+  /** Resolves a bare character id, world person id, or display name against a chat's SQLite cast records. */
+  #resolveCastCharacter(user: string, bare: string, cast: { chats: string[]; chars: Character[] }): Character | null {
+    if (cast.chats.length === 0 || cast.chars.length === 0) return null;
+    const byIdOrPerson = cast.chars.find((c) => c.id === bare || c.person === bare);
+    if (byIdOrPerson !== undefined) return byIdOrPerson;
+    return findCharacter(this.d.store.db, user, cast.chats, bare);
+  }
+
+  /** Resolves a person reference to its canonical key (`character:<id>` for known cast characters, or normalized key). */
+  #canonicalPersonKey(user: string, chat: string, raw: string, def?: string, cachedCast?: { chats: string[]; chars: Character[] }): string | null {
+    const key = normalizePersonKey(raw, def);
+    if (key === null) return null;
+    if (!key.startsWith("character:") || chat === "") return key;
+    const bare = key.slice("character:".length).trim();
+    if (bare === "") return null;
+    const cast = cachedCast ?? this.#loadCastIndex(user, chat);
+    const found = this.#resolveCastCharacter(user, bare, cast);
+    return found !== null ? `character:${found.id}` : key;
+  }
+
+  /** Returns all candidate keys for matching `take-in` rows (canonical `character:<id>` plus legacy display-name key). */
+  #personMatchKeys(user: string, chat: string, raw: string | null, def?: string, cachedCast?: { chats: string[]; chars: Character[] }): string[] {
+    if (raw === null) return [];
+    const norm = normalizePersonKey(raw, def);
+    if (norm === null) return [];
+    if (!norm.startsWith("character:") || chat === "") return [norm];
+    const bare = norm.slice("character:".length).trim();
+    if (bare === "") return [];
+    const cast = cachedCast ?? this.#loadCastIndex(user, chat);
+    const found = this.#resolveCastCharacter(user, bare, cast);
+    if (found === null) return [norm];
+    const out = new Set<string>([`character:${found.id}`, norm]);
+    if (found.name.trim() !== "") out.add(`character:${found.name.trim()}`);
+    return [...out];
+  }
+
   /** Resolves the session and member person keys (`character:<id>`, `ensemble:<group>`, and ensemble members) owned by a `take-in` piece. */
   #takeInKeysOfPiece(user: string, chat: string, pieceTurn: string, piece: Pick<PieceRow, "definition" | "key" | "plays" | "job">): string[] {
     const keys = new Set<string>();
-    const add = (raw: string | null): void => {
-      if (raw === null) return;
-      const key = normalizePersonKey(raw, piece.definition);
-      if (key !== null) keys.add(key);
-    };
-    add(piece.key);
-    add(piece.plays);
+    const cast = this.#loadCastIndex(user, chat);
+    for (const k of this.#personMatchKeys(user, chat, piece.key, piece.definition, cast)) keys.add(k);
+    for (const k of this.#personMatchKeys(user, chat, piece.plays, piece.definition, cast)) keys.add(k);
     if (chat !== "") {
       for (const key of [...keys]) {
         if (!key.startsWith("ensemble:")) continue;
@@ -2919,7 +2968,10 @@ export class TurnLedgerStore {
           const atTurn = u.turn(pieceTurn)?.chat === chat ? pieceTurn : null;
           const group = groupAt(this.d.store, user, chat, atTurn, key, piece.job);
           if (group !== null) {
-            for (const member of group.members) keys.add(`character:${member.character.id}`);
+            for (const member of group.members) {
+              keys.add(`character:${member.character.id}`);
+              if (member.character.name.trim() !== "") keys.add(`character:${member.character.name.trim()}`);
+            }
           }
         } catch {
           // Best-effort ensemble member resolution; keep the ensemble key itself.

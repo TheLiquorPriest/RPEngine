@@ -34,7 +34,7 @@ import { emitImprovisedLine, PROVENANCE_PROPERTIES, type Provenance, provenanceO
 import { type Fields, textOf } from "./texts";
 import { isOffstageCall, recordedHourText, runInTrial } from "./trials";
 import { findWorldOverwrites, laterPathContext, type OverwriteHit, reportOverwrites } from "./replaced-later";
-import { answerDraft, commit, Draft } from "./writing";
+import { answerDraftOffThread, commit, Draft } from "./writing";
 
 /** The everyday operations, in the order the plan names them, plus `stage` (4.68), `promise` & `deliver` (4.69), and `act`, which carries out one of the world's own actions (plan §6.5). */
 export const OPERATION_NAMES = ["move", "place", "give", "wear", "store", "pay", "pass_time", "set", "fact", "quest", "relate", "spawn", "stage", "promise", "deliver", "horizon", "act"] as const;
@@ -607,7 +607,8 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
     let preJobEntities = stagedCall.preJobEntities;
     if (preJobEntities === undefined) {
       try {
-        const preState = stagedCall.deps.store.headFor(stagedCall.scope.chat, null).state;
+        const readPreHead = () => stagedCall.deps.store.headFor(stagedCall.scope.chat, null).state;
+        const preState = stagedCall.deps.offThread !== undefined ? await stagedCall.deps.offThread(readPreHead) : readPreHead();
         preJobEntities = new Set(Object.keys(preState.world.entities));
       } catch {
         preJobEntities = new Set(Object.keys(base.state.world.entities));
@@ -724,7 +725,7 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
       left.push(heldBack(reply, a, why));
     }
   }
-  return answerDraft(run.draft, done, reply, { operations: left, added, short, sent: writeOps.map((a) => a.args) });
+  return answerDraftOffThread(run.draft, done, reply, { operations: left, added, short, sent: writeOps.map((a) => a.args) });
 }
 
 async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLane[]> {
