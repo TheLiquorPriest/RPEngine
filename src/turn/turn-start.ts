@@ -54,7 +54,7 @@ import { sessionOf } from "../cast/ensemble";
 import { castAt } from "../cast/path";
 import { castingInForce, CastRecord, charactersOf, findCharacter, sheetSettings } from "../cast/record";
 import type { TurnLoreMap } from "../lore/indexing";
-import { type Store } from "../store";
+import { JoinedTurnError, type Store, StoreInputError } from "../store";
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
 import type { TreeFiles } from "../tree";
@@ -367,8 +367,9 @@ function estimateWorldTokens(store: Store, user: string, chat: string, turn: str
     const folded = turn === null ? u.headState(chat) : u.stateAt(turn);
     const chars = JSON.stringify(folded.state.world).length;
     return Math.max(1, Math.ceil(chars / charsPerToken));
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (error instanceof StoreInputError || error instanceof JoinedTurnError) return undefined;
+    throw error;
   }
 }
 
@@ -382,8 +383,9 @@ function estimateStoryTokens(store: Store, user: string, chat: string, turn: str
     let chars = 0;
     for (const item of record.items.values()) chars += JSON.stringify(item.fields).length;
     return Math.max(1, Math.ceil(chars / charsPerToken));
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (error instanceof StoreInputError || error instanceof JoinedTurnError) return undefined;
+    throw error;
   }
 }
 
@@ -656,25 +658,31 @@ export async function renderTurnStart(
   const lineAllowedNames: string[] = [];
   if (settings.cast.line && chatRow !== null) {
     try {
-      const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
-      if (stage !== null && stage.who.length > 0) {
-        const chats = chatLine(u, scope.chat);
-        const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
-        const seenLine = new Set<string>();
-        for (const who of stage.who) {
-          const character = findCharacter(deps.store.db, scope.user, chats, who);
-          if (character === null || seenLine.has(character.id)) continue;
-          const casting = castingInForce(castRec, character);
-          if (casting === null || casting.as === "extra" || casting.parked) continue;
-          const session = sessionOf(character, casting);
-          if (session === null) continue;
-          const sheet = sheetSettings(deps.store.db, scope.user, chats, character.id);
-          if (!sheet.line) continue;
-          seenLine.add(character.id);
-          lineAllowedNames.push(character.name);
+      const allowed = await deps.store.afar(() => {
+        const names: string[] = [];
+        const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
+        if (stage !== null && stage.who.length > 0) {
+          const chats = chatLine(u, scope.chat);
+          const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
+          const seenLine = new Set<string>();
+          for (const who of stage.who) {
+            const character = findCharacter(deps.store.db, scope.user, chats, who);
+            if (character === null || seenLine.has(character.id)) continue;
+            const casting = castingInForce(castRec, character);
+            if (casting === null || casting.as === "extra" || casting.parked) continue;
+            const session = sessionOf(character, casting);
+            if (session === null) continue;
+            const sheet = sheetSettings(deps.store.db, scope.user, chats, character.id);
+            if (!sheet.line) continue;
+            seenLine.add(character.id);
+            names.push(character.name);
+          }
         }
-      }
-    } catch {
+        return names;
+      });
+      lineAllowedNames.push(...allowed);
+    } catch (error) {
+      if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
       // Best-effort on-stage line trust resolution; omit when stage/cast cannot be folded.
     }
   }
@@ -835,8 +843,10 @@ export async function renderTurnStart(
   // 11. "A call away" (`at_hand`).
   const promptTokens = snap?.promptTokens ?? 0;
   const hasWorld = chatRow !== null && chatRow.revision !== null;
-  const worldTokens = hasWorld ? estimateWorldTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken) : undefined;
-  const storyTokens = estimateStoryTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken);
+  const { worldTokens, storyTokens } = await deps.store.afar(() => ({
+    worldTokens: hasWorld ? estimateWorldTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken) : undefined,
+    storyTokens: estimateStoryTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken),
+  }));
   const chatBeforeMessages = snap?.chatBeforeMessages ?? 0;
   const chatTotalMessages = snap?.chatMessages ?? (chatRow !== null ? u.path(scope.chat).length : 0);
   const chatMessages = chatBeforeMessages > 0 ? chatBeforeMessages : chatTotalMessages;

@@ -475,11 +475,14 @@ export function turnOps(deps: TurnRoutesDeps) {
     const enginePermission =
       ledgerSnap?.enginePermission ??
       (await turnSettings(turns.files, { user, chat: r.chat, session: r.session, turn: r.turn }, turns.env.log).then((s) => s.permissions.engine).catch(() => undefined));
-    const { quests, threads } = await turns.store.afar(() => {
-      const record = StoryRecord.read(turns.store, user, storyAt(turns.store.user(user), r.chat, r.turn));
+    const { quests, threads, record, unsettled } = await turns.store.afar(() => {
+      const u = turns.store.user(user);
+      const story = StoryRecord.read(turns.store, user, storyAt(u, r.chat, r.turn));
       return {
-        quests: questsTouchedOf(record, r.turn),
-        threads: threadsTouchedOf(record, r.turn),
+        quests: questsTouchedOf(story, r.turn),
+        threads: threadsTouchedOf(story, r.turn),
+        record: turnRecordFields(turns.store, { user, chat: r.chat, session: r.session, turn: r.turn }),
+        unsettled: u.turn(r.turn) === null ? [] : u.unsettledOf(r.chat, r.turn).map((item) => ({ change: changeOf(item.change), lane: item.change.lane, turn: item.turn, about: item.about, why: item.why })),
       };
     });
     return {
@@ -494,11 +497,11 @@ export function turnOps(deps: TurnRoutesDeps) {
       runs: await runsOf(r, runs, within),
       prompt: turns.prompts.located(user, r.turn),
       asked: [...turns.requests.ofTurn(user, r.turn, turns.store.user(user).turn(r.turn)?.message ?? null), ...feedbackAsked(user, r.chat, r.turn)],
-      record: turnRecordFields(turns.store, { user, chat: r.chat, session: r.session, turn: r.turn }),
+      record,
       found: foundTools(records),
       todos: openTodos(records),
       changes: changesByLane(user, r.turn),
-      unsettled: turns.store.user(user).turn(r.turn) === null ? [] : turns.store.user(user).unsettledOf(r.chat, r.turn).map((u) => ({ change: changeOf(u.change), lane: u.change.lane, turn: u.turn, about: u.about, why: u.why })),
+      unsettled,
       told: toldTo(user, { turn: r.turn }),
       carried: carriedOf(user, r.turn),
       card: `/api/v1/chats/${encodeURIComponent(r.chat)}/turns/${encodeURIComponent(r.turn)}/card`,
@@ -571,8 +574,10 @@ export function turnOps(deps: TurnRoutesDeps) {
         ...summary(user, chat, r, jobs, weighed, pieces),
         runs: turns.runs.ofTurn(user, r.turn).map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE, ...(run.usageCostKnown === false ? { preBuildUsage: true as const } : {}) })),
       });
-      const s = turns.store.user(user);
-      const held = s.chat(chat)?.world == null ? undefined : realitiesHeld(s.headState(chat).state);
+      const held = await turns.store.afar(() => {
+        const s = turns.store.user(user);
+        return s.chat(chat)?.world == null ? undefined : realitiesHeld(s.headState(chat).state);
+      });
       return { turns: listed.map(rowOf), more: kept.length > limit, ...(held === undefined ? {} : { realities: held }) };
     },
     /** The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder. */
@@ -1005,36 +1010,37 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       },
       reply: worldReply,
       joined: true,
-      handle: ({ user, params, query }) => {
-        const store = turns.store.user(user);
-        const turn = query.turn ?? null;
-        if (turn !== null && store.turn(turn)?.chat !== params.chat) throw new RouteError(404, `Chat ${params.chat} has no turn ${turn}.`);
-        if (turn !== null) notJoined(user, params.chat, turn);
-        const values: ValuesShown = query.values ?? WORLD_VIEW.values;
-        const depth = query.depth ?? WORLD_VIEW.depth;
-        const view = query.reality === undefined ? (turn === null ? store.view(params.chat) : store.viewAt(turn)) : store.viewIn(stateIn((turn === null ? store.headState(params.chat) : store.stateAt(turn)).state, params.chat, query.reality, turns.store.env.worlds));
-        const at = query.at ?? WORLD_VIEW.at;
-        const ref = view.resolve(at);
-        if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
-        // The level asked for, then each level below it to the depth asked for, each with the values asked for. One who travelled from the
-        // reality the tree is of is away there, named with the reality they went to, as Browse's row names it.
-        let names: ReadonlyMap<string, string> | null = null;
-        const awayOf = (node: NodeView): { away?: string } => {
-          const went = node.kind === "entity" ? awayTo(view.state.world.entities[node.ref.slice("entity:".length)]) : null;
-          if (went === null) return {};
-          names ??= new Map(realitiesShown(view.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
-          return { away: names.get(went) ?? went };
-        };
-        const nodes: (NodeView & { away?: string })[] = [];
-        const walk = (level: string, down: number): void => {
-          const node = view.node(level);
-          if (node === null) return;
-          nodes.push({ ...node, values: values === "none" ? [] : view.values(level, values === "all"), ...awayOf(node) });
-          if (down < depth) for (const child of node.children) walk(child, down + 1);
-        };
-        walk(ref, 0);
-        return { at: ref, nodes };
-      },
+      handle: ({ user, params, query }) =>
+        turns.store.afar(() => {
+          const store = turns.store.user(user);
+          const turn = query.turn ?? null;
+          if (turn !== null && store.turn(turn)?.chat !== params.chat) throw new RouteError(404, `Chat ${params.chat} has no turn ${turn}.`);
+          if (turn !== null) notJoined(user, params.chat, turn);
+          const values: ValuesShown = query.values ?? WORLD_VIEW.values;
+          const depth = query.depth ?? WORLD_VIEW.depth;
+          const view = query.reality === undefined ? (turn === null ? store.view(params.chat) : store.viewAt(turn)) : store.viewIn(stateIn((turn === null ? store.headState(params.chat) : store.stateAt(turn)).state, params.chat, query.reality, turns.store.env.worlds));
+          const at = query.at ?? WORLD_VIEW.at;
+          const ref = view.resolve(at);
+          if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
+          // The level asked for, then each level below it to the depth asked for, each with the values asked for. One who travelled from the
+          // reality the tree is of is away there, named with the reality they went to, as Browse's row names it.
+          let names: ReadonlyMap<string, string> | null = null;
+          const awayOf = (node: NodeView): { away?: string } => {
+            const went = node.kind === "entity" ? awayTo(view.state.world.entities[node.ref.slice("entity:".length)]) : null;
+            if (went === null) return {};
+            names ??= new Map(realitiesShown(view.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
+            return { away: names.get(went) ?? went };
+          };
+          const nodes: (NodeView & { away?: string })[] = [];
+          const walk = (level: string, down: number): void => {
+            const node = view.node(level);
+            if (node === null) return;
+            nodes.push({ ...node, values: values === "none" ? [] : view.values(level, values === "all"), ...awayOf(node) });
+            if (down < depth) for (const child of node.children) walk(child, down + 1);
+          };
+          walk(ref, 0);
+          return { at: ref, nodes };
+        }),
     }),
     route({
       method: "GET",

@@ -18,7 +18,7 @@ import type { AgentRef, AttachMoment, JsonObject, Log, Scope, SharedWindowView, 
 import { type Fields, type Guidance, loadGuidance } from "../app/guidance";
 import { calendarOf, formatClock } from "../engine/calendar";
 import { isRecord } from "../shared/json";
-import { type ChangeRow, type Store } from "../store";
+import { type ChangeRow, JoinedTurnError, type Store, StoreInputError, type StoreState } from "../store";
 import { stageAt } from "./stage";
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
@@ -92,18 +92,14 @@ function compactValue(value: unknown): string {
 }
 
 /** Resolves an entity or place id to its display name in the world if known. */
-function displayName(store: Store, user: string, chat: string, turnId: string, id: string): string {
+function displayName(store: Store, state: StoreState | null, id: string): string {
   const clean = id.replace(/^(?:entity|place):/, "");
-  try {
-    const u = store.user(user);
-    const state = u.turn(turnId) !== null ? u.stateAt(turnId).state : u.headState(chat).state;
+  if (state !== null) {
     const entity = state.world.entities[clean];
     if (entity !== undefined && typeof entity.name === "string" && entity.name !== "") return entity.name;
     const doc = store.env.worlds(state.world.revision);
     const place = doc?.places[clean];
     if (place !== undefined && typeof place.name === "string" && place.name !== "") return place.name;
-  } catch {
-    // Fall through to raw id.
   }
   return clean;
 }
@@ -127,7 +123,6 @@ export async function renderTurnStaged(
 
   const ledger = ledgerInput ?? (await deps.ledger.read(scope.user, scope.chat, turnId));
   const releasedAt = ledger.releasedAt;
-  const nameOf = (id: string): string => displayName(deps.store, scope.user, scope.chat, turnId, id);
 
   // Pre-reply staged changes: changes belonging to the turn itself (not post-reply owed jobs).
   const staged: ChangeRow[] = u.changes(turnId).filter((c) => {
@@ -151,18 +146,24 @@ export async function renderTurnStaged(
 
   let startClock: number | null = null;
   let endClock: number | null = null;
+  let endState: StoreState | null = null;
   let startEntities: Record<string, { place?: unknown; name?: string }> = {};
   let endEntities: Record<string, { place?: unknown; name?: string }> = {};
   try {
-    const startState = u.startOf(turnId).state;
-    const endState = u.stateAt(turnId).state;
-    startClock = startState.world.clock;
-    endClock = endState.world.clock;
-    startEntities = startState.world.entities as unknown as Record<string, { place?: unknown; name?: string }>;
-    endEntities = endState.world.entities as unknown as Record<string, { place?: unknown; name?: string }>;
-  } catch {
+    const folded = await deps.store.afar(() => ({
+      startState: u.startOf(turnId).state,
+      endState: u.stateAt(turnId).state,
+    }));
+    endState = folded.endState;
+    startClock = folded.startState.world.clock;
+    endClock = folded.endState.world.clock;
+    startEntities = folded.startState.world.entities as unknown as Record<string, { place?: unknown; name?: string }>;
+    endEntities = folded.endState.world.entities as unknown as Record<string, { place?: unknown; name?: string }>;
+  } catch (error) {
+    if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
     // State may not fold if revision is missing; continue from raw changes.
   }
+  const nameOf = (id: string): string => displayName(deps.store, endState, id);
 
   const isClockOp = (op: string): boolean => op === "clock" || op === "time" || op === "timelapse" || op === "pass_time";
   const lastClockIdx = staged.findLastIndex((c) => isClockOp(c.op));
@@ -498,26 +499,23 @@ export async function renderTurnOwed(
       }
       if (toldBeats.length > 0) toldField = { window: toldWin, beats: toldBeats };
 
-      // Present and silent: people on stage who neither played at a table, nor were asked alone, nor were in a told beat.
+      // Present and silent + commitments (`threads` with `by`), guarded via `Store.afar` (4.58 (b)).
       try {
-        const onStage = stageAt(deps.store, scope.user, scope.chat, turn)?.who ?? [];
+        const keeperState = await deps.store.afar(() => ({
+          onStage: stageAt(deps.store, scope.user, scope.chat, turn)?.who ?? [],
+          record: u.chat(scope.chat) !== null ? StoryRecord.read(deps.store, scope.user, storyAt(u, scope.chat, turn)) : null,
+        }));
         const silent: string[] = [];
-        for (const id of onStage) {
+        for (const id of keeperState.onStage) {
           const pk = normalizePersonKey(id, "character");
           if (pk === null) continue;
           if (!tablePeople.has(pk) && !askedPeople.has(pk) && !toldPeople.has(pk)) silent.push(pk);
         }
         if (silent.length > 0) silentText = silent.join(", ");
-      } catch {
-        // Stage unreadable for turns with no cast record.
-      }
 
-      // Commitments: story threads carrying `by` (4.58 (b)).
-      try {
-        if (u.chat(scope.chat) !== null) {
-          const record = StoryRecord.read(deps.store, scope.user, storyAt(u, scope.chat, turn));
+        if (keeperState.record !== null) {
           const items: JsonObject[] = [];
-          for (const th of record.of("thread")) {
+          for (const th of keeperState.record.of("thread")) {
             if (th.dropped) continue;
             const by = th.fields.by;
             if (typeof by !== "string" || by.trim() === "") continue;
@@ -549,8 +547,9 @@ export async function renderTurnOwed(
           }
           if (items.length > 0) commitmentsField = { items };
         }
-      } catch {
-        // Story record unreadable.
+      } catch (error) {
+        if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
+        // Stage/story record unreadable for turns with missing revision or no cast record.
       }
     }
 
