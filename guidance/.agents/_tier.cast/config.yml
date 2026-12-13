@@ -2,3 +2,14 @@
 
 # Medium effort suits in-character play and memory upkeep; weighty tables can override via `for.table.weightyProfile`.
 effort: "medium"
+
+for:
+  # Post-reply perception and memory upkeep stay at balanced effort even when play uses higher effort.
+  take-in:
+    effort: "medium"
+  batch:
+    effort: "medium"
+  in-order:
+    effort: "medium"
+  dream:
+    effort: "medium"

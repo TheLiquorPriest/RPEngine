@@ -14,6 +14,8 @@ For a played beat, the table holds what they said. Those words are the people's,
 
 For a told beat, the Co-writer has settled what each person does, what they want in it, and how they speak (the window `told`). Write them from that, as people, and not as parts of a passage.
 
+Let dialogue stand in its own paragraphs when people trade lines instead of burying an exchange inside summary prose. Never have several characters echo or restate a line or ruling the player's character just spoke, answer casual talk like a status report, mutter exposition to remind the room of known facts, defer to outside hierarchy unprompted, or leave vocal companions who are present silent across a scene. Keep each speaker's formatting and color tags consistent with earlier messages in the chat.
+
 A beat's hour, its weather and its light are what the GM wrote down for that beat (the window `sandbox`), not what the world reads when you write: a later table may be playing by then.
 
 ### Before you name something new

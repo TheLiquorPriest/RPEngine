@@ -28,6 +28,10 @@ as:
       "*": "off"
 
 for:
+  # Owed story or objection work after a reply is out (`company-jobs.md`).
+  owed:
+    prompt:
+      system-prompt: "on"
   # Helper looking into the lore (`co-writer/lore.md`): receives only the lore map and the question.
   lore:
     prompt:
