@@ -9,7 +9,7 @@
 
 import type { JsonValue } from "../shared/json";
 import type { ChatPreparing } from "../shared/preparing";
-import { AwayAsked, barred, FoldAway, inPlace } from "./away";
+import { AwayAsked, barred, FoldAway, FoldAwayFailed, foldJobKey } from "./away";
 import type { Store } from "./store";
 
 /** How long a reading over many turns works before it lets the thread go (`inStretches`). */
@@ -51,12 +51,14 @@ export async function inStretches<I, T>(items: readonly I[], work: (item: I) => 
       if (at < items.length) await letGo();
       continue;
     }
-    const away = asked.again(refused.by.job) ? refused.by.away() : null;
-    if (away !== null && (await away.then(() => true, () => false))) continue;
-    around(() => {
-      out.push(inPlace(() => work(items[at] as I)));
-    });
-    at++;
+    if (!asked.again(refused.by.job)) {
+      throw new FoldAwayFailed("repeated_refusal", refused.by.job, `An off-thread fold for ${foldJobKey(refused.by.job)} was refused repeatedly during a stretch walk.`, { cause: refused.by });
+    }
+    const away = refused.by.away();
+    if (away === null) {
+      throw new FoldAwayFailed("unavailable", refused.by.job, `No worker thread was available to fold ${foldJobKey(refused.by.job)}.`, { cause: refused.by });
+    }
+    await away;
   }
   return out;
 }
@@ -169,11 +171,17 @@ export class Preparer {
         step = barred(() => s.prepareNext(chat, after, STRETCH_MS));
       } catch (error) {
         // A step over the bar (a chat's heavy first turn, a heavy turn of an import) is folded on a thread, and the stretch asked for
-        // again, now from the state the thread held; where that did not serve, the stretch runs with its folds in place.
+        // again, now from the state the thread held; persistent failure or repeated refusal surfaces cleanly so RPE's thread is not held.
         if (!(error instanceof FoldAway)) throw error;
-        const away = asked.again(error.job) ? error.away() : null;
-        if (away !== null && (await away.then(() => true, () => false))) continue;
-        step = inPlace(() => s.prepareNext(chat, after, STRETCH_MS));
+        if (!asked.again(error.job)) {
+          throw new FoldAwayFailed("repeated_refusal", error.job, `An off-thread fold for ${foldJobKey(error.job)} was refused repeatedly while preparing chat ${chat}.`, { cause: error });
+        }
+        const away = error.away();
+        if (away === null) {
+          throw new FoldAwayFailed("unavailable", error.job, `No worker thread was available to fold ${foldJobKey(error.job)}.`, { cause: error });
+        }
+        await away;
+        continue;
       }
       longest = Math.max(longest, performance.now() - at);
       if (step.at === null) break;

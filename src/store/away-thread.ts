@@ -85,12 +85,23 @@ export function foldAway(input: { brief: StoreBrief; job: FoldJob }, areas: read
   logs.length = 0;
   db.run("BEGIN");
   try {
-    const nodes = store.user(input.job.user).foldJob(input.job);
-    return { folds: store.takeFolds(input.job.user, nodes), held: store.takeHeld(input.job.user), failures: [...failures], logs: [...logs] };
+    const taken = store.user(input.job.user).foldJob(input.job);
+    return { folds: store.takeFolds(input.job.user, taken), held: store.takeHeld(input.job.user), failures: [...failures], logs: [...logs] };
   } finally {
-    db.run("COMMIT");
+    failures.length = 0;
+    logs.length = 0;
+    try {
+      if (db.inTransaction) db.run("ROLLBACK");
+    } catch {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors on a broken connection; the next job opens a fresh one.
+      }
+      if (open?.db === db) open = null;
+    }
     // What this thread held is the sender's now; a state kept here would outlive the rows it was folded from.
     store.dropCaches();
-    scheduleIdleClose(idleCloseMs);
+    if (open !== null) scheduleIdleClose(idleCloseMs);
   }
 }
