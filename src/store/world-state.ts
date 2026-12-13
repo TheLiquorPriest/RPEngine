@@ -257,19 +257,6 @@ function said(v: JsonValue): string {
 }
 
 /**
- * Folds the states a world state at `turn` reads: the turn's own, and the start of the turn before, which its `passed` section (what
- * fell due since) and its `unsettled` section (what stopped applying) read. Read inside `Store.afar` before `worldState`, so that a
- * long fold of either (one held no longer, from a snapshot up to `snapshotEvery` turns back) runs on a worker thread, and the world
- * state finds both held.
- */
-export function worldStateFolds(store: UserStore, turn: string): void {
-  const t = store.turn(turn);
-  if (t === null) return;
-  store.stateAt(t.id);
-  if (t.parent !== null && store.turn(t.parent) !== null) store.startOf(t.parent);
-}
-
-/**
  * The world state for a chat at the start of a turn: the block the turn lane gives the Author, and
  * each section as lines. Refuses a turn that is not the chat's.
  */

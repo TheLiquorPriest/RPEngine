@@ -63,13 +63,15 @@ function engineChange(value: ChangeInput["value"]): ChangeInput {
   return { lane: "engine", op, value, by: "author", source: "author" };
 }
 
-function openPlayFixture(name: string, options: { workerFoldAt: number; snapshotEvery: number; statesPerChat?: number; onAway?: (job: FoldJob) => void }) {
+function openPlayFixture(name: string, options: { workerFoldAt: number; snapshotEvery: number; statesPerChat?: number; onAway?: (job: FoldJob) => Promise<void> | void }) {
   const file = join(rootDir, `${name}.db`);
   const db = new Database(file, { create: true });
   db.run("PRAGMA journal_mode = WAL");
   migrateStore(db);
   for (const step of HARNESS_MIGRATIONS) db.run(step.sql);
 
+  let nowMs = 1_700_000_000_000;
+  const now = (): number => (nowMs += 100);
   const jobs: FoldJob[] = [];
   const logs: string[] = [];
   const away = {
@@ -77,7 +79,7 @@ function openPlayFixture(name: string, options: { workerFoldAt: number; snapshot
     run: async (brief: StoreBrief, job: FoldJob) => {
       jobs.push(job);
       const done = foldAway({ brief, job }, ALL_AREAS);
-      options.onAway?.(job);
+      await options.onAway?.(job);
       return done;
     },
   };
@@ -88,6 +90,7 @@ function openPlayFixture(name: string, options: { workerFoldAt: number; snapshot
     worlds: storedWorlds(db),
     areas: ALL_AREAS,
     away,
+    now,
     workerFoldAt: options.workerFoldAt,
     snapshotEvery: options.snapshotEvery,
     ...(options.statesPerChat === undefined ? {} : { statesPerChat: options.statesPerChat }),
@@ -330,7 +333,7 @@ describe("PlayService.due and turnDue", () => {
   });
 
   test("chatView never mixes old folded state with new quest trails, bounds stale retries on view and headWithPath, and pathEventsBefore projects ancestor missedCache by foldKey", async () => {
-    let onAwayJob: ((job: FoldJob) => void) | null = null;
+    let onAwayJob: ((job: FoldJob) => Promise<void> | void) | null = null;
     const f = openPlayFixture("bounded-retries-and-projections", {
       workerFoldAt: 2,
       snapshotEvery: 10_000,
@@ -372,32 +375,25 @@ describe("PlayService.due and turnDue", () => {
       }
     }
 
-    // 1. chatView mid-build write: inject a clock + quest-stage write right when `trailsOf` folds turn 2 (the 3rd away job after head + prev).
-    const writeOnce = (extraMinutes: number): void => {
-      f.db.run("PRAGMA query_only = OFF");
-      try {
-        const s = f.store.user(USER);
-        const batch: ChangeInput[] = [
-          { lane: "engine", op: "clock", value: { type: "clock", minutes: extraMinutes, cause: "advance" }, by: "player", source: "player" },
-        ];
-        if (stage2 !== stage1) {
-          batch.push({ lane: "engine", op: "stage", value: { type: "stage", track: trackId, from: stage1, to: stage2, outcome: "met", why: "concurrent stage move" }, by: "player", source: "player" });
-        }
-        s.addOwnerChanges(CHAT, batch);
-      } finally {
-        f.db.run("PRAGMA query_only = ON");
+    // 1. chatView mid-build write: inject a realistic queued clock + quest-stage owner write right when `trailsOf` folds turn 2 (`turns[1]`).
+    const preHead = (await f.store.afar(() => f.store.user(USER).headState(CHAT))).state.world;
+    const questTurnNode = turns[1]!.node;
+    const writeOnce = async (extraMinutes: number): Promise<void> => {
+      const batch: ChangeInput[] = [
+        { lane: "engine", op: "clock", value: { type: "clock", minutes: extraMinutes, cause: "advance" }, by: "player", source: "player" },
+      ];
+      if (stage2 !== stage1) {
+        batch.push({ lane: "engine", op: "stage", value: { type: "stage", track: trackId, from: stage1, to: stage2, outcome: "met", why: "concurrent stage move" }, by: "player", source: "player" });
       }
+      await f.writes.run(() => f.store.user(USER).addOwnerChanges(CHAT, batch));
     };
     f.store.dropCaches();
     f.resetCounts();
     let injectedViewWrite = false;
-    let awayCount = 0;
-    onAwayJob = () => {
-      awayCount++;
-      // Jobs 1..2 fold headState + startOf; job 3 is `trailsOf` folding the earlier quest turn.
-      if (!injectedViewWrite && awayCount === 3) {
+    onAwayJob = async (job) => {
+      if (!injectedViewWrite && "node" in job && job.node === questTurnNode) {
         injectedViewWrite = true;
-        writeOnce(45);
+        await writeOnce(45);
       }
     };
     const retriedView = await f.service.state(USER, CHAT, null);
@@ -407,20 +403,22 @@ describe("PlayService.due and turnDue", () => {
     // The returned view reflects the post-write clock AND post-write quest stage/trail (never old folded state mixed with new trails),
     // and IS cached under the new stateKey.
     const postHead = (await f.store.afar(() => f.store.user(USER).headState(CHAT))).state.world;
+    expect(postHead.clock).toBe(preHead.clock + 45);
     expect(retriedView.hud?.clock.minutes).toBe(postHead.clock);
     const questsPanel = retriedView.panels["story.quests"] as { active?: { id: string; stage?: string; past?: { why: string | null }[] }[] };
     const shownTrack = questsPanel.active?.find((t) => t.id === trackId);
     expect(shownTrack).toBeDefined();
     expect(shownTrack?.stage).toBe(track.stages[stage2]?.label ?? stage2);
+    expect(shownTrack?.past?.some((p) => p.why === "first clue logged")).toBe(true);
     expect(shownTrack?.past?.some((p) => p.why === "concurrent stage move")).toBe(true);
     const jobsAfterRetry = f.jobs.length;
     const cachedView = await f.service.state(USER, CHAT, null);
     expect(cachedView.panels).toBe(retriedView.panels);
     expect(f.jobs.length).toBe(jobsAfterRetry);
 
-    // 2. Continuous writes on every `trailsOf` fold cause chatView to reject cleanly with 409 after bounded retries (never spinning forever).
+    // 2. Continuous writes on every `trailsOf` fold of turn 2 cause chatView to reject cleanly with 409 after bounded retries (never spinning forever).
     // Use a 2-slot cache so `headState` + `startOf` naturally evict the historical quest turn on every retry attempt.
-    let contAway: ((job: FoldJob) => void) | null = null;
+    let contAway: ((job: FoldJob) => Promise<void> | void) | null = null;
     const fc = openPlayFixture("bounded-retries-continuous", {
       workerFoldAt: 2,
       snapshotEvery: 10_000,
@@ -428,6 +426,7 @@ describe("PlayService.due and turnDue", () => {
       onAway: (job) => contAway?.(job),
     });
     await fc.makeWorld("modern_slice_of_life");
+    const fcTurns: TurnRow[] = [];
     for (let i = 1; i <= 5; i++) {
       if (i === 2 && stage1 !== track.start) {
         await fc.writes.run(() =>
@@ -436,10 +435,12 @@ describe("PlayService.due and turnDue", () => {
           ]),
         );
       }
-      await fc.playTurn([
-        engineChange({ type: "clock", minutes: 30, cause: "advance" }),
-        engineChange({ type: "set", entity: "marcus_delgado", field: "place", value: i % 2 === 0 ? "alder_automotive" : "bluebird_coffee" }),
-      ]);
+      fcTurns.push(
+        await fc.playTurn([
+          engineChange({ type: "clock", minutes: 30, cause: "advance" }),
+          engineChange({ type: "set", entity: "marcus_delgado", field: "place", value: i % 2 === 0 ? "alder_automotive" : "bluebird_coffee" }),
+        ]),
+      );
       if (i === 2 || i === 3) {
         await fc.writes.run(() =>
           fc.store.user(USER).addOwnerChanges(CHAT, [
@@ -448,47 +449,44 @@ describe("PlayService.due and turnDue", () => {
         );
       }
     }
-    const mutateCont = (n: number): void => {
-      fc.db.run("PRAGMA query_only = OFF");
-      try {
+    const mutateCont = async (n: number): Promise<void> => {
+      await fc.writes.run(() =>
         fc.store.user(USER).addOwnerChanges(CHAT, [
           { lane: "engine", op: "clock", value: { type: "clock", minutes: 1, cause: "advance" }, by: "player", source: "player" },
           { lane: "engine", op: "set", value: { type: "set", entity: "danny_okafor", field: "place", value: n % 2 === 0 ? "alder_automotive" : "bluebird_coffee" }, by: "player", source: "player" },
-        ]);
-      } finally {
-        fc.db.run("PRAGMA query_only = ON");
-      }
+        ]),
+      );
     };
-    const fcPath = fc.store.user(USER).path(CHAT);
-    const headNode = fcPath[fcPath.length - 1]!.node;
-    const prevNode = fcPath[fcPath.length - 2]!.node;
+    const fcQuestNode = fcTurns[1]!.node;
     fc.store.dropCaches();
     fc.resetCounts();
     let viewWrites = 0;
-    contAway = (job) => {
-      if ("node" in job && job.node !== headNode && job.node !== prevNode) {
+    contAway = async (job) => {
+      if ("node" in job && job.node === fcQuestNode) {
         viewWrites++;
-        mutateCont(viewWrites);
+        await mutateCont(viewWrites);
       }
     };
     await expect(fc.service.state(USER, CHAT, null)).rejects.toMatchObject({ status: 409 });
     contAway = null;
     expect(viewWrites).toBe(4);
+    expect(guardWarnings(fc.logs)).toEqual([]);
 
-    // 3. Continuous writes between head context and pathEventsAtHead cause gmThingsOps.tidy (`headWithPath`) to reject cleanly with 409 after bounded retries.
+    // 3. Continuous writes between head context and pathEventsAtHead (when folding the first placed ancestor, turn 2) cause gmThingsOps.tidy (`headWithPath`) to reject cleanly with 409 after bounded retries.
     const gmThings = gmThingsOps(fc.deps);
     fc.store.dropCaches();
     fc.resetCounts();
     let headPathWrites = 0;
-    contAway = (job) => {
-      if ("node" in job && job.node !== headNode && job.node !== prevNode) {
+    contAway = async (job) => {
+      if ("node" in job && job.node === fcQuestNode) {
         headPathWrites++;
-        mutateCont(headPathWrites);
+        await mutateCont(headPathWrites);
       }
     };
     await expect(gmThings.tidy(USER, CHAT)).rejects.toMatchObject({ status: 409 });
     contAway = null;
     expect(headPathWrites).toBe(4);
+    expect(guardWarnings(fc.logs)).toEqual([]);
 
     // 4. pathEventsBefore projects ancestor missedCache entries onto actual placed change IDs only (not cumulative notApplied) and keys by foldKey.
     const s = f.store.user(USER);
