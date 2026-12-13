@@ -126,7 +126,7 @@ export function createNearLook(deps: NearLookDeps): NearLookPort {
   return async (ask: NearAsk): Promise<NearResult> => {
     const limit = Math.min(ask.limit ?? DEFAULT_NEAR_BEAR_LIMIT, MAX_NEAR_BEAR_CAP);
     const { scope, agent } = ask;
-    const state = ask.state !== undefined ? ask.state : await deps.store.offThread(() => foldedStateOf(deps.store, ask));
+    const state = ask.state !== undefined ? ask.state : await deps.store.afar(() => foldedStateOf(deps.store, ask));
     const env = deps.store.envOf(scope.user);
     const viewer = agent.plays === undefined ? null : ((await deps.personPlayed?.({ user: scope.user, chat: scope.chat, ...(scope.turn !== undefined ? { turn: scope.turn } : {}) }, agent.plays)) ?? null);
 
@@ -172,7 +172,7 @@ export function createNearLook(deps: NearLookDeps): NearLookPort {
           }
         }
         if (NEAR_CAST_OPS.has(ask.kind)) {
-          const castRec = await deps.store.offThread(() => CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), agent.job ?? null));
+          const castRec = await deps.store.afar(() => CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), agent.job ?? null));
           const queryTokens = nearTokens([ask.name, ask.words ?? ""].join(" "));
           for (const c of chars) {
             if (!namesNear(ask.name, c.name, nearDistance)) continue;

@@ -41,7 +41,7 @@ import type { ImprovisedStatus, ImproviseKind } from "../shared/improvise";
 import { normalizeSourceKind } from "../shared/moves";
 import { canonicalDefinitionName } from "../shared/session-name";
 import { understudyFirstKvKey } from "../shared/state-view";
-import type { Store } from "../store";
+import { JoinedTurnError, type Store, StoreInputError } from "../store";
 import type { Writes } from "./kv";
 import { playedUnder, type RunKind, type RunRecord, type Runs } from "./runs";
 import { ChatSessionNamer } from "./session-names";
@@ -647,20 +647,21 @@ export function promisesOfTurn(store: Store, user: string, chat: string, turn: s
 
 /**
  * Async off-thread variant of `promisesOfTurn`: runs the `stateAt(turn)` + `headState(chat)` promise extraction
- * inside `store.offThread(...)` so callers like `TurnLedgerStore.read` never trigger main-thread `guardLong` folds.
+ * inside `store.afar(...)` so callers like `TurnLedgerStore.read` never trigger main-thread cold or long folds.
  */
 export async function promisesOfTurnOffThread(store: Store, user: string, chat: string, turn: string): Promise<LedgerPromise[]> {
   const staged = stagedPromisesOfTurn(store, user, turn);
   if (staged === null) return [];
   const { byRef, createdByRef } = staged;
   try {
-    const folded = await store.offThread(() => {
+    const folded = await store.afar(() => {
       const copy = new Map<string, LedgerPromise>([...byRef.entries()].map(([k, v]) => [k, { ...v, owed: [...v.owed] }]));
       foldPromisesInto(store, user, chat, turn, copy, createdByRef);
       return copy;
     });
     return [...folded.values()];
-  } catch {
+  } catch (error) {
+    if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
     // A turn whose state cannot be folded (e.g. dropped or missing revision) contributes no folded promises.
     return [...byRef.values()];
   }
@@ -2690,21 +2691,29 @@ export class TurnLedgerStore {
       try {
         const u = this.d.store.user(user);
         if (u.turn(turn) !== null) {
-          const cast = CastRecord.read(this.d.store, user, castAt(u, chat, turn));
-          for (const item of cast.items.values()) {
-            if (item.part === "perception" && !item.dropped && perceivedTurn(item) === turn) {
-              livedPeople.add(`character:${item.character}`);
+          const recordPeople = await this.d.store.afar(() => {
+            const lived: string[] = [];
+            const landed: string[] = [];
+            const cast = CastRecord.read(this.d.store, user, castAt(u, chat, turn));
+            for (const item of cast.items.values()) {
+              if (item.part === "perception" && !item.dropped && perceivedTurn(item) === turn) {
+                lived.push(`character:${item.character}`);
+              }
             }
-          }
-          // 6. From story record threads with `by` + `end` where `told !== true`: keeper owes telling each person what became of their commitment (`4.01-means.md` §3.8a, task 4.66 (d)).
-          const story = StoryRecord.read(this.d.store, user, storyAt(u, chat, turn));
-          const chats = chatLine(u, chat);
-          for (const c of untoldCommitments(story, turn)) {
-            const found = findCharacter(this.d.store.db, user, chats, c.by);
-            landedPeople.add(`character:${found?.id ?? c.by}`);
-          }
+            // 6. From story record threads with `by` + `end` where `told !== true`: keeper owes telling each person what became of their commitment (`4.01-means.md` §3.8a, task 4.66 (d)).
+            const story = StoryRecord.read(this.d.store, user, storyAt(u, chat, turn));
+            const chats = chatLine(u, chat);
+            for (const c of untoldCommitments(story, turn)) {
+              const found = findCharacter(this.d.store.db, user, chats, c.by);
+              landed.push(`character:${found?.id ?? c.by}`);
+            }
+            return { lived, landed };
+          });
+          for (const key of recordPeople.lived) livedPeople.add(key);
+          for (const key of recordPeople.landed) landedPeople.add(key);
         }
-      } catch {
+      } catch (error) {
+        if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
         // Cast/story record unreadable for a turn with no store row: keep what outline/pieces gave.
       }
 
@@ -2722,8 +2731,9 @@ export class TurnLedgerStore {
       let clockMoved = false;
       if (u.turn(turn) !== null) {
         try {
-          clockMoved = await this.d.store.offThread(() => u.stateAt(turn).state.world.clock !== u.startOf(turn).state.world.clock);
-        } catch {
+          clockMoved = await this.d.store.afar(() => u.stateAt(turn).state.world.clock !== u.startOf(turn).state.world.clock);
+        } catch (error) {
+          if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
           clockMoved = false;
         }
       }

@@ -27,7 +27,7 @@ export class ChatSessionNamer {
 
   /** Constructs a `ChatSessionNamer` off-thread so cold world folds never run on RPE's main thread. */
   static createOffThread(store: Store, user: string, chat: string): Promise<ChatSessionNamer> {
-    return store.offThread(() => new ChatSessionNamer(store, user, chat));
+    return store.afar(() => new ChatSessionNamer(store, user, chat));
   }
 
   constructor(

@@ -254,7 +254,12 @@ export async function renderReplyPart(
   let cachedWorldCtx: ReturnType<typeof worldAt> | undefined;
   const loadWorldCtx = async (): Promise<ReturnType<typeof worldAt>> => {
     if (cachedWorldCtx !== undefined) return cachedWorldCtx;
-    cachedWorldCtx = await deps.store.afar(() => worldAt(deps.store, scope.user, stageTurn, null, scope.chat));
+    try {
+      cachedWorldCtx = await deps.store.afar(() => worldAt(deps.store, scope.user, stageTurn, null, scope.chat));
+    } catch (error) {
+      if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
+      cachedWorldCtx = null;
+    }
     return cachedWorldCtx;
   };
   const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
@@ -496,6 +501,7 @@ export async function renderReplyPart(
       cachedWorldCtx = fallbackCtx.worldCtx;
     } catch (error) {
       if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
+      cachedWorldCtx = null;
       fallbackCtx = { stage: null, worldCtx: null, ensembleMembers: [] };
     }
 
