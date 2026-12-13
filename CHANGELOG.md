@@ -2,6 +2,14 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.4.12 (patch of "Drogo", alpha), 13 Dec 2026
+
+Carries RPH 1.2.2.4.20, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
+
+**Mended**
+
+- In a long chat, asking what came due on a turn or looking up the history of a change could leave RPE unresponsive. You can now keep using RPE while it reads back through the chat, even just after a restart. If it cannot finish the read, you can try again without restarting RPE.
+
 ## 3.2.2.4.11 (patch of "Drogo", alpha), 13 Dec 2026
 
 Carries RPH 1.2.2.4.20, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
