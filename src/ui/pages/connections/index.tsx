@@ -12,6 +12,7 @@ import { Badge, Banner, Button, Empty, PageHeader } from "../../../frontend/comp
 import type { RpeClient } from "../../client";
 import type { PageEntry } from "../../page-entry";
 import { duration, errorWords, num } from "../../words";
+import { EffortSelect, effortsForModel, type ModelDraft, ModelPicker, type ModelPickerClient, type ModelPickerModel } from "../../model-picker";
 import { SettingName } from "../settings/names";
 import { PriceFields, priceFieldsFor, priceOverrideOf, PriceShown } from "./pricing";
 import { NO_SIGNIN, SignInPanel, type SignInShown, signInCalls, signInSteps } from "./signin";
@@ -154,8 +155,48 @@ export function limitFieldsFor(was: ConnectionShown | null, model: string): { co
   return { contextWindow: String(entry?.contextWindow ?? ""), maxTokens: String(entry?.maxTokens ?? ""), audio: said(entry?.audio), video: said(entry?.video), ...priceFieldsFor(was, model) };
 }
 
+/** Live Model + Effort fields for `ConnectionForm` when a client is available: tracks loaded models so Effort shows supported-efforts advice. */
+function ConnectionFormModelAndEffortLive(props: {
+  client: ModelPickerClient;
+  was: ConnectionShown | null;
+  draft: ModelDraft | null;
+  readDraft(btn: HTMLButtonElement | null): ModelDraft | null;
+  onSyncLimits(modelValue: string, target: HTMLInputElement | null | undefined): void;
+}) {
+  const { was } = props;
+  const [models, setModels] = useState<readonly ModelPickerModel[]>([]);
+  const [currentModel, setCurrentModel] = useState(was?.model ?? "");
+  const supported = effortsForModel(models, currentModel);
+  return (
+    <>
+      <div class="lre-field">
+        <span class="label">Model</span>
+        <ModelPicker
+          client={props.client}
+          draft={props.draft}
+          readDraft={props.readDraft}
+          name="model"
+          defaultValue={was?.model ?? ""}
+          ariaLabel="Model"
+          onModelsLoaded={setModels}
+          onInput={(value, _picked, target) => {
+            setCurrentModel(value);
+            props.onSyncLimits(value, target);
+          }}
+        />
+        <span class="lre-field-help">For an agent whose definition names none.</span>
+      </div>
+      <label class="lre-field">
+        <span class="label">Thinking effort</span>
+        <EffortSelect name="effort" defaultValue={was?.effort ?? ""} emptyLabel="The model's own" supported={supported} />
+        <span class="lre-field-help">For an agent whose definition names none.</span>
+      </label>
+    </>
+  );
+}
+
 /** The form that adds a connection (`was` null) or changes one. Its key field starts empty: RPE never sends a key back. `fill` starts the limit fields with figures a test found, for the player to save or not. */
-function ConnectionForm(props: { was: ConnectionShown | null; action: Extract<ConnectionsAction, { kind: "form" }>; providers: readonly ProviderOffer[]; saving: boolean; refusal: string | null; onChange(next: ConnectionsAction): void; onSave(save: SaveConnection): void; onCancel(): void }) {
+function ConnectionForm(props: { client?: ModelPickerClient; was: ConnectionShown | null; action: Extract<ConnectionsAction, { kind: "form" }>; providers: readonly ProviderOffer[]; saving: boolean; refusal: string | null; onChange(next: ConnectionsAction): void; onSave(save: SaveConnection): void; onCancel(): void }) {
   const { was, action } = props;
   const fill = action.fill;
   const start = limitFieldsFor(was, was?.model ?? "");
@@ -173,6 +214,51 @@ function ConnectionForm(props: { was: ConnectionShown | null; action: Extract<Co
   const noProviderMatch = query.trim() !== "" && matching.length === 0;
   const missingSavedProvider = was !== null && offer === null && query.trim() === "";
   const capabilities = offer === null ? "" : providerWords(offer);
+  const baseDraft: ModelDraft | null =
+    chosenProvider === ""
+      ? null
+      : {
+          provider: chosenProvider,
+          connection: was?.id ?? null,
+          auth: chosenAuth,
+          baseUrl: was?.baseUrl ?? null,
+          api: was?.api ?? null,
+        };
+  const readLiveDraft = (btn: HTMLButtonElement | null): ModelDraft | null => {
+    const form = btn?.form ?? (btn?.closest?.("form") as HTMLFormElement | null | undefined);
+    const readField = (fieldName: string): string | null => {
+      const el =
+        (form?.elements?.namedItem?.(fieldName) as HTMLInputElement | HTMLSelectElement | null | undefined) ??
+        (form?.querySelector?.(`[name="${fieldName}"]`) as HTMLInputElement | HTMLSelectElement | null | undefined);
+      const v = el?.value?.trim() ?? "";
+      return v === "" ? null : v;
+    };
+    const provider = readField("provider") ?? chosenProvider;
+    if (provider === "") return null;
+    const authVal = (readField("auth") ?? chosenAuth) as ConnectionAuth;
+    const baseUrl = readField("baseUrl");
+    const apiVal = readField("api");
+    const keyVal = readField("key");
+    return {
+      provider,
+      connection: was?.id ?? null,
+      auth: authVal,
+      baseUrl,
+      api: apiVal,
+      ...(keyVal !== null ? { key: keyVal } : {}),
+    };
+  };
+  const syncLimitsForModel = (value: string, target: HTMLInputElement | null | undefined): void => {
+    // The limit and pricing fields are for the model named here: another model's figures are not carried over to it.
+    const fields = limitFieldsFor(was, value.trim());
+    const form = target?.form ?? (target?.closest?.("form") as HTMLFormElement | null | undefined);
+    for (const name of ["contextWindow", "maxTokens", ...MEDIA, "costInput", "costOutput", "costCacheRead", "costCacheWrite"] as const) {
+      const field =
+        (form?.elements?.namedItem?.(name) as HTMLInputElement | HTMLSelectElement | null | undefined) ??
+        (form?.querySelector?.(`[name="${name}"]`) as HTMLInputElement | HTMLSelectElement | null | undefined);
+      if (field != null) field.value = fields[name];
+    }
+  };
   return (
     <form
       class="lre-section lre-stack rpe-form"
@@ -274,41 +360,28 @@ function ConnectionForm(props: { was: ConnectionShown | null; action: Extract<Co
               </label>
             ))
           : null}
-        <label class="lre-field">
-          <span class="label">Model</span>
-          <input
-            name="model"
-            class="lre-input"
-            defaultValue={was?.model ?? ""}
-            autoComplete="off"
-            spellcheck={false}
-            onInput={(event) => {
-              // The limit and pricing fields are for the model named here: another model's figures are not carried over to it.
-              const input = event.currentTarget;
-              const fields = limitFieldsFor(was, input.value.trim());
-              for (const name of ["contextWindow", "maxTokens", ...MEDIA, "costInput", "costOutput", "costCacheRead", "costCacheWrite"] as const) {
-                const field = input.form?.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | null | undefined;
-                if (field != null) field.value = fields[name];
-              }
-            }}
-          />
-          <span class="lre-field-help">For an agent whose definition names none.</span>
-        </label>
-        <label class="lre-field">
-          <span class="label">Thinking effort</span>
-          {/* A select's starting choice is its option marked selected: Preact gives a select no defaultValue. */}
-          <select name="effort" class="lre-input">
-            <option value="" selected={was?.effort === undefined}>
-              The model's own
-            </option>
-            {EFFORTS.map((effort) => (
-              <option key={effort} value={effort} selected={effort === was?.effort}>
-                {effort}
-              </option>
-            ))}
-          </select>
-          <span class="lre-field-help">For an agent whose definition names none.</span>
-        </label>
+        {props.client !== undefined ? (
+          <ConnectionFormModelAndEffortLive client={props.client} was={was} draft={baseDraft} readDraft={readLiveDraft} onSyncLimits={syncLimitsForModel} />
+        ) : (
+          <>
+            <div class="lre-field">
+              <span class="label">Model</span>
+              <ModelPicker
+                draft={baseDraft}
+                name="model"
+                defaultValue={was?.model ?? ""}
+                ariaLabel="Model"
+                onInput={(value, _picked, target) => syncLimitsForModel(value, target)}
+              />
+              <span class="lre-field-help">For an agent whose definition names none.</span>
+            </div>
+            <label class="lre-field">
+              <span class="label">Thinking effort</span>
+              <EffortSelect name="effort" defaultValue={was?.effort ?? ""} emptyLabel="The model's own" />
+              <span class="lre-field-help">For an agent whose definition names none.</span>
+            </label>
+          </>
+        )}
         {chosenAuth === "signin" ? null : (
           <label class="lre-field">
             <span class="label">Address</span>
@@ -435,6 +508,8 @@ export async function testConnection(client: Pick<RpeClient, "call">, id: string
 }
 
 export interface ConnectionsViewProps {
+  /** Optional RPE client for loading models from a provider/connection draft inside the form. */
+  client?: ModelPickerClient;
   list: ConnectionsShown | null;
   loading: boolean;
   /** Why the list could not be read, in RPE's words. */
@@ -609,7 +684,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
           <span>{props.refusal}</span>
         </Banner>
       )}
-      {editing === null || list === null ? null : <ConnectionForm key={`${editing.id ?? "new"}:${JSON.stringify(editing.fill ?? null)}`} was={was} action={editing} providers={list.providers} saving={props.saving} refusal={props.refusal} onChange={props.onAction} onSave={(save) => props.onSave(save, editing.id)} onCancel={() => props.onAction({ kind: "none" })} />}
+      {editing === null || list === null ? null : <ConnectionForm key={`${editing.id ?? "new"}:${JSON.stringify(editing.fill ?? null)}`} client={props.client} was={was} action={editing} providers={list.providers} saving={props.saving} refusal={props.refusal} onChange={props.onAction} onSave={(save) => props.onSave(save, editing.id)} onCancel={() => props.onAction({ kind: "none" })} />}
       {list === null ? (
         props.loading ? (
           <p class="lre-muted rpe-line">Reading the connections…</p>
@@ -780,6 +855,7 @@ export function ConnectionsPage() {
   };
   return (
     <ConnectionsView
+      client={app.client}
       extra={
         <>
           <PicturesSection connections={list?.connections ?? []} providers={list?.providers ?? []} />

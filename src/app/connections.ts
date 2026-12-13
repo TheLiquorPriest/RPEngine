@@ -297,14 +297,76 @@ const tagCheckStarted = shape.named(
   shape.union(shape.object({ job: jobView }), shape.object({ refusal: jobRefusal })),
 );
 
-const modelChoice = shape.named("ModelChoice", "One model offered by a connection's provider, by id and display name.", shape.object({ id: T, name: T }));
-type ModelChoiceMirrored = Holds<Exactly<Infer<typeof modelChoice>, ModelChoice>>;
+const modelListPurpose = shape.oneOf("chat", "picture", "classifier", "embedding");
+const modelChoice = shape.named("ModelChoice", "One model offered by a connection's provider, by id, display name, and optional supported thinking efforts.", shape.object({ id: T, name: T, efforts: opt(shape.list(effort)) }));
+type ModelChoiceMirrored = Holds<Exactly<Pick<Infer<typeof modelChoice>, "id" | "name">, Pick<ModelChoice, "id" | "name">>>;
 
 const connectionModelsReply = shape.named(
   "ConnectionModelsReply",
-  "The models offered for a connection (chat, picture or classifier).",
+  "The models offered for a connection (chat, picture, classifier or embedding).",
   shape.object({ connection: T, models: shape.list(modelChoice) }),
 );
+
+const connectionModelsAsk = shape.named(
+  "ConnectionModelsAsk",
+  "A connection draft (provider, optional saved connection id, auth, address, API, key) whose offered models to list.",
+  shape.object({
+    provider: shape.text({ blank: false }),
+    connection: opt(shape.nullable(T)),
+    auth: opt(auth),
+    baseUrl: opt(shape.nullable(T)),
+    api: opt(shape.nullable(T)),
+    key: opt(shape.nullable(T)),
+    of: opt(modelListPurpose, "Kind of models to list; chat when left out."),
+  }),
+);
+
+type ModelListPurpose = Infer<typeof modelListPurpose>;
+type ModelChoiceShown = Infer<typeof modelChoice>;
+interface ModelPreviewAsk {
+  provider: string;
+  connection?: string | null;
+  auth?: Infer<typeof auth>;
+  baseUrl?: string | null;
+  api?: string | null;
+  key?: string | null;
+}
+type ExtendedModelsFn = (
+  user: string,
+  connection: string | null | ModelPreviewAsk,
+  of?: ModelListPurpose,
+) => Promise<readonly { id: string; name: string; efforts?: readonly Infer<typeof effort>[] }[]>;
+
+/** Calls `ModelsApi.models` through the widened signature (supporting preview drafts, `embedding`, and optional `efforts`), normalizing returned items. */
+async function listModels(api: ConnectionsApi, user: string, connection: string | null | ModelPreviewAsk, of?: ModelListPurpose): Promise<ModelChoiceShown[]> {
+  const fn = api.models as unknown as ExtendedModelsFn;
+  let listed: readonly { id: string; name: string; efforts?: readonly Infer<typeof effort>[] }[];
+  try {
+    listed = await fn(user, connection, of);
+  } catch (error) {
+    if (
+      typeof connection === "object" &&
+      connection !== null &&
+      typeof connection.connection === "string" &&
+      connection.connection !== "" &&
+      error instanceof Error &&
+      error.message === "That connection is no longer there: reload the page."
+    ) {
+      listed = await fn(user, connection.connection, of);
+    } else {
+      throw error;
+    }
+  }
+  return listed.map((m) => ({ id: m.id, name: m.name, ...(m.efforts === undefined ? {} : { efforts: [...m.efforts] }) }));
+}
+
+/** Resolves a route's `:id` parameter (`"default"`, a connection id, or a connection name) to the reference `ModelsApi.models` expects. */
+async function resolveModelConnection(api: ConnectionsApi, user: string, id: string): Promise<string | null> {
+  if (id === "default") return null;
+  const list = await api.list(user);
+  const found = list.connections.find((c) => c.id === id) ?? list.connections.find((c) => c.name === id);
+  return found?.id ?? id;
+}
 
 const drawFailureCode = shape.oneOf(
   "draws_none",
@@ -539,10 +601,34 @@ export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: 
       path: "/api/v1/connections/:id/models",
       access: "page",
       group: "connections",
-      does: "Lists the models offered by a connection's provider (`chat`, `picture`, or `classifier`).",
-      query: { of: opt(shape.oneOf("chat", "picture", "classifier"), "Kind of models to list; chat when left out.") },
+      does: "Lists the models offered by a connection's provider (`chat`, `picture`, `classifier`, or `embedding`), resolving a connection id, name, or `default`.",
+      query: { of: opt(modelListPurpose, "Kind of models to list; chat when left out.") },
       reply: connectionModelsReply,
-      handle: async ({ params, query }) => ({ connection: params.id, models: await layer(() => api.models(owner(), params.id, query.of)) }),
+      handle: async ({ params, query }) => {
+        const user = owner();
+        const ref = await layer(() => resolveModelConnection(api, user, params.id));
+        return { connection: params.id, models: await layer(() => listModels(api, user, ref, query.of)) };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/connections/models",
+      access: "page",
+      group: "connections",
+      does: "Lists the models offered for a connection draft (provider, optional saved connection id, auth, address, API, key) without requiring it to be saved first.",
+      body: connectionModelsAsk,
+      reply: connectionModelsReply,
+      handle: async ({ body }) => {
+        const ask: ModelPreviewAsk = {
+          provider: body.provider,
+          ...(body.connection === undefined ? {} : { connection: body.connection }),
+          ...(body.auth === undefined ? {} : { auth: body.auth }),
+          ...(body.baseUrl === undefined ? {} : { baseUrl: body.baseUrl }),
+          ...(body.api === undefined ? {} : { api: body.api }),
+          ...(body.key === undefined ? {} : { key: body.key }),
+        };
+        return { connection: body.connection ?? body.provider, models: await layer(() => listModels(api, owner(), ask, body.of)) };
+      },
     }),
     route({
       method: "POST",

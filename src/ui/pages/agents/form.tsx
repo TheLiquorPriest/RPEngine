@@ -14,9 +14,10 @@
 
 import type { ListedDefinition } from "rp-harness/contract";
 import { useState } from "preact/hooks";
-import type { AgentDetailReply, ConnectionShown, JsonValue } from "../../../shared/api";
+import type { AgentDetailReply, ConnectionShown, Effort, JsonValue } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Banner, Button, Section } from "../../../frontend/components";
+import { ALL_EFFORTS, EffortSelect, ModelPicker } from "../../model-picker";
 import { useUiSetting } from "../../ui-settings";
 import { errorWords } from "../../words";
 import { filesCalls, readWhole, type WriteLevel, writeLevels } from "../files/model";
@@ -292,12 +293,58 @@ export function AgentForm(props: AgentFormProps) {
           </label>
           <label class="lre-field">
             <span class="label">Key</span>
-            <input class="lre-input" value={keyName} spellcheck={false} placeholder="effort, tools.say, records.world" onInput={(e) => setKeyName((e.currentTarget as HTMLInputElement).value)} />
+            <input class="lre-input" value={keyName} spellcheck={false} placeholder="effort, model, connection, tools.say" onInput={(e) => setKeyName((e.currentTarget as HTMLInputElement).value)} />
           </label>
-          <label class="lre-field">
+          <div class="lre-field">
             <span class="label">Value</span>
-            <input class="lre-input" value={keyValue} spellcheck={false} placeholder="high, held, yes, true" onInput={(e) => setKeyValue((e.currentTarget as HTMLInputElement).value)} />
-          </label>
+            {keyFile === "config" && keyName.trim() === "model" ? (
+              <ModelPicker
+                client={app.client}
+                connection={agent.runsOn.connection?.id ?? agent.runsOn.connection?.name ?? "default"}
+                useDefaultWhenEmpty
+                value={keyValue}
+                placeholder="Pick a model or type an id"
+                ariaLabel="Value"
+                onInput={(next) => setKeyValue(next)}
+              />
+            ) : keyFile === "config" && keyName.trim() === "effort" ? (
+              <div class="rpe-model-picker" data-effort-picker>
+                <EffortSelect
+                  value={ALL_EFFORTS.includes(keyValue.trim() as Effort) ? keyValue.trim() : ""}
+                  emptyLabel="Pick an effort…"
+                  ariaLabel="Effort choices"
+                  onChange={(next) => {
+                    if (next !== "") setKeyValue(next);
+                  }}
+                />
+                <input class="lre-input" value={keyValue} spellcheck={false} placeholder="off, minimal, low, medium, high, xhigh, max" onInput={(e) => setKeyValue((e.currentTarget as HTMLInputElement).value)} />
+              </div>
+            ) : keyFile === "config" && keyName.trim() === "connection" ? (
+              <div class="rpe-model-picker" data-connection-picker>
+                <select
+                  class="lre-input"
+                  aria-label="Connection choices"
+                  value={keyValue.trim() === "default" || props.connections.some((c) => c.name === keyValue.trim()) ? keyValue.trim() : ""}
+                  onChange={(e) => {
+                    const next = (e.currentTarget as HTMLSelectElement).value;
+                    if (next !== "") setKeyValue(next);
+                  }}
+                >
+                  <option value="">Pick a connection…</option>
+                  <option value="default">default (your default connection)</option>
+                  {props.connections.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name}
+                      {c.model === undefined ? "" : ` · ${c.model}`}
+                    </option>
+                  ))}
+                </select>
+                <input class="lre-input" value={keyValue} spellcheck={false} placeholder="default or a connection name" onInput={(e) => setKeyValue((e.currentTarget as HTMLInputElement).value)} />
+              </div>
+            ) : (
+              <input class="lre-input" value={keyValue} spellcheck={false} placeholder="high, held, yes, true" onInput={(e) => setKeyValue((e.currentTarget as HTMLInputElement).value)} />
+            )}
+          </div>
           <label class="lre-field">
             <span class="label">At</span>
             <select class="lre-input" value={keyLevel} onChange={(e) => setKeyLevel((e.currentTarget as HTMLSelectElement).value as WriteLevel)}>

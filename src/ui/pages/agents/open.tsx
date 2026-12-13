@@ -251,7 +251,7 @@ export function AgentOpen(props: AgentOpenProps) {
           onFile={props.onFile}
         />
       )}
-      <AgentSettings chat={props.chat} agent={shownAgent} shown={props.settings} connections={props.connections.map((c) => c.name)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} />
+      <AgentSettings client={app.client} chat={props.chat} agent={shownAgent} shown={props.settings} connections={props.connections.map((c) => c.name)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} />
       <HandedSection chat={props.chat} agent={shownAgent} changed={props.changed} onChanged={props.onChanged} />
       <GivenSection chat={props.chat} agent={shownAgent} />
       <AgentForm key={`${agent.level}:${agent.path}`} chat={props.chat} agent={shownAgent} detail={detail} agents={props.agents} connections={props.connections} onChanged={props.onChanged} onFile={props.onFile} />

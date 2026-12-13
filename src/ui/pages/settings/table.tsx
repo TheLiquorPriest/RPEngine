@@ -7,6 +7,7 @@
 import { useState } from "preact/hooks";
 import { Button, Disclosure } from "../../../frontend/components";
 import type { LoreBooks, SettingView, UnreadSetting } from "../../../shared/api";
+import type { ModelPickerClient, ModelPurpose } from "../../model-picker";
 import { type ChangeLevel, isChanged, tableOf, valueWords } from "./model";
 import { type RowActions, SettingRow } from "./row";
 
@@ -20,6 +21,10 @@ export interface SettingsTableProps extends RowActions {
   refusal: { key: string; words: string } | null;
   choices(s: SettingView): readonly string[] | null;
   books: LoreBooks | null;
+  /** Optional RPE client for model-name cells. */
+  client?: ModelPickerClient;
+  /** Model-picker context for a setting cell that names a model. */
+  modelContext?(s: SettingView): { connection: string | null; of: ModelPurpose } | null;
   /** The setting the address names: its cell starts open. */
   openKey: string | null;
   /** Any unread config-file entries for the current view. */
@@ -92,6 +97,8 @@ export function SettingsTable(props: SettingsTableProps) {
               refusal={props.refusal !== null && props.refusal.key === opened.key ? props.refusal.words : null}
               choices={props.choices(opened)}
               books={props.books}
+              client={props.client}
+              modelContext={props.modelContext?.(opened) ?? null}
               unread={(props.unread ?? []).filter((u) => u.key === opened.key)}
               onWrite={props.onWrite}
               onTakeAway={props.onTakeAway}

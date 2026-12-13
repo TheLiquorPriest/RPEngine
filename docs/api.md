@@ -3961,14 +3961,14 @@ Makes a connection the default.
 
 ### `GET /api/v1/connections/:id/models`
 
-Lists the models offered by a connection's provider (`chat`, `picture`, or `classifier`).
+Lists the models offered by a connection's provider (`chat`, `picture`, `classifier`, or `embedding`), resolving a connection id, name, or `default`.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `id` |
-| Query | `of` (may be left out): `"chat" | "picture" | "classifier"`, Kind of models to list; chat when left out |
+| Query | `of` (may be left out): `"chat" | "picture" | "classifier" | "embedding"`, Kind of models to list; chat when left out |
 | Body | none |
 | Reply | [`ConnectionModelsReply`](#connectionmodelsreply) |
 
@@ -4063,6 +4063,19 @@ Tests a connection with one small call: how long it took, and the model that ans
 | Query | none |
 | Body | none |
 | Reply | [`ConnectionTested`](#connectiontested) |
+
+### `POST /api/v1/connections/models`
+
+Lists the models offered for a connection draft (provider, optional saved connection id, auth, address, API, key) without requiring it to be saved first.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`ConnectionModelsAsk`](#connectionmodelsask) |
+| Reply | [`ConnectionModelsReply`](#connectionmodelsreply) |
 
 ### `POST /api/v1/connections/pictures/test`
 
@@ -7171,9 +7184,26 @@ export interface ConnectionInput {
 }
 ```
 
+### `ConnectionModelsAsk`
+
+A connection draft (provider, optional saved connection id, auth, address, API, key) whose offered models to list.
+
+```ts
+export interface ConnectionModelsAsk {
+  provider: string;
+  connection?: string | null;
+  auth?: ConnectionAuth;
+  baseUrl?: string | null;
+  api?: string | null;
+  key?: string | null;
+  /** Kind of models to list; chat when left out. */
+  of?: "chat" | "picture" | "classifier" | "embedding";
+}
+```
+
 ### `ConnectionModelsReply`
 
-The models offered for a connection (chat, picture or classifier).
+The models offered for a connection (chat, picture, classifier or embedding).
 
 ```ts
 export interface ConnectionModelsReply {
@@ -10487,12 +10517,13 @@ export interface MissingPermissionShown {
 
 ### `ModelChoice`
 
-One model offered by a connection's provider, by id and display name.
+One model offered by a connection's provider, by id, display name, and optional supported thinking efforts.
 
 ```ts
 export interface ModelChoice {
   id: string;
   name: string;
+  efforts?: Effort[];
 }
 ```
 

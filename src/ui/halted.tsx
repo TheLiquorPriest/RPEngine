@@ -9,6 +9,7 @@ import { useState } from "preact/hooks";
 import { Button } from "../frontend/components";
 import type { ConnectionShown, Effort, GoOnAsk, GoOnReply, HaltedTurn, ResumePoint, TurnMore } from "../shared/api";
 import { replyOf, type RpeClient } from "./client";
+import { EffortSelect, effortsForModel, ModelPicker, type ModelPickerModel } from "./model-picker";
 import { replyErrorWords } from "./trace-view";
 import { clock, counted, duration, errorWords, limitCount, limitName, num } from "./words";
 
@@ -117,6 +118,7 @@ export function HaltedOffer(props: HaltedOfferProps) {
   const [said, setSaid] = useState<string | null>(null);
   const [connections, setConnections] = useState<readonly ConnectionShown[] | null>(null);
   const [on, setOn] = useState<{ connection: string; model: string; effort: string }>({ connection: "", model: "", effort: "" });
+  const [loadedModels, setLoadedModels] = useState<readonly ModelPickerModel[]>([]);
   const [more, setMore] = useState<Partial<Record<keyof TurnMore, string>>>(() => moreOf(h));
   const [steerText, setSteerText] = useState("");
   const quote = haltedQuote(h);
@@ -254,20 +256,27 @@ export function HaltedOffer(props: HaltedOfferProps) {
               ))}
             </select>
           </label>
-          <label class="lre-field">
+          <div class="lre-field">
             <span class="label">Model</span>
-            <input class="lre-input" placeholder={on.connection === "" ? h.lead.model : "the connection's own"} value={on.model} onInput={(e) => setOn({ ...on, model: (e.currentTarget as HTMLInputElement).value })} />
-          </label>
+            <ModelPicker
+              client={props.client}
+              connection={on.connection || h.lead.connection || "default"}
+              useDefaultWhenEmpty
+              value={on.model}
+              placeholder={on.connection === "" ? h.lead.model : "the connection's own"}
+              ariaLabel="Model"
+              onModelsLoaded={setLoadedModels}
+              onInput={(next) => setOn({ ...on, model: next })}
+            />
+          </div>
           <label class="lre-field">
             <span class="label">Effort</span>
-            <select class="lre-input" value={on.effort} onChange={(e) => setOn({ ...on, effort: (e.currentTarget as HTMLSelectElement).value })}>
-              <option value="">{h.lead.effort === undefined ? "as it ran" : `${h.lead.effort}, as it ran`}</option>
-              {EFFORTS.map((effort) => (
-                <option key={effort} value={effort}>
-                  {effort}
-                </option>
-              ))}
-            </select>
+            <EffortSelect
+              value={on.effort}
+              emptyLabel={h.lead.effort === undefined ? "as it ran" : `${h.lead.effort}, as it ran`}
+              supported={effortsForModel(loadedModels, on.model)}
+              onChange={(next) => setOn({ ...on, effort: next })}
+            />
           </label>
           <Button
             size="sm"

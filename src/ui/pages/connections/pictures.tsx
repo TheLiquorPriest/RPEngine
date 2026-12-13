@@ -43,7 +43,9 @@ export function PicturesSection(props: { connections: readonly ConnectionShown[]
   const [apiDraft, setApiDraft] = useState<string | null>(null);
   const [models, setModels] = useState<readonly ModelChoice[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsLoaded, setModelsLoaded] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
@@ -60,6 +62,7 @@ export function PicturesSection(props: { connections: readonly ConnectionShown[]
   useEffect(() => {
     if (matchedConn === undefined) {
       setModels([]);
+      setModelsLoaded(false);
       setModelsError(null);
       return;
     }
@@ -72,11 +75,13 @@ export function PicturesSection(props: { connections: readonly ConnectionShown[]
         (reply) => {
           if (!alive) return;
           setModelsLoading(false);
+          setModelsLoaded(true);
           setModels(reply.models);
         },
         (error: unknown) => {
           if (!alive) return;
           setModelsLoading(false);
+          setModelsLoaded(false);
           setModels([]);
           setModelsError(errorWords(error));
         },
@@ -84,7 +89,7 @@ export function PicturesSection(props: { connections: readonly ConnectionShown[]
     return () => {
       alive = false;
     };
-  }, [app.client, matchedConn?.id]);
+  }, [app.client, matchedConn?.id, reloadTick]);
 
   const isCatalogModel = selectedModel !== "" && models.some((m) => m.id === selectedModel);
   const showingCustomInput = customMode || (selectedModel !== "" && !isCatalogModel && !modelsLoading);
@@ -226,62 +231,77 @@ export function PicturesSection(props: { connections: readonly ConnectionShown[]
 
       {selectedConnValue === "" ? null : (
         <>
-          <label class="lre-field" data-pictures-model-select>
+          <div class="lre-field" data-pictures-model-select>
             <span class="label">Model for pictures</span>
-            <select
-              class="lre-input"
-              value={showingCustomInput ? CUSTOM_MODEL : selectedModel}
-              disabled={modelsLoading}
-              onChange={(e) => {
-                const next = (e.currentTarget as HTMLSelectElement).value;
-                if (next === CUSTOM_MODEL) {
-                  setCustomMode(true);
-                  if (isCatalogModel) setModelDraft("");
-                } else {
-                  setCustomMode(false);
-                  setModelDraft(next);
-                }
-              }}
-            >
-              <option value="">None (nothing draws)</option>
-              {models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name === m.id ? m.id : `${m.name} · ${m.id}`}
-                </option>
-              ))}
-              <option value={CUSTOM_MODEL}>Other model id…</option>
-            </select>
+            <div class="rpe-model-picker-row">
+              <select
+                class="lre-input rpe-model-select"
+                data-model-select
+                aria-label="Model for pictures"
+                value={showingCustomInput ? CUSTOM_MODEL : selectedModel}
+                disabled={modelsLoading && models.length === 0}
+                onChange={(e) => {
+                  const next = (e.currentTarget as HTMLSelectElement).value;
+                  if (next === CUSTOM_MODEL) {
+                    setCustomMode(true);
+                    if (isCatalogModel) setModelDraft("");
+                  } else {
+                    setCustomMode(false);
+                    setModelDraft(next);
+                  }
+                }}
+              >
+                <option value="">None (nothing draws)</option>
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name === m.id ? m.id : `${m.name} (${m.id})`}
+                  </option>
+                ))}
+                <option value={CUSTOM_MODEL}>Other model id…</option>
+              </select>
+              <button
+                type="button"
+                class="lre-btn ghost sm"
+                data-load-models
+                disabled={modelsLoading || matchedConn === undefined}
+                aria-busy={modelsLoading ? "true" : undefined}
+                onClick={() => setReloadTick((n) => n + 1)}
+              >
+                {modelsLoading ? "Loading…" : modelsLoaded ? "Reload models" : "Load models"}
+              </button>
+            </div>
             {modelsLoading ? <span class="rpe-meta">Reading image models…</span> : null}
-            {modelsError === null ? null : <span class="rpe-meta">{modelsError}</span>}
+            {modelsError === null ? null : <span class="rpe-meta lre-neg">{modelsError}</span>}
+          </div>
+
+          <label class="lre-field" data-pictures-custom-model>
+            <span class="label">Image model id (or type a custom model)</span>
+            <input
+              class="lre-input"
+              value={selectedModel}
+              spellcheck={false}
+              autoComplete="off"
+              placeholder="Pick above or type a model id"
+              onInput={(e) => {
+                const next = (e.currentTarget as HTMLInputElement).value;
+                setModelDraft(next);
+                setCustomMode(next.trim() !== "" && !models.some((m) => m.id === next.trim()));
+              }}
+            />
           </label>
 
           {showingCustomInput ? (
-            <>
-              <label class="lre-field" data-pictures-custom-model>
-                <span class="label">Custom image model id</span>
-                <input
-                  class="lre-input"
-                  value={selectedModel}
-                  spellcheck={false}
-                  placeholder="model-id"
-                  onInput={(e) => {
-                    setCustomMode(true);
-                    setModelDraft((e.currentTarget as HTMLInputElement).value);
-                  }}
-                />
-              </label>
-              <label class="lre-field" data-pictures-api>
-                <span class="label">Image API for a newer model (optional)</span>
-                <input
-                  class="lre-input"
-                  value={selectedApi}
-                  spellcheck={false}
-                  placeholder="Leave blank if the model is in pi's catalogue"
-                  onInput={(e) => setApiDraft((e.currentTarget as HTMLInputElement).value)}
-                />
-                <span class="rpe-meta">For a model not in pi's list, set the image API name its provider speaks.</span>
-              </label>
-            </>
+            <label class="lre-field" data-pictures-api>
+              <span class="label">Image API for a newer model (optional)</span>
+              <input
+                class="lre-input"
+                value={selectedApi}
+                spellcheck={false}
+                placeholder="Leave blank if the model is in pi's catalogue"
+                onInput={(e) => setApiDraft((e.currentTarget as HTMLInputElement).value)}
+              />
+              <span class="rpe-meta">For a model not in pi's list, set the image API name its provider speaks.</span>
+            </label>
           ) : null}
         </>
       )}

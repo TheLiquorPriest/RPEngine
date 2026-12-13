@@ -22,7 +22,8 @@ import { BootstrapBrief, isBootstrapJob } from "./bootstrap-mark";
 import { cancellable, JOB_STATE_WORDS, stoppedByWords } from "./words";
 import { LIMIT_FIELDS, limitsOf } from "./start";
 import { JobQuestions } from "./questions";
-import { EFFORTS, POINT_NOTE, pointWords } from "../../halted";
+import { POINT_NOTE, pointWords } from "../../halted";
+import { EffortSelect, effortsForModel, ModelPicker, type ModelPickerModel } from "../../model-picker";
 
 /**
  * What he may do with a job at the state it stands in. A job its start kept from going on after a restart (`afterRestart`: Build's model
@@ -341,6 +342,7 @@ function JobResumeOn(props: { job: JobView; busy: boolean; onResume(ask: JobResu
   const app = useApp();
   const [open, setOpen] = useState<"on" | "points" | null>(null);
   const [on, setOn] = useState({ connection: "", model: "", effort: "" });
+  const [loadedModels, setLoadedModels] = useState<readonly ModelPickerModel[]>([]);
   const connections = useRead(open === "on" ? async () => (await app.client.call("GET /api/v1/connections", {})).connections : null, [open]);
   const points = useRead(open === "points" ? () => app.client.call("GET /api/v1/jobs/:job/resumable", { job: props.job.id }) : null, [open, props.job.id]);
   return (
@@ -367,20 +369,27 @@ function JobResumeOn(props: { job: JobView; busy: boolean; onResume(ask: JobResu
               ))}
             </select>
           </label>
-          <label class="lre-field">
+          <div class="lre-field">
             <span class="label">Model</span>
-            <input class="lre-input" placeholder="as it ran" value={on.model} onInput={(e) => setOn({ ...on, model: (e.currentTarget as HTMLInputElement).value })} />
-          </label>
+            <ModelPicker
+              client={app.client}
+              connection={on.connection || "default"}
+              useDefaultWhenEmpty
+              value={on.model}
+              placeholder="as it ran"
+              ariaLabel="Model"
+              onModelsLoaded={setLoadedModels}
+              onInput={(next) => setOn({ ...on, model: next })}
+            />
+          </div>
           <label class="lre-field">
             <span class="label">Effort</span>
-            <select class="lre-input" value={on.effort} onChange={(e) => setOn({ ...on, effort: (e.currentTarget as HTMLSelectElement).value })}>
-              <option value="">as it ran</option>
-              {EFFORTS.map((effort) => (
-                <option key={effort} value={effort}>
-                  {effort}
-                </option>
-              ))}
-            </select>
+            <EffortSelect
+              value={on.effort}
+              emptyLabel="as it ran"
+              supported={effortsForModel(loadedModels, on.model)}
+              onChange={(next) => setOn({ ...on, effort: next })}
+            />
           </label>
           <Button
             size="sm"

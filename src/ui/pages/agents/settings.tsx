@@ -5,9 +5,11 @@
 // Settings page, a row for each, and the connection, model and effort of many agents are set at once from the Agents page's table.
 
 import type { ListedDefinition } from "rp-harness/contract";
-import { useState } from "preact/hooks";
+import { useContext, useState } from "preact/hooks";
 import { Banner, Section } from "../../../frontend/components";
 import type { DefinitionLimitsView, SettingView } from "../../../shared/api";
+import { AppContext } from "../../app";
+import type { ModelPickerClient } from "../../model-picker";
 import type { SettingsShown } from "../settings";
 import { LevelBar } from "../settings/levelbar";
 import { type ChangeLevel, numberWords } from "../settings/model";
@@ -44,6 +46,7 @@ function headerWords(agent: ListedDefinition, s: SettingView): string | undefine
 }
 
 export interface AgentSettingsProps extends RowActions {
+  client?: ModelPickerClient;
   chat: string | null;
   agent: ListedDefinition;
   shown: SettingsShown;
@@ -52,11 +55,18 @@ export interface AgentSettingsProps extends RowActions {
 }
 
 export function AgentSettings(props: AgentSettingsProps) {
+  const app = useContext(AppContext);
+  const pickerClient = props.client ?? app?.client;
   const { agent, shown } = props;
   // A change is for every chat until he chooses this chat alone.
   const [level, setLevel] = useState<ChangeLevel>("global");
   const mine = (shown.reply?.settings ?? []).filter((s) => s.setFor?.kind === "definition" && s.setFor.key === agent.name);
   const groups = [...new Set(mine.map((s) => s.group))];
+  const connSetting = mine.find((s) => s.pattern.endsWith(".<definition>.connection"))?.value;
+  const effectiveConnection =
+    typeof connSetting === "string" && connSetting.trim() !== ""
+      ? connSetting.trim()
+      : (agent.runsOn.connection?.id ?? agent.runsOn.connection?.name ?? "default");
   return (
     <Section id="settings" title="Its settings">
       {props.chat === null ? <p class="rpe-meta">A change here is for every chat; open a chat to make one for it alone.</p> : <LevelBar level={level} onLevel={setLevel} />}
@@ -82,6 +92,8 @@ export function AgentSettings(props: AgentSettingsProps) {
                   refusal={shown.refusal !== null && shown.refusal.key === s.key ? shown.refusal.words : null}
                   choices={s.pattern.endsWith(".<definition>.connection") ? ["default", ...props.connections] : null}
                   books={null}
+                  client={pickerClient}
+                  modelContext={s.key.endsWith(".model") ? { connection: effectiveConnection, of: "chat" } : null}
                   shipped={headerWords(agent, s)}
                   onWrite={props.onWrite}
                   onTakeAway={props.onTakeAway}

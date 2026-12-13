@@ -9,6 +9,7 @@ import { Button, IconButton, Seg } from "../../../frontend/components";
 import type { LoreBooks, SettingView, Takes } from "../../../shared/api";
 import { isRecord, type JsonValue } from "../../../shared/json";
 import { Icon } from "../../icons";
+import { ModelPicker, type ModelPickerClient, type ModelPurpose } from "../../model-picker";
 import { noneWords } from "./model";
 
 export interface ControlProps {
@@ -26,6 +27,10 @@ export interface ControlProps {
   choices: readonly string[] | null;
   /** His books, which `lore.books` is chosen among (null with no chat open). */
   books: LoreBooks | null;
+  /** Optional RPE client for model-setting dropdown loading. */
+  client?: ModelPickerClient;
+  /** When set, this text setting names a model and offers a connection-backed `<ModelPicker>`. */
+  modelContext?: { connection: string | null; of: ModelPurpose } | null;
 }
 
 /** The choice that stands for `~`, beside the values a setting takes. */
@@ -175,7 +180,7 @@ function NumberControl(props: ControlProps) {
   );
 }
 
-/** A line of text; a choice among his connections or definitions where the setting names one. */
+/** A line of text; a choice among his connections or definitions where the setting names one, or a `<ModelPicker>` where it names a model. */
 function TextControl(props: ControlProps) {
   const { setting: s } = props;
   const startText = typeof props.start === "string" ? props.start : "";
@@ -183,6 +188,35 @@ function TextControl(props: ControlProps) {
   if (props.choices !== null) return <ChoiceControl {...props} values={props.choices.map((c) => ({ value: c, label: c }))} />;
   const typed = text.trim();
   const dirty = typed !== startText;
+  if (props.modelContext !== undefined && props.modelContext !== null) {
+    return (
+      <div class="lre-stack rpe-set-model">
+        <ModelPicker
+          client={props.client}
+          connection={props.modelContext.connection}
+          useDefaultWhenEmpty
+          of={props.modelContext.of}
+          value={text}
+          disabled={props.busy}
+          ariaLabel={s.name}
+          inputClass="lre-input rpe-set-text"
+          onInput={(next) => setText(next)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && dirty && typed !== "") props.onWrite(typed);
+            if (event.key === "Escape") setText(startText);
+          }}
+        />
+        <div class="lre-inline">
+          {dirty ? <SaveCancel busy={props.busy} ok={typed !== ""} onSave={() => props.onWrite(typed)} onCancel={() => setText(startText)} /> : null}
+          {s.orNone && props.start !== null && !dirty ? (
+            <Button size="sm" variant="ghost" busy={props.busy} title={noneWords(s, true)} onClick={props.onNone}>
+              {noneLabel(s)}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
   return (
     <div class="lre-inline rpe-set-textline">
       <input

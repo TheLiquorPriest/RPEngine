@@ -207,8 +207,9 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
               <>
                 {agents.value?.beforeFirstTurnAfterUpdate === true ? <BeforeFirstTurnSummary agents={list} /> : null}
                 {handed.problem === null ? null : <p class="rpe-meta">{`What each agent is handed could not be counted: ${handed.problem}`}</p>}
-                <AgentsTable chat={chat} agents={list} settings={reading} connections={connections.value?.connections ?? []} open={open?.name ?? null} waits={waitsWords} splitsByPath={splitsByPath} handed={handedRows} onOpen={(a) => go(open?.name === a ? null : a)} onWrite={writeMany} />
+                <AgentsTable client={app.client} chat={chat} agents={list} settings={reading} connections={connections.value?.connections ?? []} open={open?.name ?? null} waits={waitsWords} splitsByPath={splitsByPath} handed={handedRows} onOpen={(a) => go(open?.name === a ? null : a)} onWrite={writeMany} />
                 <ProfilesSection
+                  client={app.client}
                   chat={chat}
                   agents={list}
                   settings={reading}

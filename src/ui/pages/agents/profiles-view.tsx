@@ -4,15 +4,17 @@
 // open or not): renamed, each names the new name; removed, each is named before he confirms and taken back on the same press.
 
 import type { ListedDefinition } from "rp-harness/contract";
-import { useState } from "preact/hooks";
+import { useContext, useState } from "preact/hooks";
 import { Badge, Banner, Button, Disclosure, Section } from "../../../frontend/components";
 import type { ConnectionShown, ProfileChanged, ProfileNaming, SettingView } from "../../../shared/api";
 import type { JsonValue } from "../../../shared/json";
-import { EFFORTS } from "../../halted";
+import { AppContext } from "../../app";
+import { EffortSelect, effortsForModel, ModelPicker, type ModelPickerClient, type ModelPickerModel } from "../../model-picker";
 import { errorWords } from "../../words";
 import { copyWrites, dotProblem, FIELDS, type Field, type LevelWrites, levelsWords, type ManyWrite, PROFILE_KEY, profileNameProblem, profileSetAt, profilesOf, type RowFields, rowKey, savedWrites, selectorProblem, selectorWords } from "./profiles";
 
 export interface ProfilesSectionProps {
+  client?: ModelPickerClient;
   chat: string | null;
   agents: readonly ListedDefinition[];
   settings: readonly SettingView[];
@@ -50,9 +52,12 @@ function NameField(props: { label: string; value: string; onInput(value: string)
 
 /** One profile opened: its rows, a row added, and the profile copied, renamed or removed. */
 function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: ReadonlyMap<string, RowFields>; names: ReadonlySet<string>; press(what: string, writes: () => LevelWrites[], done: string): void; act(what: string, go: () => Promise<string>): void; busy: string | null }) {
+  const app = useContext(AppContext);
+  const pickerClient = props.client ?? app?.client;
   const { name, rows } = props;
   const [selector, setSelector] = useState("");
   const [row, setRow] = useState<Record<Field, string>>({ connection: "", model: "", effort: "" });
+  const [loadedModels, setLoadedModels] = useState<readonly ModelPickerModel[]>([]);
   const [copyAs, setCopyAs] = useState("");
   const [renameTo, setRenameTo] = useState("");
   // Asked to remove it: the levels that name it, once read (null while they are read).
@@ -60,6 +65,7 @@ function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: Readonl
   const [problem, setProblem] = useState<string | null>(null);
   const tiers = namedOf(props.agents, "tier");
   const lanes = namedOf(props.agents, "lane");
+  const fallbackModels: ModelPickerModel[] = [...new Set(props.connections.flatMap((c) => (c.model === undefined ? [] : [c.model])))].sort().map((id) => ({ id, name: id }));
   const ask = (): void => {
     setAsking({ levels: null });
     props.naming(name).then(
@@ -96,7 +102,7 @@ function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: Readonl
               <th scope="col">Model</th>
               <th scope="col">Effort</th>
               <th scope="col">
-                <span class="rpe-meta">Take away</span>
+                <span class="rpe-meta">Actions</span>
               </th>
             </tr>
           </thead>
@@ -113,14 +119,31 @@ function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: Readonl
                   <td key={f}>{cellWords(fields[f])}</td>
                 ))}
                 <td>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon="close"
-                    label={`Take away the row ${sel}`}
-                    busy={props.busy === `row:${name}:${sel}`}
-                    onClick={() => props.press(`row:${name}:${sel}`, () => [{ level: "global", writes: FIELDS.flatMap((f): ManyWrite[] => (fields[f] === undefined ? [] : [{ key: rowKey(name, sel, f), value: null, remove: true }])) }], `The row ${sel} is taken out of ${name}.`)}
-                  />
+                  <span class="lre-inline">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setSelector(sel);
+                        setRow({
+                          connection: typeof fields.connection === "string" ? fields.connection : "",
+                          model: typeof fields.model === "string" ? fields.model : "",
+                          effort: typeof fields.effort === "string" ? fields.effort : "",
+                        });
+                        setProblem(null);
+                      }}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon="close"
+                      label={`Take away the row ${sel}`}
+                      busy={props.busy === `row:${name}:${sel}`}
+                      onClick={() => props.press(`row:${name}:${sel}`, () => [{ level: "global", writes: FIELDS.flatMap((f): ManyWrite[] => (fields[f] === undefined ? [] : [{ key: rowKey(name, sel, f), value: null, remove: true }])) }], `The row ${sel} is taken out of ${name}.`)}
+                    />
+                  </span>
                 </td>
               </tr>
             ))}
@@ -149,20 +172,28 @@ function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: Readonl
             ))}
           </select>
         </label>
-        <label class="lre-field">
+        <div class="lre-field">
           <span class="label">Model</span>
-          <input class="lre-input" value={row.model} spellcheck={false} placeholder="not set" onInput={(e) => setRow({ ...row, model: (e.currentTarget as HTMLInputElement).value })} />
-        </label>
+          <ModelPicker
+            client={pickerClient}
+            connection={row.connection || "default"}
+            useDefaultWhenEmpty
+            value={row.model}
+            placeholder="not set"
+            ariaLabel="Model"
+            fallbackModels={fallbackModels}
+            onModelsLoaded={setLoadedModels}
+            onInput={(next) => setRow({ ...row, model: next })}
+          />
+        </div>
         <label class="lre-field">
           <span class="label">Effort</span>
-          <select class="lre-input" value={row.effort} onChange={(e) => setRow({ ...row, effort: (e.currentTarget as HTMLSelectElement).value })}>
-            <option value="">not set</option>
-            {EFFORTS.map((e) => (
-              <option key={e} value={e}>
-                {e}
-              </option>
-            ))}
-          </select>
+          <EffortSelect
+            value={row.effort}
+            emptyLabel="not set"
+            supported={effortsForModel(loadedModels, row.model)}
+            onChange={(next) => setRow({ ...row, effort: next })}
+          />
         </label>
         <Button size="sm" busy={props.busy === `add:${name}`} onClick={add}>
           Write the row

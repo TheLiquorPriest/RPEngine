@@ -271,6 +271,11 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-session>summary::-webkit-details-marker{display:none}
 .rpe-session>summary:focus-visible{outline-offset:-2px}
 .rpe-standing{padding:var(--lre-s2) var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg);background:var(--lre-surface);min-width:0;overflow-wrap:anywhere}
+.rpe-model-picker{display:flex;flex-direction:column;gap:var(--lre-s1);min-width:0;width:100%}
+.rpe-model-picker-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1);min-width:0}
+.rpe-model-picker-row>.rpe-model-select{flex:1 1 12rem;min-width:0}
+.rpe-model-picker-row>button{flex:none}
+.rpe-effort-select{display:flex;flex-direction:column;gap:2px;min-width:0}
 `;
 
 export const UI_CSS = [TOKENS_CSS, COMPONENTS_CSS, OWN_CSS, SETTINGS_PAGE_CSS, USAGE_PAGE_CSS].join("\n");

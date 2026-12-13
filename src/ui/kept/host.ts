@@ -157,20 +157,72 @@ export const PAGE_CONTROLS: HostControls = {
   },
   mountModelCombobox(target, options) {
     const element = slotOf(target);
+    const wrap = document.createElement("div");
+    wrap.className = "rpe-model-picker";
+    const select = document.createElement("select");
+    select.className = "lre-input rpe-model-select";
+    select.setAttribute("data-model-select", "");
+    select.setAttribute("aria-label", "Loaded models");
     const input = document.createElement("input");
     input.type = "text";
     input.className = "lre-input";
     input.autocomplete = "off";
     input.spellcheck = false;
+    const datalist = document.createElement("datalist");
+    const listId = `rpe-kept-models-${mounted + 1}`;
+    datalist.id = listId;
+    wrap.append(select, input, datalist);
     const held = { value: options as ModelPickerOptions };
     const draw = (): void => {
+      const ids = held.value.models ?? [];
+      const labels = held.value.modelLabels;
+      const labelOf = (id: string): string => {
+        const name = labels?.[id];
+        return name !== undefined && name !== "" && name !== id ? `${name} (${id})` : id;
+      };
       if (document.activeElement !== input) input.value = held.value.value ?? "";
+      if (ids.length > 0) {
+        input.setAttribute("list", listId);
+        datalist.replaceChildren(
+          ...ids.map((id) => Object.assign(document.createElement("option"), { value: id, label: labelOf(id) })),
+        );
+        const current = input.value.trim();
+        const inList = current !== "" && ids.includes(current);
+        const placeholder = Object.assign(document.createElement("option"), {
+          value: "",
+          textContent: current !== "" && !inList ? "Custom typed model" : "Pick a loaded model…",
+        });
+        select.replaceChildren(
+          placeholder,
+          ...ids.map((id) => Object.assign(document.createElement("option"), { value: id, textContent: labelOf(id) })),
+        );
+        select.value = inList ? current : "";
+        select.hidden = false;
+      } else {
+        input.removeAttribute("list");
+        datalist.replaceChildren();
+        select.replaceChildren();
+        select.hidden = true;
+      }
     };
-    const changed = (): void => held.value.onChange?.(input.value.trim());
+    const changed = (): void => {
+      const next = input.value.trim();
+      held.value.onChange?.(next);
+      draw();
+    };
+    const picked = (): void => {
+      if (select.value === "") return;
+      input.value = select.value;
+      held.value.onChange?.(select.value);
+    };
     draw();
     input.addEventListener("change", changed);
-    element.replaceChildren(input);
-    return handleOf(element, held, draw, () => input.removeEventListener("change", changed));
+    select.addEventListener("change", picked);
+    element.replaceChildren(wrap);
+    return handleOf(element, held, draw, () => {
+      input.removeEventListener("change", changed);
+      select.removeEventListener("change", picked);
+    });
   },
 };
 

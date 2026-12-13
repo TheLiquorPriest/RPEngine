@@ -10,11 +10,12 @@
 
 import type { ListedDefinition } from "rp-harness/contract";
 import { Fragment } from "preact";
-import { useState } from "preact/hooks";
+import { useContext, useState } from "preact/hooks";
 import { Badge, Banner, Button, SearchField, Section } from "../../../frontend/components";
 import type { AgentsHandedReply, ConnectionShown, SettingView, WholeFileSplitPreview } from "../../../shared/api";
 import { overMark } from "../../../shared/tool-mark";
-import { EFFORTS } from "../../halted";
+import { AppContext } from "../../app";
+import { EffortSelect, effortsForModel, ModelPicker, type ModelPickerClient, type ModelPickerModel } from "../../model-picker";
 import { counted, errorWords, LEVEL_WORDS, num } from "../../words";
 import { DRAW_RIGHT_WORDS, drawRightOf } from "../../../shared/picture-failures";
 import { LevelBar } from "../settings/levelbar";
@@ -134,6 +135,7 @@ export function wholeFileRestrictionWords(split: Pick<WholeFileSplitPreview, "sp
 }
 
 export interface AgentsTableProps {
+  client?: ModelPickerClient;
   chat: string | null;
   agents: readonly ListedDefinition[];
   settings: readonly SettingView[];
@@ -161,11 +163,14 @@ function choiceOf(held: string, typed: string): FieldChoice {
 }
 
 export function AgentsTable(props: AgentsTableProps) {
+  const app = useContext(AppContext);
+  const pickerClient = props.client ?? app?.client;
   const { agents, settings } = props;
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const [held, setHeld] = useState<Record<Field, string>>({ connection: "leave", model: "leave", effort: "leave" });
   const [model, setModel] = useState("");
+  const [loadedModels, setLoadedModels] = useState<readonly ModelPickerModel[]>([]);
   const [level, setLevel] = useState<ChangeLevel>("global");
   const [busy, setBusy] = useState<"set" | "back" | null>(null);
   const [said, setSaid] = useState<{ lead: string; lines: string[] } | null>(null);
@@ -178,6 +183,8 @@ export function AgentsTable(props: AgentsTableProps) {
   const anything = FIELDS.some((f) => choices[f].do !== "leave");
   const where = props.chat === null ? "global" : level;
   const models = [...new Set(props.connections.flatMap((c) => (c.model === undefined ? [] : [c.model])))].sort();
+  const fallbackModels: ModelPickerModel[] = models.map((id) => ({ id, name: id }));
+  const bulkConnection = held.connection.startsWith("set:") ? held.connection.slice(4) : "default";
   const choose = (picked: readonly string[], on: boolean): void =>
     setChosen((was) => {
       const next = new Set(was);
@@ -327,28 +334,33 @@ export function AgentsTable(props: AgentsTableProps) {
             </select>
           </label>
           {held.model === "name" ? (
-            <label class="lre-field">
+            <div class="lre-field">
               <span class="label">Its id</span>
-              <input class="lre-input" list="rpe-agent-models" value={model} spellcheck={false} onInput={(e) => setModel((e.currentTarget as HTMLInputElement).value)} />
-              <datalist id="rpe-agent-models">
-                {models.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </label>
+              <ModelPicker
+                client={pickerClient}
+                connection={bulkConnection}
+                useDefaultWhenEmpty
+                value={model}
+                ariaLabel="Model id"
+                fallbackModels={fallbackModels}
+                onModelsLoaded={setLoadedModels}
+                onInput={(next) => setModel(next)}
+              />
+            </div>
           ) : null}
           <label class="lre-field">
             <span class="label">Effort</span>
-            <select class="lre-input" value={held.effort} onChange={(e) => setHeld({ ...held, effort: (e.currentTarget as HTMLSelectElement).value })}>
-              <option value="leave">as it is</option>
-              {EFFORTS.map((e) => (
-                <option key={e} value={`set:${e}`}>
-                  {e}
-                </option>
-              ))}
-              <option value="none">{CONNECTION_OWN}</option>
-              <option value="back">{BACK_WORDS.effort}</option>
-            </select>
+            <EffortSelect
+              value={held.effort}
+              valuePrefix="set:"
+              extraPrefixOptions={[{ value: "leave", label: "as it is" }]}
+              extraSuffixOptions={[
+                { value: "none", label: CONNECTION_OWN },
+                { value: "back", label: BACK_WORDS.effort },
+              ]}
+              supported={held.model === "name" ? effortsForModel(loadedModels, model) : null}
+              onChange={(next) => setHeld({ ...held, effort: next })}
+            />
           </label>
         </div>
         <div class="lre-inline rpe-wrap">

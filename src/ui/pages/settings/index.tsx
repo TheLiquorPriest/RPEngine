@@ -12,6 +12,7 @@ import type { JsonValue } from "../../../shared/json";
 import { useApp } from "../../app";
 import { useRead } from "../../reading";
 import type { RpeClient } from "../../client";
+import type { ModelPickerClient, ModelPurpose } from "../../model-picker";
 import type { PageEntry } from "../../page-entry";
 import { useUiSettings } from "../../ui-settings";
 import { errorWords, LEVEL_WORDS } from "../../words";
@@ -130,7 +131,24 @@ export function useSettings(chat: string | null, written: () => void = () => und
 // ---------------------------------------------------------------- the view
 
 /** The settings that name a connection or a definition, by key: each is chosen among them rather than typed. */
-const NAMES: Readonly<Record<string, "connections" | "definitions">> = { "turn.passConnection": "connections", "embedding.connection": "connections", "pictures.connection": "connections", "rules.judge": "connections", "calls.refusalFallback": "connections", "turn.lead": "definitions" };
+const NAMES: Readonly<Record<string, "connections" | "definitions">> = { "turn.passConnection": "connections", "embedding.connection": "connections", "pictures.connection": "connections", "rules.classifier.connection": "connections", "rules.judge": "connections", "calls.refusalFallback": "connections", "turn.lead": "definitions" };
+
+/** Resolves the connection and model purpose for any `*.model` setting on the Settings page. */
+export function modelContextFor(s: SettingView, all: readonly SettingView[]): { connection: string | null; of: ModelPurpose } | null {
+  if (s.takes.type !== "text" || !s.key.endsWith(".model")) return null;
+  const of: ModelPurpose =
+    s.key === "embedding.model"
+      ? "embedding"
+      : s.key === "pictures.model"
+        ? "picture"
+        : s.key === "rules.classifier.model"
+          ? "classifier"
+          : "chat";
+  const siblingKey = `${s.key.slice(0, -".model".length)}.connection`;
+  const siblingVal = all.find((other) => other.key === siblingKey)?.value;
+  const connection = typeof siblingVal === "string" && siblingVal.trim() !== "" ? siblingVal.trim() : "default";
+  return { connection, of };
+}
 
 /** The section the facts of the install and what waits for the server are shown under. */
 const SERVER_SECTION = "Server and service";
@@ -140,6 +158,8 @@ const STREAM_HOLD_NOTE = "With streaming off, a reply that takes longer than the
 const STREAM_HOLD_KEYS: ReadonlySet<string> = new Set(["reply.wholeHoldSeconds", "reply.releaseParts", "lumiverse.reply.holdSeconds"]);
 
 export interface SettingsViewProps extends RowActions {
+  /** Optional RPE client for loading models in model-name settings. */
+  client?: ModelPickerClient;
   chat: string | null;
   shown: SettingsShown;
   /** Where a change goes: every chat, or this chat (with a chat open). */
@@ -169,13 +189,15 @@ export interface SettingsViewProps extends RowActions {
 function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) {
   const section = props.shownSection;
   // The profiles a file sets, which `profile` is chosen among; a connection an agent or a profile's row runs on, among his and `default`.
-  const profiles = [...new Set((props.shown.reply?.settings ?? []).flatMap((s) => (s.setFor?.kind === "profile" && s.setFor.names?.[0] !== undefined ? [s.setFor.names[0]] : [])))];
+  const allSettings = props.shown.reply?.settings ?? [];
+  const profiles = [...new Set(allSettings.flatMap((s) => (s.setFor?.kind === "profile" && s.setFor.names?.[0] !== undefined ? [s.setFor.names[0]] : [])))];
   const choices = (s: SettingView): readonly string[] | null => {
     if (s.key === "profile" || s.pattern === "standing.<key>.profile") return profiles.length === 0 ? null : profiles;
     if (s.pattern.endsWith(".<definition>.connection") || s.pattern.endsWith(".<selector>.connection")) return props.connections === null ? null : ["default", ...props.connections];
     const from = NAMES[s.key];
     return from === undefined ? null : from === "connections" ? props.connections : props.definitions;
   };
+  const modelContext = (s: SettingView) => modelContextFor(s, allSettings);
   const refusalOf = (key: string): string | null => (props.shown.refusal !== null && props.shown.refusal.key === key ? props.shown.refusal.words : null);
   const unread = props.shown.reply?.unread ?? [];
   return (
@@ -200,11 +222,11 @@ function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) 
         <div key={group.title} class="rpe-set-group" data-group={group.title}>
           <h4 class="rpe-set-grouptitle">{group.title}</h4>
           {group.table !== null ? (
-            <SettingsTable settings={group.settings} kind={group.table} level={props.level} busy={props.shown.busy} refusal={props.shown.refusal} choices={choices} books={props.books} openKey={props.openKey} unread={unread} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} {...(group.table === "standing" && props.chat !== null ? { onCast: () => props.onGo("cast") } : {})} />
+            <SettingsTable settings={group.settings} kind={group.table} level={props.level} busy={props.shown.busy} refusal={props.shown.refusal} choices={choices} books={props.books} client={props.client} modelContext={modelContext} openKey={props.openKey} unread={unread} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} {...(group.table === "standing" && props.chat !== null ? { onCast: () => props.onGo("cast") } : {})} />
           ) : (
             <ul class="rpe-plain rpe-set-rows">
               {group.settings.map((s) => (
-                <SettingRow key={s.key} setting={s} level={props.level} busy={props.shown.busy} refusal={refusalOf(s.key)} choices={choices(s)} books={props.books} opened={props.openKey === s.key} {...(STREAM_HOLD_KEYS.has(s.key) ? { aside: STREAM_HOLD_NOTE } : {})} unread={unread.filter((u) => u.key === s.key)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} />
+                <SettingRow key={s.key} setting={s} level={props.level} busy={props.shown.busy} refusal={refusalOf(s.key)} choices={choices(s)} books={props.books} client={props.client} modelContext={modelContext(s)} opened={props.openKey === s.key} {...(STREAM_HOLD_KEYS.has(s.key) ? { aside: STREAM_HOLD_NOTE } : {})} unread={unread.filter((u) => u.key === s.key)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} />
               ))}
             </ul>
           )}
@@ -393,6 +415,7 @@ export function SettingsPage(props: { chat: string | null; at?: readonly string[
   }, [openKey, shown.reply === null]);
   return (
     <SettingsView
+      client={app.client}
       chat={chat}
       shown={shown}
       level={level}

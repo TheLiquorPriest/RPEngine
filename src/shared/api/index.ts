@@ -1121,7 +1121,19 @@ export interface ConnectionInput {
   limits?: { [key: string]: ModelLimitsEntry } | null;
 }
 
-/** The models offered for a connection (chat, picture or classifier). */
+/** A connection draft (provider, optional saved connection id, auth, address, API, key) whose offered models to list. */
+export interface ConnectionModelsAsk {
+  provider: string;
+  connection?: string | null;
+  auth?: ConnectionAuth;
+  baseUrl?: string | null;
+  api?: string | null;
+  key?: string | null;
+  /** Kind of models to list; chat when left out. */
+  of?: "chat" | "picture" | "classifier" | "embedding";
+}
+
+/** The models offered for a connection (chat, picture, classifier or embedding). */
 export interface ConnectionModelsReply {
   connection: string;
   models: ModelChoice[];
@@ -3340,10 +3352,11 @@ export interface MissingPermissionShown {
   why: string;
 }
 
-/** One model offered by a connection's provider, by id and display name. */
+/** One model offered by a connection's provider, by id, display name, and optional supported thinking efforts. */
 export interface ModelChoice {
   id: string;
   name: string;
+  efforts?: Effort[];
 }
 
 /** A model's price in US dollars per million tokens, and where it came from. */
@@ -8974,10 +8987,10 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Lists the models offered by a connection's provider (`chat`, `picture`, or `classifier`). */
+  /** Lists the models offered by a connection's provider (`chat`, `picture`, `classifier`, or `embedding`), resolving a connection id, name, or `default`. */
   "GET /api/v1/connections/:id/models": {
     params: { id: string };
-    query: { of?: "chat" | "picture" | "classifier" };
+    query: { of?: "chat" | "picture" | "classifier" | "embedding" };
     body: undefined;
     reply: ConnectionModelsReply;
     paged: false;
@@ -9050,6 +9063,16 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: undefined;
     reply: ConnectionTested;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Lists the models offered for a connection draft (provider, optional saved connection id, auth, address, API, key) without requiring it to be saved first. */
+  "POST /api/v1/connections/models": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: ConnectionModelsAsk;
+    reply: ConnectionModelsReply;
     paged: false;
     long: false;
     joined: false;

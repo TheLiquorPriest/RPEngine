@@ -9,6 +9,7 @@ import { Badge, Banner, Button } from "../../../frontend/components";
 import type { LayerLevel, LoreBooks, SettingView, UnreadSetting } from "../../../shared/api";
 import type { JsonValue } from "../../../shared/json";
 import { Icon } from "../../icons";
+import type { ModelPickerClient, ModelPurpose } from "../../model-picker";
 import { SettingControl } from "./controls";
 import { adviceFor, type ChangeLevel, isChanged, LEVEL_ORDER, levelFor, SET_AT_WORDS, shippedValue, startingValue, valueWords, wayBack } from "./model";
 
@@ -32,6 +33,10 @@ export interface SettingRowProps extends RowActions {
   /** The choices for a setting that names a connection or a definition. */
   choices: readonly string[] | null;
   books: LoreBooks | null;
+  /** Optional RPE client for loading models in model-name settings. */
+  client?: ModelPickerClient;
+  /** Model-picker context (connection + purpose) when this setting names a model. */
+  modelContext?: { connection: string | null; of: ModelPurpose } | null;
   /** What the row is called in place of the setting's name (a cell of a table names its row and column). */
   title?: string;
   /** The address names it: it is marked. */
@@ -67,7 +72,7 @@ export function SettingRow(props: SettingRowProps) {
       <p class="rpe-set-about">{s.about}</p>
       {/* A cell of a table keeps its control's state per setting: a change of cell starts afresh. */}
       <div class="rpe-set-control" key={`${s.key}:${level}:${JSON.stringify(start)}`}>
-        <SettingControl setting={s} start={start} busy={busy} onWrite={(value) => props.onWrite(s.key, level, value, false)} onNone={() => props.onWrite(s.key, level, null, true)} onDraft={setDraft} choices={props.choices} books={props.books} />
+        <SettingControl setting={s} start={start} busy={busy} onWrite={(value) => props.onWrite(s.key, level, value, false)} onNone={() => props.onWrite(s.key, level, null, true)} onDraft={setDraft} choices={props.choices} books={props.books} client={props.client} modelContext={props.modelContext} />
       </div>
       {nearer === null ? null : <p class="rpe-meta">{`It is set ${SET_AT_WORDS[nearer]}, which stands over a change ${SET_AT_WORDS[level]}.`}</p>}
       {advice.map((line) => (

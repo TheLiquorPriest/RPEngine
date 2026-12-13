@@ -65,6 +65,8 @@ export interface SliderOptions {
 export interface ModelPickerOptions {
   value?: string;
   connection?: { kind: "llm"; id?: string };
+  models?: string[];
+  modelLabels?: Record<string, string>;
   onChange?(model: string): void;
 }
 
