@@ -67,22 +67,33 @@ export type QuestQueryResult =
 export function queryQuestsResult(call: Call, reading: Reading, said: unknown, missed?: Map<string, Set<number>>): QuestQueryResult {
   if (typeof said !== "string" || said.trim() === "") return { kind: "none" };
   const asked = said.trim();
-  const { slice, tracks, standing, views, open } = questsOf(call, reading, missed);
   if (asked.toLowerCase() === QUESTS_POINT) {
+    const { tracks, standing, views, open } = questsOf(call, reading, missed);
     return {
       kind: "data",
       data: { quests: views.map((q) => questLine(q, open.has(q.id), standing, Object.hasOwn(tracks, q.id) && q.world ? { status: engineOf(reading, q.id, tracks[q.id] as TrackDef).status } : {})) },
     };
   }
   const prefixed = /^(?:quest|track):/.test(asked);
-  // A name that is a place, person or thing is theirs; a quest goes by its own.
+  // A name that is a place, person or thing is theirs; a quest goes by its own. Check before reading any quest trails.
   if (!prefixed && isFound(reading.find(asked, "point"))) return { kind: "none" };
-  const found = findQuestView(views, asked, call.settings.nearMatches);
+  const slice = questSliceOf(reading.state);
+  const tracks = reading.doc.tracks;
+  const baseViews = questViews(tracks, slice);
+  const found = findQuestView(baseViews, asked, call.settings.nearMatches);
   if (!("quest" in found)) {
     if (!prefixed) return { kind: "none" };
     return { kind: "unknown", name: asked, near: found.near };
   }
-  const view = found.quest;
+  const standing = Object.fromEntries(Object.entries(reading.state.world.tracks).map(([id, t]) => [id, t.stage]));
+  const open = new Set(openQuests(tracks, slice, standing).map((q) => q.id));
+  const rawView = found.quest;
+  let view = rawView;
+  if (rawView.world && Object.hasOwn(tracks, rawView.id)) {
+    const single = { [rawView.id]: tracks[rawView.id] as TrackDef };
+    const trails = trailsOf(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, single, reading.state.world.tracks, missed);
+    view = withTrails([rawView], single, trails)[0] ?? rawView;
+  }
   const turn = reading.turn;
   const record = new StoryRecord(storyAt(call.deps.store, call.scope.chat, turn?.id ?? null), storySliceOf(reading.state), slice);
   const sources = (call.deps.placeSources?.recordBindings?.(call.scope.user, questRef(view.id)) ?? []).map((b) => ({ entry: b.entry, aspect: b.aspect, title: null as string | null }));
@@ -116,6 +127,7 @@ export function queryQuests(call: Call, reading: Reading, reply: Reply, said: un
 }
 
 /** The quests `world_search` finds for the words, as the search gives its hits. */
-export function searchedQuests(call: ReadingCall, reading: Reading, words: string, missed?: Map<string, Set<number>>): StateHit[] {
-  return searchQuests(questsOf(call, reading, missed).views, words).map((h) => ({ ref: h.ref, name: h.name, what: h.what, matched: h.matched }));
+export function searchedQuests(_call: ReadingCall, reading: Reading, words: string, _missed?: Map<string, Set<number>>): StateHit[] {
+  // `searchQuests` inspects only name, objective, why, stakes, rewards, and stage labels/conditions, none of which depend on trails.
+  return searchQuests(questViews(reading.doc.tracks, questSliceOf(reading.state)), words).map((h) => ({ ref: h.ref, name: h.name, what: h.what, matched: h.matched }));
 }

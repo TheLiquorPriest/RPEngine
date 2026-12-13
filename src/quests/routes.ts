@@ -8,12 +8,12 @@ import { trackStanding } from "../engine/tracks";
 import { trackKnown } from "../engine/visibility";
 import type { GuidanceFiles } from "../iface/texts";
 import type { TrackDef } from "../shared/world";
-import { JoinedTurnError, type Store, type UserStore } from "../store";
+import { type Folded, JoinedTurnError, type Store, type StoreState, type UserStore } from "../store";
 import { storySliceOf } from "../story/fold";
 import { storyLines, type StorySettings } from "../story/kit";
 import { QUESTS_DEFAULTS, type QuestsSettings } from "./settings";
 import { journalOf, recordOf } from "./journal";
-import { findQuest, openQuests, type QuestView, questSliceOf, questViews } from "./record";
+import { findQuest, openQuests, type QuestSlice, type QuestView, questSliceOf, questViews } from "./record";
 import { threadClosedAt } from "./thread";
 import { movesAsHistory, type QuestTrails, trailsOf, withTrails } from "./trail";
 import { type JournalAnswer, journalReply, type QuestAnswer, type QuestsPage, questReply, questsReply } from "./shapes";
@@ -46,6 +46,7 @@ async function refuse(deps: QuestRoutesDeps, user: string, chat: string, status:
 
 /** The chat's quests as they stand at the newest turn (`turn` null) or at one of its turns, with what the world's tracks stand on. */
 interface Standing {
+  state: StoreState;
   views: QuestView[];
   open: ReadonlySet<string>;
   standing: Record<string, string>;
@@ -56,28 +57,52 @@ interface Standing {
   knows(quest: string): boolean;
 }
 
-async function standingAt(deps: QuestRoutesDeps, user: string, chat: string, turn: string | null): Promise<Standing> {
-  const s: UserStore = deps.store.user(user);
-  // A chat RPE does not hold reads as an untouched one.
-  const row = s.chatOrUntouched(chat);
-  if (turn !== null) {
-    const t = s.turn(turn);
-    if (t?.chat !== chat) return refuse(deps, user, chat, 404, "no_turn", { id: turn });
-    if (t.joined !== null) throw new JoinedTurnError(turn, t.joined);
-  }
-  const folded = turn === null ? s.headState(chat) : s.stateAt(turn);
-  const doc = row.revision === null ? undefined : deps.store.env.worlds(row.revision);
-  const tracks = doc?.tracks ?? {};
-  const standing = Object.fromEntries(Object.entries(folded.state.world.tracks).map(([id, t]) => [id, t.stage]));
-  const slice = questSliceOf(folded.state);
-  const knows = (quest: string): boolean => {
-    const track = Object.hasOwn(tracks, quest) ? tracks[quest] : undefined;
-    return doc !== undefined && track !== undefined && trackKnown(deps.store.env.registry, doc, folded.state.world, doc.pov, track);
-  };
-  const trails = trailsOf(s, deps.store.env, chat, turn, tracks, folded.state.world.tracks);
-  // Each world stage's objectives met or not, and the way on that holds, as the engine reads the conditions on this record.
-  const read = doc === undefined ? undefined : trackStanding(deps.store.env.registry, { state: folded.state.world, ctx: deps.store.env.registry.context(doc, folded.state.world) });
-  return { views: withTrails(questViews(tracks, slice, read), tracks, trails), open: new Set(openQuests(tracks, slice, standing).map((q) => q.id)), standing, tracks, trails, knows };
+async function standingAt(
+  deps: QuestRoutesDeps,
+  user: string,
+  chat: string,
+  turn: string | null,
+  selectTracks?: (views: readonly QuestView[], slice: QuestSlice) => readonly string[],
+): Promise<Standing> {
+  // Keep only the target state (invalidated if `stateKey` changes) and this read's mark-keyed placed-change projections so
+  // historical trail folds past `statesPerChat` never evict and refold the target state or thrash earlier turns.
+  let heldHead: { key: string; folded: Folded } | null = null;
+  const missed = new Map<string, Set<number>>();
+  const result = await deps.store.afar((): Standing | "no_turn" => {
+    const s: UserStore = deps.store.user(user);
+    // A chat RPE does not hold reads as an untouched one.
+    const row = s.chatOrUntouched(chat);
+    if (turn !== null) {
+      const t = s.turn(turn);
+      if (t?.chat !== chat) return "no_turn";
+      if (t.joined !== null) throw new JoinedTurnError(turn, t.joined);
+    }
+    const key = s.stateKey(chat, turn);
+    if (heldHead === null || heldHead.key !== key) {
+      heldHead = { key, folded: turn === null ? s.headState(chat) : s.stateAt(turn) };
+    }
+    const folded = heldHead.folded;
+    const doc = row.revision === null ? undefined : deps.store.env.worlds(row.revision);
+    const tracks = doc?.tracks ?? {};
+    const standing = Object.fromEntries(Object.entries(folded.state.world.tracks).map(([id, t]) => [id, t.stage]));
+    const slice = questSliceOf(folded.state);
+    const knows = (quest: string): boolean => {
+      const track = Object.hasOwn(tracks, quest) ? tracks[quest] : undefined;
+      return doc !== undefined && track !== undefined && trackKnown(deps.store.env.registry, doc, folded.state.world, doc.pov, track);
+    };
+    // Each world stage's objectives met or not, and the way on that holds, as the engine reads the conditions on this record.
+    const read = doc === undefined ? undefined : trackStanding(deps.store.env.registry, { state: folded.state.world, ctx: deps.store.env.registry.context(doc, folded.state.world) });
+    const baseViews = questViews(tracks, slice, read);
+    let trailTracks: Readonly<Record<string, TrackDef>> = tracks;
+    if (selectTracks !== undefined) {
+      const picked = selectTracks(baseViews, slice);
+      trailTracks = Object.fromEntries(picked.flatMap((id) => (Object.hasOwn(tracks, id) ? [[id, tracks[id] as TrackDef]] : [])));
+    }
+    const trails = trailsOf(s, deps.store.env, chat, turn, trailTracks, folded.state.world.tracks, missed);
+    return { state: folded.state, views: withTrails(baseViews, tracks, trails), open: new Set(openQuests(tracks, slice, standing).map((q) => q.id)), standing, tracks, trails, knows };
+  });
+  if (result === "no_turn") return refuse(deps, user, chat, 404, "no_turn", { id: turn ?? "" });
+  return result;
 }
 
 /**
@@ -99,7 +124,11 @@ export function questsOps(deps: QuestRoutesDeps) {
     },
     /** The chat's quests, the world's and those opened in play, in brief, a page at a time. */
     list: async (user: string, chat: string, ask: { after?: string | undefined; limit: number }): Promise<QuestsPage> => {
-      const at = await standingAt(deps, user, chat, null);
+      const at = await standingAt(deps, user, chat, null, (views) => {
+        const start = ask.after === undefined ? 0 : views.findIndex((q) => q.id === ask.after) + 1;
+        if (start === 0 && ask.after !== undefined) return [];
+        return views.slice(start, start + ask.limit).filter((q) => q.world).map((q) => q.id);
+      });
       const start = ask.after === undefined ? 0 : at.views.findIndex((q) => q.id === ask.after) + 1;
       if (start === 0 && ask.after !== undefined) return refuse(deps, user, chat, 409, "quest_gone", { id: ask.after });
       const page = at.views.slice(start, start + ask.limit);
@@ -108,8 +137,11 @@ export function questsOps(deps: QuestRoutesDeps) {
     },
     /** One quest of the chat in full, by its id or its name: its record, and every write made to it in the order made. */
     quest: async (user: string, chat: string, quest: string): Promise<QuestAnswer> => {
-      const at = await standingAt(deps, user, chat, null);
-      const state = deps.store.user(user).headState(chat).state;
+      const at = await standingAt(deps, user, chat, null, (views, slice) => {
+        const found = views.find((q) => q.id === quest) ?? views.find((q) => q.id === findQuest(slice, quest)?.id) ?? views.find((q) => q.name.toLowerCase() === quest.toLowerCase());
+        return found !== undefined && found.world ? [found.id] : [];
+      });
+      const state = at.state;
       const slice = questSliceOf(state);
       const found = at.views.find((q) => q.id === quest) ?? at.views.find((q) => q.id === findQuest(slice, quest)?.id) ?? at.views.find((q) => q.name.toLowerCase() === quest.toLowerCase());
       if (found === undefined) return refuse(deps, user, chat, 404, "no_quest", { id: quest });

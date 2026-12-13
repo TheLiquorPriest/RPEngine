@@ -2,16 +2,29 @@
 // shown by stages shows its name and those stages, a stage called failed shows failed with its reason); the records give all of it,
 // a page at a time; one record gives its history. Every name here is made up.
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { shippedTexts } from "../../src/iface/texts";
 import { QUEST_STORE_AREA, recordQuests } from "../../src/quests";
-import { questRoutes } from "../../src/quests/routes";
+import { questRoutes, questsOps } from "../../src/quests/routes";
+import { trailsOfAfar } from "../../src/quests/trail";
 import type { JournalAnswer, QuestAnswer, QuestsPage } from "../../src/quests/shapes";
 import type { LedgerEvent } from "../../src/shared/ledger";
-import type { TurnRow } from "../../src/store";
+import { JoinedTurnError, type TurnRow } from "../../src/store";
+import type { FoldJob, StoreBrief } from "../../src/store/away";
+import { foldAway } from "../../src/store/away-thread";
+import { STORY_STORE_AREA } from "../../src/story";
 import { callRoute } from "../app/call";
 import { CHAT, openTable, USER } from "../story/rig";
-import { engine } from "../store/fixtures";
+import { engine, goTo, inventedWorld, play, POV, testStore, tick } from "../store/fixtures";
+
+const folder = mkdtempSync(join(tmpdir(), "rpe-quest-routes-"));
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+const GUARD_WARNINGS = (logs: readonly string[]): string[] =>
+  logs.filter((m) => m.includes("A fold over the bar ran on RPE's thread") || m.includes("A long fold could not run on a worker thread"));
 
 const writer = (turn: TurnRow) => ({ user: USER, chat: CHAT, turn: turn.id, by: "gm", agent: "gm-1", job: null });
 
@@ -104,5 +117,202 @@ describe("a quest the world defines", () => {
     expect(journal.quests.find((x) => x.id === "errand")?.stages[0]).toMatchObject({ state: "met", why: "The letter reached the warden's hand." });
     const one: QuestAnswer = await callRoute(q.oneRoute, { params: { chat: CHAT, quest: "errand" }, user: USER });
     expect(one.history).toMatchObject([{ op: "stage", value: { from: "asked", to: "done", state: "met", why: "The letter reached the warden's hand." } }]);
+  });
+});
+
+describe("off-thread quest trails and routes", () => {
+  /** Invented world with a 10-stage courier track so placed stage moves span > statesPerChat turns. */
+  function longTrackWorld() {
+    const base = inventedWorld();
+    const stages: Record<string, { label: string; next: { to: string; when: string }[] }> = {};
+    for (let i = 0; i <= 10; i++) {
+      stages[`s${i}`] = { label: `Leg ${i}`, next: i < 10 ? [{ to: `s${i + 1}`, when: "false" }] : [] };
+    }
+    return {
+      ...base,
+      tracks: {
+        ...base.tracks,
+        dispatch: { id: "dispatch", kind: "quest" as const, label: "The ten-stage courier run", owner: POV, start: "s0", visibility: "public" as const, stages },
+      },
+    };
+  }
+
+  test("journal, list, quest, and trailsOfAfar offload cold/long placed track trails past statesPerChat without thrashing or warnings, and preserve errors", async () => {
+    const file = join(folder, "long-quests.db");
+    const jobs: FoldJob[] = [];
+    const logs: string[] = [];
+    let clock = 5_000;
+    const away = {
+      path: file,
+      run: async (brief: StoreBrief, job: FoldJob) => {
+        jobs.push(job);
+        return foldAway({ brief, job }, [STORY_STORE_AREA, QUEST_STORE_AREA]);
+      },
+    };
+    const world = longTrackWorld();
+    const { store, s, revision } = testStore({
+      db: file,
+      world,
+      areas: [STORY_STORE_AREA, QUEST_STORE_AREA],
+      away,
+      workerFoldAt: 2,
+      statesPerChat: 4,
+      snapshotEvery: 1_000,
+      turnStatesKept: 0,
+      now: () => (clock += 100),
+      log: (message) => logs.push(message),
+    });
+    try {
+      s.putWorld(revision, world);
+      s.createChat({ id: CHAT, world: world.id, revision });
+
+      // 11 turns (> 2x statesPerChat = 4), each crossing workerFoldAt = 2, with placed job stage writes landing before turns 2..11.
+      const turns: string[] = [];
+      for (let i = 0; i < 11; i++) {
+        if (i > 0) s.endJob(`dispatch-job-${i}`);
+        const t = play(s, CHAT, `m-${i}`, `Courier leg ${i}.`, i + 1, engine(tick(5), tick(5), goTo(POV, i % 2 === 0 ? "common_room" : "cellar")));
+        turns.push(t.id);
+        if (i < 10) {
+          s.addChanges(t.id, [
+            {
+              lane: "engine",
+              op: "stage",
+              value: { type: "stage", track: "dispatch", from: `s${i}`, to: `s${i + 1}`, why: `Cleared leg ${i}.` },
+              job: `dispatch-job-${i + 1}`,
+            },
+          ]);
+        }
+      }
+      // Head turn (turn 12) after all placed stage moves.
+      const head = play(s, CHAT, "m-head", "Reached the gate.", 12, engine(tick(5), tick(5), tick(5)));
+      const headNode = s.turn(head.id)!.node!;
+      const ops = questsOps({ store, files: () => shippedTexts(), settings: async () => ({}) });
+
+      // 1. Cold `journal` across 10 placed track moves (> statesPerChat = 4):
+      store.dropCaches();
+      jobs.length = 0;
+      logs.length = 0;
+      const journal = await ops.journal(USER, CHAT, null);
+      const qJournal = journal.quests.find((q) => q.id === "dispatch");
+      expect(qJournal?.stages.filter((st) => st.state === "met")).toHaveLength(10);
+      expect(qJournal?.stages[0]).toMatchObject({ id: "s0", state: "met", why: "Cleared leg 0." });
+      expect(qJournal?.stages[9]).toMatchObject({ id: "s9", state: "met", why: "Cleared leg 9." });
+      // Head node folded AT MOST once (no eviction/refold thrashing of headState!) and bounded total worker jobs.
+      expect(jobs.filter((j) => "node" in j && j.node === headNode).length).toBeLessThanOrEqual(1);
+      expect(jobs.length).toBeGreaterThan(0);
+      expect(jobs.length).toBeLessThanOrEqual(12);
+      expect(GUARD_WARNINGS(logs)).toEqual([]);
+
+      // 2. Cold `list` (paged) and `quest` (single world quest without duplicate headState fold):
+      store.dropCaches();
+      jobs.length = 0;
+      logs.length = 0;
+      const page1 = await ops.list(USER, CHAT, { limit: 1 });
+      expect(page1.items).toHaveLength(1);
+      expect(page1.next).not.toBeNull();
+      const page2 = await ops.list(USER, CHAT, { after: page1.next ?? undefined, limit: 10 });
+      const dispatchRow = [...page1.items, ...page2.items].find((q) => q.id === "dispatch");
+      expect(dispatchRow).toMatchObject({ open: false, closed: { outcome: "met", why: "Cleared leg 9." } });
+      expect(GUARD_WARNINGS(logs)).toEqual([]);
+
+      store.dropCaches();
+      jobs.length = 0;
+      logs.length = 0;
+      const one = await ops.quest(USER, CHAT, "dispatch");
+      expect(one.quest).toMatchObject({ id: "dispatch", open: false, closed: { outcome: "met", why: "Cleared leg 9." } });
+      expect(one.history).toHaveLength(10);
+      expect(one.history[0]).toMatchObject({ op: "stage", value: { from: "s0", to: "s1", state: "met", why: "Cleared leg 0." } });
+      expect(one.history[9]).toMatchObject({ op: "stage", value: { from: "s9", to: "s10", state: "met", why: "Cleared leg 9." } });
+      // `quest` must fold headNode at most ONCE (no second unguarded headState call!).
+      expect(jobs.filter((j) => "node" in j && j.node === headNode).length).toBeLessThanOrEqual(1);
+      expect(GUARD_WARNINGS(logs)).toEqual([]);
+
+      // 3. Repeated read returns identical answer with 0 guard warnings.
+      const oneAgain = await ops.quest(USER, CHAT, "dispatch");
+      expect(oneAgain).toEqual(one);
+      expect(GUARD_WARNINGS(logs)).toEqual([]);
+
+      // 4. `trailsOfAfar` direct helper returns identical 10-step trail with 0 guard warnings.
+      store.dropCaches();
+      jobs.length = 0;
+      logs.length = 0;
+      const nowTracks = (await store.afar(() => s.headState(CHAT))).state.world.tracks;
+      const trails = await trailsOfAfar(store, USER, CHAT, null, world.tracks, nowTracks);
+      expect(trails.dispatch).toHaveLength(10);
+      expect(GUARD_WARNINGS(logs)).toEqual([]);
+
+      // 5. Errors are preserved unmasked (`no_turn` 404, `quest_gone` 409, `no_quest` 404, `JoinedTurnError`).
+      await expect(ops.journal(USER, CHAT, "turn-missing")).rejects.toMatchObject({ status: 404 });
+      await expect(ops.list(USER, CHAT, { after: "quest-missing", limit: 10 })).rejects.toMatchObject({ status: 409 });
+      await expect(ops.quest(USER, CHAT, "quest-missing")).rejects.toMatchObject({ status: 404 });
+      const joined = s.beginTurn({ chat: CHAT, kind: "continue", on: head.node });
+      s.joinTurn(joined.id, head.id);
+      await expect(ops.journal(USER, CHAT, joined.id)).rejects.toBeInstanceOf(JoinedTurnError);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("invalidates standingAt's held head state when a concurrent write lands mid-read", async () => {
+    const file = join(folder, "quest-concurrent-invalidation.db");
+    let onJob: ((job: FoldJob) => void) | null = null;
+    const logs: string[] = [];
+    let clock = 8_000;
+    const away = {
+      path: file,
+      run: async (brief: StoreBrief, job: FoldJob) => {
+        const done = foldAway({ brief, job }, [STORY_STORE_AREA, QUEST_STORE_AREA]);
+        onJob?.(job);
+        return done;
+      },
+    };
+    const world = longTrackWorld();
+    const { store, s, revision } = testStore({
+      db: file,
+      world,
+      areas: [STORY_STORE_AREA, QUEST_STORE_AREA],
+      away,
+      workerFoldAt: 2,
+      statesPerChat: 4,
+      snapshotEvery: 1_000,
+      turnStatesKept: 0,
+      now: () => (clock += 100),
+      log: (message) => logs.push(message),
+    });
+    try {
+      s.putWorld(revision, world);
+      s.createChat({ id: CHAT, world: world.id, revision });
+
+      const t1 = play(s, CHAT, "m-1", "Leg 0.", 1, engine(tick(5), tick(5), tick(5)));
+      s.addChanges(t1.id, [{ lane: "engine", op: "stage", value: { type: "stage", track: "dispatch", from: "s0", to: "s1", why: "First leg." }, job: "j-1" }]);
+      s.endJob("j-1");
+      const t2 = play(s, CHAT, "m-2", "Leg 1.", 2, engine(tick(5), tick(5), tick(5)));
+      // Head turn t3 sits past t2: standingAt folds t3 first (warming headState in memory), then trailsOf folds t2.
+      play(s, CHAT, "m-3", "Leg 2.", 3, engine(tick(5), tick(5), tick(5)));
+      const t2Node = s.turn(t2.id)!.node!;
+      const ops = questsOps({ store, files: () => shippedTexts(), settings: async () => ({}) });
+
+      // While `standingAt` folds t2 (for the placed trail, AFTER t3 was already folded as heldHead), concurrently advance `errand`
+      // at head via an owner write. `stateKey` changes -> `standingAt` must invalidate `heldHead` and reflect `errand` at `done`!
+      store.dropCaches();
+      logs.length = 0;
+      let mutated = false;
+      onJob = (job) => {
+        if (!mutated && "node" in job && job.node === t2Node) {
+          mutated = true;
+          s.addOwnerChanges(CHAT, [
+            { lane: "engine", op: "stage", value: { type: "stage", track: "errand", from: "asked", to: "done", why: "Concurrent finish." }, by: "player", source: "player" },
+          ]);
+        }
+      };
+
+      const journal = await ops.journal(USER, CHAT, null);
+      expect(mutated).toBe(true);
+      const errand = journal.quests.find((q) => q.id === "errand");
+      expect(errand?.stages.find((st) => st.id === "done")?.current).toBe(true);
+      expect(GUARD_WARNINGS(logs)).toEqual([]);
+    } finally {
+      store.close();
+    }
   });
 });
