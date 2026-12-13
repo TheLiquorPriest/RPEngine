@@ -1247,3 +1247,80 @@ test("typed HTTP GET routes through real startServer and real Workers pool retur
     await bed.remove();
   }
 });
+
+test("real Workers pool never installs a pre-rebase head fold under a post-rebase row.head when concurrent same-tail sync leaves fold_mark unchanged", async () => {
+  const file = join(folder, "real-worker-head-rebase.db");
+  const workers = new Workers({ threads: 1, name: "p412-head-rebase", log: lineLog(() => {}) });
+  const jobsRun: FoldJob[] = [];
+  let rebaseBeforeHeadJob: (() => void) | null = null;
+  const away = {
+    path: file,
+    run: (brief: StoreBrief, job: FoldJob) => {
+      jobsRun.push(job);
+      if ("head" in job && rebaseBeforeHeadJob !== null) {
+        const trigger = rebaseBeforeHeadJob;
+        rebaseBeforeHeadJob = null;
+        trigger();
+      }
+      return workers.run("fold", { brief, job });
+    },
+  };
+  let now = 3_000;
+  const ts = testStore({ db: file, away, statesPerChat: 1, workerFoldAt: 2, snapshotEvery: 1000, turnStatesKept: 0, now: () => ++now });
+  try {
+    ts.s.putWorld(ts.revision, ts.world);
+    ts.s.createChat({ id: "c", revision: ts.revision });
+    const start = ts.s.headState("c").state.world.clock;
+    play(ts.s, "c", "m1", "Start.", 1, engine(tick(10)));
+    play(ts.s, "c", "m2", "Swipe A.", 2, engine(tick(10), tick(10), tick(10)));
+    play(ts.s, "c", "m2", "Swipe B.", 12, engine(tick(100), tick(100), tick(100)), { target: "m2" });
+    ts.s.sync("c", shown(["u1", "a"], ["m1", "Start.", 1], ["u2", "b"], ["m2", "Swipe A.", 2]));
+    const t3 = play(ts.s, "c", "m3", "End.", 3, engine(tick(5), tick(5), tick(5)));
+    ts.s.sync("c", shown(["u1", "a"], ["m1", "Start.", 1], ["u2", "b"], ["m2", "Swipe A.", 2], ["u3", "c"], ["m3", "End.", 3]));
+    // Trailing owner changes exceed `workerFoldAt` (2) so `headState` dispatches a `{ head, node }` job.
+    ts.s.addOwnerChanges("c", engine(tick(1), tick(1), tick(1)));
+
+    const headA = ts.s.chat("c")?.head ?? null;
+    expect(headA).not.toBeNull();
+    const markBefore = ts.store.markOf(ts.s.id, "c");
+    const keyBefore = ts.s.stateKey("c", null);
+
+    // Warm `headA` so the first offload is `{ head: "c", node: headA, jobs: false }`, then race a same-tail swipe rebase right before the worker runs.
+    ts.store.dropCaches();
+    ts.s.stateAt(t3.id);
+    jobsRun.length = 0;
+    let headB: string | null = null;
+    rebaseBeforeHeadJob = () => {
+      ts.s.sync("c", shown(["u1", "a"], ["m1", "Start.", 1], ["u2", "b"], ["m2", "Swipe B.", 12], ["u3", "c"], ["m3", "End.", 3]));
+      headB = ts.s.chat("c")?.head ?? null;
+    };
+
+    const afarFolded = await ts.store.afar(() => ts.s.headState("c"));
+    expect(headB).not.toBeNull();
+    expect(headB).not.toBe(headA);
+    expect(ts.store.markOf(ts.s.id, "c")).toBe(markBefore);
+    expect(ts.s.stateKey("c", null)).not.toBe(keyBefore);
+    // Worker ran `{ head: "c", node: headA }` first, installed it ONLY under `headA`, and retry resolved true post-rebase `headB`.
+    expect(jobsRun.some((j) => "head" in j && j.node === headA)).toBe(true);
+    expect(jobsRun.some((j) => "head" in j && j.node === headB)).toBe(true);
+    expect(afarFolded.node).toBe(headB);
+    expect(afarFolded.state.world.clock).toBe(start + 328);
+
+    // Same concurrent race from cold under `awayAgain` (flipping back `headB -> headA` while `fold_mark` stays unchanged).
+    ts.store.dropCaches();
+    jobsRun.length = 0;
+    rebaseBeforeHeadJob = () => {
+      ts.s.sync("c", shown(["u1", "a"], ["m1", "Start.", 1], ["u2", "b"], ["m2", "Swipe A.", 2], ["u3", "c"], ["m3", "End.", 3]));
+    };
+    const againFolded = await awayAgain(async () => ts.s.headState("c"));
+    expect(ts.store.markOf(ts.s.id, "c")).toBe(markBefore);
+    expect(ts.s.stateKey("c", null)).toBe(keyBefore);
+    expect(jobsRun.some((j) => "head" in j && j.node === headB)).toBe(true);
+    expect(jobsRun.some((j) => "head" in j && j.node === headA)).toBe(true);
+    expect(againFolded.node).toBe(headA);
+    expect(againFolded.state.world.clock).toBe(start + 58);
+  } finally {
+    ts.store.close();
+    await workers.close();
+  }
+});

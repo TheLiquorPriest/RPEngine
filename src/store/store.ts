@@ -3126,16 +3126,18 @@ export class UserStore {
   }
 
   /**
-   * What names the chat's state at `turnId` (null: the chat's own reading at its head, `headState`) as it is read now: the turn's
-   * `foldKey` (at the head, its head turn's) with the chat's own fold mark, which his changes of the chat and its ended jobs renew too;
-   * at a chat's start, the world revision it starts from. A reader that keeps something worked out from that state keeps it under this
-   * key, and holds no state for it, so what it keeps outlives the store letting the state go.
+   * What names the chat's state at `turnId` (null: the chat's own reading at its head, `headState`) as it is read now: for a named
+   * turn, the turn's `foldKey` with the chat's fold mark; at the head, the chat's actual head path node (`row.head`, which moves on
+   * swipe/rebase even when the final turn and `fold_mark` do not) with the chat's fold mark; at a chat's start, the world revision it
+   * starts from. A reader that keeps something worked out from that state keeps it under this key, and holds no state for it, so what
+   * it keeps outlives the store letting the state go.
    */
   stateKey(chat: string, turnId: string | null): string {
-    const row = this.chatRead(chat);
-    const at = turnId ?? (row.head === null ? null : (this.db.query<{ turn: string }, [string, string]>("SELECT turn FROM path_node WHERE user = ? AND key = ?").get(this.id, row.head)?.turn ?? null));
     const mark = this.store.markOf(this.id, chat);
-    return at === null ? `${this.id}\u0000${chat}\u0000~${row.revision ?? ""}\u0000${mark}` : `${this.foldKey(at)}\u0000${chat}\u0000${turnId === null ? "head" : "turn"}\u0000${mark}`;
+    if (turnId !== null) return `${this.foldKey(turnId)}\u0000${chat}\u0000turn\u0000${mark}`;
+    const row = this.chatRead(chat);
+    if (row.head === null) return `${this.id}\u0000${chat}\u0000~${row.revision ?? ""}\u0000${mark}`;
+    return `${this.id}\u0000${row.head}\u0000${chat}\u0000head\u0000${mark}`;
   }
 
   /**
