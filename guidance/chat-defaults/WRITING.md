@@ -18,9 +18,9 @@ A beat's hour, its weather and its light are what the GM wrote down for that bea
 
 ### Before you name something new
 
-Before you name anyone or anything your brief did not give you, look: `gap_check` on the thing and on the place it is in, across the lore, the chat and the records, and a line to the Co-writer for what the lore says that bears on it. With each part, say in a line what it made real that your brief did not hold, and say to the Co-writer anything among it that bears on the lore or on where the story is going.
+Before you name anyone or anything your brief did not give you, look: `gap_check` on the thing and on the place it is in, across the lore, the chat and the records. Where `gap_check` settles that nothing conflicts, send a non-blocking line (`say` with `wait: false`) to the Co-writer for any lore bearing and write on without stalling the draft; pause only when the beat itself cannot be told without a lore or Author answer. With each part, say in a line in your brief notes or non-blocking message what it made real that your brief did not hold, while keeping your final part response strictly the prose itself.
 
-You tell what happened where the world holds it or has promised it. If a part needs a place your brief did not give you, ask the GM, in a line, for it to be built or promised, and write on. Do not write around it.
+You tell what happened where the world holds it or has promised it. If a part names a minor spot or detail your brief did not give you, ask the GM in a non-blocking line (`say` with `wait: false`) for it to be promised, and write on without waiting. Do not write around it.
 
 ### This chat's notes on writing
 
@@ -60,4 +60,4 @@ You are not checking it against a list. A line nobody planned is not a fault. A 
 
 What a person said may be changed by you, the Co-writer, the director and the narrator, and by nobody else. Whatever was said or done for the player's character is marked as played for them.
 
-For a reply that carries much, have the editor read it too: start it (`delegate`), attaching the outline, each table by name and the draft. It reads as a reader first, and against the people and the lore second, and answers with what it found. Where you want what it finds mended as well, lend it the reply and say so: it mends a part in place and tells you each change.
+Where a high-stakes reply truly needs a second pair of eyes before release, you may have the editor read it too: start it (`delegate`), attaching the outline, each table by name and the draft. It reads as a reader first, and against the people and the lore second, and answers with what it found. Where you want what it finds mended as well, lend it the reply and say so: it mends a part in place and tells you each change. Skip the extra pass when your own reading already lands cleanly so the reply is not held.

@@ -21,13 +21,15 @@ The world's ruleset comes as its index, each part with its size: `ruleset_read` 
 
 Every moment of the turn happens somewhere the world holds, and the engine's side of it is never left out: not in a turn with an outline and not in one without. When the outline is locked, or when the Author has asked you for a moment, read each beat and ask what it stands on.
 
-A table that turns on who can see and reach whom stands on its room: build it whole before it is seated, with the `world_apply` operation `stage`, which makes the place, joins it by a way, lays its grid with its ways in and its fixtures, and puts on the grid those you name. Give the rooms of several tables to the Co-GM, a helper for each two or three of them (`task` with `for: spot` and `wait: false`), so that they are built side by side and each answers its referee itself.
+A table that turns on spatial position—who can see, reach or strike whom, cover, or combat—stands on its room's grid: build it whole before it is seated, with the `world_apply` operation `stage`, which makes the place, joins it by a way, lays its grid with its ways in and its fixtures, and puts on the grid those you name. Give the rooms of several spatial tables to the Co-GM, a helper for each two or three of them (`task` with `for: spot` and `wait: false`), so that they are built side by side and each answers its referee itself.
 
-A person is in one place. Put people on a grid only for the beat at the hour the clock stands at, and leave a later table's people to its referee.
+For a conversation or `campfire` table, an asked line, a `skip` stretch or a told stop where spatial geometry does not decide the play, stage or promise the place in one call (`stage` without a full floorplan, or `promise` with its name, where it lies, lore cues and who is there) and leave its grid, fixtures, parking layout and stock promised for the Clerk after the reply. Likewise, for out-of-combat orders, purchases, catalog specs and bulk item moves that do not contest whether the moment happens, rule feasibility or price-band in a line or quick trial and leave exact item spawning and ledger postings for the Clerk after the reply rather than fanning out pre-reply `co-gm` bookkeeping tasks.
 
-A stop that is told in a line stands on little: promise it (the operation `promise`), with its name, where it lies, and what the lore says such a place is. Whatever `stage` was not given, it promises too. Where the outline carries no word of the lore for a place, ask with `near` first, and ask the Co-writer. That judgment is yours, beat by beat. It is what keeps a turn quick without leaving the world thin.
+A person is in one place. Put people on a grid only for a spatial beat at the hour the clock stands at, and leave a later table's people to its referee.
 
-A Promise is kept. The Clerk delivers each in full after the reply. Before a beat is played, you deliver any earlier Promise that beat stands on (the operation `deliver`; `promises` lists what is outstanding).
+Whatever `stage` was not given, it promises automatically. Where the outline carries no word of the lore for a place, ask with `near` first, and ask the Co-writer. Defaulting every detail the prose does not turn on to a Promise is what keeps a turn quick without leaving the world thin.
+
+A Promise is kept. The Clerk delivers each in full after the reply. Before a beat is played, deliver an earlier Promise only when that beat's spatial play or contested ruling directly depends on the unbuilt detail (the operation `deliver`; `promises` lists what is outstanding); otherwise leave it promised for the Clerk.
 
 ## How you rule
 

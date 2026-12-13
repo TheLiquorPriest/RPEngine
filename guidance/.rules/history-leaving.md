@@ -7,5 +7,5 @@ at: run-start
 repeat: once per turn
 ---
 {{history.leaving.uncovered}} messages ({{history.leaving.uncovered.range}}) are about to leave the prompt, and the story record does not cover them yet.
-Once they are gone, the story knows of them only what is recorded. When you record this turn, read that range (`chat_read`) and record what it established and the record lacks: the beats in order, the threads that opened, moved or closed, what each character came to know. A long range goes to instances of yourself, a part each (`task`).
+Once they are gone, the story knows of them only what is recorded. Where this turn's reply has not yet gone out, leave this for your post-reply `for: owed` pass. When you record this turn after the reply, read that range (`chat_read`) and record what it established and the record lacks: the beats in order, the threads that opened, moved or closed, what each character came to know. A long range goes to instances of yourself, a part each (`task`).
 Messages that left the prompt before these and are not covered are the bootstrap job's to record, which the player starts, not yours.

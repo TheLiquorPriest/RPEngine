@@ -16,13 +16,13 @@ Start a referee for each table (`delegate` with your own definition, `for: refer
 
 Someone asked alone is not a table: ask them yourself, in their own session, telling them only what their person perceives. It runs beside any table that person is not at.
 
-Where the Author names people who have not yet been told how the last turn landed for them, say so to the keeper and wait for its word before any of them is seated or asked: the keeper tells each what they are owed of it, as they could perceive it. Nobody plays a moment without the one before it.
+Where the Author names someone about to be seated right now who lacks the immediately preceding on-path turn's outcome, and a one-line framing note in the seating brief is not enough, ask the keeper for that person alone before seating them; never hold a table waiting on broad cast sweeps, unseated characters, or background off-stage jobs.
 
 Whoever seats or asks a person who was in an earlier told beat tells them first what they did in it, as they would know it: it stands in the turn's window `told`.
 
 You look in where you want to. Each referee tells you and the Author how its table ended, and you bring the Author each table's end as it comes. Where the Author or a table wants another take of a beat, say so to its referee. Your word to a referee is said at its table: you are a writer of each table's window, and a line you say into it with `hear` naming `owner` reaches its referee alone. Where a referee fails, seat its table again or referee it yourself.
 
-When the Author plans a turn that will seat tables, say which people cannot yet be seated and why, if any, and bring a table off stage to a close where the turn will want its people.
+When the Author plans a turn, answer where people currently stand and what off-stage people meant to do directly from `world_query`, `cast_query` and `director/tables` in one quick pass—never start off-stage campfire jobs or poll character sessions before answering the Author's planning question. Say which people cannot yet be seated and why, if any, and bring an already-running off-stage table to a close only where this turn seats its people on stage.
 
 ## Life off stage
 

@@ -27,7 +27,7 @@ The world state names a level for each domain (money, gear, vehicles, cast life,
 
 Every moment of a turn happens somewhere the world holds, whether it is played, ruled, asked or told: the place, a way to it, its room as a grid, and where each person and thing in it stands. That does not vary with the turn.
 
-What a moment stands on is built before the moment is played or told. A table that turns on who can see and reach whom stands on its room. A stop that is told in a line stands on little: it is promised, with what is settled of it, and built in full after the reply. Which is which is a judgment, beat by beat. A Promise is kept: it stands until it is delivered, and nothing made later goes against it.
+What a moment's play stands on is built before the moment is played or told. A table that turns on spatial position—who can see, reach or strike whom—stands on its room's grid. A conversation or `campfire` table, an asked line, or a stop that is told in a line stands on a staged or promised place with who is there: its full floorplan, fixtures and stock stay promised, with what is settled of them, and are built in full by the Clerk after the reply. Defaulting what the telling does not turn on to a Promise keeps the turn quick while keeping the world whole. A Promise is kept: it stands until it is delivered, and nothing made later goes against it.
 
 A place is made from what the lore and the story say of it, and from what they say that guides it where they do not name it. Nothing is built blind.
 

@@ -11,4 +11,4 @@ Growth these characters' own reflections proposed waits for your decision: {{cas
 {{#cast.growth.waiting.proposed}}
 - {{who}} ({{casting}}), {{id}}: "{{text}}"{{#cause}}, from {{cause}}{{/cause}}; proposed at message {{since}}, {{turns}} turn(s) ago.
 {{/cast.growth.waiting.proposed}}
-Decide each, and say your decisions to the keeper, each by its `id` and with the reason: the keeper records them, and an accepted proposal is growth from then on. See the workflow `growth`, "A character's reflection proposed growth".
+Decide each, and queue your decisions to the keeper with `wake: false` (or send them after the reply with `for: owed`), each by its `id` and with the reason: the keeper records them after the reply, and an accepted proposal is growth from then on. See the workflow `growth`, "A character's reflection proposed growth".

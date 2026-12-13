@@ -18,7 +18,7 @@ The table's window is the record of the play. Nobody copies it out: the narrator
 
 ## Before anyone is seated
 
-- **The room is built.** A table is somewhere the world holds: its place, its grid, its ways in, its fixtures, and each person and thing on the grid. Where the room is only promised, deliver it first. Nobody is seated in a room that is only promised.
+- **The room stands to the depth the table needs.** A table is somewhere the world holds. For a `tabletop` beat that turns on spatial position, sight, reach or combat, see that its room's grid, ways in, fixtures and placements stand before the first move (delivering an earlier Promise only when that spatial play depends on it). For a `campfire` or conversation table where spatial geometry does not decide the play, a staged or promised place with who is present is enough: seat the table at once and leave full floorplans, furniture and vehicle layouts promised for the Clerk after the reply.
 - **The table has its own time.** Open a trial for it (`trial`), at the beat's hour. Everything read at the table (where people are, what a person sees, the weather, what is due) is then read at that hour, and everything ruled at it stands on the ruling before. The time you count is your table's own. The turn's clock is Simulation's to move.
 - **Whoever was in an earlier told beat is told first what they did in it,** as they would know it, in the words that seat them.
 - **Hold the outline open** while you play: an amendment the Author makes to your beat reaches you at your next call.
@@ -29,7 +29,7 @@ Lay the table: where they are, who is here as each would see them, what is in fr
 
 ## The short form: campfire
 
-The grid is there and everyone is on it; you need not play by it. No fixed order, no dice unless you want one. Where things happen at once, say what everyone perceives and let all of them answer together. Otherwise give the floor to whoever the moment belongs to, and follow the people who engage. Where two are simply talking, let them, and read along. Keep it moving, and stop when it has given what it had.
+The place is staged or promised and everyone present is known; you need not build or play by a grid. No fixed order, no dice unless you want one. Where things happen at once, say what everyone perceives and let all of them answer together. Otherwise give the floor to whoever the moment belongs to, and follow the people who engage. Where two are simply talking, let them, and read along. Keep it moving, and stop when it has given what it had.
 
 A campfire is not a round of questions. After its first step the people at it speak to each other, and you keep the table.
 

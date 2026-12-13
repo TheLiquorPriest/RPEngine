@@ -15,7 +15,7 @@ phases:
 
 **Plan.** Write where the reply ends, and the one to three beats that get there, each with who is in it and how it is filled: told, asked or ruled. A moment of one beat needs no window; for more, make the outline as the skill `outline` says. Then say to each lane the turn needs, in one message, what this turn asks of it and the beat it bears on, and wait for them together:
 
-- the GM, where the world decides something, and wherever a beat is in a place the world does not hold built;
+- the GM, where the world decides something, and wherever a beat is in a place the world does not yet hold staged or promised (a promised or staged place suffices unless spatial geometry decides the moment);
 - the Co-writer, where the lore or a thread bears, for what the lore says of such a place, and for the people of a told beat who are not asked;
 - a person or two, asked what they say or do, each told only what their person perceives.
 
