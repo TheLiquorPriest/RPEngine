@@ -343,8 +343,10 @@ interface KeptAwayFold {
   entry: Cached;
 }
 
-/** @internal One cache entry returned by `UserStore.foldJob` for `Store.takeFolds`. */
-export type FoldTaken = string | { key: string; node: string | null };
+/** Whether `error` indicates the SQLite connection has already been closed (e.g. an externally owned `Database` closed before a microtask). */
+function isClosedDbError(error: unknown): boolean {
+  return error instanceof Error && /database has closed|cannot use a closed database|database is closed/i.test(error.message);
+}
 
 /**
  * A snapshot a user's fold found worth storing (or a turn's end kept, `tieTurn`), kept for the user's next write while the mark of the
@@ -593,17 +595,8 @@ export class Store {
   private readonly forThreads: Omit<StoreBrief, "path">;
   /** @internal Whose thread this store folds on, for what the log says of a long fold: RPE's own, a worker's, or one not known (a tool's). */
   readonly thread: "rpe" | "worker" | null;
-  /** @internal Nesting count of synchronous cold+long reads (`afar`); `> 0` refuses cold and long folds on RPE's thread. */
-  private guardingDepth = 0;
-  /** @internal External guard flag (kept writable for tests that force cold-fold guarding across async seams). */
-  private externalGuarding = false;
-  /** @internal Whether a fold with no state held on its path throws `FoldAway` too: true while `afar` runs its synchronous read closure. */
-  get guarding(): boolean {
-    return this.externalGuarding || this.guardingDepth > 0;
-  }
-  set guarding(on: boolean) {
-    this.externalGuarding = on;
-  }
+  /** @internal Whether a fold with no state held on its path throws `FoldAway` too: set by `afar` for the one synchronous read it makes. */
+  guarding = false;
   /** Per-key retry budget for `afar` / `offThread`: distinct historical turns never hit a flat 512 ceiling, while an oscillating or unservable node still stops promptly. */
   private static readonly AWAY_KEY_REPEATS = 3;
   /** Bounded off-thread recovery retries after transient worker failures before surfacing `FoldAwayFailed`. */
@@ -763,7 +756,13 @@ export class Store {
     this.folds.clear();
     this.byChat.clear();
     this.held.clear();
-    if (!this.db.inTransaction) this.flushed.clear();
+    let inTx = false;
+    try {
+      inTx = this.db.inTransaction;
+    } catch (error) {
+      if (!isClosedDbError(error)) throw error;
+    }
+    if (!inTx) this.flushed.clear();
     this.compared.clear();
     this.asked.clear();
     this.chains.clear();
@@ -861,15 +860,16 @@ export class Store {
         }
         let refused: FoldAway | null = null;
         const prevOverlay = this.activeOverlay;
+        const prevGuarding = this.guarding;
         this.activeOverlay = overlay;
-        if (cold) this.guardingDepth++;
+        if (cold) this.guarding = true;
         try {
           return cold ? this.runSyncRead(read) : barred(() => this.runSyncRead(read));
         } catch (error) {
           if (!(error instanceof FoldAway)) throw error;
           refused = error;
         } finally {
-          if (cold) this.guardingDepth--;
+          if (cold) this.guarding = prevGuarding;
           this.activeOverlay = prevOverlay;
         }
         const key = foldJobKey(refused.job);
@@ -1059,7 +1059,7 @@ export class Store {
   }
 
   /** @internal The states `user`'s folds hold of `taken`, for a thread to hand back: only those its job asked for, never extra intermediate states. */
-  takeFolds(user: string, taken: readonly FoldTaken[]): AwayFold[] {
+  takeFolds(user: string, taken: readonly (string | { key: string; node: string | null })[]): AwayFold[] {
     return taken.flatMap((item) => {
       const suffix = typeof item === "string" ? item : item.key;
       const node = typeof item === "string" ? item : item.node;
@@ -1076,8 +1076,8 @@ export class Store {
 
   /** Closes the database if the store opened it; one it was handed stays open, its owner's to close. */
   close(): void {
-    this.dropCaches();
     this.flushed.clear();
+    this.dropCaches();
     if (this.owned) this.db.close();
   }
 
@@ -1261,22 +1261,38 @@ export class Store {
   }
 
   /**
+   * Reconciles `user`'s last flushed snapshots against the database: any missing from `snapshot` went with a rolled-back write and are
+   * restored into `held` (bounded by `snapshotsHeld`); committed ones are dropped so serialized snapshot bodies are not retained.
+   */
+  private reconcileFlushed(user: string): void {
+    const last = this.flushed.get(user);
+    if (last === undefined) return;
+    this.flushed.delete(user);
+    if (last.size === 0) return;
+    const there = new Set(
+      this.db
+        .query<{ node: string }, [string, string]>("SELECT node FROM snapshot WHERE user = ?1 AND kind = 'cache' AND node IN (SELECT value FROM json_each(?2))")
+        .all(user, JSON.stringify([...last.keys()]))
+        .map((r) => r.node),
+    );
+    const back = [...last].filter(([node]) => !there.has(node));
+    if (back.length === 0 || this.snapshotsHeld === 0) return;
+    const into = this.held.get(user) ?? new Map<string, HeldRow>();
+    for (const [node, row] of back) if (!into.has(node)) into.set(node, row);
+    for (const oldest of into.keys()) {
+      if (into.size <= this.snapshotsHeld) break;
+      into.delete(oldest);
+    }
+    if (into.size > 0) this.held.set(user, into);
+  }
+
+  /**
    * @internal Stores the user's held snapshots whose marks still hold (their chat's, or their node's: `nodeMark`); inside a write. One of
    * a node not stored yet (a question's fold of a path no comparison has stored) waits, under its mark, for the write that stores the node.
    */
   flush(user: string): void {
-    // Those the last flush stored that are not stored now went with a write rolled back after it: held again, as they were.
-    const last = this.flushed.get(user);
-    this.flushed.delete(user);
-    if (last !== undefined) {
-      const there = new Set(this.db.query<{ node: string }, [string, string]>("SELECT node FROM snapshot WHERE user = ?1 AND kind = 'cache' AND node IN (SELECT value FROM json_each(?2))").all(user, JSON.stringify([...last.keys()])).map((r) => r.node));
-      const back = [...last].filter(([node]) => !there.has(node));
-      if (back.length > 0) {
-        const into = this.held.get(user) ?? new Map<string, HeldRow>();
-        for (const [node, row] of back) if (!into.has(node)) into.set(node, row);
-        this.held.set(user, into);
-      }
-    }
+    // Those the last flush stored that are not stored now went with a write rolled back after it: held again, bounded by `snapshotsHeld`.
+    this.reconcileFlushed(user);
     const held = this.held.get(user);
     if (!held) return;
     this.held.delete(user);
@@ -1318,32 +1334,24 @@ export class Store {
   }
 
   private releaseFlushed(user: string): void {
-    if (this.db.inTransaction) return;
-    const last = this.flushed.get(user);
-    if (last === undefined) return;
-    this.flushed.delete(user);
-    if (last.size === 0) return;
-    let there: Set<string>;
+    if (!this.flushed.has(user)) return;
+    let inTx: boolean;
     try {
-      there = new Set(
-        this.db
-          .query<{ node: string }, [string, string]>("SELECT node FROM snapshot WHERE user = ?1 AND kind = 'cache' AND node IN (SELECT value FROM json_each(?2))")
-          .all(user, JSON.stringify([...last.keys()]))
-          .map((r) => r.node),
-      );
-    } catch {
-      // Database was closed before the microtask ran; drop buffers cleanly.
+      inTx = this.db.inTransaction;
+    } catch (error) {
+      if (isClosedDbError(error)) {
+        this.flushed.delete(user);
+        return;
+      }
+      this.log?.("Checking transaction state before releasing flushed snapshots failed.", { user, error: error instanceof Error ? error.message : String(error) });
       return;
     }
-    const back = [...last].filter(([node]) => !there.has(node));
-    if (back.length > 0 && this.snapshotsHeld > 0) {
-      const into = this.held.get(user) ?? new Map<string, HeldRow>();
-      for (const [node, row] of back) if (!into.has(node)) into.set(node, row);
-      for (const oldest of into.keys()) {
-        if (into.size <= this.snapshotsHeld) break;
-        into.delete(oldest);
-      }
-      if (into.size > 0) this.held.set(user, into);
+    if (inTx) return;
+    try {
+      this.reconcileFlushed(user);
+    } catch (error) {
+      if (isClosedDbError(error)) return;
+      this.log?.("Reconciling flushed snapshots after commit failed.", { user, error: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -3910,7 +3918,7 @@ export class UserStore {
    * refused for the fold and made again may change the end's own turn before it folds there, which this thread cannot read; it then
    * folds that one turn from the state held before it.
    */
-  foldJob(job: FoldJob): FoldTaken[] {
+  foldJob(job: FoldJob): { key: string; node: string | null }[] {
     if ("node" in job && !("head" in job)) {
       this.foldNode(job.node);
       return [{ key: job.node, node: job.node }];
@@ -3923,7 +3931,7 @@ export class UserStore {
       const t = this.turnToWrite(job.startOf);
       const prev = this.db.query<{ prev: string | null }, [string, string]>("SELECT prev FROM path_node WHERE user = ? AND key = ?").get(this.id, t.node)?.prev ?? null;
       this.startOf(job.startOf);
-      const out: FoldTaken[] = [{ key: `${t.node}\u0000^`, node: t.node }];
+      const out: { key: string; node: string | null }[] = [{ key: `${t.node}\u0000^`, node: t.node }];
       if (prev !== null) out.push({ key: prev, node: prev });
       else {
         const rev = this.chatOrThrow(t.chat).revision;
@@ -3934,7 +3942,7 @@ export class UserStore {
     if ("head" in job) {
       const row = this.chatRead(job.head);
       this.withOwner(job.head, job.node, row.revision, job.jobs);
-      const out: FoldTaken[] = [{ key: `${job.node ?? "~"}\u0000@${job.head}${job.jobs ? "+jobs" : ""}`, node: null }];
+      const out: { key: string; node: string | null }[] = [{ key: `${job.node ?? "~"}\u0000@${job.head}${job.jobs ? "+jobs" : ""}`, node: null }];
       if (job.node !== null) out.push({ key: job.node, node: job.node });
       else if (row.revision !== null) out.push({ key: `~${row.revision}`, node: null });
       return out;

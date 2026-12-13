@@ -2,6 +2,7 @@
 // it is answered from a thread's fold, inside a write the write is rolled back, the fold made on a thread, and the write made again
 // once, landing as if it had found the state held; asked for anywhere else it runs in place, as before the bar, and the log says so.
 
+import { Database } from "bun:sqlite";
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,10 +11,11 @@ import { WriteQueue } from "../../src/app/database";
 import { awayAgain, barred, FoldAway, FoldAwayFailed, type FoldJob, type StoreBrief } from "../../src/store/away";
 import { foldAway } from "../../src/store/away-thread";
 import { inStretches } from "../../src/store/prepare";
-import { STORE_DEFAULTS } from "../../src/store/store";
+import { migrateStore } from "../../src/store/schema";
+import { openStore, STORE_DEFAULTS } from "../../src/store/store";
 import { StoreInputError } from "../../src/store/types";
 import { STORY_STORE_AREA } from "../../src/story";
-import { engine, goTo, make, play, POV, shown, testStore, tick } from "./fixtures";
+import { engine, goTo, make, play, POV, registry, shown, testStore, tick, USER } from "./fixtures";
 
 const folder = mkdtempSync(join(tmpdir(), "rpe-away-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -734,6 +736,30 @@ test("stale marks, concurrent requests, cache-too-small overlay, and repeated re
     expect((oscErr as FoldAwayFailed).reason).toBe("repeated_refusal");
     expect(workerCalls).toBeLessThanOrEqual(6);
 
+    // 10. `inStretches` resets its refusal budget as items advance: legitimately re-reading an evicted node > 3 times across distinct items succeeds,
+    // while a single item oscillating between 2 uncached nodes under `statesPerChat: 1` fails fast with `FoldAwayFailed("repeated_refusal")`.
+    store.dropCaches();
+    workerCalls = 0;
+    const alternating = [tip, c2Turn, tip, c2Turn, tip, c2Turn, tip, c2Turn, tip];
+    const stretchClocks = await inStretches(alternating, (id) => s.stateAt(id).state.world.clock);
+    expect(stretchClocks).toHaveLength(alternating.length);
+    expect(stretchClocks[0]).toBe(startClock + 180 + 3);
+    expect(stretchClocks[1]).toBe(startClock + 21);
+    expect(stretchClocks.at(-1)).toBe(startClock + 180 + 3);
+    expect(workerCalls).toBe(alternating.length);
+
+    store.dropCaches();
+    workerCalls = 0;
+    let stuckItemErr: unknown;
+    try {
+      await inStretches([0], () => [s.stateAt(c1Turns[0]!).state.world.clock, s.stateAt(c1Turns[1]!).state.world.clock]);
+    } catch (error) {
+      stuckItemErr = error;
+    }
+    expect(stuckItemErr).toBeInstanceOf(FoldAwayFailed);
+    expect((stuckItemErr as FoldAwayFailed).reason).toBe("repeated_refusal");
+    expect(workerCalls).toBeLessThanOrEqual(6);
+
     expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
   } finally {
     store.close();
@@ -815,5 +841,69 @@ test("no-worker behavior, async-in-guard refusal, non-masking caller errors, and
     await Bun.sleep(50);
   } finally {
     ts.store.close();
+  }
+
+  // 5. Closing an externally owned `Database` BEFORE the post-flush release microtask fires (without calling `store.close()`) raises zero unhandled exceptions.
+  const externalDb = new Database(":memory:");
+  migrateStore(externalDb);
+  const extLogs: string[] = [];
+  const extStore = openStore({
+    db: externalDb,
+    registry: registry(),
+    worlds: () => undefined,
+    areas: [STORY_STORE_AREA],
+    snapshotEvery: 2,
+    turnStatesKept: 0,
+    log: (message) => extLogs.push(message),
+  });
+  const extUser = extStore.user(USER);
+  extUser.createChat({ id: "c" });
+  play(extUser, "c", "m1", "One.", 1, engine(tick(5)));
+  const extT2 = play(extUser, "c", "m2", "Two.", 2, engine(tick(5)));
+  extStore.dropCaches();
+  extUser.dropSnapshots("c");
+  extUser.stateAt(extT2.id); // Holds snapshot for flush.
+  const uncaught: unknown[] = [];
+  const onUncaught = (err: unknown) => uncaught.push(err);
+  process.on("uncaughtException", onUncaught);
+  process.on("unhandledRejection", onUncaught);
+  try {
+    extUser.storeHeld(); // Schedules `releaseFlushed` microtask.
+    externalDb.close(); // Close externally owned connection BEFORE microtask runs!
+    await Bun.sleep(10);
+    // Subsequent `dropCaches()` on already-closed external connection also succeeds cleanly.
+    extStore.dropCaches();
+    expect(uncaught).toEqual([]);
+    expect(extLogs).toEqual([]);
+  } finally {
+    process.off("uncaughtException", onUncaught);
+    process.off("unhandledRejection", onUncaught);
+  }
+
+  // 6. Consolidated rollback recovery in `flush()` enforces `snapshotsHeld` cap.
+  const capped = testStore({ snapshotEvery: 2, turnStatesKept: 0, snapshotsHeld: 1 });
+  try {
+    capped.s.createChat({ id: "c", revision: capped.revision });
+    play(capped.s, "c", "m1", "One.", 1, engine(tick(5)));
+    const ct2 = play(capped.s, "c", "m2", "Two.", 2, engine(tick(5)));
+    play(capped.s, "c", "m3", "Three.", 3, engine(tick(5)));
+    const ct4 = play(capped.s, "c", "m4", "Four.", 4, engine(tick(5)));
+    capped.store.dropCaches();
+    capped.s.dropSnapshots("c");
+    capped.s.stateAt(ct2.id); // Holds snapshot at depth 2.
+    expect(() =>
+      capped.store.db.transaction(() => {
+        capped.s.storeHeld(); // Flushes depth 2 -> `flushed` has depth 2.
+        throw new Error("rollback capped flush");
+      })(),
+    ).toThrow("rollback capped flush");
+    // Before microtask runs, fold depth 4 (holds depth 4 in `held`, size 1 == cap) and immediately flush synchronously:
+    // `reconcileFlushed` restores rolled-back depth 2 while respecting `snapshotsHeld = 1` cap.
+    capped.store.hold(capped.s.id, [[ct4.node, 0, { manifest: "{}", parts: [] }, "c", capped.store.nodeMark(capped.s.id, "c", ct4.node)]]);
+    capped.s.storeHeld();
+    await Bun.sleep(5);
+    expect(capped.store.takeHeld(capped.s.id).length).toBeLessThanOrEqual(1);
+  } finally {
+    capped.store.close();
   }
 });

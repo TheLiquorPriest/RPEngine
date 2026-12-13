@@ -34,19 +34,22 @@ export function letGo(): Promise<void> {
  */
 export async function inStretches<I, T>(items: readonly I[], work: (item: I) => T, around: (stretch: () => void) => void = (stretch) => stretch()): Promise<T[]> {
   const out: T[] = [];
-  const asked = new AwayAsked();
+  // Track refusals per item so a valid long walk that re-reads an evicted node across later items never trips the single-item refusal budget.
+  let asked = new AwayAsked();
   let at = 0;
   while (at < items.length) {
     const began = performance.now();
+    const startAt = at;
     const refused: { by: FoldAway | null } = { by: null };
     around(() => {
       try {
-        for (; at < items.length && (at === 0 || performance.now() - began < STRETCH_MS); at++) out.push(barred(() => work(items[at] as I)));
+        for (; at < items.length && (at === startAt || performance.now() - began < STRETCH_MS); at++) out.push(barred(() => work(items[at] as I)));
       } catch (error) {
         if (!(error instanceof FoldAway)) throw error;
         refused.by = error;
       }
     });
+    if (at > startAt) asked = new AwayAsked();
     if (refused.by === null) {
       if (at < items.length) await letGo();
       continue;
@@ -162,7 +165,8 @@ export class Preparer {
     let longest = 0;
     let after: string | null = null;
     let left = Number.POSITIVE_INFINITY;
-    const asked = new AwayAsked();
+    // Reset per-stretch once forward progress lands so a long chat legitimately re-reading a node across stretches never trips the refusal cap.
+    let asked = new AwayAsked();
     this.progress = { done: 0, of: null };
     while (!this.stopped) {
       const at = performance.now();
@@ -187,6 +191,7 @@ export class Preparer {
       if (step.at === null) break;
       // A stretch that ends where the one before it ended, with as many snapshots wanting, made none: its snapshot could not be stored.
       if (step.at === after && step.left >= left) throw new Error("a stretch's snapshot could not be stored");
+      asked = new AwayAsked();
       stretches++;
       changes += step.changes;
       if (step.left < left) await this.deps.write(() => s.storeHeld(), "snapshots of a chat made ready for this build");

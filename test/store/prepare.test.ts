@@ -69,3 +69,62 @@ test("Preparer surfaces persistent worker failure cleanly as a warning without r
   expect(warned.some((m) => m.includes("could not be made ready"))).toBe(true);
   expect(preparer.preparing("owner", "chat")).toBeNull();
 });
+
+test("Preparer resets its refusal budget after each stretch advances, while stopping repeated refusal within a single stretch", async () => {
+  // 1. Five stretches that each refuse the same shared node once before succeeding: forward progress resets the budget so all 5 complete!
+  let stretch = 0;
+  let refusedForStretch = -1;
+  let awayCalls = 0;
+  const sharedJob = { user: "owner", node: "shared-node" } as const;
+  const userOk = {
+    unprepared: () => ["chat"],
+    prepareNext: () => {
+      if (refusedForStretch !== stretch) {
+        refusedForStretch = stretch;
+        throw new FoldAway(sharedJob, 1000, {
+          awayFor: async () => {
+            awayCalls++;
+          },
+        });
+      }
+      stretch++;
+      return { at: `node-${stretch}`, left: 5 - stretch, changes: 1, wanted: 5 };
+    },
+    storeHeld: () => undefined,
+  };
+  const okWarned: string[] = [];
+  const okPreparer = new Preparer({
+    store: { user: () => userOk },
+    user: () => "owner",
+    write: async (write: () => void) => write(),
+    log: { info: () => undefined, warn: (m: string) => okWarned.push(m) },
+  } as unknown as PreparerDeps);
+  await okPreparer.ready("owner", "chat");
+  expect(stretch).toBe(5);
+  expect(awayCalls).toBe(5);
+  expect(okWarned).toEqual([]);
+
+  // 2. One stuck stretch that repeatedly refuses the same node without advancing stops after 3 attempts with a warning and no in-place fallback.
+  let stuckCalls = 0;
+  const stuckWarned: string[] = [];
+  const userStuck = {
+    unprepared: () => ["chat"],
+    prepareNext: () => {
+      throw new FoldAway(sharedJob, 1000, {
+        awayFor: async () => {
+          stuckCalls++;
+        },
+      });
+    },
+    storeHeld: () => undefined,
+  };
+  const stuckPreparer = new Preparer({
+    store: { user: () => userStuck },
+    user: () => "owner",
+    write: async (write: () => void) => write(),
+    log: { info: () => undefined, warn: (m: string) => stuckWarned.push(m) },
+  } as unknown as PreparerDeps);
+  await stuckPreparer.ready("owner", "chat");
+  expect(stuckCalls).toBe(3);
+  expect(stuckWarned.some((m) => m.includes("could not be made ready"))).toBe(true);
+});
