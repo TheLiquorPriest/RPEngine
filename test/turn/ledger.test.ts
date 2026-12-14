@@ -1044,7 +1044,7 @@ describe("Patch 3.2.2.4.03 regressions: owesEngine gating, operation:save clobbe
     await b.turns.ledger.onReleased(scope, { length: 24, form: "tags", by: { id: "author-1", definition: "author", key: "author" } }, 20_200);
     await b.turns.ledger.settled();
 
-    const holdWriteQueue = () => {
+    const whileHeld = async (record: () => Promise<unknown> | void): Promise<void> => {
       const gate = Promise.withResolvers<void>();
       const entered = Promise.withResolvers<void>();
       let tripped = false;
@@ -1055,71 +1055,43 @@ describe("Patch 3.2.2.4.03 regressions: owesEngine gating, operation:save clobbe
           throw new FoldAway({ user: USER, node: "held-ledger-test" }, 1, { awayFor: () => gate.promise });
         }
       }, "holding write queue for deterministic ledger completion test");
-      return {
-        entered: entered.promise,
-        release: async () => {
-          gate.resolve();
-          await blocker;
-        },
-      };
-    };
-    const flushWhileHeld = async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      let pendingWrite: Promise<unknown> | void;
+      try {
+        await entered.promise;
+        pendingWrite = record();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      } finally {
+        gate.resolve();
+        await blocker;
+      }
+      if (pendingWrite !== undefined) await pendingWrite;
+      await b.turns.ledger.settled();
     };
 
-    // 1. Stopped / failed pieces emitted while WriteQueue is held MUST leave all owed items open.
-    const holdFail = holdWriteQueue();
-    await holdFail.entered;
-    b.turns.ledger.record({
-      seq: 3,
-      at: 20_300,
-      run: "run-stop-takein",
-      scope,
-      agent: { id: "char-mara-stop", definition: "character", plays: "Mara Fen" },
-      event: { kind: "agent_started", definition: "character", connection: "c", model: "m", session: "s-mara", for: "take-in", given: [] },
-    });
-    b.turns.ledger.record({
-      seq: 4,
-      at: 20_310,
-      run: "run-stop-takein",
-      scope,
-      agent: { id: "char-mara-stop", definition: "character", plays: "Mara Fen" },
-      event: { kind: "agent_ended", status: "stopped", usage: { calls: 1, input: 10, cacheRead: 0, cacheWrite: 0, output: 5 } },
-    });
-    b.turns.ledger.record({
-      seq: 5,
-      at: 20_320,
-      run: "run-fail-keeper",
-      scope,
-      agent: { id: "keeper-fail", definition: "keeper", key: "keeper" },
-      event: { kind: "agent_started", definition: "keeper", connection: "c", model: "m", session: "s-keeper", for: "owed", given: [] },
-    });
-    b.turns.ledger.record({
-      seq: 6,
-      at: 20_330,
-      run: "run-fail-keeper",
-      scope,
-      event: { kind: "run_ended", outcome: { status: "failed", released: false, error: { code: "provider", detail: "boom" }, usage: { calls: 1, input: 10, cacheRead: 0, cacheWrite: 0, output: 0 } } },
-    });
-    b.turns.ledger.onJob(scope, {
-      id: "job-clerk-fail",
+    const sampleUsage: Usage = { calls: 1, input: 50, cacheRead: 0, cacheWrite: 0, output: 10 };
+    const clerkJob = (id: string, state: "running" | "done" | "failed", started: number, ended?: number) => ({
+      id,
       agent: "clerk",
       key: "clerk",
       brief: "Record engine",
       for: "owed",
-      owed: true,
-      state: "failed",
+      owed: true as const,
+      state,
       scope,
-      startedBy: "user",
-      started: 20_340,
-      ended: 20_350,
-      usage: { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      startedBy: "user" as const,
+      started,
+      ...(ended !== undefined ? { ended } : {}),
+      usage: state === "running" ? { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } : sampleUsage,
     });
-    await flushWhileHeld();
-    await holdFail.release();
-    await b.turns.ledger.settled();
+
+    // 1. Stopped / failed pieces emitted while WriteQueue is held MUST leave all owed items open.
+    await whileHeld(() => {
+      b.turns.ledger.record({ seq: 3, at: 20_300, run: "run-stop-takein", scope, agent: { id: "char-mara-stop", definition: "character", plays: "Mara Fen" }, event: { kind: "agent_started", definition: "character", connection: "c", model: "m", session: "s-mara", for: "take-in", given: [] } });
+      b.turns.ledger.record({ seq: 4, at: 20_310, run: "run-stop-takein", scope, agent: { id: "char-mara-stop", definition: "character", plays: "Mara Fen" }, event: { kind: "agent_ended", status: "stopped", usage: sampleUsage } });
+      b.turns.ledger.record({ seq: 5, at: 20_320, run: "run-fail-keeper", scope, agent: { id: "keeper-fail", definition: "keeper", key: "keeper" }, event: { kind: "agent_started", definition: "keeper", connection: "c", model: "m", session: "s-keeper", for: "owed", given: [] } });
+      b.turns.ledger.record({ seq: 6, at: 20_330, run: "run-fail-keeper", scope, event: { kind: "run_ended", outcome: { status: "failed", released: false, error: { code: "provider", detail: "boom" }, usage: sampleUsage } } });
+      b.turns.ledger.onJob(scope, clerkJob("job-clerk-fail", "failed", 20_340, 20_350));
+    });
 
     const afterFailures = await b.turns.ledger.read(USER, CHAT, turn.id);
     expect(afterFailures.owed.find((o) => o.item === `take-in:character:${mara.id}`)?.status).toBe("open");
@@ -1128,53 +1100,20 @@ describe("Patch 3.2.2.4.03 regressions: owesEngine gating, operation:save clobbe
     expect(afterFailures.owed.find((o) => o.item === "engine")?.status).toBe("open");
 
     // 2. Clean `agent_ended` while WriteQueue is held awaits its queued piece UPDATE before `#closeOnCleanEnd`.
-    const holdAgent = holdWriteQueue();
-    await holdAgent.entered;
-    b.turns.ledger.record({
-      seq: 7,
-      at: 20_400,
-      run: "run-done-takein",
-      scope,
-      agent: { id: "char-alden-done", definition: "character", plays: "Alden Hale" },
-      event: { kind: "agent_started", definition: "character", connection: "c", model: "m", session: "s-alden", for: "take-in", given: [] },
+    await whileHeld(() => {
+      b.turns.ledger.record({ seq: 7, at: 20_400, run: "run-done-takein", scope, agent: { id: "char-alden-done", definition: "character", plays: "Alden Hale" }, event: { kind: "agent_started", definition: "character", connection: "c", model: "m", session: "s-alden", for: "take-in", given: [] } });
+      b.turns.ledger.record({ seq: 8, at: 20_410, run: "run-done-takein", scope, agent: { id: "char-alden-done", definition: "character", plays: "Alden Hale" }, event: { kind: "agent_ended", status: "done", usage: sampleUsage } });
     });
-    b.turns.ledger.record({
-      seq: 8,
-      at: 20_410,
-      run: "run-done-takein",
-      scope,
-      agent: { id: "char-alden-done", definition: "character", plays: "Alden Hale" },
-      event: { kind: "agent_ended", status: "done", usage: { calls: 1, input: 50, cacheRead: 0, cacheWrite: 0, output: 10 } },
-    });
-    await flushWhileHeld();
-    await holdAgent.release();
-    await b.turns.ledger.settled();
 
     const afterAgentDone = await b.turns.ledger.read(USER, CHAT, turn.id);
     expect(afterAgentDone.owed.find((o) => o.item === `take-in:character:${alden.id}`)?.status).toBe("closed");
     expect(afterAgentDone.owed.find((o) => o.item === `take-in:character:${mara.id}`)?.status).toBe("open");
 
     // 3. Clean `run_ended` while WriteQueue is held awaits its queued piece UPDATE before `#closeOnCleanEnd`.
-    const holdRun = holdWriteQueue();
-    await holdRun.entered;
-    b.turns.ledger.record({
-      seq: 9,
-      at: 20_500,
-      run: "run-done-keeper",
-      scope,
-      agent: { id: "keeper-done", definition: "keeper", key: "keeper" },
-      event: { kind: "agent_started", definition: "keeper", connection: "c", model: "m", session: "s-keeper", for: "owed", given: [] },
+    await whileHeld(() => {
+      b.turns.ledger.record({ seq: 9, at: 20_500, run: "run-done-keeper", scope, agent: { id: "keeper-done", definition: "keeper", key: "keeper" }, event: { kind: "agent_started", definition: "keeper", connection: "c", model: "m", session: "s-keeper", for: "owed", given: [] } });
+      b.turns.ledger.record({ seq: 10, at: 20_510, run: "run-done-keeper", scope, event: { kind: "run_ended", outcome: { status: "no-reply", released: false, usage: sampleUsage } } });
     });
-    b.turns.ledger.record({
-      seq: 10,
-      at: 20_510,
-      run: "run-done-keeper",
-      scope,
-      event: { kind: "run_ended", outcome: { status: "no-reply", released: false, usage: { calls: 1, input: 50, cacheRead: 0, cacheWrite: 0, output: 10 } } },
-    });
-    await flushWhileHeld();
-    await holdRun.release();
-    await b.turns.ledger.settled();
 
     const afterRunDone = await b.turns.ledger.read(USER, CHAT, turn.id);
     expect(afterRunDone.owed.find((o) => o.item === "story")?.status).toBe("closed");
@@ -1182,49 +1121,15 @@ describe("Patch 3.2.2.4.03 regressions: owesEngine gating, operation:save clobbe
     expect(afterRunDone.owed.find((o) => o.item === "engine")?.status).toBe("open");
 
     // 4. Clean `onJob` while WriteQueue is held executes its piece SELECT ordered after queued INSERT/UPDATE writes.
-    const holdJob = holdWriteQueue();
-    await holdJob.entered;
-    b.turns.ledger.onJob(scope, {
-      id: "job-clerk-done",
-      agent: "clerk",
-      key: "clerk",
-      brief: "Record engine",
-      for: "owed",
-      owed: true,
-      state: "running",
-      scope,
-      startedBy: "user",
-      started: 20_600,
-      usage: { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+    await whileHeld(() => {
+      b.turns.ledger.onJob(scope, clerkJob("job-clerk-done", "running", 20_600));
+      b.turns.ledger.record({ seq: 11, at: 20_610, run: "run-done-clerk", scope, agent: { id: "clerk-done", definition: "clerk", key: "clerk", job: "job-clerk-done" }, event: { kind: "agent_started", definition: "clerk", connection: "c", model: "m", session: "s-clerk", for: "owed", given: [] } });
+      const simulatedDoneWrite = b.app.writes.run((db) => {
+        db.run("UPDATE turn_ledger_piece SET state = 'done', ended = 20620 WHERE user = ? AND run = ? AND agent = ?", [USER, "run-done-clerk", "clerk-done"]);
+      }, "simulating delayed clerk piece done write before onJob");
+      b.turns.ledger.onJob(scope, clerkJob("job-clerk-done", "done", 20_600, 20_630));
+      return simulatedDoneWrite;
     });
-    b.turns.ledger.record({
-      seq: 11,
-      at: 20_610,
-      run: "run-done-clerk",
-      scope,
-      agent: { id: "clerk-done", definition: "clerk", key: "clerk", job: "job-clerk-done" },
-      event: { kind: "agent_started", definition: "clerk", connection: "c", model: "m", session: "s-clerk", for: "owed", given: [] },
-    });
-    void b.app.writes.run((db) => {
-      db.run("UPDATE turn_ledger_piece SET state = 'done', ended = 20620 WHERE user = ? AND run = ? AND agent = ?", [USER, "run-done-clerk", "clerk-done"]);
-    }, "simulating delayed clerk piece done write before onJob");
-    b.turns.ledger.onJob(scope, {
-      id: "job-clerk-done",
-      agent: "clerk",
-      key: "clerk",
-      brief: "Record engine",
-      for: "owed",
-      owed: true,
-      state: "done",
-      scope,
-      startedBy: "user",
-      started: 20_600,
-      ended: 20_630,
-      usage: { calls: 1, input: 40, cacheRead: 0, cacheWrite: 0, output: 10 },
-    });
-    await flushWhileHeld();
-    await holdJob.release();
-    await b.turns.ledger.settled();
 
     const afterJobDone = await b.turns.ledger.read(USER, CHAT, turn.id);
     expect(afterJobDone.owed.find((o) => o.item === "engine")?.status).toBe("closed");

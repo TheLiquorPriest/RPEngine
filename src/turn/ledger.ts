@@ -2460,10 +2460,10 @@ export class TurnLedgerStore {
     if ((owed || job.for === "take-in") && turn !== undefined && chat !== undefined) {
       void this.#onTurn(scope.user, turn, async () => {
         try {
-          let rows: { run: string; agent: string }[] = [];
-          await this.#queue((db) => {
-            rows = db.query<{ run: string; agent: string }, [string, string]>("SELECT run, agent FROM turn_ledger_piece WHERE user = ? AND job = ?").all(scope.user, job.id);
-          }, "reading completed job pieces on ledger");
+          const rows = await this.d.writes.run(
+            (db) => db.query<{ run: string; agent: string }, [string, string]>("SELECT run, agent FROM turn_ledger_piece WHERE user = ? AND job = ?").all(scope.user, job.id),
+            "reading completed job pieces on ledger",
+          );
           for (const r of rows) await this.#closeOnCleanEnd(scope.user, chat, turn, r.run, r.agent, endedAt);
         } finally {
           this.#jobMeta.delete(job.id);
