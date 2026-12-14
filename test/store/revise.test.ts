@@ -12,7 +12,9 @@ import { STORY_STORE_AREA } from "../../src/story";
 import { carried, engine, goTo, hashOf, make, play, POV, registry, testStore, tick, USER, type TestStore } from "./fixtures";
 
 function chat(): TestStore {
-  const ts = testStore();
+  // Move the clock on each read so a turn begun after a job ends has created > ended (§10.9).
+  let at = 0;
+  const ts = testStore({ now: () => ++at });
   ts.s.createChat({ id: "c", revision: ts.revision });
   return ts;
 }
