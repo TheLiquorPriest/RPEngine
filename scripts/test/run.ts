@@ -13,7 +13,8 @@
 //   --list            print the selection and stop; with --release, every test file the per-file runner runs
 //   -- <args>         passed on to `bun test` (`-t <pattern>`, `--bail`)
 //
-// The tests for what changed run in one `bun test` process, a worker per core, slowest first by
+// The tests for what changed run in one `bun test` process, budgeted at one worker per six logical
+// CPUs (keeping two beside workers where half-core parallelism allowed two), slowest first by
 // test/timings.json, whose times are each file's in one `bun test` process that runs them one after
 // another: the unit `--budget` is in. The release runs every test file as the gate does, each in a
 // process of its own (scripts/test-all.ts), ordered by the per-file runner's own recording,
@@ -88,9 +89,15 @@ function exec(label: string, cmd: readonly string[], options: { quiet?: boolean;
 const bun = process.execPath;
 const tsc = join(ROOT, "node_modules/.bin/tsc");
 
-/** The tests in one `bun test` process; each file is told the per-test limit Bun is given, as the gate tells it (`RPE_TEST_LIMIT_MS`), leaving half the cores for worker threads and child processes. */
+/** Changed-test worker budget on a shared host: one worker per six logical CPUs to leave room for inner child processes and `openApp` worker threads, while keeping two beside workers wherever the prior half-core budget supported two. */
+function changedWorkers(cores: number): number {
+  const prior = Math.max(1, Math.floor(cores / 2));
+  return Math.min(prior, Math.max(2, Math.floor(cores / 6)));
+}
+
+/** The tests in one `bun test` process; each file is told the per-test limit Bun is given, as the gate tells it (`RPE_TEST_LIMIT_MS`), using the shared-host worker budget uniformly across all changed-test runs. */
 function bunTest(label: string, files: readonly string[], extra: readonly string[], env: Record<string, string> = {}): Promise<Done> {
-  const workers = Math.max(1, Math.floor(availableParallelism() / 2));
+  const workers = changedWorkers(availableParallelism());
   return exec(label, [bun, "test", `--parallel=${workers}`, `--timeout=${TIMEOUT_MS}`, `--timings=${TIMINGS}`, ...extra, ...files.map((f) => `./${f}`)], { env: { RPE_TEST_LIMIT_MS: String(TIMEOUT_MS), ...env } });
 }
 
