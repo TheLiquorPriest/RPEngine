@@ -4,6 +4,7 @@
 // every sentence of an answer from `.prompts/cast-answers.md`). An answer is data from the record
 // plus those lines, made with the engine's own answer builder, so every lane answers in one shape.
 
+import type { Database } from "bun:sqlite";
 import type { ApprovalsPort, JsonObject, Scope, SharedWindowView } from "rp-harness/contract";
 import type { ConfigRead } from "../app/config-read";
 import type { NumberSettings, Setting } from "../app/setting-list";
@@ -345,8 +346,8 @@ export interface CastDeps {
   };
   /** Turn ledger hooks for `perceive` (`landed` closures and "What landed otherwise", `table` beat lookup, and `replaced_later`; task 4.72). */
   ledger?: {
-    recordLanded?(user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source?: string; writer?: string; check?: () => void }): Promise<void> | void;
-    closeLanded?(user: string, chat: string, people: readonly string[], targetTurn: string | null, closer: { piece: string; run: string; agent: string; turn: string; at: number; check?: () => void }): Promise<void> | void;
+    recordLanded?(db: Database, user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source: string; writer: string }): void;
+    closeLanded?(db: Database, user: string, chat: string, people: readonly string[], targetTurn: string, closer: { piece: string; run: string; agent: string; turn: string; at: number }): void;
     recordOverwrittenLater?(user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }): Promise<void> | void;
     tableBeat?(user: string, turn: string, table: string): string | null;
   };

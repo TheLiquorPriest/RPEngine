@@ -31,6 +31,7 @@ import { forgetWhereabouts } from "../engine/whereabouts";
 import { initialState, minutesBetween } from "../engine/world-state";
 import { kindsNotDefined, travel, type Travelled, type TravelRefused } from "../engine/realities";
 import { AWAY_FIELD } from "../engine/scope";
+import { readKnowledge } from "../packs/minds/core/state";
 import { BLANK_REVISION, CLOCK_SET, setsClock, unsetsClock } from "./blank";
 import { applyFact } from "./facts";
 import { firstMeta, inCommon, inReality, sceneOf, selfIn, sliceOf } from "./realities";
@@ -283,7 +284,18 @@ export function notAppliedOf(env: Pick<FoldEnv, "registry" | "areas">, c: Pick<S
  * into it, so its precision is the least exact of them. Each record it writes is a new one: the
  * state's records may be another state's too.
  */
-function markTouched(state: StoreState, touches: readonly Touch[], item: Item, clockMoved: boolean): void {
+function markTouched(state: StoreState, touches: readonly Touch[], item: Item, clockMoved: boolean, grant?: string): void {
+  if (item.op === "minds.learn" || item.op === "minds.forget") {
+    const data = isRecord(item.value) ? item.value.data : null;
+    if (isRecord(data) && typeof data.fact === "string" && Array.isArray(data.who)) {
+      for (const who of data.who) {
+        if (typeof who !== "string") continue;
+        const ref = grantRef(who, data.fact);
+        if (grant) state.marks[ref] = { [grant]: { turn: item.turn, n: item.n, precision: null, standing: null, source: null } };
+        else if (state.marks[ref]) delete state.marks[ref];
+      }
+    }
+  }
   const mark = { turn: item.turn, n: item.n };
   const provenance = { standing: item.standing ?? null, source: normSource(item.source) };
   // A change that sets the clock is its mark even where it states the moment the clock already shows (A156); the Undo of one where
@@ -314,7 +326,30 @@ function markTouched(state: StoreState, touches: readonly Touch[], item: Item, c
 }
 
 /** What applying one event came to, its marks not kept yet: why it did not apply, or what it touches and whether the clock moved. */
-type Applied = { report: Report } | { touches: readonly Touch[]; clockMoved: boolean };
+type Applied = { report: Report } | { touches: readonly Touch[]; clockMoved: boolean; grant?: string };
+
+// A private, non-tree ref in the current reality. It never touches an entity or changes a holding.
+// Only successful events update it, in fold order (after the whole unit has landed).
+const grantRef = (who: string, fact: string) => `\0table:${JSON.stringify([who, fact])}`;
+const grantToken = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v);
+
+function introducedGrant(state: StoreState, item: Item): string | undefined {
+  const cite = item.cite;
+  if (!isRecord(cite) || !grantToken(cite._rpeTableGrant) || Object.keys(cite).length !== 1) return;
+  const data = isRecord(item.value) ? item.value.data : null;
+  if (!isRecord(data) || !Array.isArray(data.who) || data.who.length !== 1 || typeof data.who[0] !== "string" || typeof data.fact !== "string") return;
+  if (!readKnowledge(state.world).holdings[data.who[0]]?.[data.fact]) return cite._rpeTableGrant;
+}
+
+/** Keep the withdrawal in the log even where it is masked. Another path can still hold precisely this grant. */
+function maskedWithdrawal(state: StoreState, item: Item): boolean {
+  const cite = item.cite;
+  if (item.op !== "minds.forget" || !isRecord(cite) || !grantToken(cite._rpeWithdraw) ||
+      (Object.keys(cite).length !== 1 && correctionTarget(cite) === undefined)) return false;
+  const data = isRecord(item.value) ? item.value.data : null;
+  return isRecord(data) && typeof data.fact === "string" && Array.isArray(data.who) && data.who.length === 1 &&
+    typeof data.who[0] === "string" && !state.marks[grantRef(data.who[0], data.fact)]?.[cite._rpeWithdraw];
+}
 
 /**
  * Applies one event with today's reducer, without checking it. Every call into the event's pack is guarded as the reducer is: the read
@@ -331,6 +366,7 @@ function applyEv(env: FoldEnv, state: StoreState, ev: LedgerEvent, item: Item): 
     return { report: failed(env, ev.type, e, item) };
   }
   if (!ctx) return { report: noWorld(state.world.revision) };
+  const grant = ev.type === "minds.learn" ? introducedGrant(state, item) : undefined;
   claim(state.world, ev);
   const clock = state.world.clock;
   try {
@@ -338,14 +374,14 @@ function applyEv(env: FoldEnv, state: StoreState, ev: LedgerEvent, item: Item): 
   } catch (e) {
     return { report: failed(env, ev.type, e, item) };
   }
-  return { touches, clockMoved: state.world.clock !== clock };
+  return { touches, clockMoved: state.world.clock !== clock, grant };
 }
 
 /** Applies one event with today's reducer, without checking it, and keeps its marks; a handler that throws is reported. `advice` is kept as the applied change's reports. */
 function applyOne(env: FoldEnv, state: StoreState, ev: LedgerEvent, item: Item, advice: readonly Report[]): Outcome {
   const a = applyEv(env, state, ev, item);
   if ("report" in a) return { applied: false, reports: [a.report] };
-  markTouched(state, a.touches, item, a.clockMoved);
+  markTouched(state, a.touches, item, a.clockMoved, a.grant);
   return { applied: true, reports: [...advice] };
 }
 
@@ -357,8 +393,9 @@ interface Verdict {
 
 /** Private dependency of a correction on an earlier reply. Ordinary source citations are descriptive only. */
 export function correctionTarget(cite: JsonValue | undefined): string | undefined {
-  return isRecord(cite) && typeof cite._rpeLandedTarget === "string" && cite._rpeLandedTarget !== "" && Object.keys(cite).length === 1
-    ? cite._rpeLandedTarget : undefined;
+  if (!isRecord(cite) || typeof cite._rpeLandedTarget !== "string" || !cite._rpeLandedTarget) return;
+  const size = Object.keys(cite).length;
+  return size === 1 || (size === 2 && grantToken(cite._rpeWithdraw)) ? cite._rpeLandedTarget : undefined;
 }
 
 /**
@@ -433,7 +470,7 @@ function landUnit(env: FoldEnv, state: StoreState, unit: readonly LedgerEvent[],
   });
   if (found) return found;
   applied.forEach((a, k) => {
-    markTouched(state, a.touches, items[k] as Item, a.clockMoved);
+    markTouched(state, a.touches, items[k] as Item, a.clockMoved, a.grant);
     out[at + k] = { applied: true, reports: advised[k] ?? [] };
   });
   return null;
@@ -714,6 +751,7 @@ function applyOther(env: FoldEnv, state: StoreState, item: Item): Outcome {
 export function applyUnchecked(env: FoldEnv, state: StoreState, items: readonly Item[]): Outcome[] {
   return routed(env, state, items, (s, run) =>
     run.map((item) => {
+      if (maskedWithdrawal(s, item)) return { applied: true, reports: [] };
       const ev = eventIn(env, item);
       return ev ? applyOne(env, s, ev, item, []) : applyOther(env, s, item);
     }),
@@ -778,7 +816,8 @@ function runEvents(env: FoldEnv, state: StoreState, items: readonly Item[], from
     else if (unit.length === 1) {
       const item = items[from + k] as Item;
       const verdict = checkOne(env, state.world, unit[0] as LedgerEvent, item);
-      if (verdict.refused) drop(k, end, verdict.refused);
+      if (verdict.refused?.code !== "another_swipe" && maskedWithdrawal(state, item)) out[from + k] = { applied: true, reports: [] };
+      else if (verdict.refused) drop(k, end, verdict.refused);
       else out[from + k] = applyOne(env, state, unit[0] as LedgerEvent, item, verdict.advice);
     } else {
       const found = unitAt(k, end);

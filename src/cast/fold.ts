@@ -17,7 +17,7 @@ import type { AreaChange, AreaOp, AreaOutcome, StoreArea } from "../store";
 /** The area's name: its operations are `cast.<op>`. */
 export const CAST_AREA = "cast";
 
-/** The one operation of the area: a write of an item. */
+/** A write of one character's item. */
 export const WRITE_OP = "write";
 
 /** The change's operation as a change names it. */
@@ -70,6 +70,8 @@ export interface ItemState {
 export interface CastSlice {
   seq: number;
   items: { [character: string]: { [item: string]: ItemState } };
+  /** Source fingerprints observed with nobody present, by turn. Never a character's account. */
+  unheard?: Record<string, string[]>;
 }
 
 /** A slice with nothing in it. */
@@ -145,7 +147,7 @@ function apply(slice: Readonly<JsonObject>, change: AreaChange): AreaOutcome {
   if (Object.keys(set).length === 0 && unset.length === 0 && left.length > 0) return { applied: false, reports };
   const row: RowState = { s: was.seq + 1, turn: change.turn, n: change.n, by: change.by, agent: v.agent ?? null, at: v.at ?? null, when: v.when ?? null, value: set, ...(unset.length > 0 ? { unset } : {}) };
   const next: ItemState = { part: item?.part ?? v.part, rows: [...rows, row] };
-  const after: CastSlice = { seq: row.s, items: { ...was.items, [v.character]: { ...mine, [v.item]: next } } };
+  const after: CastSlice = { ...was, seq: row.s, items: { ...was.items, [v.character]: { ...mine, [v.item]: next } } };
   return { slice: after as unknown as JsonObject, ...(reports.length > 0 ? { reports } : {}) };
 }
 
@@ -212,10 +214,21 @@ function awayDue(slice: Readonly<JsonObject>): JsonValue {
   );
 }
 
-/** The cast as the store registers it (`StoreOptions.areas`): its one operation over its slice, and one named read of it. */
+/** An observation follows the turn or job that made it, without creating an item, a witness or words. */
+const observe: AreaOp = {
+  check: (value) => Array.isArray(value) && value.length > 0 && value.every((s) => typeof s === "string" && /^[0-9a-f]{32}$/.test(s))
+    ? null : "a table observation needs source fingerprints",
+  apply(slice, change) {
+    const { unheard } = slice as unknown as CastSlice;
+    const sources = [...(unheard?.[change.turn] ?? []), ...change.value as string[]];
+    return { slice: { ...slice, unheard: { ...unheard, [change.turn]: sources } } };
+  },
+};
+
+/** The cast as the store registers it (`StoreOptions.areas`). */
 export const CAST_STORE_AREA: StoreArea = {
   id: CAST_AREA,
   initial: () => emptySlice() as unknown as JsonObject,
-  ops: { [WRITE_OP]: { check, apply, undo } satisfies AreaOp },
+  ops: { [WRITE_OP]: { check, apply, undo } satisfies AreaOp, observe },
   reads: { away: awayDue },
 };

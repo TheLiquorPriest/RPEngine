@@ -1017,8 +1017,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
             playWindows: (s) => (s.turn === undefined ? Promise.resolve([]) : ledger.playWindowNames(s.user, s.chat, s.session, s.turn)),
           },
           ledger: {
-            recordLanded: (user, turn, entry) => ledger.recordLanded(user, turn, entry),
-            closeLanded: (user, chat, people, targetTurn, closer) => ledger.closeLanded(user, chat, people, targetTurn, closer),
+            recordLanded: (db, user, turn, entry) => ledger.recordLanded(db, user, turn, entry),
+            closeLanded: (db, user, chat, people, targetTurn, closer) => ledger.closeLanded(db, user, chat, people, targetTurn, closer),
             recordOverwrittenLater: (user, turn, entry) => ledger.recordOverwrittenLater(user, turn, entry),
             tableBeat: (user, turn, table) => ledger.tableBeat(user, turn, table),
           },

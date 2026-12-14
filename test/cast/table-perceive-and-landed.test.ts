@@ -29,6 +29,7 @@ import { rigModels, scriptedModel, type Answer, type RecordedRequest } from "rp-
 import { WriteQueue } from "../../src/app/database";
 import { loadGuidance } from "../../src/app/guidance";
 import { CAST_STORE_AREA, castTools, type CastDeps } from "../../src/cast";
+import { castAt } from "../../src/cast/path";
 import { awayItemId, addCharacter, CastRecord, findCharacter, writeCast } from "../../src/cast/record";
 import { CAST_MIGRATIONS } from "../../src/cast/schema";
 import { holdingChanges, SecretWorld, worldAt } from "../../src/cast/secrets";
@@ -41,7 +42,7 @@ import { readKnowledge } from "../../src/packs/minds/core/state";
 import { heldSecrets } from "../../src/shared/minds";
 import { hashJson } from "../../src/shared/hash";
 import type { WorldDoc } from "../../src/shared/world";
-import { migrateStore, openStore } from "../../src/store";
+import { migrateStore, openStore, type Store } from "../../src/store";
 import { foldAway } from "../../src/store/away-thread";
 import type { StoreState } from "../../src/store/types";
 import { STORY_STORE_AREA, storyTools, type StoryDeps } from "../../src/story";
@@ -118,7 +119,7 @@ function createMemoryWindows(initial: SharedWindowView[] = []) {
   };
 }
 
-async function openLedgerOn(db: Database, writes: WriteQueue, store: ReturnType<typeof openStore>, windows: ReturnType<typeof createMemoryWindows>) {
+async function openLedgerOn(db: Database, writes: WriteQueue, store: Store, windows: { api: Pick<NonNullable<CastDeps["windows"]>, "read"> }) {
   await writes.run((d) => {
     for (const m of HARNESS_MIGRATIONS) d.run(m.sql);
   });
@@ -136,7 +137,7 @@ async function openLedgerOn(db: Database, writes: WriteQueue, store: ReturnType<
   cleanups.push(() => host.close());
   const files = host.files;
   const noopLog = { debug() {}, info() {}, warn() {}, error() {} };
-  const ledger = new TurnLedgerStore({
+  const connect = (db: Database, writes: WriteQueue, store: Store, runs = new Runs(db, writes)) => new TurnLedgerStore({
     db,
     writes,
     store,
@@ -147,7 +148,7 @@ async function openLedgerOn(db: Database, writes: WriteQueue, store: ReturnType<
     now: () => Date.now(),
     log: noopLog,
   });
-  return { ledger, runs, files, dir, log: noopLog };
+  return { ledger: connect(db, writes, store, runs), connect, runs, files, dir, host, log: noopLog };
 }
 
 async function runTool(tools: readonly { name: string; run: (args: JsonObject, ctx: any) => Promise<ToolResult> }[], name: string, args: JsonObject, agent: AgentRef, turn: string, run = "run-1"): Promise<ToolResult> {
@@ -360,19 +361,19 @@ async function keeperTable(options: { ensemble?: boolean; seed?: boolean; twice?
       ],
     }),
   ]);
-  const { ledger } = await openLedgerOn(t.db, t.writes, t.store, windows);
+  const { ledger, connect } = await openLedgerOn(t.db, t.writes, t.store, windows);
   const closes: { people: readonly string[]; target: string | null }[] = [];
-  const hooks = { read: async (_win: string) => {}, deliver: async (_who: string) => {} };
+  const hooks = { read: async (_win: string) => {}, deliver: (_who: string) => {} };
   const tools = await castTools({
     store: t.store, writes: t.writes, files: shippedTexts(), sources: t.shelf.reader, books: archive,
     windows: { ...windows.api, read: async (scope, win) => { await hooks.read(win); return windows.api.read(scope, win); } },
     ledger: {
-      recordLanded: async (user, target, entry) => {
-        await hooks.deliver(entry.who);
-        await ledger.recordLanded(user, target, entry);
+      recordLanded: (db, user, target, entry) => {
+        hooks.deliver(entry.who);
+        ledger.recordLanded(db, user, target, entry);
       },
-      closeLanded: async (user, chat, people, target, closer) => {
-        await ledger.closeLanded(user, chat, people, target, closer);
+      closeLanded: (db, user, chat, people, target, closer) => {
+        ledger.closeLanded(db, user, chat, people, target, closer);
         closes.push({ people, target });
       },
     },
@@ -409,11 +410,59 @@ async function keeperTable(options: { ensemble?: boolean; seed?: boolean; twice?
     await ledger.onReleased({ user: USER, chat: CHAT, session: "s1", turn: turn.id }, { by: { id: "narrator-1", definition: "narrator" }, length: 120, form: "tags" }, 2000);
     await t.tie(turn);
   };
-  const debt = async () => {
-    const view = await ledger.read(USER, CHAT, turn.id);
+  const debt = async (from = ledger) => {
+    const view = await from.read(USER, CHAT, turn.id);
     return { status: view.owed.find((o) => o.item === `landed:character:${bram.id}`)?.status, accounts: view.landedOtherwise.map((e) => e.what).sort() };
   };
-  return { t, turn, bram, wren, windows, name, aside, ledger, closes, hooks, join, seed, replay, land, confirm, seen, held, tools, release, debt };
+  return { t, turn, bram, wren, windows, name, aside, ledger, connect, closes, hooks, join, seed, replay, land, confirm, seen, held, tools, release, debt };
+}
+
+const mapLore = (state: StoreState) => heldSecrets(state.world.packs.minds, "bram").lore;
+const originalLore = ["book:vale-book/e-7#1"];
+
+async function replayTable() {
+  const dir = mkdtempSync(join(tmpdir(), "keeper-fold-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "store.db");
+  const fixture = await keeperTable({ file, public: true });
+  const { t, turn, bram, connect, tools, debt } = fixture;
+  await fixture.release();
+  const world = worldWithPeople();
+  const learned = t.s.changes(turn.id).find((c) => c.op === "minds.learn")!;
+  const learn = (id: string, job: string | null = null) => t.writes.run(() => t.s.addChanges(id, [
+    { op: learned.op, value: learned.value, lane: "engine", by: "archivist", job },
+  ]));
+  const deliver = (id: string, landed: JsonObject[], job?: string) =>
+    runTool(tools, "perceive", { turn: turn.id, landed }, { ...KEEPER, job }, id);
+  const pending = () => t.s.turnStart(CHAT, t.shown.map((m, index) => ({ ...m, index, swipe: null })), { follows: t.shown.at(-1)!.id }).state;
+  const check = async (accounts: string[], held: boolean, delivered = accounts.length > 0) => {
+    const warm = t.s.headState(CHAT).state;
+    const wanted = { status: accounts.length ? "closed" : "open", accounts: [...accounts].sort() } as const;
+    expect(await debt()).toEqual(wanted);
+    expect(mapLore(warm)).toEqual(held ? originalLore : []);
+    const db = new Database(file);
+    try {
+      const common = { db, registry: registry(), worlds: () => world, areas: [CAST_STORE_AREA, STORY_STORE_AREA] };
+      const snapshot = openStore(common);
+      expect(hashJson(snapshot.user(USER).headState(CHAT).state)).toBe(hashJson(warm));
+      const cold = openStore({ ...common, fingerprint: "different-fold" });
+      const u = cold.user(USER);
+      expect(hashJson(u.headState(CHAT).state)).toBe(hashJson(warm));
+      const ledger = connect(db, new WriteQueue(db, 10), cold);
+      expect(await debt(ledger)).toEqual(wanted);
+      for (const record of [t.record(), CastRecord.read(cold, USER, castAt(u, CHAT, null))]) {
+        const items = record.of(bram.id, "perception");
+        expect(items.filter((p) => p.fields.landed).map((p) => p.fields.content).sort()).toEqual(delivered ? wanted.accounts : []);
+        const table = items.find((p) => p.fields.table);
+        expect(table?.fields.content).toContain("The tide turns.");
+        expect(String(table?.fields.content).includes("map burns")).toBe(!delivered);
+        expect(record.of(bram.id, "knowledge")).toHaveLength(delivered ? 0 : 1);
+      }
+    } finally {
+      db.close();
+    }
+  };
+  return { ...fixture, learn, deliver, pending, check };
 }
 
 describe("Keeper corrections on the actual take", () => {
@@ -463,6 +512,82 @@ describe("Keeper corrections on the actual take", () => {
     expect(t.record().of(bram.id, "knowledge")).toEqual([]);
     expect(heldSecrets(t.s.headState(CHAT).state.world.packs.minds, "bram").lore).toEqual([]);
     expect(await debt()).toEqual({ status: "closed", accounts: [cut.text] });
+  });
+
+  for (const rootWriter of [false, true]) {
+    test(`the pinned harness keeps an unheard whisper private with ${rootWriter ? "a silent root writer" : "no played members"}`, async () => {
+      const t = await openTable(worldWithPeople());
+      cleanups.push(() => t.db.close());
+      const turn = await t.begin();
+      const [bram, wren] = await t.writes.run((db) => [
+        addCharacter(db, USER, CHAT, "Bram", 1, "bram"), addCharacter(db, USER, CHAT, "Wren", 2, "wren"),
+      ] as const);
+      const { dir, host } = await openLedgerOn(t.db, t.writes, t.store, createMemoryWindows());
+      const files = join(dir, "files");
+      mkdirSync(join(files, ".agents", "character"), { recursive: true });
+      copyFileSync(join(SHIPPED_GUIDANCE, ".prompts", "reply-contract.md"), join(files, "defaults", ".prompts", "reply-contract.md"));
+      writeFileSync(join(files, ".agents", "referee.md"), "---\nname: referee\ndescription: Fixture referee.\nstanding: true\ntools:\n  - say\n  - window\n---\nFixture referee.\n");
+      writeFileSync(join(files, ".agents", "character", "agent.yml"), "name: character\ndescription: Fixture character.\nstanding: true\n");
+      writeFileSync(join(files, ".agents", "character", "system-prompt.md"), "Fixture character: you are {{plays}}.\n");
+      const scope = { user: USER, chat: CHAT, session: "s1", turn: turn.id };
+      const table = "play/dock";
+      const whisper = `${table}/whisper`;
+      const another = "wi:vale-book:e-8:0";
+      const member = (who: string) => ({ who: `@character:${who}`, as: "writer" });
+      const speak = (text: string, id: string) => ({ pieces: [{ call: "say", args: { to: whisper, text, hear: [], wait: true }, id }] });
+      let empty: CastRecord | undefined;
+      let observe: () => Promise<ToolResult>;
+      const model = scriptedModel([
+        { pieces: [{ call: "window", args: { make: { name: table, life: "turn", members: rootWriter ? [member("Bram")] : [] } }, id: "w1" }] },
+        { pieces: [{ call: "window", args: { make: { name: whisper, life: "turn", members: [] } }, id: "w2" }] },
+        speak(`Unheard. [${cipher}]`, "s1"),
+        async () => {
+          await observe();
+          empty = t.record(turn);
+          return { pieces: [{ call: "window", args: { members: { name: whisper, add: [member("Wren")] } }, id: "join" }] };
+        },
+        speak(`Letter. [${another}]`, "s2"),
+        { pieces: [{ text: "<intent>Done.</intent><reply>The pier is quiet.</reply>" }], end: "stop" },
+      ]);
+      const harness = createHarness({
+        ...host,
+        names: { agent: () => ({}), played: async (_scope, name) => name === "Bram" ? bram : wren },
+      }, { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } });
+      cleanups.push(() => harness.close());
+      const tools = await castTools({
+        store: t.store, writes: t.writes, files: shippedTexts(), sources: t.shelf.reader, books: archive, windows: harness.windows,
+      });
+      observe = () => runTool(tools, "perceive", { table }, REFEREE, turn.id);
+      const result = await harness.answer({
+        scope, kind: "new", lead: "referee", prompt: [{ role: "user", content: "At the pier." }], briefing: [], carry: "continuing", since: [],
+      }, { progress() {}, content() {}, finish() {}, error() {} }, new AbortController().signal);
+      expect(result.status).toBe("released");
+      expect(empty?.items.size).toBe(0);
+      expect((await harness.windows.read(scope, whisper))?.conversation.map((l) => l.text)).toEqual([`Unheard. [${cipher}]`, `Letter. [${another}]`]);
+      expect((await observe()).error).toBeUndefined();
+      const record = t.record(turn);
+      expect(record.of(bram.id, "perception")).toEqual([]);
+      const heard = record.of(wren.id, "perception").map((p) => p.fields.content).join("\n");
+      expect(heard).toContain("Letter.");
+      expect(heard).not.toContain("Unheard.");
+      expect(record.of(wren.id, "knowledge").map((p) => p.fields.secret)).toEqual([another]);
+      expect(heldSecrets(t.s.stateAt(turn.id).state.world.packs.minds, "wren").lore).toEqual(["book:vale-book/e-8#1"]);
+    });
+  }
+
+  test("an unattended interval between two readings is not a new member's past", async () => {
+    const { t, turn, windows, aside, replay, land, wren, held } = await keeperTable();
+    const child = windows.map.get(aside)!;
+    child.members.writers = [];
+    child.conversation.push({ id: "missed", from: "@referee", at: 4, text: `Nobody. [${cipher}]`, turn: turn.id });
+    await replay();
+    child.members.writers = ["@character:Wren"];
+    child.conversation.push({ id: "heard", from: "@referee", at: 5, text: "A gull.", turn: turn.id });
+    await replay();
+    await land([{ line: "missed", text: "Nobody again." }]);
+    expect(t.record(turn).of(wren.id, "perception").map((p) => p.fields.content)).toEqual(["[watch] referee: A gull."]);
+    expect(t.record(turn).of(wren.id, "knowledge")).toEqual([]);
+    expect(held("wren")).toEqual([]);
   });
 
   for (const empty of [false, true]) {
@@ -561,23 +686,192 @@ describe("Keeper corrections on the actual take", () => {
     expect(held()).toEqual(["book:vale-book/e-7#1"]);
   });
 
-  for (const table of ["turn_ledger_meta", "turn_ledger_owed_close"]) {
-    test(`a real aborted ${table} write fails delivery without closing and replays the mixed batch once`, async () => {
-      const { t, bram, land, release, debt, aside } = await keeperTable();
+  for (const independent of [false, true]) {
+    test(`a pre-citation table grant retains its original withdrawal rule with ${independent ? "a later learn" : "no other cause"}`, async () => {
+      const { t, turn, bram, land, held } = await keeperTable({ seed: true });
+      const learned = t.s.changes(turn.id).find((c) => c.op === "minds.learn")!;
+      const proof = hashJson((learned.value as JsonObject).data);
+      const original = t.record(turn).of(bram.id, "perception")[0]!;
+      await t.write(turn, [{
+        character: bram.id, part: "perception", item: original.id,
+        value: { _introduced: { [cipher]: { proof, change: learned.id } } },
+      }]);
+      if (independent) await t.writes.run(() => t.s.addChanges(turn.id, [
+        { op: learned.op, lane: "engine", value: learned.value, by: "archivist" },
+      ]));
+      expect((await land([cut])).error).toBeUndefined();
+      expect(held()).toEqual(independent ? originalLore : []);
+    });
+  }
+
+  for (const rejected of [false, true]) {
+    test(`only a successful grouped learning replaces the original grant (${rejected ? "rejected" : "accepted"})`, async () => {
+      const { t, turn, deliver, check } = await replayTable();
+      const learned = t.s.changes(turn.id).find((c) => c.op === "minds.learn")!.value as JsonObject;
+      const group = "archive";
+      const writer = await t.play();
+      const unit = await t.writes.run(() => t.s.addChanges(writer.id, [
+        { op: "minds.learn", value: { ...learned, group }, lane: "engine" },
+        { op: "minds.learn", value: { ...learned, group, data: { ...learned.data as JsonObject, fact: rejected ? "unknown" : cipher } }, lane: "engine" },
+      ]));
+      expect(unit.changes.map((c) => c.applied)).toEqual([!rejected, !rejected]);
+      await deliver(writer.id, [cut]);
+      await check([cut.text], !rejected);
+    });
+  }
+
+  for (const job of [undefined, "correction"]) {
+    for (const overLearn of [false, true]) {
+      test(`${job ?? "ordinary"} withdrawal written over ${overLearn ? "a second grant" : "a neutral turn"} follows both swipe directions`, async () => {
+        const { t, turn, learn, deliver, check, pending } = await replayTable();
+        const neutral = await t.play();
+        const other = await t.swipe();
+        expect((await learn(other.id)).changes[0]?.applied).toBe(true);
+        await t.tie(other, "duplicate independent learn");
+        if (!overLearn) await t.showSwipe(neutral);
+        const writer = await t.play();
+        expect((await deliver(writer.id, [cut], job)).error).toBeUndefined();
+        if (job) {
+          expect(mapLore(t.s.stateFor(writer.id, job).state)).toEqual(overLearn ? originalLore : []);
+          await check([cut.text], true, false);
+          await t.writes.run(() => t.s.endJob(job));
+          expect(mapLore(pending())).toEqual(overLearn ? originalLore : []);
+          await t.play();
+        }
+        await check([cut.text], overLearn);
+        expect(mapLore(t.s.stateAt(turn.id).state)).toEqual(originalLore);
+        for (const picked of [neutral, other, neutral, other]) {
+          await t.showSwipe(picked);
+          await check([cut.text], picked === other);
+        }
+        expect(t.db.query("SELECT 1 FROM snapshot WHERE kind = 'cache'").get()).not.toBeNull();
+      });
+    }
+
+    for (const text of ["Changed.", "Revised."]) {
+      test(`${job ?? "ordinary"} mixed correction ${text} stands on its own when either writer is replaced`, async () => {
+        const { t, deliver, check, aside, bram } = await replayTable();
+        const addition = { window: aside, text: "The kettle boiled." };
+        const write = async (id: string, words: string, name?: string) => {
+          const batch = [{ line: "a", text: words }, addition];
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const result = await deliver(id, batch, name);
+            expect(result.error, texts(result).join("\n")).toBeUndefined();
+          }
+          if (name) await t.writes.run(() => t.s.endJob(name));
+        };
+        const middle = await t.play();
+        await write(middle.id, "Changed.", job);
+        const middleOther = await t.tie(await t.swipe(), "No middle correction.");
+        await t.showSwipe(middle);
+        const last = await t.play();
+        await check(["Changed.", addition.text], false);
+        const ids = t.record().of(bram.id, "perception").map((p) => p.id);
+        await write(last.id, text, job && "later");
+        const lastOther = await t.tie(await t.swipe(), "No final correction.");
+        await t.showSwipe(last);
+        if (job) await t.play();
+        for (const picked of [middle, middleOther, middle, middleOther]) {
+          await t.showSwipe(picked);
+          await check([text, addition.text], false);
+          expect(t.record().of(bram.id, "perception").map((p) => p.id)).toEqual(ids);
+        }
+        await t.showSwipe(lastOther);
+        await check([], true);
+        await t.showSwipe(middle);
+        await check(["Changed.", addition.text], false);
+        await t.showSwipe(last);
+        await check([text, addition.text], false);
+      });
+    }
+  }
+
+  for (const when of ["unfinished", "ordinary", "first job", "last job"]) {
+    test(`an identical ${when} learning counts in effective order, including two jobs at one receiver`, async () => {
+      const { t, learn, deliver, pending, check } = await replayTable();
+      const earlier = await t.play();
+      if (when === "unfinished") await learn(earlier.id, "learning");
+      const writer = await t.play();
+      const job = when === "unfinished" ? undefined : "correction";
+      if (when === "first job") await learn(writer.id, "learning");
+      expect((await deliver(writer.id, [cut], job)).error).toBeUndefined();
+      if (!job) {
+        await check([cut.text], false);
+        await t.writes.run(() => t.s.endJob("learning"));
+      } else {
+        if (when === "ordinary") await learn(writer.id);
+        if (when === "last job") await learn(writer.id, "learning");
+        if (when === "last job") await t.writes.run(() => t.s.endJob("learning"));
+        await t.writes.run(() => t.s.endJob(job));
+        if (when === "first job") await t.writes.run(() => t.s.endJob("learning"));
+        await check([cut.text], true, false);
+      }
+      expect(mapLore(pending())).toEqual(originalLore);
+      await t.play();
+      await check([cut.text], true);
+    });
+  }
+
+  test("jobs sharing a receiver retain change order even when the last write finishes first", async () => {
+    const { t, learn, pending } = await replayTable();
+    const writer = await t.play();
+    await learn(writer.id, "learn");
+    await t.writes.run(() => t.s.addChanges(writer.id, [{
+      op: "minds.forget", value: { type: "minds.forget", data: { who: ["bram"], fact: cipher } },
+      lane: "engine", by: "archivist", job: "forget",
+    }]));
+    await t.writes.run(() => t.s.endJob("forget"));
+    await t.writes.run(() => t.s.endJob("learn"));
+    expect(mapLore(t.s.headState(CHAT).state)).toEqual(originalLore);
+    expect(mapLore(pending())).toEqual([]);
+    await t.play();
+    expect(mapLore(t.s.headState(CHAT).state)).toEqual([]);
+  });
+
+  for (const line of ["Public", "unknown line"]) {
+    test(`a valid delivery with unresolved ${line} does not close the whole obligation`, async () => {
+      const { turn, windows, aside, land, release, debt } = await keeperTable({ public: true });
+      windows.map.get(aside)!.conversation.push({ id: "d", from: "@referee", at: 4, text: "Public", turn: turn.id });
       await release();
-      expect(await debt()).toEqual({ status: "open", accounts: [] });
+      await land([cut, { line, text: "Unresolved." }]);
+      expect(await debt()).toEqual({ status: "open", accounts: [cut.text] });
+    });
+  }
+
+  for (const edit of [{ drop: true }, { content: "The player's account." }] as JsonObject[]) {
+    test(`a later writer does not undo a player's ${"drop" in edit ? "drop" : "edit"}`, async () => {
+      const { t, bram, deliver } = await replayTable();
+      const middle = await t.play();
+      await deliver(middle.id, [cut]);
+      const item = t.record().of(bram.id, "perception").find((p) => p.fields.landed)!;
+      await t.write(middle, [{ character: bram.id, part: "perception", item: item.id, value: edit }], "player");
+      const writer = await t.play();
+      const before = t.record().items.get(item.id);
+      expect((await deliver(writer.id, [cut])).error).toBe(true);
+      expect(t.record().items.get(item.id)).toEqual(before);
+    });
+  }
+
+  for (const failure of ["first account", "second account", "closure"]) {
+    test(`aborting the ${failure} rolls back the whole mixed delivery, even on reopen`, async () => {
+      const { t, bram, land, check, debt, aside } = await replayTable();
+      await check([], true);
+      const before = t.record().of(bram.id, "perception");
+      const table = failure === "closure" ? "turn_ledger_owed_close" : "turn_ledger_meta";
+      const when = failure === "closure" ? "" : `WHEN NEW.kind = 'landed_otherwise' AND
+        (SELECT COUNT(*) FROM turn_ledger_meta WHERE kind = 'landed_otherwise') = ${failure === "first account" ? 0 : 1}`;
       const addition = { window: aside, text: "The kettle boiled over." };
       const batch = [cut, addition];
-      await t.writes.run((db) => db.run(`CREATE TEMP TRIGGER interrupted BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT, 'interrupted delivery'); END`));
+      await t.writes.run((db) => db.run(`CREATE TEMP TRIGGER interrupted BEFORE INSERT ON ${table} ${when} BEGIN SELECT RAISE(ABORT, 'interrupted delivery'); END`));
       expect((await land(batch)).error).toBe(true);
       await t.writes.run((db) => db.run("DROP TRIGGER interrupted"));
-      expect((await debt()).status).toBe("open");
+      expect(t.record().of(bram.id, "perception")).toEqual(before);
+      await check([], true);
+      expect((await land(batch)).error).toBeUndefined();
       const ids = t.record().of(bram.id, "perception").map((p) => p.id);
-      for (let i = 0; i < 3; i++) {
-        expect((await land(batch)).error).toBeUndefined();
-        expect(t.record().of(bram.id, "perception").map((p) => p.id)).toEqual(ids);
-        expect(await debt()).toEqual({ status: "closed", accounts: [cut.text, addition.text].sort() });
-      }
+      expect((await land(batch)).error).toBeUndefined();
+      expect(t.record().of(bram.id, "perception").map((p) => p.id)).toEqual(ids);
+      await check([cut.text, addition.text], false);
       await land([addition, addition, { window: "Bram", text: addition.text }, { window: aside, text: "The fire went out." }]);
       expect((await debt()).accounts).toEqual([cut.text, addition.text, addition.text, addition.text, "The fire went out."].sort());
     });
@@ -672,10 +966,10 @@ describe("Keeper corrections on the actual take", () => {
       message: { text: "Continue.", id: "m0", kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: "production", feedback: null, received: 1000 },
     }));
     await t.tie(turn);
-    hooks.deliver = async (who) => { if (who === `character:${wren.id}`) throw new Error("interrupted delivery"); };
+    hooks.deliver = (who) => { if (who === `character:${wren.id}`) throw new Error("interrupted delivery"); };
     expect((await land([cut])).error).toBe(true);
-    expect((await ledger.read(USER, CHAT, turn.id)).landedOtherwise.map((e) => e.who)).toEqual(["Bram"]);
-    hooks.deliver = async () => {};
+    expect((await ledger.read(USER, CHAT, turn.id)).landedOtherwise).toEqual([]);
+    hooks.deliver = () => {};
     await land([cut, cut]);
     await land([cut]);
     for (const c of [bram, wren]) expect(t.record(turn).of(c.id, "perception").filter((p) => p.fields.landed)).toHaveLength(1);
@@ -989,8 +1283,8 @@ describe("4.72 (b) perceive with landed (code-bound recipients, ledger closing, 
       sources: t.shelf.reader,
       windows: windows.api,
       ledger: {
-        recordLanded: (user, turn, entry) => ledger.recordLanded(user, turn, entry),
-        closeLanded: (user, chat, people, targetTurn, closer) => ledger.closeLanded(user, chat, people, targetTurn, closer),
+        recordLanded: (db, user, turn, entry) => ledger.recordLanded(db, user, turn, entry),
+        closeLanded: (db, user, chat, people, targetTurn, closer) => ledger.closeLanded(db, user, chat, people, targetTurn, closer),
       },
     });
 

@@ -1661,33 +1661,18 @@ export class TurnLedgerStore {
   }
 
   /** Seam for 4.72 (b): records what a person was told had landed otherwise than they played it ("What landed otherwise"). */
-  async recordLanded(user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source?: string; writer?: string; check?: () => void }): Promise<void> {
+  recordLanded(db: Database, user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source: string; writer: string }): void {
     // Keep alternatives separate: showing another swipe must not destroy the earlier account.
-    const key = entry.source === undefined ? crypto.randomUUID() : JSON.stringify([entry.who, entry.source, entry.writer ?? turn]);
-    await this.d.writes.run((db) => {
-      entry.check?.();
-      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'landed_otherwise', ?, ?, ?)", [
-        user,
-        turn,
-        key,
-        JSON.stringify({
-          who: entry.who,
-          what: entry.what,
-          ...(entry.writer !== undefined ? { writer: entry.writer, target: turn, source: entry.source } : {}),
-          ...(entry.window !== undefined ? { window: entry.window } : {}),
-          ...(entry.line !== undefined ? { line: entry.line } : {}),
-        }),
-        entry.characterId ?? null,
-      ]);
-    }, "recording what landed otherwise on ledger");
+    const { characterId, ...account } = entry;
+    const key = JSON.stringify([entry.who, entry.source, entry.writer]);
+    db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'landed_otherwise', ?, ?, ?)", [
+      user, turn, key, JSON.stringify({ ...account, target: turn }), characterId ?? null,
+    ]);
   }
 
   /** Seam for 4.72 (b): closes `landed:<person>` owed items for the reached people on released turns of `chat`. */
-  async closeLanded(user: string, chat: string, people: readonly string[], targetTurn: string | null, closer: LedgerOwedClosure & { check?: () => void }): Promise<void> {
-    await this.d.writes.run((db) => {
-      closer.check?.();
-      this.#closePeople(db, user, chat, "landed", people, targetTurn, closer);
-    }, "closing landed items by call");
+  closeLanded(db: Database, user: string, chat: string, people: readonly string[], targetTurn: string, closer: LedgerOwedClosure): void {
+    this.#closePeople(db, user, chat, "landed", people, targetTurn, closer);
   }
 
   /** Seam for 4.72 (d): records a write that overwrote a value a later turn had set ("Written over a later turn"). */
