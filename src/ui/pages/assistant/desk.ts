@@ -141,7 +141,27 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
   // Pieces carry the thread id, not the run. Its parent starts are the live boundaries; an old
   // start replayed after a reset must not take the stream back.
   const pastRuns = new Set<string>();
-  let missedEnd = false;
+  // Content identifies the thread, not the run. Across a loss, show the new suffix
+  // alone until a fresh work cursor proves no parent boundary could have intervened.
+  let loss = 0;
+  let gap: { before: TalkWork; prefix: string | null; split: boolean; candidate: TalkWork | null; sawStart: boolean } | null = null;
+  const separate = (t: ThreadShown, candidate: TalkWork | null): void => {
+    gap = { before: gap?.before ?? t.work, prefix: gap?.prefix ?? null, split: true, candidate: candidate ?? gap?.candidate ?? null, sawStart: false };
+    if (candidate === null) {
+      loss++;
+      setThread(t.talk.id, (current) => ({ ...current, tail: { ...current.tail, incomplete: true } }));
+    }
+  };
+  const advanceRun = (t: ThreadShown, run: string): ThreadShown => {
+    if (t.talk.run !== null) pastRuns.add(t.talk.run);
+    if (t.work.run !== null && t.work.run !== run) pastRuns.add(t.work.run);
+    const candidate = gap?.candidate?.run === run ? gap.candidate : null;
+    const received = gap ? gap.prefix !== null : t.loading;
+    const tail = { ...(received ? t.tail : NO_TAIL), incomplete: !(candidate && gap?.sawStart) };
+    gap = null;
+    savedAfter = null;
+    return { ...t, talk: { ...t.talk, run }, work: candidate ?? t.work, tail };
+  };
   // Only a read begun after the parent handed off to its tools or finished can replace its live words.
   // An older read can contain a different answer with exactly the same words.
   let savedAfter: number | null = null;
@@ -156,6 +176,7 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
     readAgain = false;
     const id = thread.talk.id;
     const mine = ++reading;
+    const atLoss = loss;
     client.call("GET /api/v1/talks/:talk", { talk: id }).then(
       (read) => {
         if (mine !== reading) return;
@@ -163,24 +184,31 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
         const current = shown.thread?.talk.run;
         // A new run started while this request was out. Neither an idle reply nor the previous
         // active run can settle it. Read again, even if the old request was the initial open.
-        if (current !== thread.talk.run && current !== read.talk.run) {
+        if (atLoss !== loss || (current !== thread.talk.run && current !== read.talk.run)) {
           readThread();
           return;
         }
-        if (!readAgain) missedEnd = false;
         setThread(id, (t) => {
           // A reset reads committed entries, not the streaming answer. Keep its known words until it commits.
           const first = t.entries.findIndex((entry) => entry.id === read.entries[0]?.id);
           const retain = read.before !== null && first > 0;
           const entries = retain ? [...t.entries.slice(0, first), ...read.entries] : read.entries;
-          const prior = t.talk.run;
-          const changed = prior !== null && read.talk.run !== prior;
-          if (changed) pastRuns.add(prior);
+          if (read.talk.run !== null && read.talk.run !== t.talk.run) {
+            t = advanceRun(t, read.talk.run);
+          }
           let tail = t.tail;
-          if (!atWork(read.talk) || changed || (savedAfter !== null && mine > savedAfter)) {
-            tail = atWork(read.talk) && changed ? { ...NO_TAIL, incomplete: true } : { ...NO_TAIL, error: tail.error };
+          if (!atWork(read.talk) || (savedAfter !== null && mine > savedAfter)) {
+            if (read.talk.run === null && t.talk.run !== null) pastRuns.add(t.talk.run);
+            gap = null;
+            tail = { ...NO_TAIL, error: tail.error };
             savedAfter = null;
-          } else if (t.talk.run === null) tail = { ...tail, incomplete: true };
+          } else if (gap !== null && gap.prefix === null && tail.content &&
+            read.entries.findLast((e) => e.kind === "agent")?.id !== t.entries.findLast((e) => e.kind === "agent")?.id) {
+            // A saved answer arrived first. Keep its possible live copy off the page
+            // until /work tells us whether the open call was actually the same one.
+            gap.prefix = tail.content;
+            tail = { ...NO_TAIL, incomplete: true };
+          }
           return { ...t, talk: read.talk, entries, before: retain ? t.before : read.before, loading: false, problem: null, tail };
         });
         standing(read.talk);
@@ -208,16 +236,35 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
     }
     workAgain = false;
     const buffer: TraceRecord[] = [];
+    const atLoss = loss;
+    const run = shown.thread?.talk.run;
     during = buffer;
     client.call("GET /api/v1/talks/:talk/work", { talk: id }).then(
       (snapshot) => {
         if (during !== buffer) return;
         during = null;
+        if (atLoss !== loss) {
+          readWork();
+          return;
+        }
         const clockOffset = snapshot.now === undefined ? 0 : snapshot.now - Date.now();
         const work = buffer.sort((a, b) => a.seq - b.seq).reduce(advanceWork, snapshot);
         setThread(id, (t) => {
           if (t.work.run === work.run && t.work.seq > work.seq) return t;
-          if (t.talk.run !== null && t.talk.run === t.work.run && t.work.run !== work.run && buffer.some((r) => r.run === t.work.run)) return t;
+          if (t.talk.run !== work.run && (t.talk.run !== run || (work.run !== null && pastRuns.has(work.run) && !work.ended))) return t;
+          if (gap?.candidate && workAgain && work.run === t.talk.run) return t;
+          if (work.run !== null && !work.ended && work.run !== t.talk.run) {
+            t = advanceRun(t, work.run);
+          } else if (gap !== null && work.run === t.talk.run) {
+            // Compare the cursor before folding records received since the read. Times and
+            // even whole answers can be identical in two consecutive calls.
+            const { before, prefix } = gap;
+            const same = snapshot.run === before.run && snapshot.seq === before.seq &&
+              before.agents.some((a) => a.parent === null && a.model !== null);
+            if (same && prefix !== null) t = { ...t, tail: { ...t.tail, content: prefix + t.tail.content } };
+            if (!same && prefix === null && !work.ended && savedAfter === null) t = { ...t, tail: { ...NO_TAIL, incomplete: true } };
+            gap = null;
+          }
           return { ...t, work, clockOffset, workProblem: null };
         });
         if (workAgain) readWork();
@@ -236,16 +283,24 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
     let lists = missed;
     let entries = missed;
     let refresh = missed;
-    if (missed && shown.thread && atWork(shown.thread.talk)) {
-      missedEnd = true;
-      setThread(shown.thread.talk.id, (t) => ({ ...t, tail: { ...t.tail, incomplete: true } }));
-    }
+    if (missed && shown.thread) separate(shown.thread, null);
     for (const event of events) {
       const open = shown.thread;
       const piece = open === null ? null : talkPiece(event, open.talk.id);
       if (open !== null && piece !== null) {
-        if (piece.say !== "thinking") setThread(open.talk.id, (t) => ({ ...t, tail: applyPiece(t.tail, piece) }));
-        if (piece.say === "content") savedAfter = null;
+        if (piece.say !== "thinking") setThread(open.talk.id, (t) => {
+          if (piece.say === "content") {
+            savedAfter = null;
+            if (gap?.split) {
+              // A second loss can precede both reads. Only the uninterrupted suffix
+              // is safe to show; the earlier fragments still need the same cursor.
+              gap.prefix = (gap.prefix ?? "") + t.tail.content;
+              gap.split = false;
+              t = { ...t, tail: { ...NO_TAIL, incomplete: true } };
+            }
+          }
+          return { ...t, tail: applyPiece(t.tail, piece) };
+        });
         if (piece.say === "finish" || piece.say === "error") {
           savedAfter ??= reading;
           entries = true;
@@ -263,17 +318,26 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
         let work = open.work;
         if (record.run !== open.talk.run) {
           if (pastRuns.has(record.run)) continue;
+          if (gap !== null && gap.candidate?.run === record.run) {
+            if (record.seq > gap.candidate.seq + 1) gap.candidate = null;
+            else if (record.seq > gap.candidate.seq) {
+              if (record.parent === undefined && record.event.kind === "call_started") gap.sawStart = gap.prefix === null;
+              gap.candidate = advanceWork(gap.candidate, record);
+            }
+            continue;
+          }
           if (record.event.kind === "run_started") {
             refresh = true;
             if (record.run === work.run && work.ended) continue;
-            // A late open need not have seen the previous run at all. Until this run hands off,
-            // ends or loses events, a foreign start can only be replay; let the read confirm it.
-            if (open.talk.run !== null && record.run !== work.run && !work.ended && savedAfter === null && !missedEnd) continue;
-            missedEnd = false;
-            if (open.talk.run !== null) pastRuns.add(open.talk.run);
-            if (work.run !== null && work.run !== record.run) pastRuns.add(work.run);
-            savedAfter = null;
-            setThread(open.talk.id, (t) => ({ ...t, talk: { ...t.talk, run: record.run }, tail: { ...NO_TAIL, incomplete: true } }));
+            // A late open may never have seen this old run. Trace replay alone cannot
+            // displace the current answer, even when the previous finish may be missing.
+            if (open.talk.run !== null && record.run !== work.run && !work.ended && savedAfter === null) {
+              // The reconnect's first work read may already have settled on the old run.
+              // Keep this possible successor separate until a read confirms its identity.
+              separate(open, advanceWork(emptyWork(record.run), record));
+              continue;
+            }
+            setThread(open.talk.id, (t) => advanceRun(t, record.run));
           } else if (record.run !== work.run) continue;
         }
         if (record.run !== work.run) {
@@ -281,11 +345,13 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
           refresh = true;
         }
         if (record.seq > work.seq + 1) {
-          refresh = true;
+          if (gap === null) separate(open, null);
+          entries = refresh = true;
           continue;
         }
         if (record.seq > work.seq && record.parent === undefined) {
           if (record.event.kind === "call_started") {
+            gap = null;
             savedAfter = null;
             setThread(open.talk.id, (t) => ({ ...t, tail: NO_TAIL }));
           } else if (movesEntries(record) || record.event.kind === "run_ended") {
@@ -318,7 +384,7 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
       reading++;
       savedAfter = null;
       pastRuns.clear();
-      missedEnd = false;
+      gap = null;
       during = null;
       readingNow = false;
       readAgain = false;
