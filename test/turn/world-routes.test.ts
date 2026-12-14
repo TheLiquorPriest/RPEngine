@@ -62,6 +62,32 @@ describe("the world routes", () => {
     expect((await fetch(`${b.listening.url}/api/v1/chats/${CHAT}/state/overview`)).status).toBe(401);
   });
 
+  test("Between keeps the perception but not its witness evidence or an unheard observation", async () => {
+    const b = await openTurnBed({ answers: [replying("The bell rings."), replying("The boat leaves.")] });
+    beds.push(b);
+    const first = await played(b, "I wait.");
+    const second = await played(b, "I watch.");
+    const store = b.turns.store.user(USER);
+    const fingerprint = "a".repeat(32);
+    const grant = "87df09d2-b968-493b-9c97-f755c3706ff4";
+    const perception = { character: "bram", part: "perception", item: "p-bell" };
+    const visible = { of: second, content: "The boat leaves." };
+    await b.app.writes.run(() => store.addChanges(second, [
+      { lane: "story", op: "cast.observe", by: "keeper", value: [fingerprint] },
+      { lane: "story", op: "cast.write", by: "keeper", value: { ...perception, value: {
+        ...visible, _introduced: { bell: grant }, _lines: [fingerprint], _setup: 1, _cursors: {}, _cuts: {},
+        _replaces: fingerprint, _addition: fingerprint,
+      } }, cite: { _rpeTableGrant: grant } },
+    ]));
+    const result = await b.page<Between>("GET", `/api/v1/chats/${CHAT}/state/between?from=${first}`);
+    expect(result.status).toBe(200);
+    const changes = result.body.rows.flatMap((r) => r.changes);
+    expect(changes.some((c) => c.op === "cast.observe")).toBe(false);
+    expect(changes.find((c) => c.op === "cast.write" && c.by === "keeper")?.value).toEqual({ ...perception, value: visible });
+    expect(JSON.stringify(result.body)).not.toContain(grant);
+    expect(JSON.stringify(result.body)).not.toContain(fingerprint);
+  });
+
   test("the search finds things and quests by their words, and Browse lists one sort of the tree, filtered and a page at a time", async () => {
     const b = await openTurnBed({ answers: [] });
     beds.push(b);

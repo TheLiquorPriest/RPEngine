@@ -23,6 +23,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { AgentRef, JsonObject, TraceEvent, TraceRecord, Usage } from "rp-harness/contract";
 import type { Answer } from "rp-harness/testing/rig";
 import { migrate, Migrations } from "../../src/app/migrations";
+import { landedItem } from "../../src/cast/perceive";
+import { addCharacter } from "../../src/cast/record";
 import { STORE_MIGRATIONS } from "../../src/store";
 import { FoldAway } from "../../src/store/away";
 import { groupOf } from "../../src/app/setting-list";
@@ -321,6 +323,57 @@ describe("turn ledger end-to-end rig turn (4.56 (a), (b), (e))", () => {
 });
 
 describe("closing owed items, lifecycle states, and reopening on swipe (4.56 (c), (d))", () => {
+  test("a restored swipe's player edit and strike outrank rejected landed revisions, even after reopening", async () => {
+    const b = await openTurnBed({ answers: [replying("Bram waits by the stove.")] });
+    beds.push(b);
+    b.host.send(CHAT, "I open the door.");
+    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    const target = (await settledTurn(b, gen.generationId!)).id;
+    const u = b.turns.store.user(USER);
+    const original = u.path(CHAT).map(({ message, user, hash, date, hidden }) => ({ id: message, user, hash, date, hidden }));
+    const bram = await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1000));
+    const tie = (message: string, hash: string, swipe = false) => {
+      const t = u.beginTurn({ chat: CHAT, kind: swipe ? "swipe" : "new", target: swipe ? message : null });
+      return u.tieTurn(t.id, { message, hash }).id;
+    };
+    const item = (source: string) => landedItem(target, source, bram.id);
+    const deliver = (message: string, text: string) => b.app.writes.run((db) => {
+      const writer = tie(message, text);
+      for (const [source, what] of [["a", text], ["aside", "Kettle."]] as const) {
+        const mark = source === "a" ? "_replaces" : "_addition";
+        u.addChanges(writer, [{ lane: "story", op: "cast.write", by: "keeper", value: {
+          character: bram.id, part: "perception", item: item(source),
+          value: { of: target, content: what, landed: true, [mark]: source },
+        } }]);
+        b.turns.ledger.recordLanded(db, USER, target, { who: `character:${bram.id}`, characterId: bram.id, what, source, writer });
+      }
+      return writer;
+    });
+    const accounts = async () => {
+      const res = await b.page<LedgerReply>("GET", `/api/v1/chats/${CHAT}/turns/${target}/ledger`);
+      expect(res.status).toBe(200);
+      return res.body.landedOtherwise.map((a) => a.what).sort();
+    };
+    await deliver("two", "Changed.");
+    expect(await accounts()).toEqual(["Changed.", "Kettle."]);
+    const path = `/api/v1/chats/${CHAT}/cast/${bram.id}/perceptions`;
+    expect((await b.page("POST", path, { id: item("a"), content: "Player." })).status).toBe(200);
+    expect((await b.page("POST", path, { id: item("aside"), drop: true })).status).toBe(200);
+    await b.app.writes.run(() => tie("two", "alternative", true));
+    const third = await deliver("three", "Revised.");
+    expect(await accounts()).toEqual([]);
+    await b.app.writes.run(() => u.sync(CHAT, [
+      ...original,
+      { id: "two", hash: "Changed.", user: false, hidden: false },
+      { id: "three", hash: "Revised.", user: false, hidden: false },
+    ]));
+    const missed = u.headState(CHAT).notApplied;
+    expect(u.changes(third).map((c) => (missed.find((m) => m.change === c.id) ?? c).reports[0]?.code)).toEqual(["later_value", "later_value"]);
+    expect(await accounts()).toEqual(["Player."]);
+    await b.restart();
+    expect(await accounts()).toEqual(["Player."]);
+  });
+
   test("a stopped/failed piece closes nothing; a later turn's clean owed piece closes items, settling the turn; swiping that later turn reopens them", async () => {
     const b = await openTurnBed({
       global: "offscreen:\n  on: false\n",
@@ -897,7 +950,6 @@ describe("Patch 3.2.2.4.03 regressions: owesEngine gating, operation:save clobbe
     expect(cwPiece?.state).toBe("done");
 
     // 3. `perceive` tool call naming a character by display name ("Wren Hale") resolves to `character:<id>` and closes `landed:character:<id>`!
-    const { addCharacter } = await import("../../src/cast/record");
     const wren = await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Wren Hale", Date.now()), "adding Wren Hale");
     await b.app.writes.run((db) => {
       db.run("INSERT OR IGNORE INTO turn_ledger_owed (user, turn, chat, item, lane, person, created) VALUES (?, ?, ?, ?, 'keeper', ?, 1)", [USER, turn.id, CHAT, `landed:character:${wren.id}`, `character:${wren.id}`]);
@@ -919,7 +971,6 @@ describe("Patch 3.2.2.4.03 regressions: owesEngine gating, operation:save clobbe
     beds.push(b);
     await playsWorld(b, world());
 
-    const { addCharacter } = await import("../../src/cast/record");
     const alden = await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Alden Hale", Date.now()), "adding Alden Hale");
 
     const turn = await b.app.writes.run((db) => {
@@ -1006,7 +1057,6 @@ describe("Patch 3.2.2.4.03 regressions: owesEngine gating, operation:save clobbe
     beds.push(b);
     await playsWorld(b, world());
 
-    const { addCharacter } = await import("../../src/cast/record");
     const alden = await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Alden Hale", Date.now()), "adding Alden Hale");
     const mara = await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Mara Fen", Date.now()), "adding Mara Fen");
 
