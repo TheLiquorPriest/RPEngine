@@ -31,6 +31,7 @@ import { loadGuidance } from "../../src/app/guidance";
 import { CAST_STORE_AREA, castTools, type CastDeps } from "../../src/cast";
 import { awayItemId, addCharacter, CastRecord, findCharacter, writeCast } from "../../src/cast/record";
 import { CAST_MIGRATIONS } from "../../src/cast/schema";
+import { castViews } from "../../src/cast/views";
 import { engineTools, type EngineDeps } from "../../src/iface";
 import { SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import { LORE_MIGRATIONS } from "../../src/lore/schema";
@@ -48,7 +49,7 @@ import { Database } from "bun:sqlite";
 import { PORTS } from "../iface/rig";
 import { inventedWorld, registry } from "../store/fixtures";
 import { expand, textOf as vnodeText } from "../ui/vnodes";
-import { CHAT, dataOf, openTable, texts, USER } from "./rig";
+import { CHAT, dataOf, openTable, shippedLayouts, texts, tokensOf, USER } from "./rig";
 
 const REFEREE: AgentRef = { id: "ref-1", definition: "referee" };
 const KEEPER: AgentRef = { id: "keeper-1", definition: "keeper", key: "keeper" };
@@ -326,6 +327,156 @@ describe("4.72 (a) perceive with table, aside isolation, incremental cursor, ret
 // ---------------------------------------------------------------- (b) perceive with landed + ledger
 
 describe("4.72 (b) perceive with landed (code-bound recipients, ledger closing, and Turn page 'What landed otherwise')", () => {
+  test("the Keeper replaces only witnessed lines, not an independent account, earlier knowledge, private motive or offstage event", async () => {
+    const t = await openTable(worldWithPeople());
+    cleanups.push(() => t.db.close());
+    const [bram, wren, odile] = await t.writes.run((db) => [
+      addCharacter(db, USER, CHAT, "Bram", 1, "bram"),
+      addCharacter(db, USER, CHAT, "Wren", 2, "wren"),
+      addCharacter(db, USER, CHAT, "Odile", 3, "odile"),
+    ] as const);
+    const secret = "wi:vale-book:e-7:0";
+    const old = await t.play([
+      { character: bram.id, part: "knowledge", item: null, value: { secret, from: "archive" } },
+      { character: wren.id, part: "mind", item: null, value: { kind: "want", text: "Protect the pilot." } },
+      { character: wren.id, part: "perception", item: null, value: { content: "A blue sail flew last winter.", table: "play/quay" } },
+    ]);
+    const turn = await t.begin();
+    const aside = "play/quay/aside";
+    const words = "The pilot rings twice.";
+    const windows = createMemoryWindows([
+      makeWindow({
+        name: "play/quay",
+        members: { owner: "@referee", writers: [`@character:${bram.id}`, `@character:${wren.id}`, `@character:${odile.id}`], readers: [] },
+        conversation: [
+          { id: "l1", from: "@referee", text: words, at: 1, turn: turn.id },
+          { id: "l2", from: "@referee", text: "A blue sail rises.\nThe crew cheer.", at: 3, turn: turn.id },
+          { id: "l3", from: "@referee", text: "Rain falls.", at: 5, turn: turn.id },
+        ],
+        inside: [aside],
+      }),
+      makeWindow({
+        name: aside,
+        members: { owner: "@referee", writers: [`@character:${bram.id}`, `@character:${wren.id}`], readers: [] },
+        conversation: [
+          { id: "l1", from: "@referee", text: words, at: 2, turn: turn.id },
+          { id: "l2", from: "@referee", text: `The pilot reveals the cipher [${secret}].`, at: 4, turn: turn.id },
+        ],
+      }),
+    ]);
+    const tools = await castTools({
+      store: t.store, writes: t.writes, files: shippedTexts(), sources: t.shelf.reader, windows: windows.api,
+      books: async () => "Registry. {{// Secret: The cipher key is hidden behind the chimney.}}",
+    });
+    await t.write(turn, [
+      { character: odile.id, part: "perception", item: null, value: { content: "At the mill the water wheel broke.", moment: "offstage" } },
+      { character: bram.id, part: "perception", item: null, value: { content: "A blue sail rises.\nThe crew cheer.", moment: "a dispatch from another ship" } },
+    ]);
+    await runTool(tools, "perceive", { table: "play/quay" }, REFEREE, turn.id);
+    const before = t.record(turn);
+    expect(heldSecrets(t.s.stateAt(turn.id).state.world.packs.minds, "wren").lore).toEqual(["book:vale-book/e-7#1"]);
+    for (const line of ["l1", words, "“THE PILOT   RINGS TWICE.”", "pilot rings"]) {
+      const refused = await runTool(tools, "perceive", { landed: [{ line, text: "A secret signal." }] }, KEEPER, turn.id);
+      expect(refused.error).toBe(true);
+      expect(refused.reports?.join("\n")).toContain("play/quay/aside#l1");
+    }
+    await runTool(tools, "perceive", { landed: [], window: "play/quay" }, KEEPER, turn.id);
+    expect(t.record(turn).of(odile.id, "perception")).toEqual(before.of(odile.id, "perception"));
+
+    // The roster changes after play. The Keeper names the original aside, not today's members.
+    windows.map.get(aside)!.members.writers = [`@character:${odile.id}`];
+    const result = await runTool(tools, "perceive", { landed: [
+      { line: "play/quay#l2", text: "A gold sail rises." },
+      { line: `${aside}#l2`, text: "The pilot remains silent." },
+    ] }, KEEPER, turn.id);
+    expect(result.error).toBeUndefined();
+    await runTool(tools, "perceive", { landed: [{ line: `${aside}#l1`, text: "A whistle sounds." }] }, KEEPER, turn.id);
+    const record = t.record(turn);
+    const { layouts, dispose } = await shippedLayouts();
+    cleanups.push(dispose);
+    for (const c of [bram, wren, odile]) {
+      const [view] = await castViews(["unprocessed-perceptions"], { store: t.store, user: USER, chat: CHAT, turn: turn.id, character: c.name, present: [], sources: t.shelf.reader, layouts, tokens: tokensOf });
+      const seen = view!.text;
+      expect(seen).toContain("A gold sail rises.");
+      expect(seen).toContain("Rain falls.");
+      expect(seen.split(words)).toHaveLength(2);
+      expect(seen).not.toContain("reveals the cipher");
+      expect(seen.includes("The crew cheer.")).toBe(c === bram);
+      expect(seen.includes("A whistle sounds.")).toBe(c !== odile);
+      expect(seen.includes("The pilot remains silent.")).toBe(c !== odile);
+      expect(seen).not.toContain("A secret signal.");
+    }
+    expect(record.of(wren.id, "mind")).toEqual(t.record(old).of(wren.id, "mind"));
+    expect(record.of(wren.id, "perception")[0]).toEqual(t.record(old).of(wren.id, "perception")[0]);
+    expect(record.of(odile.id, "perception")[0]).toEqual(before.of(odile.id, "perception")[0]);
+    expect(record.of(bram.id, "knowledge")).toEqual(t.record(old).of(bram.id, "knowledge"));
+    expect(record.of(wren.id, "knowledge")).toEqual([]);
+    const minds = t.s.stateAt(turn.id).state.world.packs.minds;
+    expect(heldSecrets(minds, "bram").lore).toEqual(["book:vale-book/e-7#1"]);
+    expect(heldSecrets(minds, "wren").lore).toEqual([]);
+  });
+
+  test("only a released reply's session and its own lines count, not a same-named Keeper or earlier window", async () => {
+    const t = await openTable(worldWithPeople());
+    cleanups.push(() => t.db.close());
+    const old = await t.play();
+    const turn = await t.begin();
+    const bram = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1, "bram"));
+    const name = "play/pier";
+    const here = "He raises a lantern.";
+    const past = "He reveals the map.";
+    let session: string | null = null;
+    const tools = await castTools({
+      store: t.store, writes: t.writes, files: shippedTexts(), sources: t.shelf.reader,
+      windows: {
+        playSession: () => session,
+        playWindows: async () => [name],
+        read: async (scope) => makeWindow({
+          name, members: { owner: "@referee", writers: [`@character:${bram.id}`], readers: [] },
+          conversation: [
+            { id: "l1", from: "@referee", text: past, at: 1, turn: old.id },
+            { id: "l2", from: "@referee", text: scope.session === "reply" ? here : past, at: 2, turn: turn.id },
+          ],
+        }),
+      },
+    });
+    const args = { landed: [{ line: past, text: "He shows an empty scroll." }] };
+    const absent = await runTool(tools, "perceive", args, KEEPER, turn.id);
+    expect(dataOf(absent)).toMatchObject({ refused: "no_reply" });
+    expect(t.record(turn).of(bram.id, "perception")).toEqual([]);
+    session = "reply";
+    expect((await runTool(tools, "perceive", args, KEEPER, turn.id)).error).toBe(true);
+    await runTool(tools, "perceive", { landed: [{ line: here, text: "He lowers the lantern." }] }, KEEPER, turn.id);
+    expect(t.record(turn).of(bram.id, "perception").map((p) => p.fields.content)).toEqual(["He lowers the lantern."]);
+  });
+
+  test("an id-less line removed in full never resurfaces on another table read or as replacement metadata", async () => {
+    const t = await openTable(worldWithPeople());
+    cleanups.push(() => t.db.close());
+    const turn = await t.begin();
+    const bram = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1, "bram"));
+    const name = "play/cabin";
+    const draft = "The chart names a traitor.";
+    const windows = createMemoryWindows([makeWindow({
+      name, members: { owner: "@referee", writers: [`@character:${bram.id}`], readers: [] },
+      conversation: [{ from: "@referee", text: draft, at: 5, turn: turn.id }],
+    })]);
+    const tools = await castTools({ store: t.store, writes: t.writes, files: shippedTexts(), sources: t.shelf.reader, windows: windows.api });
+    await runTool(tools, "perceive", { table: name }, REFEREE, turn.id);
+    windows.put(makeWindow({ name: "play/deck", conversation: [{ from: "@referee", text: draft, at: 7, turn: turn.id }] }));
+    const ambiguous = await runTool(tools, "perceive", { landed: [{ line: draft, text: "The chart burns." }] }, KEEPER, turn.id);
+    expect(ambiguous.error).toBe(true);
+    expect(ambiguous.reports?.join("\n")).toContain("play/deck");
+    expect(t.record(turn).of(bram.id, "perception").map((p) => p.fields.content)).toEqual([`referee: ${draft}`]);
+    windows.map.delete("play/deck");
+    await runTool(tools, "perceive", { landed: [{ line: draft, text: "The chart stays folded." }] }, KEEPER, turn.id);
+    windows.map.get(name)!.conversation.push({ from: "@referee", text: "Wind stirs the lamp.", at: 6, turn: turn.id });
+    await runTool(tools, "perceive", { table: name }, REFEREE, turn.id);
+    const active = t.record(turn).of(bram.id, "perception").map((p) => p.fields);
+    expect(active.map((p) => p.content)).toEqual(["The chart stays folded.", "referee: Wind stirs the lamp."]);
+    expect(JSON.stringify(active)).not.toContain(draft);
+  });
+
   test("delivers changed line strictly to that line's window members, delivers added aside item only to aside members, closes ledger items, and renders on Turn page", async () => {
     const t = await openTable(worldWithPeople());
     cleanups.push(() => t.db.close());
@@ -409,7 +560,7 @@ describe("4.72 (b) perceive with landed (code-bound recipients, ledger closing, 
     );
     expect(rLand.error).toBeUndefined();
     const landOut = texts(rLand).join("\n");
-    expect(landOut).toContain("Operation 1 (landed): told to Bram, Wren, beside the line it replaces. Nobody else receives it.");
+    expect(landOut).toContain("Operation 1 (landed): told to Bram, Wren, in place of the line as played. Nobody else receives it.");
     expect(landOut).toContain("Operation 2 (landed): told to Bram, Wren, as something of play/b01/aside. Nobody else receives it.");
 
     // Bram & Wren each got both landed perceptions; Odile got ZERO!

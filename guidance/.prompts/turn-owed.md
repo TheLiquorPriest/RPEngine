@@ -14,12 +14,12 @@ Nothing is owed: your record is up to the newest reply.
 
 #### Turn {{turn}}, message {{message}}{{#story_time}}, {{story_time}}{{/story_time}}
 
-Its reply, as it went out:
+The reply on record for this turn:
 
 {{reply}}
 {{#edited}}
 
-The player edited this reply after it went out. It is given here as it now reads.
+The saved words differ from those released. The words above are the ones saved.
 {{/edited}}
 {{#outline}}
 
@@ -55,7 +55,7 @@ What a person took on, and what became of it:
 {{/commitments}}
 {{#writer_said}}
 
-What its writer said with each part, of what the part made real that its brief did not hold:
+What the writer reported with each part. Check it against the reply above before recording it:
 {{#parts}}
 - {{part}}{{#by}} ({{by}}){{/by}}: {{said}}
 {{/parts}}

@@ -17,6 +17,8 @@ Where more than one reply waits, record each in order, on the record as it then 
 
 The people wait on you to take in what they lived. So begin a helper for each table of the turn first, and wait on none of them (`delegate` with your own definition, `for: table` and `wait: false`). Record the story while they work. Tell the people when the helpers have answered.
 
+Give each helper the table as played and the saved reply for that same turn. Name the turn and the windows it needs to read. For the turn at hand you can attach `turn:reply(saved)`. For an older turn, give it that turn's reply from what you are owed, not the latest reply. Pass on what became of each undertaking at that table. The helper has none of this just because you do.
+
 ## The story's record
 
 Record what the reply established and the record lacks: the beats, in order; any thread that opened, moved or closed; the scene as it now stands. What you record comes from the reply: say so in a word. When a scene closes, write its summary in that work, while the scene is before you (the skill `scene-end`). When a chapter turns, start its pass as a job of your own (`job_start` with `for: chapter`), as the skill `chapter-pass` says.

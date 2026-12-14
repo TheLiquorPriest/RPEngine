@@ -13,10 +13,9 @@
 // written in one queued write, and the answer says what each operation wrote and how its part of the
 // record now stands; its receipt (plan §5.2) is each operation's number, its op, the character and the
 // id it wrote under, with what the record made of it that the call did not send (the secrets held and
-// let go, a bound source's title, the sources a base is older than). A name the cast does not hold yet
-// is made a character at the write, known to every operation of the call whatever their order, so a
-// call can bind, draw and cast someone new at once; one no operation casts is made not yet cast, and
-// the answer says so. Knowledge that names a secret the lore marks makes the character its holder on
+// let go, a bound source's title, the sources a base is older than). Only an explicit casting can
+// introduce a new name, known throughout the call so it can bind, draw and cast in any order.
+// Knowledge that names a secret the lore marks makes the character its holder on
 // the call's turn, the way a perception that names it does (`secrets.ts`); a secret that cannot be
 // held is left out, and said.
 
@@ -36,6 +35,7 @@ import type { Lane } from "../store";
 import { nearestOf } from "../iface/reading";
 import { PROVENANCE_PROPERTIES, type Provenance, provenanceData } from "../iface/source";
 import { type Beat, beatsAt, resolveBeats } from "./beats";
+import { groupsOn } from "./ensemble";
 import { baseView, type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, growthOver, itemView, nearIds, nearOf, type NearSettings, readingOrOffThread, reportCastOverwrites, sourceView, whoView } from "./kit";
 import { LORE_STAMP, PROVENANCE_READS, readSource, shownReads, sourceLines, stampOn } from "./source";
 import {
@@ -47,6 +47,8 @@ import {
   bindSource,
   CASTINGS,
   charactersOf,
+  characterTarget,
+  groupKey,
   castingInForce,
   castingItemId,
   awayItemId,
@@ -224,15 +226,12 @@ export function needed(it: ItemRead, fields: readonly string[]): ItemRead {
   return it;
 }
 
-/**
- * The character a name or an id gives: one the cast holds, or, for a name it does not hold yet, one
- * the call makes at its write (`new:<name key>`), known to every item of the call. Code decides
- * nothing about how it is cast: one a cast operation names is cast by it, any other is made not yet
- * cast, and the answer says so.
- */
-export function characterNamed(call: CastCall, cast: CastReading, fresh: Map<string, string>, said: string): { id: string; name: string; person: string | null } {
-  const found = findCharacter(call.deps.store.db, call.scope.user, cast.chats, said);
-  if (found !== null) return { id: found.id, name: found.name, person: found.person };
+/** Only an explicit introduction can claim a free name. A group is a session, not a character. */
+export function characterNamed(cast: CastReading, characters: readonly Character[], fresh: Map<string, string>, said: string, introduce: boolean): Pick<Character, "id" | "name" | "person"> | Unread {
+  const found = characterTarget(characters, said);
+  if (typeof found === "string") return { line: found, fields: { who: said } };
+  if (found !== null) return found;
+  if (!introduce || groupsOn(cast.record, characters).has(groupKey(said))) return { line: "no_character", fields: { who: said } };
   const key = nameKey(said);
   const name = fresh.get(key) ?? said.trim();
   fresh.set(key, name);
@@ -395,7 +394,9 @@ function readsOf(op: string): Reads {
 interface Reading {
   call: CastCall;
   cast: CastReading;
-  /** The names this call gives that the cast does not hold yet, by name key: each is made at the write, so every operation of the call knows it. */
+  characters: Character[];
+  introductions: ReadonlySet<string>;
+  /** Names introduced by an explicit casting in this call, made only after the entire call passes. */
   fresh: Map<string, string>;
   /** Each character's bindings as they stand after the operations read so far, by source key, with what Lumiverse holds now. */
   bound: Map<string, Map<string, { kind: SourceKind; ref: string; now: SourceNow | null }>>;
@@ -442,11 +443,14 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
   let character: { id: string; name: string; person: string | null } | null = null;
   if (isUnread(who)) out.fatal.push(who);
   else if (who === undefined) out.fatal.push({ line: "needs", fields: { n, op, fields: ["who"] } });
-  else if (r.call.right === "own") {
-    const own = ownCastTarget(r.call, r.cast, who as string);
-    if (isUnread(own)) out.fatal.push(own);
-    else character = own;
-  } else character = characterNamed(r.call, r.cast, r.fresh, who as string);
+  else {
+    const said = who as string;
+    const target = r.call.right === "own"
+      ? ownCastTarget(r.call, r.cast, said, r.characters)
+      : characterNamed(r.cast, r.characters, r.fresh, said, r.introductions.has(nameKey(said)));
+    if (isUnread(target)) out.fatal.push(target);
+    else character = target;
+  }
 
   const value: JsonObject = {};
   for (const [field, kind] of Object.entries(ARGS[name])) {
@@ -465,15 +469,15 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
       if (value.as === undefined) {
         // A group or a parked mark alone, for someone cast already: the casting in force stands as it is.
         if ((given.as !== undefined && given.as !== null) || (value.group === undefined && value.parked === undefined && given.group !== null)) return needed(out, ["as"]);
-        const held = character.id.startsWith("new:") ? null : findCharacter(r.call.deps.store.db, r.call.scope.user, r.cast.chats, character.id);
-        if (held === null || castingInForce(r.cast.record, held) === null) return unreadable({ line: "cast_needs_as", fields: { n, op, who: character.name } });
+        const held = r.characters.find((c) => c.id === character.id);
+        if (held === undefined || castingInForce(r.cast.record, held) === null) return unreadable({ line: "cast_needs_as", fields: { n, op, who: character.name } });
       }
       planned.part = "casting";
       // A group sent as null takes the character out of its group.
       if (given.group === null) value.group = null;
       // The world's person it is, kept on the character: the one named (an id or a name the world holds), else the one its name finds where it has none yet.
       const ctx = r.ctx();
-      const held = findCharacter(r.call.deps.store.db, r.call.scope.user, r.cast.chats, character.id)?.person ?? null;
+      const held = character.person;
       if (typeof value.person === "string") {
         const found = ctx === null ? null : personNamed(ctx, value.person);
         if (found !== null && "id" in found) planned.person = found.id;
@@ -575,6 +579,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
     case "note": {
       planned.part = name;
       const { id, accept, ...fields } = value;
+      if (given.id !== undefined && id === undefined) return needed(out, ["id"]);
       // Accepting a growth a character's reflection proposed: it is growth from now on.
       planned.value = accept === undefined ? fields : { ...fields, proposed: accept !== true };
       // What a statement of knowledge is about, by ref: a person, place or thing the engine's reading of names finds; one it does not is kept as said and answered with the nearest.
@@ -767,8 +772,14 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   const preChars = charactersOf(store.db, scope.user, cast.chats);
 
   const nearOnlyIdx = new Set<number>();
+  const introductions = new Set<string>();
   for (const [i, raw] of list.entries()) {
-    if (isRecord(raw) && typeof raw.op === "string" && isCastNearLook(raw.op.trim(), raw as JsonObject)) nearOnlyIdx.add(i);
+    if (!isRecord(raw) || typeof raw.op !== "string") continue;
+    const op = raw.op.trim();
+    if (isCastNearLook(op, raw as JsonObject)) nearOnlyIdx.add(i);
+    else if (op === "cast" && typeof raw.who === "string" && typeof raw.as === "string" && (CASTINGS as readonly string[]).includes(raw.as.trim())) {
+      introductions.add(nameKey(raw.who));
+    }
   }
   if (nearOnlyIdx.size === list.length) {
     const operations: JsonObject[] = [];
@@ -794,7 +805,7 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   const world = new SecretWorld(() => worldAt(store, scope.user, at ?? null, call.agent.job ?? null, scope.chat), (book, entry) => (call.deps.books === undefined ? Promise.resolve(null) : call.deps.books(scope, book, entry)), secretResolver(call.deps.secretFact, scope.user));
   let ctxOf: ReadContext | null | undefined;
   let beatsOf: Beat[] | null | undefined;
-  const reading: Reading = { call, cast, fresh, bound: new Map(), read, world, ctx: () => (ctxOf ??= worldAt(store, scope.user, at ?? null, call.agent.job ?? null, scope.chat)), names: namesIn(call), beats: () => (beatsOf === undefined ? (beatsOf = beatsAt(store, scope.user, cast.record.at, call.agent.job ?? null)) : beatsOf) };
+  const reading: Reading = { call, cast, characters: preChars, introductions, fresh, bound: new Map(), read, world, ctx: () => (ctxOf ??= worldAt(store, scope.user, at ?? null, call.agent.job ?? null, scope.chat)), names: namesIn(call), beats: () => (beatsOf === undefined ? (beatsOf = beatsAt(store, scope.user, cast.record.at, call.agent.job ?? null)) : beatsOf) };
   const ops: OpRead[] = [];
   for (const [i, raw] of list.entries()) {
     if (nearOnlyIdx.has(i)) ops.push({ n: i + 1, op: String((raw as JsonObject).op).trim(), fatal: [], unread: [], ignored: [] });
@@ -866,10 +877,6 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
     }
     return { ids, items, changes };
   }, call.tool);
-
-  // One made here that no operation of the call casts is said to be in the cast now, not yet cast.
-  const castHere = new Set(planned.flatMap((p) => (p.op === "cast" ? [p.character] : [])));
-  for (const [key, name] of fresh) if (!castHere.has(`new:${key}`)) reply.line("added", { who: name });
 
   // How each part now stands, read again as the turn sees it.
   const after = await readingOrOffThread(call, reply);

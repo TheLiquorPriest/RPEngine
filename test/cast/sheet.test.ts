@@ -179,9 +179,13 @@ describe("a character's sheet", () => {
     if (hale === undefined) throw new Error("no Hale");
     expect(castingInForce(b.t.record(turn), hale)).toEqual({ as: "supporting", pinned: false, line: "The ferryman's son.", group: "The Harlow Household", parked: false });
 
+    const missing = await b.call("cast_update", { operations: [{ op: "cast", who: "Odile", parked: true }] }, turn.id);
+    expect(texts(missing)[0]).toBe(LINES.line("no_character", { who: "Odile" }) ?? "");
+    expect(charactersOf(b.t.db, USER, [CHAT]).map((c) => c.name)).toEqual(["Hale"]);
+    const odile = await b.t.writes.run((db) => addCharacter(db, USER, CHAT, "Odile", 2));
     const uncast = await b.call("cast_update", { operations: [{ op: "cast", who: "Odile", parked: true }] }, turn.id);
     expect(texts(uncast)).toEqual([LINES.line("cast_needs_as", { n: 1, op: "cast", who: "Odile" }) ?? "", expect.stringContaining("cast reads"), LINES.line("nothing_recorded") ?? ""]);
-    expect(charactersOf(b.t.db, USER, [CHAT]).map((c) => c.name)).toEqual(["Hale"]);
+    expect(castingInForce(b.t.record(turn), odile)).toBeNull();
   });
 
   test("a group's key keeps every letter of any script: names that differ only outside a to z are two groups", () => {

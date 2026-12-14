@@ -8,6 +8,28 @@ import type { WorldDoc } from "../../src/shared/world";
 import { familyRig, SRC } from "./families/kit";
 import { dataOf, texts } from "./rig";
 
+test("a group id, wrong-kind ref or missing ref cannot fall through to a person's name or alias", async () => {
+  const t = await familyRig((w) => {
+    w.entities.tam!.name = "Lamplighters";
+    w.entities.tam!.fields.aliases = ["missing", "Night Watch"];
+  });
+  const before = t.s.changes(t.turn.id);
+  const admit = (who: string) => t.call("gm_org", { change: { do: "admit", org: "entity:lamplighters", who, title: "Apprentice", why: "invited" }, ...SRC });
+  for (const person of ["entity:lamplighters", "lamplighters", "entity:missing", "place:tam"]) {
+    expect((await t.call("gm_set_life", { person, state: "dead", ...SRC })).error).toBe(true);
+  }
+  for (const who of ["place:tam", "entity:missing"]) expect((await admit(who)).error).toBe(true);
+  expect(t.s.changes(t.turn.id)).toEqual(before);
+  const world = () => t.s.stateAt(t.turn.id).state.world;
+  expect(world().entities.tam?.life).not.toBe("dead");
+  expect(world().entities.tam?.relations.some((r) => r.to === "lamplighters")).toBe(false);
+  expect((await admit("entity:tam")).error).toBeUndefined();
+  expect(world().entities.tam?.relations.some((r) => r.to === "lamplighters" && r.type === "member_of")).toBe(true);
+  expect((await t.call("gm_set_life", { person: "Night Watch", state: "dead", ...SRC })).error).toBeUndefined();
+  expect(world().entities.tam?.life).toBe("dead");
+  expect(world().entities.lamplighters?.life).not.toBe("dead");
+});
+
 const twoOfOneName = (w: WorldDoc): void => {
   w.realism.levels.money = 3;
   w.entities.alder_co = { id: "alder_co", kind: "business", name: "Alder Automotive", tier: "background", fields: { owners: [{ party: "bram", role: "owner" }] }, relations: [] };

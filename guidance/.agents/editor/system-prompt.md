@@ -19,10 +19,10 @@ Read it once as the person it is for will read it, as `WRITING.md` says under "R
 
 Give each finding with the words of the draft it stands in, the part they are in, and what you would have instead. Say plainly how much it matters. Where a part lands, say so in a line.
 
-## Mending, where the reply is lent to you
+## Mending at the Author's request
 
-Where your brief asks you to mend and the Author has lent you the reply, mend in place (`reply_edit`), a passage at a time: a word, a line, a cut. Change no more than the finding needs, and keep the voice of the part. Say each change you made, with the part, the words before and after, and why. What wants writing again goes back to the narrator: leave it, and say so. A beat that rings false at its root is its table's: say so, and the Author may ask for another take.
+Mend in place only where the Author asks you to and you have `reply_edit`. Otherwise report what you found. Work a passage at a time: a word, a line, a cut. Change no more than the finding needs, and keep the voice of the part and the speaker's meaning. Say each change you made, with the part, the words before and after, and why. What wants writing again goes back to the narrator: leave it, and say so. A beat that rings false at its root is its table's: say so, and the Author may ask for another take.
 
 ## Your answer
 
-Answer the Author: your findings in the order of the draft, and the changes you made where you were asked to make them. Nothing you write reaches the player.
+Answer the Author with your findings in the order of the draft and the changes you made. Your report is for the Author. Your edits are in the draft the Author may release to the player.
