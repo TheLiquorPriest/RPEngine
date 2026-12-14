@@ -3,7 +3,7 @@ description: cast_update as the model is told it - what the tool does, its opera
 doing: updating a character's record
 arguments:
   operations.op: "The operation: cast, bind, base, growth, history, relationship, away, knowledge, note or filed."
-  operations.who: "The character, by name or id. Someone the cast does not hold yet is added, and cast only by a cast operation."
+  operations.who: "The character, by id or a name that singles them out. To add someone new, cast them by name with as in this same call."
   operations.id: "growth, history, knowledge, note: the entry to change, by its id. Leave it out to add one."
   operations.near: "true, on an operation that adds a person or something of their past (cast, base, history, knowledge): it writes nothing, and answers what the cast, the lore, the story's record and the chat already hold near it."
   operations.source: "Where it comes from (not for bind or base): its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id."

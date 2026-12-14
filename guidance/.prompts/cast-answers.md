@@ -54,6 +54,7 @@ near_more: {{more}} more bear on it and are not listed; {{read}} reads them.
 pinned: Operation {{n}} (cast): the player pinned {{who}} as {{as}}, and that stands. Your casting is kept for when the pin is taken away.
 no_cast: No one is cast on this path yet.
 no_character: There is no {{who}} in the cast{{#near}}; the nearest names are {{near}}{{/near}}.
+ambiguous_character: {{who}} does not single out one character. Give the id of the person you mean.
 no_knowers: No one the cast holds knows that.
 notes_kept: The notes kept on a character are for those who run the story, and {{tool}} gives none to an agent that plays a character.
 not_cast: {{who}} has no casting on this path.

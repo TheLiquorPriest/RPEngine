@@ -12,7 +12,7 @@ The answer gives each perception's id, the ids of the knowledge it added, the se
 ## The fields of a perception
 
 - `perceptions`: The perceptions, written in order, in one write.
-- `who`: The character, by name or id. Someone the cast does not hold yet is added, not yet cast.
+- `who`: The character, by id or a name that singles them out. A new perception can introduce a new witness by name, not yet cast. A correction must name the person whose perception it is.
 - `id`: A perception to correct, by its id. The fields you send replace those it had: a new list of what they now know, or of the secrets they hold, strikes from their knowledge what the old one gave and the new one does not, and a secret no longer given is theirs no longer, unless other knowledge of theirs still gives it. Leave it out to write a new one.
 - `message`: The number of an earlier reply this perception is of. Leave it out for this turn.
 - `moment`: Which moment of the turn it belongs to, in a few words.

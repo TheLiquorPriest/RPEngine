@@ -13,7 +13,7 @@ The answer gives each operation's number, its op, the character and the id it wr
 
 - `operations`: The operations, written in order, in one write.
 - `op`: The operation: cast, bind, base, growth, history, relationship, away, knowledge, note or filed.
-- `who`: The character, by name or id. Someone the cast does not hold yet is added, and cast only by a cast operation.
+- `who`: The character, by id or a name that singles them out. Where two share a name, use the id. Name the member of a group whose record you mean, not the group. To add someone new, include a `cast` operation with their name and `as` in the same call. It can come before or after the other operations for them.
 - `source`: Where it comes from (not for bind or base): its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id.
 - `precision`: How exact what you write is: exact, approximate, vague or unknown.
 - `standing`: How sure what you write is: established, proposed or assumed.

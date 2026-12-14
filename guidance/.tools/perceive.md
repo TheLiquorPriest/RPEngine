@@ -8,7 +8,7 @@ arguments:
   landed.line: "A line that was changed or dropped, as it was said at the table. How it landed reaches the people who were in that line's window, beside the line."
   landed.window: "For something the telling added, which has no line: the window it belongs to (the table, a knot or an aside), or the person, for someone who was asked alone."
   landed.text: "How it landed, as those people could have perceived it, and nothing of the telling beyond that."
-  perceptions.who: "The character, by name or id. Someone the cast does not hold yet is added, not yet cast."
+  perceptions.who: "The character, by id or a name that singles them out. A new perception can introduce a new witness by name, not yet cast. A correction must name the person whose perception it is."
   perceptions.id: "A perception to correct, by its id: the fields you send replace those it had. Leave it out to write a new one."
   perceptions.reach: "How much of it reached them: whole, part, told (someone told them), or none."
   perceptions.source: "Where the perception comes from, which is not who told it (told_by): its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id."
