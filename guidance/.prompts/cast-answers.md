@@ -119,8 +119,10 @@ table_retaken: {{beat}} was played again at {{table}}: what was recorded of its 
 table_played_to: The time of those at {{table}} is marked as played to {{played_to}}: {{who}}.
 table_none: There is no table named {{table}} in this turn's play{{#near}}; the nearest are {{near}}{{/near}}. Nothing was recorded.
 table_no_person: Nobody at {{table}} plays a person, so there was nothing to record.
-landed_told: Operation {{n}} (landed): told to {{who}}{{#line}}, beside the line it replaces{{/line}}{{^line}}, as something of {{window}}{{/line}}. Nobody else receives it.
+landed_told: Operation {{n}} (landed): told to {{who}}{{#line}}, in place of the line as played{{/line}}{{^line}}, as something of {{window}}{{/line}}. Nobody else receives it.
+landed_no_reply: I could not open the play that led to this turn's reply. Nothing was told.
 landed_no_line: Operation {{n}} (landed): no line said in this turn's play reads so{{#near}}; the nearest are {{near}}{{/near}}. Name the line as it was said, or the window the thing belongs to.
+landed_ambiguous_line: Operation {{n}} (landed): more than one line fits: {{matches}}. Nothing was told for this line. Where the line has an id, give its window and id together. Otherwise leave it open for the keeper.
 landed_no_window: Operation {{n}} (landed): there is no window {{window}} in this turn's play{{#near}}; the nearest are {{near}}{{/near}}. Nothing was told.
 landed_nobody: Operation {{n}} (landed): nobody who plays a person was in {{window}}, so nobody was told.
 known_about_head: What those named have said and learned of {{matter}}:

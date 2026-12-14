@@ -61,7 +61,7 @@ The answer says who was recorded and for which beats. Called a second time, it a
 ## What landed otherwise, after a reply
 
 - `landed`: Each thing that landed otherwise than it was played, in one write.
-- `line`: A line that was changed or dropped, as it was said. Its window is found from the line, and how it landed reaches the people of that window, beside the line it replaces.
+- `line`: A line that was changed or dropped, as it was said. Where the same line fits more than once, use the window and line id together, as in `play/kitchen#7`. What reached the people in that window instead takes the place of the discarded line in their account of the table.
 - `window`: For something the telling added, which has no line: the window it belongs to (the table, a knot, an aside), or the person, for someone asked alone.
 - `text`: How it landed, as those people could have perceived it.
 

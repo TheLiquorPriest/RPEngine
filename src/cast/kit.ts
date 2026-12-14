@@ -339,6 +339,8 @@ export interface CastDeps {
   /** Shared window reader for `perceive` (`table` and `landed`, task 4.72 (a)–(b)). */
   windows?: {
     read(scope: Scope, name: string): Promise<SharedWindowView | undefined>;
+    /** The released reply's own session for a Keeper reading a turn's play; null when there is none. */
+    playSession?(scope: Scope): string | null;
     playWindows?(scope: Scope): Promise<string[]>;
   };
   /** Turn ledger hooks for `perceive` (`landed` closures and "What landed otherwise", `table` beat lookup, and `replaced_later`; task 4.72). */

@@ -5,7 +5,7 @@ arguments:
   table: "A table, by the name of its window. In place of perceptions: records, for each person at it, what reached them in each beat played there, from the table itself. Its referee calls it as the table closes."
   played_to: "With table, for a table off stage: the story time the table was played to. It is marked for each person at it as how far their time has been played."
   landed: "After a reply, in place of perceptions: each thing that landed otherwise than it was played, as a list."
-  landed.line: "A line that was changed or dropped, as it was said at the table. How it landed reaches the people who were in that line's window, beside the line."
+  landed.line: "The line that changed or was dropped. Give its words or its window and line id together, as in play/kitchen#7. How it landed reaches just the people in that line's window."
   landed.window: "For something the telling added, which has no line: the window it belongs to (the table, a knot or an aside), or the person, for someone who was asked alone."
   landed.text: "How it landed, as those people could have perceived it, and nothing of the telling beyond that."
   perceptions.who: "The character, by id or a name that singles them out. A new perception can introduce a new witness by name, not yet cast. A correction must name the person whose perception it is."
