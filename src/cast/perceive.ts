@@ -148,7 +148,7 @@ export function perceptionView(reading: Pick<CastReading, "record">, item: CastI
 }
 
 /** One perception read: what it writes, what of it could not be read, and what it does not read. A name the cast does not hold yet goes to `fresh`, made at the write. */
-async function readPerception(call: CastCall, cast: CastReading, world: SecretWorld, fresh: Map<string, string>, n: number, raw: JsonValue, ownOnly: boolean): Promise<PerceptionRead> {
+async function readPerception(call: CastCall, cast: CastReading, characters: Character[], world: SecretWorld, fresh: Map<string, string>, n: number, raw: JsonValue, ownOnly: boolean): Promise<PerceptionRead> {
   const given = isRecord(raw) ? (raw as JsonObject) : null;
   if (given === null) return { n, fatal: [{ line: "unreadable_op", fields: { n, op: OP, field: OP, value: JSON.stringify(raw) } }], unread: [], ignored: [] };
   const out: PerceptionRead = { n, op: OP, fatal: [], unread: [], ignored: ignoredOf(given, READS.reads) };
@@ -162,16 +162,13 @@ async function readPerception(call: CastCall, cast: CastReading, world: SecretWo
   // `knows: []` is a correction that says the character now knows nothing from it: read as given, since an empty list is no value to read.
   const cleared = Array.isArray(given.knows) && given.knows.length === 0;
   if (typeof who !== "string") return needed(out, ["who"]);
-  let character: { id: string; name: string; person: string | null };
-  if (ownOnly) {
-    const own = ownCastTarget(call, cast, who);
-    if (isUnread(own)) {
-      out.fatal.push(own);
-      return out;
-    }
-    character = own;
-  } else {
-    character = characterNamed(call, cast, fresh, who);
+  if (id === undefined && (given.id !== undefined || given.drop !== undefined)) return needed(out, ["id"]);
+  const character = ownOnly
+    ? ownCastTarget(call, cast, who, characters)
+    : characterNamed(cast, characters, fresh, who, id === undefined);
+  if (isUnread(character)) {
+    out.fatal.push(character);
+    return out;
   }
 
   let item: CastItem | null = null;
@@ -1108,7 +1105,8 @@ async function perceiveAs(args: JsonObject, call: CastCall, player: boolean): Pr
   );
   const fresh = new Map<string, string>();
   const reads: PerceptionRead[] = [];
-  for (const [i, raw] of list.entries()) reads.push(await readPerception(call, cast, world, fresh, i + 1, raw, ownOnly));
+  const characters = charactersOf(call.deps.store.db, call.scope.user, cast.chats);
+  for (const [i, raw] of list.entries()) reads.push(await readPerception(call, cast, characters, world, fresh, i + 1, raw, ownOnly));
   if (reads.some((x) => x.fatal.length > 0)) return refused(reply, reads, () => READS);
   // Where each perception comes from, beside its own told_by and reliability: the write's source; the player's own is the player's.
   if (!player) {

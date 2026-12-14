@@ -335,9 +335,19 @@ export class Reading {
     const trimmed = said.trim();
     const all = this.candidates(want, gone).filter((c) => fits === undefined || fits(c.id));
     const bare = trimmed.replace(/^(?:entity|place|track|quest):/, "");
+    // A typed reference, or an exact world id excluded by the requested kind, cannot
+    // turn into another record's name or alias after filtering the candidates.
+    const qualified = bare !== trimmed;
+    const identity = (c: Candidate): boolean => qualified ? c.ref === trimmed : c.id === bare;
+    const exact = all.filter(identity);
+    if (exact.length === 1 && exact[0]) return this.found(exact[0]);
+    if (exact.length > 1) return { name: said, near: [], several: exact.map((c) => this.near(c)), other: [] };
+    if (qualified || (want !== "track" && want !== "quest" && (own(this.state.world.entities, bare) !== undefined || own(this.world.places, bare) !== undefined))) {
+      const other = this.candidates("point", gone).filter(identity);
+      return { name: said, near: this.nearest(bare, all), several: [], other: other.map((c) => this.near(c)), ...(all.length === 0 ? { empty: true as const } : {}) };
+    }
     const lower = bare.toLowerCase();
     const rules: ((c: Candidate) => boolean)[] = [
-      (c) => c.ref === trimmed || c.id === bare,
       (c) => c.id.toLowerCase() === lower,
       (c) => c.names.some((n) => spaced(n) === spaced(bare) || (c.place && placeKey(n) !== "" && placeKey(n) === placeKey(bare))),
       // Only a mark that opens a note: words after a space or a comma may name someone else ("Odile and Tam", "Odile, Tam"), and are never dropped as one name.
@@ -366,7 +376,7 @@ export class Reading {
     if (byWords.length > 1) return { name: said, near: [], several: byWords.map((c) => this.near(c)), other: [] };
     // What goes by that very name but is not what was wanted (a weather region named as a place), so the answer can say what it is.
     const wanted = new Set(all.map((c) => c.ref));
-    const other = this.candidates("point", gone).filter((c) => !wanted.has(c.ref) && rules.slice(0, 3).some((rule) => rule(c)));
+    const other = this.candidates("point", gone).filter((c) => !wanted.has(c.ref) && rules.slice(0, 2).some((rule) => rule(c)));
     return { name: said, near: this.nearest(bare, all), several: [], other: other.map((c) => this.near(c)), ...(all.length === 0 ? { empty: true as const } : {}) };
   }
 

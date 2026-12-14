@@ -59,6 +59,7 @@ import {
   type CastWriter,
   type Character,
   charactersOf,
+  characterTarget,
   chatLine,
   findCharacter,
   pinCasting,
@@ -266,6 +267,14 @@ interface StrikeDone {
   unread: Unread[];
 }
 
+/** Cast page and Assistant edits share this selection; pass the resolved id across any subsequent await. */
+export function editTarget(r: Reading, who: string): Character {
+  const found = characterTarget(charactersOf(r.store.db, r.user, r.chats), who);
+  if (found === "ambiguous_character") throw new Refused(409, found, { who });
+  if (found === null || found === "no_character") throw new Refused(404, "no_character", { who });
+  return found;
+}
+
 /** A strike as the page sends it, in the form the cast takes it in: the entry without the space around it, and why only where there is some. */
 function strikeOf(body: CastStrike): StrikeAsked {
   return { id: body.id.trim(), struck: body.struck, why: typeof body.why === "string" && body.why.trim() !== "" ? body.why.trim() : null };
@@ -279,8 +288,7 @@ function strikeOf(body: CastStrike): StrikeAsked {
 function struck(deps: CastRoutesDeps, user: string, chat: string, said: string, ask: StrikeAsked, confidence: number, near: NearSettings): Promise<StrikeDone> {
   return deps.writes.run((db) => {
     const r = readingAt(deps.store, user, chat, null);
-    const character = findCharacter(db, user, r.chats, said);
-    if (character === null) throw new Refused(404, "no_character", { who: said });
+    const character = editTarget(r, said);
     const item = r.record.items.get(ask.id);
     // A casting is set, never struck: striking it would change nothing that is read.
     if (item === undefined || item.character !== character.id || item.part === "casting") throw new Refused(404, "page_no_entry", { who: character.name, id: ask.id });
@@ -590,8 +598,7 @@ export async function edited(deps: CastRoutesDeps, user: string, chat: string, s
   chatHeld(deps.store, user, chat);
   const done = await deps.writes.run((db) => {
     const r = readingAt(deps.store, user, chat, null);
-    const character = findCharacter(db, user, r.chats, said);
-    if (character === null) throw new Refused(404, "no_character", { who: said });
+    const character = editTarget(r, said);
     const now = (deps.now ?? Date.now)();
     const writer: CastWriter = { user, turn: null, chat, by: PLAYER, agent: null, job: null, at: r.clock?.now ?? null, now, source: PLAYER };
     return { id: character.id, ...make({ db, r, character, writer, now }) };
@@ -706,8 +713,7 @@ export function castOps(deps: CastRoutesDeps) {
         // The turn it is of: one the store has, not joined to another, and on the chat's path.
         const of = body.turn === undefined ? null : asked(deps.store, user, chat, body.turn);
         const before = readingAt(deps.store, user, chat, null);
-        const character = findCharacter(deps.store.db, user, before.chats, who);
-        if (character === null) throw new Refused(404, "no_character", { who });
+        const character = editTarget(before, who);
         const message = of === null ? undefined : before.record.at.replyOf(of);
         if (of !== null && message === null) throw new Refused(404, "no_turn", { id: of });
         const { turn: _turn, ...said } = body;
@@ -724,7 +730,7 @@ export function castOps(deps: CastRoutesDeps) {
           lines,
           reply: () => new Reply(lines),
         };
-        const answer = await perceiveAsPlayer({ perceptions: [{ who: character.id, ...said, ...(message !== undefined && message !== null ? { message } : {}) }] }, call);
+        const answer = await perceiveAsPlayer({ perceptions: [{ ...said, who: character.id, ...(message !== undefined && message !== null ? { message } : {}) }] }, call);
         const words = answer.parts.flatMap((p, i) => (answer.kinds[i] === "line" && p.type === "text" ? [p.text] : []));
         if (answer.failed) throw new RouteError(422, [...words, ...answer.reports].join(" "));
         const data = answer.parts.flatMap((p, i) => (answer.kinds[i] === "data" && p.type === "text" ? [JSON.parse(p.text) as { perceptions?: { id: string | null; knowledge?: string[]; struck?: string[]; lets_go?: string[] }[] }] : []))[0];
@@ -775,10 +781,9 @@ export function castOps(deps: CastRoutesDeps) {
     base: (user: string, chat: string, who: string, body: CastBaseAsk) =>
       inWords(deps, user, chat, async () => {
         chatHeld(deps.store, user, chat);
-        const found = findCharacter(deps.store.db, user, chatLine(deps.store.user(user), chat), who);
-        if (found === null) throw new Refused(404, "no_character", { who });
+        const found = editTarget(readingAt(deps.store, user, chat, null), who);
         const seen = await seenNow(deps, user, chat, found.id);
-        return edited(deps, user, chat, who, "redrawing a base from the Cast page", (e): Edited => {
+        return edited(deps, user, chat, found.id, "redrawing a base from the Cast page", (e): Edited => {
           const standing = baseOf(e.db, user, e.character.id, chat);
           const given = BASE_PARTS.filter((p) => body[p] !== undefined);
           if (given.length === 0) return { changed: false, notes: [{ line: "page_nothing_to_edit", fields: { who: e.character.name } }] };

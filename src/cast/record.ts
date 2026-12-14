@@ -138,6 +138,23 @@ export function findCharacter(db: Database, user: string, chats: readonly string
   return named[0] ?? null;
 }
 
+/** Unlike a lookup for display, a write must not choose between namesakes on the chat line.
+ * Only null is a free name: a missing id or a session address is never a new character. */
+export function characterTarget(characters: readonly Character[], said: string): Character | "ambiguous_character" | "no_character" | null {
+  const who = said.trim();
+  const byId = characters.find((c) => c.id === who);
+  if (byId !== undefined) return byId;
+  if (who === "" || /^(?:c-\d+$|@?(?:character|ensemble):)/i.test(who)) return "no_character";
+  const key = nameKey(who);
+  let found: Character | null = null;
+  for (const character of characters) {
+    if (nameKey(character.name) !== key) continue;
+    if (found !== null) return "ambiguous_character";
+    found = character;
+  }
+  return found;
+}
+
 /** A new character of `chat`, inside the caller's write. Its id is given from its row. `person` is the world's person it is, where that is known. */
 export function addCharacter(db: Database, user: string, chat: string, name: string, now: number, person: string | null = null): Character {
   const n = Number(

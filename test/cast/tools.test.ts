@@ -163,9 +163,8 @@ describe("cast_update", () => {
     expect(r.error).toBe(true);
     wordsFromFiles(r);
     const said = texts(r).join("\n");
-    // A name the cast does not hold is no reason to refuse; the rest is.
     for (const part of ["Operation 2: op cannot be read", "Lumiverse holds no entry e-404", "trust runs from -100 to 100", "has no growth \"g-999\"", "Operation 7 (cast): as \"lead\" is not one of what a as can hold: extra, principal, supporting", "Nothing was written"]) expect(said).toContain(part);
-    expect(said).not.toContain("Hale");
+    expect(said).toContain("There is no Hale in the cast");
     expect(b.t.record(turn).of(charactersOf(b.t.db, USER, [CHAT])[0]?.id ?? "", "knowledge")).toEqual([]);
     expect(charactersOf(b.t.db, USER, [CHAT]).map((c) => c.name)).toEqual(["Bram"]);
 
@@ -335,7 +334,7 @@ describe("cast_update answers as the engine's tools do", () => {
     const failed: unknown[] = [];
     b.t.store.env.failed = (f) => void failed.push(f);
     const turn = await b.t.begin();
-    const r = await b.call("cast_update", { operations: [{ op: "bind", who: "Bram", card: "card-bram" }] }, turn.id);
+    const r = await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "bind", who: "Bram", card: "card-bram" }] }, turn.id);
     expect(r.error).toBe(true);
     wordsFromFiles(r);
     expect(texts(r)).toEqual(["cast_update failed in the engine, not in your call: the fault is in RPE's log. Nothing was recorded."]);
@@ -346,6 +345,7 @@ describe("cast_update answers as the engine's tools do", () => {
   test("knowledge about a quest, or one of its stages by its ref or its label, is kept by the ref", async () => {
     const b = await bench();
     const turn = await b.t.begin();
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, turn.id);
     const r = await b.call("cast_update", { operations: [{ op: "knowledge", who: "Bram", text: "He knows who carries it.", about: ["The sealed letter", "errand/Delivered", "quest:errand/asked", "errand/lost"] }] }, turn.id);
     expect(r.error).toBeUndefined();
     expect((ops(r)[0]?.now as JsonObject).about_refs).toEqual(["quest:errand", "quest:errand/done", "quest:errand/asked"]);

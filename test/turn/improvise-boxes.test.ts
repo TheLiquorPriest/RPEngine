@@ -330,7 +330,10 @@ describe("2. Operation classification, answer flags (raised / asked), non-blocki
     await r.callTool(
       "cast_update",
       {
-        operations: [{ op: "history", who: "Wren", text: "Once sailed to Osthaven.", source: "improvised" }],
+        operations: [
+          { op: "cast", who: "Wren", as: "supporting", source: "author" },
+          { op: "history", who: "Wren", text: "Once sailed to Osthaven.", source: "improvised" },
+        ],
       },
       { id: "keeper-1", definition: "keeper" },
     );

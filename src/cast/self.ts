@@ -10,9 +10,9 @@ import { readList } from "rp-harness/helpers";
 import type { Reply } from "../iface/kit";
 import { textOf } from "../iface/texts";
 import { groupKey } from "../shared/cast-group";
-import { groupsOn, memberNamed, playsGroup } from "./ensemble";
+import { groupsOn, playsGroup } from "./ensemble";
 import { type CastCall, type CastReading, nearIds, nearOf, type NearSettings, readingOrOffThread } from "./kit";
-import { type CastWriter, type Character, charactersOf, findCharacter, MIND_KINDS } from "./record";
+import { type CastWriter, type Character, charactersOf, characterTarget, MIND_KINDS } from "./record";
 import { isUnread, type ItemRead, type Kind, readArg, type Unread } from "./update";
 
 /** What one call of a character's own tool works with: the reading, the character, story time, the writer of its rows, and how its answers offer near matches. */
@@ -34,25 +34,22 @@ export function rejectPerceiveRight(call: CastCall, reply: Reply): Reply | null 
  * Resolves `asked` strictly against the caller's own played character (or ensemble group members)
  * when `records.cast` resolves to `"own"`; never creates a fresh character or reaches another.
  */
-export function ownCastTarget(call: CastCall, cast: CastReading, asked: string): { id: string; name: string; person: string | null } | Unread {
+export function ownCastTarget(call: CastCall, cast: CastReading, asked: string, characters = charactersOf(call.deps.store.db, call.scope.user, cast.chats)): Character | Unread {
   const plays = call.agent.plays;
   if (plays === undefined) return { line: "plays_none", fields: { tool: call.tool } };
-  const { db } = call.deps.store;
+  const target = characterTarget(characters, asked);
+  if (target === "ambiguous_character") return { line: target, fields: { who: asked } };
   if (playsGroup(call.agent)) {
-    const members = groupsOn(cast.record, charactersOf(db, call.scope.user, cast.chats)).get(groupKey(plays))?.members ?? [];
-    const found = memberNamed({ members }, asked)?.character ?? null;
-    if (found === null) {
-      return { line: "who_member", fields: { tool: call.tool, ...(asked !== "" ? { asked } : {}), ...(members.length > 0 ? { members: textOf(members.map((m) => m.character.name)) } : {}) } };
-    }
-    return { id: found.id, name: found.name, person: found.person };
+    const members = groupsOn(cast.record, characters).get(groupKey(plays))?.members ?? [];
+    if (target !== null && target !== "no_character" && members.some((m) => m.character.id === target.id)) return target;
+    return { line: "who_member", fields: { tool: call.tool, ...(asked !== "" ? { asked } : {}), ...(members.length > 0 ? { members: textOf(members.map((m) => m.character.name)) } : {}) } };
   }
-  const own = findCharacter(db, call.scope.user, cast.chats, plays);
-  if (own === null) return { line: "no_character", fields: { who: plays } };
-  const target = findCharacter(db, call.scope.user, cast.chats, asked);
-  if (target === null || target.id !== own.id) {
+  const own = characterTarget(characters, plays);
+  if (own === null || typeof own === "string") return { line: own ?? "no_character", fields: { who: plays } };
+  if (asked !== "" && (target === null || target === "no_character" || target.id !== own.id)) {
     return { line: "own_other", fields: { tool: call.tool, who: own.name, asked } };
   }
-  return { id: own.id, name: own.name, person: own.person };
+  return own;
 }
 
 /**
@@ -64,31 +61,10 @@ export function ownCastTarget(call: CastCall, cast: CastReading, asked: string):
 export async function selfOr(call: CastCall, reply: Reply, who?: JsonValue): Promise<Self | null> {
   const reading = await readingOrOffThread(call, reply);
   if (reading === null) return null;
-  const plays = call.agent.plays;
-  if (plays === undefined) {
-    reply.line("plays_none", { tool: call.tool }).fail();
+  const character = ownCastTarget(call, reading, typeof who === "string" ? who.trim() : "");
+  if (isUnread(character)) {
+    reply.line(character.line, character.fields).fail();
     return null;
-  }
-  const asked = typeof who === "string" ? who.trim() : "";
-  const { db } = call.deps.store;
-  let character: Character | null;
-  if (playsGroup(call.agent)) {
-    const members = groupsOn(reading.record, charactersOf(db, call.scope.user, reading.chats)).get(groupKey(plays))?.members ?? [];
-    character = memberNamed({ members }, asked)?.character ?? null;
-    if (character === null) {
-      reply.line("who_member", { tool: call.tool, ...(asked !== "" ? { asked } : {}), ...(members.length > 0 ? { members: textOf(members.map((m) => m.character.name)) } : {}) }).fail();
-      return null;
-    }
-  } else {
-    character = findCharacter(db, call.scope.user, reading.chats, plays);
-    if (character === null) {
-      reply.line("no_character", { who: plays }).fail();
-      return null;
-    }
-    if (asked !== "" && findCharacter(db, call.scope.user, reading.chats, asked)?.id !== character.id) {
-      reply.line("own_other", { tool: call.tool, who: character.name, asked }).fail();
-      return null;
-    }
   }
   const now = reading.clock?.now ?? null;
   return { reading, character, now, writer: { user: call.scope.user, turn: call.scope.turn ?? null, chat: call.scope.chat, by: call.agent.definition, agent: call.agent.id, job: call.agent.job ?? null, at: now, now: (call.deps.now ?? Date.now)() }, near: nearOf(call) };

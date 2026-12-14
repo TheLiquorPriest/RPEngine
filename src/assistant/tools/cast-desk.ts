@@ -136,7 +136,8 @@ export const family: AssistantFamily = {
           const who = text(args.who);
           if (who === "") return call.reply().line("character_needed").fail();
           const body: CastPerceptionAsk = {};
-          for (const key of ["id", "turn", "moment", "content", "missed", "told_by", "reliability", "why"] as const) {
+          if (args.id !== undefined) body.id = text(args.id);
+          for (const key of ["turn", "moment", "content", "missed", "told_by", "reliability", "why"] as const) {
             const given = text(args[key]);
             if (given !== "") body[key] = given;
           }

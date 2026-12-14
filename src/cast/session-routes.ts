@@ -8,7 +8,7 @@
 import type { DefinitionView, StandingView } from "rp-harness/contract";
 import { type Infer, route, type SettingsService, shape } from "../app";
 import { castingInForce, findCharacter, sheetSettings } from "./record";
-import { type CastRoutesDeps, formWords, inWords, readingAt, Refused } from "./routes";
+import { type CastRoutesDeps, editTarget, formWords, inWords, readingAt, Refused } from "./routes";
 import { offscreenMode } from "./shapes";
 import { sessionKeyOf } from "./views";
 
@@ -123,8 +123,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
     setProfile: (user: string, chat: string, who: string, body: CastSessionProfileAsk) =>
       inWords(deps, user, chat, async (): Promise<CastSessionShown> => {
         const r = readingAt(deps.store, user, chat, null);
-        const character = findCharacter(deps.store.db, user, r.chats, who);
-        if (character === null) throw new Refused(404, "no_character", { who });
+        const character = editTarget(r, who);
         const key = sessionProfileKey(sessionKeyOf(character, castingInForce(r.record, character)).key);
         const configs = deps.configs();
         const written = await configs.write(user, { level: "chat", chat, key, value: body.profile });

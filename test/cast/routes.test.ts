@@ -439,6 +439,22 @@ describe("striking from the page", () => {
     ]);
   });
 
+  test("the page refuses ambiguous writes before changing either namesake and edits one by id", async () => {
+    const { page, wren, ids } = await played();
+    await branchOf(page.t);
+    const other = await page.t.writes.run((db) => addCharacter(db, USER, BRANCH, "Wren", 10));
+    const before = await page.list({}, USER, BRANCH);
+    const ambiguous = { status: 409, message: words("ambiguous_character", { who: "Wren" }) };
+    await expect(page.edit("casting", "Wren", { as: "extra", pin: true }, USER, BRANCH)).rejects.toMatchObject(ambiguous);
+    await expect(page.edit("base", "Wren", { seed: "A copy." }, USER, BRANCH)).rejects.toMatchObject(ambiguous);
+    await expect(page.strike("Wren", { id: ids.seal, struck: true }, USER, BRANCH)).rejects.toMatchObject(ambiguous);
+    await expect(page.perceive("Wren", { reach: "whole", content: "Two shadows." }, USER, BRANCH)).rejects.toMatchObject(ambiguous);
+    expect(await page.list({}, USER, BRANCH)).toEqual(before);
+    const done = await page.edit("casting", other.id, { as: "extra", pin: true }, USER, BRANCH);
+    expect(done.character).toMatchObject({ id: other.id, casting: { as: "extra", pinned: true } });
+    expect((await page.one(wren, {}, USER, BRANCH)).character.casting?.as).toBe("principal");
+  });
+
   test("in a branch with no turn of its own, a strike lands as his own change of that branch alone; the chat it was branched from keeps its record", async () => {
     const { page, ids } = await played();
     await branchOf(page.t);

@@ -243,6 +243,12 @@ test("cast_perception_write writes a perception of a played turn, corrects it an
   const turn = await play(b, "I wave to Wren.");
   const offer = await talkOffer(b, TALK_OF_CHAT);
 
+  const bad = await offer.call("cast_perception_write", { who: wren, turn, id: " ", reach: "part", content: "An edit without a target." });
+  expect(bad?.error).toBe(true);
+  const missing = await offer.call("cast_pin", { who: "c-999999", as: "extra", pin: true });
+  expect(missing?.error).toBe(true);
+  expect(linesOf(missing)[0]).toContain("There is no c-999999 in the cast");
+
   const written = await offer.call("cast_perception_write", { who: "Wren", turn, reach: "part", content: "The seal glints behind the bar.", knows: ["The seal is chipped."] });
   expect(written?.error).toBeUndefined();
   const id = (held(written).perception as { id: string }).id;
