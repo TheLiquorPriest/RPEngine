@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import type { LiveEvent, TalkEntryShown, TalkRead, TalkShown, TalkWork } from "../../src/shared/api";
 import { emptyWork } from "../../src/shared/talk-work";
-import { RpeError } from "../../src/ui/client";
+import { type LiveListener, RpeError } from "../../src/ui/client";
 import { PAGES } from "../../src/ui/page-list";
 import { type AssistantShown, openDesk } from "../../src/ui/pages/assistant/desk";
 import { answerParts, changeRows, NO_TAIL } from "../../src/ui/pages/assistant/model";
@@ -71,7 +71,14 @@ function view(shown: AssistantShown, over: Partial<AssistantViewProps> = {}) {
 function desk() {
   const { client, asked } = askingClient();
   let shown: AssistantShown | null = null;
-  const d = openDesk(client, CHAT, (next) => (shown = next));
+  let live: LiveListener;
+  const d = openDesk({
+    ...client,
+    follow(channel, listener) {
+      if (channel === CHAT) live = listener;
+      return () => {};
+    },
+  }, CHAT, (next) => (shown = next));
   const now = (): AssistantShown => {
     if (shown === null) throw new Error("The desk showed nothing yet.");
     return shown;
@@ -81,7 +88,7 @@ function desk() {
     if (found === undefined) throw new Error(`Nothing asked of ${key}`);
     return found;
   };
-  return { d, asked, now, ask };
+  return { d, asked, now, ask, reset: () => live.reset() };
 }
 
 const piece = (say: string, text?: string): LiveEvent => ({ chat: CHAT, seq: 1, kind: "talk", at: 0, data: { talk: "talk-1", say: say as "content", ...(text === undefined ? {} : { text }) } });
@@ -94,11 +101,11 @@ const record = (seq: number, event: object, helper?: string, session = "talk-1")
 }) as LiveEvent;
 const WORK = "GET /api/v1/talks/:talk/work";
 
-async function opened(running: boolean, work = emptyWork(running ? "run-1" : null)) {
+async function opened(running: boolean, work = emptyWork(running ? "run-1" : null), entries = ENTRIES) {
   const t = desk();
   t.ask("GET /api/v1/talks").answer({ items: [], next: null });
   t.d.open("talk-1");
-  const read: TalkRead = { talk: talk(running ? { run: "run-1" } : {}), entries: ENTRIES, before: null };
+  const read: TalkRead = { talk: talk(running ? { run: "run-1" } : {}), entries, before: null };
   t.ask("GET /api/v1/talks/:talk").answer(read);
   t.ask(WORK).answer(work);
   await settle();
@@ -165,6 +172,99 @@ describe("the Assistant page", () => {
     shown = view(t.now()).text;
     expect(shown.split("A lighthouse on the point.").length - 1).toBe(1);
     expect(t.now().thread?.tail).toEqual(NO_TAIL);
+  });
+
+  for (const prior of ["North", "North first."]) {
+    for (const visible of [false, true]) {
+      for (const reset of [false, true]) {
+        test(`a delayed read of “${prior}” (${visible ? "already shown" : "new to the page"}) keeps the next call's prefix ${reset ? "across a reset" : "while live"}`, async () => {
+          const read = "GET /api/v1/talks/:talk";
+          const first: TalkEntryShown = { kind: "agent", id: "first", at: 4000, agent: AGENT, text: prior };
+          const tool: TalkEntryShown = { kind: "tool", id: "survey", at: 4000, agent: AGENT, call: "pieces", tool: "task", arguments: {}, answer: "", changes: [], undone: [], worded: [] };
+          const saved = { talk: talk({ run: "run-1" }), entries: [first, tool], before: null };
+          let t = await opened(true, emptyWork("run-1"), []);
+          const start = record(1, { kind: "call_started", model: "kite" });
+          const handoff = record(3, { kind: "tool_started", tool: "task", callId: "pieces", args: {} });
+          t.d.heard([
+            start, piece("content", prior),
+            record(2, { kind: "call_ended", text: prior, toolCalls: [{ id: "pieces", tool: "task", args: {} }] }),
+            handoff,
+          ], false);
+          if (visible) {
+            const work = t.now().thread!.work;
+            t.d.dispose();
+            t = await opened(true, work, saved.entries);
+          }
+          const next = record(7, { kind: "call_started", model: "kite" });
+          t.d.heard([
+            record(4, { kind: "call_ended", stop: "stop", text: "East dry.", toolCalls: [] }, "east"),
+            record(5, { kind: "agent_ended", status: "done" }, "east"),
+            record(6, { kind: "tool_ended", tool: "task", callId: "pieces", result: { content: [] } }),
+          ], false);
+          const delayed = t.ask(read);
+          t.d.heard([next, piece("content", "North")], false);
+          if (reset) {
+            t.reset();
+            t.ask(WORK).answer(t.now().thread!.work);
+            t.d.heard([handoff, next], false);
+          }
+          delayed.answer(saved);
+          await settle();
+          const tail = () => textOf(elements(view(t.now()).tree).find((e) => e.props["data-talk-tail"] !== undefined));
+          expect(tail()).toContain("North");
+          expect(tail().includes("Live answer incomplete")).toBe(reset);
+          if (t.ask(read) !== delayed) {
+            t.ask(read).answer(saved);
+            await settle();
+          }
+          t.d.heard([piece("content", " again.")], false);
+          expect(tail()).toContain("North again.");
+          expect(tail().includes("Live answer incomplete")).toBe(reset);
+          const text = reset ? "North and east again." : "North again.";
+          t.d.heard([record(8, { kind: "call_ended", text, toolCalls: [] }), piece("finish")], false);
+          t.ask(read).answer({ talk: talk(), entries: [...saved.entries, { ...first, id: "second", text }], before: null });
+          await settle();
+          const final = view(t.now());
+          expect(final.text.split(text)).toHaveLength(2);
+          expect(final.text.split("East dry.")).toHaveLength(2);
+          expect(final.text).not.toContain("Live answer incomplete");
+          expect(t.now().thread!.tail).toEqual(NO_TAIL);
+        });
+      }
+    }
+  }
+
+  test("a tool handoff replaces the saved answer once, and a failed next answer keeps its error through idle", async () => {
+    const t = await opened(true);
+    const read = "GET /api/v1/talks/:talk";
+    t.d.heard([record(1, { kind: "call_started", model: "kite" }), piece("content", "West clear.")], false);
+    t.reset();
+    const before = t.ask(read);
+    t.d.heard([
+      record(2, { kind: "call_ended", text: "West clear.", toolCalls: [{ id: "pieces", tool: "task", args: {} }] }),
+      record(3, { kind: "tool_started", tool: "task", callId: "pieces", args: {} }),
+    ], false);
+    before.answer({ talk: talk({ run: "run-1" }), entries: ENTRIES, before: null });
+    await settle();
+    expect(view(t.now()).text).toContain("West clear.");
+    const entries = [...ENTRIES, { kind: "agent", id: "west", at: 2100, agent: AGENT, text: "West clear." }];
+    t.ask(read).answer({ talk: talk({ run: "run-1" }), entries, before: null });
+    await settle();
+    expect(view(t.now()).text.split("West clear.")).toHaveLength(2);
+    expect(t.now().thread!.tail).toEqual(NO_TAIL);
+    t.d.heard([record(4, { kind: "call_started", model: "kite" }), piece("content", "West"), piece("error")], false);
+    t.ask(read).answer({ talk: talk(), entries, before: null });
+    await settle();
+    expect(view(t.now()).text).toContain("Its answer failed");
+    expect(t.now().thread!.tail.content).toBe("");
+    t.reset();
+    const old = t.ask(read);
+    t.d.open("talk-2");
+    t.ask(read).answer({ talk: talk({ id: "talk-2" }), entries: [], before: null });
+    old.answer({ talk: talk(), entries, before: null });
+    await settle();
+    expect(view(t.now()).text).not.toContain("Its answer failed");
+    expect(view(t.now()).text).not.toContain("West");
   });
 
   test("Undo undoes one change and says what it undid", async () => {

@@ -138,6 +138,9 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
   let reading = 0;
   let readingNow = false;
   let readAgain = false;
+  // Only a read begun after the parent handed off to its tools or finished can replace its live words.
+  // An older read can contain a different answer with exactly the same words.
+  let savedAfter: number | null = null;
   const readThread = (): void => {
     const thread = shown.thread;
     if (thread === null) return;
@@ -159,9 +162,10 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
           const entries = retain ? [...t.entries.slice(0, first), ...read.entries] : read.entries;
           const changed = t.talk.run !== null && read.talk.run !== t.talk.run;
           let tail = t.tail;
-          if (!atWork(read.talk)) tail = { ...NO_TAIL, error: tail.error };
-          else if (changed || t.loading) tail = { ...(changed ? NO_TAIL : tail), incomplete: true };
-          else if (tail.content && read.entries.some((e) => e.kind === "agent" && e.text.includes(tail.content) && !t.entries.some((prior) => prior.id === e.id))) tail = NO_TAIL;
+          if (!atWork(read.talk) || changed || (savedAfter !== null && mine > savedAfter)) {
+            tail = atWork(read.talk) && changed ? { ...NO_TAIL, incomplete: true } : { ...NO_TAIL, error: tail.error };
+            savedAfter = null;
+          } else if (t.loading) tail = { ...tail, incomplete: true };
           return { ...t, talk: read.talk, entries, before: retain ? t.before : read.before, loading: false, problem: null, tail };
         });
         standing(read.talk);
@@ -227,7 +231,11 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
       const piece = open === null ? null : talkPiece(event, open.talk.id);
       if (open !== null && piece !== null) {
         if (piece.say !== "thinking") setThread(open.talk.id, (t) => ({ ...t, tail: applyPiece(t.tail, piece) }));
-        if (piece.say === "finish" || piece.say === "error") entries = true;
+        if (piece.say === "content") savedAfter = null;
+        if (piece.say === "finish" || piece.say === "error") {
+          savedAfter ??= reading;
+          entries = true;
+        }
         continue;
       }
       if (event.kind === "state" && open !== null && (during !== null || open.work.asks.some((a) => a.answer === null))) refresh = true;
@@ -252,8 +260,13 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
           refresh = true;
           continue;
         }
-        if (record.seq > work.seq && record.parent === undefined && record.event.kind === "call_started") {
-          setThread(open.talk.id, (t) => ({ ...t, tail: NO_TAIL }));
+        if (record.seq > work.seq && record.parent === undefined) {
+          if (record.event.kind === "call_started") {
+            savedAfter = null;
+            setThread(open.talk.id, (t) => ({ ...t, tail: NO_TAIL }));
+          } else if (movesEntries(record) || record.event.kind === "run_ended") {
+            savedAfter ??= reading;
+          }
         }
         const next = advanceWork(work, record);
         if (next !== open.work) setThread(open.talk.id, (t) => ({ ...t, work: next }));
@@ -279,6 +292,7 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
     open(id) {
       if (id === shown.open) return;
       reading++;
+      savedAfter = null;
       during = null;
       readingNow = false;
       readAgain = false;
