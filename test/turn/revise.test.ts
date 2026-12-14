@@ -47,7 +47,11 @@ function passing(_minutes: number, intent: string): Answer {
 
 /** The revision as the route reads it, once its run and its landing are over. */
 async function ended(b: TurnBed, id: string): Promise<RevisionShown> {
+  let first = true;
   return await b.until(`the revision ${id} to end`, async () => {
+    // Read the route at once, then only when the chat can be settled. Check again after the request.
+    if (!first && b.turns.runs.ofChat(USER, CHAT).length > 0) return null;
+    first = false;
     const read = await b.page<RevisionShown>("GET", `/api/v1/chats/${CHAT}/revisions/${id}`);
     return read.status === 200 && read.body.status !== "running" && b.turns.runs.ofChat(USER, CHAT).length === 0 ? read.body : null;
   });

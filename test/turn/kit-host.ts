@@ -12,7 +12,7 @@ import type { Log, PromptMessage } from "rp-harness/contract";
 import type { KitFactory, KitGives, KitSeed } from "rp-harness/testing/kit";
 import { dataPaths, openApp } from "../../src/app";
 import { compose } from "../../src/app/compose";
-import { configOf, prepareDataFolder } from "../../src/app/config";
+import { configOf } from "../../src/app/config";
 import { rawLayout } from "../../src/adapter/lumiverse/layout";
 import { type Tag, textHash } from "../../src/adapter/lumiverse/wire";
 import { addCharacter } from "../../src/cast/record";
@@ -87,7 +87,6 @@ export const rpeKitFactory: KitFactory = async (seed, place) => {
   const lumiverse = new StandInDb();
   lumiverse.write(lumiverseRows(seed));
   const paths = dataPaths(root);
-  await prepareDataFolder(paths);
   const config = configOf({ port: 0, lumiverse: { url: "http://lumiverse.invalid", user, database: lumiverse.path, connection: "kit-connection" } }, {}, "the kit's config");
   const composition = compose({ fetch: async () => Promise.reject(new Error("The kit's RPE reaches no network.")), resumeOnStart: false });
   const app = await openApp({ paths, config, version: "kit", areas: composition.areas, ui: null, log: QUIET });
