@@ -72,6 +72,7 @@ import {
 } from "./record";
 import { forgetsOf, holdingChanges, personNamed, secretsHeldAgain, secretsLetGo, worldAt } from "./secrets";
 import { isRecord } from "../shared/json";
+import { castFields } from "../shared/cast-projection";
 import { mindsShown } from "./views";
 import {
   type CastCharacter,
@@ -433,14 +434,14 @@ function membersOf(r: Reading, characters: readonly Character[], size: Sized, jo
 }
 
 function writeShown(r: Reading, row: CastRow): CastWriteShown {
-  return { turn: row.turn === "" ? null : row.turn, message: r.record.at.replyOf(row.turn), imported: r.imported(row.turn), by: row.by, wrote: row.value };
+  return { turn: row.turn === "" ? null : row.turn, message: r.record.at.replyOf(row.turn), imported: r.imported(row.turn), by: row.by, wrote: castFields(row.part, row.value) };
 }
 
 export function entryShown(r: Reading, item: CastItem): CastEntryShown {
   return {
     id: item.id,
     part: item.part as CastEntryShown["part"],
-    fields: item.fields,
+    fields: castFields(item.part, item.fields),
     date: item.at !== null && r.clock !== null ? r.clock.text(item.at) : null,
     turn: item.opened === "" ? null : item.opened,
     message: r.record.at.replyOf(item.opened),

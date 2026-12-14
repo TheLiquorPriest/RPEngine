@@ -12,6 +12,7 @@
 import type { JobView } from "rp-harness/contract";
 import { route, RouteError, shape } from "../app";
 import { leftLines, playAnswers } from "../play/service";
+import { shownChange } from "../shared/cast-projection";
 import type { ChangeRow } from "../store";
 import { RPE_GUIDANCE } from "../tree";
 import { toldRows } from "./events";
@@ -79,7 +80,7 @@ export function ownerJobOps(turns: Turns) {
       const row = s.change(id);
       return row === null ? [] : [row];
     });
-    return [...engine, ...tools].sort((a, b) => a.id - b.id);
+    return [...engine, ...tools].filter((c) => c.op !== "cast.observe").map(shownChange).sort((a, b) => a.id - b.id);
   };
 
   /** Each of `ids` with the changes of his that undid it (`cite.undoes`). */

@@ -32,6 +32,7 @@ import type { Registry } from "../engine/registry-impl";
 import { setWalkLimits, WALK_DEFAULTS, WALK_SETTINGS, walkLimits } from "../engine/scope";
 import type { WorldState } from "../engine/state";
 import { aboutOf, applyChecked, applyOwner, applyUnchecked, correctionTarget, foldSteps, initialStoreState, laterWrite, type FoldEnv, type FoldStep, type Item, type JobChange, type Outcome, type OwnerChange, type StoredChange } from "./fold";
+import { shownChange } from "../shared/cast-projection";
 import { normalizeSourceKind } from "../shared/moves";
 import { baseOf, draft } from "./working";
 import { Areas, type Away, type StoreArea } from "./areas";
@@ -4180,12 +4181,12 @@ export class UserStore {
     const env = this.store.env;
     const out: UnsettledChange[] = [];
     const consider = (change: ChangeRow, turn: string | null, applied: boolean, reports: readonly Report[]): void => {
-      if (!bySomeone(change)) return;
+      if (!bySomeone(change) || change.op === "cast.observe") return;
       const why: UnsettledWhy[] = [];
       if (change.reports.length > 0 || reports.length > 0) why.push("reported");
       if (!applied) why.push("not_applied");
       if (why.length === 0) return;
-      out.push({ change: reports.length === 0 ? change : { ...change, reports: [...change.reports, ...reports] }, turn, about: aboutOf(env, change.op, change.value), why });
+      out.push({ change: shownChange(reports.length === 0 ? change : { ...change, reports: [...change.reports, ...reports] }), turn, about: aboutOf(env, change.op, change.value), why });
     };
     // The turn's own changes; its jobs' are listed where they are placed.
     if (t !== null) for (const c of this.changes(t.id)) if (c.job === null) consider(c, t.id, c.applied, []);
@@ -4385,9 +4386,9 @@ export class UserStore {
       const { plan, chat } = this.undoPlan(c, turn, own);
       left.push(...plan.left);
       if (chat === null || plan.inputs.length === 0) continue;
-      changes.push(...this.addOwnerChanges(chat, plan.inputs.map((i): ChangeInput => ({ ...i, by, source: "player", cite: { undoes: id }, reality: c.reality }))).changes);
+      changes.push(...this.addOwnerChanges(chat, plan.inputs.map((i): ChangeInput => ({ ...i, by, source: "player", cite: { ...(isRecord(i.cite) ? i.cite : {}), undoes: id }, reality: c.reality }))).changes);
     }
-    return { changes, left };
+    return { changes: changes.map(shownChange), left };
   }
 
   /**
@@ -4418,10 +4419,10 @@ export class UserStore {
     return LANES.map((lane) => ({
       lane,
       changes: own
-        .filter((c) => c.lane === lane)
+        .filter((c) => c.lane === lane && c.op !== "cast.observe")
         .map((change) => {
           const { plan } = turn.status === "open" ? { plan: { inputs: [], left: [{ code: "staged", values: { change: change.id, op: change.op } }] } } : this.undoPlan(change, turn, own);
-          return { change, undo: { ops: plan.inputs.map((i) => i.op), left: plan.left }, undoneBy: undone.get(change.id) ?? [] };
+          return { change: shownChange(change), undo: { ops: plan.inputs.map((i) => i.op), left: plan.left }, undoneBy: undone.get(change.id) ?? [] };
         }),
     })).filter((l) => l.changes.length > 0);
   }

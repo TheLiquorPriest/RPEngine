@@ -427,7 +427,7 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
     // from, its own briefing told.
     const told = new Set(before === null ? [] : store.startOf(before.id).notApplied.map((x) => x.change));
     for (const x of folded.notApplied) {
-      if (told.has(x.change) || listed.has(x.change)) continue;
+      if (x.op === "cast.observe" || told.has(x.change) || listed.has(x.change)) continue;
       const t = x.turn === "" ? null : store.turn(x.turn);
       lines.push({ kind: "unsettled_stopped", depth: 0, fields: { op: x.op, ...(t === null ? { between: true } : { turn: t.depth + 1 }), ...aboutField(x.about ?? [], nameOf, view), ...clockField(clockWay(x.op, x.value ?? undefined)), value: said(x.value ?? null), codes: x.reports.map((r) => r.code) } });
     }
@@ -803,8 +803,8 @@ function changedLines(view: TreeView, rows: readonly { change: ChangeRow; applie
   // His own edit: a change of his chat made by no job.
   const his = (c: ChangeRow): boolean => c.chat !== null && c.job === null;
   for (const lane of LANES) {
-    const theirs = rows.filter((r) => r.change.lane === lane && !his(r.change));
-    const mine = rows.filter((r) => r.change.lane === lane && his(r.change));
+    const theirs = rows.filter((r) => r.change.lane === lane && r.change.op !== "cast.observe" && !his(r.change));
+    const mine = rows.filter((r) => r.change.lane === lane && r.change.op !== "cast.observe" && his(r.change));
     if (theirs.length > 0) out.push(lineOf("changed", lane, theirs));
     if (mine.length > 0) out.push(lineOf("changed_his", lane, mine));
     if (theirs.length === 0 && mine.length === 0) out.push({ kind: "changed_none", depth: 0, fields: { lane } });

@@ -21,6 +21,7 @@ import { type Infer, jobRow, rawRoute, route, RouteError, shape } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import { marksOf } from "../quests/record";
 import { isRecord, type JsonValue } from "../shared/json";
+import { shownChange } from "../shared/cast-projection";
 import { safePictureMime } from "../shared/picture-failures";
 import { addUsage } from "../shared/usage-sum";
 import { cleanPicturePath, collectTurnPictures } from "./pictures";
@@ -388,7 +389,9 @@ export function turnOps(deps: TurnRoutesDeps) {
     const dropped = store.turn(turn)?.status === "dropped";
     const lanes = new Map<string, ChangeView[]>();
     for (const c of store.changes(turn)) {
-      const shown = dropped ? { ...changeOf(c), applied: false } : changeOf(c);
+      if (c.op === "cast.observe") continue;
+      const shown = changeOf(shownChange(c));
+      if (dropped) shown.applied = false;
       const of = lanes.get(c.lane);
       if (of === undefined) lanes.set(c.lane, [shown]);
       else of.push(shown);

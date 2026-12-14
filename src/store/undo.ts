@@ -18,14 +18,15 @@ import { FINANCE_EVENTS } from "../shared/finance";
 import type { LedgerEvent, MarkerBody, MaterializeEvent, PostEvent } from "../shared/ledger";
 import { ENGINE_EVENTS } from "../engine/engine-pack";
 import type { EventTypes } from "../engine/events";
-import { applyEvent, validMarkerBody } from "../engine/events";
+import { validMarkerBody } from "../engine/events";
 import { numOf, objOf, own, strOf } from "../engine/pack-kit";
 import { GONE_FIELD, placeOfEntity } from "../engine/scope";
 import type { WorldState } from "../engine/state";
 import { reversedAs, txn } from "../packs/economy/core/pay";
 import { CLOCK_SET, CLOCK_UNSET, setsClock } from "./blank";
 import { factStore, standing } from "./facts";
-import { eventOf, type FoldEnv } from "./fold";
+import { applyUnchecked, eventOf, grantRef, type FoldEnv } from "./fold";
+import { draft } from "./working";
 import type { AreaOp } from "./areas";
 import { STORE_OPS, type ChangeInput, type ChangeRow, type Report, type StoreState } from "./types";
 
@@ -201,7 +202,7 @@ function reverseEvent(ev: LedgerEvent, posts: readonly PostEvent[], before: Stor
 /** What each event of a unit wrote under the packs' slices and in what entities hold (the paths it changed), found by playing the unit on a copy of the world just before it, and that copy as the unit left it. */
 interface Sim {
   wrote: Map<LedgerEvent, { paths: string[][]; outside: boolean }>;
-  after: WorldState;
+  after: StoreState;
 }
 
 /** The topmost paths at which `a` and `b` differ: a key only one holds, or where neither is an object a value that differs. */
@@ -231,26 +232,22 @@ function valueAt(root: unknown, path: readonly string[]): JsonValue | undefined 
 const heldBy = (state: Readonly<WorldState>): { packs: WorldState["packs"]; entities: WorldState["entities"] } => ({ packs: state.packs, entities: state.entities });
 
 /** The unit's events played one after another on a copy of the world just before it, each with the paths it changed; none where the world's revision is not known. */
-function simulate(unit: readonly ChangeRow[], before: StoreState, env: Pick<FoldEnv, "registry"> & Partial<Pick<FoldEnv, "worlds">>): Sim | null {
-  const doc = env.worlds?.(before.world.revision);
-  if (!doc) return null;
-  const scratch = structuredClone(before.world);
-  const ctx = env.registry.context(doc, scratch);
+function simulate(unit: readonly ChangeRow[], before: StoreState, env: Pick<FoldEnv, "registry" | "areas"> & Partial<Pick<FoldEnv, "worlds">>): Sim | null {
+  const { worlds } = env;
+  if (!worlds?.(before.world.revision)) return null;
+  const scratch = draft(before);
   const wrote = new Map<LedgerEvent, { paths: string[][]; outside: boolean }>();
   for (const c of unit) {
     const ev = c.applied ? eventOf(c.op, c.value) : null;
     if (ev === null) continue;
-    const prev = structuredClone(scratch);
-    try {
-      applyEvent(env.registry, ev, scratch, ctx);
-    } catch {
-      continue;
-    }
+    const prev = structuredClone(scratch.world);
+    const outcome = applyUnchecked({ ...env, worlds }, scratch, [{ ...c, n: 0, change: c.id }]);
+    if (!outcome[0]?.applied) continue;
     const paths: string[][] = [];
-    diffPaths(heldBy(prev), heldBy(scratch), [], paths);
+    diffPaths(heldBy(prev), heldBy(scratch.world), [], paths);
     // What it wrote of the world beyond the slices and what the entities hold (a balance, the clock, a new entity) is not a put-back's to give.
     const { packs: _before, entities: _entities, ...rest } = prev;
-    const { packs: _after, entities: _entitiesAfter, ...rested } = scratch;
+    const { packs: _after, entities: _entitiesAfter, ...rested } = scratch.world;
     const outside: string[][] = [];
     diffPaths(rest, rested, [], outside);
     wrote.set(ev, { paths, outside: outside.length > 0 || paths.some((p) => p[0] === "entities" && p.length < 3) });
@@ -267,7 +264,7 @@ function reverseWritten(ev: LedgerEvent, before: StoreState, now: StoreState, si
   if (sim === null || wrote === undefined || wrote.outside) return "not_reversible";
   const out: JsonObject[] = [];
   for (const path of wrote.paths) {
-    if (!jsonEqual(valueAt(now.world, path) ?? null, valueAt(sim.after, path) ?? null)) return "changed_since";
+    if (!jsonEqual(valueAt(now.world, path) ?? null, valueAt(sim.after.world, path) ?? null)) return "changed_since";
     const was = valueAt(before.world, path);
     out.push({ type: ENGINE_EVENTS.put, data: { path, ...(was === undefined ? {} : { value: was }) } });
   }
@@ -314,6 +311,43 @@ function markerValue(world: Readonly<WorldState>, body: Exclude<MarkerBody, { ki
   }
 }
 
+/** A byte-identical learn can replace the table's claim without changing a world
+ * field. Put the provenance back with the holding, never independently of its unit. */
+function restoreGrants(c: ChangeRow, before: StoreState, after: StoreState, now: StoreState, inputs: ChangeInput[], group: string): boolean {
+  if (c.op !== "minds.learn" && c.op !== "minds.forget" && c.op !== ENGINE_EVENTS.put) return true;
+  const data = isRecord(c.value) ? c.value.data : null;
+  const targets: { who: string; fact: string }[] = [];
+  if ((c.op === "minds.learn" || c.op === "minds.forget") && isRecord(data) && typeof data.fact === "string" && Array.isArray(data.who)) {
+    for (const who of data.who) if (typeof who === "string") targets.push({ who, fact: data.fact });
+  } else if (c.op === ENGINE_EVENTS.put && isRecord(c.cite) && Array.isArray(c.cite._rpeTableGrant)) {
+    for (const mark of c.cite._rpeTableGrant) {
+      if (isRecord(mark) && typeof mark.who === "string" && typeof mark.fact === "string") targets.push({ who: mark.who, fact: mark.fact });
+    }
+  }
+  for (const { who, fact } of targets) {
+    const ref = grantRef(who, fact);
+    const grant = Object.keys(before.marks[ref] ?? {})[0] ?? null;
+    const left = Object.keys(after.marks[ref] ?? {})[0] ?? null;
+    if (left === grant) continue;
+    if ((Object.keys(now.marks[ref] ?? {})[0] ?? null) !== left) return false;
+    const path = ["packs", "minds", "knowledge", "holdings", who, fact];
+    let put = inputs.find(({ value }) => {
+      if (!isRecord(value) || value.type !== ENGINE_EVENTS.put || !isRecord(value.data)) return false;
+      const at = value.data.path;
+      return Array.isArray(at) && at.slice(0, path.length).every((key, i) => key === path[i]);
+    });
+    if (!put) {
+      if (!jsonEqual(valueAt(now.world, path) ?? null, valueAt(after.world, path) ?? null)) return false;
+      const was = valueAt(before.world, path);
+      put = { lane: c.lane, op: ENGINE_EVENTS.put, value: { type: ENGINE_EVENTS.put, group, data: { path, ...(was === undefined ? {} : { value: was }) } } };
+      inputs.push(put);
+    }
+    const marks = isRecord(put.cite) && Array.isArray(put.cite._rpeTableGrant) ? put.cite._rpeTableGrant : [];
+    if (!marks.some((m) => isRecord(m) && m.who === who && m.fact === fact)) put.cite = { _rpeTableGrant: [...marks, { who, fact, grant }] };
+  }
+  return true;
+}
+
 /** The reverse of one change of `unit`, read against the state just before the unit and the state now; or why it has none. */
 function reverseOne(c: ChangeRow, unit: readonly ChangeRow[], before: StoreState, now: StoreState, group: string, unlinked: Set<string>, registry: EventTypes, sim: Sim | null): ChangeInput[] | Report {
   const input = (op: string, value: JsonValue): ChangeInput => ({ lane: c.lane, op, value, precision: c.precision, standing: c.standing });
@@ -326,7 +360,8 @@ function reverseOne(c: ChangeRow, unit: readonly ChangeRow[], before: StoreState
     const nature = registry.get(ev.type)?.irreversible;
     if (nature !== undefined) return leftOf("not_reversible", c, nature);
     const r = reverseEvent(ev, posts, before, now, unlinked, registry, sim);
-    return typeof r === "string" ? leftOf(r, c) : r.map((e) => input(String(e.type), { ...e, group }));
+    if (typeof r === "string") return leftOf(r, c);
+    return r.map((e) => input(String(e.type), { ...e, group }));
   }
   const v = isRecord(c.value) ? c.value : {};
   if (c.op === STORE_OPS.note) {
@@ -424,6 +459,9 @@ export function reversal(unit: readonly ChangeRow[], before: StoreState, now: St
           : reverseOne(c, unit, before, now, group, unlinked, env.registry, sim);
     if (Array.isArray(r)) out.inputs.push(...r);
     else out.left.push(r);
+  }
+  if (sim && !out.left.length) for (const c of unit) {
+    if (c.applied && !restoreGrants(c, before, sim.after, now, out.inputs, group)) out.left.push(leftOf("changed_since", c));
   }
   return out.left.some((r) => r.code === "changed_since") ? { inputs: [], left: out.left } : out;
 }

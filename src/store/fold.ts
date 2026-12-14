@@ -18,6 +18,7 @@
 
 import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
+import { changeValue } from "../shared/cast-projection";
 import { normalizeSourceKind } from "../shared/moves";
 import type { LedgerEvent } from "../shared/ledger";
 import type { RevisionId } from "../shared/ids";
@@ -273,7 +274,7 @@ export function aboutOf(env: Pick<FoldEnv, "registry" | "areas">, op: string, va
 
 /** What did not apply of a stored change, named by its thing and its value. */
 export function notAppliedOf(env: Pick<FoldEnv, "registry" | "areas">, c: Pick<StoredChange, "id" | "op" | "lane" | "value">, turn: string, reports: Report[]): NotApplied {
-  return { change: c.id, turn, op: c.op, lane: c.lane, reports, about: aboutOf(env, c.op, c.value), value: c.value };
+  return { change: c.id, turn, op: c.op, lane: c.lane, reports, about: aboutOf(env, c.op, c.value), value: changeValue(c.op, c.value) };
 }
 
 /**
@@ -294,6 +295,14 @@ function markTouched(state: StoreState, touches: readonly Touch[], item: Item, c
         if (grant) state.marks[ref] = { [grant]: { turn: item.turn, n: item.n, precision: null, standing: null, source: null } };
         else if (state.marks[ref]) delete state.marks[ref];
       }
+    }
+  }
+  if (item.op === "engine.put" && isRecord(item.cite) && typeof item.cite.undoes === "number" && Array.isArray(item.cite._rpeTableGrant)) {
+    for (const prior of item.cite._rpeTableGrant) {
+      if (!isRecord(prior) || typeof prior.who !== "string" || typeof prior.fact !== "string") continue;
+      const ref = grantRef(prior.who, prior.fact);
+      if (grantToken(prior.grant)) state.marks[ref] = { [prior.grant]: { turn: item.turn, n: item.n, precision: null, standing: null, source: null } };
+      else if (prior.grant === null) delete state.marks[ref];
     }
   }
   const mark = { turn: item.turn, n: item.n };
@@ -330,25 +339,40 @@ type Applied = { report: Report } | { touches: readonly Touch[]; clockMoved: boo
 
 // A private, non-tree ref in the current reality. It never touches an entity or changes a holding.
 // Only successful events update it, in fold order (after the whole unit has landed).
-const grantRef = (who: string, fact: string) => `\0table:${JSON.stringify([who, fact])}`;
+export const grantRef = (who: string, fact: string) => `\0table:${JSON.stringify([who, fact])}`;
 const grantToken = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v);
 
 function introducedGrant(state: StoreState, item: Item): string | undefined {
   const cite = item.cite;
-  if (!isRecord(cite) || !grantToken(cite._rpeTableGrant) || Object.keys(cite).length !== 1) return;
+  if (!isRecord(cite)) return;
+  const grant = tableGrant(cite._rpeTableGrant);
+  if (!grant || (Object.keys(cite).length !== 1 && correctionTarget(cite) === undefined)) return;
   const data = isRecord(item.value) ? item.value.data : null;
   if (!isRecord(data) || !Array.isArray(data.who) || data.who.length !== 1 || typeof data.who[0] !== "string" || typeof data.fact !== "string") return;
-  if (!readKnowledge(state.world).holdings[data.who[0]]?.[data.fact]) return cite._rpeTableGrant;
+  if (!readKnowledge(state.world).holdings[data.who[0]]?.[data.fact]) return grant;
 }
 
-/** Keep the withdrawal in the log even where it is masked. Another path can still hold precisely this grant. */
-function maskedWithdrawal(state: StoreState, item: Item): boolean {
+function tableGrant(value: JsonValue | undefined): string | undefined {
+  if (grantToken(value)) return value;
+  if (isRecord(value) && grantToken(value.grant) && typeof value.character === "string") return value.grant;
+}
+
+/** A different path can have a different last cause. A revised line retaining
+ * a secret can replace a cut, but never overwrite an existing holding. */
+function maskedHolding(env: FoldEnv, state: StoreState, item: Item): boolean {
   const cite = item.cite;
-  if (item.op !== "minds.forget" || !isRecord(cite) || !grantToken(cite._rpeWithdraw) ||
-      (Object.keys(cite).length !== 1 && correctionTarget(cite) === undefined)) return false;
+  if (!isRecord(cite)) return false;
+  const restore = item.op === "minds.learn" && isRecord(cite._rpeTableGrant);
+  if (!restore && item.op !== "minds.forget") return false;
+  const claim = restore ? cite._rpeTableGrant : cite._rpeWithdraw;
+  const grant = tableGrant(claim);
+  if (!grant || (Object.keys(cite).length !== 1 && correctionTarget(cite) === undefined)) return false;
   const data = isRecord(item.value) ? item.value.data : null;
-  return isRecord(data) && typeof data.fact === "string" && Array.isArray(data.who) && data.who.length === 1 &&
-    typeof data.who[0] === "string" && !state.marks[grantRef(data.who[0], data.fact)]?.[cite._rpeWithdraw];
+  if (!isRecord(data) || typeof data.fact !== "string" || !Array.isArray(data.who) || data.who.length !== 1 || typeof data.who[0] !== "string") return false;
+  if (restore ? !!readKnowledge(state.world).holdings[data.who[0]]?.[data.fact] : !state.marks[grantRef(data.who[0], data.fact)]?.[grant]) return true;
+  const cast = state.areas?.cast;
+  const supported = !!cast && isRecord(claim) && env.areas?.get("cast")?.reads?.supported?.(cast, { character: claim.character!, fact: data.fact }) === true;
+  return restore ? !supported : supported;
 }
 
 /**
@@ -395,7 +419,7 @@ interface Verdict {
 export function correctionTarget(cite: JsonValue | undefined): string | undefined {
   if (!isRecord(cite) || typeof cite._rpeLandedTarget !== "string" || !cite._rpeLandedTarget) return;
   const size = Object.keys(cite).length;
-  return size === 1 || (size === 2 && grantToken(cite._rpeWithdraw)) ? cite._rpeLandedTarget : undefined;
+  return size === 1 || (size === 2 && (tableGrant(cite._rpeWithdraw) || (isRecord(cite._rpeTableGrant) && tableGrant(cite._rpeTableGrant)))) ? cite._rpeLandedTarget : undefined;
 }
 
 /**
@@ -419,39 +443,27 @@ function checkOne(env: FoldEnv, world: WorldState, ev: LedgerEvent, item: Item):
   }
 }
 
-/** Whether a unit applies whole, tried on a copy of the world as today's fold tries one: the first reason it does not, or null; each event's advice is added to `advice`. */
-function trialOnCopy(env: FoldEnv, state: StoreState, unit: readonly LedgerEvent[], items: readonly Item[], advice: Report[][]): Report | null {
-  const scratch = structuredClone(state.world);
-  for (const [k, ev] of unit.entries()) {
-    const item = items[k] as Item;
-    const verdict = checkOne(env, scratch, ev, item);
-    if (verdict.refused) return verdict.refused;
-    advice.push(verdict.advice);
-    try {
-      const ctx = contextOf(env, scratch);
-      if (!ctx) return noWorld(scratch.revision);
-      applyEvent(env.registry, ev, scratch, ctx);
-    } catch (e) {
-      return failed(env, ev.type, e, item);
-    }
-  }
-  return null;
+/** Check and apply on the same state. A masked event still depends on its target reply. */
+function checkedEvent(env: FoldEnv, state: StoreState, ev: LedgerEvent, item: Item): Outcome {
+  const verdict = checkOne(env, state.world, ev, item);
+  if (verdict.refused?.code !== "another_swipe" && maskedHolding(env, state, item)) return { applied: true, reports: [] };
+  if (verdict.refused) return { applied: false, reports: [verdict.refused] };
+  return applyOne(env, state, ev, item, verdict.advice);
 }
 
-/**
- * Lands a unit whole or not at all, each event checked by today's validator on the state the events before it left. Where the store
- * knows what its events write, it is tried on the state itself, and kept where it lands (`tryUnit`); else it is tried on a copy of the
- * world and then applied. Null when it landed, with each event's outcome in `out` from `at`; else the first reason it did not, and
- * every part of the state is as it was.
- */
+/** Units whose writes are known can be tried in place. For other packs apply once
+ * on a draft, publishing marks and world together only when every event lands. */
 function landUnit(env: FoldEnv, state: StoreState, unit: readonly LedgerEvent[], items: readonly Item[], out: Outcome[], at: number): Report | null {
   if (!knownWrites(unit)) {
-    const advice: Report[][] = [];
-    const found = trialOnCopy(env, state, unit, items, advice);
-    if (found) return found;
-    unit.forEach((ev, k) => {
-      out[at + k] = applyOne(env, state, ev, items[k] as Item, advice[k] ?? []);
-    });
+    const scratch = draft(state);
+    for (const [k, ev] of unit.entries()) {
+      const result = checkedEvent(env, scratch, ev, items[k]!);
+      if (!result.applied) return result.reports[0]!;
+      out[at + k] = result;
+    }
+    state.world = scratch.world;
+    state.marks = scratch.marks;
+    state.touched = scratch.touched;
     return null;
   }
   const applied: Extract<Applied, { touches: readonly Touch[] }>[] = [];
@@ -751,7 +763,7 @@ function applyOther(env: FoldEnv, state: StoreState, item: Item): Outcome {
 export function applyUnchecked(env: FoldEnv, state: StoreState, items: readonly Item[]): Outcome[] {
   return routed(env, state, items, (s, run) =>
     run.map((item) => {
-      if (maskedWithdrawal(s, item)) return { applied: true, reports: [] };
+      if (maskedHolding(env, s, item)) return { applied: true, reports: [] };
       const ev = eventIn(env, item);
       return ev ? applyOne(env, s, ev, item, []) : applyOther(env, s, item);
     }),
@@ -815,10 +827,9 @@ function runEvents(env: FoldEnv, state: StoreState, items: readonly Item[], from
     if (tiesOf(unit).some((t) => fell.has(t))) drop(k, end, { code: "tied" });
     else if (unit.length === 1) {
       const item = items[from + k] as Item;
-      const verdict = checkOne(env, state.world, unit[0] as LedgerEvent, item);
-      if (verdict.refused?.code !== "another_swipe" && maskedWithdrawal(state, item)) out[from + k] = { applied: true, reports: [] };
-      else if (verdict.refused) drop(k, end, verdict.refused);
-      else out[from + k] = applyOne(env, state, unit[0] as LedgerEvent, item, verdict.advice);
+      const result = checkedEvent(env, state, unit[0] as LedgerEvent, item);
+      if (!result.applied) drop(k, end, result.reports[0]!);
+      else out[from + k] = result;
     } else {
       const found = unitAt(k, end);
       if (found) drop(k, end, found);

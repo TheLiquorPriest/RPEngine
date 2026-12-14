@@ -30,7 +30,8 @@ import { groupAt } from "../cast/ensemble";
 import { CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_UNDERSTUDY, type ObjectionMode, objectionsOf, type UnderstudyMode } from "../cast/kit";
 import { CastRecord, type Character, charactersOf, chatLine, findCharacter } from "../cast/record";
 import { castAt } from "../cast/path";
-import { perceivedTurn } from "../cast/perceive";
+import { sliceOf, type CastSlice } from "../cast/fold";
+import { landedItem, perceivedTurn } from "../cast/perceive";
 import { isGone } from "../engine/scope";
 import { own } from "../engine/pack-kit";
 import { PLACE_OPS, placeSliceOf } from "../places/fold";
@@ -3471,7 +3472,7 @@ export class TurnLedgerStore {
     }
     if (u.turn(turn) !== null) {
       for (const c of u.changes(turn)) {
-        if (!c.applied || c.source === null) continue;
+        if (!c.applied || c.source === null || c.op === "cast.observe") continue;
         if (normalizeSourceKind(c.source) !== "improvised") continue;
         if (coveredChangeIds.has(c.id)) continue;
         const val = isRecord(c.value) ? c.value : null;
@@ -3498,8 +3499,9 @@ export class TurnLedgerStore {
     // persisted in `turn_ledger_meta` when those tasks merge; empty when none exist.
     const objections: LedgerObjection[] = [];
     const landedOtherwise: LedgerLandedOtherwise[] = [];
-    const accounts = new Map<string, { index: number; rank: number }>();
-    const rank = new Map([...onPath].map((id, i) => [id, i]));
+    const accounts = new Map<string, { index: number; writer: string }>();
+    let rank: Map<string, number> | undefined;
+    let cast: CastSlice | undefined;
     const overwrittenLater: LedgerOverwrittenLater[] = [];
     const faults: LedgerFault[] = [];
     for (const m of metaRows) {
@@ -3530,10 +3532,25 @@ export class TurnLedgerStore {
           if (!this.#closingTurnStands(user, chat, parsed.target, parsed.writer, onPath)) continue;
           const key = JSON.stringify([parsed.target, whoRaw, parsed.source]);
           const prior = accounts.get(key);
-          const position = rank.get(parsed.writer) ?? rank.size;
-          if (prior !== undefined && prior.rank >= position) continue;
+          if (prior) {
+            // A receipt is committed before a job becomes visible. Once both are
+            // placed, their effective rows, not the writers' turns, decide order.
+            const id = m.extra ?? entry.characterId;
+            let winner: string | undefined;
+            if (id) {
+              cast ??= await this.d.store.afar(() => sliceOf(u.headState(chat).state.areas));
+              const rows = cast.items[id]?.[landedItem(parsed.target, parsed.source, id)]?.rows;
+              if (rows?.some((r) => r.turn === prior.writer) && rows.some((r) => r.turn === parsed.writer)) {
+                winner = rows.findLast((r) => r.turn === prior.writer || r.turn === parsed.writer)?.turn;
+              }
+            }
+            if (winner === undefined) {
+              rank ??= new Map([...onPath].map((id, i) => [id, i]));
+              if ((rank.get(prior.writer) ?? rank.size) >= (rank.get(parsed.writer) ?? rank.size)) continue;
+            } else if (winner === prior.writer) continue;
+          }
           const index = prior?.index ?? landedOtherwise.length;
-          accounts.set(key, { index, rank: position });
+          accounts.set(key, { index, writer: parsed.writer });
           landedOtherwise[index] = account;
         } else landedOtherwise.push(account);
       } else if (m.kind === "overwritten_later") {
@@ -3777,7 +3794,7 @@ export class TurnLedgerStore {
     if (unfinishedJobs.size > 0) {
       const u = this.d.store.user(user);
       if (u.turn(turn) !== null) {
-        const jobChanges = u.changes(turn).filter((c) => c.applied && c.job !== null && unfinishedJobs.has(c.job));
+        const jobChanges = u.changes(turn).filter((c) => c.applied && c.op !== "cast.observe" && c.job !== null && unfinishedJobs.has(c.job));
         if (jobChanges.length > 0) {
           const ops = [...new Set(jobChanges.map((c) => c.op))];
           parts.push(`${jobChanges.length} ${jobChanges.length === 1 ? "change" : "changes"} (${ops.slice(0, 6).join(", ")}${ops.length > 6 ? ", ..." : ""})`);

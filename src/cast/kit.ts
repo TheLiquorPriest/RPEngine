@@ -22,6 +22,7 @@ import { castAt } from "./path";
 import { IMPORTED_KIND } from "./carried";
 import { importedText } from "./imported";
 import { type BaseVersion, type CastItem, CastRecord, type Character, chatLine, findCharacter, type RowPart } from "./record";
+import { castFields } from "../shared/cast-projection";
 import type { FactId } from "../shared/minds";
 import type { MapConfig } from "../shared/map-config";
 import type { MemorySearch } from "./search";
@@ -516,7 +517,7 @@ export function whoView(character: Pick<Character, "id" | "name">): JsonObject {
 
 /** An item's fields as answers show them: a carried mind file shows its text, as it was attached, where the item names its version. */
 function fields(reading: CastReading, item: CastItem): JsonObject {
-  if (item.fields.kind !== IMPORTED_KIND) return item.fields;
+  if (item.fields.kind !== IMPORTED_KIND) return castFields(item.part, item.fields);
   const { version: _version, ...rest } = item.fields;
   return { ...rest, text: importedText(reading.store.db, reading.user.id, item) };
 }
@@ -532,7 +533,7 @@ export function itemView(reading: CastReading, item: CastItem, history = false):
   out.since = record.at.replyOf(item.opened);
   out.touched = record.at.replyOf(item.touched);
   if (item.dropped) out.dropped = true;
-  if (history) out.history = item.rows.map((r) => ({ touched: record.at.replyOf(r.turn), by: r.by, wrote: r.value }));
+  if (history) out.history = item.rows.map((r) => ({ touched: record.at.replyOf(r.turn), by: r.by, wrote: castFields(item.part, r.value) }));
   return out;
 }
 

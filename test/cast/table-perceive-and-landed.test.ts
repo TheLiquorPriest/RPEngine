@@ -45,6 +45,10 @@ import type { WorldDoc } from "../../src/shared/world";
 import { migrateStore, openStore, type Store } from "../../src/store";
 import { foldAway } from "../../src/store/away-thread";
 import type { StoreState } from "../../src/store/types";
+import { worldState } from "../../src/store/world-state";
+import { Approvals } from "../../src/turn/approvals";
+import type { Turns } from "../../src/turn/lane";
+import { reviewOps } from "../../src/turn/review";
 import { STORY_STORE_AREA, storyTools, type StoryDeps } from "../../src/story";
 import { renderCastBeat } from "../../src/turn/beat-view";
 import { TurnLedgerStore } from "../../src/turn/ledger";
@@ -53,7 +57,7 @@ import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
 import { LedgerTurnView } from "../../src/ui/pages/turns";
 import { Database } from "bun:sqlite";
 import { PORTS } from "../iface/rig";
-import { engine, inventedWorld, registry, tick } from "../store/fixtures";
+import { engine, inventedWorld, registry, SHIPPED_LAYOUT, tick } from "../store/fixtures";
 import { expand, textOf as vnodeText } from "../ui/vnodes";
 import { CHAT, dataOf, openTable, shippedLayouts, texts, tokensOf, USER } from "./rig";
 
@@ -335,7 +339,7 @@ describe("4.72 (a) perceive with table, aside isolation, incremental cursor, ret
 const cipher = "wi:vale-book:e-7:0";
 const archive = async () => "Registry. {{// Secret: The key is in the well.}}";
 
-async function keeperTable(options: { ensemble?: boolean; seed?: boolean; twice?: boolean; pair?: boolean; public?: boolean; empty?: boolean; file?: string } = {}) {
+async function keeperTable(options: { ensemble?: boolean; seed?: boolean; twice?: boolean; second?: boolean; pair?: boolean; public?: boolean; empty?: boolean; file?: string } = {}) {
   const t = await openTable(worldWithPeople(), { file: options.file, store: { snapshotEvery: 1, turnStatesKept: 0 } });
   cleanups.push(() => t.db.close());
   const turn = await t.begin();
@@ -355,13 +359,14 @@ async function keeperTable(options: { ensemble?: boolean; seed?: boolean; twice?
     makeWindow({
       name: aside,
       members: { owner: "@referee", writers: options.empty ? [] : options.ensemble ? ["@ensemble:watch"] : [`@character:${bram.id}`, ...(options.pair ? [`@character:${wren.id}`] : [])], readers: [] },
+      parts: options.second ? [{ name: "watch", order: 1, versions: [{ version: 1, by: "author", at: 0, turn: turn.id, text: "Bram alone wants the boat." }] }] : [],
       conversation: [
         { id: "a", from: "@referee", text: `The map burns. [${cipher}]`, at: 1, turn: turn.id },
-        { id: "b", from: "@referee", text: `The tide turns.${options.twice ? ` [${cipher}]` : ""}`, at: 2, turn: turn.id },
+        { id: "b", from: "@referee", text: `The tide turns.${options.twice ? ` [${cipher}]` : options.second ? " [wi:vale-book:e-8:0]" : ""}`, at: 2, turn: turn.id },
       ],
     }),
   ]);
-  const { ledger, connect } = await openLedgerOn(t.db, t.writes, t.store, windows);
+  const { ledger, connect, files, log } = await openLedgerOn(t.db, t.writes, t.store, windows);
   const closes: { people: readonly string[]; target: string | null }[] = [];
   const hooks = { read: async (_win: string) => {}, deliver: (_who: string) => {} };
   const tools = await castTools({
@@ -392,10 +397,10 @@ async function keeperTable(options: { ensemble?: boolean; seed?: boolean; twice?
   const land = (landed: JsonObject[], at = turn.id, target?: string) =>
     runTool(tools, "perceive", { landed, ...(target ? { turn: target } : {}) }, KEEPER, at);
   const confirm = () => runTool(tools, "perceive", { landed: [], window: aside }, KEEPER, turn.id);
-  const seen = async (who: string) => {
+  const seen = async (who: string, at = turn.id) => {
     const { layouts, dispose } = await shippedLayouts();
     cleanups.push(dispose);
-    const [view] = await castViews(["unprocessed-perceptions"], { store: t.store, user: USER, chat: CHAT, turn: turn.id, character: who, present: [], sources: t.shelf.reader, layouts, tokens: tokensOf });
+    const [view] = await castViews(["unprocessed-perceptions"], { store: t.store, user: USER, chat: CHAT, turn: at, character: who, present: [], sources: t.shelf.reader, layouts, tokens: tokensOf });
     return view!.text;
   };
   const held = (who = "bram") => heldSecrets(t.s.stateAt(turn.id).state.world.packs.minds, who).lore;
@@ -414,17 +419,17 @@ async function keeperTable(options: { ensemble?: boolean; seed?: boolean; twice?
     const view = await from.read(USER, CHAT, turn.id);
     return { status: view.owed.find((o) => o.item === `landed:character:${bram.id}`)?.status, accounts: view.landedOtherwise.map((e) => e.what).sort() };
   };
-  return { t, turn, bram, wren, windows, name, aside, ledger, connect, closes, hooks, join, seed, replay, land, confirm, seen, held, tools, release, debt };
+  return { t, turn, bram, wren, windows, name, aside, ledger, connect, files, log, closes, hooks, join, seed, replay, land, confirm, seen, held, tools, release, debt };
 }
 
 const mapLore = (state: StoreState) => heldSecrets(state.world.packs.minds, "bram").lore;
 const originalLore = ["book:vale-book/e-7#1"];
 
-async function replayTable() {
+async function replayTable(second = false) {
   const dir = mkdtempSync(join(tmpdir(), "keeper-fold-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "store.db");
-  const fixture = await keeperTable({ file, public: true });
+  const fixture = await keeperTable({ file, public: true, second });
   const { t, turn, bram, connect, tools, debt } = fixture;
   await fixture.release();
   const world = worldWithPeople();
@@ -435,11 +440,12 @@ async function replayTable() {
   const deliver = (id: string, landed: JsonObject[], job?: string) =>
     runTool(tools, "perceive", { turn: turn.id, landed }, { ...KEEPER, job }, id);
   const pending = () => t.s.turnStart(CHAT, t.shown.map((m, index) => ({ ...m, index, swipe: null })), { follows: t.shown.at(-1)!.id }).state;
-  const check = async (accounts: string[], held: boolean, delivered = accounts.length > 0) => {
+  const check = async (accounts: string[], held: boolean, delivered = accounts.length > 0, independent = false) => {
     const warm = t.s.headState(CHAT).state;
     const wanted = { status: accounts.length ? "closed" : "open", accounts: [...accounts].sort() } as const;
     expect(await debt()).toEqual(wanted);
-    expect(mapLore(warm)).toEqual(held ? originalLore : []);
+    const tide = second && !accounts.includes("The tide was not mentioned.");
+    expect(mapLore(warm)).toEqual([...(held ? originalLore : []), ...(tide ? ["book:vale-book/e-8#1"] : [])]);
     const db = new Database(file);
     try {
       const common = { db, registry: registry(), worlds: () => world, areas: [CAST_STORE_AREA, STORY_STORE_AREA] };
@@ -454,9 +460,12 @@ async function replayTable() {
         const items = record.of(bram.id, "perception");
         expect(items.filter((p) => p.fields.landed).map((p) => p.fields.content).sort()).toEqual(delivered ? wanted.accounts : []);
         const table = items.find((p) => p.fields.table);
-        expect(table?.fields.content).toContain("The tide turns.");
+        expect(String(table?.fields.content).includes("The tide turns.")).toBe(!second || tide);
+        if (second) expect(table?.fields.content).toContain("Bram alone wants the boat.");
         expect(String(table?.fields.content).includes("map burns")).toBe(!delivered);
-        expect(record.of(bram.id, "knowledge")).toHaveLength(delivered ? 0 : 1);
+        expect(record.of(bram.id, "knowledge").map((k) => k.fields.secret).sort()).toEqual([
+          ...(!delivered || independent ? [cipher] : []), ...(tide ? ["wi:vale-book:e-8:0"] : []),
+        ]);
       }
     } finally {
       db.close();
@@ -687,7 +696,7 @@ describe("Keeper corrections on the actual take", () => {
   });
 
   for (const independent of [false, true]) {
-    test(`a pre-citation table grant retains its original withdrawal rule with ${independent ? "a later learn" : "no other cause"}`, async () => {
+    test(`a pre-citation table proof cannot identify the last effective grant with ${independent ? "a later learn" : "no other evidence"}`, async () => {
       const { t, turn, bram, land, held } = await keeperTable({ seed: true });
       const learned = t.s.changes(turn.id).find((c) => c.op === "minds.learn")!;
       const proof = hashJson((learned.value as JsonObject).data);
@@ -700,7 +709,135 @@ describe("Keeper corrections on the actual take", () => {
         { op: learned.op, lane: "engine", value: learned.value, by: "archivist" },
       ]));
       expect((await land([cut])).error).toBeUndefined();
-      expect(held()).toEqual(independent ? originalLore : []);
+      expect(held()).toEqual(originalLore);
+    });
+  }
+
+  for (const jobs of [false, true]) for (const text of ["Changed.", "Revised."]) {
+    test(`unseen ${jobs ? "job" : "swipe"} writers compose one replacement (${text}) and one addition per witness`, async () => {
+      const { t, aside, deliver, check, seen } = await replayTable();
+      const addition = { window: aside, text: "A kettle boiled." };
+      const first = await t.play();
+      expect((await deliver(first.id, [{ line: "a", text: "Changed." }, addition], jobs ? "first" : undefined)).error).toBeUndefined();
+      const alt = await t.tie(await t.swipe(), "Another middle.");
+      if (jobs) await t.showSwipe(first);
+      const last = await t.play();
+      expect((await deliver(last.id, [{ line: "a", text }, addition], jobs ? "last" : undefined)).error).toBeUndefined();
+      if (jobs) {
+        await check([text, addition.text], true, false);
+        await t.writes.run(() => { t.s.endJob("last"); t.s.endJob("first"); });
+      }
+      for (const middle of [first, alt, first]) {
+        await t.showSwipe(middle);
+        const next = await t.play();
+        await check([text, addition.text], false);
+        const view = await seen("Bram", next.id);
+        for (const words of [text, addition.text]) expect(view.split(words)).toHaveLength(2);
+        expect(view).not.toMatch(/map burns|_replaces|_cursors|_cuts/);
+        expect(await seen("Wren", next.id)).not.toMatch(/map burns|tide turns|kettle|Changed|Revised/);
+      }
+    });
+  }
+
+  for (const visible of [false, true]) {
+    test(`a disjoint cut ${visible ? "seen" : "not seen"} by the later writer stands only with its own swipe`, async () => {
+      const { t, deliver, check, seen } = await replayTable(true);
+      const deletion = { line: "b", text: "The tide was not mentioned." };
+      const middle = await t.play();
+      expect((await deliver(middle.id, [deletion])).error).toBeUndefined();
+      const alt = await t.tie(await t.swipe(), "Another crossing.");
+      if (visible) await t.showSwipe(middle);
+      const last = await t.play();
+      expect((await deliver(last.id, [cut])).error).toBeUndefined();
+      for (const picked of [alt, middle, alt]) {
+        await t.showSwipe(picked);
+        // A named turn keeps the path it was made on. Read the next model on the newly selected path.
+        const next = await t.play();
+        await check(picked === alt ? [cut.text] : [cut.text, deletion.text], false);
+        const view = await seen("Bram", next.id);
+        expect(view.includes("The tide turns.")).toBe(picked === alt);
+        expect(view).toContain("Bram alone wants the boat.");
+        expect(view).not.toContain("The map burns.");
+      }
+    });
+  }
+
+  for (const job of [undefined, "land"]) for (const visible of [false, true]) {
+    test(`a separate perception without another learn survives ${job ?? "ordinary"} withdrawal written ${visible ? "with" : "without"} it`, async () => {
+      const { t, bram, deliver, check } = await replayTable();
+      const neutral = await t.play();
+      const other = await t.swipe();
+      const [source] = await t.write(other, [{ character: bram.id, part: "perception", item: null, value: { content: "An archivist visited the island." } }]);
+      await t.write(other, [{ character: bram.id, part: "knowledge", item: null, value: { secret: cipher, from: source!.item } }]);
+      await t.tie(other, "The archivist spoke elsewhere.");
+      if (!visible) await t.showSwipe(neutral);
+      const writer = await t.play();
+      expect((await deliver(writer.id, [cut], job)).error).toBeUndefined();
+      if (job) {
+        await t.writes.run(() => t.s.endJob(job));
+        await t.play();
+      }
+      for (const picked of [neutral, other, neutral, other]) {
+        await t.showSwipe(picked);
+        await check([cut.text], picked === other, true, picked === other);
+      }
+    });
+  }
+
+  for (const action of ["learn", "forget", "grant"]) {
+    test(`undo of ${action} restores the prior holding and its cause, not a new grant`, async () => {
+      const { t, turn, learn, deliver, check } = await replayTable();
+      const writer = await t.play();
+      const change = action === "grant" ? t.s.changes(turn.id).find((c) => c.op === "minds.learn")!
+        : action === "learn" ? (await learn(writer.id)).changes[0]!
+        : (await t.writes.run(() => t.s.addChanges(writer.id, [{
+          op: "minds.forget", value: { type: "minds.forget", data: { who: ["bram"], fact: cipher } }, lane: "engine",
+        }]))).changes[0]!;
+      const undone = await t.writes.run(() => t.s.undo(change.id));
+      expect(undone.left).toEqual([]);
+      expect(undone.changes.map((c) => c.op)).toContain("engine.put");
+      expect(JSON.stringify(undone)).not.toContain("_rpe");
+      await check([], action !== "grant");
+      expect((await deliver((await t.play()).id, [cut])).error).toBeUndefined();
+      await check([cut.text], false);
+    });
+  }
+
+  for (const first of ["tick", "learn"]) {
+    test(`${first} and a masked withdrawal in the same unit agree on warm and reopened folds`, async () => {
+      const { t, turn, learn, check } = await replayTable();
+      const writer = await t.play();
+      const learned = t.s.changes(turn.id).find((c) => c.op === "minds.learn")!;
+      if (first === "tick") await learn(writer.id);
+      const group = "paired";
+      const unit = await t.writes.run(() => t.s.addChanges(writer.id, [
+        ...(first === "tick" ? engine({ ...tick(1), group }) : [{ op: learned.op, lane: "engine" as const, value: { ...learned.value as JsonObject, group } }]),
+        { op: "minds.forget", value: { type: "minds.forget", group, data: { who: ["bram"], fact: cipher } }, lane: "engine",
+          cite: { _rpeWithdraw: (learned.cite as JsonObject)._rpeTableGrant! } },
+      ]));
+      expect(unit.changes.map((c) => c.applied)).toEqual([true, true]);
+      await check([], true);
+    });
+  }
+
+  for (const empty of [false, true]) {
+    test(`real review and the next World State show ${empty ? "no unwitnessed observation" : "the witnessed edit without evidence"}`, async () => {
+      const { t, turn, files, log, release } = await keeperTable({ empty });
+      await release();
+      const approvals = new Approvals({ db: t.db, writes: t.writes, files, log, now: () => 50 });
+      const ops = reviewOps({ store: t.store, approvals, writes: t.writes } as Turns);
+      const card = await ops.card(USER, CHAT, turn.id);
+      const next = await t.play();
+      const changed = worldState(t.s, { chat: CHAT, turn: next.id, layout: SHIPPED_LAYOUT, charsPerToken: 4 }).sections.changed!;
+      const surfaces = JSON.stringify([card, changed, t.s.reviewCard(turn.id)]);
+      expect(surfaces).not.toMatch(/cast\.observe|_introduced|_lines|_cursors|_setup|_rpe|_cuts/);
+      if (empty) {
+        expect(card.lanes).toEqual([]);
+        expect(changed.some((line) => line.kind === "changed" && line.fields.lane === "story")).toBe(false);
+      } else {
+        expect(JSON.stringify(card)).toContain("The map burns.");
+        expect(JSON.stringify(changed)).toContain("cast.write");
+      }
     });
   }
 
@@ -995,6 +1132,20 @@ describe("Keeper corrections on the actual take", () => {
     await land([cut]);
     expect(t.record(turn).of(bram.id, "perception").map((p) => p.fields.content)).toEqual(["A signed receipt."]);
     expect(closes).toEqual([]);
+  });
+
+  test("a later revision can restore a witnessed secret without restoring the original words", async () => {
+    const { t, deliver, check } = await replayTable();
+    const first = await t.play();
+    await deliver(first.id, [cut]);
+    const alt = await t.tie(await t.swipe(), "The map is still there.");
+    const text = `A sailor keeps the map. [${cipher}]`;
+    const writer = await t.play();
+    expect((await deliver(writer.id, [{ line: "a", text }])).error).toBeUndefined();
+    for (const picked of [first, alt, first]) {
+      await t.showSwipe(picked);
+      await check([text], true, true, true);
+    }
   });
 
   test("a corrected line can remain the last cause after its companion is cut", async () => {

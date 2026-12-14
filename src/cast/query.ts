@@ -12,6 +12,7 @@ import { oneOf, QUESTION, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { nearestOf } from "../iface/reading";
 import { textOf } from "../iface/texts";
 import { isRecord } from "../shared/json";
+import { castFields } from "../shared/cast-projection";
 import { IMPORTED_KIND } from "./carried";
 import { askOf, knownOf, minds, secretsShown, whoKnows } from "./knowledge";
 import { baseView, type CastCall, type CastReading, CAST_START_DEFAULTS, type CastToolSpec, growthOver, itemView, nearOf, readingOrOffThread, sourceView, whoView } from "./kit";
@@ -248,7 +249,7 @@ function multiPartCap(rowPart: RowPart): number {
 
 /** Whether every one of `words` is in what an entry says, case ignored. */
 function says(item: CastItem, words: readonly string[]): boolean {
-  const text = Object.values(item.fields)
+  const text = Object.values(castFields(item.part, item.fields))
     .flatMap((v) => (typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []))
     .join("\n")
     .toLowerCase();
