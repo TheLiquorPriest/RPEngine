@@ -90,6 +90,8 @@ export interface JobChange extends StoredChange {
   turn: string;
   /** The number on the path of the turn that started the job. */
   from: number;
+  /** Only a marked write can depend on a reply missing where the job lands. */
+  away?: Away;
 }
 
 /** His own change (plan §6.3 l.632): of no turn, kept with its chat and the moment it took effect (a job of his: when the job ended). */
@@ -353,11 +355,21 @@ interface Verdict {
   advice: Report[];
 }
 
+/** Private dependency of a correction on an earlier reply. Ordinary source citations are descriptive only. */
+export function correctionTarget(cite: JsonValue | undefined): string | undefined {
+  return isRecord(cite) && typeof cite._rpeLandedTarget === "string" && cite._rpeLandedTarget !== "" && Object.keys(cite).length === 1
+    ? cite._rpeLandedTarget : undefined;
+}
+
 /**
  * Whether an event may apply to this state, by today's validator (its type's own check and every pack's guard). A code of a rule of
  * the world is advice (`ruling`): the event applies, and the code is kept as its report, with what the event's own adviser says of it.
  */
 function checkOne(env: FoldEnv, world: WorldState, ev: LedgerEvent, item: Item): Verdict {
+  if (item.away !== undefined) {
+    const target = correctionTarget(item.cite);
+    if (target !== undefined && item.away.turns.includes(target)) return { refused: { code: "another_swipe" }, advice: [] };
+  }
   try {
     const ctx = contextOf(env, world);
     if (!ctx) return { refused: noWorld(world.revision), advice: [] };
@@ -843,7 +855,7 @@ function applyJobs(env: FoldEnv, state: StoreState, jobs: readonly JobChange[]):
     const fault = faulted.get(c.id);
     if (fault) out[k] = { applied: false, reports: [fault] };
     else if (at !== undefined) out[k] = { applied: false, reports: [{ code: "later_value", values: { turn: at } }] };
-    else go.push({ k, item: { op: c.op, value: c.value, turn: c.turn, n: c.from, by: c.by, cite: c.cite ?? null, change: c.id, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, reality: c.reality ?? null } });
+    else go.push({ k, item: { op: c.op, value: c.value, turn: c.turn, n: c.from, by: c.by, cite: c.cite ?? null, change: c.id, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, reality: c.reality ?? null, ...(c.away === undefined ? {} : { away: c.away }) } });
   });
   applyChecked(env, state, go.map((g) => g.item), new Set()).forEach((o, i) => {
     const k = go[i]?.k;

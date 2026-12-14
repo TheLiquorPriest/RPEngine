@@ -31,7 +31,7 @@ import type { WorldDoc } from "../shared/world";
 import type { Registry } from "../engine/registry-impl";
 import { setWalkLimits, WALK_DEFAULTS, WALK_SETTINGS, walkLimits } from "../engine/scope";
 import type { WorldState } from "../engine/state";
-import { aboutOf, applyChecked, applyOwner, applyUnchecked, foldSteps, initialStoreState, laterWrite, type FoldEnv, type FoldStep, type Item, type JobChange, type Outcome, type OwnerChange, type StoredChange } from "./fold";
+import { aboutOf, applyChecked, applyOwner, applyUnchecked, correctionTarget, foldSteps, initialStoreState, laterWrite, type FoldEnv, type FoldStep, type Item, type JobChange, type Outcome, type OwnerChange, type StoredChange } from "./fold";
 import { normalizeSourceKind } from "../shared/moves";
 import { baseOf, draft } from "./working";
 import { Areas, type Away, type StoreArea } from "./areas";
@@ -3153,6 +3153,7 @@ export class UserStore {
     const own = this.db.query<ChangeDb, [string, string, string]>("SELECT * FROM change WHERE user = ? AND turn = ? AND job = ? AND applied = 1 ORDER BY ord").all(this.id, turnId, job).map(changeOf);
     if (own.length === 0) return at;
     const state = draft(at.state);
+    // Like stateAt, the writing job reads its original node, never a rebase of it on the displayed head.
     applyChecked(this.store.envOf(this.id), state, own.map((c): Item => ({ op: c.op, value: c.value, turn: turnId, n: turn.depth + 1, by: c.by, cite: c.cite, change: c.id, precision: c.precision, standing: c.standing, source: c.source, reality: c.reality })), new Set());
     return { ...at, state };
   }
@@ -4019,6 +4020,10 @@ export class UserStore {
       if (!started || i === undefined) continue;
       const before = path.slice(i + 1).find((p) => p.created > c.ended);
       const change: JobChange = { id: c.id, turn: c.turn, from: started.depth + 1, op: c.op, lane: c.lane as Lane, value: JSON.parse(c.value) as JsonValue, by: c.by, cite: c.cite === null ? null : (JSON.parse(c.cite) as JsonValue), applied: c.applied === 1, precision: c.precision as Precision | null, standing: c.standing as Standing | null, source: c.source as Source | null, reality: c.reality };
+      // The receiving step's own path can differ from the job's. Check the path being folded,
+      // including when there is no receiving step yet (pending work at the next turn's start).
+      const target = correctionTarget(change.cite);
+      if (target !== undefined && !index.has(target)) change.away = { turns: [target], messages: [] };
       if (before) placed.set(before.key, [...(placed.get(before.key) ?? []), change]);
       else pending.push(change);
     }

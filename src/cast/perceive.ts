@@ -309,10 +309,10 @@ async function readPlayWindow(call: CastCall, scope: Scope, rawName: string): Pr
   if (reader === undefined) return undefined;
   const clean = rawName.trim().replace(/^window:/, "");
   if (clean === "") return undefined;
-  const direct = await reader.read(scope, clean).catch(() => undefined);
+  const direct = await reader.read(scope, clean);
   if (direct !== undefined) return direct;
   if (!clean.startsWith("play/")) {
-    return await reader.read(scope, `play/${clean}`).catch(() => undefined);
+    return await reader.read(scope, `play/${clean}`);
   }
   return undefined;
 }
@@ -326,8 +326,8 @@ async function loadWindowTree(call: CastCall, scope: Scope, root: SharedWindowVi
     const nextName = queue.shift()!;
     if (visited.has(nextName)) continue;
     visited.add(nextName);
-    const child = await call.deps.windows?.read(scope, nextName).catch(() => undefined);
-    if (child === undefined) continue;
+    const child = await call.deps.windows?.read(scope, nextName);
+    if (child === undefined) throw new Error("Incomplete play window tree");
     out.push(child);
     for (const inner of child.inside) {
       if (!visited.has(inner)) queue.push(inner);
@@ -473,60 +473,113 @@ interface Audience {
   groupKeys: Set<string>;
 }
 
-/** Table cursors are per witness, per window. A roster read today is authoritative only on first play.
- * Keep the window even when the Keeper cut its last line; the replacement still belongs to that take. */
+/** A snapshot of a roster is evidence for the lines it heard, not for the next line appended. */
 function playEvidence(cast: CastReading, turn: string | null) {
-  const windows = new Map<string, { ids: Set<string>; groups: Set<string> }>();
+  const windows = new Map<string, Set<string>>();
   const witnessed = new Map<string, Set<string>>();
+  const groups = new Map<string, Set<string>>();
   const replacements = new Map<string, Map<string, CastItem>>();
   const tables: CastItem[] = [];
-  const witness = (source: string, id: string) => {
-    let ids = witnessed.get(source);
-    if (!ids) witnessed.set(source, ids = new Set());
-    ids.add(id);
+  const add = (map: Map<string, Set<string>>, key: string, id?: string) => {
+    let set = map.get(key);
+    if (!set) map.set(key, set = new Set());
+    if (id !== undefined) set.add(id);
   };
   for (const item of cast.record.items.values()) {
     if (item.part !== "perception" || perceivedTurn(item) !== turn) continue;
-    if (item.dropped && !(Array.isArray(item.fields._cuts) && item.fields._cuts.length)) continue;
-    const { _table, _lines, _cursors, _replaces } = item.fields;
-    if (typeof _table === "string") tables.push(item);
-    if (isRecord(_cursors)) {
-      for (const [name, cursor] of Object.entries(_cursors)) {
-        let members = windows.get(name);
-        if (!members) windows.set(name, members = { ids: new Set(), groups: new Set() });
-        members.ids.add(item.character);
-        if (isRecord(cursor) && Array.isArray(cursor.groups)) {
-          for (const group of cursor.groups) if (typeof group === "string") members.groups.add(group);
+    const { _table, _lines, _cursors, _replaces, _addition, _cuts, _setup } = item.fields;
+    if (typeof _table === "string") {
+      if (!item.dropped || (Array.isArray(_cuts) && _cuts.length)) tables.push(item);
+      // A previous take isn't new speech just because the current account no longer contains it.
+      for (const row of item.rows) {
+        const { _unheard } = row.value;
+        if (Array.isArray(_unheard)) for (const key of _unheard) if (typeof key === "string") add(witnessed, key);
+        if (Array.isArray(row.value._lines)) for (const line of row.value._lines) {
+          if (isRecord(line) && typeof line.source === "string") add(witnessed, line.source);
         }
       }
     }
-    if (typeof _replaces === "string") {
-      witness(_replaces, item.character);
-      let byWitness = replacements.get(_replaces);
-      if (!byWitness) replacements.set(_replaces, byWitness = new Map());
+    if (isRecord(_cursors)) {
+      for (const [name, cursor] of Object.entries(_cursors)) {
+        add(windows, name, item.character);
+        if (isRecord(cursor) && Array.isArray(cursor.groups)) {
+          for (const group of cursor.groups) if (typeof group === "string") add(groups, name, group);
+        }
+      }
+    }
+    const key = _replaces ?? _addition;
+    if (typeof key === "string") {
+      let byWitness = replacements.get(key);
+      if (!byWitness) replacements.set(key, byWitness = new Map());
       byWitness.set(item.character, item);
+      if (typeof _replaces === "string") add(witnessed, key, item.character);
     }
-    if (Array.isArray(_lines)) {
-      for (const line of _lines) if (isRecord(line) && typeof line.source === "string") witness(line.source, item.character);
+    if (Array.isArray(_lines) && !item.dropped) {
+      for (const line of _lines) if (isRecord(line) && typeof line.source === "string") add(witnessed, line.source, item.character);
     }
+    if (Array.isArray(_setup)) for (const source of _setup) if (typeof source === "string") add(witnessed, source, item.character);
   }
   let characters: Character[] | undefined;
   function audience(win: SharedWindowView, source?: string): Audience {
-    const prior = windows.get(win.name);
-    const ids = (source === undefined ? undefined : witnessed.get(source)) ?? prior?.ids;
+    const last = win.conversation.at(-1);
+    const key = source ?? (last && lineSource(win, last));
+    const ids = key === undefined ? windows.get(win.name) : witnessed.get(key);
     if (!ids) return windowPlayedMembers(cast, win);
     characters ??= charactersOf(cast.store.db, cast.user.id, cast.chats);
-    return { people: characters.filter((c) => ids.has(c.id)), groupKeys: prior?.groups ?? new Set() };
+    const groupKeys = new Set<string>();
+    if (key === undefined) return { people: characters.filter((c) => ids.has(c.id)), groupKeys: groups.get(win.name) ?? groupKeys };
+    for (const item of tables) {
+      if (!ids.has(item.character) || !isRecord(item.fields._cursors)) continue;
+      const cursor = item.fields._cursors[win.name];
+      if (!isRecord(cursor) || !Array.isArray(cursor.groups)) continue;
+      if (!(Array.isArray(item.fields._lines) && item.fields._lines.some((l) => isRecord(l) && l.source === key)) &&
+          !(Array.isArray(item.fields._cuts) && item.fields._cuts.includes(key))) continue;
+      for (const group of cursor.groups) if (typeof group === "string") groupKeys.add(group);
+    }
+    return { people: characters.filter((c) => ids.has(c.id)), groupKeys };
   }
-  return { tables, replacements, audience };
+  return { tables, replacements, audience, witnessed, windows };
+}
+
+function setupSource(win: SharedWindowView, part: SharedWindowView["parts"][number]): string {
+  return hashParts("setup", win.name, part.name, hashJson(part.versions.at(-1)));
+}
+
+/** The writer's own state is the path it was played on, not an alternative now showing at the same reply. */
+function activeWriter(cast: CastReading, turn: string | null): boolean {
+  if (turn === null) return true;
+  const row = cast.user.turn(turn);
+  if (!row || row.status === "dropped") return false;
+  const at = cast.record.at.replyOf(turn);
+  if (at === null) return row.status === "open" && (row.parent === null || cast.record.at.replyOf(row.parent) !== null);
+  return cast.user.path(cast.record.at.chat)[at]?.node === row.node;
+}
+
+/** Fence the cast read, the asynchronously obtained windows, and the later ledger writes. */
+function playRevision(call: CastCall) {
+  const { user, chat } = call.scope;
+  const store = call.deps.store.user(user);
+  const initial = store.chat(chat) === null ? null : store.stateKey(chat, null);
+  return () => store.stateKey(chat, null) === initial;
+}
+
+function ledgerCheck(current: () => boolean) {
+  return () => {
+    if (!current()) throw new Error("Play changed during delivery");
+  };
 }
 
 /** Uncarried lines from a previous turn are neither speech nor proof of an audience. */
 function windowAt(win: SharedWindowView, turn: string | null): SharedWindowView | undefined {
-  const belongs = (line: WindowConversationLine) => line.turn === "" || line.turn === turn;
-  if (win.conversation.every(belongs)) return win;
+  const belongs = (entry: { turn: string }) => entry.turn === "" || entry.turn === turn;
+  const current = (part: SharedWindowView["parts"][number]) => {
+    const last = part.versions.at(-1);
+    return last !== undefined && belongs(last);
+  };
+  if (win.conversation.every(belongs) && win.parts.every(current)) return win;
   const conversation = win.conversation.filter(belongs);
-  return conversation.length ? { ...win, conversation } : undefined;
+  const parts = win.parts.filter(current);
+  return conversation.length || parts.length ? { ...win, conversation, parts } : undefined;
 }
 
 /** A table may corroborate an existing holding without owning it. Only retract its own
@@ -542,7 +595,20 @@ function tableForgets(cast: CastReading, tables: readonly CastItem[], ctx: Secre
     if (!current) return false;
     const { since, ...fields } = current;
     const proof = hashJson({ who: [holder.id], fact, ...fields, ...since });
-    return tables.some((p) => p.character === person.id && isRecord(p.fields._introduced) && p.fields._introduced[fact] === proof);
+    return tables.some((p) => {
+      if (p.character !== person.id || !isRecord(p.fields._introduced)) return false;
+      const grant = p.fields._introduced[fact];
+      if (!isRecord(grant) || grant.proof !== proof || typeof grant.change !== "number") return false;
+      // Equal payloads (even the same clock) can be independent learnings. Require the
+      // actual grant, with no later applied learning of this fact by this holder.
+      const row = cast.store.db.query<{ id: number }, [string, number, string, string, string, string]>(
+        `SELECT c.id FROM change c WHERE c.user = ?1 AND c.id >= ?2 AND c.applied = 1 AND c.op = 'minds.learn'
+         AND (c.turn IN (SELECT value FROM json_each(?3)) OR c.chat IN (SELECT value FROM json_each(?4)))
+         AND json_extract(c.value, '$.data.fact') = ?5 AND ?6 IN (SELECT value FROM json_each(c.value, '$.data.who'))
+         ORDER BY c.id DESC LIMIT 1`,
+      ).get(cast.user.id, grant.change, JSON.stringify(cast.record.at.turns), JSON.stringify(cast.chats), fact, holder.id);
+      return row?.id === grant.change;
+    });
   });
 }
 
@@ -554,13 +620,15 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   if (rawTable === "") return reply.line("unreadable", { field: "table", value: JSON.stringify(args.table) }).fail();
   const playedToRaw = typeof args.played_to === "string" && args.played_to.trim() !== "" ? args.played_to.trim() : null;
 
-  const revision = call.deps.store.markOf(call.scope.user, call.scope.chat);
+  const current = playRevision(call);
   const cast = await readingOrOffThread(call, reply);
   if (cast === null) return reply;
   const turn = player ? null : (call.scope.turn ?? null);
+  if (!current() || !activeWriter(cast, turn)) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
   const targetTurn = turn ?? cast.record.at.turns.at(-1) ?? null;
 
-  const rootWin = await readPlayWindow(call, call.scope, rawTable);
+  const root = await readPlayWindow(call, call.scope, rawTable);
+  const rootWin = root && windowAt(root, targetTurn);
   if (rootWin === undefined) {
     const known = (await call.deps.windows?.playWindows?.(call.scope).catch(() => [])) ?? [];
     const near = nearIds(rawTable.replace(/^window:/, ""), known, nearOf(call));
@@ -571,8 +639,19 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   const evidence = playEvidence(cast, targetTurn);
   const membersByWindow = new Map<string, Audience>();
   const allPeopleById = new Map<string, Character>();
+  const unheard: string[] = [];
   for (const win of tree) {
-    const members = evidence.audience(win);
+    const members = windowPlayedMembers(cast, win);
+    if (!members.people.length) {
+      for (const line of win.conversation) {
+        const source = lineSource(win, line);
+        if (!evidence.witnessed.has(source)) unheard.push(source);
+      }
+      for (const part of win.parts) {
+        const source = setupSource(win, part);
+        if (!evidence.witnessed.has(source)) unheard.push(source);
+      }
+    }
     membersByWindow.set(win.name, members);
     for (const person of members.people) {
       if (!allPeopleById.has(person.id)) allPeopleById.set(person.id, person);
@@ -654,6 +733,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
     const collected: { win: SharedWindowView; isAside: boolean; line: WindowConversationLine; winOrder: number; idx: number }[] = [];
     const asideSet = new Set<string>();
     const setupBlocks: string[] = [];
+    const setup: string[] = [];
 
     for (let wi = 0; wi < myWindows.length; wi++) {
       const win = myWindows[wi]!;
@@ -674,10 +754,20 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
         lines = [...win.conversation];
       }
 
+      lines = lines.filter((line) => {
+        const heard = evidence.witnessed.get(lineSource(win, line));
+        return heard === undefined || (isRetake && heard.has(person.id));
+      });
       if (!isIncremental) {
         for (const part of win.parts) {
+          const source = setupSource(win, part);
+          const heard = evidence.witnessed.get(source);
+          if (heard && !(isRetake && heard.has(person.id))) continue;
           const txt = part.versions.at(-1)?.text.trim() ?? "";
-          if (txt !== "") setupBlocks.push(isAside ? `[${windowLeaf(win.name)}] ${txt}` : txt);
+          if (txt !== "") {
+            setup.push(source);
+            setupBlocks.push(isAside ? `[${windowLeaf(win.name)}] ${txt}` : txt);
+          }
         }
       }
 
@@ -715,7 +805,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
       const holdings = "id" in holder ? readKnowledge(world.ctx.state).holdings[holder.id] : undefined;
       for (const s of held) {
         if (holdings?.[s.fact]) s.events = [];
-        else if (s.events[0] && "data" in s.events[0]) introduced[s.fact] = hashJson(s.events[0].data);
+        else if (s.events[0] && "data" in s.events[0]) introduced[s.fact] = { proof: hashJson(s.events[0].data) };
       }
     }
     const holds = new Set(held.map((s) => s.fact));
@@ -728,7 +818,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
     const forgets = struckItems.length > 0 ? forgetsOf(world.ctx, 1, "table", person, tableForgets(cast, evidence.tables, world.ctx, person, struckItems), []) : [];
     for (const priorItem of isRetake ? prior : []) {
       const proof = priorItem.fields._introduced;
-      if (isRecord(proof)) for (const fact of keptSecrets) if (typeof proof[fact] === "string") introduced[fact] ??= proof[fact];
+      if (isRecord(proof)) for (const fact of keptSecrets) if (isRecord(proof[fact])) introduced[fact] ??= proof[fact];
     }
 
     const row: JsonObject = {
@@ -744,6 +834,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
       _version: partVersion,
       _cursors: snapshotCursors(myWindows, membersByWindow),
       _lines: sources,
+      _setup: setup,
       ...(isRetake ? { _cuts: [] } : {}),
     };
 
@@ -769,8 +860,33 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   const playedToMinutes = playedToRaw !== null && world.ctx !== null ? storyTimeOf(world.ctx, playedToRaw) : null;
 
   const written = await call.deps.writes.run(() => {
-    if (cast.store.markOf(user, call.scope.chat) !== revision) return null;
+    if (!current()) return null;
     const out: { character: string; perception: string; knowledge: string[] }[] = [];
+    // Remember empty audiences as fingerprints, never their words or the private window name.
+    if (unheard.length) {
+      const prior = evidence.tables.find((item) => item.fields._table === rootWin.name);
+      if (plans.length) plans[0]!.value._unheard = unheard;
+      else if (prior) writeCast(cast.store, writer, [{ character: prior.character, part: "perception", item: prior.id, value: { _unheard: unheard } }]);
+    }
+    const by = player ? "player" : call.agent.id;
+    const changes = holdingChanges(world.facts, CAST_LANE, by, job).map((c) => ({ ...c, ...LORE_STAMP }));
+    const grants = new Map<number, JsonObject>();
+    for (const p of plans) {
+      for (const s of p.secrets) {
+        const grant = isRecord(p.value._introduced) ? p.value._introduced[s.fact] : undefined;
+        if (s.events.length && isRecord(grant)) grants.set(changes.length, grant);
+        changes.push(...holdingChanges(s.events, CAST_LANE, by, job));
+      }
+      changes.push(...holdingChanges(p.forgets.flatMap((f) => f.events), CAST_LANE, by, job));
+    }
+    if (changes.length > 0) {
+      const u = cast.user;
+      const recorded = u.record(u.writeTarget({ chat: call.scope.chat, turn, job }), player ? changes.map((c) => ({ ...c, source: "player" as const })) : changes);
+      for (const [index, grant] of grants) {
+        const change = recorded.changes[index];
+        if (change?.applied) grant.change = change.id;
+      }
+    }
     for (const p of plans) {
       const [row] = writeCast(call.deps.store, writer, [{ character: p.character.id, part: "perception", item: p.replaceItem, value: p.value }]);
       const perception = row?.item ?? "";
@@ -792,15 +908,6 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
         value: { played_to: playedToRaw, ...(playedToMinutes !== null ? { played_to_at: playedToMinutes } : {}) },
       }));
       if (awayWrites.length > 0) writeCast(call.deps.store, writer, awayWrites);
-    }
-    const by = player ? "player" : call.agent.id;
-    const changes = [
-      ...holdingChanges(world.facts, CAST_LANE, by, job).map((c) => ({ ...c, ...LORE_STAMP })),
-      ...plans.flatMap((p) => holdingChanges([...p.secrets.flatMap((s) => s.events), ...p.forgets.flatMap((f) => f.events)], CAST_LANE, by, job)),
-    ].map((c) => (player ? { ...c, source: "player" as const } : c));
-    if (changes.length > 0) {
-      const u = call.deps.store.user(user);
-      u.record(u.writeTarget({ chat: call.scope.chat, turn, job }), changes);
     }
     return out;
   }, call.tool);
@@ -936,10 +1043,11 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
   const rawList = args.landed;
   if (!Array.isArray(rawList)) return reply.line("unreadable", { field: "landed", value: JSON.stringify(rawList) }).fail();
 
-  const revision = call.deps.store.markOf(call.scope.user, call.scope.chat);
+  const current = playRevision(call);
   const cast = await readingOrOffThread(call, reply);
   if (cast === null) return reply;
   const turn = player ? null : (call.scope.turn ?? null);
+  if (!current() || !activeWriter(cast, turn)) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
   const explicitTurn = typeof args.turn === "string" && args.turn.trim() !== "" ? args.turn.trim() : null;
   const targetTurn = explicitTurn ?? turn ?? cast.record.at.turns.at(-1) ?? null;
   const path = cast.record.at;
@@ -963,8 +1071,9 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
     if (confirmWin !== null) {
       const win = await readPlayWindow(call, searchScope, confirmWin);
       if (win !== undefined) {
-        if (!windowAt(win, targetTurn)) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
-        const { people, groupKeys } = evidence.audience(win);
+        const active = windowAt(win, targetTurn);
+        if (!active) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
+        const { people, groupKeys } = evidence.audience(active);
         for (const p of people) reached.add(`character:${p.id}`);
         for (const g of groupKeys) reached.add(g);
       } else {
@@ -982,7 +1091,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
       }
     }
     const closingTurn = call.scope.turn ?? targetTurn;
-    if (cast.store.markOf(call.scope.user, call.scope.chat) !== revision) return reply.line("nothing_recorded", {}).fail();
+    if (!current()) return reply.line("nothing_recorded", {}).fail();
     if (reached.size > 0 && call.deps.ledger?.closeLanded !== undefined) {
       const run = call.run ?? call.callId;
       await call.deps.ledger.closeLanded(call.scope.user, call.scope.chat, [...reached], targetTurn, {
@@ -991,6 +1100,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
         agent: call.agent.id,
         turn: closingTurn,
         at: (call.deps.now ?? Date.now)(),
+        check: ledgerCheck(current),
       });
     }
     return reply.data({ landed: [] }).receipt({ landed: [] });
@@ -1009,11 +1119,16 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
     }
   };
   const knownNames = new Set(await call.deps.windows?.playWindows?.(searchScope));
-  if (rawList.some((op) => isRecord(op) && typeof op.line === "string")) {
+  const matching = rawList.some((op) => isRecord(op) && typeof op.line === "string");
+  if (matching) {
     for (const table of evidence.tables) knownNames.add(table.fields._table as string);
+    for (const name of evidence.windows.keys()) if (name.startsWith("play/")) knownNames.add(name);
   }
   for (const name of knownNames) {
-    await addTree(await readPlayWindow(call, searchScope, name));
+    if (loadedByName.has(name) || stale.has(name)) continue;
+    const root = await readPlayWindow(call, searchScope, name);
+    if (matching && !root) return reply.line("nothing_recorded", {}).fail();
+    await addTree(root);
   }
   for (const raw of rawList) {
     if (isRecord(raw) && typeof raw.window === "string" && raw.window.trim() !== "") {
@@ -1030,11 +1145,21 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
     groupKeys: Set<string>;
     text: string;
     windowLabel: string;
-    source?: string;
+    source: string;
+    addition?: true;
     lineRef?: string;
   }
 
   const planned: PlannedLanded[] = [];
+  // A repeated addition is identified within this reply, destination and witness. Count
+  // identical occurrences in the batch so two deliberate additions remain two accounts.
+  const additions = new Map<string, number>();
+  const additionKey = (destination: string, text: string) => {
+    const key = hashParts("landed-addition", targetTurn, destination, text);
+    const ordinal = additions.get(key) ?? 0;
+    additions.set(key, ordinal + 1);
+    return hashParts(key, ordinal);
+  };
   const replacements = new Map<string, string>();
   let fatalCount = 0;
   const skippedOps: JsonObject[] = [];
@@ -1114,7 +1239,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
           skippedOps.push({ n, told: false, window: win.name, reason: "nobody" });
           continue;
         }
-        planned.push({ n, recipients: people, groupKeys, text, windowLabel: win.name });
+        planned.push({ n, recipients: people, groupKeys, text, windowLabel: win.name, source: additionKey(win.name, text), addition: true });
       } else if (!cleanWin.startsWith("play/") && !stale.has(cleanWin) && !stale.has(`play/${cleanWin}`)) {
         // Solo person asked alone (or ensemble group asked alone).
         const stripped = cleanWin.replace(/^@/, "");
@@ -1144,7 +1269,8 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
           skippedOps.push({ n, told: false, window: cleanWin, reason: "no_window" });
           continue;
         }
-        planned.push({ n, recipients, groupKeys, text, windowLabel: label });
+        const destination = groupKeys.values().next().value ?? `character:${recipients[0]!.id}`;
+        planned.push({ n, recipients, groupKeys, text, windowLabel: label, source: additionKey(destination, text), addition: true });
       } else {
         fatalCount++;
         const near = nearIds(cleanWin, allWindowNames, nearOf(call));
@@ -1175,17 +1301,24 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
     ...(player ? { source: "player" as const } : {}),
   };
 
+  const stamp = turn !== null && turn !== targetTurn ? { cite: { _rpeLandedTarget: targetTurn } } : undefined;
   const corrections: CastWrite[] = [];
   const forgets: LedgerEvent[] = [];
   const witnesses = new Map<string, Character>();
+  // Player changes made outside a turn stand at the head, not in the writer's historical reading.
+  const head = turn !== null && path.replyOf(turn) !== null && evidence.replacements.size
+    ? await readingOrOffThread({ ...call, scope: { ...call.scope, turn: undefined } }, reply) : cast;
+  if (head === null) return reply;
   for (const p of planned) {
-    if (p.source === undefined) continue;
     for (const person of p.recipients) {
-      const prior: CastItem | undefined = evidence.replacements.get(p.source)?.get(person.id);
-      if (prior && prior.rows.findLast((r) => r.value.content !== undefined)?.value._replaces !== p.source) {
-        return reply.line("nothing_recorded", {}).fail();
+      const prior = evidence.replacements.get(p.source)?.get(person.id);
+      if (prior) {
+        const latest = head.record.items.get(prior.id) ?? prior;
+        const content = latest.rows.findLast((r) => r.value.content !== undefined);
+        if (latest.dropped || content?.value[p.addition ? "_addition" : "_replaces"] !== p.source ||
+            latest.fields.content !== prior.fields.content) return reply.line("nothing_recorded", {}).fail();
       }
-      witnesses.set(person.id, person);
+      if (!p.addition) witnesses.set(person.id, person);
     }
   }
   for (const [character, person] of witnesses) {
@@ -1225,18 +1358,22 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
   }
 
   const written = await call.deps.writes.run(() => {
-    if (cast.store.markOf(user, call.scope.chat) !== revision) return null;
-    if (corrections.length > 0) writeCast(call.deps.store, writer, corrections);
+    if (!current()) return null;
+    if (corrections.length > 0) {
+      if (stamp) for (const correction of corrections) correction.stamp = stamp;
+      writeCast(call.deps.store, writer, corrections);
+    }
     if (forgets.length > 0) {
-      const u = call.deps.store.user(user);
-      // A minds event has no cast `of` field: keep it on the reply that granted the holding.
-      u.record(u.writeTarget({ chat: call.scope.chat, turn: targetTurn, job }), holdingChanges(forgets, CAST_LANE, call.agent.id, job));
+      const u = cast.user;
+      const changes = holdingChanges(forgets, CAST_LANE, call.agent.id, job);
+      if (stamp) for (const change of changes) change.cite = stamp.cite;
+      u.record(u.writeTarget({ chat: call.scope.chat, turn, job }), changes);
     }
     const out: { n: number; rows: { character: Character; perception: string }[] }[] = [];
     for (const p of planned) {
       const rows: { character: Character; perception: string }[] = [];
       for (const person of p.recipients) {
-        const prior = p.source === undefined ? undefined : evidence.replacements.get(p.source)?.get(person.id);
+        const prior = evidence.replacements.get(p.source)?.get(person.id);
         if (prior?.fields.content === p.text) {
           rows.push({ character: person, perception: prior.id });
           continue;
@@ -1249,15 +1386,15 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
           landed: true,
           window: p.windowLabel,
           _cursors: { [p.windowLabel]: { groups: [...p.groupKeys] } },
-          ...(p.source !== undefined ? { _replaces: p.source } : {}),
+          ...(p.addition ? { _addition: p.source } : { _replaces: p.source }),
           ...(p.lineRef !== undefined ? { replaces_line: p.lineRef } : {}),
         };
-        const [row] = writeCast(call.deps.store, writer, [{ character: person.id, part: "perception", item: prior?.id ?? null, value }]);
+        const [row] = writeCast(call.deps.store, writer, [{ character: person.id, part: "perception", item: prior?.id ?? null, value, stamp }]);
         rows.push({ character: person, perception: row?.item ?? "" });
       }
       out.push({ n: p.n, rows });
     }
-    return out;
+    return { out, check: ledgerCheck(playRevision(call)) };
   }, call.tool);
 
   if (written === null) return reply.line("nothing_recorded", {}).fail();
@@ -1269,7 +1406,9 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
       reachedKeys.add(`character:${person.id}`);
       if (call.deps.ledger?.recordLanded !== undefined) {
         await call.deps.ledger.recordLanded(user, targetTurn, {
-          ...(p.source !== undefined ? { source: p.source } : {}),
+          source: p.source,
+          writer: turn ?? targetTurn,
+          check: written.check,
           who: `character:${person.id}`,
           characterId: person.id,
           what: p.text,
@@ -1288,6 +1427,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
       agent: call.agent.id,
       turn: closingTurn,
       at: now,
+      check: written.check,
     });
   }
 
@@ -1297,11 +1437,11 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
   const landedData: JsonObject[] = [...skippedOps];
   const receipt: JsonObject[] = [];
   for (const [i, p] of planned.entries()) {
-    const done = written[i]!;
+    const done = written.out[i]!;
     reply.line("landed_told", {
       n: p.n,
       who: textOf(p.recipients.map((c) => c.name)),
-      ...(p.source !== undefined ? { line: true } : {}),
+      ...(!p.addition ? { line: true } : {}),
       window: p.windowLabel,
     });
     const delivered = done.rows.map((r) => ({ who: whoView(r.character), id: r.perception }));

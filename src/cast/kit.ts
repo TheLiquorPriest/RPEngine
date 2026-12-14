@@ -345,8 +345,8 @@ export interface CastDeps {
   };
   /** Turn ledger hooks for `perceive` (`landed` closures and "What landed otherwise", `table` beat lookup, and `replaced_later`; task 4.72). */
   ledger?: {
-    recordLanded?(user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source?: string }): Promise<void> | void;
-    closeLanded?(user: string, chat: string, people: readonly string[], targetTurn: string | null, closer: { piece: string; run: string; agent: string; turn: string; at: number }): Promise<void> | void;
+    recordLanded?(user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source?: string; writer?: string; check?: () => void }): Promise<void> | void;
+    closeLanded?(user: string, chat: string, people: readonly string[], targetTurn: string | null, closer: { piece: string; run: string; agent: string; turn: string; at: number; check?: () => void }): Promise<void> | void;
     recordOverwrittenLater?(user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }): Promise<void> | void;
     tableBeat?(user: string, turn: string, table: string): string | null;
   };
