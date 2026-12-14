@@ -679,7 +679,14 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       (error: unknown) => app.log.warn("A job's question could not be told to its page.", { job, error: error instanceof Error ? error.message : String(error) }),
     );
   };
-  const approvals = new Approvals({ db: app.db, writes: app.writes, files, log: app.log, now: () => clock.now(), idle: async (scope, tool) => tool === "web_search" && !(await web.enabled(scope)), ownJob: (scope) => ownJobs.reaches(scope), jobAsked });
+  const approvals = new Approvals({
+    db: app.db, writes: app.writes, files, log: app.log, now: () => clock.now(),
+    idle: async (scope, tool) => tool === "web_search" && !(await web.enabled(scope)),
+    ownJob: (scope) => ownJobs.reaches(scope), jobAsked,
+    changed: (chat, turn) => {
+      if (turn === null) app.live.publish(chat, { kind: "state", data: {} });
+    },
+  });
   // Search by meaning (plan §9.4, §10.5): one vector per lore entry, chat message, state thing and story item in the index file, made on
   // his embedding connection through the model layer; with none set, nothing is embedded and every search is by words alone.
   const meaning = new MeaningIndex({ index: app.index, embed: (user, texts) => harness.models.embed(user, texts) });

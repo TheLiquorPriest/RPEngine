@@ -42,6 +42,43 @@ test("Assistant work keeps a failed helper beside an available result, live and 
   }
 }, 30_000);
 
+test("a failed agent_message to a kept helper does not replace its first result", async () => {
+  const bed = await openTurnBed({ answers: [], off: ["rules/unsourced"], global: "calls:\n  retries: 0\n" });
+  const held = bed.model.gate();
+  try {
+    await playsWorld(bed, inventedWorld());
+    bed.model.add(
+      { pieces: [{ call: "task", id: "survey", args: { pieces: [{ brief: "East dock", keep: true }] } }] },
+      { pieces: [{ text: "East dry." }] },
+      { pieces: [{ call: "tool_use", id: "again", args: { name: "agent_message", args: { agent: "assistant-2", message: "Now west." } } }] },
+      { pieces: [{ hold: held }], end: { error: "400: No chart." } },
+      { pieces: [{ text: "One report." }] },
+    );
+    const { talk } = (await bed.page<TalkReply>("POST", "/api/v1/talks", { chat: CHAT, message: "Check both docks." })).body;
+    const read = async () => (await bed.page<TalkWork>("GET", `/api/v1/talks/${talk.id}/work`)).body;
+    const live = await bed.until("the second stint", async () => {
+      const work = await read();
+      return work.agents.some((a) => a.parent?.call === "again" && a.model !== null) ? work : null;
+    });
+    const first = live.agents.find((a) => a.parent?.call === "survey")!;
+    expect(first).toMatchObject({ status: "done", result: "East dry." });
+    expect(live.agents.find((a) => a.parent?.call === "again")).toMatchObject({ id: first.id, status: null, result: null });
+    held.open();
+    const late = await bed.until("the parent reply", async () => {
+      const work = await read();
+      return work.ended ? work : null;
+    });
+    const stints = late.agents.filter((a) => a.id === first.id);
+    expect(stints).toHaveLength(2);
+    expect(stints[0]).toEqual(first);
+    expect(stints[1]).toMatchObject({ status: "failed", result: null });
+    expect(stints[1]!.stint).not.toBe(first.stint);
+  } finally {
+    held.open();
+    await bed.close();
+  }
+}, 30_000);
+
 test("the Assistant's waiting question has the stored approval id, including when opened late", async () => {
   const bed = await openTurnBed({ answers: [], off: ["rules/unsourced"], global: "permissions:\n  engine: confirm\n" });
   try {
@@ -53,13 +90,110 @@ test("the Assistant's waiting question has the stored approval id, including whe
     const opened = await bed.page<TalkReply>("POST", "/api/v1/talks", { chat: CHAT, message: "Advance a quarter of an hour." });
     const path = `/api/v1/talks/${opened.body.talk.id}/work`;
     const row = await bed.until("the engine question", () => bed.turns.approvals.waitingIn(USER, CHAT)[0]);
-    const live = await bed.page<TalkWork>("GET", path);
-    expect(live.body.asks).toMatchObject([{ approval: row.id, callId: row.call, tool: row.tool, lane: "engine", answer: null }]);
+    const live = await bed.until("the stored presentation", async () => {
+      const read = await bed.page<TalkWork>("GET", path);
+      return read.body.asks.length ? read : null;
+    });
+    expect(live.body.asks).toMatchObject([{ question: row.id, approval: row.id, callId: row.call, tool: row.tool, lane: "engine", answer: null }]);
+    const first = live.body.asks[0]!;
+    await bed.restart();
+    await bed.page("POST", `/api/v1/talks/${opened.body.talk.id}/messages`, { message: "Continue the watch." });
+    const restored = await bed.until("the restored question", async () => {
+      const read = (await bed.page<TalkWork>("GET", path)).body;
+      return read.run !== live.body.run && read.asks.some((a) => a.approval !== null) ? read : null;
+    });
+    expect(restored.asks).toEqual([first]);
     const answer = await bed.page("POST", `/api/v1/chats/${CHAT}/approvals/${encodeURIComponent(row.id)}/answer`, { go: false });
     expect(answer.body).toMatchObject({ state: "answered" });
     const late = await bed.until("the decision", async () => (await bed.page<TalkWork>("GET", path)).body.asks[0]?.answer);
     expect(late).toEqual({ go: false });
   } finally {
+    await bed.close();
+  }
+}, 30_000);
+
+test("two threads with the same call in one chat can only answer their own stored question", async () => {
+  const bed = await openTurnBed({ answers: [], off: ["rules/unsourced"], global: "permissions:\n  engine: confirm\n" });
+  try {
+    await playsWorld(bed, inventedWorld());
+    const open = async (minutes: number) => {
+      bed.model.add({ pieces: [{ call: "tool_use", id: "same", args: { name: "world_apply", args: { operations: [{ op: "pass_time", minutes, source: { from: "player" } }] } } }] });
+      const { talk } = (await bed.page<TalkReply>("POST", "/api/v1/talks", { chat: CHAT, message: `Advance by ${minutes} minutes.` })).body;
+      const read = async () => (await bed.page<TalkWork>("GET", `/api/v1/talks/${talk.id}/work`)).body;
+      const ask = await bed.until("thread's own presentation", async () => (await read()).asks[0]);
+      return { read, ask };
+    };
+    const first = await open(10);
+    const second = await open(20);
+    const rows = bed.turns.approvals.waitingIn(USER, CHAT);
+    expect(rows).toHaveLength(2);
+    expect(first.ask.callId).toBe(second.ask.callId);
+    expect(first.ask.agent).toBe(second.ask.agent);
+    expect(new Set([first.ask.approval, second.ask.approval])).toEqual(new Set(rows.map((r) => r.id)));
+    expect((await first.read()).asks).toEqual([first.ask]);
+    bed.model.add({ pieces: [{ text: "Declined." }] });
+    await bed.page("POST", `/api/v1/chats/${CHAT}/approvals/${encodeURIComponent(second.ask.approval!)}/answer`, { go: false });
+    await bed.until("the second answer", async () => (await second.read()).asks[0]?.answer);
+    expect((await first.read()).asks).toEqual([first.ask]);
+  } finally {
+    await bed.close();
+  }
+}, 30_000);
+
+test("a parked task retains completed and failed siblings and the parent's wait, but a new exchange does not", async () => {
+  const bed = await openTurnBed({ answers: [], off: ["rules/unsourced"], global: "calls:\n  retries: 0\n" });
+  const cut = bed.model.gate();
+  const wait = bed.model.gate();
+  try {
+    await playsWorld(bed, inventedWorld());
+    bed.model.add(
+      { pieces: [{ call: "task", id: "survey", args: { pieces: [{ brief: "East dock" }, { brief: "Quay" }, { brief: "West dock" }] } }] },
+      { pieces: [{ text: "East dry." }] },
+      { pieces: [], end: { error: "400: No chart." } },
+      { pieces: [{ hold: cut }, { text: "Cut off." }] },
+    );
+    const { talk } = (await bed.page<TalkReply>("POST", "/api/v1/talks", { chat: CHAT, message: "Check both docks." })).body;
+    const path = `/api/v1/talks/${talk.id}`;
+    const read = async () => (await bed.page<TalkWork>("GET", `${path}/work`)).body;
+    const live = await bed.until("one piece completed and another failed", async () => {
+      const work = await read();
+      return work.agents.some((a) => a.result === "East dry." && a.status === "done") && work.agents.some((a) => a.status === "failed") && bed.model.requests.length === 4 ? work : null;
+    });
+    const failed = live.agents.find((a) => a.status === "failed")!;
+    const interrupted = live.agents.find((a) => a.parent !== null && a.model !== null)!;
+    const tools = live.agents.find((a) => a.parent === null)!.tools;
+    expect(tools).toMatchObject([{ call: "survey", name: "task" }]);
+    await bed.restart();
+    bed.model.add({ pieces: [{ hold: wait }, { text: "West wet." }] }, { pieces: [{ text: "Survey complete." }] });
+    await bed.page("POST", `${path}/messages`, { message: "Finish the survey." });
+    const resumed = await bed.until("resumed piece", async () => {
+      const work = await read();
+      return bed.model.requests.length >= 5 && work.agents.some((a) => a.stint === interrupted.stint && a.model !== null) ? work : null;
+    });
+    expect(resumed.agents.filter((a) => a.status === "failed")).toEqual([failed]);
+    expect(resumed.agents.find((a) => a.stint === interrupted.stint)).toMatchObject({ status: null, failure: null });
+    expect(resumed.run).not.toBe(live.run);
+    expect(resumed.agents.filter((a) => a.result === "East dry.")).toHaveLength(1);
+    expect(resumed.agents.find((a) => a.parent === null)?.tools).toEqual(tools);
+    wait.open();
+    const late = await bed.until("the resumed thread idle", async () => {
+      const work = await read();
+      return work.ended ? work : null;
+    });
+    expect(late.agents.filter((a) => a.status === "failed")).toEqual([failed]);
+    expect(late.agents.find((a) => a.stint === interrupted.stint)).toMatchObject({ status: "done", result: "West wet.", failure: null });
+    expect(late.agents.filter((a) => a.parent !== null && a.status === "done").map((a) => a.result).sort()).toEqual(["East dry.", "West wet."]);
+    bed.model.add({ pieces: [{ text: "Unrelated." }] });
+    await bed.page("POST", `${path}/messages`, { message: "What colour is the lantern?" });
+    const fresh = await bed.until("a separate exchange", async () => {
+      const work = await read();
+      return work.ended && work.run !== late.run ? work : null;
+    });
+    expect(fresh.agents.filter((a) => a.parent !== null)).toEqual([]);
+    expect(JSON.stringify(fresh)).not.toContain("East dry.");
+  } finally {
+    cut.open();
+    wait.open();
     await bed.close();
   }
 }, 30_000);

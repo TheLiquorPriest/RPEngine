@@ -88,7 +88,8 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   const app = useApp();
   const { chat } = props;
   const [shown, setShown] = useState<AssistantShown>({ ...NOTHING, chat });
-  const now = useNow(shown.thread?.talk.run != null && !shown.thread.work.ended);
+  // Keep ticking during a wait, but sample the clock on each render: a new wait may have started after the last tick.
+  useNow(shown.thread?.talk.run != null && !shown.thread.work.ended);
   const desk = useRef<Desk | null>(null);
   const [inChat, setInChat] = useState(chat !== null);
   const at = props.at?.[0] ?? null;
@@ -254,7 +255,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
     <div ref={holder} class="rpe-talk-holder">
       <AssistantView
         shown={shown}
-        now={now}
+        now={app.timers.now()}
         starting={starting}
         draft={draft}
         inChat={inChat}

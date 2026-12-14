@@ -16,7 +16,7 @@ function operation(tool: string, args: unknown): string {
     const names = [args.from, args.until].flat().filter((s) => typeof s === "string" && s !== "");
     if (names.length > 0) return `listen: ${names.join(", ")}`;
   }
-  if (tool.startsWith("job_") && typeof args.job === "string") return `${tool}: ${args.job}`;
+  if ((tool.startsWith("job_") || tool === "owner_job_read") && typeof args.job === "string") return `${tool}: ${args.job}`;
   return tool;
 }
 
@@ -29,30 +29,41 @@ export function advanceWork(work: TalkWork, record: TraceRecord): TalkWork {
   if (event.kind === "resumed") return { ...next, ended: false };
   if (agent === undefined) return next;
   const id = agent.id;
-  const index = work.agents.findIndex((a) => a.id === id);
+  // A kept runner can be called again by agent_message. A parked runner, in contrast, keeps its original parent.
+  const parent = record.parent;
+  const index = work.agents.findLastIndex((a) => a.id === id && a.parent?.run === parent?.run && a.parent?.agent === parent?.agent && a.parent?.call === parent?.call);
   const before = work.agents[index];
   const item: TalkWorker = before === undefined
-    ? { id, name: agent.definition, parent: record.parent ?? null, status: null, model: null, tools: [], summary: null, result: null, failure: null }
+    ? { id, stint: `${run}:${seq}`, name: agent.definition, parent: parent ?? null, status: null, model: null, tools: [], summary: null, partial: null, result: null, failure: null }
     : { ...before };
   switch (event.kind) {
     case "agent_started":
+      // A restart can have recorded an interruption as a failure. Reopen only the runner that actually returned.
       item.status = null;
+      item.model = null;
+      item.failure = null;
       break;
     case "call_started":
       item.model = { name: event.model, since: at };
+      item.status = null;
+      item.summary = null;
+      item.result = null;
       break;
     case "call_failed":
       item.model = null;
-      item.failure = `Model call failed: ${event.failure}`;
+      if (event.failure !== "restarted") item.failure = `Model call failed: ${event.failure}`;
       break;
     case "call_ended":
       item.model = null;
       if (event.thinkingSummary?.trim()) item.summary = event.thinkingSummary;
-      if (event.error) item.failure = "Model call failed";
-      if (item.parent !== null && event.text && event.toolCalls.length === 0) item.result = event.text;
+      if (event.error !== undefined || event.stop === "error") item.failure = "Model call failed";
+      if (item.parent !== null && event.text && event.toolCalls.length === 0) {
+        if (event.stop === "stop" && !event.cutShort && event.error === undefined) item.result = event.text;
+        else item.partial = event.text;
+      }
       break;
     case "tool_started":
-      item.tools = [...item.tools, { call: event.callId, name: operation(event.tool, event.args), since: at }];
+      if (!item.tools.some((t) => t.call === event.callId)) item.tools = [...item.tools, { run, call: event.callId, name: operation(event.tool, event.args), since: at }];
       break;
     case "tool_ended":
       item.tools = item.tools.filter((t) => t.call !== event.callId);
@@ -60,14 +71,22 @@ export function advanceWork(work: TalkWork, record: TraceRecord): TalkWork {
       break;
     case "agent_ended":
       item.status = event.status;
-      item.tools = [];
+      if (event.status !== "done" && item.result !== null) {
+        item.partial = item.result;
+        item.result = null;
+      }
+      // An interrupted chief may still owe a task on restart. Only tool_ended settles that wait;
+      // while the runner is terminal the page does not display it as waiting.
+      if (event.status === "done") item.tools = [];
       item.model = null;
       break;
-    case "approval_asked":
-      next.asks = [...work.asks, { agent: id, callId: event.callId, lane: event.lane, tool: event.tool, since: at, approval: null, answer: null }];
+    case "approval_asked": {
+      if (event.question !== undefined && work.asks.some((a) => a.question === event.question)) return next;
+      next.asks = [...work.asks, { question: event.question ?? null, agent: id, callId: event.callId, lane: event.lane, tool: event.tool, since: at, approval: null, answer: null }];
       break;
+    }
     case "approval_answered":
-      next.asks = work.asks.map((a) => a.agent === id && a.callId === event.callId && a.lane === event.lane && a.answer === null ? { ...a, answer: { go: event.answer.go } } : a);
+      if (event.question !== undefined) next.asks = work.asks.map((a) => a.question === event.question && a.answer === null ? { ...a, approval: null, answer: { go: event.answer.go } } : a);
       break;
     default:
       return next;
