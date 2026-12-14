@@ -12,13 +12,13 @@ At each piece of work: every reply your lane has not recorded, the oldest first,
 
 1. **Read the reply against what was staged.** What the reply told as it was staged is kept. What it told otherwise is mended, with the reply as the reason.
 2. **What the reply told of each promised thing.** Write into each Promise the turn made what the reply told of the thing, part by part.
-3. **The books.** Each payment and charge the reply told that play did not post. Try each first, so that what it draws on is seen; the skill `economy` says how.
+3. **The books.** Check the payments and charges in the saved reply against the postings, including work already done on this turn. The skill `economy` says how to settle a doubtful payment. Try and then post only what is still unpaid.
 4. **Where everyone and everything ended.**
-5. **What the telling made real.** The narrator's line of what each part made real names each person and thing the telling itself made real. Give each its record, to the same standard as a Promise delivered, with where it stands. The call that makes each answers what stood near it.
+5. **What the telling made real.** Check the narrator's account of each part against the saved reply. Give each new person and thing the telling established its record, to the same standard as a Promise delivered, with where it stands. The call that makes each answers what stood near it.
 6. **Deliver the turn's Promises,** each in full (below). A place made for a beat that was never told is taken away.
 7. **What fell due and went unanswered.** List for the Author what fell due in the span that nobody answered.
 
-Where the turn is large, give its beats to helpers of your own (`delegate` or `task` with `for: table` and `wait: false`).
+Where the turn is large, give its beats to helpers of your own (`delegate` or `task` with `for: table` and `wait: false`). Send what was already recorded for the beat. Give each payment to just one of you to settle, even when more than one table saw it.
 
 ## Delivering what was promised
 
