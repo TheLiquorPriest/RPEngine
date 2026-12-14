@@ -294,6 +294,8 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
   const read = readQuery(fields, asked.search, at);
   if (!read.ok) return await refused(read.problem, read.why);
   const { cursor, ...query } = read.value;
+  // Use declaration order, not URL order. Neither page size nor position identifies a filtered list.
+  const scope = route.paged?.filtered ? `${at}\n${JSON.stringify(query, Object.keys(route.query))}` : at;
   if (route.paged !== undefined) {
     const sizes: PageSizes | undefined = await route.paged.sizes?.({ params: asked.params, user: asked.user });
     if (sizes !== undefined) {
@@ -302,7 +304,7 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
       query.limit = limit ?? sizes.default;
     }
     if (typeof cursor === "string") {
-      const after = placeOf(cursorKey, at, asked.params, cursor);
+      const after = placeOf(cursorKey, scope, asked.params, cursor);
       if (after === null) return await refused({ kind: "cursor", field: "cursor", value: cursor, choices: [] }, `This cursor is not one ${at} gave for this list: read the list again from its start, with no cursor.`);
       query.after = after;
     }
@@ -327,7 +329,7 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
     const reply: unknown = await handled(signal);
     if ((route.reply as AnyShape).kind === "nothing") return new Response(null, { status: 204 });
     // A page's `next` is the place of its last item; the page is handed it sealed, as its cursor.
-    const answered = route.paged !== undefined && isRecord(reply) && typeof reply.next === "string" ? { ...reply, next: cursorOf(cursorKey, at, asked.params, reply.next) } : reply;
+    const answered = route.paged !== undefined && isRecord(reply) && typeof reply.next === "string" ? { ...reply, next: cursorOf(cursorKey, scope, asked.params, reply.next) } : reply;
     return Response.json(answered, { status: route.accepted === true ? 202 : 200, headers: { "cache-control": "no-store" } });
   };
   // A GET, which only reads, has a fold too long for RPE's thread made on a worker thread and is asked again (`awayAgain`).

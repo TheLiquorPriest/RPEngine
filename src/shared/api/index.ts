@@ -8115,13 +8115,13 @@ export interface ApiRoutes {
     long: true;
     joined: false;
   };
-  /** The rules that fired in a chat, newest first, a page at a time (a job's of his among them), each with what the agent did next; `cursor` is the last id read. The setting `turns.page` gives a page's length. */
+  /** The rules that fired in a chat, newest first, a page at a time (a job's of his among them), each with what the agent did next. The setting `turns.page` gives a page's length, at most `turns.maxPage`. */
   "GET /api/v1/chats/:chat/rules/firings": {
     params: { chat: string };
     query: { rule?: string; limit?: number; cursor?: string };
     body: undefined;
     reply: FiringsReply;
-    paged: false;
+    paged: true;
     long: false;
     joined: false;
   };
@@ -8341,7 +8341,7 @@ export interface ApiRoutes {
     query: { at: string; part: string; turn?: TurnId; limit?: number; cursor?: string };
     body: undefined;
     reply: ValueHistoryReply;
-    paged: false;
+    paged: true;
     long: false;
     joined: true;
   };

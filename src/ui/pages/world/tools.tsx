@@ -9,6 +9,7 @@ import { useApp } from "../../app";
 import { Badge, Banner, Button, Row } from "../../../frontend/components";
 import { marksWords, PRECISIONS } from "../../marks";
 import { usePaged, useRead } from "../../reading";
+import { useUiSetting } from "../../ui-settings";
 import type { ValueChangeShown } from "../../../shared/api";
 import { errorWords, when } from "../../words";
 import { readHistory, readSystems, sendEdit, sendUndo } from "./read";
@@ -47,7 +48,8 @@ function ChangeLine(props: { change: ValueChangeShown }) {
 /** Every change that wrote one value on the path, newest first, a page at a time. */
 export function History(props: { chat: string; at: string; part: string; turn: TurnId | null; onClose(): void }) {
   const app = useApp();
-  const list = usePaged((cursor) => readHistory(app.client, props.chat, props.at, props.part, props.turn, cursor), [props.chat, props.at, props.part, props.turn]);
+  const perPage = useUiSetting("rowsAtOnce");
+  const list = usePaged((cursor) => readHistory(app.client, props.chat, props.at, props.part, props.turn, perPage, cursor), [props.chat, props.at, props.part, props.turn, perPage]);
   return (
     <div class="rpe-open lre-stack" data-history={props.part}>
       <div class="lre-spread">

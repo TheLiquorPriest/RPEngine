@@ -46,8 +46,8 @@ export function readWorld(client: Pick<RpeClient, "call">, chat: string, query: 
 }
 
 /** One page of a value's history, newest first, from `cursor` on. */
-export async function readHistory(client: Pick<RpeClient, "call">, chat: string, at: string, part: string, turn: TurnId | null, cursor: string | undefined): Promise<PageOf<ValueChangeShown>> {
-  const page = await client.call("GET /api/v1/chats/:chat/state/history", { chat }, { query: { at, part, ...(turn === null ? {} : { turn }), ...(cursor === undefined ? {} : { cursor }) } }).then(replyOf);
+export async function readHistory(client: Pick<RpeClient, "call">, chat: string, at: string, part: string, turn: TurnId | null, limit: number, cursor: string | undefined): Promise<PageOf<ValueChangeShown>> {
+  const page = await client.call("GET /api/v1/chats/:chat/state/history", { chat }, { query: { at, part, limit, ...(turn === null ? {} : { turn }), ...(cursor === undefined ? {} : { cursor }) } }).then(replyOf);
   return { items: page.items, next: page.next };
 }
 

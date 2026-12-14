@@ -234,7 +234,10 @@ describe("the state routes", () => {
     const toolPage1 = await offer.call("value_history", { ref: "world", part: "tide_mark", limit: 5, at: "/items" });
     expect(toolPage1?.error).toBeUndefined();
     expect(dataObject(toolPage1).value).toEqual(histPage1.body.items as unknown as JsonValue);
-    const toolPage2 = await offer.call("value_history", { ref: "world", part: "tide_mark", limit: 5, cursor: histPage1.body.next ?? "", at: "/items" });
+    const toolNext = await offer.call("value_history", { ref: "world", part: "tide_mark", limit: 5, at: "/next" });
+    const cursor = dataObject(toolNext).value;
+    expect(cursor).toBe(histPage1.body.items.at(-1)!.id);
+    const toolPage2 = await offer.call("value_history", { ref: "world", part: "tide_mark", limit: 5, cursor: cursor!, at: "/items" });
     expect(toolPage2?.error).toBeUndefined();
     expect(dataObject(toolPage2).value).toEqual(httpAll.body.items.slice(5, 10) as unknown as JsonValue);
 

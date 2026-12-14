@@ -512,6 +512,8 @@ export interface PageSizes {
  * a walk over a list that changes between its pages neither repeats nor skips an item that stayed.
  */
 export interface Paging<P extends string = string, A extends Access = Access> {
+  /** The declared filters also identify the list; changing page size alone is fine. */
+  readonly filtered?: true;
   readonly sizes?: (at: { readonly params: PathParams<P>; readonly user: UserFor<A> }) => PageSizes | Promise<PageSizes>;
 }
 

@@ -1137,9 +1137,9 @@ The history of one value by turn: every change along the chat's path, at its hea
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat` |
-| Query | `at`: `string`, The level, by its tree ref (`entity:<id>`, `place:<id>`, `world`, `track:<id>`, an area's own ref)<br>`part`: `string`, The part of it: a field's or relation's name, `posted`, `stage`, a fact's key, a world value's key, an area item's part<br>`turn` (may be left out): [`TurnId`](#turnid), Read the path up to this turn; the chat's head when left out<br>`limit` (may be left out): `number`, The most changes on the page; all of them when left out<br>`cursor` (may be left out): `string`, Where the page starts: the `next` of the page before |
+| Query | `at`: `string`, The level, by its tree ref (`entity:<id>`, `place:<id>`, `world`, `track:<id>`, an area's own ref)<br>`part`: `string`, The part of it: a field's or relation's name, `posted`, `stage`, a fact's key, a world value's key, an area item's part<br>`turn` (may be left out): [`TurnId`](#turnid), Read the path up to this turn; the chat's head when left out<br>`limit` (may be left out): `number`, the page's size<br>`cursor` (may be left out): `string`, where the page starts: a page's `next` |
 | Body | none |
-| Reply | [`ValueHistoryReply`](#valuehistoryreply) |
+| Reply | [`ValueHistoryReply`](#valuehistoryreply), a page at a time |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
@@ -3854,16 +3854,16 @@ Runs a rule, as it reads now, against a past turn of the chat, with that turn's 
 
 ### `GET /api/v1/chats/:chat/rules/firings`
 
-The rules that fired in a chat, newest first, a page at a time (a job's of his among them), each with what the agent did next; `cursor` is the last id read. The setting `turns.page` gives a page's length.
+The rules that fired in a chat, newest first, a page at a time (a job's of his among them), each with what the agent did next. The setting `turns.page` gives a page's length, at most `turns.maxPage`.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat` |
-| Query | `rule` (may be left out): `string`, Only this rule's firings<br>`limit` (may be left out): `number`, How many to give: the setting `turns.page` when left out, and at most `turns.maxPage`<br>`cursor` (may be left out): `string`, The id of the last firing read: older ones follow it |
+| Query | `rule` (may be left out): `string`, Only this rule's firings<br>`limit` (may be left out): `number`, the page's size<br>`cursor` (may be left out): `string`, where the page starts: a page's `next` |
 | Body | none |
-| Reply | [`FiringsReply`](#firingsreply) |
+| Reply | [`FiringsReply`](#firingsreply), a page at a time |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
 ### `GET /api/v1/rules`
