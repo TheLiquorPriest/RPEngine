@@ -58,7 +58,7 @@ describe("LORE-INDEX.md", () => {
     expect(lines.slice(0, 3)).toEqual([
       "# Lore index",
       "",
-      "The lore this chat reads: 11 entries, 9 of them not indexed yet. Each line gives the entry's id, its title, where it is from, how it comes into the prompt and its size, then what the index says of it.",
+      "The lore this chat reads: 11 entries, 9 of them not indexed yet. Each line gives the entry's id, its title, where it is from, how it comes into the prompt and its size, then what the index says of it. lore_read opens an entry by its id; the entries themselves are not files in this folder.",
     ]);
     expect(lines).toContain(`- [${W.tithe_law}] The harbor tithe (The Reed Coast; keyword; 57 characters): rule. A tenth of every catch. Defines: The harbor steps (rules). Related: ${lamp?.id}.`);
     expect(lines).toContain(`- [${lamp?.id}] The lamp room (Reed Coast Atlas; keyword; 59 characters): place. Green glass and whale oil.`);

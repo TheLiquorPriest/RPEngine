@@ -100,14 +100,16 @@ test("the agent that plays a character keeps its own folder from turn to turn an
   await mkdir(join(b.app.paths.files, ".agents"), { recursive: true });
   await writeFile(join(b.app.paths.files, ".agents", "character.md"), OWN_CHARACTER, "utf8");
   await acceptWholeFiles(b);
-  const play = async (type: "normal" | "swipe", said?: string): Promise<void> => {
+  const play = async (type: "normal" | "swipe", said?: string) => {
     if (said !== undefined) b.host.send(CHAT, said);
     const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET, type });
     expect(out.error).toBeNull();
-    await settledTurn(b, out.generationId!);
+    const turn = await settledTurn(b, out.generationId!);
+    const run = b.turns.runs.byGeneration(USER, out.generationId!)!;
+    return { turn, run };
   };
 
-  await play("normal", "I wait on the pier.");
+  const first = await play("normal", "I wait on the pier.");
   const sent = b.model.requests;
   // Each opening names the agent's own folder: a character's in the character's own words (`.prompts/character/own-folder.md`), the
   // Author's in RPH's general line (`.prompts/own-folder.md`).
@@ -128,13 +130,27 @@ test("the agent that plays a character keeps its own folder from turn to turn an
   // A refusal names the path it was asked; nothing else of what it holds. The finds name nothing of those folders.
   for (const said of hers) for (const word of ["NOTE-AUTHOR", "SHARED-MAP", "LEDGER-BRAM"]) expect(said).not.toContain(word);
   for (const said of hers.slice(3)) for (const word of ["shared/", folderOf("Bram Tull"), "persistent-workspace/harbour"]) expect(said).not.toContain(word);
-  // Bram's agent reads, searches and sees nothing of hers: her folder, the turn's transcripts and saved reads are all out of its reach.
+  // Bram's agent reads, searches and sees nothing of hers: her folder, the turn's transcripts, and every other agent's saved reads are all out of its reach; its own per-agent saved reads (`queries/character-<own id>.`) stay reachable per `placesOf`.
+  const kept = await b.turns.trace.kept({ user: USER, chat: CHAT, session: first.run.session, turn: first.turn.id });
+  const charAgents = kept.filter((rec) => rec.event.kind === "agent_started" && rec.agent?.definition === "character").map((rec) => rec.agent!.id);
+  expect(charAgents).toHaveLength(3);
+  const [bramFirstId, wrenAgentId, bramSecondId] = charAgents as [string, string, string];
   const his = results(sent[10]);
   expect(his).toHaveLength(3);
   expect(his[0]).toContain("is outside the files you can see");
   for (const said of his) expect(said).not.toContain("The boat is late again");
-  for (const word of [folderOf("Wren Hale"), "transcripts/", "queries/"]) expect(his[2]).not.toContain(word);
-  expect(his[2]).toContain(bram());
+  for (const word of [folderOf("Wren Hale"), "transcripts/", `queries/character-${wrenAgentId}.`, `queries/character-${bramFirstId}.`, "queries/author-"]) {
+    expect(his[2]).not.toContain(word);
+  }
+  const bramGlobPaths = his[2]!.split("\n").filter(Boolean).map((line) => line.replace(/, about \d+ tokens$/, ""));
+  expect(bramGlobPaths).toContain(bram());
+  const bramOwnQuery = new RegExp(`^sessions/[^/]+/turns/[^/]+/queries/character-${bramSecondId}\\.`);
+  for (const path of bramGlobPaths) {
+    expect(path === bram() || bramOwnQuery.test(path)).toBe(true);
+  }
+  // Wren's own saved reads actually exist in the turn's `queries/` folder, confirming they were excluded rather than absent.
+  const turnListing = await b.page<{ files: TreeFileEntry[] }>("GET", `/api/v1/files?chat=${CHAT}`);
+  expect(turnListing.body.files.some((f) => f.path.includes(`/queries/character-${wrenAgentId}.`))).toBe(true);
   // The Author reads and writes her folder as it does the shared workspace (the owner's ruling): its read finds her diary, it leaves her
   // a letter there, and the listing names both.
   const authors = results(sent[12]);

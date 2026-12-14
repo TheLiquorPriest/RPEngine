@@ -7,6 +7,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { JsonObject, TraceEvent, TraceRecord } from "rp-harness/contract";
 import type { Answer } from "rp-harness/testing/rig";
+import { writeStory } from "../../src/story/record";
 import { CHAT, CONNECTION, openTurnBed, PRESET, settledTurn, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -70,26 +71,50 @@ test("the Author hands a part of its work to an author-assistant: it holds the t
 });
 
 test("story_query asked a question starts the reader, which holds no tool and is handed the answer whole; the Author reads what the reader says and none of the record", async () => {
+  const RECORD_MARKER = "PLAYER-RECORD-SECRET-QUAY";
   const lists = {
     author: [calling("story_query", { part: "player", question: "QUESTION-ONE What does the player enjoy?" }, "I check what the player enjoys."), { pieces: [{ text: "<reply>The quay is quiet.</reply>" }] }] as Answer[],
-    reader: [{ pieces: [{ text: "READER-SAYS The record holds nothing of it yet." }] }] as Answer[],
+    reader: [{ pieces: [{ text: "READER-SAYS The player favors quiet harbor mysteries." }] }] as Answer[],
   };
-  const isReader = (tools: readonly string[]) => tools.length === 2 && tools.includes("file_read") && tools.includes("file_find");
+  // Under shipped `tools.readerMinTokens: 2500` and `tools.readerInlineTokens: 32000`, a source above 2,500 tokens and
+  // within 32,000 tokens runs a single-shot tool-less inline reader (`tools: []`) handed the tool's full answer.
+  const isReader = (tools: readonly string[]) => tools.length === 0;
   // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
   const b = await openTurnBed({ off: ["rules/unsourced"], contextWindow: 200_000, answers: routed(lists, (tools) => (isReader(tools) ? "reader" : "author")) });
   beds.push(b);
+  // Seed >2,500 tokens of player notes (well below `readerInlineTokens: 32000`) so the shipped reader threshold triggers without overrides.
+  const detail = "The player enjoys slow harbor investigations, careful dialogue with lighthouse keepers, weathered nautical detail, and quiet coastal mysteries where clues emerge through conversation rather than haste. ";
+  await b.app.writes.run(() => {
+    b.turns.store.user(USER).createChat({ id: CHAT });
+    writeStory(
+      b.turns.store,
+      { user: USER, chat: CHAT, turn: null, by: "player", agent: null, job: null, source: "player" },
+      Array.from({ length: 20 }, (_, i) => ({
+        part: "player" as const,
+        item: null,
+        value: {
+          kind: "enjoys",
+          text: `${i === 0 ? `${RECORD_MARKER} ` : ""}Note ${i + 1}: ${detail.repeat(3)}`,
+        },
+      })),
+    );
+  });
   const starts = await play(b, "I look along the quay.");
   expect([lists.author.length, lists.reader.length]).toEqual([0, 0]);
 
   const reader = b.model.requests.find((r) => isReader(r.tools.map((t) => t.name)));
   expect(reader).toBeDefined();
+  expect(reader!.tools).toEqual([]);
   const handed = JSON.stringify(reader!.messages);
   expect(handed).toContain("QUESTION-ONE What does the player enjoy?");
-  // The source is the tool's own answer, under the call it is the answer of.
+  // The source is the tool's own answer, handed whole under the call it is the answer of.
   expect(handed).toContain('### story_query {\\"part\\":\\"player\\"}');
+  expect(handed).toContain(RECORD_MARKER);
   const started = starts.filter((record) => record.event.operation === "reader");
   expect(started.map((record) => record.agent?.definition)).toEqual(["reader"]);
-  // The Author's next request holds the reader's answer as the call's.
+  // The Author's next request holds the reader's answer as the call's and none of the raw record.
   const after = b.model.requests.filter((r) => r.tools.some((t) => t.name === "write_reply")).at(-1)!;
-  expect(JSON.stringify(after.messages)).toContain("reader-1 read what you asked about and answers:\\n\\nREADER-SAYS The record holds nothing of it yet.");
+  const afterSent = JSON.stringify(after.messages);
+  expect(afterSent).toContain("reader-1 read what you asked about and answers:\\n\\nREADER-SAYS The player favors quiet harbor mysteries.");
+  expect(afterSent).not.toContain(RECORD_MARKER);
 });

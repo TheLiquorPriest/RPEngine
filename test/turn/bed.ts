@@ -18,11 +18,9 @@ import { EXTENSION_IDENTIFIER, readRegistration, REGISTRATION_FILE } from "../..
 import { LumiverseSession } from "../../src/adapter/lumiverse/session";
 import { startExtension } from "../../src/ext/start";
 import { hashJson } from "../../src/shared/hash";
-import { wholeFilesKvKey } from "../../src/shared/state-view";
 import type { WorldDoc } from "../../src/shared/world";
 import type { TurnRow } from "../../src/store";
 import { NO_SESSION, type Turns, type TurnsOptions } from "../../src/turn";
-import { detectWholeFiles, wholeFileSignature } from "../../src/turn/whole-files";
 import { REAL_CLOCK } from "../ext/rig";
 import { StandInDb } from "../standin/db";
 import { LumiverseServer } from "../standin/http";
@@ -164,18 +162,12 @@ export async function settledTurn(b: TurnBed, generation: string): Promise<TurnR
   });
 }
 
-/** Acknowledges 4.62's first-message whole-file gate as "play_as_is" for tests that intentionally write whole-file `.agents/*.md` fixtures without testing the gate UI. */
+/** Acknowledges 4.62's first-message whole-file gate as "play_as_is" through the production gate when turn-runnable whole files are in force. */
 export async function acceptWholeFiles(b: TurnBed, chat = CHAT): Promise<void> {
   const listed = await b.turns.harness.definitions.list({ user: USER, chat, session: NO_SESSION });
-  const items = detectWholeFiles(listed);
-  if (items.length === 0) return;
-  await b.app.writes.run((db) => {
-    db.run("INSERT OR REPLACE INTO kv (user, key, value) VALUES (?, ?, ?)", [
-      USER,
-      wholeFilesKvKey("accepted", chat),
-      JSON.stringify({ signature: wholeFileSignature(items), choice: "play_as_is", at: Date.now() }),
-    ]);
-  });
+  const checked = await b.turns.wholeFiles.check(USER, chat, listed, AbortSignal.abort());
+  if (checked.action === "proceed") return;
+  await b.turns.wholeFiles.answer(USER, chat, "play_as_is");
 }
 
 /** The bed's chat plays `doc` from before its first turn: the store keeps the world's revision, and the chat starts on it. */

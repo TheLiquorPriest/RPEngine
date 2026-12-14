@@ -8,9 +8,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { RecordedRequest } from "rp-harness/testing/rig";
 import type { WorldDoc } from "../../src/shared/world";
 import { INN, worldWith } from "../iface/map/fixtures";
-import { acceptWholeFiles, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions } from "./bed";
+import { acceptWholeFiles, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -77,13 +78,29 @@ test("a delegated GM's first stretch holds the scene in full with its map, what 
   expect(gm).toContain("SCENE-WATCH The night watch");
   // The world's ruleset by its index: each part with its size and the tool that reads one, and not the ruleset whole.
   expect(gm).toContain("The world's ruleset, by its parts (");
-  expect(gm).toMatch(/- actions: \d+ entries, \d+ tokens/);
-  expect(gm).not.toContain('{\\"ruleset\\":');
+  const indexMatch = gm!.match(/- actions: (\d+) entries, \d+ tokens/);
+  expect(indexMatch).not.toBeNull();
+  const indexedActionCount = Number(indexMatch![1]);
+  expect(gm).not.toContain('\\"ruleset\\":');
   // A head's session is told what changed in the world since its last stretch, not a digest of the scene's messages.
   expect(gm).not.toContain("No scene stands before this one in the story record");
-  // One call reads a part of the ruleset whole: its answer is in the GM's next request.
-  const read = b.model.requests.map((r) => JSON.stringify(r.messages)).find((sent) => sent.includes("gm/table") && sent.includes('{\\"ruleset\\":{\\"actions\\":['));
-  expect(read).toBeDefined();
+  // One call reads a part of the ruleset whole: its answer is in the GM's next request (`Reply.data` pretty-prints JSON >200 chars).
+  const gmAfterRead = b.model.requests.find((r: RecordedRequest) => {
+    const sent = JSON.stringify(r.messages);
+    return sent.includes("Can Tam reach the market before nine?") && sent.includes("gm/table") && r.messages.some((m) => m.role === "toolResult");
+  });
+  expect(gmAfterRead).toBeDefined();
+  const readResultText = gmAfterRead!.messages
+    .filter((m) => m.role === "toolResult")
+    .at(-1)!
+    .content.flatMap((c) => (c.type === "text" ? [c.text] : []))
+    .join("\n");
+  const parsed = JSON.parse(readResultText) as { ruleset?: { actions?: unknown } };
+  expect(Array.isArray(parsed.ruleset?.actions)).toBe(true);
+  const actions = parsed.ruleset!.actions as string[];
+  expect(actions).toHaveLength(indexedActionCount);
+  expect(actions).toEqual([...actions].sort());
+  expect(actions).toEqual(expect.arrayContaining(["attempt", "go", "rest", "take"]));
 
   // The Author is told of no name of these the GM was not given.
   const answered = JSON.stringify(b.model.requests.at(-1)!.messages);
@@ -124,6 +141,7 @@ test("a definition that names a view nobody gives is answered with one line that
   await writeFile(join(agents, "surveyor.md"), "---\nname: surveyor\ndescription: Measures rooms.\ntools: []\nreads: []\ngiven:\n  - world:weather(tomorrow)\n---\nYou measure rooms.\n");
   await acceptWholeFiles(b);
   await play(b, "I pace out the room.");
+  expect(b.turns.wholeFiles.waiting(USER, CHAT)).toBeNull();
 
   const answered = JSON.stringify(b.model.requests.at(-1)!.messages);
   expect(answered.split("surveyor-1 was not given world:weather(tomorrow): it could not be found.")).toHaveLength(2);
