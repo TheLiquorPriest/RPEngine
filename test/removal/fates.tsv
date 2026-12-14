@@ -1516,6 +1516,7 @@ src/packs/starters/mystery_manor_rules.ts	kept	starters
 src/packs/starters/rules.ts	kept	starters
 src/shared/backup-words.ts	kept	under
 src/shared/cast-group.ts	kept	under
+src/shared/cast-projection.ts	kept	under
 src/shared/d20.ts	kept	under
 src/shared/definition-file.ts	kept	under
 src/shared/external.ts	kept	under
@@ -1528,5 +1529,6 @@ src/shared/preparing.ts	kept	under
 src/shared/profiles/classic-revised.ts	kept	under
 src/shared/profiles/d20-common.ts	kept	under
 src/shared/session-name.ts	kept	under
+src/shared/talk-work.ts	kept	under
 src/shared/tool-mark.ts	kept	under
 src/shared/usage-sum.ts	kept	under
