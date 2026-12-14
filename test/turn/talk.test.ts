@@ -5,6 +5,7 @@
 // name is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
+import type { Answer, Reply } from "rp-harness/testing/rig";
 import type { ApiRoutes } from "../../src/shared/api";
 import { replyProblems } from "../app/call";
 import { inventedWorld } from "../store/fixtures";
@@ -20,8 +21,8 @@ type Read = ApiRoutes["GET /api/v1/talks/:talk"]["reply"];
 type Listed = ApiRoutes["GET /api/v1/talks"]["reply"];
 
 /** A bed whose threads talk with the shipped Assistant (`guidance/.agents/assistant.md`), the agent the setting `assistant.agent` names as shipped. */
-async function bed(): Promise<TurnBed> {
-  const b = await openTurnBed({ answers: [], off: ["rules/unsourced"] });
+async function bed(global = ""): Promise<TurnBed> {
+  const b = await openTurnBed({ answers: [], off: ["rules/unsourced"], global });
   beds.push(b);
   await playsWorld(b, inventedWorld());
   return b;
@@ -116,6 +117,183 @@ describe("the Assistant's threads", () => {
     const earlier = await b.page<Read>("GET", `/api/v1/talks/${id}?limit=100&before=${encodeURIComponent(last.body.before ?? "")}`);
     expect([...earlier.body.entries, ...last.body.entries].map((e) => e.id)).toEqual(whole.entries.map((e) => e.id));
     expect(earlier.body.before).toBeNull();
+  }, 60_000);
+
+  test("an immediate Stop keeps the first accepted message; failed storage and a closed harness never acknowledge a send", async () => {
+    const b = await bed();
+    b.model.add({ pieces: [{ hold: b.model.gate() }, { text: "Not given." }] });
+    const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Read the lamp log." });
+    const id = opened.body.talk.id;
+    const path = `/api/v1/talks/${id}`;
+    expect((await b.page("POST", `${path}/stop`)).body).toMatchObject({ stopped: true });
+    expect((await b.page<Read>("GET", path)).body.entries).toMatchObject([{ kind: "user", text: "Read the lamp log.", unanswered: true }]);
+
+    // A real write failure on a thread with a readable record must not return that old record as a receipt.
+    await b.app.writes.run((db) => db.run("CREATE TEMP TRIGGER refuse_message BEFORE INSERT ON kv WHEN NEW.key LIKE 'talks/%' BEGIN SELECT RAISE(ABORT, 'no room for this message'); END"));
+    expect((await b.page("POST", `${path}/messages`, { message: "Lost in storage." })).status).toBe(500);
+    await b.app.writes.run((db) => db.run("DROP TRIGGER refuse_message"));
+    await b.turns.harness.close();
+    expect((await b.page("POST", `${path}/messages`, { message: "Sent too late." })).status).toBe(500);
+  }, 60_000);
+
+  test("concurrent identical messages each get their own receipt, in admission order, without blocking another thread", async () => {
+    const b = await bed();
+    b.model.add({ pieces: [{ hold: b.model.gate() }, { text: "Not given." }] }, { pieces: [{ text: "Other thread." }] });
+    const talks = b.turns.talks;
+    const { id } = await talks.open(USER, CHAT, "Study the map.");
+    await b.until("the map request", () => b.model.requests.length === 1);
+    const scope = talks.scopeOf(USER, id)!;
+    const lookup = talks.agent.bind(talks);
+    const held = b.model.gate();
+    let first = true;
+    talks.agent = async (at) => {
+      if (at.session === id && first) {
+        first = false;
+        await held.opened;
+      }
+      return lookup(at);
+    };
+    const receipts: number[] = [];
+    const sends = [1, 2].map((n) => talks.send(scope, "Check the inlet.").then(() => receipts.push(n)));
+    const other = await talks.open(USER, null, "A different chart.");
+    await answered(b, other.id, "Other thread.");
+    expect(receipts).toEqual([]);
+    held.open();
+    await Promise.all(sends);
+    expect(receipts).toEqual([1, 2]);
+    expect(await b.turns.harness.talks!.stop(scope)).toBe(true);
+    const read = (await b.page<Read>("GET", `/api/v1/talks/${id}`)).body;
+    expect(read.entries).toMatchObject(["Study the map.", "Check the inlet.", "Check the inlet."].map((text) => ({ kind: "user", text, unanswered: true })));
+  }, 60_000);
+
+  for (const mode of ["steer", "follow-up"]) {
+    test(`a restart just after two ${mode} receipts keeps both instructions in order and continues past a committed change once`, async () => {
+      const b = await bed(`talk:\n  whileBusy: ${mode}\n`);
+      const clock = () => b.turns.store.user(USER).headState(CHAT).state.world.clock;
+      const before = clock();
+      b.model.add(
+        { pieces: [{ call: "tool_use", args: { name: "world_apply", args: { operations: [{ op: "pass_time", minutes: 90, source: { from: "player" } }] } } }] },
+        { pieces: [{ hold: b.model.gate() }, { text: "Cut off." }] },
+      );
+      const opening = "Advance to the night watch.";
+      const queued = ["Check the wick first.", "Then count the lamps."];
+      const next = "Continue the watch.";
+      const { id } = (await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: opening })).body.talk;
+      const path = `/api/v1/talks/${id}`;
+      await b.until("the request after the change", () => b.model.requests.length === 2);
+      const tools = (read: Read) => read.entries.filter((e) => e.kind === "tool").map(({ call, answer, changes }) => ({ call, answer, changes }));
+      const kept = tools((await b.page<Read>("GET", path)).body);
+      expect(kept).toMatchObject([{ answer: expect.stringMatching(/\S/), changes: [expect.any(Number)] }]);
+      expect(clock()).toBe(before + 90);
+      for (const message of queued) expect((await b.page("POST", `${path}/messages`, { message })).status).toBe(202);
+      await b.restart();
+
+      const idle = (await b.page<Read>("GET", path)).body;
+      expect(idle.talk.run).toBeNull();
+      expect(idle.entries.slice(-2)).toMatchObject(queued.map((text) => ({ kind: "user", text, unanswered: true })));
+      expect(tools(idle)).toEqual(kept);
+      b.model.add({ pieces: [{ text: "Watch complete." }] });
+      expect((await b.page("POST", `${path}/messages`, { message: next })).status).toBe(202);
+      const read = await answered(b, id, "Watch complete.");
+      const ordered = [opening, ...queued, next];
+      expect(read.entries.filter((e) => e.kind === "user").map((e) => e.text)).toEqual(ordered);
+      const request = b.model.requests.at(-1)!.messages;
+      const words = request.filter((m) => m.role === "user").map((m) => typeof m.content === "string" ? m.content : m.content.map((p) => p.type === "text" ? p.text : "").join(""));
+      expect(words.filter((text) => ordered.includes(text))).toEqual(ordered);
+      expect(request.filter((m) => m.role === "toolResult").map((m) => m.toolCallId)).toEqual([kept[0]!.call]);
+      expect(tools(read)).toEqual(kept);
+      expect(clock()).toBe(before + 90);
+    }, 60_000);
+  }
+
+  test("three Assistant helpers finish while a fourth reads a live job beside two other reads; listing does not wait either", async () => {
+    const b = await bed();
+    const held = b.model.gate();
+    b.model.add({ pieces: [{ hold: held }, { text: "Still counting." }] });
+    const started = await b.page<ApiRoutes["POST /api/v1/chats/:chat/jobs"]["reply"]>("POST", `/api/v1/chats/${CHAT}/jobs`, { definition: "historian", brief: "Count the storm nights." });
+    const job = started.body.job.id;
+    await b.until("the historian to start counting", () => b.model.requests.length === 1);
+    const fourth = b.model.gate();
+    const reports = ["Copper bell.", "Brass lamp.", "Iron latch.", "Watch ongoing."];
+    const pieces = ["bell", "lamp", "latch", "watch"].map((name) => ({ name, brief: `Inspect the ${name} at dusk.` }));
+    const inspect: Answer = (request): Reply => {
+      const sent = JSON.stringify(request.messages);
+      const at = pieces.findIndex(({ brief }) => sent.includes(brief));
+      if (at < 0) throw new Error("A helper was not given its piece.");
+      if (at !== 3) return { pieces: [{ text: reports[at]! }] };
+      return { pieces: [
+        { hold: fourth },
+        { call: "world_query", args: { at: "world" } },
+        { call: "tool_use", args: { name: "job_read", args: { job } } },
+        { call: "cast_query", args: {} },
+      ] };
+    };
+    b.model.add({ pieces: [{ call: "task", args: { pieces } }] }, inspect, inspect, inspect, inspect, { pieces: [{ text: reports[3]! }] }, { pieces: [{ text: "Inspection complete." }] });
+    let done = 0;
+    const off = b.turns.harness.live.subscribe({ user: USER, chat: CHAT }, (item) => {
+      if (item.type === "event" && item.record.event.kind === "agent_ended" && item.record.event.status === "done") done++;
+    });
+    const { id } = (await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Inspect the station." })).body.talk;
+    await b.until("three pieces to finish before the fourth reads", () => done === 3 && b.model.requests.length === 6);
+    off();
+    fourth.open();
+    const read = await answered(b, id, "Inspection complete.");
+    const results = b.model.requests[6]!.messages.filter((m) => m.role === "toolResult");
+    expect(results.map((m) => [m.toolName, m.isError])).toEqual([["world_query", false], ["tool_use", false], ["cast_query", false]]);
+    expect(JSON.stringify(results[1]!.content)).toContain(job);
+    expect(JSON.stringify(results[1]!.content)).toContain("running");
+    const task = read.entries.find((e) => e.kind === "tool" && e.tool === "task");
+    const answer = task?.kind === "tool" ? task.answer : "";
+    for (const report of reports) expect(answer).toContain(report);
+
+    // job_list and the Jobs page take the list path, not the single-job lookup.
+    b.model.add({ pieces: [{ call: "tool_use", args: { name: "job_list", args: {} } }] }, { pieces: [{ text: "Listed the watch." }] });
+    await b.page("POST", `/api/v1/talks/${id}/messages`, { message: "List the jobs." });
+    const listed = await answered(b, id, "Listed the watch.");
+    const list = listed.entries.filter((e) => e.kind === "tool").at(-1)!;
+    expect(list.answer).toContain(job);
+    expect(list.answer).toContain("running");
+    const page = await b.page<ApiRoutes["GET /api/v1/jobs"]["reply"]>("GET", `/api/v1/jobs?chat=${CHAT}&state=running`);
+    expect(page.body.items).toMatchObject([{ id: job, state: "running" }]);
+    expect(held.isOpen).toBe(false);
+    await b.page("POST", `/api/v1/jobs/${job}/cancel`);
+  }, 60_000);
+
+  test("after restart the Assistant reads a resumed job, a failure, a cancellation and a missing job distinctly", async () => {
+    const b = await bed();
+    const start = async (brief: string) => {
+      const started = await b.page<ApiRoutes["POST /api/v1/chats/:chat/jobs"]["reply"]>("POST", `/api/v1/chats/${CHAT}/jobs`, { definition: "historian", brief });
+      expect(started.status).toBe(200);
+      return started.body.job.id;
+    };
+    b.model.add(
+      { pieces: [], end: { error: "400: The provider refused the call." } },
+      { pieces: [{ hold: b.model.gate() }, { text: "Cancelled." }] },
+      { pieces: [{ hold: b.model.gate() }, { text: "Interrupted." }] },
+      { pieces: [{ hold: b.model.gate() }, { text: "Counting." }] },
+    );
+    const failed = await start("Check the ledger.");
+    await b.until("the ledger job to fail", async () => (await b.turns.harness.jobs.get(USER, failed))?.state === "failed");
+    const cancelled = await start("Check the kitchen.");
+    await b.until("the kitchen job to start", () => b.model.requests.length === 2);
+    await b.page("POST", `/api/v1/jobs/${cancelled}/cancel`);
+    const running = await start("Count the lamps.");
+    await b.until("the lamp job to start", () => b.model.requests.length === 3);
+    await b.restart();
+    await b.until("the same lamp job to resume", () => b.model.requests.length === 4);
+    const ids = [running, failed, cancelled, "job-missing"];
+    b.model.add({ pieces: ids.map((job) => ({ call: "tool_use", args: { name: "job_read", args: { job } } })) }, { pieces: [{ text: "Checked the four jobs." }] });
+    const { id } = (await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Check these four jobs." })).body.talk;
+    const read = await answered(b, id, "Checked the four jobs.");
+    const results = read.entries.filter((e) => e.kind === "tool");
+    expect(results.map((e) => e.error === true)).toEqual([false, false, false, true]);
+    for (const [i, state] of ["running", "failed", "cancelled"].entries()) {
+      expect(results[i]!.answer).toContain(ids[i]!);
+      expect(results[i]!.answer).toContain(state);
+    }
+    expect(results[3]!.answer).toContain("job-missing");
+    expect((await b.page("GET", "/api/v1/jobs/job-missing/record")).status).toBe(404);
+    await b.page("POST", `/api/v1/jobs/${running}/cancel`);
   }, 60_000);
 
   test("a change a tool of a thread made is undone through the thread, and another user's thread is not there", async () => {

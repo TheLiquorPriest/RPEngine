@@ -91,6 +91,8 @@ function changesOf(result: ToolResult): { ids: number[]; receipted: boolean } {
 
 export class Talks {
   readonly #d: TalksDeps;
+  /** Per thread, only until the last message is stored, not until its answer comes. */
+  readonly #sending = new Map<string, Promise<unknown>>();
 
   constructor(deps: TalksDeps) {
     this.#d = deps;
@@ -114,30 +116,46 @@ export class Talks {
 
   /**
    * A message to the thread: RPH runs it, or, where the agent is at work, gives it to that work as
-   * `talk.whileBusy` says. Answered once RPH has the message's thread written (its record made, or opened again), not when the run ends.
+   * `talk.whileBusy` says. Order the messages before looking up the agent, even when two are the same.
    */
-  async send(scope: RunScope, message: string): Promise<TalkShown> {
+  send(scope: RunScope, message: string): Promise<TalkShown> {
+    const key = `${scope.user}\u0000${scope.session}`;
+    const sent = (this.#sending.get(key) ?? Promise.resolve()).then(() => this.#send(scope, message));
+    const settled = sent.catch(() => undefined);
+    this.#sending.set(key, settled);
+    void settled.then(() => {
+      if (this.#sending.get(key) === settled) this.#sending.delete(key);
+    });
+    return sent;
+  }
+
+  /** The thread record predates storage of the message. Only RPH's receipt for this send lets the page proceed. */
+  async #send(scope: RunScope, message: string): Promise<TalkShown> {
     const { harness, log } = this.#d;
-    const talk = harness().talk;
-    const talks = harness().talks;
+    const { talk, talks } = harness();
     if (talk === undefined || talks === undefined) throw new Error("RPH gives no talks: the Assistant needs RPH's build 3.");
     const agent = await this.agent(scope);
-    const sent = this.#d.now();
-    let settled = false;
-    const going = talk(scope, agent, message, this.#sink(scope)).then(
-      () => undefined,
-      (error: unknown) => log.error("A message to one of the Assistant's threads failed in RPH.", { talk: scope.session, error: error instanceof Error ? error.message : String(error) }),
-    );
-    void going.finally(() => {
-      settled = true;
+    const receipt = Promise.withResolvers<void>();
+    let stored = false;
+    const going = talk(scope, agent, message, this.#sink(scope), undefined, {
+      stored() {
+        stored = true;
+        receipt.resolve();
+      },
     });
-    for (;;) {
-      const view = await talks.get(scope);
-      if (view !== undefined && (view.last >= sent || settled)) return talkShown(view);
-      if (settled) throw new Error(`RPH kept no thread ${scope.session} for the message it was given.`);
-      // RPH writes the thread's record as the message's first step: the next turn of the event loop finds it, or finds it a little later.
-      await Bun.sleep(0);
-    }
+    void going.then(
+      () => {
+        if (!stored) receipt.reject(new Error(`RPH ended the talk without storing the message for ${scope.session}.`));
+      },
+      (error: unknown) => {
+        if (!stored) receipt.reject(error);
+        else log.error("A message to one of the Assistant's threads failed in RPH.", { talk: scope.session, error: error instanceof Error ? error.message : String(error) });
+      },
+    );
+    await receipt.promise;
+    const view = await talks.get(scope);
+    if (view === undefined) throw new Error(`RPH kept no thread ${scope.session} for the message it was given.`);
+    return talkShown(view);
   }
 
   /** The definition the thread's agent is (`assistant.agent`), as the thread's levels set it. */
