@@ -31,7 +31,7 @@ import type { WorldDoc } from "../shared/world";
 import type { Registry } from "../engine/registry-impl";
 import { setWalkLimits, WALK_DEFAULTS, WALK_SETTINGS, walkLimits } from "../engine/scope";
 import type { WorldState } from "../engine/state";
-import { aboutOf, applyChecked, applyOwner, applyUnchecked, correctionTarget, foldSteps, initialStoreState, laterWrite, type FoldEnv, type FoldStep, type Item, type JobChange, type Outcome, type OwnerChange, type StoredChange } from "./fold";
+import { aboutOf, applyChecked, applyOwner, applyUnchecked, bindHoldingChange, correctionTarget, foldSteps, initialStoreState, laterWrite, type FoldEnv, type FoldStep, type Item, type JobChange, type Outcome, type OwnerChange, type StoredChange } from "./fold";
 import { shownChange } from "../shared/cast-projection";
 import { normalizeSourceKind } from "../shared/moves";
 import { baseOf, draft } from "./working";
@@ -2597,6 +2597,7 @@ export class UserStore {
       },
       this.nodesThrough(turnId),
     );
+    items.forEach((item, k) => bindHoldingChange(item, ids[stand[k]!]!));
     // The state inside the turn now, held under the mark the write left its node: it stands only if the write does.
     // Pending job writes do not change `turn.node`'s non-job state, so re-keep `inside.folded` under its new node mark.
     if (jobs.length === 0) this.store.keep(this.cacheKey(turn.node), { ...inside.folded, state }, Math.max(inside.upto, ...ids), this.id, turn.chat, this.store.nodeMark(this.id, turn.chat, turn.node));
@@ -2718,6 +2719,7 @@ export class UserStore {
       if (later) this.dropKept(this.nodesDown("SELECT id FROM turn WHERE user = ?1 AND created >= ?2", now), "cache");
       return made;
     }, later ? undefined : new Set<string>());
+    items.forEach((item, i) => bindHoldingChange(item, ids[i]!));
     const rows = this.db.query<ChangeDb, [string, string]>("SELECT * FROM change WHERE user = ?1 AND id IN (SELECT value FROM json_each(?2)) ORDER BY ord").all(this.id, JSON.stringify(ids)).map(changeOf);
     return { changes: rows, state };
   }

@@ -285,15 +285,25 @@ export function notAppliedOf(env: Pick<FoldEnv, "registry" | "areas">, c: Pick<S
  * into it, so its precision is the least exact of them. Each record it writes is a new one: the
  * state's records may be another state's too.
  */
-function markTouched(state: StoreState, touches: readonly Touch[], item: Item, clockMoved: boolean, grant?: string): void {
+function markTouched(state: StoreState, touches: readonly Touch[], item: WritingItem, clockMoved: boolean, grant?: string): void {
   if (item.op === "minds.learn" || item.op === "minds.forget") {
     const data = isRecord(item.value) ? item.value.data : null;
     if (isRecord(data) && typeof data.fact === "string" && Array.isArray(data.who)) {
       for (const who of data.who) {
         if (typeof who !== "string") continue;
         const ref = grantRef(who, data.fact);
-        if (grant) state.marks[ref] = { [grant]: { turn: item.turn, n: item.n, precision: null, standing: null, source: null } };
-        else if (state.marks[ref]) delete state.marks[ref];
+        if (grant) state.marks[ref] = { [grant]: holdingMark(item) };
+        else if (state.marks[ref]) {
+          if (item.op === "minds.forget") delete state.marks[ref];
+          else if (item.change != null) state.marks[ref] = { [`change:${item.change}`]: holdingMark(item) };
+          else {
+            // A fresh slot masks the grant immediately. A later event can replace it
+            // or discard the entire draft before SQLite gives this learn its id.
+            const slot = {};
+            state.marks[ref] = slot;
+            (item.pendingHoldings ??= []).push(slot);
+          }
+        }
       }
     }
   }
@@ -301,7 +311,7 @@ function markTouched(state: StoreState, touches: readonly Touch[], item: Item, c
     for (const prior of item.cite._rpeTableGrant) {
       if (!isRecord(prior) || typeof prior.who !== "string" || typeof prior.fact !== "string") continue;
       const ref = grantRef(prior.who, prior.fact);
-      if (grantToken(prior.grant)) state.marks[ref] = { [prior.grant]: { turn: item.turn, n: item.n, precision: null, standing: null, source: null } };
+      if (grantToken(prior.grant) || (typeof prior.grant === "string" && /^change:[1-9]\d*$/.test(prior.grant))) state.marks[ref] = { [prior.grant]: holdingMark(item) };
       else if (prior.grant === null) delete state.marks[ref];
     }
   }
@@ -341,6 +351,16 @@ type Applied = { report: Report } | { touches: readonly Touch[]; clockMoved: boo
 // Only successful events update it, in fold order (after the whole unit has landed).
 export const grantRef = (who: string, fact: string) => `\0table:${JSON.stringify([who, fact])}`;
 const grantToken = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v);
+
+// A proved holding has one last cause: a table UUID or an independent change id.
+// Only the transient write item holds unfinished slots, never the stored change.
+type WritingItem = Item & { pendingHoldings?: StoreState["marks"][string][] };
+const holdingMark = (item: Item) => ({ turn: item.turn, n: item.n, precision: null, standing: null, source: null });
+
+export function bindHoldingChange(item: WritingItem, id: number): void {
+  if (!item.pendingHoldings) return;
+  for (const slot of item.pendingHoldings) slot[`change:${id}`] = holdingMark(item);
+}
 
 function introducedGrant(state: StoreState, item: Item): string | undefined {
   const cite = item.cite;

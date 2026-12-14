@@ -311,8 +311,8 @@ function markerValue(world: Readonly<WorldState>, body: Exclude<MarkerBody, { ki
   }
 }
 
-/** A byte-identical learn can replace the table's claim without changing a world
- * field. Put the provenance back with the holding, never independently of its unit. */
+/** Equal learns can replace one another without changing a world field. Compare
+ * the last cause (table grant or independent change), and restore it with its unit. */
 function restoreGrants(c: ChangeRow, before: StoreState, after: StoreState, now: StoreState, inputs: ChangeInput[], group: string): boolean {
   if (c.op !== "minds.learn" && c.op !== "minds.forget" && c.op !== ENGINE_EVENTS.put) return true;
   const data = isRecord(c.value) ? c.value.data : null;
@@ -326,10 +326,11 @@ function restoreGrants(c: ChangeRow, before: StoreState, after: StoreState, now:
   }
   for (const { who, fact } of targets) {
     const ref = grantRef(who, fact);
-    const grant = Object.keys(before.marks[ref] ?? {})[0] ?? null;
-    const left = Object.keys(after.marks[ref] ?? {})[0] ?? null;
-    if (left === grant) continue;
-    if ((Object.keys(now.marks[ref] ?? {})[0] ?? null) !== left) return false;
+    const cause = (state: StoreState) => Object.keys(state.marks[ref] ?? {})[0] ?? null;
+    const grant = cause(before);
+    const written = cause(after);
+    if (written === grant) continue;
+    if (cause(now) !== written) return false;
     const path = ["packs", "minds", "knowledge", "holdings", who, fact];
     let put = inputs.find(({ value }) => {
       if (!isRecord(value) || value.type !== ENGINE_EVENTS.put || !isRecord(value.data)) return false;

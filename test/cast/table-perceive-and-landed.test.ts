@@ -434,8 +434,8 @@ async function replayTable(second = false) {
   await fixture.release();
   const world = worldWithPeople();
   const learned = t.s.changes(turn.id).find((c) => c.op === "minds.learn")!;
-  const learn = (id: string, job: string | null = null) => t.writes.run(() => t.s.addChanges(id, [
-    { op: learned.op, value: learned.value, lane: "engine", by: "archivist", job },
+  const learn = (id: string, job: string | null = null, by = "archivist") => t.writes.run(() => t.s.addChanges(id, [
+    { op: learned.op, value: learned.value, lane: "engine", by, job },
   ]));
   const deliver = (id: string, landed: JsonObject[], job?: string) =>
     runTool(tools, "perceive", { turn: turn.id, landed }, { ...KEEPER, job }, id);
@@ -781,6 +781,64 @@ describe("Keeper corrections on the actual take", () => {
         await t.showSwipe(picked);
         await check([cut.text], picked === other, true, picked === other);
       }
+    });
+  }
+
+  for (const placement of ["same turn", "later turn", "placed job"]) {
+    test(`undo cannot replace a later equal learning (${placement}) with the original table grant`, async () => {
+      const { t, learn, deliver, check } = await replayTable(true);
+      const first = await t.play();
+      const older = (await learn(first.id)).changes[0]!;
+      const second = placement === "later turn" ? await t.play() : first;
+      const job = placement === "placed job" ? "learning" : null;
+      const later = (await learn(second.id, job, "observer")).changes[0]!;
+      expect([older.applied, later.applied]).toEqual([true, true]);
+      if (job) {
+        expect(t.s.undoPreview(older.id)).toEqual({ ops: ["engine.put"], left: [] });
+        await t.writes.run(() => t.s.endJob(job));
+        await t.play();
+      }
+      expect(t.s.undoPreview(older.id)).toMatchObject({ ops: [], left: [{ code: "changed_since" }] });
+      const undone = await t.writes.run(() => t.s.undo(older.id));
+      expect(undone).toMatchObject({ changes: [], left: [{ code: "changed_since" }] });
+      await check([], true);
+      expect((await deliver((await t.play()).id, [cut])).error).toBeUndefined();
+      await check([cut.text], true);
+    });
+  }
+
+  test("a later equal learning blocks undo of the whole earlier unit", async () => {
+    const { t, turn, learn, deliver, check } = await replayTable(true);
+    const writer = await t.play();
+    const learned = t.s.changes(turn.id).find((c) => c.op === "minds.learn")!;
+    const group = "archive";
+    const unit = await t.writes.run(() => t.s.addChanges(writer.id, [
+      ...engine({ ...tick(1), group }),
+      { op: learned.op, value: { ...learned.value as JsonObject, group }, lane: "engine", by: "archivist" },
+    ]));
+    expect(unit.changes.map((c) => c.applied)).toEqual([true, true]);
+    expect((await learn(writer.id, null, "observer")).changes[0]?.applied).toBe(true);
+    const undone = await t.writes.run(() => t.s.undo(unit.changes[0]!.id));
+    expect(undone).toMatchObject({ changes: [], left: [{ code: "changed_since" }] });
+    expect((await deliver((await t.play()).id, [cut])).error).toBeUndefined();
+    await check([cut.text], true);
+  });
+
+  for (const undo of ["neither", "latest", "both"]) {
+    test(`equal independent learnings survive the cut until both are undone (undo ${undo})`, async () => {
+      const { t, learn, deliver, check } = await replayTable(true);
+      const first = (await learn((await t.play()).id)).changes[0]!;
+      const last = (await learn((await t.play()).id, null, "observer")).changes[0]!;
+      expect([first.applied, last.applied]).toEqual([true, true]);
+      if (undo !== "neither") {
+        const undone = await t.writes.run(() => t.s.undo(last.id));
+        expect(undone).toMatchObject({ changes: [{ op: "engine.put", applied: true }], left: [] });
+        expect(t.s.undoPreview(first.id)).toEqual({ ops: ["engine.put"], left: [] });
+        if (undo === "both") expect((await t.writes.run(() => t.s.undo(first.id))).left).toEqual([]);
+      }
+      await check([], true);
+      expect((await deliver((await t.play()).id, [cut])).error).toBeUndefined();
+      await check([cut.text], undo !== "both");
     });
   }
 
