@@ -24,6 +24,7 @@ import { dataPaths, openApp, SecretsFile } from "../../src/app";
 import { compose } from "../../src/app/compose";
 import { configOf, prepareDataFolder } from "../../src/app/config";
 import { addCharacter, CastRecord, pinCasting } from "../../src/cast";
+import { sliceOf as castSliceOf } from "../../src/cast/fold";
 import { writeBase } from "../../src/cast/record";
 import { castAt } from "../../src/cast/path";
 import { contentId } from "../../src/engine/ledger/path";
@@ -332,6 +333,13 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     let keeperStep = 0;
     let clerkStep = 0;
     let wrenId = "";
+    let editorDraft = "";
+    let keeperRead = "";
+    let landing: { tool: string; error: boolean; text: string }[] = [];
+    let beforeRelease: { tool: string; error: boolean; text: string } | undefined;
+    const changed = "The ferryman waves a blue flag.";
+    const cut = "He names his accomplice.";
+    const final = "The ferryman waves a green flag.";
 
     const b = await bed({
       contextWindow: AUTHOR_WINDOW,
@@ -366,9 +374,13 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
           if (refereeStep === 2) {
             return call("say", { to: "play/quay", text: "The ferryman holds out a wet hand and asks for the harbor key.", hear: [`@character:${wrenId}`], wait: true }, "say-quay-wren");
           }
-          if (refereeStep === 3) {
+          if (refereeStep === 3) return call("say", { to: "play/quay", text: changed, hear: [] }, "say-flag");
+          if (refereeStep === 4) return call("say", { to: "play/quay", text: cut, hear: [] }, "say-name");
+          if (refereeStep === 5) {
             return call("perceive", { table: "play/quay" }, "perc-quay-1");
           }
+          if (refereeStep === 6) return call("perceive", { landed: [{ line: changed, text: "The signal is lost." }] }, "premature-landing");
+          beforeRelease = toolResultsOf(req).find((r) => r.tool === "perceive");
           return words("Table play/quay closed: Wren kept the brass key and questioned who sent the ferryman.");
         }
         if (text.includes("You are the director of this story:")) {
@@ -380,11 +392,21 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
         }
         if (text.includes("You are the narrator of this chat:")) {
           narratorStep += 1;
-          return words('Rain beads on the ferryman\'s sleeve. Wren keeps her fingers closed around the brass key inside her coat. "Who sent you?" she asks.');
+          return words(`${changed} ${cut} Wren keeps her fingers closed around the brass key inside her coat. "Who sent you?" she asks.`);
+        }
+        if (text.includes("A draft has been written, and before it goes to the player you read it.")) {
+          if (editorDraft !== "") return words("The flag is green. The accomplice is not named.");
+          editorDraft = text;
+          return call("reply_edit", { part: "p1", old: `${changed} ${cut}`, new: final }, "editor-mend");
         }
         if (text.includes("You are the keeper:")) {
           keeperStep += 1;
           if (keeperStep === 1) {
+            keeperRead = text;
+            return call("perceive", { landed: [{ line: changed, text: final }, { line: cut, text: "He gives no name." }] }, "keeper-landed");
+          }
+          if (keeperStep === 2) {
+            landing = toolResultsOf(req);
             return call("story_record", { operations: [{ op: "beat", text: "Wren kept the harbor key and questioned the ferryman on the quay." }] }, "sr-prod-1");
           }
           return words("Keeper recorded the production turn.");
@@ -423,7 +445,8 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
         if (authorStep === 3) {
           return call("write_reply", { part: "p1", beats: ["b01"], brief: "Tell beat b01 from play/quay in third person past tense." }, "wr-prod-1");
         }
-        if (authorStep === 4) {
+        if (authorStep === 4) return call("delegate", { agent: "editor", brief: "Mend the signal in p1 and cut the disclosure.", wait: true }, "prod-editor");
+        if (authorStep === 5) {
           return {
             pieces: [
               { call: "reply_release", args: {}, id: "rel-prod-1" },
@@ -447,8 +470,15 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     b.host.send(CHAT, "The ferryman steps up through the rain and asks Wren for the harbor key.");
     const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(gen.error).toBeNull();
+    expect(editorDraft).toContain(`${changed} ${cut}`);
     expect(gen.reply?.content).toContain("Who sent you?");
+    expect(gen.reply?.content).toContain(final);
+    expect(gen.reply?.content).not.toContain(changed);
+    expect(gen.reply?.content).not.toContain(cut);
     const turn = await settledTurn(b, gen.generationId!);
+    const session = b.turns.runs.ofTurn(USER, turn.id)[0]!.session;
+    const [saved] = await b.turns.given({ user: USER, chat: CHAT, session, turn: turn.id }, { id: "keeper-read", definition: "keeper" }, ["turn:reply(saved)"], { task: "", preview: true });
+    expect(saved?.text).toContain(gen.reply!.content);
 
     // Wait for both keeper and clerk owed jobs to complete and land in the store cleanly.
     await b.until("keeper and clerk owed jobs to finish and land", async () => {
@@ -471,14 +501,28 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     expect(keeperStep).toBeGreaterThanOrEqual(2);
     expect(clerkStep).toBe(1);
 
-    // Wren's perception from `perceive({ table: "play/quay" })` was recorded in the cast record!
+    // An owed job lands after the played turn. Read what Wren will carry into the next one.
     const u = b.turns.store.user(USER);
-    const cast = CastRecord.read(b.turns.store, USER, castAt(u, CHAT, null));
+    const next = u.afterHead(CHAT).state.state;
+    const cast = new CastRecord(castAt(u, CHAT, null), castSliceOf(next.areas));
     const perceptions = cast.of(wrenId, "perception");
     expect(perceptions.some((p) => String(p.fields.content ?? "").includes("asks for the harbor key"))).toBe(true);
+    expect(keeperRead).toContain(final);
+    expect(beforeRelease?.error).toBe(true);
+    expect(beforeRelease?.text).toContain("I could not open the play");
+    const jobs = await b.turns.harness.jobs.list({ user: USER, chat: CHAT });
+    const keeper = jobs.jobs.find((j) => j.agent === "keeper" && j.owed && j.scope.turn === turn.id)!;
+    expect(keeper.scope.session).not.toBe(session);
+    expect(landing).toEqual([expect.objectContaining({ tool: "perceive", error: false })]);
+    const witnessed = perceptions.map((p) => p.fields.content).join("\n");
+    expect(witnessed).toContain(final);
+    expect(witnessed).toContain("He gives no name.");
+    expect(witnessed).not.toContain(changed);
+    expect(witnessed).not.toContain(cut);
+    expect(witnessed).not.toContain("The signal is lost.");
 
     // Beat was recorded by keeper's owed piece, and both keeper + clerk owed items closed on the ledger!
-    const nextStory = new StoryRecord(storyAt(u, CHAT, null), storySliceOf(u.afterHead(CHAT).state.state));
+    const nextStory = new StoryRecord(storyAt(u, CHAT, null), storySliceOf(next));
     expect(nextStory.of("beat").some((bt) => bt.fields.text === "Wren kept the harbor key and questioned the ferryman on the quay.")).toBe(true);
 
     const led = await b.turns.ledger.read(USER, CHAT, turn.id);
@@ -488,6 +532,40 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
 
     // Zero runs fell back to unsectioned general keys!
     expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);
+  }), 30_000);
+
+  test("Keeper reads the saved reply when the host changed and removed released lines", () => runWithBed(async (bed) => {
+    let step = 0;
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      allRules: true,
+      global: "offscreen:\n  on: false\n",
+      answers: routeAnswers((req): Answer => {
+        if (reqText(req).includes("You are the narrator of this chat:")) return words("A red sail. The cipher is ash. Rain falls.");
+        step++;
+        if (step === 1) return call("workflow", { name: "scene" }, "wf");
+        if (step === 2) return call("write_reply", { part: "p1", brief: "Describe the approaching boat." }, "wr");
+        if (step === 3) return call("reply_release", {}, "rel");
+        return words("Closed.");
+      }),
+    });
+    await playsWorld(b, world());
+    b.host.regexScripts = [{ find: "red sail\\. The cipher is ash\\.", replace: "white sail." }];
+    b.host.send(CHAT, "I watch the boat.");
+    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(gen.error).toBeNull();
+    const turn = await settledTurn(b, gen.generationId!);
+    const run = b.turns.runs.byGeneration(USER, gen.generationId!)!;
+    expect(run.reply).toContain("red sail. The cipher is ash.");
+    expect(run.saved).toBe("A white sail. Rain falls.");
+    const [saved, owed] = await b.turns.given(
+      { user: USER, chat: CHAT, session: run.session, turn: turn.id },
+      { id: "keeper-read", definition: "keeper", key: "keeper" },
+      ["turn:reply(saved)", "turn:owed(story)"], { task: "", preview: true },
+    );
+    expect(saved?.text).toBe(run.saved!);
+    expect(owed?.text).toContain(run.saved!);
+    expect(owed?.text).not.toContain("The player edited");
   }), 30_000);
 
   test("Surface 3 (`ruling`): pure 0-write OOC ruling opens zero owed items and wakes neither keeper nor clerk", () => runWithBed(async (bed) => {

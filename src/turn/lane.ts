@@ -79,7 +79,7 @@ import type { LoreTurns } from "../lore/sources";
 import { TurnMarks } from "./marks";
 import { FOLDER_KIND } from "./live-routes";
 import { Requests, REQUESTS_KIND } from "./requests";
-import { Runs } from "./runs";
+import { CARRIED_SESSION, Runs } from "./runs";
 import { stateSearcher, storySearcher } from "./searchers";
 import { createNearLook } from "./near";
 import { webSearcher } from "./web";
@@ -1008,6 +1008,12 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           improvise: { boxes: settings.improvise, record: (item) => improvised.record(item) },
           windows: {
             read: (s, name) => harness.windows.read(s, name),
+            playSession: (s) => {
+              const run = s.turn === undefined ? null : runs.reply(s.user, s.turn);
+              if (run === null || run.chat !== s.chat || run.released === null || run.session === CARRIED_SESSION) return null;
+              const told = run.saved !== null ? /\S/.test(run.saved) : /\S/.test(run.reply) || /\S/.test(run.base);
+              return told ? run.session : null;
+            },
             playWindows: (s) => (s.turn === undefined ? Promise.resolve([]) : ledger.playWindowNames(s.user, s.chat, s.session, s.turn)),
           },
           ledger: {
