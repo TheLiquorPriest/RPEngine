@@ -75,5 +75,7 @@ Promised in this turn:
 {{#begun}}
 
 Your lane began this turn's record and did not finish it. What it wrote stands: {{begun}}.
+
+Check those entries against the record before you go on. Finish what is missing. A call whose answer never came back may still have written its change.
 {{/begun}}
 {{/turns}}

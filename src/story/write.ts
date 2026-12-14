@@ -659,7 +659,9 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
         return { part: p.part, item: null, stand: p.item, value: p.value, ...stampOn(p.prov) };
       });
       // One write of the store: the call's changes stand or fall together.
-      return recordStory(store, writer, list);
+      const rows = recordStory(store, writer, list);
+      call.keepChanges?.(db, rows.map((row) => row.change));
+      return rows;
     }, call.tool);
   } catch (error) {
     if (!(error instanceof OverlayRefused)) throw error;
@@ -774,6 +776,7 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
     operations.push({ n: p.n, op: p.op, id: row?.item ?? null, wrote: valueView(after, p.value, reading.clock), ...(p.prov !== undefined ? provenanceData(p.prov) : {}), ...(nearPayload !== undefined ? { near: nearPayload } : {}), now: item === undefined ? null : itemView(after, item, reading.clock, spans) });
     receipt.push({ n: p.n, op: p.op, id: row?.item ?? null });
   }
+  if (call.keepChanges !== undefined && recorded.length > 0) reply.details = { ...reply.details, changes: recorded.map((row) => row.change) };
   return reply.data({ operations }).receipt({ operations: receipt });
 }
 

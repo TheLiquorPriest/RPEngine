@@ -427,6 +427,8 @@ export class Reply {
 /** What one call of any area's tool has: where it is made, who makes it, and the words of the answers in force. An area's own call adds what its tools need (its deps, its settings). */
 export interface AreaCall {
   scope: Scope;
+  /** A thread keeps the ids of its changes inside the transaction that wrote them. */
+  keepChanges?: (db: Database, ids: readonly number[]) => void;
   agent: AgentRef;
   run?: string;
   callId: string;
@@ -605,6 +607,7 @@ export interface AreaWords<C extends AreaCall> {
  */
 export interface AreaCtx extends ToolCtx {
   folders?: RunScope;
+  keepChanges?: AreaCall["keepChanges"];
 }
 
 /**
@@ -768,7 +771,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       // Each line the call says is told to the chat's keeper as the answers part's last use there, once the call is over.
       const use = lastUse(worded, area.lastUse, scope, area.part);
       const lines = use.lines;
-      const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
+      const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.keepChanges !== undefined ? { keepChanges: ctx.keepChanges } : {}), ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
       try {
         const readerCacheKey = asks !== undefined && ctx.callId !== "" ? `${ctx.run ?? ""}\0${ctx.callId}` : null;
         const cachedSource = readerCacheKey !== null ? readReaderSource(readerCacheKey) : undefined;

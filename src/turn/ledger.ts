@@ -36,12 +36,13 @@ import { own } from "../engine/pack-kit";
 import { PLACE_OPS, placeSliceOf } from "../places/fold";
 import { StoryRecord, untoldCommitments, type UntoldCommitment } from "../story/record";
 import { storyAt } from "../story/path";
+import { FINANCE_EVENTS } from "../shared/finance";
 import { isRecord } from "../shared/json";
 import type { ImprovisedStatus, ImproviseKind } from "../shared/improvise";
 import { normalizeSourceKind } from "../shared/moves";
 import { canonicalDefinitionName } from "../shared/session-name";
 import { understudyFirstKvKey } from "../shared/state-view";
-import { JoinedTurnError, type Store, StoreInputError } from "../store";
+import { type ChangeRow, JoinedTurnError, type Store, StoreInputError } from "../store";
 import type { Writes } from "./kv";
 import { playedUnder, type RunKind, type RunRecord, type Runs } from "./runs";
 import { ChatSessionNamer } from "./session-names";
@@ -830,6 +831,15 @@ export function normalizeOwedLane(raw: string): "keeper" | "clerk" | "director" 
   if (clean === "engine" || clean === "clerk") return "clerk";
   if (clean === "roleplay" || clean === "offstage" || clean === "director") return "director";
   return null;
+}
+
+/** The Clerk can check either half independently: a balanced posting is not its journal annotation. */
+export function postingEvidence(change: ChangeRow) {
+  const v = change.value;
+  if (change.op === "post" && isRecord(v) && Array.isArray(v.lines)) return { lines: v.lines, memo: v.memo };
+  if (change.op !== FINANCE_EVENTS.txn || !isRecord(v) || !isRecord(v.data)) return undefined;
+  const { payer, counterparty, kind, status, settles, unpaid, move, memo } = v.data;
+  return { payer, counterparty, kind, status, settles, unpaid, move, memo };
 }
 
 /** Canonical head lane order for `turn.owed.untold.names` and summaries. */
@@ -3761,20 +3771,36 @@ export class TurnLedgerStore {
            AND turn IN (SELECT turn FROM turn_ledger WHERE user = ? AND chat = (SELECT chat FROM turn_ledger WHERE user = ? AND turn = ?))`,
       )
       .all(user, user, user, turn);
-    const unfinishedJobs = new Set<string>();
+    // A catch-up job writes on the turn that started it, not necessarily the reply
+    // being recorded. Never borrow a receipt from a replacement swipe's sibling.
+    const jobsByTurn = new Map<string, Set<string>>();
     for (const p of pieceRows) {
       if (laneOfPiece(p) !== lane || p.job === null) continue;
       const listed = parseJson<string[]>(p.listed_turns, []);
-      if (listed.length === 0 ? p.turn === turn : listed.includes(turn)) unfinishedJobs.add(p.job);
+      if (listed.length === 0 ? p.turn !== turn : !listed.includes(turn)) continue;
+      const jobs = jobsByTurn.get(p.turn);
+      if (jobs === undefined) jobsByTurn.set(p.turn, new Set([p.job]));
+      else jobs.add(p.job);
     }
-    if (unfinishedJobs.size > 0) {
-      const u = this.d.store.user(user);
-      if (u.turn(turn) !== null) {
-        const jobChanges = u.changes(turn).filter((c) => c.applied && c.job !== null && unfinishedJobs.has(c.job));
-        if (jobChanges.length > 0) {
-          const ops = [...new Set(jobChanges.map((c) => c.op))];
-          parts.push(`${jobChanges.length} ${jobChanges.length === 1 ? "change" : "changes"} (${ops.slice(0, 6).join(", ")}${ops.length > 6 ? ", ..." : ""})`);
-        }
+    if (jobsByTurn.size === 0) return parts.length > 0 ? parts.join("; ") : null;
+    const u = this.d.store.user(user);
+    const owner = u.turn(turn);
+    if (owner === null || owner.status === "dropped" || this.#leftTurns.has(`${user}\0${turn}`)) return null;
+    let path: Set<string> | undefined;
+    for (const [writerTurn, jobs] of jobsByTurn) {
+      if (writerTurn !== turn) {
+        path ??= this.#activeTurnsOnPath(user, owner.chat, turn).onPath;
+        if (!this.#closingTurnStands(user, owner.chat, turn, writerTurn, path)) continue;
+      }
+      for (const c of u.changes(writerTurn)) {
+        if (!c.applied || c.job === null || !jobs.has(c.job)) continue;
+        if ((lane === "keeper" && c.lane !== "story") || (lane === "clerk" && c.lane !== "engine")) continue;
+        const message = isRecord(c.cite) && typeof c.cite.message === "string" ? c.cite.message : undefined;
+        // Only identifiers for story records, never the contents of a private note.
+        const detail = lane === "keeper" && isRecord(c.value)
+          ? { part: c.value.part, item: c.value.item }
+          : lane === "clerk" ? postingEvidence(c) : undefined;
+        parts.push(JSON.stringify({ turn: writerTurn, job: c.job, change: c.id, op: c.op, message, ...detail }));
       }
     }
     return parts.length > 0 ? parts.join("; ") : null;

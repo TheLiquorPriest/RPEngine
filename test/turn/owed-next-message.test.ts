@@ -633,6 +633,13 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
       const led = await b.turns.ledger.read(USER, CHAT, turn1.id);
       expect(led.owed.find((o) => o.item === "story")?.status).toBe("open");
 
+      const change = b.turns.store.user(USER).changes(turn1.id).find((c) => c.op === "story.write")!;
+      const evidence = b.turns.ledger.begunSummaryFor(USER, turn1.id, "keeper");
+      expect(evidence).toContain(`"change":${change.id}`);
+      expect(evidence).toContain(`"item":"${(change.value as JsonObject).item}"`);
+      expect(evidence).not.toContain("Beat kept before keeper failed.");
+      expect(b.turns.ledger.begunSummaryFor(USER, turn1.id, "clerk")).toBeNull();
+
       // 2. `owed_failed` notice recorded in `turn_told`.
       const told = b.app.db.query<{ body: string }, [string, string]>("SELECT body FROM turn_told WHERE user = ? AND turn = ? AND kind = 'owed_failed'").all(USER, turn1.id);
       expect(told.length).toBeGreaterThan(0);
@@ -713,6 +720,109 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
     },
     { timeout: 20_000 },
   );
+
+  test("a failed Clerk catch-up exposes the committed posting on its writer turn, not a stale stage or another lane", async () => {
+    let authorCalls = 0;
+    let clerkCalls = 0;
+    let reconciling: "failed" | "done" | undefined;
+    let resumed = "";
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      global: `turn:\n  lead: ${STANDING_LEAD}\noffscreen:\n  on: false\n`,
+      answers: routeAnswers((req) => {
+        const text = reqText(req);
+        if (reconciling) {
+          clerkCalls++;
+          if (clerkCalls === 1) return call("world_apply", { operations: [{ op: "pay", who: "wren", to: "bram", amount: 3, for: "toll", source: { from: "player" } }] }, "clerk-toll");
+          if (reconciling === "failed") return { pieces: [], end: { error: "402: Insufficient Balance" } };
+          resumed = text;
+          return words("Checked the posting.");
+        }
+        authorCalls++;
+        if (authorCalls === 1) return call("world_apply", { operations: [{ op: "pass_time", minutes: 5, source: "prose" }] }, "time");
+        return replying(authorCalls === 2 ? "Wren pays Bram the toll." : "Bram opens the gate.");
+      }),
+    });
+    await playsWorld(b, world());
+    await installStandingCompany(b);
+    const play = async (message: string) => {
+      b.host.send(CHAT, message);
+      const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+      expect(gen.error).toBeNull();
+      return settledTurn(b, gen.generationId!);
+    };
+    const first = await play("I pay.");
+    expect((await b.turns.ledger.read(USER, CHAT, first.id)).owed.map((o) => o.item)).toContain("engine");
+    const later = await play("I wait.");
+    const scope = { user: USER, chat: CHAT, session: sessionOf(b, later.id), turn: later.id };
+    const clerk = async (state: "failed" | "done") => {
+      reconciling = state;
+      const started = await b.turns.harness.jobs.owe(scope, { agent: "clerk", brief: "Reconcile the toll.", for: "owed" });
+      if (!("id" in started)) throw new Error(JSON.stringify(started));
+      const ended = await b.until(state, async () => {
+        const job = await b.turns.harness.jobs.get(USER, started.id);
+        return job?.ended === undefined ? null : job;
+      });
+      expect(ended.state).toBe(state);
+      await b.turns.ledger.settled();
+      return started.id;
+    };
+    const job = await clerk("failed");
+    const u = b.turns.store.user(USER);
+    const post = u.changes(later.id).find((c) => c.op === "post" && c.job === job)!;
+    expect(post?.value).toMatchObject({ lines: expect.arrayContaining([{ account: "economy.external:bram", amount: 300 }]) });
+    const evidence = b.turns.ledger.begunSummaryFor(USER, first.id, "clerk");
+    expect(evidence).toContain(`"turn":"${later.id}"`);
+    expect(evidence).toContain(`"change":${post.id}`);
+    expect(evidence).toContain('"account":"acct_wren"');
+    expect(evidence).toContain('"amount":-300');
+    expect(evidence).toContain('"payer":"wren"');
+    expect(evidence).toContain('"counterparty":"bram"');
+    expect(b.turns.ledger.begunSummaryFor(USER, first.id, "keeper")).toBeNull();
+    const [staged] = await b.turns.given(scope, { id: "preview", definition: "clerk", key: "clerk" }, ["turn:staged"], { task: "", preview: true });
+    expect(staged?.text).not.toContain("acct_wren");
+    await clerk("done");
+    expect(resumed.replaceAll('\\"', '"')).toContain(`"change":${post.id}`);
+    expect((await b.turns.ledger.read(USER, CHAT, first.id)).owed.find((o) => o.item === "engine")?.status).toBe("closed");
+    expect(u.changes(later.id).filter((c) => c.op === "post").map((c) => c.id)).toEqual([post.id]);
+    expect(u.afterHead(CHAT).state.state.world.accounts.acct_wren).toBe(900);
+
+    reconciling = undefined;
+    const swipe = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET, type: "swipe", message: later.message! });
+    expect(swipe.error).toBeNull();
+    await settledTurn(b, swipe.generationId!);
+    expect((await b.turns.ledger.read(USER, CHAT, first.id)).owed.find((o) => o.item === "engine")?.status).toBe("open");
+    expect(b.turns.ledger.begunSummaryFor(USER, first.id, "clerk")).toBeNull();
+  }, 20_000);
+
+  test("turn:staged keeps a posting without a journal annotation and excludes a later one by release ordinal", async () => {
+    const b = await bed({ answers: [] });
+    await playsWorld(b, world());
+    const u = b.turns.store.user(USER);
+    const post = (amount: number) => ({
+      lane: "engine" as const, op: "post", by: "gm",
+      value: { type: "post", memo: "toll", lines: [{ account: "acct_wren", amount: -amount }, { account: "economy.external:bram", amount }] },
+    });
+    const { turn, early, late } = await b.app.writes.run(() => {
+      const turn = u.beginTurn({ chat: CHAT, kind: "new" });
+      const target = { kind: "turn" as const, turn: turn.id };
+      const early = u.record(target, [post(300)]).changes[0]!;
+      b.turns.ledger.captureReleaseWatermark(USER, turn.id, early.created);
+      const late = u.record(target, [post(200)]).changes[0]!;
+      u.tieTurn(turn.id, { message: "m-toll", hash: "toll", date: 1000, status: "done" });
+      return { turn, early, late };
+    });
+    const [staged] = await b.turns.given(
+      { user: USER, chat: CHAT, session: "sess-toll", turn: turn.id },
+      { id: "preview", definition: "clerk", key: "clerk" },
+      ["turn:staged"], { task: "", preview: true },
+    );
+    expect(staged?.text).toContain(`"change":${early.id}`);
+    expect(staged?.text).toContain('"amount":-300');
+    expect(staged?.text).toContain('"account":"economy.external:bram"');
+    expect(staged?.text).not.toContain(`"change":${late.id}`);
+    expect(staged?.text).not.toContain('"amount":-200');
+  });
 
   test("turn:staged computes per-move clock deltas relative to each preceding move rather than turn start", async () => {
     const b = await bed({

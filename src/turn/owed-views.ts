@@ -23,7 +23,7 @@ import { stageAt } from "./stage";
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
 import type { TreeFiles } from "../tree";
-import { normalizeOwedLane, normalizePersonKey, type TurnLedger, type TurnLedgerStore } from "./ledger";
+import { normalizeOwedLane, normalizePersonKey, postingEvidence, type TurnLedger, type TurnLedgerStore } from "./ledger";
 import type { Runs } from "./runs";
 import { turnSettings } from "./settings";
 
@@ -123,12 +123,13 @@ export async function renderTurnStaged(
 
   const ledger = ledgerInput ?? (await deps.ledger.read(scope.user, scope.chat, turnId));
   const releasedAt = ledger.releasedAt;
+  const watermark = await deps.ledger.releaseWatermark(scope.user, turnId);
 
   // Pre-reply staged changes: changes belonging to the turn itself (not post-reply owed jobs).
   const staged: ChangeRow[] = u.changes(turnId).filter((c) => {
     if (!c.applied || c.job !== null || c.lane !== "engine") return false;
-    if (releasedAt !== null && c.created > releasedAt) return false;
-    return true;
+    // A later write can share the release millisecond. Older turns have only the time.
+    return watermark !== null ? c.ord <= watermark.ord : releasedAt === null || c.created <= releasedAt;
   });
 
   const clockMoves: JsonObject[] = [];
@@ -229,6 +230,13 @@ export async function renderTurnStaged(
       }
     }
 
+    const posting = postingEvidence(c);
+    if (posting !== undefined) {
+      // A balanced posting can have several debits and credits. Preserve every line
+      // and the durable id even when there is no matching journal annotation.
+      other.push({ op: c.op, value: JSON.stringify({ change: c.id, ...posting }), ...(by !== undefined ? { by } : {}) });
+      continue;
+    }
     if (c.op === "post" || c.op === "pay" || c.op === "adjust") {
       const payer = val !== null && typeof val.payer === "string" ? nameOf(val.payer) : val !== null && typeof val.from === "string" ? nameOf(val.from) : "unknown";
       const payee = val !== null && typeof val.payee === "string" ? nameOf(val.payee) : val !== null && typeof val.to === "string" ? nameOf(val.to) : "unknown";
