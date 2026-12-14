@@ -118,7 +118,7 @@ const PACKAGES: Record<Zone["kind"], Record<string, "value" | "type">> = {
   "entry-frontend": { "lumiverse-spindle-types": "type" },
   "pack-index": {},
   "pack-starters": {},
-  cli: { "rp-harness/pi": "value" },
+  cli: {},
   home: {},
   outside: {},
 };
@@ -222,6 +222,8 @@ function violationsOf(planted: ReadonlyMap<string, string> = new Map()): string[
         if (!door) violations.push(`${rel}: ${edge.spec} is imported only under ${HARNESS_DOORS.map((d) => `src/${d.under}`).join(" and ")}`);
         else if (!door.packages.includes(edge.spec)) violations.push(`${rel}: ${edge.spec} isn't one of the package's entries this side takes (${door.packages.join(", ")})`);
       } else {
+        // Task 4.102: only `src/cli/mcp.ts` takes `pi-mcp`'s protocol layer through `rp-harness/pi`; no other CLI file imports any package.
+        if (from.kind === "cli" && rel.split("\\").join("/") === "cli/mcp.ts" && edge.spec === "rp-harness/pi") continue;
         const rule = PACKAGES[from.kind][edge.spec];
         if (!rule) violations.push(`${rel} (${from.kind}): package ${edge.spec} not allowed`);
         else if (rule === "type" && !edge.typeOnly) violations.push(`${rel}: ${edge.spec} must be imported with \`import type\``);
@@ -240,6 +242,17 @@ describe("module boundaries", () => {
 
   test("a planted import of src/engine/ from src/shared/ fails", () => {
     expect(violationsOf(new Map([["src/shared/planted.ts", 'import { createRng } from "../engine/rng";']]))).toEqual(["shared/planted.ts (shared) → engine/rng.ts (engine)"]);
+  });
+
+  test("only src/cli/mcp.ts may import rp-harness/pi in the cli zone, and no other package is allowed there", () => {
+    expect(
+      violationsOf(
+        new Map([
+          ["src/cli/planted.ts", 'import { parseJsonRpcMessage } from "rp-harness/pi";'],
+          ["src/cli/mcp.ts", 'import { McpClient } from "@earendil-works/pi-mcp";'],
+        ]),
+      ),
+    ).toEqual(["cli/mcp.ts (cli): package @earendil-works/pi-mcp not allowed", "cli/planted.ts (cli): package rp-harness/pi not allowed"]);
   });
 
   test("today's backend and frontend may import the homes made for what leaves them, and nothing else of the new tree", () => {
