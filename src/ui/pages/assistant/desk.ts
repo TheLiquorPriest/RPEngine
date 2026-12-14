@@ -251,7 +251,12 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
         const work = buffer.sort((a, b) => a.seq - b.seq).reduce(advanceWork, snapshot);
         setThread(id, (t) => {
           if (t.work.run === work.run && t.work.seq > work.seq) return t;
-          if (t.talk.run !== work.run && (t.talk.run !== run || (work.run !== null && pastRuns.has(work.run) && !work.ended))) return t;
+          if (t.talk.run !== work.run) {
+            // The thread read can report idle before the final work of the run we were showing arrives.
+            const finishedHere = t.talk.run === null && work.ended && work.run === run && t.work.run === run;
+            if (t.talk.run !== run && !finishedHere) return t;
+            if (work.run !== null && pastRuns.has(work.run) && !work.ended) return t;
+          }
           if (gap?.candidate && workAgain && work.run === t.talk.run) return t;
           if (work.run !== null && !work.ended && work.run !== t.talk.run) {
             t = advanceRun(t, work.run);
