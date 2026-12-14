@@ -11,6 +11,7 @@ import { gate } from "rp-harness/testing/rig";
 import type { LiveEvent } from "../../src/shared/api";
 import type { Run } from "../../src/turn/runs";
 import { RunTimes } from "../../src/turn/spans";
+import { REAL_CLOCK } from "../ext/rig";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -64,6 +65,38 @@ describe("a turn played through", () => {
     expect(heard.findIndex((e) => e.kind === "released")).toBeLessThan(heard.findIndex((e) => e.kind === "trace" && e.data.event.kind === "run_ended") >>> 0);
     hold.open();
     expect((await playing).error).toBeNull();
+  });
+
+  test("a two-step message leaves whole at its release even when the clock ticks between every reading", async () => {
+    let tick = Date.now();
+    const clock = { ...REAL_CLOCK, now: () => ++tick };
+    const b = await bed({
+      clock,
+      global: "reply:\n  form: two-step\n",
+      off: ["rules/intent-owed-end"],
+      answers: [{ pieces: [{ text: "The lamp " }, { text: "turns." }] }],
+    });
+    const heard = follow(b);
+    const output: { at: number; text: string }[] = [];
+    const play = b.turns.lane.play.bind(b.turns.lane);
+    b.turns.lane.play = (turn, out, signal) => {
+      const send = out.content.bind(out);
+      out.content = (text) => {
+        output.push({ at: clock.now(), text });
+        send(text);
+      };
+      return play(turn, out, signal);
+    };
+    b.host.send(CHAT, "I climb the stairs.");
+    const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(out.error).toBeNull();
+    const turn = await settledTurn(b, out.generationId!);
+    const [run] = b.turns.runs.ofTurn(USER, turn.id);
+    const released = heard.find((e) => e.kind === "released");
+    expect(output.map((part) => part.text)).toEqual(["The lamp turns."]);
+    expect(released?.data.at).toBeLessThan(output[0]!.at);
+    expect(run?.released).toBe(released!.data.at);
+    expect(run?.firstWord, `whole message sent at ${output[0]!.at}`).toBe(run?.released);
   });
 
   test("whether a reply went out before its intent record is counted from the order the two reached RPE; a tool called before the record runs at once, and the record is kept as it arrives", async () => {

@@ -8,7 +8,7 @@
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CreateHarnessOptions } from "rp-harness";
+import type { Clock, CreateHarnessOptions } from "rp-harness";
 import type { JsonValue, Log, Scope, TurnRequest } from "rp-harness/contract";
 import { type Answer, rigModels, scriptedModel, type ScriptedModel } from "rp-harness/testing/rig";
 import { dataPaths, openApp, SecretsFile, type App, type Area, type RunningServer } from "../../src/app";
@@ -74,6 +74,8 @@ export interface TurnBed {
 export interface TurnBedOptions {
   /** Every model call's answer, in order, whichever agent makes it. */
   answers: Answer[];
+  /** RPE's clock, for turns whose marks must remain ordered even across a clock tick. */
+  clock?: Clock;
   /** The user's own `RPE-global.yml`, over the shipped one. */
   global?: string;
   /** What the user switched off in their own `RPE-global.yml` (`stack.off`): `rules/owed` by default unless `allRules` is set, so tests that script a single-reply turn without waking keeper/clerk do not get an extra post-reply reminder call. */
@@ -244,7 +246,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       // Each agent starts on the effort its definition names, as the model layer gives it: `auto` and `inherit` are the connection's own, which the one scripted model has none of.
       const listed = rigModels([model]);
       const scripted: Pick<CreateHarnessOptions, "models"> = { models: { models: () => listed, agentModel: async (choice) => model.agentModel(choice.effort === undefined || choice.effort === "inherit" || choice.effort === "auto" ? "off" : choice.effort) } };
-      const composition = compose({ fetch: server.fetch, open: server.open, ...(options.models === "layer" ? {} : { harness: scripted }), ...(seat ? {} : { seat: false as const }), ...(options.resumes !== undefined ? { resumes: options.resumes } : {}) });
+      const composition = compose({ fetch: server.fetch, open: server.open, ...(options.clock !== undefined ? { clock: options.clock } : {}), ...(options.models === "layer" ? {} : { harness: scripted }), ...(seat ? {} : { seat: false as const }), ...(options.resumes !== undefined ? { resumes: options.resumes } : {}) });
       const app = await openApp({ paths, config, version: "build-9", areas: [...composition.areas, ...(options.areas?.(composition) ?? [])], ui: null, log: recordingLog(logged) });
       cleanups.push(() => app.close());
       const turns = composition.turns();

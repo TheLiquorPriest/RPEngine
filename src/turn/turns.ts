@@ -3415,7 +3415,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     // moment, with whether any intent record of the run had ended by then, and told live while the run may go on.
     const released = (): void => {
       if (run.released !== null) return;
-      run.released = clock.now();
+      // The first text is itself the release. A second clock read could put it before its own release.
+      run.released = run.firstWord ?? clock.now();
       run.withoutIntent = run.intent?.to == null;
       if (run.traceRun !== null) live.publish(run.chat, { kind: "released", data: { run: run.traceRun, at: run.released } });
     };

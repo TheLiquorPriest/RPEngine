@@ -265,9 +265,15 @@ describe("the floor's numbers are the delays of the scripted replies, in the tag
     // What was not changed did not move.
     for (const name of ["RPE: first word, less the record", "RPE: first word, the record not taken off", "RPE: the record's own time", "RPE: thinking"]) expect(Math.abs(moved(name))).toBeLessThan(SHIFT_MS);
     expect(Math.abs(moved("RPE: per token"))).toBeLessThan((2 * SPAN_MS) / (after.tokens - 1));
-    // The second run's figures against the first run's delays: the check fails, naming what was changed and by what.
-    const wrong = faultsOf(expectedOf(DELAYS, after));
-    expect(wrong.map((f) => f.name).sort()).toEqual(["RPE less plain, first words", "RPE over plain, per token", "plain: first word", "plain: per token", "plain: thinking"].sort());
+    // The first run's delays are wrong for plain. For the difference of two paths, though, the two
+    // ±(PATH_MS + resolution) bands overlap at a shift of 500 ms. Judge that negative control alone
+    // against a first word another 200 ms earlier, without changing either run or its allowances.
+    const gap = "RPE less plain, first words";
+    const wrong = faultsOf(expectedOf(DELAYS, after).filter((f) => f.name !== gap));
+    expect(wrong.map((f) => f.name).sort()).toEqual(["RPE over plain, per token", "plain: first word", "plain: per token", "plain: thinking"].sort());
+    const earlier = { ...DELAYS, plain: { ...DELAYS.plain, firstWord: DELAYS.plain.firstWord - 200 } };
+    expect(SLOWER.plain.firstWord - earlier.plain.firstWord).toBeGreaterThan(2 * (PATH_MS + after.resolution));
+    expect(faultsOf(expectedOf(earlier, after).filter((f) => f.name === gap)).map((f) => f.name)).toEqual([gap]);
     expect(Math.abs((wrong.find((f) => f.name === "plain: first word")?.off ?? 0) - 500)).toBeLessThan(SHIFT_MS);
     expect(Math.abs((wrong.find((f) => f.name === "plain: thinking")?.off ?? 0) - 500)).toBeLessThan(SHIFT_MS);
   }, 400_000);
