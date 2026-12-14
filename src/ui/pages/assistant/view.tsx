@@ -1,19 +1,19 @@
 // How the Assistant page draws what `desk.ts` knows (DESIGN-agents item 3, "Page Assistant"): the threads of the chat and of no
-// chat, the one open as a conversation (his messages, the agent's words as Markdown, its thinking folded once its words come, each
+// chat, the one open as a conversation (his messages, the agent's words as Markdown, what each helper returned, its summary, each
 // tool call with its name, what it was asked, its answer, what it changed and an Undo per change, the calls that changed nothing
 // folded into one line; an error said plainly), what the agent writes as it comes, the approval asks of its run with their answers,
 // and the message box: it grows with the draft, opens to take the page for a long one, says and
 // sets what Enter does (`composer.ts`), stays live while the agent works with Stop beside Send, and carries the way to the latest
 // words when he reads further up. Pure: the page gives it all.
 
-import type { TalkEntryShown, TalkShown } from "../../../shared/api";
+import type { TalkAsk, TalkEntryShown, TalkShown } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Empty, IconButton, PageHeader, Pre, Section } from "../../../frontend/components";
 import { Icon } from "../../icons";
 import { markdown } from "../../markdown";
-import { counted, json, when } from "../../words";
+import { counted, duration, json, when } from "../../words";
 import type { AssistantShown, ListName, ListShown, ThreadShown } from "./desk";
 import { type EnterMode, ENTER_MODES, enterAction, enterChoiceWords, enterSends, enterWords } from "./composer";
-import { answerParts, type Ask, atWork, changeRows, type ChangeRow, joinedWords, type Tail, threadRows, tooLargeWords, toolTitle, UNANSWERED_WORDS } from "./model";
+import { answerParts, atWork, changeRows, type ChangeRow, joinedWords, type Tail, threadRows, tooLargeWords, toolTitle, UNANSWERED_WORDS } from "./model";
 
 /** What the Assistant is for, and a few things to ask it, where no thread is yet: the page's own words. */
 export const ASKS: readonly string[] = [
@@ -42,7 +42,8 @@ export interface AssistantViewProps {
   onStop(): void;
   onClose(): void;
   onUndo(change: number): void;
-  onAnswer(callId: string, go: boolean): void;
+  onAnswer(approval: string, go: boolean): void;
+  now?: number;
   /** What Enter does in the box, as the setting `assistant.enter` holds it, and whether the device is typed on by touch. */
   enterMode: EnterMode;
   touch: boolean;
@@ -181,15 +182,6 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
   );
 }
 
-function Thinking(props: { text: string; open: boolean; live?: boolean }) {
-  if (props.text === "") return null;
-  return (
-    <Disclosure summary={props.live === true && props.open ? "Its thinking, as it comes" : "Its thinking"} defaultOpen={props.open}>
-      <Pre text={props.text} mono={false} live={props.live} />
-    </Disclosure>
-  );
-}
-
 /** Whose answer it is, as its quiet line names it: the Assistant, or the definition it talks with where that is another. */
 function answerer(definition: string | undefined): string {
   return definition === undefined || definition === "" || definition === "assistant" ? "Assistant" : definition;
@@ -210,12 +202,9 @@ function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; onUndo(chang
     );
   }
   if (entry.kind === "agent") {
-    // An answer with words says whose it is and when; its thinking alone (folded among its work) goes without.
-    const said = entry.text !== "" || entry.error === true;
     return (
       <li class="rpe-talk-agent lre-stack" data-entry={entry.id}>
-        {said ? <span class="rpe-meta rpe-talk-who">{`${answerer(entry.agent.definition)} · ${when(entry.at)}`}</span> : null}
-        <Thinking text={entry.thinking ?? ""} open={false} />
+        <span class="rpe-meta rpe-talk-who">{`${answerer(entry.agent.definition)} · ${when(entry.at)}`}</span>
         {entry.text === "" ? null : markdown(entry.text, "rpe-written-text")}
         {entry.error === true ? <p class="lre-neg rpe-line">This answer failed or was stopped before it was done.</p> : null}
       </li>
@@ -227,19 +216,55 @@ function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; onUndo(chang
 /** What the agent writes as it comes, after the entries read. */
 function TailView(props: { tail: Tail; working: boolean }) {
   const { tail } = props;
-  if (tail.thinking === "" && tail.content === "" && tail.progress === null && tail.error === null) return props.working ? <p class="lre-muted rpe-line" data-talk-working>It is at work…</p> : null;
+  if (tail.content === "" && tail.progress === null && tail.error === null) return props.working ? <li class="lre-muted rpe-line" data-talk-working>It is at work…</li> : null;
   return (
     <li class="rpe-talk-agent lre-stack" data-talk-tail>
       {tail.content === "" ? null : <span class="rpe-meta rpe-talk-who">Assistant · writing now</span>}
       {tail.progress === null ? null : <p class="lre-muted rpe-line">{tail.progress}</p>}
-      <Thinking text={tail.thinking} open={tail.content === ""} live={tail.content === ""} />
       {tail.content === "" ? null : markdown(tail.content, "rpe-written-text rpe-stream")}
       {tail.error === null ? null : <p class="lre-neg rpe-line">{`Its answer failed: ${tail.error}`}</p>}
     </li>
   );
 }
 
-function AskLine(props: { ask: Ask; busy: boolean; onAnswer(go: boolean): void }) {
+/** A helper's last words are not proof it finished. A parent's completion is not proof its helpers succeeded. */
+function Work(props: { thread: ThreadShown; now: number }) {
+  const { work, talk, workProblem } = props.thread;
+  const current = !work.ended && talk.run !== null && talk.run === work.run && workProblem === null;
+  if (talk.run !== null && talk.run !== work.run) return <p class="rpe-meta">Activity unknown.</p>;
+  if (!work.agents.length) return talk.run !== null || workProblem !== null ? <p class="rpe-meta">Activity unknown.</p> : null;
+  return (
+    <ul class="rpe-plain lre-stack" data-talk-activity>
+      {work.agents.map((agent) => {
+        const waiting = current && agent.status === null;
+        const approval = waiting && work.asks.some((a) => a.agent === agent.id && a.answer === null);
+        const failed = agent.status === "failed" || agent.status === "limit" || agent.status === "stopped";
+        const status = agent.status ?? (approval ? "awaiting approval" : waiting && (agent.model || agent.tools.length) ? "working" : "unknown");
+        return (
+          <li key={agent.id} class="rpe-talk-tool lre-stack" data-worker={agent.id}>
+            <div class="lre-spread">
+              <strong>{agent.parent === null ? answerer(agent.name) : `${agent.name} · ${agent.id}`}</strong>
+              <Badge tone={failed ? "neg" : "accent"}>{status}</Badge>
+            </div>
+            {waiting && agent.model !== null ? <span class="rpe-line">{`Waiting for ${agent.model.name} · ${duration(props.now - agent.model.since)}`}</span> : null}
+            {waiting ? agent.tools.map((tool) => {
+              const helpers = work.agents.filter((a) => a.parent?.run === work.run && a.parent?.agent === agent.id && a.parent?.call === tool.call && a.status === null);
+              const who = helpers.length === 0 ? tool.name : `${tool.name}: ${helpers.map((a) => a.id).join(", ")}`;
+              return <span key={tool.call} class="rpe-line">{`Waiting for ${who} · ${duration(props.now - tool.since)}`}</span>;
+            }) : null}
+            {agent.failure === null ? null : <span class="lre-neg rpe-line">{agent.failure}</span>}
+            {agent.result === null ? (agent.parent !== null && !waiting ? <span class="rpe-meta">Result unknown.</span> : null) : <Pre text={agent.result} mono={false} />}
+            {agent.summary === null ? <span class="rpe-meta">Thinking summary unavailable.</span> : (
+              <Disclosure summary="Thinking summary"><Pre text={agent.summary} mono={false} /></Disclosure>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function AskLine(props: { ask: TalkAsk; now: number; busy: boolean; onAnswer(go: boolean): void }) {
   const { ask } = props;
   if (ask.answer !== null) return <li class="rpe-line" data-ask={ask.callId}>{`Your word on ${ask.tool}: ${ask.answer.go ? "go ahead" : "no"}.`}</li>;
   return (
@@ -261,7 +286,7 @@ function AskLine(props: { ask: Ask; busy: boolean; onAnswer(go: boolean): void }
           )
         }
       >
-        <span>{ask.approval === null ? `A write in the ${ask.lane} lane, which this chat asks you about. Reading the question…` : `A write in the ${ask.lane} lane, which this chat asks you about first.`}</span>
+        <span>{`${ask.agent} · ${ask.lane} · waiting ${duration(props.now - ask.since)}${ask.approval === null ? " · approval unavailable" : ""}`}</span>
       </Banner>
     </li>
   );
@@ -422,6 +447,8 @@ function Composer(props: AssistantViewProps & { working: boolean; label: string 
 function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
   const { thread } = props;
   const working = atWork(thread.talk);
+  const now = props.now ?? Date.now();
+  const { work } = thread;
   return (
     <div class="lre-stack" data-talk-open={thread.talk.id}>
       {thread.problem === null ? null : <p class="lre-neg rpe-line">{thread.problem}</p>}
@@ -449,10 +476,12 @@ function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
         )}
         <TailView tail={thread.tail} working={working} />
       </ol>
-      {thread.asks.length === 0 ? null : (
+      {thread.workProblem === null ? null : <p class="lre-neg rpe-line">{`Current activity unknown: ${thread.workProblem}`}</p>}
+      <Work thread={thread} now={now} />
+      {work.asks.length === 0 || work.ended || work.run !== thread.talk.run || thread.workProblem !== null ? null : (
         <ul class="rpe-plain lre-stack" data-talk-asks-waiting>
-          {thread.asks.map((ask) => (
-            <AskLine key={ask.callId} ask={ask} busy={thread.busy === ask.callId} onAnswer={(go) => props.onAnswer(ask.callId, go)} />
+          {work.asks.map((ask) => (
+            <AskLine key={`${ask.agent}:${ask.callId}:${ask.since}`} ask={ask} now={now} busy={thread.busy === ask.approval} onAnswer={(go) => { if (ask.approval !== null) props.onAnswer(ask.approval, go); }} />
           ))}
         </ul>
       )}

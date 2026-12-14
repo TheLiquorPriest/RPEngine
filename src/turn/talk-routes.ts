@@ -7,6 +7,8 @@
 import type { RunScope, TalkEntry, TalkView } from "rp-harness/contract";
 import { type Exactly, type Holds, type Infer, type Mutually, route, RouteError, shape } from "../app";
 import { agentRef } from "../app/live";
+import { isRecord } from "../shared/json";
+import { advanceWork, emptyWork } from "../shared/talk-work";
 import type { Turns } from "./lane";
 import { undoAnswer, undoReply } from "./review";
 import { changeWords } from "../play/gm-read";
@@ -43,6 +45,27 @@ type AgentTalkEntryMirrored = Holds<Mutually<Extract<Infer<typeof entryShape>, {
 
 const talkReply = shape.named("TalkReply", "A thread as it stands.", shape.object({ talk: talkShape }));
 const talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable(T) }));
+const workAgent = shape.named(
+  "TalkWorker",
+  "One agent's part in a thread's latest run. Its own outcome, last available helper output and provider summary are independent of the parent reply. An absent outcome is not success.",
+  shape.object({
+    id: T, name: T, parent: nullable(shape.object({ run: T, agent: T, call: T })),
+    status: nullable(shape.oneOf("done", "asked", "limit", "stopped", "failed")),
+    model: nullable(shape.object({ name: T, since: N })),
+    tools: shape.list(shape.object({ call: T, name: T, since: N })),
+    summary: nullable(T), result: nullable(T), failure: nullable(T),
+  }),
+);
+const workAsk = shape.named(
+  "TalkAsk",
+  "A question from an agent in this run. Only an identified, still waiting approval can be answered.",
+  shape.object({ agent: T, callId: T, tool: T, lane: T, since: N, approval: nullable(T), answer: nullable(shape.object({ go: shape.yesNo() })) }),
+);
+const workShape = shape.named(
+  "TalkWork",
+  "The current or latest recorded Assistant run, through seq inclusive. Null run means no record was found. Read again on reconnect.",
+  shape.object({ run: nullable(T), seq: N, ended: shape.yesNo(), agents: shape.list(workAgent), asks: shape.list(workAsk) }),
+);
 const opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat) and his first message.", shape.object({ chat: nullable(T), message: shape.text({ blank: false }) }));
 const message = shape.named("TalkMessage", "A message to a thread.", shape.object({ message: shape.text({ blank: false }) }));
 const stopped = shape.named("TalkStopped", "Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.", shape.object({ stopped: shape.yesNo(), talk: talkShape }));
@@ -121,6 +144,36 @@ export function talkRoutes(turns: Turns) {
         const ids = [...changes.values()].flat();
         const known: ChangesKnown = { undone: turns.talks.undone(user, ids), ops: turns.talks.ops(user, ids), words: await changeWords(turns.store, user, ids), together: turns.talks.together(user, ids) };
         return { talk: talkShown(view), entries: page.entries.map((e) => entryShown(e, changes, known)), before: page.before ?? null };
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/talks/:talk/work",
+      access: "page",
+      group: "talks",
+      does: "The work of his Assistant and its helpers in this thread's current or latest recorded run, with the questions they asked.",
+      reply: workShape,
+      handle: async ({ user, params }) => {
+        const { scope, view } = await thread(user, params.talk);
+        const records = await turns.trace.records(scope, view.run);
+        const belongs = (r: (typeof records)[number]) => r.scope.user === user && r.scope.chat === scope.chat && r.scope.session === scope.session;
+        const run = view.run ?? records.findLast((r) => belongs(r) && r.event.kind === "run_started" && r.event.run === "talk")?.run;
+        let work = emptyWork(run ?? null);
+        for (const record of records) {
+          if (record.run === run && belongs(record)) work = advanceWork(work, record);
+        }
+        // Ordinary talk runs close through the reply sink, without a run_ended record. The thread's idle state
+        // ends the live waits; it says nothing about the outcome of an individual helper.
+        if (view.run === undefined && run !== undefined) work.ended = true;
+        if (scope.chat !== undefined && !work.ended && work.asks.some((a) => a.answer === null)) {
+          const rows = turns.approvals.waitingIn(user, scope.chat);
+          for (const ask of work.asks) {
+            if (ask.answer !== null) continue;
+            const matches = rows.filter((r) => r.turn === null && r.job === null && r.call === ask.callId && r.tool === ask.tool && r.lane === ask.lane && isRecord(r.agent) && r.agent.id === ask.agent);
+            if (matches.length === 1) ask.approval = matches[0]!.id;
+          }
+        }
+        return work;
       },
     }),
     route({

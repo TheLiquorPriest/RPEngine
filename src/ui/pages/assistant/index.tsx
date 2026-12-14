@@ -10,7 +10,7 @@
 // work with RPE is `desk.ts`; the drawing is `view.tsx`.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { useApp } from "../../app";
+import { useApp, useNow } from "../../app";
 import type { PageEntry } from "../../page-entry";
 import { useSelect } from "../../store";
 import { siteStorage } from "../../ui-settings";
@@ -88,6 +88,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   const app = useApp();
   const { chat } = props;
   const [shown, setShown] = useState<AssistantShown>({ ...NOTHING, chat });
+  const now = useNow(shown.thread?.talk.run != null && !shown.thread.work.ended);
   const desk = useRef<Desk | null>(null);
   const [inChat, setInChat] = useState(chat !== null);
   const at = props.at?.[0] ?? null;
@@ -208,7 +209,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
     const s = track();
     const thread = shown.thread;
     if (s === null || thread === null || drafting) return;
-    const mark = `${thread.entries.length}:${thread.tail.content.length}:${thread.tail.thinking.length}:${thread.asks.length}:${thread.said ?? ""}`;
+    const mark = `${thread.entries.length}:${thread.tail.content.length}:${thread.work.run}:${thread.work.seq}:${thread.said ?? ""}`;
     const grew = mark !== seen.current;
     seen.current = mark;
     if (landed.current !== thread.talk.id) {
@@ -253,6 +254,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
     <div ref={holder} class="rpe-talk-holder">
       <AssistantView
         shown={shown}
+        now={now}
         starting={starting}
         draft={draft}
         inChat={inChat}
@@ -312,7 +314,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
         onStop={() => desk.current?.stop()}
         onClose={() => desk.current?.close()}
         onUndo={(change) => desk.current?.undo(change)}
-        onAnswer={(callId, go) => desk.current?.answer(callId, go)}
+        onAnswer={(approval, go) => desk.current?.answer(approval, go)}
       />
     </div>
   );
