@@ -181,12 +181,15 @@ describe("chat database lifecycle (4.113)", () => {
     expect(sparedPlan.body.items).toEqual([]);
     expect(sparedPlan.body.spared?.some((s) => s.session === closedSessionId && s.why === "working")).toBe(true);
 
-    // Let the job finish, then prune closed sessions cleanly.
+    // Let the job finish and flush its final job-ended trace record into the chat DB before planning the prune
+    // (RPH `jobs.ts:#end` debounces its final `TraceRecord` by 20 ms; `watches.runRecords` flushes `TraceRecorder` deterministically).
     jobGate.open();
     await b.until("job settled", async () => {
       const job = await b.turns.harness.jobs.get(USER, startedJob.body.job.id);
       return job?.ended !== undefined ? job : null;
     });
+    const jobRecords = await b.turns.harness.watches.runRecords(USER, { chat: CHAT, run: startedJob.body.job.id });
+    expect(jobRecords.some((r) => r.event.kind === "job" && r.event.job.id === startedJob.body.job.id && r.event.job.ended !== undefined)).toBe(true);
 
     // Set closedSessions: 1? Wait: closedSessionId is the ONLY closed scene, so closedSessions: 0 prunes it.
     // Let's also verify sparing when RPH reports a session/job is at work by starting a standing/background work or calling storage-prune with no turning lock:
