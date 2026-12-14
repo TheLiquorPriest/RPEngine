@@ -11,7 +11,7 @@ import { emptyWork } from "../../src/shared/talk-work";
 import { RpeError } from "../../src/ui/client";
 import { PAGES } from "../../src/ui/page-list";
 import { type AssistantShown, openDesk } from "../../src/ui/pages/assistant/desk";
-import { afterRead, answerParts, applyPiece, changeRows, NO_TAIL } from "../../src/ui/pages/assistant/model";
+import { answerParts, changeRows, NO_TAIL } from "../../src/ui/pages/assistant/model";
 import { AssistantView, type AssistantViewProps } from "../../src/ui/pages/assistant/view";
 import { askingClient, settle } from "./asking";
 import { banners, elements, expand, press, textOf } from "./vnodes";
@@ -195,9 +195,14 @@ describe("the Assistant page", () => {
 
   test("an approval ask of its run is matched to the chat's waiting question and answered through the approvals route", async () => {
     const t = await opened(true);
-    t.d.heard([record(1, { kind: "approval_asked", callId: "c9", tool: "world_apply", lane: "engine" })], false);
+    t.d.heard([record(1, { kind: "approval_asked", question: "ap-1", callId: "c9", tool: "world_apply", lane: "engine" })], false);
     expect(view(t.now(), { now: 5600 }).text).toContain("waiting 4.6 s · approval unavailable");
     const work = t.now().thread!.work;
+    const beforeCommit = t.ask(WORK);
+    t.d.heard([{ chat: CHAT, seq: 2, kind: "state", key: "state", data: {}, at: 5600 }], false);
+    beforeCommit.answer(work);
+    await settle();
+    expect(view(t.now()).text).not.toContain("Go ahead");
     t.ask(WORK).answer({ ...work, asks: [{ ...work.asks[0]!, approval: "ap-1" }] } satisfies TalkWork);
     await settle();
     const { text, pressed, tree } = view(t.now());
@@ -214,7 +219,7 @@ describe("the Assistant page", () => {
 
   test("helpers return independently of the parent; a late open and replay preserve failures, waits and only labeled summaries", async () => {
     const t = await opened(true);
-    const first = record(3, { kind: "call_ended", text: "Two boats found.", toolCalls: [], thinking: "secret", thinkingSummary: "Counted hulls." }, "east");
+    const first = record(3, { kind: "call_ended", stop: "stop", text: "Two boats found.", toolCalls: [], thinking: "secret", thinkingSummary: "Counted hulls." }, "east");
     t.d.heard([
       record(1, { kind: "tool_started", tool: "task", callId: "pieces", args: {} }),
       record(2, { kind: "call_started", model: "falcon" }, "west"),
@@ -287,10 +292,100 @@ describe("the Assistant page's model", () => {
     expect(textOf(row("e3s"))).toStartWith("tool_searchLooked for tools: “list the worlds”");
   });
 
-  test("the tail keeps only what came after a read was asked; a tool's answer gives up its receipt", () => {
-    const tail = applyPiece(applyPiece(NO_TAIL, { say: "content", text: "one " }), { say: "content", text: "two" });
-    expect(afterRead(tail, { content: 4 }).content).toBe("two");
-    expect(afterRead(tail, { content: 7 })).toEqual(NO_TAIL);
+  test("late fragments are marked, a reset keeps known words and earlier pages until the reply commits", async () => {
+    const t = await opened(true);
+    const read = "GET /api/v1/talks/:talk";
+    t.d.heard([piece("content", "First buoy.")], false);
+    expect(view(t.now()).text).toContain("Live answer incomplete");
+    t.d.heard([], true);
+    t.d.heard([piece("content", " Last buoy.")], false);
+    t.ask(read).answer({ talk: talk({ run: "run-1" }), entries: ENTRIES.slice(2), before: "e3" });
+    await settle();
+    expect(view(t.now()).text).toContain("First buoy. Last buoy.");
+    expect(t.now().thread!.entries[0]?.id).toBe("e1");
+    t.d.heard([piece("finish")], false);
+    t.ask(read).answer({ talk: talk(), entries: [...ENTRIES, { kind: "agent", agent: AGENT, id: "e5", at: 3_000, text: "Harbour. First buoy. Last buoy." }], before: null });
+    await settle();
+    const text = view(t.now()).text;
+    expect(text).toContain("Harbour. First buoy. Last buoy.");
+    expect(text.split("First buoy.")).toHaveLength(2);
+    expect(text).not.toContain("Live answer incomplete");
+  });
+
+  test("a kept helper has a separate failed stint; an interrupted answer cannot become a final result", async () => {
+    const t = await opened(true);
+    const first = record(1, { kind: "call_ended", stop: "stop", text: "Pier clear.", toolCalls: [] }, "keeper");
+    const next = (seq: number, event: object) => {
+      const e = record(seq, event, "keeper");
+      if (e.kind === "trace") e.data.parent!.call = "again";
+      return e;
+    };
+    const events = [
+      first, record(2, { kind: "agent_ended", status: "done" }, "keeper"),
+      record(3, { kind: "tool_started", tool: "agent_message", callId: "again", args: {} }),
+      next(4, { kind: "call_started", model: "kite" }),
+      next(5, { kind: "call_ended", stop: "length", cutShort: true, text: "Depth is", toolCalls: [], thinking: "not for display" }),
+    ];
+    t.d.heard(events, false);
+    expect(view(t.now()).text).toContain("Waiting for agent_message: keeper");
+    t.d.heard([...events, next(6, { kind: "agent_ended", status: "failed" })], false);
+    const rows = elements(view(t.now()).tree).filter((e) => e.props["data-worker"] === "keeper").map((e) => textOf(e));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain("Pier clear.");
+    expect(rows[1]).toContain("failed");
+    expect(rows[1]).toContain("Partial output");
+    expect(rows[1]).toContain("Depth is");
+    expect(rows[1]).not.toContain("Pier clear.");
+    expect(rows[1]).not.toContain("not for display");
+    expect(t.now().thread!.work.agents.at(-1)?.result).toBeNull();
+  });
+
+  test("on a linked restart only the runners that returned reopen their interrupted waits", async () => {
+    const t = await opened(true);
+    t.d.heard([
+      record(1, { kind: "tool_started", tool: "task", callId: "pieces", args: {} }),
+      record(2, { kind: "agent_ended", status: "failed" }, "east"),
+      record(3, { kind: "call_failed", failure: "connection" }, "west"),
+      record(4, { kind: "agent_ended", status: "failed" }, "west"),
+      record(5, { kind: "agent_ended", status: "failed" }),
+    ], false);
+    expect(view(t.now()).text).not.toContain("Waiting for task");
+    t.d.heard([
+      record(6, { kind: "agent_started" }),
+      record(7, { kind: "agent_started" }, "west"),
+      record(8, { kind: "call_failed", failure: "restarted" }, "west"),
+      record(9, { kind: "call_started", model: "kite" }, "west"),
+    ], false);
+    const shown = view(t.now()).text;
+    expect(shown).toContain("Waiting for task: west");
+    expect(shown).toContain("Waiting for kite");
+    expect(shown).not.toContain("Model call failed");
+    expect(t.now().thread!.work.agents.filter((a) => a.status === "failed").map((a) => a.id)).toEqual(["east"]);
+  });
+
+  test("a job read names its job and elapsed waits use the server clock, never a negative duration", async () => {
+    const t = await opened(true, { ...emptyWork("run-1"), now: 5_000 });
+    t.d.heard([record(1, { kind: "tool_started", callId: "c", tool: "tool_use", args: { name: "owner_job_read", args: { job: "chart-3" } } })], false);
+    const shown = view(t.now(), { now: Date.now() + 1000 }).text;
+    expect(shown).toContain("Waiting for owner_job_read: chart-3 · 5");
+    expect(view(t.now(), { now: Date.now() - 10_000 }).text).toContain("elapsed time unknown");
+  });
+
+  test("legacy asks never inherit another question's answer or allow a press", async () => {
+    const t = await opened(true);
+    const common = { callId: "same", tool: "world_apply", lane: "engine" };
+    t.d.heard([
+      record(1, { ...common, kind: "approval_asked" }),
+      record(2, { ...common, kind: "approval_asked", question: "new" }),
+      record(3, { ...common, kind: "approval_answered", question: "new", answer: { go: true } }),
+    ], false);
+    expect(t.now().thread!.work.asks.map((a) => a.answer)).toEqual([null, { go: true }]);
+    t.d.answer("new", false);
+    expect(t.asked.some((a) => a.key.endsWith("/answer"))).toBe(false);
+    expect(view(t.now()).text).not.toContain("Go ahead");
+  });
+
+  test("a tool's answer gives up its receipt", () => {
     expect(answerParts('Done.{"receipt":{"changed":["a"],"changes":[3]}}')).toEqual({ words: "Done.", receipt: { changed: ["a"], changes: [3] } });
     expect(answerParts("No receipt here.")).toEqual({ words: "No receipt here.", receipt: null });
   });

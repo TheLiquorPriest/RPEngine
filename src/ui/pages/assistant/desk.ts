@@ -10,7 +10,7 @@ import { LIVE_JOBS, type LiveEvent, type TalkEntryShown, type TalkShown, type Ta
 import { advanceWork, emptyWork } from "../../../shared/talk-work";
 import { type RpeClient, RpeError } from "../../client";
 import { errorWords } from "../../words";
-import { afterRead, applyPiece, atWork, markOf, movesEntries, NO_TAIL, type Tail, talkPiece, talkRecord, turnsRun, withTalk } from "./model";
+import { applyPiece, atWork, movesEntries, NO_TAIL, type Tail, talkPiece, talkRecord, turnsRun, withTalk } from "./model";
 
 /** One list of threads: of the chat (`chat`) or of no chat (`none`). */
 export type ListName = "chat" | "none";
@@ -33,6 +33,7 @@ export interface ThreadShown {
   problem: string | null;
   tail: Tail;
   work: TalkWork;
+  clockOffset: number;
   workProblem: string | null;
   /** What each Undo said, by the change it undid. */
   undone: Readonly<Record<number, string>>;
@@ -147,12 +148,22 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
     readingNow = true;
     const id = thread.talk.id;
     const mine = ++reading;
-    const mark = markOf(thread.tail);
     client.call("GET /api/v1/talks/:talk", { talk: id }).then(
       (read) => {
         if (mine !== reading) return;
         readingNow = false;
-        setThread(id, (t) => ({ ...t, talk: read.talk, entries: read.entries, before: read.before, loading: false, problem: null, tail: atWork(read.talk) ? afterRead(t.tail, mark) : { ...NO_TAIL, error: t.tail.error } }));
+        setThread(id, (t) => {
+          // A reset reads committed entries, not the streaming answer. Keep its known words until it commits.
+          const first = t.entries.findIndex((entry) => entry.id === read.entries[0]?.id);
+          const retain = read.before !== null && first > 0;
+          const entries = retain ? [...t.entries.slice(0, first), ...read.entries] : read.entries;
+          const changed = t.talk.run !== null && read.talk.run !== t.talk.run;
+          let tail = t.tail;
+          if (!atWork(read.talk)) tail = { ...NO_TAIL, error: tail.error };
+          else if (changed || t.loading) tail = { ...(changed ? NO_TAIL : tail), incomplete: true };
+          else if (tail.content && read.entries.some((e) => e.kind === "agent" && e.text.includes(tail.content) && !t.entries.some((prior) => prior.id === e.id))) tail = NO_TAIL;
+          return { ...t, talk: read.talk, entries, before: retain ? t.before : read.before, loading: false, problem: null, tail };
+        });
         standing(read.talk);
         if (readAgain) {
           readAgain = false;
@@ -169,26 +180,36 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
   };
   // Follow before reading. A live result can beat the read; replay those records over its cursor, not over the displayed result.
   let during: TraceRecord[] | null = null;
+  let workAgain = false;
   const readWork = (): void => {
     const id = shown.open;
-    if (id === null) return;
+    if (id === null || !alive) return;
+    // The client shares simultaneous GETs. A notification after an approval commits must get a *new* read.
+    if (during !== null) {
+      workAgain = true;
+      return;
+    }
+    workAgain = false;
     const buffer: TraceRecord[] = [];
     during = buffer;
     client.call("GET /api/v1/talks/:talk/work", { talk: id }).then(
       (snapshot) => {
         if (during !== buffer) return;
         during = null;
-        const work = buffer.reduce(advanceWork, snapshot);
+        const clockOffset = snapshot.now === undefined ? 0 : snapshot.now - Date.now();
+        const work = buffer.sort((a, b) => a.seq - b.seq).reduce(advanceWork, snapshot);
         setThread(id, (t) => {
           if (t.work.run === work.run && t.work.seq > work.seq) return t;
           if (t.talk.run !== null && t.talk.run === t.work.run && t.work.run !== work.run && buffer.some((r) => r.run === t.work.run)) return t;
-          return { ...t, work, workProblem: null };
+          return { ...t, work, clockOffset, workProblem: null };
         });
+        if (workAgain) readWork();
       },
       (error: unknown) => {
         if (during !== buffer) return;
         during = null;
         setThread(id, (t) => ({ ...t, workProblem: errorWords(error) }));
+        if (workAgain) readWork();
       },
     );
   };
@@ -198,6 +219,9 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
     let lists = missed;
     let entries = missed;
     let refresh = missed;
+    if (missed && shown.thread && atWork(shown.thread.talk)) {
+      setThread(shown.thread.talk.id, (t) => ({ ...t, tail: { ...t.tail, incomplete: true } }));
+    }
     for (const event of events) {
       const open = shown.thread;
       const piece = open === null ? null : talkPiece(event, open.talk.id);
@@ -206,7 +230,7 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
         if (piece.say === "finish" || piece.say === "error") entries = true;
         continue;
       }
-      if (event.kind === "state" && open?.work.asks.some((a) => a.answer === null)) refresh = true;
+      if (event.kind === "state" && open !== null && (during !== null || open.work.asks.some((a) => a.answer === null))) refresh = true;
       const record = talkRecord(event);
       if (record === null) continue;
       if (turnsRun(record)) lists = true;
@@ -224,7 +248,13 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
           work = emptyWork(record.run);
           refresh = true;
         }
-        if (record.seq > work.seq + 1) refresh = true;
+        if (record.seq > work.seq + 1) {
+          refresh = true;
+          continue;
+        }
+        if (record.seq > work.seq && record.parent === undefined && record.event.kind === "call_started") {
+          setThread(open.talk.id, (t) => ({ ...t, tail: NO_TAIL }));
+        }
         const next = advanceWork(work, record);
         if (next !== open.work) setThread(open.talk.id, (t) => ({ ...t, work: next }));
       }
@@ -258,7 +288,7 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
       }
       const known = [...shown.lists.chat.items, ...shown.lists.none.items].find((t) => t.id === id);
       const talk: TalkShown = known ?? { id, chat: null, agent: "", opened: 0, last: 0, state: "open", run: null, first: "" };
-      publish({ ...shown, open: id, sendProblem: null, thread: { talk, entries: [], before: null, loading: true, problem: null, tail: NO_TAIL, work: emptyWork(talk.run), workProblem: null, undone: {}, busy: null, said: null } });
+      publish({ ...shown, open: id, sendProblem: null, thread: { talk, entries: [], before: null, loading: true, problem: null, tail: NO_TAIL, work: emptyWork(talk.run), clockOffset: 0, workProblem: null, undone: {}, busy: null, said: null } });
       readThread();
       readWork();
     },
@@ -354,7 +384,8 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
     },
     answer(approval, go) {
       const thread = shown.thread;
-      if (thread === null || thread.talk.chat === null || thread.work.ended || !thread.work.asks.some((a) => a.approval === approval && a.answer === null)) return;
+      if (thread === null || thread.talk.chat === null || thread.work.ended || thread.workProblem !== null || thread.work.run !== thread.talk.run ||
+        !thread.work.asks.some((a) => a.question === approval && a.approval === approval && a.answer === null)) return;
       const id = thread.talk.id;
       setThread(id, (t) => ({ ...t, busy: approval }));
       client.call("POST /api/v1/chats/:chat/approvals/:approval/answer", { chat: thread.talk.chat, approval }, { body: { go } }).then(

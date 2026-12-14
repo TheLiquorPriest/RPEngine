@@ -47,24 +47,24 @@ const talkReply = shape.named("TalkReply", "A thread as it stands.", shape.objec
 const talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable(T) }));
 const workAgent = shape.named(
   "TalkWorker",
-  "One agent's part in a thread's latest run. Its own outcome, last available helper output and provider summary are independent of the parent reply. An absent outcome is not success.",
+  "One stint of an agent in the thread's latest work. A kept helper may be called again. Its own outcome, partial words, result and provider summary are independent of the parent reply. An absent outcome is not success.",
   shape.object({
-    id: T, name: T, parent: nullable(shape.object({ run: T, agent: T, call: T })),
+    id: T, stint: T, name: T, parent: nullable(shape.object({ run: T, agent: T, call: T })),
     status: nullable(shape.oneOf("done", "asked", "limit", "stopped", "failed")),
     model: nullable(shape.object({ name: T, since: N })),
-    tools: shape.list(shape.object({ call: T, name: T, since: N })),
-    summary: nullable(T), result: nullable(T), failure: nullable(T),
+    tools: shape.list(shape.object({ run: T, call: T, name: T, since: N })),
+    summary: nullable(T), partial: nullable(T), result: nullable(T), failure: nullable(T),
   }),
 );
 const workAsk = shape.named(
   "TalkAsk",
-  "A question from an agent in this run. Only an identified, still waiting approval can be answered.",
-  shape.object({ agent: T, callId: T, tool: T, lane: T, since: N, approval: nullable(T), answer: nullable(shape.object({ go: shape.yesNo() })) }),
+  "A question from an agent, timed from its first presentation. Only an exact question in the current work and still waiting in storage has an actionable approval.",
+  shape.object({ question: nullable(T), agent: T, callId: T, tool: T, lane: T, since: N, approval: nullable(T), answer: nullable(shape.object({ go: shape.yesNo() })) }),
 );
 const workShape = shape.named(
   "TalkWork",
   "The current or latest recorded Assistant run, through seq inclusive. Null run means no record was found. Read again on reconnect.",
-  shape.object({ run: nullable(T), seq: N, ended: shape.yesNo(), agents: shape.list(workAgent), asks: shape.list(workAsk) }),
+  shape.object({ run: nullable(T), seq: N, now: opt(N, "Server time in milliseconds when read, for elapsed waits."), ended: shape.yesNo(), agents: shape.list(workAgent), asks: shape.list(workAsk) }),
 );
 const opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat) and his first message.", shape.object({ chat: nullable(T), message: shape.text({ blank: false }) }));
 const message = shape.named("TalkMessage", "A message to a thread.", shape.object({ message: shape.text({ blank: false }) }));
@@ -156,23 +156,36 @@ export function talkRoutes(turns: Turns) {
       handle: async ({ user, params }) => {
         const { scope, view } = await thread(user, params.talk);
         const records = await turns.trace.records(scope, view.run);
-        const belongs = (r: (typeof records)[number]) => r.scope.user === user && r.scope.chat === scope.chat && r.scope.session === scope.session;
+        const belongs = (r: (typeof records)[number]) => r.scope.user === user && r.scope.chat === scope.chat && r.scope.session === scope.session && r.scope.turn === undefined;
         const run = view.run ?? records.findLast((r) => belongs(r) && r.event.kind === "run_started" && r.event.run === "talk")?.run;
-        let work = emptyWork(run ?? null);
-        for (const record of records) {
-          if (record.run === run && belongs(record)) work = advanceWork(work, record);
+        // Only a claim of parked work joins runs. A new message in the same session can reuse every agent and call id.
+        const chain = new Map<string, typeof records>();
+        let source = records;
+        let id = run;
+        while (id !== undefined && !chain.has(id)) {
+          const part = source.filter((r) => r.run === id && belongs(r)).sort((a, b) => a.seq - b.seq);
+          if (!part.some((r) => r.event.kind === "run_started" && r.event.run === "talk")) break;
+          chain.set(id, part);
+          const link = part.find((r) => r.event.kind === "resumed" && "run" in r.event && r.event.run === "talk" && r.event.after === "restart" && r.event.previousRun !== undefined);
+          id = link?.event.kind === "resumed" && "run" in link.event ? link.event.previousRun : undefined;
+          if (id !== undefined && !chain.has(id) && view.run !== undefined) source = await turns.trace.records(scope, id);
         }
-        // Ordinary talk runs close through the reply sink, without a run_ended record. The thread's idle state
-        // ends the live waits; it says nothing about the outcome of an individual helper.
+        let work = emptyWork(run ?? null);
+        for (const [part, rows] of [...chain].reverse()) {
+          work = { ...work, run: part, seq: 0, ended: false };
+          for (const record of rows) work = advanceWork(work, record);
+        }
+        // Ordinary talks close through the reply sink, not run_ended. Idle ends waits, not individual helper outcomes.
         if (view.run === undefined && run !== undefined) work.ended = true;
-        if (scope.chat !== undefined && !work.ended && work.asks.some((a) => a.answer === null)) {
+        if (scope.chat !== undefined && !work.ended && work.asks.some((a) => a.answer === null && a.question !== null)) {
           const rows = turns.approvals.waitingIn(user, scope.chat);
           for (const ask of work.asks) {
-            if (ask.answer !== null) continue;
-            const matches = rows.filter((r) => r.turn === null && r.job === null && r.call === ask.callId && r.tool === ask.tool && r.lane === ask.lane && isRecord(r.agent) && r.agent.id === ask.agent);
-            if (matches.length === 1) ask.approval = matches[0]!.id;
+            if (ask.answer !== null || ask.question === null) continue;
+            const row = rows.find((r) => r.id === ask.question);
+            if (row && row.turn === null && row.job === null && row.call === ask.callId && row.tool === ask.tool && row.lane === ask.lane && isRecord(row.agent) && row.agent.id === ask.agent) ask.approval = row.id;
           }
         }
+        work.now = Date.now();
         return work;
       },
     }),

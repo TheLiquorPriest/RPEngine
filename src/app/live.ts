@@ -546,6 +546,7 @@ const traceEvent = shape.named(
     shape.object({
       kind: shape.literal("resumed"),
       run: shape.oneOf("turn", "job", "talk"),
+      previousRun: opt(T, "The earlier talk run whose parked work this run actually took up after restart."),
       agents: shape.list(T),
       after: shape.oneOf("restart", "failed", "stopped", "limit", "cancelled"),
       changed: opt(shape.object({ connection: opt(T), model: opt(T), effort: opt(effort) }), "What the press changed for the run's main agent."),
@@ -667,8 +668,8 @@ const traceEvent = shape.named(
       callId: opt(T),
       text: opt(T),
     }),
-    shape.object({ kind: shape.literal("approval_asked"), callId: T, tool: T, lane: T }),
-    shape.object({ kind: shape.literal("approval_answered"), callId: T, tool: T, lane: T, answer: approvalAnswer }),
+    shape.object({ kind: shape.literal("approval_asked"), question: opt(T), callId: T, tool: T, lane: T }),
+    shape.object({ kind: shape.literal("approval_answered"), question: opt(T), callId: T, tool: T, lane: T, answer: approvalAnswer }),
     shape.object({ kind: shape.literal("prompt_notices"), notices: shape.list(promptNotice), pictures: opt(shape.list(shape.object({ message: N, count: N }))) }),
     shape.object({ kind: shape.literal("todo"), items: shape.list(shape.object({ text: T, done: shape.yesNo() })) }),
     shape.object({ kind: shape.literal("workflow"), workflow: T, by: shape.oneOf("chosen", "situation"), phase: opt(T), situations: opt(shape.list(T)), skills: opt(shape.list(T)) }),

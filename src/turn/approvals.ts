@@ -137,7 +137,8 @@ export class Approvals implements ApprovalsPort {
         ).changes > 0,
       "keeping a question for your word",
     );
-    if (inserted) this.#told(scope.user, chat, turn, job);
+    // A restored Assistant question may already be on disk. Its page still needs the post-write read.
+    if (inserted || (turn === null && job === null)) this.#told(scope.user, chat, turn, job);
     return undefined;
   }
 

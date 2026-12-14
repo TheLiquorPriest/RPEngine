@@ -8,26 +8,13 @@ import { num } from "../../words";
 /** The agent's words so far, its newest progress line and a failure. Thinking pieces are not summaries. */
 export interface Tail {
   content: string;
+  /** Joined in progress or lost live events. A visible fragment is not the whole answer. */
+  incomplete?: boolean;
   progress: string | null;
   error: string | null;
 }
 
 export const NO_TAIL: Tail = { content: "", progress: null, error: null };
-
-/** How much of the tail a read asked for now will hold once it lands: what came before the ask is in the entries then. */
-export interface TailMark {
-  content: number;
-}
-
-export function markOf(tail: Tail): TailMark {
-  return { content: tail.content.length };
-}
-
-/** The tail once a read asked at `mark` has landed: what came after the ask, which the read may not hold yet. */
-export function afterRead(tail: Tail, mark: TailMark): Tail {
-  const content = tail.content.slice(mark.content);
-  return content === "" ? { ...NO_TAIL, error: tail.error } : { ...tail, content, progress: null };
-}
 
 /** A live event's piece of a thread's agent's work, for the thread `talk`; null for any other event, or another thread's. */
 export function talkPiece(event: LiveEvent, talk: string): { say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: unknown } | null {

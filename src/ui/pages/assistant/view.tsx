@@ -220,11 +220,16 @@ function TailView(props: { tail: Tail; working: boolean }) {
   return (
     <li class="rpe-talk-agent lre-stack" data-talk-tail>
       {tail.content === "" ? null : <span class="rpe-meta rpe-talk-who">Assistant · writing now</span>}
+      {tail.incomplete ? <p class="lre-muted rpe-line">Live answer incomplete · missing text unknown until the answer is saved.</p> : null}
       {tail.progress === null ? null : <p class="lre-muted rpe-line">{tail.progress}</p>}
       {tail.content === "" ? null : markdown(tail.content, "rpe-written-text rpe-stream")}
       {tail.error === null ? null : <p class="lre-neg rpe-line">{`Its answer failed: ${tail.error}`}</p>}
     </li>
   );
+}
+
+function elapsed(now: number, since: number): string {
+  return now < since ? "elapsed time unknown" : duration(now - since);
 }
 
 /** A helper's last words are not proof it finished. A parent's completion is not proof its helpers succeeded. */
@@ -237,23 +242,27 @@ function Work(props: { thread: ThreadShown; now: number }) {
     <ul class="rpe-plain lre-stack" data-talk-activity>
       {work.agents.map((agent) => {
         const waiting = current && agent.status === null;
-        const approval = waiting && work.asks.some((a) => a.agent === agent.id && a.answer === null);
+        const approval = waiting && work.asks.some((a) => a.agent === agent.id && a.answer === null && a.approval !== null);
         const failed = agent.status === "failed" || agent.status === "limit" || agent.status === "stopped";
-        const status = agent.status ?? (approval ? "awaiting approval" : waiting && (agent.model || agent.tools.length) ? "working" : "unknown");
+        const status = agent.status === "done" && agent.result === null && agent.partial !== null ? "incomplete" :
+          agent.status ?? (approval ? "awaiting approval" : waiting && (agent.model || agent.tools.length) ? "working" : "unknown");
         return (
-          <li key={agent.id} class="rpe-talk-tool lre-stack" data-worker={agent.id}>
+          <li key={agent.stint} class="rpe-talk-tool lre-stack" data-worker={agent.id}>
             <div class="lre-spread">
               <strong>{agent.parent === null ? answerer(agent.name) : `${agent.name} · ${agent.id}`}</strong>
               <Badge tone={failed ? "neg" : "accent"}>{status}</Badge>
             </div>
-            {waiting && agent.model !== null ? <span class="rpe-line">{`Waiting for ${agent.model.name} · ${duration(props.now - agent.model.since)}`}</span> : null}
+            {waiting && agent.model !== null ? <span class="rpe-line">{`Waiting for ${agent.model.name} · ${elapsed(props.now, agent.model.since)}`}</span> : null}
             {waiting ? agent.tools.map((tool) => {
-              const helpers = work.agents.filter((a) => a.parent?.run === work.run && a.parent?.agent === agent.id && a.parent?.call === tool.call && a.status === null);
+              const helpers = work.agents.filter((a) => a.parent?.run === tool.run && a.parent.agent === agent.id && a.parent.call === tool.call && a.status === null);
               const who = helpers.length === 0 ? tool.name : `${tool.name}: ${helpers.map((a) => a.id).join(", ")}`;
-              return <span key={tool.call} class="rpe-line">{`Waiting for ${who} · ${duration(props.now - tool.since)}`}</span>;
+              return <span key={tool.call} class="rpe-line">{`Waiting for ${who} · ${elapsed(props.now, tool.since)}`}</span>;
             }) : null}
             {agent.failure === null ? null : <span class="lre-neg rpe-line">{agent.failure}</span>}
-            {agent.result === null ? (agent.parent !== null && !waiting ? <span class="rpe-meta">Result unknown.</span> : null) : <Pre text={agent.result} mono={false} />}
+            {agent.partial === null ? null : <><span class="rpe-meta">Partial output · not a final result.</span><Pre text={agent.partial} mono={false} /></>}
+            {agent.result === null ? (agent.parent !== null && !waiting ? <span class="rpe-meta">Result unknown.</span> : null) : (
+              <><span class="rpe-meta">{agent.status === "done" ? "Result" : "Output · outcome unknown"}</span><Pre text={agent.result} mono={false} /></>
+            )}
             {agent.summary === null ? <span class="rpe-meta">Thinking summary unavailable.</span> : (
               <Disclosure summary="Thinking summary"><Pre text={agent.summary} mono={false} /></Disclosure>
             )}
@@ -286,7 +295,7 @@ function AskLine(props: { ask: TalkAsk; now: number; busy: boolean; onAnswer(go:
           )
         }
       >
-        <span>{`${ask.agent} · ${ask.lane} · waiting ${duration(props.now - ask.since)}${ask.approval === null ? " · approval unavailable" : ""}`}</span>
+        <span>{`${ask.agent} · ${ask.lane} · waiting ${elapsed(props.now, ask.since)}${ask.approval === null ? " · approval unavailable" : ""}`}</span>
       </Banner>
     </li>
   );
@@ -447,7 +456,7 @@ function Composer(props: AssistantViewProps & { working: boolean; label: string 
 function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
   const { thread } = props;
   const working = atWork(thread.talk);
-  const now = props.now ?? Date.now();
+  const now = (props.now ?? Date.now()) + thread.clockOffset;
   const { work } = thread;
   return (
     <div class="lre-stack" data-talk-open={thread.talk.id}>
@@ -481,7 +490,7 @@ function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
       {work.asks.length === 0 || work.ended || work.run !== thread.talk.run || thread.workProblem !== null ? null : (
         <ul class="rpe-plain lre-stack" data-talk-asks-waiting>
           {work.asks.map((ask) => (
-            <AskLine key={`${ask.agent}:${ask.callId}:${ask.since}`} ask={ask} now={now} busy={thread.busy === ask.approval} onAnswer={(go) => { if (ask.approval !== null) props.onAnswer(ask.approval, go); }} />
+            <AskLine key={ask.question ?? `${ask.agent}:${ask.callId}:${ask.since}`} ask={ask} now={now} busy={thread.busy === ask.approval} onAnswer={(go) => { if (ask.approval !== null) props.onAnswer(ask.approval, go); }} />
           ))}
         </ul>
       )}
