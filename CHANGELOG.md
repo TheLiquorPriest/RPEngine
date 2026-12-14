@@ -2,6 +2,24 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.4.13 (patch of "Drogo", alpha), 14 Dec 2026
+
+Carries RPH 1.2.2.4.21, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
+
+**Changed**
+
+- In the Assistant, you can follow each helper separately, live or when you come back. Where the record includes them, you can see the request, who or what the helper is waiting for, how long it has waited, and its answer or failure. A thinking summary appears only if the model provider supplied one. If you missed words while the answer was coming in, the live answer is marked incomplete until the saved answer arrives. You can answer an approval request only while that same question is still waiting in the saved record.
+- A helper may get an outline of a long attachment instead of a full copy. The new guidance tells it to open the passages it needs and ask for anything missing. Update leaves your local guidance in place, so your own versions may still give the old instructions.
+
+**Mended**
+
+- The Assistant acknowledges your messages when they are saved, not when they are answered. Messages sent while it is busy keep their order across a restart. An agent waiting for a particular helper keeps waiting for that helper after a restart and can tell an interruption from an answer. Silence does not count as an answer.
+- If a job repeats the same request for help with work still owed, it rejoins the work or gets the saved answer or refusal instead of starting a second job. The request counts once against the daily limit. If it never resumes, its reserved place can still count until it expires.
+- When two people share a name, an edit must single one out before either record changes. A missing name no longer creates someone by mistake.
+- When a reply changes, the Keeper corrects what each witness heard against the saved reply. Discarded words are not passed on to bystanders, and changing a line does not take away something a witness learned elsewhere.
+- After an interruption, a missing answer need not mean that a story change or payment failed. The Assistant and Clerk can check the receipts for what was recorded. One payment listed under several replies is still one payment. If the books do not settle which debt it paid, the Clerk is told to flag it for checking rather than pay again.
+- **Older changes** in World and **Older firings** in Rules now show the next page instead of repeating the first, and disappear at the end. Changing the value, turn or rule filter starts a fresh list.
+
 ## 3.2.2.4.12 (patch of "Drogo", alpha), 14 Dec 2026
 
 Carries RPH 1.2.2.4.20, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
