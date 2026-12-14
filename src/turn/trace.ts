@@ -48,7 +48,7 @@ function withoutTraffic(record: TraceRecord): TraceRecord {
   const { event } = record;
   switch (event.kind) {
     case "call_ended": {
-      const { thinking: _thinking, ...rest } = event;
+      const { thinking: _thinking, thinkingSummary: _summary, ...rest }: typeof event & { thinkingSummary?: string } = event;
       return {
         ...record,
         event: {

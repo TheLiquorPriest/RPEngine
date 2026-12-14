@@ -1,16 +1,17 @@
 // The Assistant page, from invented replies of RPE's talks routes and invented live events: the threads of the chat and of no chat;
-// a thread with each kind of entry (his message, one he gave while it worked, the agent's words and thinking, a tool call with its
+// a thread with each kind of entry (his message, one he gave while it worked, the agent's words, a tool call with its
 // receipt and an Undo per change); an answer streamed from the live socket and laid after the entries until they are read with it;
 // Undo saying what it undid; a message sent while the agent works, and how it joined; an approval ask matched to the chat's waiting
 // question and answered; the harness that keeps no threads (503) said in words; and the page's place in both shells.
 
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
-import type { LiveEvent, TalkEntryShown, TalkRead, TalkShown } from "../../src/shared/api";
+import type { LiveEvent, TalkEntryShown, TalkRead, TalkShown, TalkWork } from "../../src/shared/api";
+import { emptyWork } from "../../src/shared/talk-work";
 import { RpeError } from "../../src/ui/client";
 import { PAGES } from "../../src/ui/page-list";
 import { type AssistantShown, openDesk } from "../../src/ui/pages/assistant/desk";
-import { afterRead, answerParts, applyPiece, changeRows, matchAsks, NO_TAIL } from "../../src/ui/pages/assistant/model";
+import { afterRead, answerParts, applyPiece, changeRows, NO_TAIL } from "../../src/ui/pages/assistant/model";
 import { AssistantView, type AssistantViewProps } from "../../src/ui/pages/assistant/view";
 import { askingClient, settle } from "./asking";
 import { banners, elements, expand, press, textOf } from "./vnodes";
@@ -84,14 +85,22 @@ function desk() {
 }
 
 const piece = (say: string, text?: string): LiveEvent => ({ chat: CHAT, seq: 1, kind: "talk", at: 0, data: { talk: "talk-1", say: say as "content", ...(text === undefined ? {} : { text }) } });
-const record = (event: object): LiveEvent => ({ chat: CHAT, seq: 2, kind: "trace", at: 0, data: { seq: 1, run: "run-1", scope: { user: "u", chat: CHAT, session: "talk-1" }, at: 0, agent: AGENT, event } }) as unknown as LiveEvent;
+const record = (seq: number, event: object, helper?: string, session = "talk-1"): LiveEvent => ({
+  chat: CHAT, seq, kind: "trace", at: seq * 1000,
+  data: {
+    seq, run: "run-1", scope: { user: "u", chat: CHAT, session }, at: seq * 1000, event,
+    ...(helper ? { agent: { id: helper, definition: "reader" }, parent: { agent: AGENT.id, run: "run-1", call: "pieces" } } : { agent: AGENT }),
+  },
+}) as LiveEvent;
+const WORK = "GET /api/v1/talks/:talk/work";
 
-async function opened(running: boolean) {
+async function opened(running: boolean, work = emptyWork(running ? "run-1" : null)) {
   const t = desk();
   t.ask("GET /api/v1/talks").answer({ items: [], next: null });
   t.d.open("talk-1");
   const read: TalkRead = { talk: talk(running ? { run: "run-1" } : {}), entries: ENTRIES, before: null };
   t.ask("GET /api/v1/talks/:talk").answer(read);
+  t.ask(WORK).answer(work);
   await settle();
   return t;
 }
@@ -125,12 +134,12 @@ describe("the Assistant page", () => {
     expect(banners(view(t.now()).tree)).toContainEqual({ title: "The Assistant cannot work here yet", text: "The Assistant cannot work here yetThe Assistant is not available here: This RPE's harness keeps no threads: the Assistant needs RPH's build 3." });
   });
 
-  test("a thread shows each kind of entry: his messages (one given at work, marked), the agent's words and thinking, a tool call with what it changed and an Undo per change", async () => {
+  test("a thread shows his messages, the agent's words but not raw thinking, and Undo per tool change", async () => {
     const t = await opened(false);
     const { tree, text } = view(t.now());
     expect(text).toContain("Build me a harbour town");
     expect(text).toContain("the docks");
-    expect(text).toContain("He wants a town by the sea.");
+    expect(text).not.toContain("He wants a town by the sea.");
     expect(text).toContain("world_create");
     expect(text).toContain("It changed: world Saltmere.");
     expect(text).toContain("Given while it worked: it took this into the work it was doing.");
@@ -138,8 +147,6 @@ describe("the Assistant page", () => {
     expect(elements(tree).filter((e) => e.props["data-unanswered"] === "true").map((e) => e.props["data-entry"])).toEqual(["e4b"]);
     expect(text).toContain("Not answered: your next message takes it up.");
     expect(elements(tree).filter((e) => e.type === "button" && textOf(e.props.children) === "Undo")).toHaveLength(2);
-    // Its thinking and what a tool was asked show as they are.
-    expect(text).toContain("He wants a town by the sea.");
     expect(text).toContain("Saltmere\"");
   });
 
@@ -147,7 +154,7 @@ describe("the Assistant page", () => {
     const t = await opened(true);
     t.d.heard([piece("thinking", "The lighthouse goes "), piece("thinking", "on the point."), piece("content", "A lighthouse "), piece("content", "on the point.")], false);
     let shown = view(t.now()).text;
-    expect(shown).toContain("The lighthouse goes on the point.");
+    expect(shown).not.toContain("The lighthouse goes on the point.");
     expect(shown).toContain("A lighthouse on the point.");
     const before = t.asked.filter((a) => a.key === "GET /api/v1/talks/:talk").length;
     t.d.heard([piece("finish")], false);
@@ -188,19 +195,76 @@ describe("the Assistant page", () => {
 
   test("an approval ask of its run is matched to the chat's waiting question and answered through the approvals route", async () => {
     const t = await opened(true);
-    t.d.heard([record({ kind: "approval_asked", callId: "c9", tool: "world_apply", lane: "engine" })], false);
-    t.ask("GET /api/v1/chats/:chat/state").answer({ chips: [{ id: "approval:ap-1", kind: "confirm", label: "world_apply", detail: "engine", actions: [], expires: "next_send" }] });
+    t.d.heard([record(1, { kind: "approval_asked", callId: "c9", tool: "world_apply", lane: "engine" })], false);
+    expect(view(t.now(), { now: 5600 }).text).toContain("waiting 4.6 s · approval unavailable");
+    const work = t.now().thread!.work;
+    t.ask(WORK).answer({ ...work, asks: [{ ...work.asks[0]!, approval: "ap-1" }] } satisfies TalkWork);
     await settle();
     const { text, pressed, tree } = view(t.now());
     expect(text).toContain("It waits for your word before world_apply");
     press(tree, "Go ahead");
-    expect(pressed).toEqual([["answer", "c9", true]]);
-    t.d.answer("c9", true);
+    expect(pressed).toEqual([["answer", "ap-1", true]]);
+    t.d.answer("ap-1", true);
     const answer = t.ask("POST /api/v1/chats/:chat/approvals/:approval/answer");
     expect([answer.params, answer.body]).toEqual([{ chat: CHAT, approval: "ap-1" }, { go: true }]);
     answer.answer({ answered: true, state: "answered" });
     await settle();
     expect(view(t.now()).text).toContain("Your word on world_apply: go ahead.");
+  });
+
+  test("helpers return independently of the parent; a late open and replay preserve failures, waits and only labeled summaries", async () => {
+    const t = await opened(true);
+    const first = record(3, { kind: "call_ended", text: "Two boats found.", toolCalls: [], thinking: "secret", thinkingSummary: "Counted hulls." }, "east");
+    t.d.heard([
+      record(1, { kind: "tool_started", tool: "task", callId: "pieces", args: {} }),
+      record(2, { kind: "call_started", model: "falcon" }, "west"),
+      first,
+    ], false);
+    let shown = view(t.now(), { now: 6200 }).text;
+    expect(shown).toContain("Two boats found.");
+    expect(shown).toContain("Counted hulls.");
+    expect(shown).not.toContain("secret");
+    expect(shown).toContain("Waiting for falcon · 4.2 s");
+    expect(shown).toContain("Waiting for task: west, east · 5.2 s");
+    const failed = record(5, { kind: "agent_ended", status: "failed" }, "west");
+    t.d.heard([
+      record(4, { kind: "agent_ended", status: "done" }, "east"), failed,
+      record(6, { kind: "tool_ended", callId: "pieces", tool: "task", result: { content: [], error: true } }),
+      record(7, { kind: "tool_started", callId: "c", tool: "listen", args: { from: ["keeper"], until: "gm" } }),
+      record(8, { kind: "call_ended", toolCalls: [], text: "Not this thread." }, "north", "talk-2"),
+    ], false);
+    const snapshot = t.now().thread!.work;
+    const late = await opened(true, snapshot);
+    shown = view(late.now(), { now: 9700 }).text;
+    expect(shown).toContain("Waiting for listen: keeper, gm · 2.7 s");
+    expect(shown).toContain("task failed");
+    expect(shown).not.toContain("Not this thread.");
+    expect(shown).toContain("Result unknown.");
+    expect(shown).toContain("Thinking summary unavailable.");
+    expect(shown).toContain("Stop");
+    late.d.heard([], true);
+    late.d.heard([first, failed, record(8, { kind: "run_ended" })], false);
+    late.ask(WORK).answer(snapshot);
+    late.ask("GET /api/v1/talks/:talk").answer({ talk: talk(), entries: [{ kind: "agent", id: "last", at: 8800, agent: AGENT, text: "Parent replied." }], before: null });
+    await settle();
+    const final = view(late.now());
+    expect(final.text.split("Two boats found.")).toHaveLength(2);
+    expect(final.text).toContain("Parent replied.");
+    expect(final.text).not.toContain("Waiting for listen");
+    expect(textOf(elements(final.tree).find((e) => e.props["data-worker"] === "west"))).toContain("failed");
+  });
+
+  test("an unavailable activity read does not borrow another thread's results or show an invented completion", async () => {
+    const t = desk();
+    t.d.open("talk-1");
+    const old = t.ask(WORK);
+    t.d.open("talk-2");
+    t.ask("GET /api/v1/talks/:talk").answer({ talk: talk({ id: "talk-2", run: "run-2" }), entries: [], before: null });
+    t.ask(WORK).fail(new Error("offline"));
+    old.answer(emptyWork("run-1"));
+    await settle();
+    expect(view(t.now()).text).toContain("Current activity unknown: offline");
+    expect(t.now().thread?.work.run).toBeNull();
   });
 
   test("Enter in the composer sends, the Welcome's asks fill it, and the page is in both shells' bars, with or without a chat", () => {
@@ -223,23 +287,12 @@ describe("the Assistant page's model", () => {
     expect(textOf(row("e3s"))).toStartWith("tool_searchLooked for tools: “list the worlds”");
   });
 
-  test("the tail keeps only what came after a read was asked; a tool's answer gives up its receipt; asks take the waiting questions in order", () => {
+  test("the tail keeps only what came after a read was asked; a tool's answer gives up its receipt", () => {
     const tail = applyPiece(applyPiece(NO_TAIL, { say: "content", text: "one " }), { say: "content", text: "two" });
-    expect(afterRead(tail, { thinking: 0, content: 4 }).content).toBe("two");
-    expect(afterRead(tail, { thinking: 0, content: 7 })).toEqual(NO_TAIL);
+    expect(afterRead(tail, { content: 4 }).content).toBe("two");
+    expect(afterRead(tail, { content: 7 })).toEqual(NO_TAIL);
     expect(answerParts('Done.{"receipt":{"changed":["a"],"changes":[3]}}')).toEqual({ words: "Done.", receipt: { changed: ["a"], changes: [3] } });
     expect(answerParts("No receipt here.")).toEqual({ words: "No receipt here.", receipt: null });
-    const asks = matchAsks(
-      [
-        { callId: "c1", tool: "t", lane: "engine", approval: null, answer: null },
-        { callId: "c2", tool: "t", lane: "engine", approval: null, answer: null },
-      ],
-      [
-        { id: "ap-1", tool: "t", lane: "engine" },
-        { id: "ap-2", tool: "t", lane: "engine" },
-      ],
-    );
-    expect(asks.map((a) => a.approval)).toEqual(["ap-1", "ap-2"]);
   });
 
   test("a tool call's Undo rows: one per edit, in the change's own words", () => {

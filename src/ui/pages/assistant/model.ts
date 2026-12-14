@@ -1,37 +1,32 @@
 // What the Assistant page knows of its threads, apart from how it draws them (DESIGN-agents item 3, "Page Assistant"): a thread's
-// entries as RPE read them, what its agent writes as it comes (its thinking and words, a progress line, an error), told on the live
-// socket and laid after the entries until the entries are read again with it in them; the approval asks its run put to the user, as
-// the run's trace tells them; and what a tool call's answer says it changed, its receipt, which Undo takes change by change.
+// entries as RPE read them, what its agent writes as it comes (its words, a progress line, an error), told on the live socket and
+// laid after the entries until they are read again; and a tool call's receipt, which Undo takes change by change.
 
 import type { LiveEvent, TalkEntryShown, TalkShown, TraceRecord } from "../../../shared/api";
 import { num } from "../../words";
 
-/** The agent's work as it comes in, after the entries read: whose it is, its thinking and words so far, its newest progress line and a failure. */
+/** The agent's words so far, its newest progress line and a failure. Thinking pieces are not summaries. */
 export interface Tail {
-  agent: string | null;
-  thinking: string;
   content: string;
   progress: string | null;
   error: string | null;
 }
 
-export const NO_TAIL: Tail = { agent: null, thinking: "", content: "", progress: null, error: null };
+export const NO_TAIL: Tail = { content: "", progress: null, error: null };
 
 /** How much of the tail a read asked for now will hold once it lands: what came before the ask is in the entries then. */
 export interface TailMark {
-  thinking: number;
   content: number;
 }
 
 export function markOf(tail: Tail): TailMark {
-  return { thinking: tail.thinking.length, content: tail.content.length };
+  return { content: tail.content.length };
 }
 
 /** The tail once a read asked at `mark` has landed: what came after the ask, which the read may not hold yet. */
 export function afterRead(tail: Tail, mark: TailMark): Tail {
-  const thinking = tail.thinking.slice(mark.thinking);
   const content = tail.content.slice(mark.content);
-  return thinking === "" && content === "" ? { ...NO_TAIL, error: tail.error } : { ...tail, thinking, content, progress: null };
+  return content === "" ? { ...NO_TAIL, error: tail.error } : { ...tail, content, progress: null };
 }
 
 /** A live event's piece of a thread's agent's work, for the thread `talk`; null for any other event, or another thread's. */
@@ -46,7 +41,7 @@ export function applyPiece(tail: Tail, piece: { say: string; text?: string; agen
     case "progress":
       return { ...tail, progress: piece.text ?? null };
     case "thinking":
-      return { ...tail, agent: piece.agent ?? tail.agent, thinking: tail.thinking + (piece.text ?? "") };
+      return tail;
     case "content":
       return { ...tail, content: tail.content + (piece.text ?? ""), progress: null };
     case "error":
@@ -80,39 +75,6 @@ export function turnsRun(record: TraceRecord): boolean {
 export function movesEntries(record: TraceRecord): boolean {
   const kind = record.event.kind;
   return kind === "tool_started" || kind === "tool_ended" || kind === "approval_asked" || kind === "approval_answered";
-}
-
-/** A question the run put to the user before a tool's write: the call it waits on, the tool and its lane, the approval's id once found, and his word once given. */
-export interface Ask {
-  callId: string;
-  tool: string;
-  lane: string;
-  approval: string | null;
-  answer: { go: boolean } | null;
-}
-
-/** The asks with a trace record laid on them: an ask added, or answered. */
-export function applyAsk(asks: readonly Ask[], record: TraceRecord): readonly Ask[] {
-  const event = record.event;
-  if (event.kind === "approval_asked") return asks.some((a) => a.callId === event.callId) ? asks : [...asks, { callId: event.callId, tool: event.tool, lane: event.lane, approval: null, answer: null }];
-  if (event.kind === "approval_answered") return asks.map((a) => (a.callId === event.callId ? { ...a, answer: { go: event.answer.go } } : a));
-  return asks;
-}
-
-/**
- * The approval of each waiting ask, from the chat's waiting questions of work tied to no turn (a thread's run is tied to none): the
- * first not yet taken with the ask's tool and lane. A question that cannot be told apart from another of the same tool and lane is
- * taken in the order asked.
- */
-export function matchAsks(asks: readonly Ask[], waiting: readonly { id: string; tool: string; lane: string }[]): readonly Ask[] {
-  const taken = new Set(asks.flatMap((a) => (a.approval === null ? [] : [a.approval])));
-  return asks.map((a) => {
-    if (a.approval !== null || a.answer !== null) return a;
-    const found = waiting.find((w) => !taken.has(w.id) && w.tool === a.tool && w.lane === a.lane);
-    if (found === undefined) return a;
-    taken.add(found.id);
-    return { ...a, approval: found.id };
-  });
 }
 
 /** What a tool call changed, as its answer ends with it: what (refs, paths, keys) and the ids of the store's changes Undo takes. */
@@ -177,10 +139,9 @@ export function withTalk(items: readonly TalkShown[], talk: TalkShown): TalkShow
 /** A row of the thread as drawn: one entry, or a run of the agent's quiet work folded into one row. */
 export type ThreadRow = { entry: TalkEntryShown } | { work: TalkEntryShown[]; summary: string };
 
-/** Whether an entry is quiet work: a tool call that answered, changed nothing and did not fail, or the agent's thinking with no words. */
+/** Whether an entry is quiet work: a tool call that answered, changed nothing and did not fail. */
 function quiet(entry: TalkEntryShown): boolean {
-  if (entry.kind === "user") return false;
-  if (entry.kind === "agent") return entry.text === "" && entry.error !== true;
+  if (entry.kind !== "tool") return false;
   return entry.answer !== "" && entry.error !== true && entry.changes.length === 0 && (answerParts(entry.answer).receipt?.changes.length ?? 0) === 0;
 }
 
@@ -206,6 +167,7 @@ export function threadRows(entries: readonly TalkEntryShown[]): ThreadRow[] {
     run = [];
   };
   for (const entry of entries) {
+    if (entry.kind === "agent" && !entry.text && !entry.error) continue;
     if (quiet(entry)) run.push(entry);
     else {
       end();

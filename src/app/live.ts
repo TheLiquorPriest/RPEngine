@@ -596,6 +596,7 @@ const traceEvent = shape.named(
       model: T,
       text: T,
       thinking: opt(T),
+      thinkingSummary: opt(T, "A provider's explicit thinking summary, where one was given and kept. The thinking itself is not a summary."),
       toolCalls: shape.list(toolCall),
       stop: T,
       usage,

@@ -6,10 +6,11 @@
 // tool beginning or ending reads the entries again, and a run beginning, ending or picking up after a restart reads the lists again,
 // so a thread opened before a restart is shown at work again once its run shows live. Nothing polls.
 
-import { LIVE_JOBS, type LiveEvent, type TalkEntryShown, type TalkShown } from "../../../shared/api";
-import { replyOf, type RpeClient, RpeError } from "../../client";
+import { LIVE_JOBS, type LiveEvent, type TalkEntryShown, type TalkShown, type TalkWork, type TraceRecord } from "../../../shared/api";
+import { advanceWork, emptyWork } from "../../../shared/talk-work";
+import { type RpeClient, RpeError } from "../../client";
 import { errorWords } from "../../words";
-import { afterRead, type Ask, applyAsk, applyPiece, atWork, markOf, matchAsks, movesEntries, NO_TAIL, type Tail, talkPiece, talkRecord, turnsRun, withTalk } from "./model";
+import { afterRead, applyPiece, atWork, markOf, movesEntries, NO_TAIL, type Tail, talkPiece, talkRecord, turnsRun, withTalk } from "./model";
 
 /** One list of threads: of the chat (`chat`) or of no chat (`none`). */
 export type ListName = "chat" | "none";
@@ -31,7 +32,8 @@ export interface ThreadShown {
   loading: boolean;
   problem: string | null;
   tail: Tail;
-  asks: readonly Ask[];
+  work: TalkWork;
+  workProblem: string | null;
   /** What each Undo said, by the change it undid. */
   undone: Readonly<Record<number, string>>;
   /** The change or the ask (its call) a press is waiting on. */
@@ -70,8 +72,8 @@ export interface Desk {
   stop(): void;
   close(): void;
   undo(change: number): void;
-  /** His word on an ask of the open thread's run, by the call it waits on. */
-  answer(callId: string, go: boolean): void;
+  /** His word on an identified approval in the open thread. */
+  answer(approval: string, go: boolean): void;
   /** The live socket's events, as a follow hears them (a test gives them by hand). */
   heard(events: readonly LiveEvent[], missed: boolean): void;
   dispose(): void;
@@ -148,8 +150,8 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
     const mark = markOf(thread.tail);
     client.call("GET /api/v1/talks/:talk", { talk: id }).then(
       (read) => {
-        readingNow = false;
         if (mine !== reading) return;
+        readingNow = false;
         setThread(id, (t) => ({ ...t, talk: read.talk, entries: read.entries, before: read.before, loading: false, problem: null, tail: atWork(read.talk) ? afterRead(t.tail, mark) : { ...NO_TAIL, error: t.tail.error } }));
         standing(read.talk);
         if (readAgain) {
@@ -158,60 +160,78 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
         }
       },
       (error: unknown) => {
-        readingNow = false;
         if (mine !== reading) return;
+        readingNow = false;
         failed(error);
         setThread(id, (t) => ({ ...t, loading: false, problem: errorWords(error) }));
       },
     );
   };
-  /** The chat's waiting questions of work tied to no turn, matched to the open thread's asks. */
-  const readAsks = (): void => {
-    const thread = shown.thread;
-    if (thread === null || thread.talk.chat === null || !thread.asks.some((a) => a.approval === null && a.answer === null)) return;
-    const id = thread.talk.id;
-    client.call("GET /api/v1/chats/:chat/state", { chat: thread.talk.chat }).then(replyOf).then(
-      (state) => {
-        const waiting = state.chips.flatMap((c) => (c.id.startsWith("approval:") && (c.turns === undefined || c.turns.length === 0) ? [{ id: c.id.slice("approval:".length), tool: c.label, lane: c.detail ?? "" }] : []));
-        setThread(id, (t) => ({ ...t, asks: matchAsks(t.asks, waiting) }));
+  // Follow before reading. A live result can beat the read; replay those records over its cursor, not over the displayed result.
+  let during: TraceRecord[] | null = null;
+  const readWork = (): void => {
+    const id = shown.open;
+    if (id === null) return;
+    const buffer: TraceRecord[] = [];
+    during = buffer;
+    client.call("GET /api/v1/talks/:talk/work", { talk: id }).then(
+      (snapshot) => {
+        if (during !== buffer) return;
+        during = null;
+        const work = buffer.reduce(advanceWork, snapshot);
+        setThread(id, (t) => {
+          if (t.work.run === work.run && t.work.seq > work.seq) return t;
+          if (t.talk.run !== null && t.talk.run === t.work.run && t.work.run !== work.run && buffer.some((r) => r.run === t.work.run)) return t;
+          return { ...t, work, workProblem: null };
+        });
       },
-      (error: unknown) => setThread(id, (t) => ({ ...t, said: `The question it waits on could not be read: ${errorWords(error)}` })),
+      (error: unknown) => {
+        if (during !== buffer) return;
+        during = null;
+        setThread(id, (t) => ({ ...t, workProblem: errorWords(error) }));
+      },
     );
   };
 
   // ---- the live socket
   const heard = (events: readonly LiveEvent[], missed: boolean): void => {
-    if (missed) {
-      readLists();
-      readThread();
-      return;
-    }
-    let lists = false;
-    let entries = false;
-    let asks = false;
+    let lists = missed;
+    let entries = missed;
+    let refresh = missed;
     for (const event of events) {
       const open = shown.thread;
       const piece = open === null ? null : talkPiece(event, open.talk.id);
       if (open !== null && piece !== null) {
-        setThread(open.talk.id, (t) => ({ ...t, tail: applyPiece(t.tail, piece) }));
+        if (piece.say !== "thinking") setThread(open.talk.id, (t) => ({ ...t, tail: applyPiece(t.tail, piece) }));
         if (piece.say === "finish" || piece.say === "error") entries = true;
         continue;
       }
+      if (event.kind === "state" && open?.work.asks.some((a) => a.answer === null)) refresh = true;
       const record = talkRecord(event);
       if (record === null) continue;
       if (turnsRun(record)) lists = true;
       if (open !== null && record.scope.session === open.talk.id) {
-        if (turnsRun(record) || movesEntries(record)) entries = true;
-        const next = applyAsk(open.asks, record);
-        if (next !== open.asks) {
-          setThread(open.talk.id, (t) => ({ ...t, asks: next }));
-          asks = true;
+        if (turnsRun(record) || (record.parent === undefined && movesEntries(record))) entries = true;
+        if (record.event.kind === "approval_asked" || record.event.kind === "resumed") refresh = true;
+        during?.push(record);
+        let work = open.work;
+        if (record.run !== work.run) {
+          if (record.run !== open.talk.run) {
+            // A replay can include a previous run's start. Only a fresh read can move an open run backwards or forwards.
+            if (record.event.kind === "run_started") refresh = true;
+            continue;
+          }
+          work = emptyWork(record.run);
+          refresh = true;
         }
+        if (record.seq > work.seq + 1) refresh = true;
+        const next = advanceWork(work, record);
+        if (next !== open.work) setThread(open.talk.id, (t) => ({ ...t, work: next }));
       }
     }
     if (lists) readLists();
     if (entries) readThread();
-    if (asks) readAsks();
+    if (refresh) readWork();
   };
   const follows = [...new Set([chat, LIVE_JOBS].flatMap((c) => (c === null ? [] : [c])))].map((channel) =>
     client.follow === undefined
@@ -229,6 +249,7 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
     open(id) {
       if (id === shown.open) return;
       reading++;
+      during = null;
       readingNow = false;
       readAgain = false;
       if (id === null) {
@@ -237,8 +258,9 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
       }
       const known = [...shown.lists.chat.items, ...shown.lists.none.items].find((t) => t.id === id);
       const talk: TalkShown = known ?? { id, chat: null, agent: "", opened: 0, last: 0, state: "open", run: null, first: "" };
-      publish({ ...shown, open: id, sendProblem: null, thread: { talk, entries: [], before: null, loading: true, problem: null, tail: NO_TAIL, asks: [], undone: {}, busy: null, said: null } });
+      publish({ ...shown, open: id, sendProblem: null, thread: { talk, entries: [], before: null, loading: true, problem: null, tail: NO_TAIL, work: emptyWork(talk.run), workProblem: null, undone: {}, busy: null, said: null } });
       readThread();
+      readWork();
     },
     earlier() {
       const thread = shown.thread;
@@ -330,18 +352,17 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
         (error: unknown) => setThread(id, (t) => ({ ...t, busy: null, undone: { ...t.undone, [change]: `Not undone: ${errorWords(error)}` } })),
       );
     },
-    answer(callId, go) {
+    answer(approval, go) {
       const thread = shown.thread;
-      const ask = thread?.asks.find((a) => a.callId === callId);
-      if (thread === null || thread.talk.chat === null || ask === undefined || ask.approval === null) return;
+      if (thread === null || thread.talk.chat === null || thread.work.ended || !thread.work.asks.some((a) => a.approval === approval && a.answer === null)) return;
       const id = thread.talk.id;
-      setThread(id, (t) => ({ ...t, busy: callId }));
-      client.call("POST /api/v1/chats/:chat/approvals/:approval/answer", { chat: thread.talk.chat, approval: ask.approval }, { body: { go } }).then(
+      setThread(id, (t) => ({ ...t, busy: approval }));
+      client.call("POST /api/v1/chats/:chat/approvals/:approval/answer", { chat: thread.talk.chat, approval }, { body: { go } }).then(
         (reply) =>
           setThread(id, (t) => ({
             ...t,
             busy: null,
-            asks: t.asks.map((a) => (a.callId === callId && reply.state === "answered" ? { ...a, answer: { go } } : a)),
+            work: { ...t.work, asks: t.work.asks.map((a) => (a.approval === approval && reply.state === "answered" ? { ...a, answer: { go } } : a)) },
             said: reply.state === "answered" ? (go ? "It goes ahead." : "It does not go ahead.") : reply.state === "settled" ? "That question was settled already." : "No question of that id is waiting.",
           })),
         (error: unknown) => setThread(id, (t) => ({ ...t, busy: null, said: errorWords(error) })),
