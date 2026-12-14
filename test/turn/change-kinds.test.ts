@@ -1,7 +1,7 @@
 // Every kind of change the store can record, said as the turn's card and the briefing's "since the last turn" say it (`changeSaid`):
 // one change of each event type the engine and its packs register (the engine's own list), each store operation and each operation of
 // the areas, on a new chat of each of the three starter worlds, and again where each event applies in turn; and the briefing's rows of a
-// job's changes in the notices part's words. None comes out blank, with an empty phrase, or as the record it is kept as.
+// job's changes in the notices part's words. Only private witness bookkeeping is silent. Public changes have no blanks or raw records.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { LinesPart } from "../../src/app/guidance";
@@ -37,7 +37,7 @@ afterAll(() => set.close());
 
 /** Each kind's words, with what is wrong with any: none said, or said with a blank or a record in it. */
 function faults(said: readonly [string, string | undefined][]): string[] {
-  return said.flatMap(([kind, words]) => (words === undefined ? [`${kind}: no words`] : BLANK.test(words) ? [`${kind}: "${words}"`] : []));
+  return said.flatMap(([kind, words]) => (!words ? [`${kind}: no words`] : BLANK.test(words) ? [`${kind}: "${words}"`] : []));
 }
 
 describe("every kind of change, in words", () => {
@@ -47,7 +47,7 @@ describe("every kind of change, in words", () => {
   });
 
   for (const template of Object.keys(STARTER_WORLDS)) {
-    test(`on a new chat of ${template}, every kind is said in words, the job's rows of the briefing among them`, async () => {
+    test(`on a new chat of ${template}, only private observations are silent and the briefing describes the job's changes`, async () => {
       const r = await rig(undefined, template);
       const reg = r.store.env.registry;
       const state = r.world();
@@ -56,7 +56,8 @@ describe("every kind of change, in words", () => {
       const events = EVERY_TYPE.map((e): [string, string | undefined] => [e.type, changeSaid(answers, reg, r.doc, state, { op: e.type, value: own(e) })]);
       const ops = [...Object.values(STORE_OPS), ...STORE_AREAS.flatMap((a) => Object.keys(a.ops).map((op) => `${a.id}.${op}`))];
       const stored = ops.map((op): [string, string | undefined] => [op, changeSaid(answers, reg, r.doc, state, { op, value: {} })]);
-      expect(faults([...events, ...stored])).toEqual([]);
+      expect(stored.filter(([op]) => op === "cast.observe")).toStrictEqual([["cast.observe", undefined]]);
+      expect(faults([...events, ...stored.filter(([op]) => op !== "cast.observe")])).toEqual([]);
       // A job's changes as the briefing tells them: each in those words, never its operation and value as kept.
       const applied = events.map(([, words]) => ({ ...(words !== undefined ? { words } : {}), about: r.doc.name }));
       const told = notices.line("job_finished", { job: "j-1", agent: "steward", brief: "Tally the stock.", applied, not_applied: [{ words: events[0]?.[1] ?? "", why: "a later turn had already set that value", later: 9 }] } as never) ?? "";
