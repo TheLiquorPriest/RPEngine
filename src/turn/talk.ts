@@ -178,12 +178,18 @@ export class Talks {
    * that names them in its details alone (an engine write) carries them as its receipt too, which the agent reads, as the Assistant's own
    * tools' answers do. A thread's Undo and a job's page read them back.
    */
-  async made(scope: RunScope, tool: string, call: string, result: ToolResult): Promise<ToolResult> {
+  async made(scope: RunScope, tool: string, call: string, run: (keep: (db: Database, ids: readonly number[]) => void) => Promise<ToolResult>): Promise<ToolResult> {
+    // Area writes keep the link before COMMIT. A failed transaction rolls back both; losing
+    // the tool answer after COMMIT cannot lose the link. Desk tools name ids in their receipt.
+    let linked = false;
+    const keep = (db: Database, ids: readonly number[]): void => {
+      for (const id of ids) db.run("INSERT OR IGNORE INTO talk_change (user, talk, change, tool, call, at) VALUES (?, ?, ?, ?, ?, ?)", [scope.user, scope.session, id, tool, call, this.#d.now()]);
+      linked = true;
+    };
+    const result = await run(keep);
     const { ids, receipted } = changesOf(result);
     if (ids.length === 0) return result;
-    await this.#d.writes.run((db) => {
-      for (const id of ids) db.run("INSERT OR IGNORE INTO talk_change (user, talk, change, tool, call, at) VALUES (?, ?, ?, ?, ?, ?)", [scope.user, scope.session, id, tool, call, this.#d.now()]);
-    }, "keeping what a tool of the Assistant changed");
+    if (!linked) await this.#d.writes.run((db) => keep(db, ids), "keeping what a tool of the Assistant changed");
     if (receipted) return result;
     // An engine write's answer (whole, or its own receipt of where the whole is kept) gains the receipt the Assistant's tools give.
     const details = typeof result.details === "object" && result.details !== null && !Array.isArray(result.details) ? result.details : {};

@@ -1375,7 +1375,13 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
                   ...families,
                 ];
           if (!reach) return tools;
-          return tools.map((tool): HostTool => ({ ...tool, run: async (args, ctx) => await talks.made(ctx.scope, tool.name, ctx.callId, await tool.run(args, ctx)) }));
+          return tools.map((tool): HostTool => ({
+            ...tool,
+            run: (args, ctx) => talks.made(ctx.scope, tool.name, ctx.callId, (keepChanges) => {
+              const at: AreaCtx = { ...ctx, keepChanges };
+              return tool.run(args, at);
+            }),
+          }));
         },
         // Every tool `all` can return for some scope (RPH warns only of a listed name none of them is): the chat's areas, the Assistant's
         // families and the no-chat hook's, each named from the list it is made from, so a tool added to one is known with it.

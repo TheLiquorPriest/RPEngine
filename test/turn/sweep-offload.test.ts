@@ -700,6 +700,7 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
               owedStartCalls++;
             },
             begunSummaryFor: () => null,
+            releaseWatermark: (user: string, turn: string) => real.releaseWatermark(user, turn),
             beatsForPart: () => null,
             beatsGivenBefore: () => new Set<string>(),
             notePartBeats: () => undefined,
