@@ -434,7 +434,7 @@ describe("a chat's live updates", () => {
     await mine.resets(1);
     live.handlers.message(JSON.stringify({ type: "events", chat: CHAT, events: RECORDED.slice(0, 3) }));
     expect(mine.got).toEqual(RECORDED.slice(0, 3));
-    live.handlers.close();
+    live.handlers.close(1001);
     const reopened = nextSocket();
     timers.advance(1000);
     const again = await reopened;
@@ -442,6 +442,8 @@ describe("a chat's live updates", () => {
     expect(mine.resetCount).toBe(1);
     again.handlers.message(JSON.stringify({ type: "following", chat: CHAT, seq: 3 }));
     expect(mine.resetCount).toBe(2);
+    again.handlers.message(JSON.stringify({ type: "events", chat: CHAT, events: RECORDED.slice(3, 5) }));
+    expect(mine.got).toEqual(RECORDED.slice(0, 5));
   });
 });
 
@@ -603,6 +605,51 @@ describe("the page token, renewed while the drawer stays open", () => {
     expect(opened.length).toBe(sockets);
     expect(channel.starts).toBe(starts);
     expect(fresh.closedByPage).toBe(false);
+
+    // Losing the socket that took over is an ordinary disconnect, not another renewal.
+    fresh.handlers.close(1001);
+    timers.advance(1000);
+    await settle();
+    expect(opened.length).toBe(sockets + 1);
+    const again = opened.at(-1);
+    expect(again?.protocols).toEqual(fresh.protocols);
+    expect(channel.starts).toBe(starts);
+    expect(again?.sent).toEqual([JSON.stringify({ op: "follow", chat: CHAT })]);
+    expect(mine.resetCount).toBe(1);
+    again?.handlers.message(JSON.stringify({ type: "following", chat: CHAT, seq: 6 }));
+    expect(mine.resetCount).toBe(2);
+    again?.handlers.message(batch(6, 7));
+    again?.handlers.message(batch(7, 8));
+    expect(seqs()).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(mine.resetCount).toBe(2);
+  });
+
+  test("when the next socket closes before takeover, the original keeps delivering and can still reconnect", async () => {
+    const timers = new ManualTimers();
+    const { channel, takes } = mintingChannel(timers);
+    const { live, opened, nextSocket, mine } = await following(timers, channel, takes);
+    const coming = nextSocket();
+    timers.advance(29 * 60_000);
+    const fresh = await coming;
+    fresh.handlers.message(JSON.stringify({ type: "following", chat: CHAT, seq: 1 }));
+    fresh.handlers.close(4401);
+    timers.advance(1000);
+    await settle();
+    live.handlers.message(JSON.stringify({ type: "events", chat: CHAT, events: RECORDED.slice(0, 2) }));
+    expect(mine.got).toEqual(RECORDED.slice(0, 2));
+    expect(live.closedByPage).toBe(false);
+    expect(opened.at(-1)).toBe(fresh);
+    expect(channel.starts).toBe(2);
+    expect(mine.resetCount).toBe(1);
+
+    live.handlers.close(1001);
+    timers.advance(1000);
+    await settle();
+    const again = opened.at(-1);
+    expect(again).not.toBe(fresh);
+    expect(again?.sent).toEqual([JSON.stringify({ op: "follow", chat: CHAT })]);
+    again?.handlers.message(JSON.stringify({ type: "following", chat: CHAT, seq: 2 }));
+    expect(mine.resetCount).toBe(2);
   });
 
   test("when the old socket ends before the next one caught up, the next one takes over at once and the chat is told it lost what came between", async () => {
@@ -624,6 +671,14 @@ describe("the page token, renewed while the drawer stays open", () => {
     expect(mine.got.map((e) => e.seq)).toEqual([8]);
     expect(opened.length).toBe(sockets);
     expect(mine.refusals).toEqual([]);
+
+    // The same close code on the now active socket must ask for a new token.
+    fresh.handlers.close(4401);
+    await settle();
+    expect(channel.starts).toBe(3);
+    timers.advance(1000);
+    await settle();
+    expect(opened.at(-1)?.protocols).toEqual(["rpe.live", "rpe.token.rpp_page3"]);
   });
 });
 
