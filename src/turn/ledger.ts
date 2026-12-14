@@ -30,7 +30,7 @@ import { groupAt } from "../cast/ensemble";
 import { CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_UNDERSTUDY, type ObjectionMode, objectionsOf, type UnderstudyMode } from "../cast/kit";
 import { CastRecord, type Character, charactersOf, chatLine, findCharacter } from "../cast/record";
 import { castAt } from "../cast/path";
-import { sliceOf, type CastSlice } from "../cast/fold";
+import { fieldsOf, sliceOf } from "../cast/fold";
 import { landedItem, perceivedTurn } from "../cast/perceive";
 import { isGone } from "../engine/scope";
 import { own } from "../engine/pack-kit";
@@ -42,7 +42,7 @@ import type { ImprovisedStatus, ImproviseKind } from "../shared/improvise";
 import { normalizeSourceKind } from "../shared/moves";
 import { canonicalDefinitionName } from "../shared/session-name";
 import { understudyFirstKvKey } from "../shared/state-view";
-import { JoinedTurnError, type Store, StoreInputError } from "../store";
+import { type Folded, JoinedTurnError, type Store, StoreInputError } from "../store";
 import type { Writes } from "./kv";
 import { playedUnder, type RunKind, type RunRecord, type Runs } from "./runs";
 import { ChatSessionNamer } from "./session-names";
@@ -3499,9 +3499,10 @@ export class TurnLedgerStore {
     // persisted in `turn_ledger_meta` when those tasks merge; empty when none exist.
     const objections: LedgerObjection[] = [];
     const landedOtherwise: LedgerLandedOtherwise[] = [];
-    const accounts = new Map<string, { index: number; writer: string }>();
+    const accounts = new Map<string, { index: number; writer: string; order: number | undefined }>();
     let rank: Map<string, number> | undefined;
-    let cast: CastSlice | undefined;
+    let head: Folded | undefined;
+    let jobItems: Map<string, Set<string>> | undefined;
     const overwrittenLater: LedgerOverwrittenLater[] = [];
     const faults: LedgerFault[] = [];
     for (const m of metaRows) {
@@ -3530,27 +3531,47 @@ export class TurnLedgerStore {
         if (typeof parsed?.writer === "string" && typeof parsed.target === "string" && typeof parsed.source === "string") {
           if (!onPath.has(parsed.target) && u.turn(parsed.target)?.status !== "open") continue;
           if (!this.#closingTurnStands(user, chat, parsed.target, parsed.writer, onPath)) continue;
+          const writer = parsed.writer;
+          const id = m.extra ?? entry.characterId;
+          if (!id) continue;
+          const item = landedItem(parsed.target, parsed.source, id);
+          const folded = onPath.has(writer)
+            ? head ??= await this.d.store.afar(() => u.headState(chat))
+            : await this.d.store.afar(() => u.stateAt(writer));
+          const rows = sliceOf(folded.state.areas).items[id]?.[item]?.rows;
+          const delivery = rows?.findLast((r) => r.turn === writer && r.value.landed === true);
+          if (!delivery) {
+            // A job commits its receipt before placement. Only a real job write
+            // not rejected by this fold can stand without a delivery row.
+            jobItems ??= new Map();
+            let items = jobItems.get(writer);
+            if (!items) {
+              items = new Set();
+              for (const c of u.changes(writer)) {
+                if (c.job === null || !c.applied || c.op !== "cast.write" || !isRecord(c.value)) continue;
+                if (typeof c.value.item !== "string" || !isRecord(c.value.value) || c.value.value.landed !== true) continue;
+                if (!folded.notApplied.some((miss) => miss.change === c.id)) items.add(c.value.item);
+              }
+              jobItems.set(writer, items);
+            }
+            if (!items.has(item)) continue;
+          } else if (rows && rows.at(-1) !== delivery) {
+            // A player's correction or strike stands over the delivery.
+            const { fields, dropped } = fieldsOf(rows);
+            if (dropped || typeof fields.content !== "string") continue;
+            account.what = fields.content;
+          }
           const key = JSON.stringify([parsed.target, whoRaw, parsed.source]);
           const prior = accounts.get(key);
+          const order = delivery?.s;
           if (prior) {
-            // A receipt is committed before a job becomes visible. Once both are
-            // placed, their effective rows, not the writers' turns, decide order.
-            const id = m.extra ?? entry.characterId;
-            let winner: string | undefined;
-            if (id) {
-              cast ??= await this.d.store.afar(() => sliceOf(u.headState(chat).state.areas));
-              const rows = cast.items[id]?.[landedItem(parsed.target, parsed.source, id)]?.rows;
-              if (rows?.some((r) => r.turn === prior.writer) && rows.some((r) => r.turn === parsed.writer)) {
-                winner = rows.findLast((r) => r.turn === prior.writer || r.turn === parsed.writer)?.turn;
-              }
-            }
-            if (winner === undefined) {
+            if (order === undefined || prior.order === undefined) {
               rank ??= new Map([...onPath].map((id, i) => [id, i]));
-              if ((rank.get(prior.writer) ?? rank.size) >= (rank.get(parsed.writer) ?? rank.size)) continue;
-            } else if (winner === prior.writer) continue;
+              if ((rank.get(prior.writer) ?? rank.size) >= (rank.get(writer) ?? rank.size)) continue;
+            } else if (prior.order >= order) continue;
           }
           const index = prior?.index ?? landedOtherwise.length;
-          accounts.set(key, { index, writer: parsed.writer });
+          accounts.set(key, { index, writer, order });
           landedOtherwise[index] = account;
         } else landedOtherwise.push(account);
       } else if (m.kind === "overwritten_later") {

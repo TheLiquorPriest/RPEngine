@@ -12,6 +12,7 @@ import { type Infer, jobRow, route, RouteError, shape } from "../app";
 import { portTexts, readConfig } from "../app/config-read";
 import { loadGuidance } from "../app/guidance";
 import { PAGE_SETTINGS } from "../app/page-settings";
+import { shownChange } from "../shared/cast-projection";
 import { isRecord } from "../shared/json";
 import { PAGE_SETTING_DEFS } from "../shared/page-settings";
 import { formatMoney } from "../shared/world";
@@ -364,7 +365,9 @@ export function worldOps(turns: Turns) {
       for (const p of head?.placed ?? []) listed.push({ change: p.change, turn: "", n: path.length + 1, placed: true });
       const env = turns.store.env;
       const rows = new Map<string, { ref: string; name: string; changes: Infer<typeof betweenChange>[] }>();
-      for (const { change: c, turn, n, placed: before } of listed) {
+      for (const { change, turn, n, placed: before } of listed) {
+        if (change.op === "cast.observe") continue;
+        const c = shownChange(change);
         const refs = [...new Set(aboutOf(env, c.op, c.value).map((r) => view.resolve(r) ?? r))];
         for (const ref of refs.length === 0 ? ["world"] : refs) {
           let row = rows.get(ref);
