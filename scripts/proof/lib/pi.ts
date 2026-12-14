@@ -11,7 +11,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "../../../src/shared/json";
 
-/** Where the installed sources are: pi's loop package, pi-ai, and RPH as RPE has it pinned. */
+/** Where the installed sources are: pi's durable loop package, pi-ai, and RPH as RPE has it pinned. */
 export interface Roots {
   core: string;
   ai: string;
@@ -58,13 +58,14 @@ export const LOOP_FINDINGS: readonly LoopFinding[] = [
     title: "A stop is not carried through by pi's own abort",
     plan: '§13.3 "Stop": `abort()`, and three things pi leaves undone that RPH does: it does not wait for a tool that ignores the stop; it drops events pi had already queued and lets no further model request start; and it closes any tool call left without a result, so the transcript can be continued later.',
     pi: [
-      { in: "core", path: "dist/agent-loop.js", pattern: /await prepared\.tool\.execute\(/, what: "pi awaits a tool until it settles, whatever the stop says" },
-      { in: "core", path: "dist/agent-loop.js", pattern: /createErrorToolResult\("Operation aborted"\)/, what: 'a tool call the stop cut off is answered with pi\'s own words, "Operation aborted"' },
+      { in: "core", path: "dist/harness/tool.js", pattern: /await tool\.execute\(/, what: "pi awaits a tool until it settles, whatever the stop says" },
+      { in: "core", path: "dist/harness/tool.js", pattern: /\["aborted", `Tool \$\{call\.name\} was aborted`\]/, what: 'a tool call the stop cut off is answered with pi\'s own words, "Tool <name> was aborted"' },
       { in: "ai", path: "dist/api/transform-messages.js", pattern: /No result provided/, what: 'a tool call left without a result is answered "No result provided" when the transcript is sent again' },
     ],
     around: [
-      { in: "rph", path: "src/loop/runner.ts", pattern: /this\.#pi\.abort\(\)/, what: "RPH aborts pi's call at a stop" },
-      { in: "rph", path: "src/loop/runner.ts", pattern: /pi waits on a tool until it settles; a stop does not/, what: "RPH's stop does not wait on a tool" },
+      { in: "rph", path: "src/loop/runner.ts", pattern: /this\.#pi\.abort\(/, what: "RPH aborts pi's call at a stop" },
+      { in: "rph", path: "src/loop/runner.ts", pattern: /untilAborted\(this\.#run\(/, what: "RPH's stop does not wait on a tool" },
+      { in: "rph", path: "src/durable/work.ts", pattern: /if \(code === "interrupted" \|\| code === "restart_limit" \|\| code === "aborted" \|\| code === "abandoned"\)/, what: "RPH replaces pi's aborted tool words with its own cut-off answer" },
       { in: "rph", path: "src/loop/runner.ts", pattern: /last\.stopReason === "aborted" \|\| last\.stopReason === "error"/, what: "RPH takes a message that was cut short or failed out of the transcript, so pi's own words are never kept" },
     ],
   },
@@ -73,11 +74,13 @@ export const LOOP_FINDINGS: readonly LoopFinding[] = [
     title: "pi still reads follow-ups after a batch that ended the run",
     plan: "§13.3 \"A turn in one call\" and \"Rules at a run's end\": a tool result can set `terminate`, and the run ends without another model call when every result in the batch does; pi still reads follow-ups after such a batch, so a rule due at the run's end goes in as a follow-up and costs exactly one more call.",
     pi: [
-      { in: "core", path: "dist/agent-loop.js", pattern: /hasMoreToolCalls = !executedToolBatch\.terminate/, what: "a batch whose every result sets terminate leaves no tool call to go on with" },
-      { in: "core", path: "dist/agent-loop.js", pattern: /getFollowUpMessages/, what: "and the loop still asks for follow-up messages once the batch is in" },
+      { in: "core", path: "dist/harness/generation.js", pattern: /ordered\.every\(\(control\) => control\?\.terminate === true\)/, what: "a batch whose every result sets terminate leaves no tool call to go on with" },
+      { in: "core", path: "dist/harness/generation.js", pattern: /applyBoundary\(tx, boundary, "final", now\)/, what: "a terminated batch still runs the final boundary" },
+      { in: "core", path: "dist/harness/inbox.js", pattern: /final \? pick\("followUp", boundary\.followUpMode\)/, what: "and the loop still asks for follow-up messages once the batch is in" },
     ],
     around: [
-      { in: "rph", path: "src/loop/runner.ts", pattern: /return \{ terminate: true \}/, what: "RPH sets terminate on a closing call that came back clean" },
+      { in: "rph", path: "src/loop/runner.ts", pattern: /terminate: this\.#ending\(/, what: "RPH sets terminate on a closing call that came back clean" },
+      { in: "rph", path: "src/durable/work.ts", pattern: /answer\.terminate \? \{ terminate: true as const \}/, what: "RPH passes terminate to Pi Durable's tool control" },
       { in: "rph", path: "src/loop/runner.ts", pattern: /this\.#pi\.followUp\(/, what: "what is due at the run's end goes in as a follow-up, which gives the agent exactly one more call" },
     ],
   },
@@ -150,7 +153,7 @@ export function recheck(roots: Roots, findings: readonly LoopFinding[] = LOOP_FI
   });
 }
 
-/** The installed sources the findings are asked of, below RPE's repository: pi's loop package and pi-ai as `package.json` pins them, and RPH as RPE has it pinned. */
+/** The installed sources the findings are asked of, below RPE's repository: pi's durable loop package and pi-ai as `package.json` pins them, and RPH as RPE has it pinned. */
 export function installedRoots(repo: string): Roots {
-  return { core: join(repo, "node_modules", "@earendil-works", "pi-agent-core"), ai: join(repo, "node_modules", "@earendil-works", "pi-ai"), rph: join(repo, "node_modules", "rp-harness") };
+  return { core: join(repo, "node_modules", "@earendil-works", "pi-durable"), ai: join(repo, "node_modules", "@earendil-works", "pi-ai"), rph: join(repo, "node_modules", "rp-harness") };
 }

@@ -110,7 +110,9 @@ describe("pi's loop, told before wave 1", () => {
     // The versions as the play reads them, from the packages installed.
     const roots = installedRoots(resolve(import.meta.dir, "..", "..", "..", ".."));
     expect(told).toContain(`pi ${versionOf(roots.core)} / pi-ai ${versionOf(roots.ai)}`);
-    expect(told).toContain("dist/agent-loop.js:");
+    expect(told).toContain("dist/harness/tool.js:");
+    expect(told).toContain("dist/harness/generation.js:");
+    expect(told).toContain("dist/harness/inbox.js:");
     expect(told).toContain("RPH around it:");
     expect(told).toContain("1. Fix around pi, as RPH does now and the plan builds");
     expect(told).toContain("2. Keep LumiAH's loop for now");
@@ -145,10 +147,13 @@ function fakePi(options: { followUps?: boolean } = {}): { core: string; ai: stri
   };
   put("core/package.json", '{"version":"9.9.9"}');
   put("ai/package.json", '{"version":"9.9.9"}');
-  put("core/dist/agent-loop.js", ["await prepared.tool.execute(id);", 'createErrorToolResult("Operation aborted");', "hasMoreToolCalls = !executedToolBatch.terminate;", ...(options.followUps === false ? [] : ["await config.getFollowUpMessages?.();"])].join("\n"));
+  put("core/dist/harness/tool.js", ["returned = await tool.execute(args, attempt.api, context);", '? ["aborted", `Tool ${call.name} was aborted`]'].join("\n"));
+  put("core/dist/harness/generation.js", ["const terminate = taskTerminates || (slots.length > 0 && ordered.every((control) => control?.terminate === true));", 'const { users, first } = await applyBoundary(tx, boundary, "final", now);'].join("\n"));
+  put("core/dist/harness/inbox.js", [...(options.followUps === false ? [] : ['const selected = [...pick("steer", boundary.steeringMode), ...(final ? pick("followUp", boundary.followUpMode) : [])];'])].join("\n"));
   put("ai/dist/api/transform-messages.js", 'text: "No result provided"');
   put("ai/dist/types.d.ts", "OpenAI-compatible adapters (completions, responses, Azure responses); other APIs ignore it.");
-  put("rph/src/loop/runner.ts", ["this.#pi.abort();", "// pi waits on a tool until it settles; a stop does not.", '(last.stopReason === "aborted" || last.stopReason === "error")', "return { terminate: true };", "this.#pi.followUp(message);"].join("\n"));
+  put("rph/src/loop/runner.ts", ['this.#pi.abort(halt.status === "limit" ? "limit" : "stopped");', "const done = await untilAborted(this.#run(tool, args, ctx), signal);", '(last.stopReason === "aborted" || last.stopReason === "error")', "return { ...answer, terminate: this.#ending(stint, id, ran) };", "this.#pi.followUp(message);"].join("\n"));
+  put("rph/src/durable/work.ts", ['if (code === "interrupted" || code === "restart_limit" || code === "aborted" || code === "abandoned") {', "const control = answer.terminate ? { terminate: true as const } : undefined;"].join("\n"));
   put("rph/src/model/call.ts", ['setAll(payload, sampling, { top_p: "top_p", top_k: "top_k" });', 'setAll(payload, sampling, { top_p: "topP", seed: "seed" });', "samplingParams: rest"].join("\n"));
   return { core: join(root, "core"), ai: join(root, "ai"), rph: join(root, "rph") };
 }
