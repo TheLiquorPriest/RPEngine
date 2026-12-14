@@ -1941,7 +1941,7 @@ export class TurnLedgerStore {
       }
       this.#runRoot.delete(record.run);
       this.#pendingStretch.delete(record.run);
-      void this.#queue((db) => {
+      const endedWrite = this.#queue((db) => {
         db.run(
           "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = COALESCE(ended, ?), error = COALESCE(error, ?) WHERE user = ? AND run = ? AND ended IS NULL",
           [finalState, record.at, finalState === "failed" ? errDetail : null, user, record.run],
@@ -1954,7 +1954,10 @@ export class TurnLedgerStore {
       if (finalState === "done" && turn !== undefined) {
         for (const st of endedAgents) {
           if (st.definition === "author" || st.key === "author" || st.operation === "lead" || st.owed) {
-            void this.#onTurn(user, turn, () => this.#closeOnCleanEnd(user, st.chat ?? scope.chat ?? "", turn, st.run, st.agent, record.at));
+            void this.#onTurn(user, turn, async () => {
+              await endedWrite;
+              await this.#closeOnCleanEnd(user, st.chat ?? scope.chat ?? "", turn, st.run, st.agent, record.at);
+            });
           }
         }
       }
@@ -2348,7 +2351,7 @@ export class TurnLedgerStore {
         const wasOwed = live?.owed === true;
         const isSave = live?.operation === "save";
         this.#agents.delete(this.#agentKey(record.run, agent.id));
-        void this.#queue((db) => {
+        const endedWrite = this.#queue((db) => {
           // Never let a `save-before-compaction` (`operation: "save"`) piece event clobber a stretch piece already recorded as `done`.
           db.run(
             "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = ?, error = COALESCE(?, error) WHERE user = ? AND run = ? AND agent = ? AND NOT (? = 1 AND state = 'done')",
@@ -2397,7 +2400,10 @@ export class TurnLedgerStore {
         }
         // Task 4.56 (c): a piece that was stopped or failed closes nothing; only a clean end (`done`) closes owed items.
         if (event.status === "done" && scope.chat !== undefined) {
-          void this.#onTurn(user, turn, () => this.#closeOnCleanEnd(user, scope.chat!, turn, record.run, agent.id, endAt));
+          void this.#onTurn(user, turn, async () => {
+            await endedWrite;
+            await this.#closeOnCleanEnd(user, scope.chat!, turn, record.run, agent.id, endAt);
+          });
         }
         return;
       }
@@ -2453,9 +2459,15 @@ export class TurnLedgerStore {
     }
     if ((owed || job.for === "take-in") && turn !== undefined && chat !== undefined) {
       void this.#onTurn(scope.user, turn, async () => {
-        const rows = this.d.db.query<{ run: string; agent: string }, [string, string]>("SELECT run, agent FROM turn_ledger_piece WHERE user = ? AND job = ?").all(scope.user, job.id);
-        for (const r of rows) await this.#closeOnCleanEnd(scope.user, chat, turn, r.run, r.agent, endedAt);
-        this.#jobMeta.delete(job.id);
+        try {
+          const rows = await this.d.writes.run(
+            (db) => db.query<{ run: string; agent: string }, [string, string]>("SELECT run, agent FROM turn_ledger_piece WHERE user = ? AND job = ?").all(scope.user, job.id),
+            "reading completed job pieces on ledger",
+          );
+          for (const r of rows) await this.#closeOnCleanEnd(scope.user, chat, turn, r.run, r.agent, endedAt);
+        } finally {
+          this.#jobMeta.delete(job.id);
+        }
       });
     } else {
       this.#jobMeta.delete(job.id);
