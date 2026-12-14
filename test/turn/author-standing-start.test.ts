@@ -20,7 +20,7 @@ import type { TurnRow } from "../../src/store";
 import { STORY_SETTINGS } from "../../src/story";
 import { renderTurnStart, TURN_SETTINGS, TurnStartStore, type TurnStartSnapshot } from "../../src/turn";
 import { world } from "../iface/rig";
-import { acceptWholeFiles, AUTHOR_WINDOW, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
+import { AUTHOR_WINDOW, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -329,17 +329,28 @@ describe("standing Author and turn:start (4.57)", () => {
     await playsWorld(b, world());
     await mkdir(join(b.app.paths.files, ".agents"), { recursive: true });
     await writeFile(join(b.app.paths.files, ".agents", "legacy-lead.md"), "---\nname: legacy-lead\ndescription: Earlier build whole-file lead.\ntools: [window, story_query, world_query]\n---\nYou lead the story as on an earlier build.\n", "utf8");
-    await acceptWholeFiles(b);
+    const accepted = await b.turns.wholeFiles.answer(USER, CHAT, "play_as_is");
+    expect(accepted.answered).toBe(true);
+    expect(accepted.remaining.map((r) => r.name)).toContain("legacy-lead");
 
     // Turn 1: played on whole-file `legacy-lead.md` (legacy build).
     const t1 = await play(b, "normal", "I count the storm barrels in the cellar.");
+    expect(b.requests[0]!.lead).toBe("legacy-lead");
     expect(b.requests[0]!.carry).toBe("continuing");
     expect(b.requests[0]!.briefing.length).toBeGreaterThan(0);
 
-    // Upgrade to standing folder `storyteller/` before Turn 2.
+    // Upgrade to standing folder `storyteller/` and restart onto the upgraded build before Turn 2:
+    // `b.restart()` copies `b.app.paths.root` into the restarted app's home before starting it, so
+    // installing `storyteller/` and updating `RPE-global.yml` first boots the new app on the upgraded files.
     await installStandingLead(b);
     await writeFile(b.app.paths.globalConfig, `turn: { lead: ${STANDING_LEAD} }\nsessions: { carry: continuing }\n`, "utf8");
+    await b.restart();
     const t2 = await play(b, "normal", "Did we check all the barrels?");
+    expect(b.requests).toHaveLength(2);
+    expect(b.requests[1]!.lead).toBe(STANDING_LEAD);
+    expect(b.requests[1]!.carry).toBe("nothing");
+    expect(b.requests[1]!.briefing).toEqual([]);
+    expect(b.requests[1]!.letGo).toBeUndefined();
 
     // Turn 2's first request (index 1) has `at_hand.carried` naming `storyteller/carried`, and NOTHING of the carried text whole!
     const req2First = b.model.requests[1] as { messages?: { content?: unknown }[] };
@@ -359,7 +370,13 @@ describe("standing Author and turn:start (4.57)", () => {
 
     // Turn 3 (second standing piece): `at_hand.carried` is NOT shown again.
     await play(b, "normal", "Wait out the squall until dawn.");
+    expect(b.requests).toHaveLength(3);
+    expect(b.requests[2]!.lead).toBe(STANDING_LEAD);
+    expect(b.requests[2]!.carry).toBe("nothing");
+    expect(b.requests[2]!.briefing).toEqual([]);
+    expect(b.requests[2]!.letGo).toBeUndefined();
     const start3 = extractTurnStart(b.model.requests[3] as { messages?: { content?: unknown }[] });
+    expect(start3).toContain("# This turn");
     expect(start3).not.toContain("What your session carried on an earlier build");
   });
 
