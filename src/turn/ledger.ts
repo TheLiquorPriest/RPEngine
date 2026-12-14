@@ -837,10 +837,10 @@ export function normalizeOwedLane(raw: string): "keeper" | "clerk" | "director" 
 /** The Clerk can check either half independently: a balanced posting is not its journal annotation. */
 export function postingEvidence(change: ChangeRow) {
   const v = change.value;
-  if (change.op === "post" && isRecord(v) && Array.isArray(v.lines)) return { lines: v.lines, memo: v.memo };
+  if (change.op === "post" && isRecord(v) && Array.isArray(v.lines)) return { group: v.group, lines: v.lines, memo: v.memo };
   if (change.op !== FINANCE_EVENTS.txn || !isRecord(v) || !isRecord(v.data)) return undefined;
   const { payer, counterparty, kind, status, settles, unpaid, move, memo } = v.data;
-  return { payer, counterparty, kind, status, settles, unpaid, move, memo };
+  return { group: v.group, payer, counterparty, kind, status, settles, unpaid, move, memo };
 }
 
 /** Canonical head lane order for `turn.owed.untold.names` and summaries. */
@@ -3818,14 +3818,15 @@ export class TurnLedgerStore {
       .all(user, user, user, turn);
     // A catch-up job writes on the turn that started it, not necessarily the reply
     // being recorded. Never borrow a receipt from a replacement swipe's sibling.
-    const jobsByTurn = new Map<string, Set<string>>();
+    type BegunJob = { listedTurns: string[]; replies?: Map<string, string>; unallocated?: object[] };
+    const jobsByTurn = new Map<string, Map<string, BegunJob>>();
     for (const p of pieceRows) {
       if (laneOfPiece(p) !== lane || p.job === null) continue;
-      const listed = parseJson<string[]>(p.listed_turns, []);
-      if (listed.length === 0 ? p.turn !== turn : !listed.includes(turn)) continue;
-      const jobs = jobsByTurn.get(p.turn);
-      if (jobs === undefined) jobsByTurn.set(p.turn, new Set([p.job]));
-      else jobs.add(p.job);
+      const listedTurns = parseJson<string[]>(p.listed_turns, []);
+      if (listedTurns.length === 0 ? p.turn !== turn : !listedTurns.includes(turn)) continue;
+      let jobs = jobsByTurn.get(p.turn);
+      if (jobs === undefined) jobsByTurn.set(p.turn, jobs = new Map());
+      jobs.set(p.job, { listedTurns });
     }
     if (jobsByTurn.size === 0) return parts.length > 0 ? parts.join("; ") : null;
     const u = this.d.store.user(user);
@@ -3839,14 +3840,34 @@ export class TurnLedgerStore {
       }
       for (const c of u.changes(writerTurn)) {
         if (c.op === "cast.observe") continue;
-        if (!c.applied || c.job === null || !jobs.has(c.job)) continue;
+        if (!c.applied || c.job === null) continue;
+        const job = jobs.get(c.job);
+        if (job === undefined) continue;
         if ((lane === "keeper" && c.lane !== "story") || (lane === "clerk" && c.lane !== "engine")) continue;
         const message = isRecord(c.cite) && typeof c.cite.message === "string" ? c.cite.message : undefined;
+        if (lane === "clerk") {
+          // A job's list is not an allocation. Only a saved reply ID can put a change
+          // under that reply; unmatched citations stay visible with the whole job.
+          if (message !== undefined && job.replies === undefined) {
+            job.replies = new Map();
+            for (const id of job.listedTurns) {
+              const saved = id === turn ? owner.message : u.turn(id)?.message;
+              if (saved) job.replies.set(saved, id);
+            }
+          }
+          const reply = message === undefined ? undefined : job.replies?.get(message);
+          if (reply !== undefined && reply !== turn) continue;
+          const entry = { change: c.id, op: c.op, message, ...postingEvidence(c) };
+          if (reply === undefined) (job.unallocated ??= []).push(entry);
+          else parts.push(JSON.stringify({ job: c.job, writerTurn, reply, ...entry }));
+          continue;
+        }
         // Only identifiers for story records, never the contents of a private note.
-        const detail = lane === "keeper" && isRecord(c.value)
-          ? { part: c.value.part, item: c.value.item }
-          : lane === "clerk" ? postingEvidence(c) : undefined;
+        const detail = lane === "keeper" && isRecord(c.value) ? { part: c.value.part, item: c.value.item } : undefined;
         parts.push(JSON.stringify({ turn: writerTurn, job: c.job, change: c.id, op: c.op, message, ...detail }));
+      }
+      for (const [job, { listedTurns, unallocated }] of jobs) {
+        if (unallocated) parts.push(JSON.stringify({ job, writerTurn, listedTurns, unallocated }));
       }
     }
     return parts.length > 0 ? parts.join("; ") : null;

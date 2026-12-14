@@ -74,8 +74,10 @@ Promised in this turn:
 {{/promises}}
 {{#begun}}
 
-Your lane began this turn's record and did not finish it. What it wrote stands: {{begun}}.
+Your lane left work unfinished. Here is what the job wrote: {{begun}}.
 
-Check those entries against the record before you go on. Finish what is missing. A call whose answer never came back may still have written its change.
+An entry marked `unallocated` belongs to the job. It can appear under several replies. The same change ID is one change, not a payment for each reply. Match it to the journal before you count it against a particular debt. If you cannot tell which debt it paid, leave the question open and do not pay again.
+
+Check the record and finish only what is missing. A call whose answer never came back may still have written its change.
 {{/begun}}
 {{/turns}}

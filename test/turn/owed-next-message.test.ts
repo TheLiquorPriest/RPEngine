@@ -363,7 +363,7 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
         { user: USER, chat: CHAT, session: sessionOf(b, turn1.id), turn: turn1.id },
         { agent: "keeper", brief: "Record Turn N's story.", for: "owed" },
       );
-      expect("id" in owed1).toBe(true);
+      if (!("id" in owed1)) throw new Error(JSON.stringify(owed1));
       await b.until("keeper owed job to enter call 1", () => keeperCalls === 1);
 
       // --- STEP 2: Send Turn N+1 while keeper's piece is running -> asked via next-message chip! ---
@@ -402,13 +402,14 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
       const gen2 = await gen2Promise;
       expect(gen2.error).toBeNull();
       const turn2 = await settledTurn(b, gen2.generationId!);
-      expect((await b.turns.harness.jobs.get(USER, (owed1 as { id: string }).id))?.state).toBe("cancelled");
+      expect((await b.turns.harness.jobs.get(USER, owed1.id))?.state).toBe("cancelled");
       expect(keeperCalls).toBe(1);
 
       // Verify what keeper recorded in its first call is IN FORCE in the story record before Turn N+1!
       const u = b.turns.store.user(USER);
       const storyAtT2 = StoryRecord.read(b.turns.store, USER, storyAt(u, CHAT, turn2.id));
-      expect(storyAtT2.of("beat").some((bt) => bt.fields.text === "Turn N partial beat kept before Go on.")).toBe(true);
+      const beat = storyAtT2.of("beat").find((bt) => bt.fields.text === "Turn N partial beat kept before Go on.");
+      expect(beat).toBeDefined();
 
       // Verify Turn N+1's Author request (`turn:start`) listed what Turn N still owes AND `went_on`!
       const turn2AuthorReq = b.model.requests.find((r) => reqText(r).includes("I peer into the fog."));
@@ -437,7 +438,9 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
       const idxN1 = secondKeeperText.indexOf("Fog settles over Turn N+1's pier.");
       expect(idxN).toBeGreaterThan(-1);
       expect(idxN1).toBeGreaterThan(idxN); // Oldest first!
-      expect(secondKeeperText).toContain("Your lane began this turn's record and did not finish it.");
+      const unfinished = secondKeeperText.replaceAll('\\"', '"');
+      expect(unfinished).toContain(`"job":"${owed1.id}"`);
+      expect(unfinished).toContain(`"part":"beat","item":"${beat!.id}"`);
 
       // Both Turn N and Turn N+1's keeper items are now CLOSED by Turn N+1's keeper piece!
       const t1AfterClose = await b.turns.ledger.read(USER, CHAT, turn1.id);
@@ -721,7 +724,9 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
     { timeout: 20_000 },
   );
 
-  test("a failed Clerk catch-up exposes the committed posting on its writer turn, not a stale stage or another lane", async () => {
+  test.each(["swipe", "uncited", "cited"] as const)("a failed Clerk catch-up keeps payment evidence separate from what each reply owes (%s)", async (scenario) => {
+    const toll = { op: "pay", who: "wren", to: "bram", amount: 3, for: "toll", source: { from: "player" } } satisfies JsonObject;
+    let source: JsonObject = toll.source;
     let authorCalls = 0;
     let clerkCalls = 0;
     let reconciling: "failed" | "done" | undefined;
@@ -733,14 +738,19 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
         const text = reqText(req);
         if (reconciling) {
           clerkCalls++;
-          if (clerkCalls === 1) return call("world_apply", { operations: [{ op: "pay", who: "wren", to: "bram", amount: 3, for: "toll", source: { from: "player" } }] }, "clerk-toll");
+          if (clerkCalls === 1) return call("world_apply", { operations: [{ ...toll, source }] }, "clerk-toll");
+          resumed = text.replaceAll('\\"', '"');
           if (reconciling === "failed") return { pieces: [], end: { error: "402: Insufficient Balance" } };
-          resumed = text;
           return words("Checked the posting.");
         }
         authorCalls++;
-        if (authorCalls === 1) return call("world_apply", { operations: [{ op: "pass_time", minutes: 5, source: "prose" }] }, "time");
-        return replying(authorCalls === 2 ? "Wren pays Bram the toll." : "Bram opens the gate.");
+        if (authorCalls === 1 || (scenario !== "swipe" && authorCalls === 3)) {
+          return call("world_apply", { operations: [{ op: "pass_time", minutes: 5, source: "prose" }] }, `time-${authorCalls}`);
+        }
+        if (scenario === "swipe") return replying(authorCalls === 2 ? "Wren pays Bram the toll." : "Bram opens the gate.");
+        if (authorCalls === 5) return call("world_apply", { operations: [toll] }, "third-toll");
+        if (authorCalls === 6) return replying("Wren pays the third toll.");
+        return replying(authorCalls === 2 ? "Wren still owes Bram the first toll." : "Wren pays Bram for the second crossing only.");
       }),
     });
     await playsWorld(b, world());
@@ -751,9 +761,12 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
       expect(gen.error).toBeNull();
       return settledTurn(b, gen.generationId!);
     };
-    const first = await play("I pay.");
-    expect((await b.turns.ledger.read(USER, CHAT, first.id)).owed.map((o) => o.item)).toContain("engine");
-    const later = await play("I wait.");
+    const first = await play(scenario === "swipe" ? "I pay." : "I owe a toll.");
+    const later = await play(scenario === "swipe" ? "I wait." : "I pay for the second crossing.");
+    if (scenario === "cited") source = { from: "prose", message: later.message! };
+    const owed = () => b.turns.ledger.owedTurnsForLane(USER, CHAT, "clerk").map((o) => o.turn);
+    const listed = [first.id, later.id];
+    expect(owed()).toEqual(scenario === "swipe" ? [first.id] : listed);
     const scope = { user: USER, chat: CHAT, session: sessionOf(b, later.id), turn: later.id };
     const clerk = async (state: "failed" | "done") => {
       reconciling = state;
@@ -769,31 +782,105 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
     };
     const job = await clerk("failed");
     const u = b.turns.store.user(USER);
-    const post = u.changes(later.id).find((c) => c.op === "post" && c.job === job)!;
-    expect(post?.value).toMatchObject({ lines: expect.arrayContaining([{ account: "economy.external:bram", amount: 300 }]) });
-    const evidence = b.turns.ledger.begunSummaryFor(USER, first.id, "clerk");
-    expect(evidence).toContain(`"turn":"${later.id}"`);
-    expect(evidence).toContain(`"change":${post.id}`);
-    expect(evidence).toContain('"account":"acct_wren"');
-    expect(evidence).toContain('"amount":-300');
-    expect(evidence).toContain('"payer":"wren"');
-    expect(evidence).toContain('"counterparty":"bram"');
+    const changes = u.changes(later.id).filter((c) => c.job === job);
+    const post = changes.find((c) => c.op === "post")!;
+    const journal = changes.find((c) => c.op === "economy.txn")!;
+    if (!post.value || typeof post.value !== "object" || Array.isArray(post.value)) throw new Error("Missing posting");
+    const { group, lines } = post.value;
+    expect(group).toBeString();
+    expect(journal.value).toMatchObject({ group });
+    expect(owed()).toEqual(listed);
+    const summaries = listed.map((id) => b.turns.ledger.begunSummaryFor(USER, id, "clerk"));
+    const evidence = summaries.at(-1)!;
+    const entries = evidence.split("; ").map((s) => JSON.parse(s));
+    const paid = [
+      { change: post.id, op: "post", group, lines: [{ account: "acct_wren", amount: -300 }, { account: "economy.external:bram", amount: 300 }] },
+      { change: journal.id, op: "economy.txn", group, payer: "wren", counterparty: "bram" },
+    ];
+    if (scenario === "cited") {
+      expect(summaries[0]).not.toContain(`"change":${post.id}`);
+      expect(summaries[0]).not.toContain(`"change":${journal.id}`);
+      expect(entries.filter((e) => e.reply)).toMatchObject(paid.map((e) => ({
+        ...e, job, writerTurn: later.id, reply: later.id, message: later.message,
+      })));
+    } else {
+      expect(entries).toMatchObject([{ job, writerTurn: later.id, listedTurns: listed }]);
+      expect(entries[0].unallocated.filter((e: JsonObject) => e.group === group)).toMatchObject(paid);
+      expect(summaries[0]).toBe(evidence);
+    }
     expect(b.turns.ledger.begunSummaryFor(USER, first.id, "keeper")).toBeNull();
-    const [staged] = await b.turns.given(scope, { id: "preview", definition: "clerk", key: "clerk" }, ["turn:staged"], { task: "", preview: true });
+    const [staged, account] = await b.turns.given(scope, { id: "preview", definition: "clerk", key: "clerk" }, ["turn:staged", "turn:owed(engine)"], { task: "", preview: true });
     expect(staged?.text).not.toContain("acct_wren");
-    await clerk("done");
-    expect(resumed.replaceAll('\\"', '"')).toContain(`"change":${post.id}`);
-    expect((await b.turns.ledger.read(USER, CHAT, first.id)).owed.find((o) => o.item === "engine")?.status).toBe("closed");
+    const rendered = account?.text ?? "";
+    expect(rendered.split(evidence)).toHaveLength(scenario === "cited" ? 2 : 3);
+    if (scenario !== "swipe") {
+      const second = rendered.indexOf("Wren pays Bram for the second crossing only.");
+      expect(second).toBeGreaterThan(0);
+      expect(rendered.slice(second)).toContain(evidence);
+      expect(rendered.slice(0, second).includes(`"change":${post.id}`)).toBe(scenario === "uncited");
+    }
+    // No second posting on the retry. An unresolved job leaves both items open.
+    await clerk(scenario === "swipe" ? "done" : "failed");
+    expect(resumed).toContain(evidence);
     expect(u.changes(later.id).filter((c) => c.op === "post").map((c) => c.id)).toEqual([post.id]);
     expect(u.afterHead(CHAT).state.state.world.accounts.acct_wren).toBe(900);
-
     reconciling = undefined;
+    if (scenario !== "swipe") {
+      expect(owed()).toEqual(listed);
+      const third = await play("Pay an identical toll for the third crossing.");
+      expect(owed()).toEqual([...listed, third.id]);
+      expect(listed.map((id) => b.turns.ledger.begunSummaryFor(USER, id, "clerk"))).toEqual(summaries);
+      expect(b.turns.ledger.begunSummaryFor(USER, third.id, "clerk")).toBeNull();
+      const another = u.changes(third.id).filter((c) => c.op === "post");
+      expect(another).toHaveLength(1);
+      expect(another[0]!.id).not.toBe(post.id);
+      expect(another[0]!.value).toMatchObject({ lines, memo: "toll" });
+      expect(u.afterHead(CHAT).state.state.world.accounts.acct_wren).toBe(600);
+      return;
+    }
+    expect((await b.turns.ledger.read(USER, CHAT, first.id)).owed.find((o) => o.item === "engine")?.status).toBe("closed");
     const swipe = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET, type: "swipe", message: later.message! });
     expect(swipe.error).toBeNull();
     await settledTurn(b, swipe.generationId!);
     expect((await b.turns.ledger.read(USER, CHAT, first.id)).owed.find((o) => o.item === "engine")?.status).toBe("open");
     expect(b.turns.ledger.begunSummaryFor(USER, first.id, "clerk")).toBeNull();
   }, 20_000);
+
+  test("a stopped Clerk leaves an unpaid journal and an unmatched bare posting distinct", async () => {
+    const b = await bed({ answers: [] });
+    await playsWorld(b, world());
+    const u = b.turns.store.user(USER);
+    const agent = { id: "clerk", definition: "clerk", key: "clerk", job: "crossings" };
+    const { turn, changes } = await b.app.writes.run(() => {
+      const turn = u.beginTurn({ chat: CHAT, kind: "new" });
+      const { changes } = u.record({ kind: "turn", turn: turn.id }, [
+        {
+          by: "clerk", job: agent.job, lane: "engine", op: "economy.txn", cite: { message: "first" },
+          value: { type: "economy.txn", group: "due", data: { kind: "payment", payer: "wren", counterparty: "bram", memo: "toll", lines: [], unpaid: 300 } },
+        },
+        {
+          by: "clerk", job: agent.job, lane: "engine", op: "post", cite: { message: "unknown" },
+          value: { type: "post", group: "other", memo: "toll", lines: [{ account: "acct_wren", amount: -300 }, { account: "economy.external:bram", amount: 300 }] },
+        },
+      ]);
+      u.tieTurn(turn.id, { message: "first", hash: "h", date: 1000, status: "done" });
+      return { turn, changes };
+    });
+    const scope = { user: USER, chat: CHAT, session: "session", turn: turn.id };
+    const ledger = b.turns.ledger;
+    await ledger.onReleased(scope, { length: 10, form: "tags", by: { id: "author", definition: "author", key: "author" } }, 1050);
+    const trace = { run: "catch-up", agent, scope };
+    ledger.record({ ...trace, seq: 1, at: 1100, event: { kind: "agent_started", definition: "clerk", connection: "c", model: "m", session: "s", given: [], for: "owed" } });
+    await ledger.settled();
+    await ledger.recordOwedStart(USER, { run: trace.run, agent: agent.id, turns: [turn.id] });
+    ledger.record({ ...trace, seq: 2, at: 1200, event: { kind: "agent_ended", status: "stopped", usage: { calls: 1, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } } });
+    await ledger.settled();
+    const summary = ledger.begunSummaryFor(USER, turn.id, "clerk")!;
+    expect(summary.split("; ").map((s) => JSON.parse(s))).toMatchObject([
+      { reply: turn.id, message: "first", change: changes[0]!.id, op: "economy.txn", group: "due", unpaid: 300 },
+      { job: agent.job, unallocated: [{ change: changes[1]!.id, message: "unknown", op: "post", group: "other", lines: [{ amount: -300 }, { amount: 300 }] }] },
+    ]);
+  });
 
   test("turn:staged keeps a posting without a journal annotation and excludes a later one by release ordinal", async () => {
     const b = await bed({ answers: [] });
