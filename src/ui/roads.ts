@@ -356,9 +356,10 @@ export function directRoad(base: string, credential: Credential, deps: RoadDeps,
           for (const chat of followed) sendOn(fresh, { op: "follow", chat });
         },
         message: (text) => receive(fresh, text),
-        close: () => {
-          // Closed before it took over: the socket in use goes on, and its own end is met as any close is.
+        close: (code) => {
+          // Before takeover the old socket stays in use. After it, this socket can itself be replaced.
           if (next === fresh) next = null;
+          else closedUnder(fresh, code);
         },
       });
     } catch {
