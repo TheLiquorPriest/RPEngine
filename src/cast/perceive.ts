@@ -22,7 +22,8 @@ import type { JsonObject, JsonValue, Scope, SharedWindowView, WindowConversation
 import { oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { PROVENANCE_PROPERTIES, type Provenance, provenanceData } from "../iface/source";
 import { textOf } from "../iface/texts";
-import { hashParts } from "../shared/hash";
+import { readKnowledge } from "../packs/minds/core/state";
+import { hashJson, hashParts } from "../shared/hash";
 import type { LedgerEvent } from "../shared/ledger";
 import { type FactId, HOLDING_BELIEFS, HOLDING_HOWS, type HoldingBelief, type HoldingHow } from "../shared/minds";
 import { isRecord } from "../shared/json";
@@ -31,7 +32,7 @@ import { type CastCall, type CastReading, type CastToolSpec, findCastOverwrites,
 import { awayItemId, type CastItem, type CastRow, type CastWrite, type CastWriter, type Character, charactersOf, findCharacter, groupKey, writeCast } from "./record";
 import { storyTimeOf } from "./refs";
 import { LORE_STAMP, PROVENANCE_READS, readSource, sourceLines, stampOn } from "./source";
-import { forgetsOf, type HoldingGiven, holdingChanges, secretFact, secretResolver, secretsHeld, secretsHeldAgain, secretsLetGo, SecretWorld, worldAt } from "./secrets";
+import { forgetsOf, type HoldingGiven, holdingChanges, personOfCharacter, secretFact, secretResolver, secretsHeld, secretsHeldAgain, secretsLetGo, SecretWorld, worldAt } from "./secrets";
 import { ownCastTarget } from "./self";
 import { CAST_LANE, characterNamed, ignoredOf, isUnread, type ItemRead, type Kind, leftOut, makeFresh, needed, readArg, type Reads, refused, type Unread } from "./update";
 
@@ -292,7 +293,7 @@ const SECRET_TOKEN_RE = /\b(?:wi:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+(?::\d+)?|lore:[A-
 interface WindowCursor {
   id?: string;
   count: number;
-  lastText?: string;
+  lastHash?: string;
 }
 
 /** Leaf name of a shared window path (`play/kitchen/whisper` -> `whisper`). */
@@ -336,7 +337,7 @@ async function loadWindowTree(call: CastCall, scope: Scope, root: SharedWindowVi
 }
 
 /** Resolves every played-person cast character who is a member (owner, writer, or reader) of `win`, expanding `@ensemble:` groups. */
-function windowPlayedMembers(cast: CastReading, win: SharedWindowView): { people: Character[]; groupKeys: Set<string> } {
+function windowPlayedMembers(cast: CastReading, win: SharedWindowView): Audience {
   const db = cast.store.db;
   const user = cast.user.id;
   const allChars = charactersOf(db, user, cast.chats);
@@ -416,21 +417,22 @@ function readCursors(item: CastItem): Record<string, WindowCursor> {
     out[win] = {
       count,
       ...(typeof val.id === "string" ? { id: val.id } : {}),
-      ...(typeof val.lastText === "string" ? { lastText: val.lastText } : {}),
+      ...(typeof val.lastHash === "string" ? { lastHash: val.lastHash } : typeof val.lastText === "string" ? { lastHash: hashParts(val.lastText) } : {}),
     };
   }
   return out;
 }
 
 /** Builds a cursor snapshot for the given windows as they currently stand. */
-function snapshotCursors(windows: readonly SharedWindowView[]): JsonObject {
+function snapshotCursors(windows: readonly SharedWindowView[], members: ReadonlyMap<string, Audience>): JsonObject {
   const out: JsonObject = {};
   for (const win of windows) {
     const last = win.conversation.at(-1);
     out[win.name] = {
       count: win.conversation.length,
       ...(last?.id !== undefined ? { id: last.id } : {}),
-      ...(last !== undefined ? { lastText: last.text } : {}),
+      ...(last !== undefined && last.id === undefined ? { lastHash: hashParts(last.text) } : {}),
+      groups: [...members.get(win.name)!.groupKeys],
     };
   }
   return out;
@@ -443,9 +445,9 @@ function conversationWasReset(win: SharedWindowView, cursor: WindowCursor | unde
   if (cursor.id !== undefined) {
     const idx = win.conversation.findIndex((l) => l.id === cursor.id);
     if (idx < 0) return true;
-  } else if (cursor.lastText !== undefined) {
+  } else if (cursor.lastHash !== undefined) {
     const atPrev = win.conversation[cursor.count - 1];
-    if (atPrev === undefined || atPrev.text !== cursor.lastText) return true;
+    if (atPrev === undefined || hashParts(atPrev.text) !== cursor.lastHash) return true;
   }
   return false;
 }
@@ -466,6 +468,84 @@ function lineSource(window: SharedWindowView, line: WindowConversationLine): str
   return hashParts(window.name, line.id ?? null, line.from, line.at, line.text);
 }
 
+interface Audience {
+  people: Character[];
+  groupKeys: Set<string>;
+}
+
+/** Table cursors are per witness, per window. A roster read today is authoritative only on first play.
+ * Keep the window even when the Keeper cut its last line; the replacement still belongs to that take. */
+function playEvidence(cast: CastReading, turn: string | null) {
+  const windows = new Map<string, { ids: Set<string>; groups: Set<string> }>();
+  const witnessed = new Map<string, Set<string>>();
+  const replacements = new Map<string, Map<string, CastItem>>();
+  const tables: CastItem[] = [];
+  const witness = (source: string, id: string) => {
+    let ids = witnessed.get(source);
+    if (!ids) witnessed.set(source, ids = new Set());
+    ids.add(id);
+  };
+  for (const item of cast.record.items.values()) {
+    if (item.part !== "perception" || perceivedTurn(item) !== turn) continue;
+    if (item.dropped && !(Array.isArray(item.fields._cuts) && item.fields._cuts.length)) continue;
+    const { _table, _lines, _cursors, _replaces } = item.fields;
+    if (typeof _table === "string") tables.push(item);
+    if (isRecord(_cursors)) {
+      for (const [name, cursor] of Object.entries(_cursors)) {
+        let members = windows.get(name);
+        if (!members) windows.set(name, members = { ids: new Set(), groups: new Set() });
+        members.ids.add(item.character);
+        if (isRecord(cursor) && Array.isArray(cursor.groups)) {
+          for (const group of cursor.groups) if (typeof group === "string") members.groups.add(group);
+        }
+      }
+    }
+    if (typeof _replaces === "string") {
+      witness(_replaces, item.character);
+      let byWitness = replacements.get(_replaces);
+      if (!byWitness) replacements.set(_replaces, byWitness = new Map());
+      byWitness.set(item.character, item);
+    }
+    if (Array.isArray(_lines)) {
+      for (const line of _lines) if (isRecord(line) && typeof line.source === "string") witness(line.source, item.character);
+    }
+  }
+  let characters: Character[] | undefined;
+  function audience(win: SharedWindowView, source?: string): Audience {
+    const prior = windows.get(win.name);
+    const ids = (source === undefined ? undefined : witnessed.get(source)) ?? prior?.ids;
+    if (!ids) return windowPlayedMembers(cast, win);
+    characters ??= charactersOf(cast.store.db, cast.user.id, cast.chats);
+    return { people: characters.filter((c) => ids.has(c.id)), groupKeys: prior?.groups ?? new Set() };
+  }
+  return { tables, replacements, audience };
+}
+
+/** Uncarried lines from a previous turn are neither speech nor proof of an audience. */
+function windowAt(win: SharedWindowView, turn: string | null): SharedWindowView | undefined {
+  const belongs = (line: WindowConversationLine) => line.turn === "" || line.turn === turn;
+  if (win.conversation.every(belongs)) return win;
+  const conversation = win.conversation.filter(belongs);
+  return conversation.length ? { ...win, conversation } : undefined;
+}
+
+/** A table may corroborate an existing holding without owning it. Only retract its own
+ * learning, still unchanged, after the last standing cast account has gone. */
+function tableForgets(cast: CastReading, tables: readonly CastItem[], ctx: SecretWorld["ctx"], person: Character, struck: CastItem[]) {
+  const eligible = secretsLetGo(cast.record, person.id, struck);
+  if (!ctx || !eligible.length) return [];
+  const holder = personOfCharacter(ctx, person);
+  if (!("id" in holder)) return [];
+  const holdings = readKnowledge(ctx.state).holdings[holder.id];
+  return eligible.filter((fact) => {
+    const current = holdings?.[fact];
+    if (!current) return false;
+    const { since, ...fields } = current;
+    const proof = hashJson({ who: [holder.id], fact, ...fields, ...since });
+    return tables.some((p) => p.character === person.id && isRecord(p.fields._introduced) && p.fields._introduced[fact] === proof);
+  });
+}
+
 /** Records what reached every played person at a table window (plus their own knots and asides) in one call (`4.72` (a)). */
 async function perceiveTable(args: JsonObject, call: CastCall, player: boolean): Promise<Reply> {
   const reply = call.reply();
@@ -474,6 +554,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   if (rawTable === "") return reply.line("unreadable", { field: "table", value: JSON.stringify(args.table) }).fail();
   const playedToRaw = typeof args.played_to === "string" && args.played_to.trim() !== "" ? args.played_to.trim() : null;
 
+  const revision = call.deps.store.markOf(call.scope.user, call.scope.chat);
   const cast = await readingOrOffThread(call, reply);
   if (cast === null) return reply;
   const turn = player ? null : (call.scope.turn ?? null);
@@ -486,14 +567,14 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
     return reply.line("table_none", { table: rawTable, ...(near.length > 0 ? { near: textOf(near) } : {}) }).fail();
   }
 
-  const tree = await loadWindowTree(call, call.scope, rootWin);
-  // Map every window in the table tree to its played-person members (strictly code-bound by window membership).
-  const membersByWindow = new Map<string, Character[]>();
+  const tree = (await loadWindowTree(call, call.scope, rootWin)).flatMap((win) => windowAt(win, targetTurn) ?? []);
+  const evidence = playEvidence(cast, targetTurn);
+  const membersByWindow = new Map<string, Audience>();
   const allPeopleById = new Map<string, Character>();
   for (const win of tree) {
-    const { people } = windowPlayedMembers(cast, win);
-    membersByWindow.set(win.name, people);
-    for (const person of people) {
+    const members = evidence.audience(win);
+    membersByWindow.set(win.name, members);
+    for (const person of members.people) {
       if (!allPeopleById.has(person.id)) allPeopleById.set(person.id, person);
     }
   }
@@ -549,13 +630,12 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
 
   for (const person of allPeopleById.values()) {
     // Only windows in the table tree that THIS person is a member of.
-    const myWindows = tree.filter((win) => (membersByWindow.get(win.name) ?? []).some((m) => m.id === person.id));
+    const myWindows = tree.filter((win) => membersByWindow.get(win.name)!.people.some((m) => m.id === person.id));
     if (myWindows.length === 0) continue;
 
     // Prior table perceptions recorded for this person on this turn & beat.
     const perceptions = cast.record.of(person.id, "perception").filter((p) => targetTurn === null || perceivedTurn(p) === targetTurn);
     const prior = perceptions.filter((p) => p.fields._beat === beatName || p.fields._table === rootWin.name);
-    const replaced = new Set(perceptions.flatMap((p) => typeof p.fields._replaces === "string" ? [p.fields._replaces] : []));
     const latestPrior = prior.at(-1);
     const prevCursors = latestPrior !== undefined ? readCursors(latestPrior) : {};
     const prevVersion = typeof latestPrior?.fields._version === "number" ? latestPrior.fields._version : null;
@@ -612,7 +692,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
     const sources: JsonObject[] = [];
     for (const c of collected) {
       const source = lineSource(c.win, c.line);
-      if (replaced.has(source)) continue;
+      if (evidence.replacements.has(source)) continue;
       const who = speakerName(cast, c.line.from);
       const prefix = c.isAside ? `[${windowLeaf(c.win.name)}] ` : "";
       if (content !== "") content += "\n";
@@ -629,6 +709,15 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
       secretTokens.length > 0
         ? await secretsHeld(world, { n: 1, op: "table", field: "secrets" }, person, undefined, turnRow, secretTokens, call.settings.secretConfidence, secretTrouble, nearOf(call), {})
         : [];
+    const introduced: JsonObject = {};
+    if (held.length && world.ctx) {
+      const holder = personOfCharacter(world.ctx, person);
+      const holdings = "id" in holder ? readKnowledge(world.ctx.state).holdings[holder.id] : undefined;
+      for (const s of held) {
+        if (holdings?.[s.fact]) s.events = [];
+        else if (s.events[0] && "data" in s.events[0]) introduced[s.fact] = hashJson(s.events[0].data);
+      }
+    }
     const holds = new Set(held.map((s) => s.fact));
 
     const replaceItem = isRetake ? (prior[0]?.id ?? null) : null;
@@ -636,7 +725,11 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
     const oldGave = isRetake ? prior.flatMap((p) => cast.record.of(person.id, "knowledge").filter((k) => k.fields.from === p.id)) : [];
     const keptSecrets = new Set(isRetake ? oldGave.flatMap((k) => (typeof k.fields.secret === "string" && holds.has(k.fields.secret) ? [k.fields.secret] : [])) : []);
     const struckItems = isRetake ? oldGave.filter((k) => !(typeof k.fields.secret === "string" && holds.has(k.fields.secret))) : [];
-    const forgets = struckItems.length > 0 ? forgetsOf(world.ctx, 1, "table", person, secretsLetGo(cast.record, person.id, struckItems), []) : [];
+    const forgets = struckItems.length > 0 ? forgetsOf(world.ctx, 1, "table", person, tableForgets(cast, evidence.tables, world.ctx, person, struckItems), []) : [];
+    for (const priorItem of isRetake ? prior : []) {
+      const proof = priorItem.fields._introduced;
+      if (isRecord(proof)) for (const fact of keptSecrets) if (typeof proof[fact] === "string") introduced[fact] ??= proof[fact];
+    }
 
     const row: JsonObject = {
       of: targetTurn,
@@ -645,12 +738,13 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
       content,
       table: rootWin.name,
       ...(asideSet.size > 0 ? { asides: [...asideSet] } : {}),
-      ...(held.length > 0 ? { secrets: held.map((s) => s.fact) } : {}),
+      ...(isRetake || held.length ? { secrets: [...holds], _introduced: introduced } : {}),
       _table: rootWin.name,
       _beat: beatName,
       _version: partVersion,
-      _cursors: snapshotCursors(myWindows),
+      _cursors: snapshotCursors(myWindows, membersByWindow),
       _lines: sources,
+      ...(isRetake ? { _cuts: [] } : {}),
     };
 
     plans.push({
@@ -675,6 +769,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   const playedToMinutes = playedToRaw !== null && world.ctx !== null ? storyTimeOf(world.ctx, playedToRaw) : null;
 
   const written = await call.deps.writes.run(() => {
+    if (cast.store.markOf(user, call.scope.chat) !== revision) return null;
     const out: { character: string; perception: string; knowledge: string[] }[] = [];
     for (const p of plans) {
       const [row] = writeCast(call.deps.store, writer, [{ character: p.character.id, part: "perception", item: p.replaceItem, value: p.value }]);
@@ -713,6 +808,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   const after = await readingOrOffThread(call, reply);
   if (after === null) return reply;
 
+  if (written === null) return reply.line("nothing_recorded", {}).fail();
   if (anyRetaken) reply.line("table_retaken", { beat: beatName, table: rootWin.name });
   else if (anyIncremental) reply.line("table_since", { table: rootWin.name });
 
@@ -796,21 +892,32 @@ function spokenLines(windows: readonly SharedWindowView[], query: string): Spoke
 
 /** Remove only spans the Keeper identified, retaining the setup and the offsets of every other line.
  * A later independent content write has no spans of its own; never apply the old offsets to it. */
-function remainingTable(item: CastItem, replacements: ReadonlyMap<string, string>) {
+function remainingTable(item: CastItem, replacements: ReadonlyMap<string, string>, previous: ReadonlyMap<string, Map<string, CastItem>>) {
   const row = item.rows.findLast((r) => typeof r.value.content === "string");
   const text = row?.value.content;
   const spans = row?.value._lines;
-  if (typeof text !== "string" || !Array.isArray(spans)) return;
+  if (!row || typeof text !== "string" || !Array.isArray(spans)) return;
   const lines = spans.filter((l): l is { source: string; start: number } => isRecord(l) && typeof l.source === "string" && typeof l.start === "number");
-  if (!lines.some((l) => replacements.has(l.source))) return;
-  let content = text.slice(0, lines[0]!.start).trimEnd();
-  const kept: JsonObject[] = [];
+  const cuts = Array.isArray(row.value._cuts) ? row.value._cuts.filter((s): s is string => typeof s === "string") : [];
   const landed: string[] = [];
   const removed: string[] = [];
+  // A prior cut may still supply the fact. Count its current replacement, not the
+  // original words, including when this call revises that replacement itself.
+  for (const source of cuts) {
+    const old = previous.get(source)?.get(item.character)?.fields.content;
+    if (typeof old !== "string") continue;
+    const next = replacements.get(source) ?? old;
+    if (next !== old) removed.push(old);
+    landed.push(next);
+  }
+  if (!removed.length && !lines.some((l) => replacements.has(l.source))) return;
+  let content = lines.length ? text.slice(0, lines[0]!.start).trimEnd() : text;
+  const kept: JsonObject[] = [];
   for (const [i, { source, start }] of lines.entries()) {
     const segment = text.slice(start, i + 1 < lines.length ? lines[i + 1]!.start - 1 : text.length);
     const replacement = replacements.get(source);
     if (replacement !== undefined) {
+      cuts.push(source);
       landed.push(replacement);
       removed.push(segment);
       continue;
@@ -819,7 +926,7 @@ function remainingTable(item: CastItem, replacements: ReadonlyMap<string, string
     kept.push({ source, start: content.length });
     content += segment;
   }
-  return { content, kept, landed, removed };
+  return { content, kept, landed, removed, cuts };
 }
 
 /** Delivers what landed otherwise than played, strictly binding recipients to the line's or window's members (`4.72` (b)). */
@@ -829,13 +936,20 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
   const rawList = args.landed;
   if (!Array.isArray(rawList)) return reply.line("unreadable", { field: "landed", value: JSON.stringify(rawList) }).fail();
 
+  const revision = call.deps.store.markOf(call.scope.user, call.scope.chat);
   const cast = await readingOrOffThread(call, reply);
   if (cast === null) return reply;
   const turn = player ? null : (call.scope.turn ?? null);
   const explicitTurn = typeof args.turn === "string" && args.turn.trim() !== "" ? args.turn.trim() : null;
   const targetTurn = explicitTurn ?? turn ?? cast.record.at.turns.at(-1) ?? null;
+  const path = cast.record.at;
+  if (targetTurn === null || !path.order.has(targetTurn) ||
+      (path.replyOf(targetTurn) === null && (targetTurn !== turn || cast.user.turn(targetTurn)?.status !== "open"))) {
+    return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
+  }
+  const evidence = playEvidence(cast, targetTurn);
   // An owed job has a session of its own, not the session that holds this turn's windows.
-  const searchScope: Scope = { ...call.scope, ...(targetTurn !== null ? { turn: targetTurn } : {}) };
+  const searchScope: Scope = { ...call.scope, turn: targetTurn };
   if (call.deps.windows?.playSession !== undefined) {
     const session = call.deps.windows.playSession(searchScope);
     if (session === null) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
@@ -849,7 +963,8 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
     if (confirmWin !== null) {
       const win = await readPlayWindow(call, searchScope, confirmWin);
       if (win !== undefined) {
-        const { people, groupKeys } = windowPlayedMembers(cast, win);
+        if (!windowAt(win, targetTurn)) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
+        const { people, groupKeys } = evidence.audience(win);
         for (const p of people) reached.add(`character:${p.id}`);
         for (const g of groupKeys) reached.add(g);
       } else {
@@ -867,9 +982,10 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
       }
     }
     const closingTurn = call.scope.turn ?? targetTurn;
-    if (reached.size > 0 && call.deps.ledger?.closeLanded !== undefined && closingTurn !== null) {
+    if (cast.store.markOf(call.scope.user, call.scope.chat) !== revision) return reply.line("nothing_recorded", {}).fail();
+    if (reached.size > 0 && call.deps.ledger?.closeLanded !== undefined) {
       const run = call.run ?? call.callId;
-      await call.deps.ledger.closeLanded(call.scope.user, call.scope.chat, [...reached], explicitTurn, {
+      await call.deps.ledger.closeLanded(call.scope.user, call.scope.chat, [...reached], targetTurn, {
         piece: `${run}::${call.agent.id}`,
         run,
         agent: call.agent.id,
@@ -882,35 +998,19 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
 
   // Load all play windows of this turn (plus any explicitly named window in the call) and their inner knots/asides.
   const loadedByName = new Map<string, SharedWindowView>();
+  const stale = new Set<string>();
   const addTree = async (root: SharedWindowView | undefined): Promise<void> => {
     if (root === undefined || loadedByName.has(root.name)) return;
     for (const w of await loadWindowTree(call, searchScope, root)) {
       if (loadedByName.has(w.name)) continue;
-      // A carryable window read may resolve to an older turn with the same name.
-      // A real carry retags its lines; never match another turn's uncarried speech.
-      const belongs = (line: SharedWindowView["conversation"][number]) => line.turn === "" || line.turn === targetTurn;
-      loadedByName.set(w.name, w.conversation.every(belongs) ? w : { ...w, conversation: w.conversation.filter(belongs) });
+      const current = windowAt(w, targetTurn);
+      if (current) loadedByName.set(w.name, current);
+      else stale.add(w.name);
     }
   };
   const knownNames = new Set(await call.deps.windows?.playWindows?.(searchScope));
-  const witnessed = new Map<string, Set<string>>();
   if (rawList.some((op) => isRecord(op) && typeof op.line === "string")) {
-    // The referee's table is direct evidence, including when a delegated piece has no
-    // ledger spot. Retain the original audience even after a landed line was removed.
-    const witness = (source: string, character: string) => {
-      let people = witnessed.get(source);
-      if (people === undefined) witnessed.set(source, people = new Set());
-      people.add(character);
-    };
-    for (const item of cast.record.items.values()) {
-      if (item.part !== "perception" || item.dropped || perceivedTurn(item) !== targetTurn) continue;
-      if (typeof item.fields._table === "string") knownNames.add(item.fields._table);
-      if (typeof item.fields._replaces === "string") witness(item.fields._replaces, item.character);
-      if (!Array.isArray(item.fields._lines)) continue;
-      for (const line of item.fields._lines) {
-        if (isRecord(line) && typeof line.source === "string") witness(line.source, item.character);
-      }
-    }
+    for (const table of evidence.tables) knownNames.add(table.fields._table as string);
   }
   for (const name of knownNames) {
     await addTree(await readPlayWindow(call, searchScope, name));
@@ -935,6 +1035,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
   }
 
   const planned: PlannedLanded[] = [];
+  const replacements = new Map<string, string>();
   let fatalCount = 0;
   const skippedOps: JsonObject[] = [];
 
@@ -981,11 +1082,13 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
         continue;
       }
       const source = lineSource(matched.window, matched.line);
-      const members = windowPlayedMembers(cast, matched.window);
-      // A changed roster must not give an old aside to a new member, or miss one who left.
-      const audience = witnessed.get(source);
-      const people = audience === undefined ? members.people : charactersOf(cast.store.db, cast.user.id, cast.chats).filter((c) => audience.has(c.id));
-      const groupKeys = members.groupKeys;
+      const previous = replacements.get(source);
+      if (previous !== undefined) {
+        if (previous !== text) return reply.line("nothing_recorded", {}).fail();
+        continue;
+      }
+      replacements.set(source, text);
+      const { people, groupKeys } = evidence.audience(matched.window, source);
       if (people.length === 0) {
         reply.report("landed_nobody", { n, window: matched.window.name });
         skippedOps.push({ n, told: false, window: matched.window.name, reason: "nobody" });
@@ -1003,16 +1106,16 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
     } else if (windowArg !== undefined) {
       // Added thing: named by its play window (table, knot, aside) or solo person asked alone.
       const cleanWin = windowArg.replace(/^window:/, "");
-      const win = loadedByName.get(cleanWin) ?? loadedByName.get(`play/${cleanWin}`) ?? (await readPlayWindow(call, searchScope, cleanWin));
+      const win = loadedByName.get(cleanWin) ?? loadedByName.get(`play/${cleanWin}`);
       if (win !== undefined) {
-        const { people, groupKeys } = windowPlayedMembers(cast, win);
+        const { people, groupKeys } = evidence.audience(win);
         if (people.length === 0) {
           reply.report("landed_nobody", { n, window: win.name });
           skippedOps.push({ n, told: false, window: win.name, reason: "nobody" });
           continue;
         }
         planned.push({ n, recipients: people, groupKeys, text, windowLabel: win.name });
-      } else if (!cleanWin.startsWith("play/")) {
+      } else if (!cleanWin.startsWith("play/") && !stale.has(cleanWin) && !stale.has(`play/${cleanWin}`)) {
         // Solo person asked alone (or ensemble group asked alone).
         const stripped = cleanWin.replace(/^@/, "");
         const groupKeys = new Set<string>();
@@ -1074,20 +1177,24 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
 
   const corrections: CastWrite[] = [];
   const forgets: LedgerEvent[] = [];
-  const replacements = new Map<string, string>();
   const witnesses = new Map<string, Character>();
   for (const p of planned) {
     if (p.source === undefined) continue;
-    replacements.set(p.source, p.text);
-    for (const person of p.recipients) witnesses.set(person.id, person);
+    for (const person of p.recipients) {
+      const prior: CastItem | undefined = evidence.replacements.get(p.source)?.get(person.id);
+      if (prior && prior.rows.findLast((r) => r.value.content !== undefined)?.value._replaces !== p.source) {
+        return reply.line("nothing_recorded", {}).fail();
+      }
+      witnesses.set(person.id, person);
+    }
   }
   for (const [character, person] of witnesses) {
     const struck: CastItem[] = [];
-    for (const item of cast.record.of(character, "perception")) {
-      if (perceivedTurn(item) !== targetTurn || item.fields._table === undefined) continue;
-      const revised = remainingTable(item, replacements);
+    for (const item of evidence.tables) {
+      if (item.character !== character) continue;
+      const revised = remainingTable(item, replacements, evidence.replacements);
       if (revised === undefined) continue;
-      const value: JsonObject = { content: revised.content, _lines: revised.kept };
+      const value: JsonObject = { of: targetTurn, content: revised.content, _lines: revised.kept, _cuts: revised.cuts };
       if (revised.content === "") value.drop = true;
       if (Array.isArray(item.fields.secrets) && item.fields.secrets.length > 0) {
         const resolve = secretResolver(call.deps.secretFact, user);
@@ -1110,23 +1217,30 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
       corrections.push({ character, part: "perception", item: item.id, value });
     }
     if (struck.length > 0) {
-      for (const k of struck) corrections.push({ character, part: "knowledge", item: k.id, value: { drop: true } });
-      const facts = secretsLetGo(cast.record, character, struck);
+      for (const k of struck) corrections.push({ character, part: "knowledge", item: k.id, value: { of: targetTurn, from: k.fields.from!, drop: true } });
       const ctx = worldAt(call.deps.store, user, turn, job, call.scope.chat);
+      const facts = tableForgets(cast, evidence.tables, ctx, person, struck);
       for (const f of forgetsOf(ctx, 1, "landed", person, facts, [])) forgets.push(...f.events);
     }
   }
 
   const written = await call.deps.writes.run(() => {
+    if (cast.store.markOf(user, call.scope.chat) !== revision) return null;
     if (corrections.length > 0) writeCast(call.deps.store, writer, corrections);
     if (forgets.length > 0) {
       const u = call.deps.store.user(user);
-      u.record(u.writeTarget({ chat: call.scope.chat, turn, job }), holdingChanges(forgets, CAST_LANE, call.agent.id, job));
+      // A minds event has no cast `of` field: keep it on the reply that granted the holding.
+      u.record(u.writeTarget({ chat: call.scope.chat, turn: targetTurn, job }), holdingChanges(forgets, CAST_LANE, call.agent.id, job));
     }
     const out: { n: number; rows: { character: Character; perception: string }[] }[] = [];
     for (const p of planned) {
       const rows: { character: Character; perception: string }[] = [];
       for (const person of p.recipients) {
+        const prior = p.source === undefined ? undefined : evidence.replacements.get(p.source)?.get(person.id);
+        if (prior?.fields.content === p.text) {
+          rows.push({ character: person, perception: prior.id });
+          continue;
+        }
         const value: JsonObject = {
           of: targetTurn,
           moment: "landed otherwise",
@@ -1134,10 +1248,11 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
           content: p.text,
           landed: true,
           window: p.windowLabel,
+          _cursors: { [p.windowLabel]: { groups: [...p.groupKeys] } },
           ...(p.source !== undefined ? { _replaces: p.source } : {}),
           ...(p.lineRef !== undefined ? { replaces_line: p.lineRef } : {}),
         };
-        const [row] = writeCast(call.deps.store, writer, [{ character: person.id, part: "perception", item: null, value }]);
+        const [row] = writeCast(call.deps.store, writer, [{ character: person.id, part: "perception", item: prior?.id ?? null, value }]);
         rows.push({ character: person, perception: row?.item ?? "" });
       }
       out.push({ n: p.n, rows });
@@ -1145,15 +1260,16 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
     return out;
   }, call.tool);
 
+  if (written === null) return reply.line("nothing_recorded", {}).fail();
   // Record "What landed otherwise" on the turn's ledger and close `landed:<person>` owed items for every reached person.
   const reachedKeys = new Set<string>();
-  const ledgerTurn = targetTurn ?? call.scope.turn ?? null;
   for (const p of planned) {
     for (const g of p.groupKeys) reachedKeys.add(g);
     for (const person of p.recipients) {
       reachedKeys.add(`character:${person.id}`);
-      if (ledgerTurn !== null && call.deps.ledger?.recordLanded !== undefined) {
-        await call.deps.ledger.recordLanded(user, ledgerTurn, {
+      if (call.deps.ledger?.recordLanded !== undefined) {
+        await call.deps.ledger.recordLanded(user, targetTurn, {
+          ...(p.source !== undefined ? { source: p.source } : {}),
           who: `character:${person.id}`,
           characterId: person.id,
           what: p.text,
@@ -1163,10 +1279,10 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
       }
     }
   }
-  if (reachedKeys.size > 0 && call.deps.ledger?.closeLanded !== undefined && (call.scope.turn ?? ledgerTurn) !== null) {
-    const closingTurn = call.scope.turn ?? ledgerTurn!;
+  if (reachedKeys.size > 0 && call.deps.ledger?.closeLanded !== undefined) {
+    const closingTurn = call.scope.turn ?? targetTurn;
     const run = call.run ?? call.callId;
-    await call.deps.ledger.closeLanded(user, call.scope.chat, [...reachedKeys], explicitTurn, {
+    await call.deps.ledger.closeLanded(user, call.scope.chat, [...reachedKeys], targetTurn, {
       piece: `${run}::${call.agent.id}`,
       run,
       agent: call.agent.id,

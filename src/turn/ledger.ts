@@ -1661,8 +1661,9 @@ export class TurnLedgerStore {
   }
 
   /** Seam for 4.72 (b): records what a person was told had landed otherwise than they played it ("What landed otherwise"). */
-  async recordLanded(user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string }): Promise<void> {
-    const key = `${entry.who}\0${this.d.now()}\0${crypto.randomUUID().slice(0, 8)}`;
+  async recordLanded(user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source?: string }): Promise<void> {
+    // A correction revises one witness's account of one take. Additions have no source line.
+    const key = entry.source === undefined ? crypto.randomUUID() : JSON.stringify([entry.who, entry.source]);
     await this.#queue((db) => {
       db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'landed_otherwise', ?, ?, ?)", [
         user,
