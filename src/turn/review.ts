@@ -150,7 +150,7 @@ export function reviewOps(turns: Turns) {
     async undoChange(user: string, chat: string, turn: string, change: string) {
       const s = held(user, chat, turn);
       const id = Number(change);
-      if (!Number.isInteger(id) || !s.changes(turn).some((c) => LANES.includes(c.lane) && c.id === id)) throw new RouteError(404, `Turn ${turn} has no change ${change}.`);
+      if (!Number.isInteger(id) || !s.changes(turn).some((c) => c.op !== "cast.observe" && LANES.includes(c.lane) && c.id === id)) throw new RouteError(404, `Turn ${turn} has no change ${change}.`);
       const turnRow = s.turn(turn);
       if (turnRow?.status === "dropped") throw new RouteError(409, "This turn was dropped with nothing saved, so none of its changes stands, and there is nothing of it to undo.");
       if (turnRow?.status !== "open") {

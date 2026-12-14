@@ -30,7 +30,8 @@ import { groupAt } from "../cast/ensemble";
 import { CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_UNDERSTUDY, type ObjectionMode, objectionsOf, type UnderstudyMode } from "../cast/kit";
 import { CastRecord, type Character, charactersOf, chatLine, findCharacter } from "../cast/record";
 import { castAt } from "../cast/path";
-import { perceivedTurn } from "../cast/perceive";
+import { sliceOf, type CastSlice } from "../cast/fold";
+import { landedItem, perceivedTurn } from "../cast/perceive";
 import { isGone } from "../engine/scope";
 import { own } from "../engine/pack-kit";
 import { PLACE_OPS, placeSliceOf } from "../places/fold";
@@ -1671,27 +1672,18 @@ export class TurnLedgerStore {
   }
 
   /** Seam for 4.72 (b): records what a person was told had landed otherwise than they played it ("What landed otherwise"). */
-  async recordLanded(user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string }): Promise<void> {
-    const key = `${entry.who}\0${this.d.now()}\0${crypto.randomUUID().slice(0, 8)}`;
-    await this.#queue((db) => {
-      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'landed_otherwise', ?, ?, ?)", [
-        user,
-        turn,
-        key,
-        JSON.stringify({
-          who: entry.who,
-          what: entry.what,
-          ...(entry.window !== undefined ? { window: entry.window } : {}),
-          ...(entry.line !== undefined ? { line: entry.line } : {}),
-        }),
-        entry.characterId ?? null,
-      ]);
-    }, "recording what landed otherwise on ledger");
+  recordLanded(db: Database, user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source: string; writer: string }): void {
+    // Keep alternatives separate: showing another swipe must not destroy the earlier account.
+    const { characterId, ...account } = entry;
+    const key = JSON.stringify([entry.who, entry.source, entry.writer]);
+    db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'landed_otherwise', ?, ?, ?)", [
+      user, turn, key, JSON.stringify({ ...account, target: turn }), characterId ?? null,
+    ]);
   }
 
   /** Seam for 4.72 (b): closes `landed:<person>` owed items for the reached people on released turns of `chat`. */
-  async closeLanded(user: string, chat: string, people: readonly string[], targetTurn: string | null, closer: LedgerOwedClosure): Promise<void> {
-    await this.#closePersonItemsByCall(user, chat, "landed", people, targetTurn, closer);
+  closeLanded(db: Database, user: string, chat: string, people: readonly string[], targetTurn: string, closer: LedgerOwedClosure): void {
+    this.#closePeople(db, user, chat, "landed", people, targetTurn, closer);
   }
 
   /** Seam for 4.72 (d): records a write that overwrote a value a later turn had set ("Written over a later turn"). */
@@ -2232,7 +2224,7 @@ export class TurnLedgerStore {
           const beats = readStringList(event.args.beats);
           live.writeReplyCalls.set(event.callId, { part, beats });
           if (beats.length > 0) this.notePartBeats(user, turn, part, beats);
-        } else if (event.tool === "perceive" && isRecord(event.args)) {
+        } else if (event.tool === "perceive" && isRecord(event.args) && event.args.landed === undefined) {
           const people = this.#perceivePeople(user, scope.chat, turn, event.args);
           const targetTurn = typeof event.args.turn === "string" ? event.args.turn : null;
           if (people.length > 0) live.perceiveCalls.set(event.callId, { people, targetTurn });
@@ -2925,19 +2917,21 @@ export class TurnLedgerStore {
   /** Closes `landed:<person>` or `take-in:<person>` items on released turns of `chat` by the call that did it (task 4.56 (c)). */
   async #closePersonItemsByCall(user: string, chat: string, prefix: "landed" | "take-in", people: readonly string[], targetTurn: string | null, closer: LedgerOwedClosure): Promise<void> {
     if (people.length === 0) return;
-    await this.#queue((db) => {
-      const items = people.map((p) => `${prefix}:${p}`);
-      const rows = targetTurn !== null
-        ? db.query<{ turn: string; item: string }, [string, string, string]>("SELECT o.turn, o.item FROM turn_ledger_owed o JOIN turn_ledger l ON l.user = o.user AND l.turn = o.turn WHERE o.user = ? AND o.turn = ? AND l.released_at IS NOT NULL AND o.item IN (SELECT value FROM json_each(?))").all(user, targetTurn, JSON.stringify(items))
-        : db.query<{ turn: string; item: string }, [string, string, string]>("SELECT o.turn, o.item FROM turn_ledger_owed o JOIN turn_ledger l ON l.user = o.user AND l.turn = o.turn WHERE o.user = ? AND o.chat = ? AND l.released_at IS NOT NULL AND o.item IN (SELECT value FROM json_each(?))").all(user, chat, JSON.stringify(items));
-      for (const row of rows) {
-        db.run(
-          `INSERT OR REPLACE INTO turn_ledger_owed_close (user, turn, item, closing_turn, closing_piece, closing_run, closing_agent, at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [user, row.turn, row.item, closer.turn, closer.piece, closer.run, closer.agent, closer.at],
-        );
-      }
-    }, `closing ${prefix} items by call`);
+    await this.#queue((db) => this.#closePeople(db, user, chat, prefix, people, targetTurn, closer), `closing ${prefix} items by call`);
+  }
+
+  #closePeople(db: Database, user: string, chat: string, prefix: "landed" | "take-in", people: readonly string[], targetTurn: string | null, closer: LedgerOwedClosure): void {
+    const items = people.map((p) => `${prefix}:${p}`);
+    const rows = targetTurn !== null
+      ? db.query<{ turn: string; item: string }, [string, string, string]>("SELECT o.turn, o.item FROM turn_ledger_owed o JOIN turn_ledger l ON l.user = o.user AND l.turn = o.turn WHERE o.user = ? AND o.turn = ? AND l.released_at IS NOT NULL AND o.item IN (SELECT value FROM json_each(?))").all(user, targetTurn, JSON.stringify(items))
+      : db.query<{ turn: string; item: string }, [string, string, string]>("SELECT o.turn, o.item FROM turn_ledger_owed o JOIN turn_ledger l ON l.user = o.user AND l.turn = o.turn WHERE o.user = ? AND o.chat = ? AND l.released_at IS NOT NULL AND o.item IN (SELECT value FROM json_each(?))").all(user, chat, JSON.stringify(items));
+    for (const row of rows) {
+      db.run(
+        `INSERT OR REPLACE INTO turn_ledger_owed_close (user, turn, item, closing_turn, closing_piece, closing_run, closing_agent, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [user, row.turn, row.item, closer.turn, closer.piece, closer.run, closer.agent, closer.at],
+      );
+    }
   }
 
   /** Reads the chat's lightweight SQLite cast character index (zero store folds). */
@@ -3310,7 +3304,8 @@ export class TurnLedgerStore {
     const begunDeliveries = new Set<string>(metaRows.filter((m) => m.kind === "owed_delivery_begun").map((m) => m.key));
     const owed: LedgerOwedItem[] = owedRows.map((o) => {
       const closures = closesByItem.get(o.item) ?? [];
-      const valid = closures.find((c) => this.#closingTurnStands(user, chat, turn, c.closing_turn, onPath));
+      const valid = o.item.startsWith("landed:") && !onPath.has(turn) && u.turn(turn)?.status !== "open"
+        ? undefined : closures.find((c) => this.#closingTurnStands(user, chat, turn, c.closing_turn, onPath));
       if (valid !== undefined) {
         return {
           item: o.item,
@@ -3487,7 +3482,7 @@ export class TurnLedgerStore {
     }
     if (u.turn(turn) !== null) {
       for (const c of u.changes(turn)) {
-        if (!c.applied || c.source === null) continue;
+        if (!c.applied || c.source === null || c.op === "cast.observe") continue;
         if (normalizeSourceKind(c.source) !== "improvised") continue;
         if (coveredChangeIds.has(c.id)) continue;
         const val = isRecord(c.value) ? c.value : null;
@@ -3514,6 +3509,9 @@ export class TurnLedgerStore {
     // persisted in `turn_ledger_meta` when those tasks merge; empty when none exist.
     const objections: LedgerObjection[] = [];
     const landedOtherwise: LedgerLandedOtherwise[] = [];
+    const accounts = new Map<string, { index: number; writer: string }>();
+    let rank: Map<string, number> | undefined;
+    let cast: CastSlice | undefined;
     const overwrittenLater: LedgerOverwrittenLater[] = [];
     const faults: LedgerFault[] = [];
     for (const m of metaRows) {
@@ -3538,7 +3536,33 @@ export class TurnLedgerStore {
         const whoRaw = typeof parsed?.who === "string" ? parsed.who : m.key;
         const what = typeof parsed?.what === "string" ? parsed.what : m.value;
         const entry = recordName(whoRaw);
-        landedOtherwise.push({ who: entry.displayName || whoRaw, ...(entry.characterId !== undefined ? { characterId: entry.characterId } : {}), what });
+        const account = { who: entry.displayName || whoRaw, ...(entry.characterId !== undefined ? { characterId: entry.characterId } : {}), what };
+        if (typeof parsed?.writer === "string" && typeof parsed.target === "string" && typeof parsed.source === "string") {
+          if (!onPath.has(parsed.target) && u.turn(parsed.target)?.status !== "open") continue;
+          if (!this.#closingTurnStands(user, chat, parsed.target, parsed.writer, onPath)) continue;
+          const key = JSON.stringify([parsed.target, whoRaw, parsed.source]);
+          const prior = accounts.get(key);
+          if (prior) {
+            // A receipt is committed before a job becomes visible. Once both are
+            // placed, their effective rows, not the writers' turns, decide order.
+            const id = m.extra ?? entry.characterId;
+            let winner: string | undefined;
+            if (id) {
+              cast ??= await this.d.store.afar(() => sliceOf(u.headState(chat).state.areas));
+              const rows = cast.items[id]?.[landedItem(parsed.target, parsed.source, id)]?.rows;
+              if (rows?.some((r) => r.turn === prior.writer) && rows.some((r) => r.turn === parsed.writer)) {
+                winner = rows.findLast((r) => r.turn === prior.writer || r.turn === parsed.writer)?.turn;
+              }
+            }
+            if (winner === undefined) {
+              rank ??= new Map([...onPath].map((id, i) => [id, i]));
+              if ((rank.get(prior.writer) ?? rank.size) >= (rank.get(parsed.writer) ?? rank.size)) continue;
+            } else if (winner === prior.writer) continue;
+          }
+          const index = prior?.index ?? landedOtherwise.length;
+          accounts.set(key, { index, writer: parsed.writer });
+          landedOtherwise[index] = account;
+        } else landedOtherwise.push(account);
       } else if (m.kind === "overwritten_later") {
         const parsed = parseJson<Record<string, unknown> | null>(m.value, null);
         const whoRaw = typeof parsed?.who === "string" ? parsed.who : m.key;
@@ -3793,6 +3817,7 @@ export class TurnLedgerStore {
         if (!this.#closingTurnStands(user, owner.chat, turn, writerTurn, path)) continue;
       }
       for (const c of u.changes(writerTurn)) {
+        if (c.op === "cast.observe") continue;
         if (!c.applied || c.job === null || !jobs.has(c.job)) continue;
         if ((lane === "keeper" && c.lane !== "story") || (lane === "clerk" && c.lane !== "engine")) continue;
         const message = isRecord(c.cite) && typeof c.cite.message === "string" ? c.cite.message : undefined;

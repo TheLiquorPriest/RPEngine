@@ -4,6 +4,7 @@
 // every sentence of an answer from `.prompts/cast-answers.md`). An answer is data from the record
 // plus those lines, made with the engine's own answer builder, so every lane answers in one shape.
 
+import type { Database } from "bun:sqlite";
 import type { ApprovalsPort, JsonObject, Scope, SharedWindowView } from "rp-harness/contract";
 import type { ConfigRead } from "../app/config-read";
 import type { NumberSettings, Setting } from "../app/setting-list";
@@ -21,6 +22,7 @@ import { castAt } from "./path";
 import { IMPORTED_KIND } from "./carried";
 import { importedText } from "./imported";
 import { type BaseVersion, type CastItem, CastRecord, type Character, chatLine, findCharacter, type RowPart } from "./record";
+import { castFields } from "../shared/cast-projection";
 import type { FactId } from "../shared/minds";
 import type { MapConfig } from "../shared/map-config";
 import type { MemorySearch } from "./search";
@@ -345,8 +347,8 @@ export interface CastDeps {
   };
   /** Turn ledger hooks for `perceive` (`landed` closures and "What landed otherwise", `table` beat lookup, and `replaced_later`; task 4.72). */
   ledger?: {
-    recordLanded?(user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string }): Promise<void> | void;
-    closeLanded?(user: string, chat: string, people: readonly string[], targetTurn: string | null, closer: { piece: string; run: string; agent: string; turn: string; at: number }): Promise<void> | void;
+    recordLanded?(db: Database, user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source: string; writer: string }): void;
+    closeLanded?(db: Database, user: string, chat: string, people: readonly string[], targetTurn: string, closer: { piece: string; run: string; agent: string; turn: string; at: number }): void;
     recordOverwrittenLater?(user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }): Promise<void> | void;
     tableBeat?(user: string, turn: string, table: string): string | null;
   };
@@ -515,7 +517,7 @@ export function whoView(character: Pick<Character, "id" | "name">): JsonObject {
 
 /** An item's fields as answers show them: a carried mind file shows its text, as it was attached, where the item names its version. */
 function fields(reading: CastReading, item: CastItem): JsonObject {
-  if (item.fields.kind !== IMPORTED_KIND) return item.fields;
+  if (item.fields.kind !== IMPORTED_KIND) return castFields(item.part, item.fields);
   const { version: _version, ...rest } = item.fields;
   return { ...rest, text: importedText(reading.store.db, reading.user.id, item) };
 }
@@ -531,7 +533,7 @@ export function itemView(reading: CastReading, item: CastItem, history = false):
   out.since = record.at.replyOf(item.opened);
   out.touched = record.at.replyOf(item.touched);
   if (item.dropped) out.dropped = true;
-  if (history) out.history = item.rows.map((r) => ({ touched: record.at.replyOf(r.turn), by: r.by, wrote: r.value }));
+  if (history) out.history = item.rows.map((r) => ({ touched: record.at.replyOf(r.turn), by: r.by, wrote: castFields(item.part, r.value) }));
   return out;
 }
 

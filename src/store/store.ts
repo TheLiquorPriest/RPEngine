@@ -31,7 +31,8 @@ import type { WorldDoc } from "../shared/world";
 import type { Registry } from "../engine/registry-impl";
 import { setWalkLimits, WALK_DEFAULTS, WALK_SETTINGS, walkLimits } from "../engine/scope";
 import type { WorldState } from "../engine/state";
-import { aboutOf, applyChecked, applyOwner, applyUnchecked, foldSteps, initialStoreState, laterWrite, type FoldEnv, type FoldStep, type Item, type JobChange, type Outcome, type OwnerChange, type StoredChange } from "./fold";
+import { aboutOf, applyChecked, applyOwner, applyUnchecked, bindHoldingChange, correctionTarget, foldSteps, initialStoreState, laterWrite, type FoldEnv, type FoldStep, type Item, type JobChange, type Outcome, type OwnerChange, type StoredChange } from "./fold";
+import { shownChange } from "../shared/cast-projection";
 import { normalizeSourceKind } from "../shared/moves";
 import { baseOf, draft } from "./working";
 import { Areas, type Away, type StoreArea } from "./areas";
@@ -2596,6 +2597,7 @@ export class UserStore {
       },
       this.nodesThrough(turnId),
     );
+    items.forEach((item, k) => bindHoldingChange(item, ids[stand[k]!]!));
     // The state inside the turn now, held under the mark the write left its node: it stands only if the write does.
     // Pending job writes do not change `turn.node`'s non-job state, so re-keep `inside.folded` under its new node mark.
     if (jobs.length === 0) this.store.keep(this.cacheKey(turn.node), { ...inside.folded, state }, Math.max(inside.upto, ...ids), this.id, turn.chat, this.store.nodeMark(this.id, turn.chat, turn.node));
@@ -2717,6 +2719,7 @@ export class UserStore {
       if (later) this.dropKept(this.nodesDown("SELECT id FROM turn WHERE user = ?1 AND created >= ?2", now), "cache");
       return made;
     }, later ? undefined : new Set<string>());
+    items.forEach((item, i) => bindHoldingChange(item, ids[i]!));
     const rows = this.db.query<ChangeDb, [string, string]>("SELECT * FROM change WHERE user = ?1 AND id IN (SELECT value FROM json_each(?2)) ORDER BY ord").all(this.id, JSON.stringify(ids)).map(changeOf);
     return { changes: rows, state };
   }
@@ -3153,6 +3156,7 @@ export class UserStore {
     const own = this.db.query<ChangeDb, [string, string, string]>("SELECT * FROM change WHERE user = ? AND turn = ? AND job = ? AND applied = 1 ORDER BY ord").all(this.id, turnId, job).map(changeOf);
     if (own.length === 0) return at;
     const state = draft(at.state);
+    // Like stateAt, the writing job reads its original node, never a rebase of it on the displayed head.
     applyChecked(this.store.envOf(this.id), state, own.map((c): Item => ({ op: c.op, value: c.value, turn: turnId, n: turn.depth + 1, by: c.by, cite: c.cite, change: c.id, precision: c.precision, standing: c.standing, source: c.source, reality: c.reality })), new Set());
     return { ...at, state };
   }
@@ -4019,6 +4023,10 @@ export class UserStore {
       if (!started || i === undefined) continue;
       const before = path.slice(i + 1).find((p) => p.created > c.ended);
       const change: JobChange = { id: c.id, turn: c.turn, from: started.depth + 1, op: c.op, lane: c.lane as Lane, value: JSON.parse(c.value) as JsonValue, by: c.by, cite: c.cite === null ? null : (JSON.parse(c.cite) as JsonValue), applied: c.applied === 1, precision: c.precision as Precision | null, standing: c.standing as Standing | null, source: c.source as Source | null, reality: c.reality };
+      // The receiving step's own path can differ from the job's. Check the path being folded,
+      // including when there is no receiving step yet (pending work at the next turn's start).
+      const target = correctionTarget(change.cite);
+      if (target !== undefined && !index.has(target)) change.away = { turns: [target], messages: [] };
       if (before) placed.set(before.key, [...(placed.get(before.key) ?? []), change]);
       else pending.push(change);
     }
@@ -4175,12 +4183,12 @@ export class UserStore {
     const env = this.store.env;
     const out: UnsettledChange[] = [];
     const consider = (change: ChangeRow, turn: string | null, applied: boolean, reports: readonly Report[]): void => {
-      if (!bySomeone(change)) return;
+      if (!bySomeone(change) || change.op === "cast.observe") return;
       const why: UnsettledWhy[] = [];
       if (change.reports.length > 0 || reports.length > 0) why.push("reported");
       if (!applied) why.push("not_applied");
       if (why.length === 0) return;
-      out.push({ change: reports.length === 0 ? change : { ...change, reports: [...change.reports, ...reports] }, turn, about: aboutOf(env, change.op, change.value), why });
+      out.push({ change: shownChange(reports.length === 0 ? change : { ...change, reports: [...change.reports, ...reports] }), turn, about: aboutOf(env, change.op, change.value), why });
     };
     // The turn's own changes; its jobs' are listed where they are placed.
     if (t !== null) for (const c of this.changes(t.id)) if (c.job === null) consider(c, t.id, c.applied, []);
@@ -4380,9 +4388,9 @@ export class UserStore {
       const { plan, chat } = this.undoPlan(c, turn, own);
       left.push(...plan.left);
       if (chat === null || plan.inputs.length === 0) continue;
-      changes.push(...this.addOwnerChanges(chat, plan.inputs.map((i): ChangeInput => ({ ...i, by, source: "player", cite: { undoes: id }, reality: c.reality }))).changes);
+      changes.push(...this.addOwnerChanges(chat, plan.inputs.map((i): ChangeInput => ({ ...i, by, source: "player", cite: { ...(isRecord(i.cite) ? i.cite : {}), undoes: id }, reality: c.reality }))).changes);
     }
-    return { changes, left };
+    return { changes: changes.map(shownChange), left };
   }
 
   /**
@@ -4413,10 +4421,10 @@ export class UserStore {
     return LANES.map((lane) => ({
       lane,
       changes: own
-        .filter((c) => c.lane === lane)
+        .filter((c) => c.lane === lane && c.op !== "cast.observe")
         .map((change) => {
           const { plan } = turn.status === "open" ? { plan: { inputs: [], left: [{ code: "staged", values: { change: change.id, op: change.op } }] } } : this.undoPlan(change, turn, own);
-          return { change, undo: { ops: plan.inputs.map((i) => i.op), left: plan.left }, undoneBy: undone.get(change.id) ?? [] };
+          return { change: shownChange(change), undo: { ops: plan.inputs.map((i) => i.op), left: plan.left }, undoneBy: undone.get(change.id) ?? [] };
         }),
     })).filter((l) => l.changes.length > 0);
   }

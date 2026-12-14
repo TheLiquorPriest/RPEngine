@@ -18,6 +18,7 @@
 
 import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
+import { changeValue } from "../shared/cast-projection";
 import { normalizeSourceKind } from "../shared/moves";
 import type { LedgerEvent } from "../shared/ledger";
 import type { RevisionId } from "../shared/ids";
@@ -31,6 +32,7 @@ import { forgetWhereabouts } from "../engine/whereabouts";
 import { initialState, minutesBetween } from "../engine/world-state";
 import { kindsNotDefined, travel, type Travelled, type TravelRefused } from "../engine/realities";
 import { AWAY_FIELD } from "../engine/scope";
+import { readKnowledge } from "../packs/minds/core/state";
 import { BLANK_REVISION, CLOCK_SET, setsClock, unsetsClock } from "./blank";
 import { applyFact } from "./facts";
 import { firstMeta, inCommon, inReality, sceneOf, selfIn, sliceOf } from "./realities";
@@ -90,6 +92,8 @@ export interface JobChange extends StoredChange {
   turn: string;
   /** The number on the path of the turn that started the job. */
   from: number;
+  /** Only a marked write can depend on a reply missing where the job lands. */
+  away?: Away;
 }
 
 /** His own change (plan §6.3 l.632): of no turn, kept with its chat and the moment it took effect (a job of his: when the job ended). */
@@ -270,7 +274,7 @@ export function aboutOf(env: Pick<FoldEnv, "registry" | "areas">, op: string, va
 
 /** What did not apply of a stored change, named by its thing and its value. */
 export function notAppliedOf(env: Pick<FoldEnv, "registry" | "areas">, c: Pick<StoredChange, "id" | "op" | "lane" | "value">, turn: string, reports: Report[]): NotApplied {
-  return { change: c.id, turn, op: c.op, lane: c.lane, reports, about: aboutOf(env, c.op, c.value), value: c.value };
+  return { change: c.id, turn, op: c.op, lane: c.lane, reports, about: aboutOf(env, c.op, c.value), value: changeValue(c.op, c.value) };
 }
 
 /**
@@ -281,7 +285,36 @@ export function notAppliedOf(env: Pick<FoldEnv, "registry" | "areas">, c: Pick<S
  * into it, so its precision is the least exact of them. Each record it writes is a new one: the
  * state's records may be another state's too.
  */
-function markTouched(state: StoreState, touches: readonly Touch[], item: Item, clockMoved: boolean): void {
+function markTouched(state: StoreState, touches: readonly Touch[], item: WritingItem, clockMoved: boolean, grant?: string): void {
+  if (item.op === "minds.learn" || item.op === "minds.forget") {
+    const data = isRecord(item.value) ? item.value.data : null;
+    if (isRecord(data) && typeof data.fact === "string" && Array.isArray(data.who)) {
+      for (const who of data.who) {
+        if (typeof who !== "string") continue;
+        const ref = grantRef(who, data.fact);
+        if (grant) state.marks[ref] = { [grant]: holdingMark(item) };
+        else if (state.marks[ref]) {
+          if (item.op === "minds.forget") delete state.marks[ref];
+          else if (item.change != null) state.marks[ref] = { [`change:${item.change}`]: holdingMark(item) };
+          else {
+            // A fresh slot masks the grant immediately. A later event can replace it
+            // or discard the entire draft before SQLite gives this learn its id.
+            const slot = {};
+            state.marks[ref] = slot;
+            (item.pendingHoldings ??= []).push(slot);
+          }
+        }
+      }
+    }
+  }
+  if (item.op === "engine.put" && isRecord(item.cite) && typeof item.cite.undoes === "number" && Array.isArray(item.cite._rpeTableGrant)) {
+    for (const prior of item.cite._rpeTableGrant) {
+      if (!isRecord(prior) || typeof prior.who !== "string" || typeof prior.fact !== "string") continue;
+      const ref = grantRef(prior.who, prior.fact);
+      if (grantToken(prior.grant) || (typeof prior.grant === "string" && /^change:[1-9]\d*$/.test(prior.grant))) state.marks[ref] = { [prior.grant]: holdingMark(item) };
+      else if (prior.grant === null) delete state.marks[ref];
+    }
+  }
   const mark = { turn: item.turn, n: item.n };
   const provenance = { standing: item.standing ?? null, source: normSource(item.source) };
   // A change that sets the clock is its mark even where it states the moment the clock already shows (A156); the Undo of one where
@@ -312,7 +345,55 @@ function markTouched(state: StoreState, touches: readonly Touch[], item: Item, c
 }
 
 /** What applying one event came to, its marks not kept yet: why it did not apply, or what it touches and whether the clock moved. */
-type Applied = { report: Report } | { touches: readonly Touch[]; clockMoved: boolean };
+type Applied = { report: Report } | { touches: readonly Touch[]; clockMoved: boolean; grant?: string };
+
+// A private, non-tree ref in the current reality. It never touches an entity or changes a holding.
+// Only successful events update it, in fold order (after the whole unit has landed).
+export const grantRef = (who: string, fact: string) => `\0table:${JSON.stringify([who, fact])}`;
+const grantToken = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v);
+
+// A proved holding has one last cause: a table UUID or an independent change id.
+// Only the transient write item holds unfinished slots, never the stored change.
+type WritingItem = Item & { pendingHoldings?: StoreState["marks"][string][] };
+const holdingMark = (item: Item) => ({ turn: item.turn, n: item.n, precision: null, standing: null, source: null });
+
+export function bindHoldingChange(item: WritingItem, id: number): void {
+  if (!item.pendingHoldings) return;
+  for (const slot of item.pendingHoldings) slot[`change:${id}`] = holdingMark(item);
+}
+
+function introducedGrant(state: StoreState, item: Item): string | undefined {
+  const cite = item.cite;
+  if (!isRecord(cite)) return;
+  const grant = tableGrant(cite._rpeTableGrant);
+  if (!grant || (Object.keys(cite).length !== 1 && correctionTarget(cite) === undefined)) return;
+  const data = isRecord(item.value) ? item.value.data : null;
+  if (!isRecord(data) || !Array.isArray(data.who) || data.who.length !== 1 || typeof data.who[0] !== "string" || typeof data.fact !== "string") return;
+  if (!readKnowledge(state.world).holdings[data.who[0]]?.[data.fact]) return grant;
+}
+
+function tableGrant(value: JsonValue | undefined): string | undefined {
+  if (grantToken(value)) return value;
+  if (isRecord(value) && grantToken(value.grant) && typeof value.character === "string") return value.grant;
+}
+
+/** A different path can have a different last cause. A revised line retaining
+ * a secret can replace a cut, but never overwrite an existing holding. */
+function maskedHolding(env: FoldEnv, state: StoreState, item: Item): boolean {
+  const cite = item.cite;
+  if (!isRecord(cite)) return false;
+  const restore = item.op === "minds.learn" && isRecord(cite._rpeTableGrant);
+  if (!restore && item.op !== "minds.forget") return false;
+  const claim = restore ? cite._rpeTableGrant : cite._rpeWithdraw;
+  const grant = tableGrant(claim);
+  if (!grant || (Object.keys(cite).length !== 1 && correctionTarget(cite) === undefined)) return false;
+  const data = isRecord(item.value) ? item.value.data : null;
+  if (!isRecord(data) || typeof data.fact !== "string" || !Array.isArray(data.who) || data.who.length !== 1 || typeof data.who[0] !== "string") return false;
+  if (restore ? !!readKnowledge(state.world).holdings[data.who[0]]?.[data.fact] : !state.marks[grantRef(data.who[0], data.fact)]?.[grant]) return true;
+  const cast = state.areas?.cast;
+  const supported = !!cast && isRecord(claim) && env.areas?.get("cast")?.reads?.supported?.(cast, { character: claim.character!, fact: data.fact }) === true;
+  return restore ? !supported : supported;
+}
 
 /**
  * Applies one event with today's reducer, without checking it. Every call into the event's pack is guarded as the reducer is: the read
@@ -329,6 +410,7 @@ function applyEv(env: FoldEnv, state: StoreState, ev: LedgerEvent, item: Item): 
     return { report: failed(env, ev.type, e, item) };
   }
   if (!ctx) return { report: noWorld(state.world.revision) };
+  const grant = ev.type === "minds.learn" ? introducedGrant(state, item) : undefined;
   claim(state.world, ev);
   const clock = state.world.clock;
   try {
@@ -336,14 +418,14 @@ function applyEv(env: FoldEnv, state: StoreState, ev: LedgerEvent, item: Item): 
   } catch (e) {
     return { report: failed(env, ev.type, e, item) };
   }
-  return { touches, clockMoved: state.world.clock !== clock };
+  return { touches, clockMoved: state.world.clock !== clock, grant };
 }
 
 /** Applies one event with today's reducer, without checking it, and keeps its marks; a handler that throws is reported. `advice` is kept as the applied change's reports. */
 function applyOne(env: FoldEnv, state: StoreState, ev: LedgerEvent, item: Item, advice: readonly Report[]): Outcome {
   const a = applyEv(env, state, ev, item);
   if ("report" in a) return { applied: false, reports: [a.report] };
-  markTouched(state, a.touches, item, a.clockMoved);
+  markTouched(state, a.touches, item, a.clockMoved, a.grant);
   return { applied: true, reports: [...advice] };
 }
 
@@ -353,11 +435,22 @@ interface Verdict {
   advice: Report[];
 }
 
+/** Private dependency of a correction on an earlier reply. Ordinary source citations are descriptive only. */
+export function correctionTarget(cite: JsonValue | undefined): string | undefined {
+  if (!isRecord(cite) || typeof cite._rpeLandedTarget !== "string" || !cite._rpeLandedTarget) return;
+  const size = Object.keys(cite).length;
+  return size === 1 || (size === 2 && (tableGrant(cite._rpeWithdraw) || (isRecord(cite._rpeTableGrant) && tableGrant(cite._rpeTableGrant)))) ? cite._rpeLandedTarget : undefined;
+}
+
 /**
  * Whether an event may apply to this state, by today's validator (its type's own check and every pack's guard). A code of a rule of
  * the world is advice (`ruling`): the event applies, and the code is kept as its report, with what the event's own adviser says of it.
  */
 function checkOne(env: FoldEnv, world: WorldState, ev: LedgerEvent, item: Item): Verdict {
+  if (item.away !== undefined) {
+    const target = correctionTarget(item.cite);
+    if (target !== undefined && item.away.turns.includes(target)) return { refused: { code: "another_swipe" }, advice: [] };
+  }
   try {
     const ctx = contextOf(env, world);
     if (!ctx) return { refused: noWorld(world.revision), advice: [] };
@@ -370,39 +463,27 @@ function checkOne(env: FoldEnv, world: WorldState, ev: LedgerEvent, item: Item):
   }
 }
 
-/** Whether a unit applies whole, tried on a copy of the world as today's fold tries one: the first reason it does not, or null; each event's advice is added to `advice`. */
-function trialOnCopy(env: FoldEnv, state: StoreState, unit: readonly LedgerEvent[], items: readonly Item[], advice: Report[][]): Report | null {
-  const scratch = structuredClone(state.world);
-  for (const [k, ev] of unit.entries()) {
-    const item = items[k] as Item;
-    const verdict = checkOne(env, scratch, ev, item);
-    if (verdict.refused) return verdict.refused;
-    advice.push(verdict.advice);
-    try {
-      const ctx = contextOf(env, scratch);
-      if (!ctx) return noWorld(scratch.revision);
-      applyEvent(env.registry, ev, scratch, ctx);
-    } catch (e) {
-      return failed(env, ev.type, e, item);
-    }
-  }
-  return null;
+/** Check and apply on the same state. A masked event still depends on its target reply. */
+function checkedEvent(env: FoldEnv, state: StoreState, ev: LedgerEvent, item: Item): Outcome {
+  const verdict = checkOne(env, state.world, ev, item);
+  if (verdict.refused?.code !== "another_swipe" && maskedHolding(env, state, item)) return { applied: true, reports: [] };
+  if (verdict.refused) return { applied: false, reports: [verdict.refused] };
+  return applyOne(env, state, ev, item, verdict.advice);
 }
 
-/**
- * Lands a unit whole or not at all, each event checked by today's validator on the state the events before it left. Where the store
- * knows what its events write, it is tried on the state itself, and kept where it lands (`tryUnit`); else it is tried on a copy of the
- * world and then applied. Null when it landed, with each event's outcome in `out` from `at`; else the first reason it did not, and
- * every part of the state is as it was.
- */
+/** Units whose writes are known can be tried in place. For other packs apply once
+ * on a draft, publishing marks and world together only when every event lands. */
 function landUnit(env: FoldEnv, state: StoreState, unit: readonly LedgerEvent[], items: readonly Item[], out: Outcome[], at: number): Report | null {
   if (!knownWrites(unit)) {
-    const advice: Report[][] = [];
-    const found = trialOnCopy(env, state, unit, items, advice);
-    if (found) return found;
-    unit.forEach((ev, k) => {
-      out[at + k] = applyOne(env, state, ev, items[k] as Item, advice[k] ?? []);
-    });
+    const scratch = draft(state);
+    for (const [k, ev] of unit.entries()) {
+      const result = checkedEvent(env, scratch, ev, items[k]!);
+      if (!result.applied) return result.reports[0]!;
+      out[at + k] = result;
+    }
+    state.world = scratch.world;
+    state.marks = scratch.marks;
+    state.touched = scratch.touched;
     return null;
   }
   const applied: Extract<Applied, { touches: readonly Touch[] }>[] = [];
@@ -421,7 +502,7 @@ function landUnit(env: FoldEnv, state: StoreState, unit: readonly LedgerEvent[],
   });
   if (found) return found;
   applied.forEach((a, k) => {
-    markTouched(state, a.touches, items[k] as Item, a.clockMoved);
+    markTouched(state, a.touches, items[k] as Item, a.clockMoved, a.grant);
     out[at + k] = { applied: true, reports: advised[k] ?? [] };
   });
   return null;
@@ -702,6 +783,7 @@ function applyOther(env: FoldEnv, state: StoreState, item: Item): Outcome {
 export function applyUnchecked(env: FoldEnv, state: StoreState, items: readonly Item[]): Outcome[] {
   return routed(env, state, items, (s, run) =>
     run.map((item) => {
+      if (maskedHolding(env, s, item)) return { applied: true, reports: [] };
       const ev = eventIn(env, item);
       return ev ? applyOne(env, s, ev, item, []) : applyOther(env, s, item);
     }),
@@ -765,9 +847,9 @@ function runEvents(env: FoldEnv, state: StoreState, items: readonly Item[], from
     if (tiesOf(unit).some((t) => fell.has(t))) drop(k, end, { code: "tied" });
     else if (unit.length === 1) {
       const item = items[from + k] as Item;
-      const verdict = checkOne(env, state.world, unit[0] as LedgerEvent, item);
-      if (verdict.refused) drop(k, end, verdict.refused);
-      else out[from + k] = applyOne(env, state, unit[0] as LedgerEvent, item, verdict.advice);
+      const result = checkedEvent(env, state, unit[0] as LedgerEvent, item);
+      if (!result.applied) drop(k, end, result.reports[0]!);
+      else out[from + k] = result;
     } else {
       const found = unitAt(k, end);
       if (found) drop(k, end, found);
@@ -843,7 +925,7 @@ function applyJobs(env: FoldEnv, state: StoreState, jobs: readonly JobChange[]):
     const fault = faulted.get(c.id);
     if (fault) out[k] = { applied: false, reports: [fault] };
     else if (at !== undefined) out[k] = { applied: false, reports: [{ code: "later_value", values: { turn: at } }] };
-    else go.push({ k, item: { op: c.op, value: c.value, turn: c.turn, n: c.from, by: c.by, cite: c.cite ?? null, change: c.id, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, reality: c.reality ?? null } });
+    else go.push({ k, item: { op: c.op, value: c.value, turn: c.turn, n: c.from, by: c.by, cite: c.cite ?? null, change: c.id, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, reality: c.reality ?? null, ...(c.away === undefined ? {} : { away: c.away }) } });
   });
   applyChecked(env, state, go.map((g) => g.item), new Set()).forEach((o, i) => {
     const k = go[i]?.k;

@@ -17,7 +17,7 @@ import type { AreaChange, AreaOp, AreaOutcome, StoreArea } from "../store";
 /** The area's name: its operations are `cast.<op>`. */
 export const CAST_AREA = "cast";
 
-/** The one operation of the area: a write of an item. */
+/** A write of one character's item. */
 export const WRITE_OP = "write";
 
 /** The change's operation as a change names it. */
@@ -70,6 +70,8 @@ export interface ItemState {
 export interface CastSlice {
   seq: number;
   items: { [character: string]: { [item: string]: ItemState } };
+  /** Source fingerprints observed with nobody present, by turn. Never a character's account. */
+  unheard?: Record<string, string[]>;
 }
 
 /** A slice with nothing in it. */
@@ -118,6 +120,35 @@ export function fieldsOf(rows: readonly RowState[]): { fields: JsonObject; dropp
   return { fields, dropped };
 }
 
+/** Each writer owns just its cuts. Materialize the account from the witnessed take,
+ * not from an already clipped string whose earlier writer may be off this path. */
+function cutTable(rows: readonly RowState[], edits: JsonObject): JsonObject | undefined {
+  const last = rows.findLast((r) => r.value.content !== undefined || r.value.drop !== undefined)?.value;
+  const take = rows.findLast((r) => typeof r.value._table === "string")?.value;
+  if (!take || typeof take.content !== "string" || !Array.isArray(take._lines) || !last) return;
+  if (last !== take && !isRecord(last._cuts)) return; // an independent edit or strike
+  const cuts: JsonObject = { ...(isRecord(last._cuts) ? last._cuts : {}), ...edits };
+  const spans = take._lines.filter((l): l is { source: string; start: number } => isRecord(l) && typeof l.source === "string" && typeof l.start === "number");
+  if (!spans.some((line) => Object.hasOwn(edits, line.source))) return;
+  let content = take.content.slice(0, spans[0]!.start).trimEnd();
+  const kept: JsonObject[] = [];
+  const lost = new Set<string>();
+  for (const [i, { source, start }] of spans.entries()) {
+    const cut = cuts[source];
+    if (isRecord(cut)) {
+      for (const [fact, sources] of Object.entries(cut)) {
+        if (Array.isArray(sources) && sources.every((s) => typeof s === "string" && isRecord(cuts[s]) && Object.hasOwn(cuts[s], fact))) lost.add(fact);
+      }
+      continue;
+    }
+    if (content) content += "\n";
+    kept.push({ source, start: content.length });
+    content += take.content.slice(start, i + 1 < spans.length ? spans[i + 1]!.start - 1 : undefined);
+  }
+  return { content, drop: !content, _lines: kept, _cuts: cuts,
+    ...(Array.isArray(take.secrets) ? { secrets: take.secrets.filter((s) => typeof s !== "string" || !lost.has(s)) } : {}) };
+}
+
 function apply(slice: Readonly<JsonObject>, change: AreaChange): AreaOutcome {
   const was = slice as unknown as CastSlice;
   const v = change.value as unknown as WriteValue;
@@ -132,11 +163,34 @@ function apply(slice: Readonly<JsonObject>, change: AreaChange): AreaOutcome {
     if ((of !== null && away.turns.includes(of)) || (from !== null && v.part === "knowledge" && mine[from] === undefined)) return { applied: false, reports: [{ code: "another_swipe", values: { character: v.character, item: v.item } }] };
   }
   const rows = item?.rows ?? [];
-  // A field a turn after this change's own place wrote keeps that turn's value: a job's write placed late.
-  const later = (field: string): boolean => (lastPlace(rows, field) ?? Number.NEGATIVE_INFINITY) > change.n;
+  let fields = v.value;
+  let correction = false;
+  const blocked = () => ({ applied: false as const, reports: [{ code: "later_value", values: { character: v.character, item: v.item } }] });
+  if (v.part === "perception" && isRecord(fields._cuts) && fields.content === undefined) {
+    const clipped = cutTable(rows, fields._cuts);
+    if (!clipped) return blocked();
+    fields = { ...fields, ...clipped };
+    correction = true;
+  } else if (v.part === "perception" && fields.landed === true && (fields._replaces || fields._addition)) {
+    const last = rows.findLast((r) => r.value.content !== undefined || r.value.drop !== undefined);
+    if (last && last.value.landed !== true) return blocked();
+    correction = true;
+  } else if (v.part === "knowledge" && typeof fields.of === "string" && typeof fields.from === "string" && fields.drop === true) {
+    const table = mine[fields.from]?.rows.findLast((r) => r.value.content !== undefined || r.value.drop !== undefined);
+    if (table?.by === "player" && !isRecord(table.value._cuts)) return blocked();
+    if (table && isRecord(table.value._cuts)) {
+      const secret = fieldsOf(rows).fields.secret;
+      const strike = rows.findLast((r) => r.value.drop !== undefined);
+      if (typeof secret !== "string" || (strike && strike.value.of !== fields.of)) return blocked();
+      fields = { ...fields, drop: !(Array.isArray(table.value.secrets) && table.value.secrets.includes(secret)) };
+      correction = true;
+    }
+  }
+  // Independent fields keep the later turn's value. Source edits compose in actual fold order.
+  const later = (field: string): boolean => !correction && (lastPlace(rows, field) ?? Number.NEGATIVE_INFINITY) > change.n;
   const set: JsonObject = {};
   const left: string[] = [];
-  for (const [field, value] of Object.entries(v.value)) {
+  for (const [field, value] of Object.entries(fields)) {
     if (later(field)) left.push(field);
     else set[field] = value;
   }
@@ -145,7 +199,7 @@ function apply(slice: Readonly<JsonObject>, change: AreaChange): AreaOutcome {
   if (Object.keys(set).length === 0 && unset.length === 0 && left.length > 0) return { applied: false, reports };
   const row: RowState = { s: was.seq + 1, turn: change.turn, n: change.n, by: change.by, agent: v.agent ?? null, at: v.at ?? null, when: v.when ?? null, value: set, ...(unset.length > 0 ? { unset } : {}) };
   const next: ItemState = { part: item?.part ?? v.part, rows: [...rows, row] };
-  const after: CastSlice = { seq: row.s, items: { ...was.items, [v.character]: { ...mine, [v.item]: next } } };
+  const after: CastSlice = { ...was, seq: row.s, items: { ...was.items, [v.character]: { ...mine, [v.item]: next } } };
   return { slice: after as unknown as JsonObject, ...(reports.length > 0 ? { reports } : {}) };
 }
 
@@ -212,10 +266,35 @@ function awayDue(slice: Readonly<JsonObject>): JsonValue {
   );
 }
 
-/** The cast as the store registers it (`StoreOptions.areas`): its one operation over its slice, and one named read of it. */
+/** An observation follows the turn or job that made it, without creating an item, a witness or words. */
+const observe: AreaOp = {
+  check: (value) => Array.isArray(value) && value.length > 0 && value.every((s) => typeof s === "string" && /^[0-9a-f]{32}$/.test(s))
+    ? null : "a table observation needs source fingerprints",
+  apply(slice, change) {
+    const { unheard } = slice as unknown as CastSlice;
+    const sources = [...(unheard?.[change.turn] ?? []), ...change.value as string[]];
+    return { slice: { ...slice, unheard: { ...unheard, [change.turn]: sources } } };
+  },
+};
+
+/** Reconsider independent accounts where the withdrawal actually lands, including
+ * a perception that corroborated a fact without writing another minds.learn. */
+function supported(slice: Readonly<JsonObject>, { character, fact }: JsonObject): boolean {
+  if (typeof character !== "string") return false;
+  const items = (slice as unknown as CastSlice).items[character];
+  if (!items) return false;
+  for (const item of Object.values(items)) {
+    if (item.part !== "knowledge") continue;
+    const { fields, dropped } = fieldsOf(item.rows);
+    if (!dropped && fields.secret === fact) return true;
+  }
+  return false;
+}
+
+/** The cast as the store registers it (`StoreOptions.areas`). */
 export const CAST_STORE_AREA: StoreArea = {
   id: CAST_AREA,
   initial: () => emptySlice() as unknown as JsonObject,
-  ops: { [WRITE_OP]: { check, apply, undo } satisfies AreaOp },
-  reads: { away: awayDue },
+  ops: { [WRITE_OP]: { check, apply, undo } satisfies AreaOp, observe },
+  reads: { away: awayDue, supported },
 };
