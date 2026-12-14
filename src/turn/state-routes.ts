@@ -43,7 +43,7 @@ const valueChange = shape.named(
 const valueHistoryReply = shape.named(
   "ValueHistoryReply",
   "The history of one value: the level and part asked for, a page of the changes that wrote it, newest first, and where the next page starts (null at the end).",
-  shape.object({ at: T, part: T, items: shape.list(valueChange), next: nullable(T) }),
+  { ...shape.object({ at: T, part: T, items: shape.list(valueChange), next: nullable(T) }), page: true as const },
 );
 
 const notAppliedShown = shape.named(
@@ -95,6 +95,7 @@ export function stateOps(turns: Turns) {
         return (valueHistories(s, env, chat, [{ ref: ask.at, part: ask.part }], ask.turn, missed)[0] ?? []).reverse();
       });
       const from = ask.cursor === undefined ? 0 : all.findIndex((w) => String(w.change.id) === ask.cursor) + 1;
+      if (ask.cursor !== undefined && from === 0) throw new RouteError(400, "This change is not in the history. Read it again from the start.");
       const items = (ask.limit === undefined ? all.slice(from) : all.slice(from, from + ask.limit)).map((w) => {
         const c = w.change;
         const area = env.areas?.of(c.op)?.area.id ?? "engine";
@@ -158,12 +159,11 @@ export function stateRoutes(turns: Turns) {
         at: shape.field(T, "The level, by its tree ref (`entity:<id>`, `place:<id>`, `world`, `track:<id>`, an area's own ref)."),
         part: shape.field(T, "The part of it: a field's or relation's name, `posted`, `stage`, a fact's key, a world value's key, an area item's part."),
         turn: opt(shape.turnId(), "Read the path up to this turn; the chat's head when left out."),
-        limit: opt(shape.whole({ least: 1 }), "The most changes on the page; all of them when left out."),
-        cursor: opt(T, "Where the page starts: the `next` of the page before."),
       },
+      paged: { filtered: true },
       reply: valueHistoryReply,
       joined: true,
-      handle: ({ user, params, query }) => ops.history(user, params.chat, query),
+      handle: ({ user, params, query }) => ops.history(user, params.chat, { ...query, cursor: query.after }),
     }),
     route({
       method: "GET",

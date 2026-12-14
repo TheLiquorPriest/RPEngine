@@ -130,14 +130,13 @@ export function rulesRoutes(turns: Turns) {
       path: "/api/v1/chats/:chat/rules/firings",
       access: "page",
       group: "rules",
-      does: "The rules that fired in a chat, newest first, a page at a time (a job's of his among them), each with what the agent did next; `cursor` is the last id read. The setting `turns.page` gives a page's length.",
+      does: "The rules that fired in a chat, newest first, a page at a time (a job's of his among them), each with what the agent did next. The setting `turns.page` gives a page's length, at most `turns.maxPage`.",
       query: {
         rule: opt(T, "Only this rule's firings."),
-        limit: opt(shape.whole({ least: 1 }), "How many to give: the setting `turns.page` when left out, and at most `turns.maxPage`."),
-        cursor: opt(T, "The id of the last firing read: older ones follow it."),
       },
-      reply: shape.named("FiringsReply", "A page of a chat's firings, newest first, and the cursor of the next page (null: none).", shape.object({ items: shape.list(firingShown), next: shape.nullable(T) })),
-      handle: ({ user, params, query }) => reads.firings(user, params.chat, query),
+      paged: { filtered: true },
+      reply: shape.named("FiringsReply", "A page of a chat's firings, newest first, and the cursor of the next page (null: none).", shape.page(firingShown)),
+      handle: ({ user, params, query }) => reads.firings(user, params.chat, { ...query, cursor: query.after }),
     }),
     route({
       method: "POST",
