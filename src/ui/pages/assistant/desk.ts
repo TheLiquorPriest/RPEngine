@@ -138,6 +138,10 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
   let reading = 0;
   let readingNow = false;
   let readAgain = false;
+  // Pieces carry the thread id, not the run. Its parent starts are the live boundaries; an old
+  // start replayed after a reset must not take the stream back.
+  const pastRuns = new Set<string>();
+  let missedEnd = false;
   // Only a read begun after the parent handed off to its tools or finished can replace its live words.
   // An older read can contain a different answer with exactly the same words.
   let savedAfter: number | null = null;
@@ -149,36 +153,45 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
       return;
     }
     readingNow = true;
+    readAgain = false;
     const id = thread.talk.id;
     const mine = ++reading;
     client.call("GET /api/v1/talks/:talk", { talk: id }).then(
       (read) => {
         if (mine !== reading) return;
         readingNow = false;
+        const current = shown.thread?.talk.run;
+        // A new run started while this request was out. Neither an idle reply nor the previous
+        // active run can settle it. Read again, even if the old request was the initial open.
+        if (current !== thread.talk.run && current !== read.talk.run) {
+          readThread();
+          return;
+        }
+        if (!readAgain) missedEnd = false;
         setThread(id, (t) => {
           // A reset reads committed entries, not the streaming answer. Keep its known words until it commits.
           const first = t.entries.findIndex((entry) => entry.id === read.entries[0]?.id);
           const retain = read.before !== null && first > 0;
           const entries = retain ? [...t.entries.slice(0, first), ...read.entries] : read.entries;
-          const changed = t.talk.run !== null && read.talk.run !== t.talk.run;
+          const prior = t.talk.run;
+          const changed = prior !== null && read.talk.run !== prior;
+          if (changed) pastRuns.add(prior);
           let tail = t.tail;
           if (!atWork(read.talk) || changed || (savedAfter !== null && mine > savedAfter)) {
             tail = atWork(read.talk) && changed ? { ...NO_TAIL, incomplete: true } : { ...NO_TAIL, error: tail.error };
             savedAfter = null;
-          } else if (t.loading) tail = { ...tail, incomplete: true };
+          } else if (t.talk.run === null) tail = { ...tail, incomplete: true };
           return { ...t, talk: read.talk, entries, before: retain ? t.before : read.before, loading: false, problem: null, tail };
         });
         standing(read.talk);
-        if (readAgain) {
-          readAgain = false;
-          readThread();
-        }
+        if (readAgain) readThread();
       },
       (error: unknown) => {
         if (mine !== reading) return;
         readingNow = false;
         failed(error);
         setThread(id, (t) => ({ ...t, loading: false, problem: errorWords(error) }));
+        if (readAgain) readThread();
       },
     );
   };
@@ -224,6 +237,7 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
     let entries = missed;
     let refresh = missed;
     if (missed && shown.thread && atWork(shown.thread.talk)) {
+      missedEnd = true;
       setThread(shown.thread.talk.id, (t) => ({ ...t, tail: { ...t.tail, incomplete: true } }));
     }
     for (const event of events) {
@@ -247,12 +261,22 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
         if (record.event.kind === "approval_asked" || record.event.kind === "resumed") refresh = true;
         during?.push(record);
         let work = open.work;
+        if (record.run !== open.talk.run) {
+          if (pastRuns.has(record.run)) continue;
+          if (record.event.kind === "run_started") {
+            refresh = true;
+            if (record.run === work.run && work.ended) continue;
+            // A late open need not have seen the previous run at all. Until this run hands off,
+            // ends or loses events, a foreign start can only be replay; let the read confirm it.
+            if (open.talk.run !== null && record.run !== work.run && !work.ended && savedAfter === null && !missedEnd) continue;
+            missedEnd = false;
+            if (open.talk.run !== null) pastRuns.add(open.talk.run);
+            if (work.run !== null && work.run !== record.run) pastRuns.add(work.run);
+            savedAfter = null;
+            setThread(open.talk.id, (t) => ({ ...t, talk: { ...t.talk, run: record.run }, tail: { ...NO_TAIL, incomplete: true } }));
+          } else if (record.run !== work.run) continue;
+        }
         if (record.run !== work.run) {
-          if (record.run !== open.talk.run) {
-            // A replay can include a previous run's start. Only a fresh read can move an open run backwards or forwards.
-            if (record.event.kind === "run_started") refresh = true;
-            continue;
-          }
           work = emptyWork(record.run);
           refresh = true;
         }
@@ -293,6 +317,8 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
       if (id === shown.open) return;
       reading++;
       savedAfter = null;
+      pastRuns.clear();
+      missedEnd = false;
       during = null;
       readingNow = false;
       readAgain = false;
@@ -302,7 +328,8 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
       }
       const known = [...shown.lists.chat.items, ...shown.lists.none.items].find((t) => t.id === id);
       const talk: TalkShown = known ?? { id, chat: null, agent: "", opened: 0, last: 0, state: "open", run: null, first: "" };
-      publish({ ...shown, open: id, sendProblem: null, thread: { talk, entries: [], before: null, loading: true, problem: null, tail: NO_TAIL, work: emptyWork(talk.run), clockOffset: 0, workProblem: null, undone: {}, busy: null, said: null } });
+      // Until a live parent call starts, a first fragment may be missing its prefix.
+      publish({ ...shown, open: id, sendProblem: null, thread: { talk, entries: [], before: null, loading: true, problem: null, tail: { ...NO_TAIL, incomplete: true }, work: emptyWork(talk.run), clockOffset: 0, workProblem: null, undone: {}, busy: null, said: null } });
       readThread();
       readWork();
     },

@@ -10,10 +10,10 @@ import type { LiveEvent, TalkEntryShown, TalkRead, TalkShown, TalkWork } from ".
 import { emptyWork } from "../../src/shared/talk-work";
 import { type LiveListener, RpeError } from "../../src/ui/client";
 import { PAGES } from "../../src/ui/page-list";
-import { type AssistantShown, openDesk } from "../../src/ui/pages/assistant/desk";
+import { type AssistantShown, type Desk, openDesk } from "../../src/ui/pages/assistant/desk";
 import { answerParts, changeRows, NO_TAIL } from "../../src/ui/pages/assistant/model";
 import { AssistantView, type AssistantViewProps } from "../../src/ui/pages/assistant/view";
-import { askingClient, settle } from "./asking";
+import { type Asked, askingClient, settle } from "./asking";
 import { banners, elements, expand, press, textOf } from "./vnodes";
 
 const CHAT = "chat-harbour";
@@ -68,7 +68,15 @@ function view(shown: AssistantShown, over: Partial<AssistantViewProps> = {}) {
 }
 
 /** A desk over an asking client, with what it shows now. */
-function desk() {
+interface TestDesk {
+  d: Desk;
+  asked: Asked[];
+  now(): AssistantShown;
+  ask(key: string): Asked;
+  reset(): void;
+}
+
+function desk(): TestDesk {
   const { client, asked } = askingClient();
   let shown: AssistantShown | null = null;
   let live: LiveListener;
@@ -92,11 +100,11 @@ function desk() {
 }
 
 const piece = (say: string, text?: string): LiveEvent => ({ chat: CHAT, seq: 1, kind: "talk", at: 0, data: { talk: "talk-1", say: say as "content", ...(text === undefined ? {} : { text }) } });
-const record = (seq: number, event: object, helper?: string, session = "talk-1"): LiveEvent => ({
+const record = (seq: number, event: object, helper?: string, session = "talk-1", run = "run-1"): LiveEvent => ({
   chat: CHAT, seq, kind: "trace", at: seq * 1000,
   data: {
-    seq, run: "run-1", scope: { user: "u", chat: CHAT, session }, at: seq * 1000, event,
-    ...(helper ? { agent: { id: helper, definition: "reader" }, parent: { agent: AGENT.id, run: "run-1", call: "pieces" } } : { agent: AGENT }),
+    seq, run, scope: { user: "u", chat: CHAT, session }, at: seq * 1000, event,
+    ...(helper ? { agent: { id: helper, definition: "reader" }, parent: { agent: AGENT.id, run, call: "pieces" } } : { agent: AGENT }),
   },
 }) as LiveEvent;
 const WORK = "GET /api/v1/talks/:talk/work";
@@ -233,6 +241,97 @@ describe("the Assistant page", () => {
       }
     }
   }
+
+  describe("a new run on the same thread while a read is out", () => {
+    const read = "GET /api/v1/talks/:talk";
+    const first: TalkEntryShown = { kind: "agent", id: "north", at: 4000, agent: AGENT, text: "North again." };
+    const entries: TalkEntryShown[] = [first, { kind: "user", id: "next", at: 5000, text: "Next." }];
+    const active = { talk: talk({ run: "run-2" }), entries, before: null };
+    const start = (run: string) => [
+      record(1, { kind: "run_started", run: "talk" }, undefined, "talk-1", run),
+      record(2, { kind: "agent_started" }, undefined, "talk-1", run),
+      record(3, { kind: "call_started", model: "kite" }, undefined, "talk-1", run),
+    ];
+    const tail = (t: TestDesk) => textOf(elements(view(t.now()).tree).find((e) => e.props["data-talk-tail"] !== undefined));
+    const save = async (t: TestDesk) => {
+      t.d.heard([piece("finish")], false);
+      t.ask(read).answer({ talk: talk(), entries: [...entries, { ...first, id: "last", text: "Cobalt beacon." }], before: null });
+      await settle();
+      const final = view(t.now());
+      expect(final.text.split("Cobalt beacon.")).toHaveLength(2);
+      expect(final.text.split("North again.")).toHaveLength(2);
+      expect(final.text).not.toContain("Live answer incomplete");
+      expect(t.now().thread!.tail).toEqual(NO_TAIL);
+    };
+
+    for (const running of [false, true]) {
+      for (const reset of [false, true]) {
+        test(`an old ${running ? "active" : "idle"} read keeps only the new prefix ${reset ? "across reset" : "while live"}`, async () => {
+          const prior = running ? [] : [first];
+          const t = await opened(running, { ...emptyWork("run-1"), ended: !running }, prior);
+          if (running) t.d.heard([...start("run-1"), piece("content", "North again.")], false);
+          t.reset();
+          const delayed = t.ask(read);
+          const oldWork = t.now().thread!.work;
+          // One active case loses the previous finish with the reset.
+          if (running && !reset) t.d.heard([piece("finish")], false);
+          t.d.heard(start("run-2"), false);
+          t.d.heard([piece("content", "Cobalt")], false);
+          expect(tail(t)).toContain("Cobalt");
+          expect(tail(t)).not.toContain("North");
+          if (reset) t.reset();
+          t.ask(WORK).answer(oldWork);
+          delayed.answer({ talk: talk({ run: running ? "run-1" : null }), entries: prior, before: null });
+          await settle();
+          expect(tail(t)).toContain("Cobalt");
+          expect(tail(t).includes("Live answer incomplete")).toBe(reset);
+          expect(view(t.now()).text).toContain("Waiting for kite");
+          t.ask(read).answer(active);
+          t.ask(WORK).answer(t.now().thread!.work);
+          await settle();
+          t.d.heard([...start("run-1"), record(4, { kind: "run_ended" }), ...start("run-2")], false);
+          t.ask(read).answer(active);
+          await settle();
+          t.d.heard([piece("content", " beacon.")], false);
+          expect(tail(t)).toContain("Cobalt beacon.");
+          expect(tail(t).includes("Live answer incomplete")).toBe(reset);
+          await save(t);
+        });
+      }
+    }
+
+    test("a late open after the prefix cannot recover it from a replay of the call start", async () => {
+      const t = desk();
+      t.d.open("talk-1");
+      t.ask(read).answer(active);
+      t.ask(WORK).answer({ ...emptyWork("run-2"), seq: 3 });
+      await settle();
+      t.d.heard([...start("run-2"), piece("content", " beacon.")], false);
+      t.d.heard([...start("run-1"), record(4, { kind: "run_ended" })], false);
+      t.ask(read).answer(active);
+      await settle();
+      t.ask(read).answer(active);
+      await settle();
+      expect(tail(t)).toContain("beacon.");
+      expect(tail(t)).not.toContain("Cobalt");
+      expect(tail(t)).toContain("Live answer incomplete");
+      await save(t);
+    });
+
+    test("a failed older read still drains the queued read; the failed new answer stays failed", async () => {
+      const t = await opened(false);
+      t.reset();
+      t.d.heard([...start("run-2"), piece("content", "Cobalt"), piece("error")], false);
+      t.ask(read).fail(new Error("offline"));
+      await settle();
+      expect(tail(t)).toContain("Cobalt");
+      expect(view(t.now()).text).toContain("Its answer failed");
+      t.ask(read).answer({ talk: talk(), entries, before: null });
+      await settle();
+      expect(view(t.now()).text).toContain("Its answer failed");
+      expect(view(t.now()).text).not.toContain("Cobalt");
+    });
+  });
 
   test("a tool handoff replaces the saved answer once, and a failed next answer keeps its error through idle", async () => {
     const t = await opened(true);
