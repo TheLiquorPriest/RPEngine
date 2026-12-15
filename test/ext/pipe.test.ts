@@ -3,6 +3,18 @@
 // stays; and a page's request reaches RPE's API alone. Every name, address and key is invented.
 
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { ARRIVED_PATH, CONFIRM_PATH, USER_HEADER, type Registration } from "../../src/adapter/lumiverse/pipe-wire";
+import { Relay, RELAY_DEFAULTS } from "../../src/adapter/lumiverse/relay";
+import { LumiverseSession } from "../../src/adapter/lumiverse/session";
+import { LumiverseSocket } from "../../src/adapter/lumiverse/socket";
+import { lineLog, openApp } from "../../src/app/app";
+import { acquire, operationRoot } from "../../src/app/recovery/operation";
+import { serviceRoutes } from "../../src/app/service-routes";
+import { startPipe } from "../../src/ext/pipe";
+import { Registrations } from "../../src/ext/registration";
+import { startExtension } from "../../src/ext/start";
 import { startRecoveryWorker } from "../../src/ext/recovery";
 import type { RecoveryService } from "../../src/app/recovery/transport-port";
 import { RecoveryProtocol } from "../../src/app/recovery/protocol";
@@ -10,7 +22,12 @@ import { recoveryPage } from "../../src/adapter/lumiverse/recovery-page";
 import { hex, recoveryAddress, recoveryPin, type RecoveryObservation } from "../../src/shared/recovery";
 import { RECOVERY, recoveryId, recoveryRoute, signRecovery, type RecoveryAnswer, type RecoveryCommand, type RecoveryIntent, type RecoveryRequest, type RecoveryRoute } from "../../src/shared/recovery-wire";
 import { isRecord } from "../../src/shared/json";
-import { settle } from "../standin/clock";
+import { makeBed, makeKey, OWNER } from "../app/helpers";
+import { FakeClock, settle } from "../standin/clock";
+import { ExtensionHost, PROXY_TIMEOUT_MS } from "../standin/host";
+import { LumiverseServer } from "../standin/http";
+import { ADMIN, installRpe } from "../standin/install";
+import { StandIn } from "../standin/lumiverse";
 import { Rig, RELAY_SESSION, RPE, USER } from "./rig";
 
 const PAGE = "99998888777766665555444433332222";
@@ -27,6 +44,230 @@ async function until<T>(what: string, check: () => T | null | undefined | false)
 }
 
 const said = (m: unknown, rpe: string): boolean => typeof m === "object" && m !== null && "rpe" in m && m.rpe === rpe;
+
+describe("the extension's update announcement", () => {
+  const hash = "a".repeat(64);
+  const refused = { error: "busy", taken: false, user: OWNER, hash, retryAfterMs: 2000 };
+
+  function worker(answer: (request: Request) => Promise<Response>, base = RPE, key = "fixture") {
+    const host = new ExtensionHost();
+    const clock = new FakeClock();
+    host.clock = clock;
+    const spindle = host.install(["cors_proxy"]);
+    const messages: unknown[] = [];
+    const requests: Request[] = [];
+    host.frontends = m => { messages.push(m.payload); return true; };
+    host.servers.set(base, async request => {
+      if (new URL(request.url).pathname === CONFIRM_PATH) {
+        if (request.headers.get(USER_HEADER) !== OWNER || request.headers.get("authorization") !== `Bearer ${key}`) return new Response(null, { status: 403 });
+        return Response.json({ rpe: "confirmed", user: OWNER, relay: RELAY_SESSION });
+      }
+      requests.push(request);
+      return answer(request);
+    });
+    const log = () => {};
+    const registrations = new Registrations({ storage: spindle.userStorage, connections: spindle.connections, proxy: spindle.cors, unread() {}, log });
+    const pipe = startPipe({
+      spindle, registrations, missing: () => [], build: "fixture", statedHash: hash, log, registered() {}, refused() {},
+      later(run, ms) {
+        const handle = clock.setTimeout(run, ms);
+        return () => clock.clearTimeout(handle);
+      },
+    });
+    const registration: Registration = { v: 1, base, key, connections: [], relay: RELAY_SESSION, build: "fixture", values: { questionMs: 3000, logChars: 200 } };
+    const register = (user = OWNER) => spindle.fromFrontend({ rpe: "register", registration }, user, RELAY_SESSION);
+    return { messages, clock, requests, register, spindle, stop: () => { pipe.stop(); spindle.stop(); } };
+  }
+
+  test("a withheld first confirmation leaves registration with the relay until RPE can confirm it", async () => {
+    const clock = new FakeClock();
+    const host = new StandIn();
+    const server = new LumiverseServer({ host, clock, accounts: [{ id: OWNER, username: "river", password: "fixture" }] });
+    const session = new LumiverseSession({ base: server.base, fetch: server.fetch, signIn: null, save: async () => {}, owner: () => OWNER, clock, log() {} });
+    const socket = new LumiverseSocket({ session, open: server.open, clock, log() {}, frontendSession: RELAY_SESSION });
+    const { id } = await installRpe(host, { code: api => startExtension(api, { statedHash: hash }) });
+    const paths: string[] = [];
+    let held = true;
+    host.servers.set(RPE, async request => {
+      const path = new URL(request.url).pathname;
+      paths.push(path);
+      if (path === CONFIRM_PATH) return held ? Response.json({ error: "returning" }, { status: 503 }) : Response.json({ rpe: "confirmed", user: OWNER, relay: RELAY_SESSION });
+      return Response.json({ taken: true, words: "accepted" });
+    });
+    const relay = new Relay({
+      socket, clock, extension: async () => id, held() {}, permissions() {}, extensionBuild() {}, follow() { throw new Error("unexpected follow"); },
+      registration: () => ({ v: 1, base: RPE, key: "fixture", connections: [], relay: RELAY_SESSION, build: "fixture", values: { questionMs: 3000, logChars: 200 } }),
+    });
+    try {
+      await session.signIn("river", "fixture");
+      relay.start();
+      socket.start();
+      await clock.advance(RELAY_DEFAULTS.retryMs - 1);
+      expect(paths).toEqual([CONFIRM_PATH]);
+      held = false;
+      await clock.advance(RELAY_DEFAULTS.retryMs * 2);
+      expect(paths).toEqual([CONFIRM_PATH, CONFIRM_PATH, ARRIVED_PATH]);
+    } finally {
+      relay.stop();
+      socket.stop();
+      host.spindle.disable(ADMIN, id);
+      server.stop();
+    }
+  });
+
+  test("one digest crosses return, backup and a maintenance hold without a page, despite duplicate registrations", async () => {
+    const bed = await makeBed();
+    let returning = true;
+    const staged: string[] = [];
+    const replies: unknown[] = [];
+    const path = join(bed.root, "fixture");
+    const app = await openApp({
+      paths: bed.paths, config: bed.config(), version: "fixture", ui: null, log: lineLog(() => {}),
+      areas: [{ name: "service", mount: at => { at.routes.add("service", serviceRoutes(at)); } }],
+      appFile: {
+        path, returning: () => returning, service: async () => false, restart() {}, sleep: async () => {},
+        buildOf: async () => ({ build: "fixture" }), startsOn: async () => null,
+        settings: async () => ({ restart: false, versionWaitMs: 10000, lookEveryMs: 2000, startTries: 5, startWindowMs: 60000, checkWaitMs: 10000, keepCopies: 1 }),
+        copy: {
+          source: path, installed: async () => null, fellBack: async () => null, cameUp: async () => {},
+          fetch: async digest => { staged.push(digest); return { build: "next" }; },
+          drop: async () => {}, swapIn: async () => {}, tryStart: async () => null,
+        },
+      },
+    });
+    let pipe: ReturnType<typeof worker> | undefined;
+    try {
+      const server = await app.start();
+      const w = pipe = worker(async request => {
+        const response = await fetch(request);
+        replies.push({ status: response.status, body: await response.clone().json() });
+        return response;
+      }, server.loopback, await makeKey(app, "extension"));
+      const tick = app.config.service.heartbeatMs;
+      w.register("another");
+      await w.clock.advance(0);
+      expect(w.messages).toContainEqual(expect.objectContaining({ rpe: "refused" }));
+      expect(w.requests).toHaveLength(0);
+      w.register();
+      await w.clock.advance(0);
+      await until("the return refusal", () => replies.length === 1);
+      await settle();
+      expect(replies).toEqual([{ status: 503, body: expect.objectContaining({ taken: false, hash, user: OWNER, retryAfterMs: tick }) }]);
+      for (let i = 0; i < 5; i++) w.register();
+      w.register("another");
+      await w.clock.advance(tick - 1);
+      expect(w.requests).toHaveLength(1);
+      const backup = await acquire(bed.paths.root, "backup");
+      try {
+        returning = false;
+        await w.clock.advance(1);
+        await until("the backup refusal", () => replies.length === 2);
+        await settle();
+        expect(replies[1]).toMatchObject({ status: 409, body: { taken: false, hash, user: OWNER, retryAfterMs: tick } });
+        expect(staged).toHaveLength(0);
+      } finally {
+        backup.release();
+      }
+      app.builds.recoveryActivity((): "idle" => "idle");
+      const hold = { id: "fixture", until: Date.now() + app.config.service.lossMs };
+      expect(await app.builds.recoveryWork(hold)).toBe("idle");
+      await w.clock.advance(tick);
+      await until("a maintenance refusal", () => replies.length === 3);
+      await settle();
+      expect(replies[2]).toMatchObject({ status: 503, body: { taken: false, hash, user: OWNER, retryAfterMs: tick } });
+      expect(app.builds.held(hold.id)).toBeTrue();
+      expect(staged).toHaveLength(0);
+      app.builds.release(hold.id);
+      await w.clock.advance(tick);
+      await until("the accepted digest", () => replies.length === 4);
+      await settle();
+      expect(replies[3]).toMatchObject({ status: 200, body: { taken: true } });
+      expect(await readFile(join(operationRoot(bed.paths.root), "arrival"), "utf8")).toBe(hash);
+      await app.builds.drained();
+      w.register();
+      await w.clock.advance(tick * 5);
+      expect(staged).toEqual([hash]);
+      expect(w.requests.map(r => [new URL(r.url).pathname, r.headers.get(USER_HEADER)])).toEqual(Array(4).fill([ARRIVED_PATH, OWNER]));
+      expect(w.clock.pending).toBe(0);
+    } finally {
+      pipe?.stop();
+      await app.close();
+      await bed.remove();
+    }
+  });
+
+  test("uncertain and final answers stay final across registration and time", async () => {
+    const late = Promise.withResolvers<Response>();
+    const timeout = () => late.promise;
+    for (const answer of [
+      async () => { throw new Error("lost"); },
+      timeout,
+      async () => new Response("{", { status: 503 }),
+      async () => Response.json({ error: "busy" }, { status: 503 }),
+      async () => Response.json({ taken: false }, { status: 409 }),
+      async () => Response.json({ ...refused, user: "another" }, { status: 409 }),
+      async () => Response.json({ ...refused, hash: "b".repeat(64) }, { status: 503 }),
+      async () => Response.json({ ...refused, retryAfterMs: 0 }, { status: 409 }),
+      async () => Response.json({ ...refused, retryAfterMs: Number.MAX_SAFE_INTEGER }, { status: 503 }),
+      async () => Response.json({ ...refused, words: "accepted" }, { status: 503 }),
+      async () => Response.json({ ...refused, taken: true }, { status: 503 }),
+      async () => Response.json(refused, { status: 500 }),
+      async () => Response.json({ taken: true, words: "accepted" }),
+    ]) {
+      const w = worker(answer);
+      try {
+        w.register();
+        w.register();
+        await w.clock.advance(PROXY_TIMEOUT_MS);
+        if (answer === timeout) late.resolve(Response.json(refused, { status: 503 }));
+        w.register();
+        await w.clock.advance(PROXY_TIMEOUT_MS);
+        expect(w.requests).toHaveLength(1);
+        expect(w.clock.pending).toBe(0);
+      } finally {
+        w.stop();
+      }
+    }
+  });
+
+  test("a page mutation never follows an arrival receipt", async () => {
+    const w = worker(async request => new URL(request.url).pathname === ARRIVED_PATH
+      ? Response.json({ taken: true, words: "accepted" })
+      : Response.json(refused, { status: 503 }));
+    try {
+      w.register();
+      await w.clock.advance(0);
+      w.spindle.fromFrontend({ rpe: "request", id: "press", method: "POST", path: "/api/v1/update", headers: {}, body: "{}" }, OWNER, PAGE);
+      await w.clock.advance(PROXY_TIMEOUT_MS);
+      expect(w.requests.map(r => new URL(r.url).pathname)).toEqual([ARRIVED_PATH, "/api/v1/update"]);
+      expect(w.messages).toContainEqual(expect.objectContaining({ rpe: "response", id: "press", status: 503 }));
+    } finally {
+      w.stop();
+    }
+  });
+
+  test("unload cancels a waiting digest and discards a late refusal", async () => {
+    for (const waiting of [true, false]) {
+      const response = Promise.withResolvers<Response>();
+      const w = worker(() => response.promise);
+      w.register();
+      await w.clock.advance(0);
+      expect(w.requests).toHaveLength(1);
+      const refuse = () => response.resolve(Response.json(refused, { status: 409 }));
+      if (waiting) {
+        refuse();
+        await settle();
+        expect(w.clock.pending).toBe(1);
+      }
+      w.stop();
+      if (!waiting) refuse();
+      await settle();
+      expect(w.clock.pending).toBe(0);
+      await w.clock.advance(PROXY_TIMEOUT_MS);
+      expect(w.requests).toHaveLength(1);
+    }
+  });
+});
 
 describe("a registration the extension refuses", () => {
   test("is answered to the socket it came from, with why, and the registration the extension holds stays", async () => {
