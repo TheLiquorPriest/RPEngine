@@ -22,7 +22,7 @@ export async function openIndexBed(reads: LumiverseReads, user: string): Promise
   const path = join(dir, "index.db");
   const log = lineLog(() => undefined);
   const workers = new Workers({ threads: 1, name: "the feed test's pool", log });
-  const index = await IndexFile.open({ path, workers, batch: 200, log });
+  const index = await IndexFile.open({ path, workers, batch: 200, busyMs: 5000, log });
   const feed = new IndexFeed({ index, reads, user, log: () => undefined });
   return {
     index,

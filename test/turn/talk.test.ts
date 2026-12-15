@@ -82,8 +82,11 @@ describe("the Assistant's threads", () => {
     const more = await b.page<Talk>("POST", `/api/v1/talks/${id}/messages`, { message: "Two." });
     expect(more.status).toBe(202);
     expect(replyProblems(b.app, "POST /api/v1/talks/:talk/messages", more.body)).toEqual([]);
+    // Both storage receipts have arrived, but the first call still holds the thread.
+    expect(await b.app.builds.busy()).toBeGreaterThan(0);
     held.open();
     const read = await answered(b, id, "And the second.");
+    await b.until("the accepted messages to settle", async () => (await b.app.builds.busy()) === 0);
     const second = read.entries.find((e) => e.kind === "user" && e.text === "Two.");
     expect(second?.kind).toBe("user");
     expect(read.entries.filter((e) => e.kind === "agent").map((e) => e.text)).toEqual(["First answer.", "And the second."]);

@@ -81,3 +81,10 @@ test("the command line's write and the first start's move, made at once, both la
     expect({ round, follows: (await loadConfig(paths, {})).live.follows }).toEqual({ round, follows: 9 });
   }
 });
+
+test("the stop budget and update drain are independent global settings in seconds", async () => {
+  const paths = await folderWith(FACTS);
+  expect((await loadConfig(paths, {})).service.stopWaitMs).toBe(20_000);
+  await writeFile(paths.globalConfig, "service: { stopWaitSeconds: 7, drainWaitSeconds: 42 }\n");
+  expect((await loadConfig(paths, {})).service).toMatchObject({ stopWaitMs: 7000, drainWaitMs: 42_000 });
+});

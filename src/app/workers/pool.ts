@@ -56,6 +56,11 @@ export class TaskTimedOut extends Error {
   }
 }
 
+/** The pool closed before a task could finish. */
+export class WorkersClosed extends Error {
+  override name = "WorkersClosed";
+}
+
 /** What a thread answers for one task. */
 type Answer = { ok: true; output: unknown } | { ok: false; name: string; message: string };
 
@@ -119,7 +124,7 @@ export class Workers {
    * running threads, and one already running on a thread is stopped by ending its thread; either fails as `TaskTimedOut`.
    */
   run<N extends TaskName>(task: N, input: TaskInput<N>, transfer: readonly Transferable[] = [], options: { timeoutMs?: number } = {}): Promise<TaskOutput<N>> {
-    if (this.#closed) return Promise.reject(new Error(`RPE is stopping, so ${this.#name} ran no ${task}.`));
+    if (this.#closed) return Promise.reject(new WorkersClosed(`RPE is stopping, so ${this.#name} ran no ${task}.`));
     const done = Promise.withResolvers<TaskOutput<N>>();
     const job: Job = {
       task,
@@ -142,12 +147,17 @@ export class Workers {
     for (const thread of this.#all) thread.worker.postMessage({ share: name, value });
   }
 
+  /** Count queued and executing tasks, excluding idle threads. */
+  get pending(): number {
+    return this.#queue.length + this.#all.size - this.#idle.length;
+  }
+
   /** Stops every thread; a task under way or waiting fails. */
   async close(): Promise<void> {
     this.#closed = true;
     for (const job of this.#queue.splice(0)) {
       clearTimeout(job.timer);
-      job.reject(new Error(`RPE is stopping, so ${this.#name} ran no ${job.task}.`));
+      job.reject(new WorkersClosed(`RPE is stopping, so ${this.#name} ran no ${job.task}.`));
     }
     const threads = [...this.#all];
     this.#all.clear();
@@ -157,7 +167,7 @@ export class Workers {
       if (thread.job !== null) {
         clearTimeout(thread.job.timer);
         thread.job.thread = null;
-        thread.job.reject(new Error(`RPE is stopping, so ${this.#name} did not finish ${thread.job.task}.`));
+        thread.job.reject(new WorkersClosed(`RPE is stopping, so ${this.#name} did not finish ${thread.job.task}.`));
       }
       thread.job = null;
     }

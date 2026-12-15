@@ -270,3 +270,78 @@ test("with resume.turns off, a failed turn is let go as before and its line offe
   const run = b.turns.runs.byGeneration(USER, out.generationId!);
   await b.until("RPH to be told the turn left", () => b.left.some((s) => s.turn === run?.turn));
 });
+
+/** A press to go on with `turn` whose request never comes: Lumiverse's start answers, and sends nothing. */
+async function pressWaiting(b: TurnBed, turn: string): Promise<void> {
+  b.composition.door.lumiverse()!.writes.startGeneration = async () => "generation-pressed";
+  const pressed = await b.page<GoOnReply>("POST", `/api/v1/chats/${CHAT}/turns/${turn}/go-on`, {});
+  expect("started" in pressed.body).toBe(true);
+}
+
+/** The press still waits: a second one is refused as asked. */
+async function stillWaiting(b: TurnBed, turn: string): Promise<void> {
+  expect((await b.page<GoOnReply>("POST", `/api/v1/chats/${CHAT}/turns/${turn}/go-on`, {})).body).toMatchObject({ refused: "asked" });
+}
+
+const STOPPING = "RPE is stopping. This request did not start. Try again when RPE is running.";
+
+test("a request that comes as RPE stops is refused before it takes anything: the stopped turn stays to go on with, the press stays waiting, nothing is written", async () => {
+  const { b } = await resumingBed({ answers: [FAILS, replying("The stairs creak.")], global: NO_RETRIES });
+  const { turn } = await failed(b);
+  await b.until("the run to be over", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+  await pressWaiting(b, turn);
+  b.host.send(CHAT, "I climb on.");
+  await b.turns.lane.settled();
+  const changes = (): number => b.app.db.query<{ n: number }, []>("SELECT total_changes() AS n").get()?.n ?? -1;
+  const before = changes();
+  // What an intake reads of the chat: a request refused before it is taken reads nothing.
+  const reads = b.composition.door.lumiverse()!.reads;
+  const path = reads.path.bind(reads);
+  let read = 0;
+  reads.path = async (chat) => {
+    if (b.turns.lane.intakesGoing() > 0) read += 1;
+    return await path(chat);
+  };
+
+  b.turns.lane.stopping();
+  const next = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+
+  expect(next.error).toContain(STOPPING);
+  expect(read).toBe(0);
+  expect(changes()).toBe(before);
+  expect(b.turns.halted.ofChat(USER, CHAT).map((h) => h.turn)).toEqual([turn]);
+  expect(b.turns.store.user(USER).turn(turn)?.status).toBe("open");
+  await stillWaiting(b, turn);
+});
+
+test("a stop that begins while a request's intake reads the chat ends it refused before it takes the press or lets the stopped turn go", async () => {
+  const { b } = await resumingBed({ answers: [FAILS, replying("The stairs creak.")], global: NO_RETRIES });
+  const { turn } = await failed(b);
+  await b.until("the run to be over", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+  await pressWaiting(b, turn);
+  b.host.send(CHAT, "I climb on.");
+  await b.turns.lane.settled();
+  // The intake's read of the chat's path is held until the stop has begun.
+  const reads = b.composition.door.lumiverse()!.reads;
+  const path = reads.path.bind(reads);
+  const reading = Promise.withResolvers<void>();
+  const go = Promise.withResolvers<void>();
+  reads.path = async (chat) => {
+    if (b.turns.lane.intakesGoing() > 0) {
+      reading.resolve();
+      await go.promise;
+    }
+    return await path(chat);
+  };
+
+  const next = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  await reading.promise;
+  b.turns.lane.stopping();
+  go.resolve();
+
+  expect((await next).error).toContain(STOPPING);
+  expect(b.turns.halted.ofChat(USER, CHAT).map((h) => h.turn)).toEqual([turn]);
+  expect(b.turns.store.user(USER).turn(turn)?.status).toBe("open");
+  expect(b.left.some((s) => s.turn === turn)).toBe(false);
+  await stillWaiting(b, turn);
+});

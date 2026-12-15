@@ -26,7 +26,7 @@ async function openIndex(): Promise<{ port: MemoryIndexPort; sent: { docs: numbe
   const dir = mkdtempSync(join(tmpdir(), "rpe-cast-search-"));
   const log = lineLog(() => undefined);
   const workers = new Workers({ threads: 1, name: "the cast search test's pool", log });
-  const index = await IndexFile.open({ path: join(dir, "index.db"), workers, batch: 200, log });
+  const index = await IndexFile.open({ path: join(dir, "index.db"), workers, batch: 200, busyMs: 5000, log });
   closers.push(async () => {
     await index.close();
     await workers.close();

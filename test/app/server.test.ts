@@ -3,11 +3,14 @@
 // access allows. A route in the form is held to its declaration: what it does not take is refused,
 // when it is added and when it is asked. Each test starts the server in-process on a free loopback port.
 
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { App, QueryFields, Route, RunningServer } from "../../src/app";
-import { appRoutes, connectionRoutes, lineLog, RouteTable, rawRoute, route, shape } from "../../src/app";
+import { appRoutes, connectionRoutes, lineLog, RouteTable, rawRoute, route, shape, WritesClosed } from "../../src/app";
 import { Answers } from "../../src/app/answers";
 import { secretHash } from "../../src/app/auth";
+import { closedErrorsOf } from "../../src/app/database";
+import { TaskTimedOut, WorkersClosed } from "../../src/app/workers/pool";
 import { startServer } from "../../src/app/server";
 import { Builds } from "../../src/app/update";
 import { JoinedTurnError } from "../../src/store/types";
@@ -161,7 +164,24 @@ const joinedProbes = [
       throw new Error("the harbor ledger is torn");
     },
   }),
+  // Reads on past the moment the server stops, and fails there, as a read of what RPE's stop has closed does.
+  route({
+    method: "GET",
+    path: "/api/v1/probe/slow",
+    access: "page",
+    group: "service",
+    does: "Reads the tide table, slowly.",
+    reply: shape.nothing(),
+    handle: async () => {
+      slow.began.resolve();
+      await slow.go.promise;
+      throw slow.fails;
+    },
+  }),
 ];
+
+/** The slow probe's hold: `began` once its code runs, and it goes on to throw `fails` once `go` resolves. */
+const slow = { began: Promise.withResolvers<void>(), go: Promise.withResolvers<void>(), fails: new Error("the tide table is shut") };
 
 /** A request written by hand on a connection of its own, for what `fetch` will not send (a GET with a body), and what came back. */
 async function byHand(server: RunningServer, request: { method: string; path: string; headers: Record<string, string>; body: string }): Promise<{ status: number; body: unknown }> {
@@ -527,6 +547,41 @@ describe("the server", () => {
     expect(failures()).toHaveLength(1);
     expect(failures()[0]).toContain("the harbor ledger is torn");
   });
+
+  /** The slow probe asked, the server stopped while it is answered, then its code failing with `fails`: the log's line for it. */
+  async function stoppedWhileAnswering(fails: Error): Promise<string | undefined> {
+    slow.began = Promise.withResolvers<void>();
+    slow.go = Promise.withResolvers<void>();
+    slow.fails = fails;
+    const asked = fetch(`${server.url}/api/v1/probe/slow`, { headers: page }).catch(() => null);
+    await slow.began.promise;
+    await server.stop();
+    slow.go.resolve();
+    await asked;
+    await server.drained();
+    return bed.logs.find((l) => l.includes("GET /api/v1/probe/slow"));
+  }
+
+  test("a request still being answered when the server stops, failed by a part the stop closed, is told at info as let go as RPE stopped", async () => {
+    const said = await stoppedWhileAnswering(new WritesClosed("RPE is stopping, so writing the tide table was not made."));
+    expect(said).toContain(" info GET /api/v1/probe/slow was still being answered when RPE stopped");
+    expect(said).toContain("writing the tide table was not made");
+    expect(bed.logs.filter((line) => line.includes(" error "))).toEqual([]);
+  });
+
+  test("an explicitly closed worker is a shutdown refusal", async () => {
+    expect(await stoppedWhileAnswering(new WorkersClosed("pool closed"))).toContain(" info GET /api/v1/probe/slow");
+  });
+
+  test("a worker deadline remains an error during shutdown", async () => {
+    expect(await stoppedWhileAnswering(new TaskTimedOut("parseJson", 15))).toContain(" error GET /api/v1/probe/slow");
+  });
+
+  test("a request still being answered when the server stops, failed by anything else, is a failure at error, said to come while RPE stopped", async () => {
+    const said = await stoppedWhileAnswering(new Error("the tide table is torn"));
+    expect(said).toContain(" error GET /api/v1/probe/slow failed while RPE stopped");
+    expect(said).toContain("the tide table is torn");
+  });
 });
 
 describe("where the server listens", () => {
@@ -566,4 +621,23 @@ describe("where the server listens", () => {
       void taken.stop(true);
     }
   });
+});
+
+test("an error of RPE's database once it is closed is told as the closed database's, by the kind and the words its handle threw, and no other error is", () => {
+  const db = new Database(":memory:");
+  const asked = db.query("SELECT 1");
+  const read = db.query("SELECT 2");
+  db.close();
+  const closed = closedErrorsOf(db, asked);
+  const thrown = (ask: () => unknown): unknown => {
+    try {
+      ask();
+    } catch (error) {
+      return error;
+    }
+    return null;
+  };
+  expect(closed(thrown(() => db.query("SELECT 3").get()))).toBe(true);
+  expect(closed(thrown(() => read.get()))).toBe(true);
+  expect(closed(new Error("the tide table is torn"))).toBe(false);
 });

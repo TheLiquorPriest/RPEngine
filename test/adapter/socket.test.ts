@@ -62,7 +62,7 @@ describe("the event socket", () => {
     const closes: string[] = [];
     quiet.onState((s) => closes.push(s.state === "waiting" ? s.why : s.state));
     await clock.advance(3 * MINUTE);
-    expect(closes[0]).toBe("Lumiverse closed the socket (1001 Timeout)");
+    expect(closes[0]).toBe("Lumiverse closed the socket (1001 Timeout) after two minutes of silence (ping interval 600000 ms)");
   });
 
   test("a dropped socket is opened again after a wait, with a fresh ticket, and the turn lane hears it opened again", async () => {
@@ -76,8 +76,8 @@ describe("the event socket", () => {
     server.drop(USER);
     await clock.advance(0);
     const waiting = socket.state();
-    expect(waiting).toMatchObject({ state: "waiting", why: "Lumiverse closed the socket (1006)", retryAt: clock.now() + 1_000 });
-    expect(logs.at(-1)).toBe("Lumiverse closed the socket (1006); RPE opens it again in 1 s.");
+    expect(waiting).toMatchObject({ state: "waiting", why: "The connection to Lumiverse ended without a close frame (1006)", retryAt: clock.now() + 1_000 });
+    expect(logs.at(-1)).toBe("The connection to Lumiverse ended without a close frame (1006); RPE opens it again in 1 s.");
     await clock.advance(1_000);
     expect(socket.state().state).toBe("open");
     expect(server.tickets).toHaveLength(2);

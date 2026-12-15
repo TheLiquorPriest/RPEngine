@@ -22,7 +22,22 @@ test("a stop of RPE while a turn is at work ends its run stopped, saying RPE sto
   const run = await b.until("the turn to be at work", () => (b.model.requests.length > 0 ? b.turns.runs.ofChat(USER, CHAT)[0] : undefined));
   const { paths } = b.app;
 
-  await b.app.close();
+  // A replacement that settles first must not remove its predecessor from the drain.
+  const older = Promise.withResolvers<void>();
+  const newer = Promise.withResolvers<void>();
+  b.turns.runs.hold({ ...run, over: older.promise });
+  b.turns.runs.hold({ ...run, over: newer.promise });
+  newer.resolve();
+  await newer.promise;
+  expect(b.turns.runs.going).toBe(2);
+  const closing = b.app.close();
+  await run.over;
+  expect(b.turns.runs.going).toBe(1);
+  expect(b.turns.runs.chatsGoing()).toContain(CHAT);
+  await b.app.writes.run((db) => db.run("CREATE TABLE last_note (note TEXT)"));
+  older.resolve();
+  await closing;
+  expect(b.turns.runs.going).toBe(0);
 
   expect(b.logged.filter((l) => (l.level === "error" || l.level === "warn") && /stopping|closed database/i.test(`${l.message} ${JSON.stringify(l.fields ?? {})}`))).toEqual([]);
   const db = new Database(paths.database, { readonly: true });

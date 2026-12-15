@@ -22,7 +22,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "rpe-meaning-"));
   const log = lineLog(() => undefined);
   workers = new Workers({ threads: 1, name: "the meaning test's pool", log });
-  index = await IndexFile.open({ path: join(dir, "index.db"), workers, batch: 50, log });
+  index = await IndexFile.open({ path: join(dir, "index.db"), workers, batch: 50, busyMs: 5000, log });
   await index.table(MEANING_TABLE);
   embedded = [];
   set = true;

@@ -147,6 +147,11 @@ export type GoOnAnswer =
   | { refused: "point"; call: number }
   | { refused: "not-started"; words: string };
 
+/** A request for a turn refused because RPE is stopping: nothing of it was begun or changed. Its message is the turn-errors part's `rpe_stopping`. */
+class RefusedAsStopping extends Error {
+  override name = "RefusedAsStopping";
+}
+
 /** A press to go on with a turn, waiting for the request Lumiverse sends for it: known by the generation's id once Lumiverse gives it. */
 interface GoOnAsk {
   turn: string;
@@ -703,10 +708,32 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     this.#stopping = true;
   }
 
-  /** Once every run going on is over and its wrap-up landed, and every change heard is recorded. */
+  /**
+   * Once every run going on is over and its wrap-up landed, and every change heard is recorded. A request taken in as RPE stops holds
+   * its run after the runs going on were counted: each intake under way is waited for until it has held its run or ended, and the runs
+   * are counted again, until none is left whose wrap-up would land after RPE's writes and database close.
+   */
   async wound(): Promise<void> {
-    await this.#d.runs.settled();
-    await this.settled();
+    for (;;) {
+      await Promise.allSettled([...this.#intakes.values()]);
+      await this.#d.runs.settled();
+      await this.settled();
+      await Promise.allSettled([...this.#callbacks]);
+      if (this.pending === 0 && this.#d.runs.going === 0) return;
+    }
+  }
+
+  /** Pending changes and final callbacks, including those whose runs already ended. */
+  get pending(): number {
+    return this.#intakes.size + this.#recording.size + this.#callbacks.size;
+  }
+
+  readonly #callbacks = new Set<Promise<unknown>>();
+
+  #track(work: Promise<unknown>): void {
+    this.#callbacks.add(work);
+    const end = (): void => { this.#callbacks.delete(work); };
+    void work.then(end, end);
   }
 
   /**
@@ -809,6 +836,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const reads = this.#d.reads();
     if (reads === null) throw new Error(await turnErrorWords(this.#d.files, tag, "no_lumiverse"));
     const store = this.#d.store.user(user);
+    // RPE is stopping: nothing of the request is taken, let go or written. A press waiting to go on with a stopped turn stays waiting, and
+    // every stopped turn of the chat stays to be gone on with.
+    if (this.#stopping) throw await this.#refusedAsStopping(tag);
     // One intake at a time for a chat (plan §10.1): from here until its run is held, which the next one then waits for as the turn
     // before. A request Lumiverse stops listening to before its turn begins ends there, having begun nothing.
     const intake = this.#queue(user, chat);
@@ -837,13 +867,16 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       if (!(await waited(unlessAborted(intake.turn, signal), intake.waiting))) return;
       // A press to go on with a stopped turn of the chat waits for the request Lumiverse sends for it, known by the generation's id: this
       // request goes on with that turn, or it is a turn as ever, which lets the chat's stopped turns go (`#letGoChat`).
-      const resuming = await this.#askFor(user, chat, tag.generation);
+      if (this.#stopping) throw await this.#refusedAsStopping(tag);
+      const { press, resuming } = await this.#askFor(user, chat, tag.generation);
+      if (this.#stopping) throw await this.#refusedAsStopping(tag);
       // If Go on is bringing the finished remainder of a non-streaming reply that ended at `reply.wholeHoldSeconds` with `reply_held`,
       // send the remaining reply cleanly without running the turn again (`4.59 (b)`).
       if (resuming !== null) {
         const heldKey = `${user}\0${resuming.turn}`;
         const ready = this.#heldWholeRest.get(heldKey);
         if (ready !== undefined) {
+          if (this.#asks.get(chatKey) === resuming) this.#asks.delete(chatKey);
           this.#heldWholeRest.delete(heldKey);
           await this.#unhalt(user, chat, resuming.turn);
           const text = resuming.options.shown === "keep" ? ready.rest : ready.full;
@@ -863,6 +896,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // What Lumiverse saved for generations whose end was not recorded (`#catchUp`), once every change heard so far is recorded: the
       // turn before's end among them, so waiting for those is a wait for the turn before's work, kept apart from the steps.
       await waited(this.settled(), this.#recording.size > 0);
+      if (this.#stopping) throw await this.#refusedAsStopping(tag);
       await this.#catchUp(reads, user, chat);
       lap("catch-up");
 
@@ -873,6 +907,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       if (steps === null) throw new Error(await turnErrorWords(this.#d.files, tag, "no_chat", { chat }));
       lap("path");
       const replaced = tag.kind === "swipe" || tag.kind === "regenerate" ? tag.target.message : null;
+      // A stop that began while the chat was read: the request ends refused before the press is taken or a stopped turn let go.
+      if (this.#stopping) throw await this.#refusedAsStopping(tag);
+      if (press !== undefined && this.#asks.get(chatKey) === press) this.#asks.delete(chatKey);
       if (resuming === null) await this.#letGoChat(user, chat);
       await this.#compare(user, chat, steps, tag.kind === "new" ? tag.target.message : null, replaced, heardUpTo, resuming?.turn ?? null);
       lap("compare");
@@ -882,6 +919,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const guidance = loadGuidance(this.#d.files, base);
       const [settings, progress, notices, errors] = await Promise.all([turnSettings(this.#d.files, base, this.#d.log), guidance.part(PARTS.progress), guidance.part(PARTS.notices), guidance.part(PARTS.errors)]);
       lap("settings");
+      if (this.#stopping) throw await this.#refusedAsStopping(tag);
 
       // First-message whole-file definition gate (`4.01-crossing.md` §2.6): ask before running when any enabled
       // turn-runnable definition in force is still a whole file from an earlier build (or keeps `system-prompt.md`).
@@ -909,6 +947,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const stopped = await waited(this.#previous(user, chat, settings, lines(progress), out, signal, resuming?.turn ?? null), this.#d.runs.ofChat(user, chat).length > 0);
       if (stopped === null || signal.aborted) return;
       lap("previous");
+      if (this.#stopping) throw await this.#refusedAsStopping(tag);
       // The next-message gate (4.58 (d)): if active owed work from an earlier reply is still running, ask, wait, or stop it at next request (`turn.onNextMessage`).
       // Any wait at this gate is a wait for the previous turn's work, kept apart from intake's own steps (`plan §4.7`).
       const nextGate =
@@ -916,6 +955,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
           ? ({ choice: "none" } as const)
           : await this.#d.nextMessage.gate(user, chat, { mode: settings.onNextMessage, lead: settings.lead }, lines(notices), out, signal);
       if (nextGate === null || signal.aborted) return;
+      if (this.#stopping) throw await this.#refusedAsStopping(tag);
       if (nextGate.choice !== "none") {
         const now = this.#d.clock.now();
         waits.push({ from: mark, to: now });
@@ -1321,7 +1361,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       }
     } catch (error) {
       // A turn that fails before its run is held has no run to tell it by: told here, once, as the run that ends is (`#runEnded`).
-      if (!held) this.#d.log.warn(`A turn was not begun: ${words(error)}`, { chat, kind: tag.kind, generation: tag.generation });
+      if (!held && !(error instanceof RefusedAsStopping)) this.#d.log.warn(`A turn was not begun: ${words(error)}`, { chat, kind: tag.kind, generation: tag.generation });
       throw error;
     } finally {
       admitted();
@@ -1332,6 +1372,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   // ---------------------------------------------------------------- Lumiverse's changes
 
   changed(change: ChatChange): void {
+    if (this.#stopping) return;
     const user = this.#d.owner();
     if (user === null) return;
     let work: Promise<unknown> | null = null;
@@ -1370,6 +1411,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     // followers are told its state changed: the head of the path may now be another turn, and a page shows the state it last read.
     if (change.kind === "message-deleted" || change.kind === "message-edited" || change.kind === "message-swiped" || change.kind === "message-inserted" || change.kind === "chat-forked")
       void done.then(() => {
+        if (this.#stopping) return;
         this.#stateChanged(change.chat);
         this.#project(user, change.chat);
       });
@@ -1412,7 +1454,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
 
   /** The projection book (`lore.projection`) brought up to date for the chat, beside everything else: a failure is logged and touches no turn. */
   #project(user: string, chat: string): void {
-    this.#d.projection.refresh(user, chat).catch((error: unknown) => this.#d.log.error("The chat's projection book could not be brought up to date.", { chat, error: words(error) }));
+    if (this.#stopping) return;
+    this.#track(this.#d.projection.refresh(user, chat).catch((error: unknown) => this.#d.log.error("The chat's projection book could not be brought up to date.", { chat, error: words(error) })));
   }
 
   /**
@@ -1420,6 +1463,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * generation whose end was missed is no longer known to run: what is heard next is taken as heard outside one.
    */
   reopened(): void {
+    if (this.#stopping) return;
     this.#generating.clear();
     // What changed while the socket was closed may have moved any chat's path: each chat played on RPE has its projection book checked.
     const user = this.#d.owner();
@@ -1594,15 +1638,18 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    */
   async settle(user: string, chat: string): Promise<Settling> {
     const refused = async (name: string, fields: Fields = {}): Promise<Settling> => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, name, fields) });
+    if (this.#stopping) return await refused("rpe_stopping");
     const reads = this.#d.reads();
     if (reads === null) return await refused("no_lumiverse");
     const intake = this.#queue(user, chat);
     try {
       if (intake.waiting || this.#d.runs.ofChat(user, chat).length > 0) return await refused("settle_running");
       await this.#d.place(user, chat);
+      if (this.#stopping) return await refused("rpe_stopping");
       await this.#catchUp(reads, user, chat);
       const heardUpTo = this.#d.store.user(user).heardCount(chat);
       const steps = await reads.path(chat);
+      if (this.#stopping) return await refused("rpe_stopping");
       if (steps === null) return await refused("no_chat", { chat });
       await this.#compare(user, chat, steps, null, null, heardUpTo);
       const store = this.#d.store.user(user);
@@ -1611,10 +1658,13 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const turn = newest === undefined ? null : store.turn(newest);
       if (turn === null) return await refused("settle_nothing");
       if (turn.chat !== chat) return await refused("settle_shared");
+      // A stop that began while the chat was read: refused before its session or its run is begun.
+      if (this.#stopping) return await refused("rpe_stopping");
 
       const base: Scope = { user, chat, session: NO_SESSION };
       const guidance = loadGuidance(this.#d.files, base);
       const [settings, notices, errors] = await Promise.all([turnSettings(this.#d.files, base, this.#d.log), guidance.part(PARTS.notices), guidance.part(PARTS.errors)]);
+      if (this.#stopping) return await refused("rpe_stopping");
       const last = this.#d.runs.ofChatKept(user, chat, 1)[0] ?? null;
       const inForce = this.#goingOn(user, chat, turn.id);
       const session = inForce.session ?? (await this.#d.writes.run(() => store.openSession({ chat, scene: inForce.scene, turn: turn.id }), "opening a session"));
@@ -1804,6 +1854,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    */
   async revise(user: string, chat: string, ask: { turn: string; asked: string }): Promise<Revising> {
     const refused = async (name: string, fields: Fields = {}): Promise<Refused> => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, name, fields) });
+    if (this.#stopping) return await refused("rpe_stopping");
     const reads = this.#d.reads();
     if (reads === null) return await refused("no_lumiverse");
     const intake = this.#queue(user, chat);
@@ -1811,11 +1862,14 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // What holds the chat's queue before it (a comparison Lumiverse's own event started, a landing, a discard, a turn's intake) is waited
       // for: only a run of the chat going on then refuses it.
       await intake.turn;
+      if (this.#stopping) return await refused("rpe_stopping");
       if (this.#d.runs.ofChat(user, chat).length > 0) return await refused(REVISE_LINES.running);
       await this.#d.place(user, chat);
+      if (this.#stopping) return await refused("rpe_stopping");
       await this.#catchUp(reads, user, chat);
       const heardUpTo = this.#d.store.user(user).heardCount(chat);
       const steps = await reads.path(chat);
+      if (this.#stopping) return await refused("rpe_stopping");
       if (steps === null) return await refused("no_chat", { chat });
       await this.#compare(user, chat, steps, null, null, heardUpTo);
       const store = this.#d.store.user(user);
@@ -1834,10 +1888,13 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const kept = playedOn === null ? null : (this.#d.prompts.carried(user, playedOn)?.prompt ?? null);
       if (kept === null || playedOn === null) return await refused(REVISE_LINES.noPrompt, { turn: revised.id });
       const keptFrom = this.#d.prompts.keptFrom(user, playedOn);
+      // A stop that began while the chat was read: refused before its attempt or its run is begun.
+      if (this.#stopping) return await refused("rpe_stopping");
 
       const base: Scope = { user, chat, session: NO_SESSION };
       const guidance = loadGuidance(this.#d.files, base);
       const [settings, notices, errors] = await Promise.all([turnSettings(this.#d.files, base, this.#d.log), guidance.part(PARTS.notices), guidance.part(PARTS.errors)]);
+      if (this.#stopping) return await refused("rpe_stopping");
       const id = crypto.randomUUID();
       let attempt: TurnRow;
       try {
@@ -2011,7 +2068,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       }
       void over.promise.then(() => this.#project(user, chat));
       // At its end, its reply lands as his setting says, once the run's own wrap-up is kept.
-      void over.promise.then(() => this.#revisionEnded(run, id, lines(errors))).catch((error: unknown) => this.#d.log.error("A revision's end could not be recorded.", { turn: run.turn, revision: id, error: words(error) }));
+      this.#track(over.promise.then(() => this.#revisionEnded(run, id, lines(errors))).catch((error: unknown) => this.#d.log.error("A revision's end could not be recorded.", { turn: run.turn, revision: id, error: words(error) })));
       // Nothing of it goes to Lumiverse while it runs: never the Author's last text in place of a line either.
       void this.#run(run, request, NO_CHAT, new AbortController().signal, { errors: lines(errors), lastText: false, hold: null, heading: null, thinking: null, resumes: false }, over).catch((error: unknown) => this.#d.log.error("A revision's run failed.", { turn: run.turn, error: words(error) }));
       return { revision: id, run: run.id };
@@ -2028,6 +2085,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * one running, applied or discarded, one with no text, and while a turn of the chat goes on.
    */
   async reviseApply(user: string, chat: string, revision: string): Promise<RevisionRow | Refused> {
+    if (this.#stopping) return { refused: await turnErrorWords(this.#d.files, { user, chat }, "rpe_stopping") };
     const row = revisionOf(this.#d.store.db, user, revision);
     if (row === null || row.chat !== chat) return { refused: await turnErrorWords(this.#d.files, { user, chat }, REVISE_LINES.none, { revision }) };
     if (this.#d.runs.ofChat(user, chat).length > 0) return { refused: await turnErrorWords(this.#d.files, { user, chat }, REVISE_LINES.running) };
@@ -2042,10 +2100,12 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * undone by flipping the message back to its earlier swipe, which the refusal says; nothing is done to it here.
    */
   async reviseDiscard(user: string, chat: string, revision: string): Promise<RevisionRow | Refused> {
-    const intake = this.#queue(user, chat);
     const words = async (line: string, fields: Fields = {}): Promise<Refused> => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, line, { revision, ...fields }) });
+    if (this.#stopping) return await words("rpe_stopping");
+    const intake = this.#queue(user, chat);
     try {
       await intake.turn;
+      if (this.#stopping) return await words("rpe_stopping");
       const row = revisionOf(this.#d.store.db, user, revision);
       if (row === null || row.chat !== chat) return await words(REVISE_LINES.none);
       let swipe = row.report?.swipe ?? null;
@@ -2053,6 +2113,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const tried = swipe === null && row.status !== "discarded" ? (row.report?.tried ?? null) : null;
       if (tried !== null) {
         const look = await this.#triedSwipe(chat, tried);
+        if (this.#stopping) return await words("rpe_stopping");
         if (look === null) return await words("no_lumiverse");
         if ("many" in look) {
           const why = await words(REVISE_LINES.many, { message: tried.message, count: look.many });
@@ -2114,6 +2175,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const user = this.#d.owner();
     if (user === null) return;
     for (const row of revisionsToFinish(this.#d.store.db, user)) {
+      if (this.#stopping) return;
       try {
         await ready(user, row.chat);
         await this.#landRevision(user, row.chat, row.id, { from: "finish" });
@@ -2201,9 +2263,11 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   async #landRevision(user: string, chat: string, id: string, landing: Landing): Promise<RevisionRow | Refused> {
     const store = this.#d.store.user(user);
     const refused = async (name: string, fields: Fields = {}): Promise<Refused> => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, name, { revision: id, ...fields }) });
+    if (this.#stopping) return await refused("rpe_stopping");
     const intake = this.#queue(user, chat);
     try {
       await intake.turn;
+      if (this.#stopping) return await refused("rpe_stopping");
       // A finish at a start never runs beside a turn of the chat: a turn's run lets the queue go once it is held, and the finish's tie and
       // comparison would flip or rebase the path under it. His apply, or the next start, finishes it.
       if (landing.from === "finish" && this.#d.runs.ofChat(user, chat).length > 0) return await refused(REVISE_LINES.running);
@@ -2222,6 +2286,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const tried = swipe === null ? (row.report?.tried ?? null) : null;
       if (tried !== null) {
         const look = await this.#triedSwipe(chat, tried);
+        if (this.#stopping) return await refused("rpe_stopping");
         if (look === null) return await refused("no_lumiverse");
         if ("found" in look) {
           swipe = look.found;
@@ -2887,7 +2952,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         });
         // The values the layout was rendered with are kept as the part's last fields (the Prompts preview reads them there).
         if (renderedFields !== null) {
-          void this.#d.harness().parts.keep(scope, "prompt", PARTS.worldState, renderedFields).catch((error: unknown) => this.#d.log.warn("The world state's rendered values could not be kept.", { turn: scope.turn, error: words(error) }));
+          this.#track(this.#d.harness().parts.keep(scope, "prompt", PARTS.worldState, renderedFields).catch((error: unknown) => this.#d.log.warn("The world state's rendered values could not be kept.", { turn: scope.turn, error: words(error) })));
         }
         this.#drawnAfter.set(`${scope.user}\n${scope.turn}`, { ...drawnGiven, ...state.drawnShown });
         if (state.text.trim() !== "") blocks.push({ name: BLOCKS.worldState, text: state.text.trimEnd() });
@@ -3649,7 +3714,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         }
         // Once the reply has landed and no other run of the chat goes on (never during a run), the chat's old messages are hidden in Lumiverse
         // as his `history.hide` setting says; off as shipped. It never holds the next turn back, and stops at a batch's edge when one begins.
-        if (!this.#stopping && run.released !== null && this.#d.runs.ofChat(run.user, run.chat).every((r) => r === run)) void this.#d.hide.afterTurn(run.user, run.chat, run.turn);
+        if (!this.#stopping && run.released !== null && this.#d.runs.ofChat(run.user, run.chat).every((r) => r === run)) this.#track(this.#d.hide.afterTurn(run.user, run.chat, run.turn));
         if (!this.#stopping && run.released !== null) this.#d.tidy(run.user);
       });
     await replied.promise;
@@ -3811,16 +3876,21 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   }
 
   /**
-   * The press waiting for this request, where it is the one Lumiverse began for it (by the generation's id, which is awaited, since the
-   * request may come before Lumiverse's answer to the start); null for any other request, whose arrival lets that press go.
+   * The press waiting for the chat (`press`), left waiting: the intake takes it once it would let the chat's stopped turns go. `resuming`
+   * is that press where this request is the one Lumiverse began for it (by the generation's id, which is awaited, since the request may
+   * come before Lumiverse's answer to the start); null for any other request, whose arrival lets the press go.
    */
-  async #askFor(user: string, chat: string, generation: string): Promise<GoOnAsk | null> {
-    const key = `${user}\u0000${chat}`;
-    const ask = this.#asks.get(key);
-    if (ask === undefined) return null;
-    const began = await ask.started;
-    if (this.#asks.get(key) === ask) this.#asks.delete(key);
-    return began === generation ? ask : null;
+  async #askFor(user: string, chat: string, generation: string): Promise<{ press: GoOnAsk | undefined; resuming: GoOnAsk | null }> {
+    const press = this.#asks.get(`${user}\u0000${chat}`);
+    if (press === undefined) return { press, resuming: null };
+    return { press, resuming: (await press.started) === generation ? press : null };
+  }
+
+  /** A request for a turn refused because RPE is stopping, in the turn-errors part's words; told in the log at info, since nothing of it was begun or changed. */
+  async #refusedAsStopping(tag: { user: string; chat: string; kind: string; generation: string }): Promise<RefusedAsStopping> {
+    const said = await turnErrorWords(this.#d.files, tag, "rpe_stopping");
+    this.#d.log.info("A request for a turn came as RPE was stopping; nothing of it was begun or changed.", { chat: tag.chat, kind: tag.kind, generation: tag.generation });
+    return new RefusedAsStopping(said);
   }
 
   /**
@@ -3837,6 +3907,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * its changes. False where the turn was not kept to go on with.
    */
   async letGo(user: string, chat: string, turn: string): Promise<boolean> {
+    if (this.#stopping) return false;
     this.#heldWholeRest.delete(`${user}\0${turn}`);
     const row = this.#d.halted.of(user, turn);
     if (row === null || row.chat !== chat) return false;
@@ -3909,8 +3980,11 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   async goOn(user: string, chat: string, turn: string, options: Omit<ResumeOptions, "shown"> & { say?: string }): Promise<GoOnAnswer> {
     const key = `${user}\u0000${chat}`;
     if (this.#asks.has(key)) return { refused: "asked" };
+    const stopping = async (): Promise<GoOnAnswer> => ({ refused: "not-started", words: await turnErrorWords(this.#d.files, { user, chat }, "rpe_stopping") });
+    if (this.#stopping) return await stopping();
     if (this.#d.runs.ofChat(user, chat).length > 0 || this.#intakes.has(key)) return { refused: "running" };
     const [kept] = await this.halted(user, chat, turn);
+    if (this.#stopping) return await stopping();
     if (kept === undefined) return { refused: this.#d.store.user(user).turn(turn)?.chat === chat ? "none" : "left" };
     const { row, resumable } = kept;
     if (options.from !== undefined && !resumable.points.some((p) => p.call === options.from)) return { refused: "point", call: options.from };
@@ -3932,6 +4006,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const keep = resumable.shown !== "" && message !== undefined && text !== null && tied?.hash !== null && tied?.hash === textHash(text);
     const as: GoOnAs = keep ? "continue" : message !== undefined ? "regenerate" : "new";
     const shown = keep ? "keep" : "drop";
+    if (this.#stopping) return await stopping();
     const started = this.#d.startGeneration(user, chat, { type: as === "new" ? "normal" : as, message: message?.id ?? null, connection: run?.lvConnection ?? null });
     const ask: GoOnAsk = { turn, run: row.run, session: row.session, options: { ...resumeOptions, shown }, ...(fallbackSay !== undefined ? { say: fallbackSay } : {}), as, message: message?.id ?? null, base: keep && text !== null ? text : "", started: started.then((id) => id, () => null) };
     this.#asks.set(key, ask);
@@ -4117,7 +4192,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const reads = this.#d.reads();
     const store = this.#d.store.user(user);
     const going = (): boolean => this.#generatingIn(user, chat).size > 0 || this.#d.runs.ofChat(user, chat).some((r) => r.turn !== ending);
-    if (reads === null || store.chat(chat) === null || going()) return;
+    // Once RPE is stopping nothing more enters the chat's queue: the comparison is the next intake's, at RPE's next start.
+    if (this.#stopping || reads === null || store.chat(chat) === null || going()) return;
     const intake = this.#queue(user, chat);
     try {
       if (intake.waiting) return;

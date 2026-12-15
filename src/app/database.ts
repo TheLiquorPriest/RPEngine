@@ -34,6 +34,23 @@ export class WritesClosed extends Error {
   override name = "WritesClosed";
 }
 
+/**
+ * Whether an error is RPE's database's own once it is closed: bun:sqlite gives what a closed database throws no kind of its own, so the
+ * closed handle, and `statement`, made on it before it closed, are each asked once, and an error is the closed database's where it is
+ * thrown as theirs were, of the same kind with the same words.
+ */
+export function closedErrorsOf(db: Database, statement: { get(): unknown }): (error: unknown) => boolean {
+  const thrown: Error[] = [];
+  for (const ask of [() => db.query("SELECT 1"), () => statement.get()]) {
+    try {
+      ask();
+    } catch (error) {
+      if (error instanceof Error) thrown.push(error);
+    }
+  }
+  return (error) => error instanceof Error && thrown.some((one) => error.constructor === one.constructor && error.message === one.message);
+}
+
 /** How many times a write is run again after a fold too long for RPE's thread was made on a worker thread for it. */
 const WRITE_TRIES = 3;
 
@@ -68,6 +85,13 @@ export class WriteQueue {
   private idle: PromiseWithResolvers<void> | null = null;
   /** Whether the queue waits for a worker thread's fold that the write at its head needs (`hold`). */
   private holding = false;
+  private shutdown: { deadline: number; busyMs: number } | undefined;
+
+  /** A synchronous SQLite lock wait blocks even the deadline timer. Limit each remaining write
+   * to the smaller of its configured wait and the time left for the whole stop. */
+  stopping(deadline: number, busyMs: number): void {
+    this.shutdown = { deadline, busyMs };
+  }
 
   constructor(
     private readonly db: Database,
@@ -108,6 +132,16 @@ export class WriteQueue {
     return this.settled();
   }
 
+  /** Called only between transactions. A held fold already rolled back, so its eventual callback
+   * must find an empty queue instead of retrying an abandoned write after the service returns. */
+  expire(): void {
+    this.closed = true;
+    for (const job of this.jobs.splice(this.head)) {
+      if (job !== undefined) job.reject(new Error(`RPE reached its shutdown deadline before ${job.label} could finish.`));
+    }
+    this.drain();
+  }
+
   private drain(): void {
     const started = performance.now();
     while (this.head < this.jobs.length) {
@@ -132,6 +166,14 @@ export class WriteQueue {
 
   private one(job: Job): void {
     let result: unknown;
+    if (this.shutdown !== undefined) {
+      const left = Math.floor(this.shutdown.deadline - performance.now());
+      if (left <= 0) {
+        job.reject(new Error(`RPE reached its shutdown deadline before ${job.label} could finish.`));
+        return;
+      }
+      this.db.run(`PRAGMA busy_timeout = ${Math.min(left, this.shutdown.busyMs)}`);
+    }
     this.db.run("PRAGMA query_only = OFF");
     try {
       this.db.run("BEGIN IMMEDIATE");
@@ -143,6 +185,7 @@ export class WriteQueue {
           Promise.resolve(result).catch(() => undefined);
           throw new WriteWaited(`${job.label} waited for something inside its transaction, so it was undone: a write must finish without waiting.`);
         }
+        if (this.shutdown !== undefined && performance.now() >= this.shutdown.deadline) throw new Error(`RPE reached its shutdown deadline before ${job.label} could finish.`);
         this.db.run("COMMIT");
       } catch (error) {
         if (this.db.inTransaction) this.db.run("ROLLBACK");

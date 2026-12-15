@@ -228,6 +228,8 @@ export class LumiverseSocket {
         if (this.socket !== socket) return;
         this.socket = null;
         if (code === 1008) void this.refused(this.authError ?? (reason || "no reason given"));
+        else if (code === 1006) this.closed("The connection to Lumiverse ended without a close frame (1006)");
+        else if (code === 1001 && reason === "Timeout") this.closed(`Lumiverse closed the socket (1001 Timeout) after two minutes of silence (ping interval ${this.settings.pingMs} ms)`);
         else this.closed(`Lumiverse closed the socket (${code}${reason ? ` ${reason}` : ""})`);
       },
     });

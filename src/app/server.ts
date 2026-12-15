@@ -38,7 +38,8 @@ import type { AnyShape, CallAuth, DeclaredRoute, FormProblem, JoinedAnswer, Meth
 import { bodyProblem, JOINED_STATUS, problemsOf, readQuery, RouteError, shape, shapeWords, takesChat } from "./routes";
 import { RefusedSignIns } from "./refusals";
 import { LUMIVERSE_SIGNIN_PATH } from "./signin-routes";
-import type { Workers } from "./workers/pool";
+import { WritesClosed } from "./database";
+import { type Workers, WorkersClosed } from "./workers/pool";
 import { awayAgain } from "../store/away";
 import type { ChatNamedHook, ChatPreparingHook, ChatReadyHook } from "./hooks";
 import type { PreparingShown } from "../shared/preparing";
@@ -49,6 +50,13 @@ function addressOf(server: Server<LiveSocketData> | null, request: Request): str
 }
 
 export interface ServerParts {
+  stopping?: () => boolean;
+  /** An accepted long request may outlive its socket, but only until the stop deadline. */
+  deadline?: AbortSignal;
+  restarting?: () => boolean;
+  admitted?: () => void;
+  stoppingWords?: string;
+  closedDatabase?: (error: unknown) => boolean;
   config: AppConfig;
   routes: RouteTable;
   auth: Auth;
@@ -79,6 +87,9 @@ export interface RunningServer {
   readonly commandSocket: string | null;
   /** Stops listening and closes every connection and socket. */
   stop(): Promise<void>;
+  /** Includes work already answered with an id. */
+  drained(): Promise<void>;
+  readonly presses: number;
 }
 
 /** Which listener a request came on: TCP, or the command line's socket. */
@@ -277,6 +288,8 @@ interface Asked {
    */
   late: { ms: number; preparing(): boolean; start(work: Promise<Response>): Response } | null;
   /** What is done before the route's handler is given the call: the chat it names waited for and taken on (`chatReady`, `chatNamed`). */
+  deadline: AbortSignal | undefined;
+  admit: () => void;
   before: () => Promise<void>;
 }
 
@@ -326,7 +339,7 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
   }
   const run = async (signal: AbortSignal): Promise<Response> => {
     await asked.before();
-    const reply: unknown = await handled(signal);
+    const reply: unknown = await handled(asked.deadline === undefined ? signal : AbortSignal.any([signal, asked.deadline]));
     if ((route.reply as AnyShape).kind === "nothing") return new Response(null, { status: 204 });
     // A page's `next` is the place of its last item; the page is handed it sealed, as its cursor.
     const answered = route.paged !== undefined && isRecord(reply) && typeof reply.next === "string" ? { ...reply, next: cursorOf(cursorKey, scope, asked.params, reply.next) } : reply;
@@ -334,10 +347,14 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
   };
   // A GET, which only reads, has a fold too long for RPE's thread made on a worker thread and is asked again (`awayAgain`).
   const handled = async (signal: AbortSignal): Promise<unknown> => {
-    const handle = async (): Promise<unknown> => await route.handle({ params: asked.params, query, body, user: asked.user, auth: asked.auth, signal });
+    const handle = async (): Promise<unknown> => {
+      asked.admit();
+      return await route.handle({ params: asked.params, query, body, user: asked.user, auth: asked.auth, signal });
+    };
     return route.method === "GET" ? await awayAgain(handle) : await handle();
   };
   // A long route's work outlives the request it was asked by: it is never aborted with it.
+  asked.admit();
   if (route.long === true && asked.later !== null) return asked.later(run);
   if (asked.late === null) return await run(asked.signal);
   // A page's request still running after `server.answerLateSeconds` is answered with an id and goes on: the relay's proxy would cut it at
@@ -363,6 +380,11 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
   }
 }
 
+/** Only shutdown-specific error types and the actual closed database's errors are expected. */
+export function closedByStop(error: unknown, closedDatabase?: (error: unknown) => boolean): boolean {
+  return error instanceof HarnessClosed || error instanceof WritesClosed || error instanceof WorkersClosed || closedDatabase?.(error) === true;
+}
+
 export function startServer(parts: ServerParts): RunningServer {
   const { config, auth, log } = parts;
   const refused = new RefusedSignIns({ log, seconds: config.auth.refusedSignInSeconds });
@@ -370,21 +392,40 @@ export function startServer(parts: ServerParts): RunningServer {
   // Made at each start and kept nowhere: a cursor is good for the server that gave it.
   const cursorKey = randomBytes(32);
   let listening = config.port;
+  let stopped = false;
+  const stopping = () => stopped || parts.stopping?.() === true;
+  const pending = new Set<Promise<unknown>>();
+  let presses = 0;
+  const track = <T>(work: Promise<T>, request: Request): Promise<T> => {
+    const press = request.method !== "GET" && request.method !== "HEAD" && request.method !== "OPTIONS";
+    pending.add(work);
+    if (press) presses++;
+    const end = (): void => {
+      pending.delete(work);
+      if (press) presses--;
+    };
+    void work.then(end, end);
+    return work;
+  };
   const limits = [config.server.bodyBytes, config.server.providerBodyBytes, ...[...table.values()].flatMap((byMethod) => [...byMethod.values()].map((p) => p.route.maxBody ?? 0))];
 
   /** A throw from a route's code as the answer it gives: a refusal, a joined turn, or a failure, logged. */
   const failure = (error: unknown, path: string, at: string, area: string): Response => {
     if (error instanceof RouteError) return refusal(path, error.status, error.message, undefined, error.fields);
     if (error instanceof AuthRefused) return refusal(path, error.status, error.message);
+    if (stopping() && closedByStop(error, parts.closedDatabase)) {
+      log.info(`${at} was still being answered when RPE stopped`, { area, error: error instanceof Error ? error.message : String(error) });
+      return refusal(path, 503, "RPE is stopping in order: try again once it has started again.");
+    }
     if (error instanceof HarnessClosed) return refusal(path, 503, "RPE is stopping in order: try again once it has started again.");
     // A turn joined to another is a fact about the turn: the one answer for it, whichever route and whichever area's code threw it, logging no failure.
     const joined = joinedOf(error);
     if (joined !== null) return Response.json({ joined } satisfies JoinedAnswer, { status: JOINED_STATUS, headers: { "cache-control": "no-store" } });
-    log.error(`${at} failed`, { area, error: error instanceof Error ? error.message : String(error) });
+    log.error(stopping() ? `${at} failed while RPE stopped` : `${at} failed`, { area, error: error instanceof Error ? error.message : String(error) });
     return refusal(path, 500, "RPE could not answer this request; its log says why.");
   };
 
-  const answer = async (on: Listener, request: Request, server: Server<LiveSocketData> | null, byMethod: Map<Method, Placed> | null, params: Record<string, string>): Promise<Response | undefined> => {
+  const respond = async (on: Listener, request: Request, server: Server<LiveSocketData> | null, byMethod: Map<Method, Placed> | null, params: Record<string, string>): Promise<Response | undefined> => {
     const url = new URL(request.url);
     const path = url.pathname;
     // On the command socket the socket is the credential, and no browser reaches it: no Host, no Origin, no CORS.
@@ -411,6 +452,12 @@ export function startServer(parts: ServerParts): RunningServer {
     const placed = byMethod.get((request.method === "HEAD" ? "GET" : request.method) as Method);
     if (placed === undefined) return withCors(refusal(path, 405, `${path} takes ${methods.join(", ")}.`, { allow: methods.join(", ") }), origin);
     const route = placed.route;
+    const blocked = () => (stopping() && !(route.method === "GET" && route.path === "/api/v1/status")) || (route.method !== "GET" && parts.restarting?.());
+    const words = parts.stoppingWords ?? "RPE is stopping in order: try again once it has started again.";
+    if (blocked()) return withCors(refusal(path, 503, words), origin);
+    const admit = (): void => {
+      if (blocked()) throw new RouteError(503, words);
+    };
     // Every call is the user's this RPE belongs to: it opens for no one before the install names him. On the owner's socket a page
     // route is the owner's own call: only his account can open it.
     const user = auth.owner;
@@ -420,6 +467,7 @@ export function startServer(parts: ServerParts): RunningServer {
       if (route.access === "page" && on === "tcp") refused.refused(addressOf(server, request), "token");
       return withCors(refusal(path, 401, ACCESS_WORDS[route.access as "page" | "provider" | "extension"]), origin);
     }
+    if (route.method !== "GET") parts.admitted?.();
     // Every request's body is held to its route's limit, whatever its method. Bun hands no route the body of a
     // GET or a HEAD, and no route takes one, so what such a request's headers say of a body refuses it.
     let bytes: Uint8Array<ArrayBuffer> | null = null;
@@ -442,17 +490,21 @@ export function startServer(parts: ServerParts): RunningServer {
     };
     const rest = route.path.endsWith("/*") ? restOf(route.path, path) : null;
     try {
+      admit();
       // The chat a route names is waited for while RPE prepares it (after a start or an update), and taken on where the route keeps or
       // changes something of it: a chat Lumiverse does not have is refused in words. A route that only reads it answers a chat RPE does
       // not hold as an untouched chat reads, and makes nothing. A declared route does both inside its work, so a page's request answered
       // later by id (`late`) covers the wait too.
       const before = async (): Promise<void> => {
+        admit();
         if (typeof params.chat !== "string") return;
         if (parts.chatReady !== undefined) await parts.chatReady(user, params.chat);
+        admit();
         if (parts.chatNamed !== undefined && takesChat(route)) await parts.chatNamed(user, params.chat);
       };
       if ("raw" in route) {
         await before();
+        admit();
         const given = bytes === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: bytes, signal: request.signal });
         // A socket keeps what auth answered, its credential's hash and end, and never the credential's text.
         const openLiveSocket = (headers?: Record<string, string>): boolean => server?.upgrade(request, { data: { follows: new Map(), auth: call, ends: undefined, catchUp: undefined, counted: false }, ...(headers === undefined ? {} : { headers }) }) ?? false;
@@ -467,10 +519,10 @@ export function startServer(parts: ServerParts): RunningServer {
         const now = parts.chatPreparing?.(user, chat) ?? null;
         return now === null ? null : { chat, ...now };
       };
-      const start = (work: Promise<Response>): Response => parts.answers.start(work.catch((error: unknown) => failure(error, path, at, placed.area)), waiting);
+      const start = (work: Promise<Response>): Response => parts.answers.start(track(work, request).catch((error: unknown) => failure(error, path, at, placed.area)), waiting);
       const later = on === "tcp" ? (work: (signal: AbortSignal) => Promise<Response>): Response => start(work(new AbortController().signal)) : null;
       const late = on === "tcp" && route.access === "page" ? { ms: config.server.answerLateSeconds * 1000, preparing: () => (waiting?.() ?? null) !== null, start } : null;
-      const asked: Asked = { path, params: rest === null ? params : { ...params, "*": rest.decoded ?? "" }, search: url.searchParams, user, auth: call, bytes, signal: request.signal, json: json(true), later, late, before };
+      const asked: Asked = { path, params: rest === null ? params : { ...params, "*": rest.decoded ?? "" }, search: url.searchParams, user, auth: call, bytes, signal: request.signal, json: json(true), later, late, before, admit, deadline: parts.deadline };
       return withCors(await answerDeclared(route, asked, cursorKey), origin);
     } catch (error) {
       // A Lumiverse sign-in that RPE or Lumiverse refused is told in the log, by the address it came from and never its password.
@@ -478,6 +530,8 @@ export function startServer(parts: ServerParts): RunningServer {
       return withCors(failure(error, path, at, placed.area), origin);
     }
   };
+
+  const answer = (...args: Parameters<typeof respond>) => track(respond(...args), args[1]);
 
   // TCP serves every route but the command line's; the command socket serves the command line's and the pages', never the provider
   // endpoint or the extension's, which are Lumiverse's roads, each with its own key. Nothing on the socket can become a live
@@ -563,7 +617,12 @@ export function startServer(parts: ServerParts): RunningServer {
     url: `http://${shown}:${listening}`,
     loopback: `http://127.0.0.1:${listening}`,
     commandSocket: socket,
+    get presses() { return presses; },
+    async drained() {
+      while (pending.size > 0) await Promise.allSettled([...pending]);
+    },
     stop: async () => {
+      stopped = true;
       refused.flush();
       await Promise.all([server.stop(true), beside?.stop(true), command?.stop(true)]);
     },
