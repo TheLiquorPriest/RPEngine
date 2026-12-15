@@ -9,17 +9,22 @@ import { SESSION_DATABASE } from "../tree/session-database";
 import { requireEvidence, same } from "./evidence/scope";
 import type { RetentionIssuer, RetentionRoot, RetentionWriter } from "./retention";
 
-type Location = { chat: string; session?: string } | { chat: undefined; session: string };
+export type Location = { chat: string; session?: string } | { chat: undefined; session: string };
 type Memo = { op: string; index: number };
 type Page<T> = { items: readonly T[]; done: boolean };
-type Member = { session: string; job?: string };
+export type Membership =
+  | { kind: "catalog" }
+  | { kind: "talk"; opened: number }
+  | { kind: "session"; scene: string; openedBy: string }
+  | { kind: "job"; job: string; started: number; turn?: string };
+type Member = { session: string; origin: Membership };
 
 export interface PhysicalWriter {
   writer: RetentionWriter;
   file: RetentionRoot["file"];
   history: readonly string[];
   catalog: boolean;
-  job?: string;
+  origin: Membership;
   // Strictly increasing keys, from the same held writer. Include every
   // alias except the physical owner. No synthesized task ownership.
   aliases(after: string | undefined, rows: number, bytes: number, signal: AbortSignal): Promise<Page<Member>>;
@@ -28,7 +33,10 @@ export interface PhysicalWriter {
 
 export interface RetentionOwner {
   current(): { scope: HostUserScope; revision: string; stores: number } | undefined;
-  resolve(location: Location, signal: AbortSignal): Promise<PhysicalWriter | undefined>;
+  resolve(location: Location, signal: AbortSignal, file: RetentionRoot["file"]): Promise<PhysicalWriter | undefined>;
+  opened(): void;
+  refresh(): void;
+  refreshed(): void;
   close(): Promise<void>;
 }
 
@@ -105,6 +113,31 @@ async function* locations(app: App, user: string, size: number, bytes: number, s
   if (await directory(jobs)) yield* sessions(jobs, undefined);
 }
 
+// A catalog is a separately authenticated aggregate, never a renamed
+// thread. Jobs have an indexed id, not an index on their serialized session.
+export function placedMember(app: App, user: string, chat: string | undefined, { session, origin }: Member, catalog: boolean) {
+  const { db } = app;
+  const { readBytes } = app.config.workers;
+  if (chat !== undefined && !db.query("SELECT 1 FROM chat WHERE user=? AND id=? AND deleted IS NULL").get(user, chat)) return false;
+  const talk = db.query("SELECT 1 FROM talk WHERE user=? AND id=?").get(user, session);
+  const scene = db.query("SELECT 1 FROM session WHERE user=? AND id=?").get(user, session);
+  if (catalog) return origin.kind === "catalog" && !talk && !scene;
+  if (origin.kind === "talk") return !scene && Number.isSafeInteger(origin.opened) &&
+    !!db.query("SELECT 1 FROM talk WHERE user=? AND id=? AND chat IS ? AND opened=?")
+      .get(user, session, chat ?? null, origin.opened);
+  if (origin.kind === "session") return !talk && chat !== undefined && !!origin.scene && !!origin.openedBy &&
+    !!db.query("SELECT 1 FROM session WHERE user=? AND id=? AND chat=? AND scene=? AND opened_by=?")
+      .get(user, session, chat, origin.scene, origin.openedBy);
+  if (origin.kind !== "job" || !origin.job || !Number.isSafeInteger(origin.started) || talk || scene) return false;
+  return !!db.query(`SELECT 1 FROM job WHERE user=? AND id=? AND chat=? AND started=? AND turn IS ?
+    AND CASE WHEN octet_length(value)<=? THEN CASE WHEN json_valid(value) THEN
+      json_extract(value,'$.id')=id AND json_extract(value,'$.scope.user')=user
+      AND json_extract(value,'$.started')=started AND json_extract(value,'$.scope.turn') IS turn
+      AND json_type(value,'$.scope.session')='text' AND json_extract(value,'$.scope.chat') IS ?
+      AND json_extract(value,'$.scope.session')=? END END`)
+    .get(user, origin.job, chat ?? "", origin.started, origin.turn ?? null, readBytes, chat ?? null, session);
+}
+
 export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssuer {
   const { db, config, auth } = app;
   const { readBytes } = config.workers;
@@ -122,24 +155,10 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
     }
     lost = true;
   };
-  // A catalog is a separately authenticated aggregate, never a renamed
-  // thread. Jobs have an indexed id, not an index on their serialized session.
-  function member(user: string, chat: string | undefined, { session, job }: Member, catalog: boolean) {
-    const talk = db.query("SELECT 1 FROM talk WHERE user=? AND id=?").get(user, session);
-    const scene = db.query("SELECT 1 FROM session WHERE user=? AND id=?").get(user, session);
-    if (catalog) return job === undefined && !talk && !scene;
-    if (job === undefined) {
-      if (!!talk === !!scene) return false;
-      const table = talk ? "talk" : "session";
-      return !!db.query(`SELECT 1 FROM ${table} WHERE user=? AND id=? AND chat IS ?`).get(user, session, chat ?? null);
-    }
-    return !!job && !talk && !scene && !!db.query(`SELECT 1 FROM job WHERE user=? AND id=? AND chat=?
-      AND CASE WHEN octet_length(value)<=? THEN CASE WHEN json_valid(value) THEN
-        json_extract(value,'$.id')=id AND json_extract(value,'$.scope.user')=user
-        AND json_extract(value,'$.scope.chat') IS ? AND json_extract(value,'$.scope.session')=? END END`)
-      .get(user, job, chat ?? "", readBytes, chat ?? null, session);
-  }
   return {
+    opened: () => owner.opened(),
+    refresh: () => owner.refresh(),
+    refreshed: () => owner.refreshed(),
     current() {
       const held = current();
       if (held) return { scope: held.scope, revision: JSON.stringify([held.revision, held.stores]), state: "ready" };
@@ -155,7 +174,7 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
       let count = 0, left = bytes;
       for await (const { location, file } of locations(app, scope.user, rows, bytes, signal)) {
         check();
-        const proof = await owner.resolve({ ...location }, signal);
+        const proof = await owner.resolve({ ...location }, signal, { ...file });
         const first = structuredClone(proof?.writer.current());
         const { chat, session } = location;
         requireEvidence(proof && first && Object.hasOwn(first, "chat") && first.user === scope.user && first.chat === chat &&
@@ -171,11 +190,11 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
         const membership = new Map<string, Member>();
         const add = (item: Member, catalog: boolean) => {
           requireEvidence(part(item.session) && !membership.has(item.session) &&
-            (left -= Buffer.byteLength(item.session) + Buffer.byteLength(item.job ?? "") + 32) >= 0 &&
-            member(scope.user, chat, item, catalog), "unavailable");
-          membership.set(item.session, { session: item.session, job: item.job });
+            (left -= Buffer.byteLength(item.session) + Buffer.byteLength(JSON.stringify(item.origin)) + 32) >= 0 &&
+            placedMember(app, scope.user, chat, item, catalog), "unavailable");
+          membership.set(item.session, { session: item.session, origin: structuredClone(item.origin) });
         };
-        add({ session: first.session, job: proof.job }, proof.catalog);
+        add({ session: first.session, origin: proof.origin }, proof.catalog);
         let after: string | undefined;
         for (;;) {
           check();
@@ -208,7 +227,7 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
           aliases: [...membership.keys()].slice(1), earlier, catalog: proof.catalog,
           member(session) {
             const item = membership.get(session);
-            if (item && member(scope.user, chat, item, proof.catalog && session === first.session)) return true;
+            if (item && placedMember(app, scope.user, chat, item, proof.catalog && session === first.session)) return true;
             lost = true;
             return false;
           } };
