@@ -136,13 +136,13 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     const { event, delivery } = publication;
     if (delivery) {
       requireWork(!assignment && nonblank(deliveryStore) && event.sourceStore === deliveryStore &&
-        delivery.recipient === recipient && event.kind === "delivery" && event.audience.length === 1);
+        delivery.recipient === recipient && event.kind === "delivery" && event.audience.length === 1 &&
+        facts.agent && facts.agent.id === recipient && actor === recipient);
       binding.store = deliveryStore;
-    }
+    } else requireWork(event.audience.includes(scope.principal));
     requireWork(same(event.work, facts.origin) && event.id === use.target.id && event.rev === use.target.rev &&
       event.sourceStore === binding.store && event.generation === scope.generation && same(scope.path, event.scope) &&
-      event.audience.includes(scope.principal) && event.audience.includes(recipient) &&
-      digest(event) === use.target.digest && use.target.digest === facts.eventDigest);
+      event.audience.includes(recipient) && digest(event) === use.target.digest && use.target.digest === facts.eventDigest);
   } else {
     requireWork(!publication && (!assignment || !permit && !page));
     if (permit) requireWork(sameScope(permit.binding.scope, scope) && same(permit.binding, binding) &&
@@ -196,14 +196,27 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   const verified = (ref: Ref) => fits(ref, limits.inputBytes) && ref.space === scope.path.space &&
     [ref.kind, ref.id, ref.rev, ref.digest].every(nonblank) &&
     evidence.compare({ ...facts.basis, sources: [ref] }).status === "current";
-  const observe = (event: WorkEvent) => source.observation(producer, event.sourceStore, event.seq, event.id);
+  // Coverage belongs to the runner, even though the enclosing seat belongs
+  // to the principal. A reader label alone cannot stand in for its grant.
+  const coverageMember = () => {
+    if (!facts.agent || actor !== recipient || facts.agent.id !== recipient) return false;
+    const current = source.member(producer, recipient);
+    return !!current && fits(current, limits.inputBytes) && current.recipient === recipient &&
+      current.generation === scope.generation && same(current.agent, facts.agent) &&
+      same(current.grant, scope.grant) && verified(current.grant);
+  };
+  const observe = (event: WorkEvent) => {
+    if (event.sourceStore !== deliveryStore || !same(event.work, origin) || !coverageMember()) return;
+    const packet = source.observation(producer, event.sourceStore, event.seq, event.id);
+    if (packet && fits(packet, limits.inputBytes) && same(packet.event, event)) return packet;
+  };
   const host: WorkHost = {
     db: app.db, writes: app.writes, cursorKey: key, lost: signal,
     get harness() { return source.harness(); },
     settings: source.limits.bind(source),
     current(db, action) {
       if (db !== app.db || !owned(queue)) return null;
-      if (use.kind === "evidence") return action === "record" ? binding : null;
+      if (use.kind === "evidence" && !publication?.delivery) return action === "record" ? binding : null;
       if (facts.agent?.parent || phase?.input) {
         const work = facts.origin;
         if ("root" in work || !work.piece) return null;
@@ -213,6 +226,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
           attempt.attempt !== work.attempt || attempt.submission !== producer.submission ||
           attempt.generation !== scope.generation) return null;
       }
+      if (use.kind === "evidence") return action === "record" && coverageMember() ? binding : null;
       return action === use.action || action === "recipient" || action === "basis" ? binding : null;
     },
     evidence(projection) {
@@ -220,8 +234,17 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
       // the lane's complete writer policy and its synchronous intake callback.
       return new EvidenceService({
         ...evidence.host,
-        producer: (db, event) => use.kind === "evidence" && !!publication &&
-          same(event, publication.event) && projection.producer(db, event),
+        producer(db, event) {
+          if (use.kind !== "evidence" || !publication || !same(event, publication.event)) return false;
+          // EvidencePort.publish may already have acknowledged the inbox.
+          // Its ack alone cannot certify a work link or a retained stage.
+          if (publication.delivery && db.query("SELECT 1 FROM event_inbox WHERE user=? AND owner=? AND store=? AND id=?")
+            .get(scope.user, evidence.owner, binding.store, event.id)) {
+            const prior = retained(db, evidence, binding, event.id, limits, observe);
+            requireWork(prior && same(prior, publication), "conflict");
+          }
+          return projection.producer(db, event);
+        },
         intake(db, event) {
           requireWork(evidence.host.intake(db, event) === undefined);
           return projection.intake(db, event);
@@ -230,7 +253,10 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     },
     producer(db, id) {
       if (db !== app.db || !owned(queue) || !fits(id, limits.inputBytes)) return null;
-      if (publication) return publication.event.id === id ? publication : null;
+      if (publication) {
+        if (publication.event.id !== id || publication.delivery && !same(observe(publication.event), publication)) return null;
+        return publication;
+      }
       return retained(db, evidence, binding, id, limits, observe);
     },
     changed: source.changed.bind(source),
@@ -302,7 +328,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     },
   };
   const lookup: DependencyWork["producer"] = (db, clock, position, event) => {
-    if (db !== app.db || !owned(queue) || use.kind !== "work" || use.action !== "read" ||
+    if (use.kind !== "work" || use.action !== "read" || !host.current(db, "read") ||
       !fits(event, limits.inputBytes) || event.sourceStore !== clock || event.seq !== position ||
       (event.kind === "delivery" ? clock !== deliveryStore || !same(event.work, origin) : clock !== store)) return null;
     const row = retained(db, evidence, { ...binding, store: clock }, event.id, limits, observe);
@@ -330,7 +356,7 @@ function retained(db: Database, evidence: EvidenceService, binding: WorkBinding,
     !same(event.scope, scope.path) || !event.audience.includes(reader)) return null;
   if (event.kind !== "delivery") return { event, delivery: null };
   const packet = observation(event);
-  if (!packet?.delivery || !fits(packet, bytes) || !same(packet.event, event) || event.audience.length !== 1) return null;
+  if (!packet?.delivery || !fits(packet, bytes) || event.audience.length !== 1) return null;
   const { delivery } = packet;
   const mark = delivery.acknowledgedSeq ?? delivery.responseSeq ?? delivery.sentSeq ?? delivery.visibleSeq
     ?? delivery.placedSeq ?? delivery.offeredSeq;
