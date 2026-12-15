@@ -182,6 +182,18 @@ describe("RPE's own copy takes a new build", () => {
     expect(actions).toEqual([]);
   });
 
+  test("incompatible next runtime timing refuses the managed replacement before its first change", async () => {
+    const { config, actions, old, service, swap, p } = await managed();
+    const settings = dataPaths(data).globalConfig;
+    await writeFile(settings, (await readFile(settings, "utf8")) + "commandLine:\n  startMs: " + config.service.heartbeatMs + "\n");
+    await expect(swap()).rejects.toThrow("commandLine.startMs");
+    expect(actions).toEqual([]);
+    expect(await readFile(service.file, "utf8")).toBe(old);
+    expect(await current()).toContain("old1");
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+    expect(transition(data)).toBeNull();
+  });
+
   test("a failed effective reload restores the previous unit, source, current, earlier fallback and marker", async () => {
     const { service, old, actions, p, swap, overrides } = await managed();
     await expect(swap(async () => {
@@ -582,7 +594,7 @@ describe("RPE's own copy takes a new build", () => {
     }
   });
 
-  for (const mode of ["installer", "Update"] as const) test(mode + " verifies serve through its socket, gate and main-loop pulse", async () => {
+  for (const mode of ["installer", "migration", "Update"] as const) test(mode + " verifies serve through its socket, gate and main-loop pulse", async () => {
     const m = await replacement();
     const c = await enrolled(m);
     const { fields, config, p, hash, swap, prestart, processOf } = m;
@@ -650,7 +662,19 @@ describe("RPE's own copy takes a new build", () => {
           return observed;
         };
         try {
-          await exclusive(data, "update", () => install({ ...request, config }, d));
+          if (mode === "migration") {
+            const cutover = { owner: "fixture", marks: [] };
+            await exclusive(data, "migration", () => install({ ...request, config, cutover }, d, async lifecycle => {
+              await lifecycle.stop();
+              await lifecycle.start(config);
+              await lifecycle.commit(async () => {
+                expect(transition(data)?.cutover?.candidate).toMatchObject({ invocation, pid: process.pid });
+                await expect(acquire(data, "backup")).rejects.toThrow();
+              });
+              expect(transition(data)).toBeNull();
+              return true;
+            }));
+          } else await exclusive(data, "update", () => install({ ...request, config }, d));
           expect(last).toBeGreaterThanOrEqual(2);
           expect(await running!).toBe(0);
         } finally {

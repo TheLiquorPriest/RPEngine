@@ -54,6 +54,14 @@ export function oneUser(paths: DataPaths, config: AppConfig): (user: string) => 
  * Lumiverse's rows name.
  */
 export async function signInTo(url: string, username: string, more: Record<string, string | string[]>, ctx: WriterContext, guard: (user: string) => void): Promise<LumiverseSession> {
+  const pending = await provisionalSignIn(url, username, more, ctx, guard);
+  await pending.save();
+  return pending.session;
+}
+
+// Discovery needs a session, but no local credentials or location may be
+// published until the selected installations have passed their checks.
+export async function provisionalSignIn(url: string, username: string, more: Record<string, string | string[]>, ctx: WriterContext, guard: (user: string) => void) {
   const { config, io } = ctx;
   const password = await io.secret(`The Lumiverse password of ${username} (it is not shown, and not kept): `);
   if (password === null) throw new Error("Signing in needs the password.");
@@ -63,9 +71,11 @@ export async function signInTo(url: string, username: string, more: Record<strin
     taken.signIn = next;
   });
   const signedIn = await session.signIn(username, password);
-  await withWriter(ctx, (ops) => ops.saveLumiverse({ ...(taken.signIn === undefined ? {} : { signIn: taken.signIn }), set: { url, user: signedIn.user, ...more } }));
-  io.out(`Signed in to Lumiverse at ${url} as ${signedIn.username}. This RPE belongs to that Lumiverse user (${signedIn.user}).`);
-  return session;
+  return { session, user: signedIn.user, async save() {
+    guard(signedIn.user);
+    await withWriter(ctx, (ops) => ops.saveLumiverse({ ...(taken.signIn === undefined ? {} : { signIn: taken.signIn }), set: { url, user: signedIn.user, ...more } }));
+    io.out(`Signed in to Lumiverse at ${url} as ${signedIn.username}. This RPE belongs to that Lumiverse user (${signedIn.user}).`);
+  } };
 }
 
 /** The username of the sign-in kept for this RPE's Lumiverse at `url`, which `rpe up` takes as the one asked for when none is given; null where none is kept. */

@@ -14,7 +14,7 @@ import type { CliIO } from "../cli";
 import { lineLog } from "../app";
 import { target } from "../recovery/runtime";
 import { updateSettingsOf } from "./update-settings";
-import { loadConfig, type AppConfig, type DataPaths } from "../config";
+import { settingsLimits, loadConfig, type AppConfig, type DataPaths } from "../config";
 import { COMMAND_PATHS } from "../command-routes";
 import { accountProgram, accountSystemctl, lingering, type RpeService, rpeUnitText } from "../up";
 import type { UpdateSettings } from "../update";
@@ -122,11 +122,23 @@ export interface ServiceInstall {
   memory?: { before: string; next: string };
 }
 
+// Both the managed runtime and its independent observer must see an
+// advancing pulse before the startup deadline. Neither dispatch nor the
+// first successful local request can stand in for the second pulse.
+export function managedTiming(config: Pick<AppConfig, "service" | "commandLine">) {
+  const { startMs, askEveryMs } = config.commandLine;
+  const { heartbeatMs } = config.service;
+  if (![heartbeatMs, startMs, askEveryMs].every(n => Number.isSafeInteger(n) && n > 0) ||
+      startMs <= Math.ceil(heartbeatMs / askEveryMs) * askEveryMs)
+    throw new Error("commandLine.startMs must allow a second service heartbeat and readiness check.");
+}
+
 /**
  * The unit's text for the install: RPE's installed copy under the unit's `service.memory`, restart wait
  * and start limit.
  */
 export function unitFor(i: Pick<ServiceInstall, "config" | "bun" | "service" | "update"> & { data: string }): string {
+  managedTiming(i.config);
   const timeout = i.config.service.managerStopMs / 1000;
   requireFact(Number.isSafeInteger(timeout) && timeout * 1000 > i.config.service.stopWaitMs);
   requireFact(Number.isSafeInteger(i.update.startTries) && i.update.startTries > 0 && i.update.startTries < 0xffffffff &&
@@ -139,10 +151,12 @@ export function unitFor(i: Pick<ServiceInstall, "config" | "bun" | "service" | "
 // Refuse an ambiguous installation before sign-in, changing account
 // settings or enabling lingering. Install repeats the checks under lock.
 export async function preflightService(io: CliIO, host: Host, paths: DataPaths, config: AppConfig, service: RpeService,
-  existing: RpeService | null, appFile: string | undefined, version: string, bun: string) {
+  existing: RpeService | null, appFile: string | undefined, version: string, bun: string, allowRepair = false) {
   const data = resolve(paths.root);
   const uid = process.getuid?.();
   requireFact(uid && uid === host.uid && appFile && (!existing || existing.file === service.file));
+  managedTiming(config);
+  managedTiming(await settingsLimits(paths));
   safePath(bun, uid);
   safePath(nearestExisting(dirname(service.file)), uid, true);
   const p = appCopyPlaces(data);
@@ -152,7 +166,10 @@ export async function preflightService(io: CliIO, host: Host, paths: DataPaths, 
   const recorded = await recordedSource(data);
   requireFact(!fragment(p.source) || recorded && (recorded === source || isInstalledCopy(source, data)));
   const d = host.driver ?? driver(accountSystemctl(io.env, uid, config.service.managerStopMs + config.commandLine.waitMs));
-  if (pendingOperation(data)) return repairInstallation(data, d, service, bun, config);
+  if (pendingOperation(data)) {
+    if (allowRepair) return repairInstallation(data, d, service, bun, config);
+    return;
+  }
   requireFact(!fragment(p.swapped));
   if (!existing) return vacant(d.ctl, service);
   const previous = fragment(service.file);
@@ -167,9 +184,12 @@ export async function preflightService(io: CliIO, host: Host, paths: DataPaths, 
 }
 
 export function verifySettings(paths: DataPaths, io: CliIO, bun: string, service: RpeService, text: string, keep: number, memory?: ServiceInstall["memory"]) {
-  return async (expected: AppConfig, commit = false) => {
+  return async (expected: AppConfig, commit = false, published = false) => {
     const read = await loadConfig(paths, io.env);
-    requireFact(!memory || read.service.memory === memory.before);
+    managedTiming(await settingsLimits(paths));
+    requireFact(read.commandLine.startMs === expected.commandLine.startMs && read.commandLine.askEveryMs === expected.commandLine.askEveryMs &&
+      read.service.heartbeatMs === expected.service.heartbeatMs);
+    requireFact(!memory || read.service.memory === (published ? memory.next : memory.before));
     const config = memory ? { ...read, service: { ...read.service, memory: memory.next } } : read;
     const update = await updateSettingsOf(paths, lineLog(io.err, io.now));
     requireFact(update.keepCopies === keep && target(config) === target(expected) &&

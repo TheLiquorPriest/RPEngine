@@ -1,5 +1,6 @@
 // §4.6 and §15.3. Install, migration and Update share one transition under
 // the caller's operation lock. Only a verified boot may retire its journal.
+import type { Cutover } from "../../migrate/cutover";
 import { lstatSync, renameSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
@@ -12,7 +13,7 @@ import { runningProcess, sampleRuntime } from "./manager";
 import { activeOwner, exclusive, returning as returnPath, type Handoff } from "./operation";
 import { control, newId, pulseFile, target, type Pulse } from "./runtime";
 import { field, fragment, generated, inspect, micros, quiet, requireFact, safePath, unchanged, vacant, verifyRuntime, type Loaded } from "./unit";
-import { applyUnit, commitReturn, finish, prepare, restore, returning, swapTrees, testing, transition, verifyRestored, type Transition } from "./unit-transition";
+import { applyUnit, checkpoint, commitReturn, finish, prepare, restore, returning, swapTrees, testing, transition, verifyRestored, type Transition } from "./unit-transition";
 
 export interface Driver {
   ctl: Systemctl;
@@ -43,7 +44,8 @@ export interface Install {
   keep: number;
   now: number;
   memory?: Transition["memory"];
-  verifySettings?: (config: AppConfig, commit?: boolean) => Promise<void>;
+  cutover?: Cutover;
+  verifySettings?: (config: AppConfig, commit?: boolean, published?: boolean) => Promise<void>;
 }
 
 function owner() {
@@ -106,7 +108,7 @@ async function healthy(d: Driver, data: string, t: Boot, config: AppConfig, roll
         quiet(get);
         const proc = await d.process(get, owner(), [t.bun, copiedFile(data), "serve", "--data", data]);
         requireFact(proc.pid === s.pid && proc.invocation === s.invocation && get("ActiveState") === "active" && get("SubState") === "running" && performance.now() < end);
-        return;
+        return { ...proc, boot: s.ready!.boot };
       }
       last = s;
     } else last = undefined;
@@ -115,7 +117,7 @@ async function healthy(d: Driver, data: string, t: Boot, config: AppConfig, roll
   throw new Error("No verified return from the managed service.");
 }
 
-async function stopCandidate(d: Driver, data: string, t: Transition) {
+async function stopCandidate(d: Driver, data: string, t: Transition, retire = true) {
   const { service, text, bun } = t;
   if (!t.written && !t.previous) return;
   unchanged(service.file, t.written ?? t.previous);
@@ -126,14 +128,18 @@ async function stopCandidate(d: Driver, data: string, t: Transition) {
   requireFact(["", "0"].includes(get("Job")));
   const restarting = get("ActiveState") === "activating" && get("SubState") === "auto-restart" && get("MainPID") === "0";
   if (get("ActiveState") === "active" || restarting) {
-    if (!restarting) await d.process(get, owner(), [bun, copiedFile(data), "serve", "--data", data]);
+    if (!restarting) {
+      const proc = await d.process(get, owner(), [bun, copiedFile(data), "serve", "--data", data]);
+      const expected = t.cutover?.candidate;
+      if (expected) requireFact(proc.pid === expected.pid && proc.invocation === expected.invocation);
+    }
     unchanged(service.file, t.written ?? t.previous);
-    await mustRun(d.ctl, ["stop", service.unit]);
+    await d.ctl(["stop", service.unit]).catch(() => {});
     stopped(await verifyRuntime(d.ctl, service, text, data, bun, enabled));
   } else stopped(get);
-  if (!t.previous && enabled) {
+  if (retire && !t.previous && enabled) {
     unchanged(service.file, t.written!);
-    await mustRun(d.ctl, ["disable", service.unit]);
+    await d.ctl(["disable", service.unit]).catch(() => {});
     stopped(await verifyRuntime(d.ctl, service, text, data, bun, false));
   }
 }
@@ -179,10 +185,28 @@ async function unwind(d: Driver, data: string, t: Transition, config: AppConfig)
 // The migration takes its own data and connection undo steps between these
 // lifecycle calls. It never writes a unit itself.
 export interface Lifecycle {
+  checkpoint(cutover: Cutover): void;
+  retain(): void;
+  committed(): boolean;
+  commit(check: () => Promise<void>, beforePublish?: () => void): Promise<void>;
   stop(): Promise<void>;
   start(config: AppConfig): Promise<void>;
   stopNew(): Promise<void>;
   undo(): Promise<void>;
+}
+
+// Only the explicit migration command may compensate a pending switch.
+// It must verify and prepare the earlier runtime before stopping this one.
+export async function repairMigration(d: Driver, data: string, t: Transition, compensate: (stop: () => Promise<void>) => Promise<AppConfig>) {
+  requireFact(t.kind === "migration" && JSON.stringify(transition(data)) === JSON.stringify(t));
+  if (t.phase === "confirmed") return commitReturn(data, t);
+  const before = await compensate(async () => {
+    if (t.phase === "testing") {
+      await stopCandidate(d, data, t, !t.cutover?.candidate);
+      t.phase = "restoring";
+    }
+  });
+  await unwind(d, data, t, before);
 }
 
 // An explicit installer may reconcile an abandoned reservation, even if
@@ -247,11 +271,11 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
   safePath(p.root, uid, true);
   const interrupted = transition(data);
   if (interrupted) {
-    requireFact(interrupted.service.file === service.file && interrupted.service.unit === service.unit && interrupted.bun === bun);
+    requireFact(interrupted.kind !== "migration" && interrupted.service.file === service.file && interrupted.service.unit === service.unit && interrupted.bun === bun);
     if (interrupted.phase === "testing" && (await inspect(d.ctl, service))("ActiveState") === "active") {
       // A dead installer may have left a working process. Do not interrupt
       // that process or silently replay an unfinished migration.
-      requireFact(interrupted.kind !== "migration" && interrupted.target === target(config) && interrupted.text === text);
+      requireFact(interrupted.target === target(config) && interrupted.text === text);
       await i.verifySettings?.(config);
       await healthy(d, data, interrupted, config);
       await commitReturn(data, interrupted);
@@ -316,7 +340,7 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
   unchanged(p.source, savedSource);
   await i.verifySettings?.(config);
   const t = await prepare(data, {
-    approval, memory: i.memory, kind: migrate ? "migration" : "install", service, bun, text, previous, original, candidate, replace, keep: i.keep,
+    cutover: i.cutover, approval, memory: i.memory, kind: migrate ? "migration" : "install", service, bun, text, previous, original, candidate, replace, keep: i.keep,
     running, invocation: old?.("InvocationID") ?? "", boot, limits: limits(old), wait: config.commandLine.waitMs,
     nextSource: source ? fragment(p.source)!.text : JSON.stringify({ file, recorded: i.now }, null, 2) + "\n",
   });
@@ -324,7 +348,39 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
   let done = false;
   let started: AppConfig | undefined;
   const steps: Lifecycle = {
+    checkpoint: cutover => checkpoint(data, t, cutover),
+    retain() { done = true; },
+    committed: () => done,
+    async commit(check, beforePublish) {
+      requireFact(started && !done);
+      const next = started;
+      await i.verifySettings?.(next, true);
+      try {
+        await commitReturn(data, t, async () => {
+          await check();
+          const expected = t.cutover?.candidate;
+          if (expected) {
+            const s = await d.sample(d.ctl, service, text, next, data, bun, uid);
+            requireFact(ready(s, next, candidate.build, true) && s.pid === expected.pid &&
+              s.invocation === expected.invocation && s.ready!.boot === expected.boot);
+            const get = await verifyRuntime(d.ctl, service, text, data, bun);
+            quiet(get);
+            const proc = await d.process(get, uid, [bun, copiedFile(data), "serve", "--data", data]);
+            requireFact(proc.pid === expected.pid && proc.invocation === expected.invocation);
+          }
+          await i.verifySettings?.(next, false, true);
+          beforePublish?.();
+        });
+        done = true;
+      } catch (error) {
+        // Once confirmed, cleanup can be retried but undo would destroy
+        // the committed responder. Resolve a lost journal-write reply.
+        if (t.phase === "confirmed" || transition(data)?.phase === "confirmed") done = true;
+        throw error;
+      }
+    },
     async stop() {
+      await i.verifySettings?.(config);
       if (!running) return;
       const until = Date.now() + Math.min(config.service.managerStopMs, Number(micros(old!("TimeoutStopUSec")) / 1000n));
       held = true;
@@ -356,17 +412,23 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
       stopBudget(loaded, nextConfig.service.stopWaitMs);
       requireFact(!approval || target(nextConfig) === target(config));
       await recordRecoverySwap(data, candidate.hash, text, approval);
-      Object.assign(t, await testing(data, limits(loaded), target(nextConfig)));
+      const cutover = t.cutover;
+      Object.assign(t, await testing(data, limits(loaded), target(nextConfig)), { cutover });
       await i.verifySettings?.(nextConfig);
       unchanged(service.file, t.written ?? previous);
       await mustRun(d.ctl, ["start", service.unit]);
-      await healthy(d, data, t, nextConfig);
+      const booted = await healthy(d, data, t, nextConfig);
+      if (t.cutover) {
+        t.cutover.candidate = booted;
+        checkpoint(data, t, t.cutover);
+      }
       await i.verifySettings?.(nextConfig);
       started = nextConfig;
     },
     async stopNew() {
       if (t.phase === "testing") {
-        await stopCandidate(d, data, t);
+        // Keep a verified candidate enabled until its predecessor answers.
+        await stopCandidate(d, data, t, !t.cutover?.candidate);
         t.phase = "restoring";
       }
     },
@@ -388,12 +450,10 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
       await steps.stop();
       await steps.start(config);
     }
-    requireFact(started);
-    await i.verifySettings?.(started, true);
-    await commitReturn(data, t);
-    done = true;
+    if (!done) await steps.commit(async () => {});
     return result;
   } catch (error) {
+    if (!done && (t.cutover?.stopping || t.cutover?.snapshot)) throw error;
     if (!done && transition(data)) {
       try { await steps.undo(); }
       catch (undo) { throw new AggregateError([error, undo], "Installation failed and rollback is incomplete.", { cause: error }); }
@@ -413,7 +473,9 @@ async function managedSettings(service: RpeService, text: string, data: string, 
   }
   const { updateSettingsOf } = await import("../commands/update-settings");
   const { lineLog } = await import("../app");
-  const { unitFor } = await import("../commands/up-service");
+  const { unitFor, managedTiming } = await import("../commands/up-service");
+  const { settingsLimits } = await import("../config");
+  managedTiming(await settingsLimits(paths));
   const update = await updateSettingsOf(paths, lineLog(() => {}));
   requireFact(text === unitFor({ config, bun, data, service, update }));
   return { config, update };

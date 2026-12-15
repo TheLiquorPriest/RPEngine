@@ -16,8 +16,8 @@
 // chat left off RPE's connections with the connection it was on), and names those chats, each with its
 // engine and the one step that puts it on RPE, in its closing lines.
 
-import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import type { Lifecycle } from "../app/recovery/unit-install";
+import type { Cutover } from "./cutover";
 import { join } from "node:path";
 import { loopbackModel, loopsBack, runtimeBase } from "./today/lumiah/link/contract";
 import { STATUS_PATH } from "../app/app";
@@ -25,7 +25,7 @@ import { dataPaths } from "../app/config";
 import { localUrl, type RpeService, type Systemctl } from "../app/up";
 import { isRecord } from "../shared/json";
 import { readText } from "./files";
-import { dropSwap, keepSwap, LIGHT_PERMISSIONS, NEW_BUILD_BRANCH, PREVIOUS_PERMISSIONS, previousBranch, stopAfterSwitch, type SwapRecord } from "./going-back";
+import { LIGHT_PERMISSIONS, NEW_BUILD_BRANCH, PREVIOUS_PERMISSIONS, previousBranch, stopAfterSwitch, type SwapRecord } from "./going-back";
 import { loopbackKeyHash } from "./inside";
 import { LumiverseDb } from "./lumiverse-db";
 import { earlierRuns, migrate, type MigrateOptions, type MigrateResult } from "./migrate";
@@ -44,9 +44,10 @@ export interface SwapIo {
   prior(runtime: SavedRuntime): Promise<{
     active: boolean;
     enabled: boolean;
+    verify(): Promise<void>;
+    retired(): Promise<void>;
     stop(): Promise<void>;
-    resume(): Promise<void>;
-    disable(): Promise<void>;
+    disable(dispatch: () => void): Promise<void>;
   }>;
   /** Calls `stop` with the signal's name whenever the process is told to stop (Ctrl-C, a closed terminal, a kill), in place of ending it; returns what lets go of that. */
   onStop(stop: (signal: string) => void): () => void;
@@ -102,16 +103,13 @@ export interface SwapPlan {
 export interface RpeStart {
   /** RPE's service: its unit and the unit's text. */
   service: RpeService;
-  lifecycle: {
-    stop(): Promise<void>;
-    start(): Promise<void>;
-    stopNew(): Promise<void>;
-    undo(): Promise<void>;
-  };
-  /** Whether that unit was there before this swap: it is then stopped while the run writes, the run being the data folder's one writer. */
-  installed: boolean;
-  /** Writes into RPE's own config and keys what RPE takes of today's; resolves to what puts them back as they were. */
-  takeOver(): Promise<() => Promise<void>>;
+  lifecycle: Omit<Lifecycle, "start"> & { start(): Promise<void> };
+  cutover: Cutover;
+  write<T>(work: () => Promise<T>): Promise<T>;
+  verify(): Promise<void>;
+  restore(stop: () => Promise<void>): Promise<void>;
+  /** Publishes the switch only after recording its undo information. */
+  takeOver(record: SwapRecord): Promise<void>;
   /** Whether RPE answers on today's connection in Lumiverse, under today's model name (`takeOver`), rather than on a connection of its own. */
   todays: boolean;
   /** How long RPE's service is given to answer once started, and each ask (RPE's config, `commandLine`). */
@@ -119,13 +117,7 @@ export interface RpeStart {
   waitMs: number;
   /** How often RPE is asked whether it answers yet, once its service is started (RPE's config, `commandLine.askEveryMs`); `ASK_EVERY_MS` where it gives none. */
   askEveryMs?: number;
-  /**
-   * Marks the connection `id` in Lumiverse as RPE's, or takes the mark off, changing nothing else of
-   * it; says whether it changed it. The swap marks each of `plan.connections` after today's service
-   * is stopped and before RPE's service starts, and takes off every mark it wrote where it puts back
-   * what it did. Needed where the plan holds connections.
-   */
-  mark?(id: string, on: boolean): Promise<boolean>;
+  mark(id: string): Promise<boolean>;
   /**
    * The light extension's registration with RPE: `build` is the build this swap is, which the
    * extension Lumiverse runs must be; `registered` gives the build the extension said at its last
@@ -181,8 +173,19 @@ async function underWay(config: SavedRuntime, io: SwapIo): Promise<UnderWay> {
     return error instanceof Error && error.name === "TimeoutError" ? "unknown" : null;
   }
   const body: unknown = await res.json().catch(() => null);
-  if (isRecord(body) && typeof body.turns === "number" && typeof body.requests === "number") return { turns: body.turns, requests: body.requests };
+  if (res.ok && isRecord(body) && body.ok === true && typeof body.turns === "number" &&
+      typeof body.requests === "number" && [body.turns, body.requests].every(n => Number.isSafeInteger(n) && n >= 0)) return { turns: body.turns, requests: body.requests };
   return (await answering(base, config.tuning.drainPollMs, io)) === "rpe" ? null : "unknown";
+}
+
+export async function verifyPriorHealth(config: SavedRuntime, io: SwapIo) {
+  const end = performance.now() + config.tuning.drainMs;
+  for (;;) {
+    const reply = await underWay(config, io);
+    if (reply && reply !== "unknown") return;
+    if (performance.now() >= end) throw new Error("The restored runtime did not answer its health check.");
+    await io.sleep(Math.min(config.tuning.drainPollMs, end - performance.now()));
+  }
 }
 
 const busy = (u: UnderWay): boolean => u === "unknown" || (u !== null && u.turns + u.requests > 0);
@@ -205,19 +208,22 @@ async function idle(identifier: string, name: string, config: SavedRuntime, io: 
 /** Waits for RPE to answer at `base` once its service is started, until the clock reaches `until`, or until `stopped` says the swap was told to stop; whether it answered. */
 async function cameUp(base: string, rpe: RpeStart, io: SwapIo, until: number, stopped: () => boolean): Promise<boolean> {
   for (;;) {
-    if ((await answering(base, rpe.waitMs, io)) === "rpe") return true;
     if (performance.now() >= until || stopped()) return false;
-    await io.sleep(rpe.askEveryMs ?? ASK_EVERY_MS);
+    const wait = Math.max(1, Math.ceil(Math.min(rpe.waitMs, until - performance.now())));
+    if ((await answering(base, wait, io)) === "rpe") return performance.now() < until;
+    if (performance.now() >= until || stopped()) return false;
+    await io.sleep(Math.min(rpe.askEveryMs ?? ASK_EVERY_MS, until - performance.now()));
   }
 }
 
 /** Waits for the light extension to register with RPE, until the clock reaches `until` or `stopped` says the swap was told to stop; the build it said, null where it did not. */
 async function registeredBuild(extension: NonNullable<RpeStart["extension"]>, rpe: RpeStart, io: SwapIo, until: number, stopped: () => boolean): Promise<string | null> {
   for (;;) {
-    const build = await extension.registered();
-    if (build !== null) return build;
     if (performance.now() >= until || stopped()) return null;
-    await io.sleep(rpe.askEveryMs ?? ASK_EVERY_MS);
+    const build = await extension.registered();
+    if (build !== null && performance.now() < until) return build;
+    if (performance.now() >= until || stopped()) return null;
+    await io.sleep(Math.min(rpe.askEveryMs ?? ASK_EVERY_MS, until - performance.now()));
   }
 }
 
@@ -368,8 +374,8 @@ export async function swapCheck(input: { sources: Sources; options: MigrateOptio
     const { name, config } = taken;
     const model = loopbackModel(sources.identifier);
     const base = runtimeBase(config.listen, config.port);
-    // The unit that keeps it running, as the run read it (`runtimeUnit`), where its file is there.
-    const unit = config.service !== null && existsSync(config.service.file) ? config.service.unit : null;
+    // A named unit with a missing fragment cannot be treated as unmanaged.
+    const unit = config.service?.unit ?? null;
     took = { name, config, unit, loopback: { at: { address: config.listen, port: config.port }, model, keyHash: loopbackKeyHash(registry), is: (c) => loopsBack(c, model, [base]) } };
   }
   const at = took?.loopback.at ?? input.rpe;
@@ -394,8 +400,7 @@ export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promis
   const { took } = plan;
   const prior = took?.unit ? await io.prior(took.config) : null;
   const { identifier } = plan.sources;
-  const mark = rpe.mark;
-  if (plan.connections.length > 0 && mark === undefined) throw new Error("the switch was given connections to take and no way to mark them as RPE's");
+  const { cutover, lifecycle } = rpe;
   if (took !== null) {
     if (!(await idle(identifier, took.name, took.config, io))) return null;
     if (took.unit === null && (await underWay(took.config, io)) !== null) {
@@ -404,8 +409,7 @@ export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promis
     }
   }
   const base = localUrl(plan.at.address, plan.at.port);
-  // What puts back each step done, in the order done; run in reverse on a failure.
-  const undo: { what: string; run: () => Promise<void> }[] = [];
+  const restored: string[] = [];
   let told: string | null = null;
   const letGo = io.onStop((signal) => {
     if (told !== null) return;
@@ -420,17 +424,21 @@ export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promis
   io.out(`${took === null ? "The switch starts now, and RPE answers" : `The previous runtime ${took.name} stops now, and RPE answers in its place`} once the migration has run again: do not interrupt the switch. Interrupted all the same, it puts back what it did before it ends.`);
   try {
     // Only a running service is stopped and resumed on failure.
-    undo.push({ what: "RPE's prior installation is restored", run: rpe.lifecycle.undo });
-    await rpe.lifecycle.stop();
+    await prior?.verify();
+    lifecycle.checkpoint(cutover);
+    restored.push("RPE's prior installation is restored");
+    await lifecycle.stop();
     going();
     if (prior?.active) {
-      undo.push({ what: `${took!.unit} runs again`, run: prior.resume });
+      cutover.stopping = true;
+      lifecycle.checkpoint(cutover);
+      restored.push(`${took!.unit} runs again`);
       await prior.stop();
       going();
     }
     let run: MigrateResult;
     try {
-      run = await migrate(plan.sources, plan.options);
+      run = await rpe.write(() => migrate(plan.sources, plan.options));
     } catch (error) {
       throw new Error(`the migration stopped: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -442,22 +450,13 @@ export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promis
     ran = run.report;
     // The cutover, recorded for going back: the identifier used, the connections taken, RPE's own earlier ones, and each chat left off RPE's connections with the one it was on.
     const record: SwapRecord = { at: run.report.at, identifier, lumiverse: plan.sources.lumiverse, taken: plan.connections.map((c) => c.id), earlier: [...(rpe.earlier ?? [])], chats: (run.report.offRpe ?? []).map((c) => ({ chat: c.chat, pinned: c.pinned })), keyTaken: took !== null && took.loopback.keyHash !== null };
-    const database = dataPaths(plan.options.data).database;
-    try {
-      onRpe(database, (db) => keepSwap(db, plan.sources.userId, record));
-      undo.push({ what: "the switch's record is taken out", run: async () => onRpe(database, (db) => dropSwap(db, plan.sources.userId, record.at)) });
-    } catch (error) {
-      io.out(`The switch's record could not be kept (${error instanceof Error ? error.message : String(error)}): going back will not name the chats moved onto RPE's connections since, nor RPE's own earlier connection.`);
-    }
-    const putBack = await rpe.takeOver();
-    undo.push({ what: "RPE's config is as it was", run: putBack });
-    // Each connection that reaches today's runtime is made RPE's own, before RPE answers it, in its own metadata and nothing else of it; a mark it did not write is not taken off again.
+    await rpe.takeOver(record);
+    restored.push("the switch's record is taken out", "RPE's config is as it was");
     for (const connection of plan.connections) {
       going();
-      if (mark !== undefined && (await mark(connection.id, true))) undo.push({ what: `the mark on "${connection.name}" (${connection.id}) is taken off`, run: async () => void (await mark(connection.id, false)) });
+      if (await rpe.mark(connection.id)) restored.push(`the mark on "${connection.name}" (${connection.id}) is taken off`);
     }
-    // Stopped again before the marks come off and the units stopped above start again: RPE's own, with its config put back, and today's.
-    undo.push({ what: `${rpe.service.unit} is stopped`, run: rpe.lifecycle.stopNew });
+    restored.push(`${rpe.service.unit} is stopped`);
     going();
     // RPE has `startMs` from here to answer and for the extension to register with it.
     const until = performance.now() + rpe.startMs;
@@ -472,24 +471,33 @@ export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promis
       if (runs === null) throw new Error(`the new build of the extension did not register with RPE within ${Math.round(rpe.startMs / 1000)} seconds of RPE's service starting, so RPE could not play`);
       if (runs !== rpe.extension.build) throw new Error(`the extension Lumiverse runs is build ${runs}, not this build (${rpe.extension.build}): Lumiverse loads the backend when the extension starts, and it started another`);
     }
-    if (prior?.enabled) await prior.disable();
+    going();
+    if (prior?.enabled) {
+      await prior.disable(() => {
+        going();
+        cutover.disabling = true;
+        lifecycle.checkpoint(cutover);
+      });
+    }
+    going();
+    await lifecycle.commit(async () => {
+      await rpe.verify();
+      await prior?.retired();
+    }, going);
   } catch (error) {
+    if (lifecycle.committed()) throw error;
     // Told to stop, the step under way may fail of the same signal, its systemctl being in the terminal's process group: the signal is why the swap ended.
     io.out(`The switch did not go through: ${told !== null ? `it was told to stop (${told})` : error instanceof Error ? error.message : String(error)}.`);
-    const putBack: string[] = [];
-    const failed: string[] = [];
-    for (const step of undo.reverse()) {
-      try {
-        await step.run();
-        putBack.push(step.what);
-      } catch (why) {
-        failed.push(`${step.what}: ${why instanceof Error ? why.message : String(why)}`);
-      }
+    try {
+      await rpe.restore(lifecycle.stopNew);
+      await lifecycle.undo();
+    } catch (why) {
+      lifecycle.retain();
+      io.out(`Rollback is incomplete. Check both services and retry this switch: ${why instanceof Error ? why.message : String(why)}.`);
+      return null;
     }
-    io.out(putBack.length > 0 ? `Put back as it was: ${putBack.join("; ")}.` : "Nothing was stopped.");
-    for (const line of failed) io.out(`Could not be put back, do it by hand: ${line}.`);
-    // Today's service runs again, and what the swap did to Lumiverse stays what the switch did: said, with the way back.
-    if (failed.length === 0) for (const line of stopAfterSwitch({ identifier, branch: plan.branch }, "Nothing of the previous build's was changed.")) io.out(line);
+    io.out(restored.length > 0 ? `Put back as it was: ${restored.reverse().join("; ")}.` : "Nothing was stopped.");
+    for (const line of stopAfterSwitch({ identifier, branch: plan.branch }, "Nothing of the previous build's was changed.")) io.out(line);
     return null;
   } finally {
     letGo();
@@ -498,16 +506,6 @@ export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promis
   if (took?.unit) io.out(`Stopped and switched off ${took.unit}, the previous build's service. Its unit, and the previous runtime's config and folders, stay as they were, for going back.`);
   if (ran !== null) for (const line of offRpeLines(plan, ran)) io.out(line);
   return ran;
-}
-
-/** Runs `use` on RPE's database at `file`, open for writing while the swap is its one writer. */
-function onRpe(file: string, use: (db: Database) => void): void {
-  const db = new Database(file);
-  try {
-    use(db);
-  } finally {
-    db.close();
-  }
 }
 
 /** An old engine in words, as he knows it. */
