@@ -2,6 +2,7 @@
 // books shaped as the lore lane reads them (`LoreBooks` in `src/lore/sources.ts`). The adapter may not
 // import lore, so the shape is matched here and the composition plugs one into the other.
 
+import { ReadRefused } from "../../app/workers/reads";
 import { isRecord } from "../../shared/json";
 import type { EntryWord, IndexFeed } from "./index-feed";
 import type { LvBook, LvChat, LvEntry, LvPersona } from "./rows";
@@ -20,6 +21,8 @@ export interface UserBooks {
   found?(user: string, books: readonly string[], words: readonly EntryWord[], limit: number): Promise<LvEntry[]>;
 }
 
+type AttachmentReads = Pick<LumiverseReads, "chat" | "character" | "persona" | "defaultPersona" | "setting">;
+
 /** Who a generation is for, when the caller knows: the character speaking and the persona in use. */
 export interface BooksAt {
   speaker?: string | null;
@@ -31,15 +34,18 @@ export interface BooksAt {
  * chat, its members' as the chat's setting and mutes say), the persona's, the chat's own and the
  * user's global ones (`services/world-info-sources.service.ts:92-131`).
  */
-export async function attachedBooks(reads: LumiverseReads, chatId: string, at: BooksAt = {}): Promise<string[]> {
+export async function attachedBooks(reads: AttachmentReads, chatId: string, at: BooksAt = {}, most = Infinity): Promise<string[]> {
   const chat = await reads.chat(chatId);
   if (chat === null) return [];
   const out: string[] = [];
   const push = (id: unknown): void => {
-    if (typeof id === "string" && id !== "" && !out.includes(id)) out.push(id);
+    if (typeof id === "string" && id !== "" && !out.includes(id)) {
+      if (out.length >= most) throw new ReadRefused("oversized");
+      out.push(id);
+    }
   };
   const speaker = at.speaker !== undefined && at.speaker !== null && at.speaker !== "" ? at.speaker : chat.character;
-  for (const character of await bookCharacters(reads, chat, speaker)) {
+  for (const character of await bookCharacters(reads, chat, speaker, most)) {
     for (const id of characterBooks((await reads.character(character))?.extensions)) push(id);
   }
   // A temporary chat is persona-less (`prompt-assembly.service.ts:1923-1925`): no persona's book.
@@ -62,7 +68,7 @@ export function groupChat(chat: Pick<LvChat, "metadata">): boolean {
  * merge_ignore_muted → all unmuted, swap → the active character), members in `character_ids` order,
  * the muted left out (`services/chats.service.ts:1650-1655`), and the active one when none is left.
  */
-async function bookCharacters(reads: LumiverseReads, chat: LvChat, active: string | null): Promise<string[]> {
+async function bookCharacters(reads: AttachmentReads, chat: LvChat, active: string | null, most: number): Promise<string[]> {
   const meta = chat.metadata;
   const fallback = active === null ? [] : [active];
   if (!groupChat(chat)) return fallback;
@@ -74,6 +80,7 @@ async function bookCharacters(reads: LumiverseReads, chat: LvChat, active: strin
   const muted = new Set(mode === "all_unmuted" && Array.isArray(meta.muted_character_ids) ? meta.muted_character_ids : []);
   const ids = Array.isArray(meta.character_ids) ? meta.character_ids : [];
   const members = [...new Set(ids.filter((id): id is string => typeof id === "string" && id !== "" && !muted.has(id)))];
+  if (members.length > most) throw new ReadRefused("oversized");
   const present: string[] = [];
   for (const id of members) if ((await reads.character(id)) !== null) present.push(id);
   return present.length > 0 ? present : fallback;
@@ -87,7 +94,7 @@ function characterBooks(extensions: unknown): string[] {
 }
 
 /** The persona in use (`services/personas.service.ts:189-202`): the one asked for, else the active one by setting, else the default. */
-async function personaOf(reads: LumiverseReads, asked: string | null): Promise<LvPersona | null> {
+async function personaOf(reads: AttachmentReads, asked: string | null): Promise<LvPersona | null> {
   if (asked !== null) {
     const persona = await reads.persona(asked);
     if (persona !== null) return persona;

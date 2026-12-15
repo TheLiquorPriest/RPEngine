@@ -307,7 +307,7 @@ export interface BuildsDeps {
 const NOT_TOLD = "The extension's build is not the running one, and the extension has not told RPE that a new app file arrived with the hash stated for it, so RPE has taken none: an update of the extension that does not state its hash is not taken.";
 
 /** The app's file and builds: the start's hash, the file as read last, the extension's build, and a restart onto a new one. */
-type Barrier = { id: string; until: number; epoch: number; deadline: number };
+type Barrier = { id: string; until: number; epoch: number; deadline: number; sampled?: "sync" | "async" };
 type Work = "busy" | "idle" | "unknown";
 export type RecoveryActivity = () => Work | Promise<Work>;
 export class Builds {
@@ -377,8 +377,27 @@ export class Builds {
   }
 
   held(id: string): boolean {
-    return this.#barrier?.id === id && this.#barrier.epoch === this.#epoch &&
-      performance.now() < this.#barrier.deadline && (this.deps.now ?? Date.now)() < this.#barrier.until;
+    const barrier = this.#barrier;
+    if (!barrier || barrier.id !== id || !barrier.sampled) return false;
+    const current = () => this.#barrier === barrier && barrier.epoch === this.#epoch &&
+      !this.stopping.aborted && !this.maintenance && performance.now() < barrier.deadline && (this.deps.now ?? Date.now)() < barrier.until;
+    let valid = false;
+    try {
+      if (!current()) return false;
+      // The paired inventory is synchronous. Its lease can be withdrawn even
+      // when no RPE admission has changed the epoch.
+      if (barrier.sampled === "sync") {
+        const work = this.#recovery?.();
+        if (work instanceof Promise) void work.catch(() => {});
+        if (work !== "idle") return false;
+      }
+      valid = !this.#liveBusy() && current();
+      return valid;
+    } catch {
+      return false;
+    } finally {
+      if (!valid) delete barrier.sampled;
+    }
   }
 
   release(id: string): void {
@@ -413,6 +432,16 @@ export class Builds {
     }
   }
 
+  // A missing owner can invalidate a live count after the last asynchronous
+  // listing. Refuse the decision instead of waiting for a different owner.
+  #liveBusy(): boolean {
+    return this.#pending.some(count => {
+      const n = count();
+      if (!Number.isSafeInteger(n) || n < 0) throw new Error("RPE could not verify that all work settled.");
+      return n !== 0;
+    });
+  }
+
   /** Count jobs under the gate, then sample the live aggregate last. No await
    * separates the final epoch/pending check from committing a local restart. */
   async #sample(local: boolean, barrier: Barrier | null, commit?: () => void): Promise<Work> {
@@ -420,20 +449,30 @@ export class Builds {
     const counts = await Promise.all(this.#running.map(count => count()));
     if (this.stopping.aborted || (barrier && (this.#barrier !== barrier || !this.barred))) return "unknown";
     if (counts.some(n => !Number.isSafeInteger(n) || n < 0)) return "unknown";
-    if (counts.some(n => n !== 0) || this.#epoch !== epoch || this.#pending.some(count => count() !== 0)) return "busy";
-    const read = this.#recovery?.();
+    if (counts.some(n => n !== 0) || this.#epoch !== epoch || this.#liveBusy()) return "busy";
+    // Even an observation without a hold needs a barred host inventory.
+    // Close only across the synchronous read, never across its caller's wait.
+    const deciding = this.#deciding;
+    this.#deciding = true;
+    let read;
+    try {
+      read = this.#recovery?.();
+    } finally {
+      this.#deciding = deciding;
+    }
     const activity = read instanceof Promise ? await read : read;
     if (this.stopping.aborted || (barrier && (this.#barrier !== barrier || !this.barred))) return "unknown";
-    if (this.#epoch !== epoch || this.#pending.some(count => count() !== 0)) return "busy";
+    if (this.#epoch !== epoch || this.#liveBusy()) return "busy";
     if (activity === "busy") return "busy";
     // A process with no turn area has no harness to consult for a local restart.
     if (activity !== "idle" && (!local || this.#recovery)) return "unknown";
+    if (barrier) barrier.sampled = read instanceof Promise ? "async" : "sync";
     commit?.();
     return "idle";
   }
 
   async #decide(commit: () => void): Promise<boolean> {
-    if (this.#pending.some(count => count() !== 0)) {
+    if (this.#liveBusy()) {
       // The POST that started this wait is itself one of the server presses.
       await new Promise<void>(resolve => setImmediate(resolve));
       return false;
