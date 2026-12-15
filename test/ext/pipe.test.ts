@@ -4,6 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { startRecoveryWorker } from "../../src/ext/recovery";
+import type { RecoveryService } from "../../src/app/recovery/transport-port";
 import { RecoveryProtocol } from "../../src/app/recovery/protocol";
 import { recoveryPage } from "../../src/adapter/lumiverse/recovery-page";
 import { hex, recoveryPin, type RecoveryObservation } from "../../src/shared/recovery";
@@ -133,7 +134,7 @@ describe("a page's request", () => {
   });
 });
 describe("independent service recovery", () => {
-  async function monitor() {
+  async function monitor(beforeRecord?: () => Promise<void>) {
     const signing = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
     const route: RecoveryRoute = {
       base: "https://example.test", user: USER, installation: "installed", scope: "operator",
@@ -141,28 +142,40 @@ describe("independent service recovery", () => {
     };
     const state: RecoveryObservation = { revision: "one", boot: "first", checkedAt: 100, service: "running", work: "idle", readiness: "ready", heartbeat: "advancing", maintenance: "none", action: "restart" };
     const service = { count: 0, active: "active" as "inactive" | "active" | "unavailable", allowed: true, connected: true, now: 100 };
-    const recorded = new Set<string>();
-    const protocol = new RecoveryProtocol(route, {
+    const recorded = new Map<string, "recovered" | "unknown">();
+    const port: RecoveryService = {
       async allowed() { return service.allowed; },
       async activeSession(user) { expect(user).toBe(USER); return service.active; },
       async observe() { return { ...state, checkedAt: service.now }; },
-      async outcome(id) { return recorded.has(id) ? "recovered" : null; },
+      async outcome(id) { return recorded.get(id) ?? null; },
       async perform({ admit, id }) {
         if (!await admit({ ...state, checkedAt: service.now })) return "refused";
         expect(await admit(state)).toBe(false);
-        recorded.add(id);
+        await beforeRecord?.();
+        recorded.set(id, "recovered");
         service.count++;
         return "recovered";
       },
-    }, { authority: async () => service.allowed ? null : "permission", connected: async () => service.connected, now: () => service.now });
-    return { protocol, service, route, state, signing };
+    };
+    const register = (binding: RecoveryRoute) => new RecoveryProtocol(binding, port, {
+      authority: async () => service.allowed ? null : "permission", connected: async () => service.connected, now: () => service.now,
+    });
+    return { protocol: register(route), register, service, route, state, signing, recorded };
   }
 
   test("the worker uses the sender, ignores client routing and keeps the installed key through a false registration", async () => {
     const { route, signing } = await monitor();
     const rig = await new Rig().start();
+    let closed!: (payload: unknown, user?: string) => void;
+    let lookup: Promise<string[]> | undefined;
     const worker = startRecoveryWorker({
       ...rig.ext,
+      permissions: { ...rig.ext.permissions, getGranted: () => lookup ?? rig.ext.permissions.getGranted() },
+      on(event, handler) {
+        expect(event).toBe("FRONTEND_SESSION_CLOSED");
+        closed = handler;
+        return () => {};
+      },
       host: { extensionInstallationId: route.installation, capabilities: { "frontend-session-routing-v1": 1 } },
       manifest: { identifier: "lumi_rp_engine", rpeRecovery: [await recoveryPin(route)] },
     });
@@ -190,6 +203,44 @@ describe("independent service recovery", () => {
       expect(await next()).toMatchObject({ user: "other", session: PAGE, payload: { kind: "fault" } });
       send(PAGE, { kind: "call", request, user: "other", document: route.monitor });
       expect(await next()).toMatchObject({ session: route.monitor, user: USER, payload: { kind: "request", document: PAGE, route: registered } });
+
+      const id = recoveryId();
+      const command = { op: "confirm", id, challenge: recoveryId(), proof: "b".repeat(128) };
+      send(PAGE, { kind: "call", request: { ...request, command } });
+      expect((await next()).payload.kind).toBe("request");
+      const check = { kind: "check", route: registered, document: PAGE, nonce: recoveryId(), id } as const;
+      const probe = { kind: "signed", body: check, signature: await signRecovery(signing.privateKey, check) };
+      const grants = Promise.withResolvers<string[]>();
+      lookup = grants.promise;
+      send(route.monitor, probe);
+      closed({ frontendSessionId: PAGE }, USER);
+      expect((await next()).payload.kind).toBe("gone");
+      grants.resolve(await rig.ext.permissions.getGranted());
+      send(route.monitor, probe);
+      // A second document still gets a positive response after the first closes.
+      const second = recoveryId();
+      send(second, { kind: "call", request: { ...request, command } });
+      expect((await next()).payload.kind).toBe("request");
+      const other = { ...check, document: second, nonce: recoveryId() };
+      send(route.monitor, { kind: "signed", body: other, signature: await signRecovery(signing.privateKey, other) });
+      expect((await next()).payload).toMatchObject({ kind: "checked", nonce: other.nonce });
+
+      lookup = Promise.resolve([]);
+      send(second, { kind: "call", request });
+      expect((await next()).payload.kind).toBe("renew");
+      expect((await next()).payload.reason).toBe("permission");
+      lookup = undefined;
+      worker.reset(true);
+      expect((await next()).payload.kind).toBe("wake");
+      send(second, { kind: "call", request });
+      expect((await next()).payload.kind).toBe("fault");
+      send(route.monitor, { kind: "hello", binding: route, epoch: recoveryId() });
+      const replacement = (await next()).payload.route;
+      if (!recoveryRoute(replacement)) throw new Error();
+      expect(replacement.worker).not.toBe(registered.worker);
+      const register = { kind: "register", route: replacement } as const;
+      send(route.monitor, { kind: "signed", body: register, signature: await signRecovery(signing.privateKey, register) });
+      expect((await next()).payload.kind).toBe("ready");
     } finally {
       worker.stop();
       rig.running.stop();
@@ -227,16 +278,49 @@ describe("independent service recovery", () => {
     }
   });
 
+  test("a replacement worker cannot infer absence during durable admission on its predecessor", async () => {
+    const admitted = Promise.withResolvers<void>();
+    const record = Promise.withResolvers<void>();
+    const { protocol, register, service, route, state } = await monitor(() => {
+      admitted.resolve();
+      return record.promise;
+    });
+    const pair = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
+    const key = hex(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const id = recoveryId();
+    const prepared = await protocol.handle(PAGE, { rid: recoveryId(), key, command: {
+      op: "prepare", id, action: "restart", revision: state.revision, boot: state.boot, worker: route.worker,
+    } });
+    if (prepared.kind !== "prepared") throw new Error();
+    const { challenge } = prepared;
+    const performing = protocol.handle(PAGE, { rid: recoveryId(), key, command: {
+      op: "confirm", id, challenge: challenge.nonce, proof: await signRecovery(pair.privateKey, challenge),
+    } });
+    await admitted.promise;
+    protocol.drop();
+    service.now = challenge.expires;
+    const next = register({ ...route, worker: recoveryId() });
+    const lookup = () => next.handle(PAGE, { rid: recoveryId(), key, command: { op: "outcome", id } });
+    expect(await lookup()).toEqual({ kind: "outcome", outcome: "pending" });
+    record.resolve();
+    await performing;
+    expect(await lookup()).toEqual({ kind: "outcome", outcome: "recovered" });
+    expect(service.count).toBe(1);
+  });
+
   test("without RPE HTTP, preflight checks each press, no sign-in data crosses the pipe, lost replies rejoin by id only", async () => {
-    const { protocol, service, route, signing } = await monitor();
+    const { protocol, service, route, signing, recorded } = await monitor();
     const pin = await recoveryPin(route);
     const manifest = { identifier: "lumi_rp_engine", rpeRecovery: [pin] };
     let session: string | null = "signed-in";
     let user = USER;
-    const storage: { id: string | null } = { id: null };
+    const storage = new Map<string, string>();
+    const held = () => JSON.parse([...storage.values()][0] ?? "null");
     let sent = 0;
     let reads = 0;
     let lose = false;
+    let beforeDelivery = false;
+    let duplicate = false;
     let previous: unknown;
     let controller = new AbortController();
     function mount(document: string) {
@@ -249,7 +333,13 @@ describe("independent service recovery", () => {
           expect(JSON.stringify(payload)).not.toContain("browser-private");
           sent++;
           const { request } = payload as { request: RecoveryRequest };
+          if (beforeDelivery) { controller.abort(); return; }
           void protocol.handle(document, request).then(async (result) => {
+            if (duplicate) {
+              const early: RecoveryAnswer = { kind: "answer", request, result: { kind: "error", reason: "busy" }, route, document };
+              receive?.({ recovery: RECOVERY, kind: "signed", body: early, signature: await signRecovery(signing.privateKey, early) });
+              return;
+            }
             const body: RecoveryAnswer = { kind: "answer", request, result, route, document };
             const signature = await signRecovery(signing.privateKey, body);
             if (previous) receive?.(previous);
@@ -261,7 +351,7 @@ describe("independent service recovery", () => {
         },
       }, {
         origin: route.base,
-        storage: () => ({ getItem: () => storage.id, setItem: (_, id) => { storage.id = id; }, removeItem: () => { storage.id = null; } }),
+        storage: () => ({ getItem: (slot) => storage.get(slot) ?? null, setItem: (slot, id) => { storage.set(slot, id); }, removeItem: (slot) => { storage.delete(slot); } }),
         async fetch(path, init) {
           expect(init).toMatchObject({ method: "GET", credentials: "same-origin", redirect: "error", cache: "no-store" });
           if (path === "/api/v1/spindle/installed/manifest") return Response.json(manifest);
@@ -270,10 +360,11 @@ describe("independent service recovery", () => {
           return Response.json(session ? { user: { id: user }, session: { id: session, token: "browser-private" } } : null);
         },
       });
-      return (intent: RecoveryIntent) => link.ask(intent, 3000, controller.signal);
+      return Object.assign((intent: RecoveryIntent) => link.ask(intent, 3000, controller.signal), link);
     }
     const ask = mount(PAGE);
-    service.now = Date.now();
+    // Leave room for a simulated expiry while both observations are near the browser clock.
+    service.now = Date.now() - 10_000;
     expect((await ask("status")).kind).toBe("status");
     user = "other";
     expect(await ask("prepare")).toEqual({ kind: "error", reason: "authentication" });
@@ -300,13 +391,65 @@ describe("independent service recovery", () => {
     if (offer.kind !== "prepared") throw new Error(offer.kind);
     lose = true;
     expect((await fresh("confirm")).kind).toBe("error");
-    expect(storage.id).toBe(offer.challenge.id);
+    expect(held()).toEqual({ id: offer.challenge.id, expires: offer.challenge.expires, worker: route.worker });
+    expect(JSON.stringify([...storage])).not.toContain("signed-in");
     controller = new AbortController();
     lose = false;
     const reloaded = mount(recoveryId());
     expect(await reloaded("outcome")).toEqual({ kind: "outcome", outcome: "recovered" });
-    expect(storage.id).toBeNull();
+    expect(storage.size).toBe(0);
     expect((await reloaded("confirm")).kind).toBe("error");
     expect(service.count).toBe(1);
+
+    // Lost before delivery. A different account and a replacement key cannot read or settle this slot.
+    service.now += 1000;
+    await reloaded("status");
+    const missed = await reloaded("prepare");
+    if (missed.kind !== "prepared") throw new Error();
+    beforeDelivery = true;
+    expect((await reloaded("confirm")).kind).toBe("error");
+    controller = new AbortController();
+    beforeDelivery = false;
+    const next = mount(recoveryId());
+    const prior = sent;
+    user = "other";
+    expect(await next("status")).toMatchObject({ reason: "unenrolled" });
+    expect(await next.ordinary(3000)).toBe(true);
+    manifest.rpeRecovery.push(await recoveryPin({ ...route, user }));
+    expect(await next.ordinary(3000)).toBe(false);
+    expect(await next("outcome")).toMatchObject({ reason: "stale" });
+    user = USER;
+    manifest.rpeRecovery = [{ ...pin, publicKey: "a".repeat(64) }];
+    expect(await next("outcome")).toMatchObject({ reason: "stale" });
+    expect(sent).toBe(prior);
+    expect(held().id).toBe(missed.challenge.id);
+    manifest.rpeRecovery = [pin];
+    expect((await next("status")).kind).toBe("status");
+    expect(next.pending()).toBe(true);
+    expect(await next("prepare")).toMatchObject({ reason: "stale" });
+    expect(await next("outcome")).toMatchObject({ outcome: "pending" });
+    service.now = missed.challenge.expires;
+    expect(await next("outcome")).toEqual({ kind: "absent", checkedAt: service.now });
+    expect(next.pending()).toBe(false);
+    expect(service.count).toBe(1);
+
+    // An early signed busy reply must never discard an operation. A journaled unknown survives expiry.
+    await next("status");
+    const last = await next("prepare");
+    if (last.kind !== "prepared") throw new Error();
+    duplicate = true;
+    expect(await next("confirm")).toMatchObject({ reason: "busy" });
+    duplicate = false;
+    expect(next.pending()).toBe(true);
+    recorded.set(last.challenge.id, "unknown");
+    service.now = last.challenge.expires;
+    expect(await next("outcome")).toMatchObject({ outcome: "unknown" });
+    expect(next.pending()).toBe(true);
+    expect((await next("status")).kind).toBe("status");
+    expect(await next("prepare")).toMatchObject({ reason: "stale" });
+    recorded.set(last.challenge.id, "recovered");
+    expect(await next("outcome")).toMatchObject({ outcome: "recovered" });
+    expect(service.count).toBe(2);
+    expect(storage.size).toBe(0);
   });
 });

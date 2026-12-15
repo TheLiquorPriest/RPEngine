@@ -76,12 +76,27 @@ function ServicePart(props: { onBack(): void; update: string }) {
   const [restart, setRestart] = useState<RestartShown>(NO_RESTART);
   const pollMs = useUiSetting("jobPollMs");
   const watching = useRef<(() => void) | null>(null);
-  useEffect(() => () => watching.current?.(), []);
-  const restartNow = (): void => {
+  const timeout = useUiSetting("startMs");
+  const mounted = useRef(true);
+  useEffect(() => () => {
+    mounted.current = false;
+    watching.current?.();
+  }, []);
+  const restartNow = async (): Promise<void> => {
     if (restart.busy || service.value === null) return;
     const since = service.value.since;
     const pressed = app.timers.now();
     setRestart({ busy: true, answer: null, problem: null });
+    if (recovery) {
+      const allowed = await recovery.ordinary?.(timeout);
+      if (!mounted.current) return;
+      const { phase } = app.client.state.get();
+      if (!allowed || (phase !== "direct" && phase !== "relay")) {
+        setRestart(NO_RESTART);
+        recovery.open();
+        return;
+      }
+    }
     app.client.call("POST /api/v1/service/restart", {}).then(
       (answer: BuildsStatus) => {
         const coming = answer.restart === "waiting" || answer.restart === "restarting";
@@ -114,7 +129,7 @@ function ServicePart(props: { onBack(): void; update: string }) {
   };
   return (
     <>
-      <ServiceView onRecovery={recovery ?? undefined} standalone={app.shell === "web"} how={service.value} problem={service.problem} restart={restart} onRestart={restartNow} freed={freed} onFree={freeNow} />
+      <ServiceView onRecovery={recovery?.ordinary ? undefined : recovery?.open} standalone={app.shell === "web"} how={service.value} problem={service.problem} restart={restart} onRestart={restartNow} freed={freed} onFree={freeNow} />
       {/* An RPE before 3.2.2 says nothing of the room an update needs: the line is left out, and Update works as it did there. */}
       {service.value?.room === undefined ? null : <RoomLine room={service.value.room} />}
     </>

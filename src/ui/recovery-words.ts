@@ -14,6 +14,10 @@ export const recoveryWords = {
   close: "Close",
   cancel: "Cancel",
   check: "Check again",
+  status: "Check service",
+  receipt: "Check result",
+  absent: "This request was never admitted. Check the service again before reviewing another operation.",
+  pending: "A previous request is unresolved. Check its result before making another request.",
   reconnect: "Reconnect",
   reconnectFirst: "The service is answering. Reconnect this drawer first. Your drafts stay here.",
   wait: "Wait for idle",
@@ -41,6 +45,7 @@ export const recoveryWords = {
     refused: "The service refused this operation. Check its current state.",
   },
   fault: {
+    unenrolled: "This account is not paired for independent recovery.",
     unpaired: "This account has no matching installation key. Ask the server administrator to verify pairing.",
     routing: "This host or browser cannot verify a recovery document. Open Lumiverse over HTTPS or on this machine.",
     permission: "An extension permission is missing. Ask an administrator to check Extensions in Lumiverse.",

@@ -5,7 +5,7 @@ import type { RecoveryService } from "./transport-port";
 
 export interface RecoveryChecks {
   authority(): Promise<RecoveryFault | null>;
-  connected(document: string): Promise<boolean>;
+  connected(document: string, id: string): Promise<boolean>;
   now(): number;
 }
 
@@ -17,6 +17,10 @@ function matchesObservation(before: RecoveryObservation, now: RecoveryObservatio
     before.service === now.service && before.maintenance === now.maintenance && before.work === now.work &&
     before.heartbeat === now.heartbeat && before.readiness === now.readiness && now.checkedAt >= before.checkedAt;
 }
+
+// An admitted perform can outlive its socket. A replacement registration must not
+// interpret a missing journal row while its predecessor still owns the service.
+const performing = new WeakSet<RecoveryService>();
 
 /** One protocol instance per verified registration. Losing a connection invalidates even in-flight checks. */
 export class RecoveryProtocol {
@@ -60,17 +64,26 @@ export class RecoveryProtocol {
     const active = { document, valid: true };
     this.active = active;
     const { key, command } = request;
+    let ownsAdmission = false;
     try {
       const problem = await this.checks.authority();
       if (problem || !active.valid) {
         this.pending = null;
         return error(problem ?? "stale");
       }
-      if (command.op === "outcome") return { kind: "outcome", outcome: (await this.service.outcome(command.id)) ?? "unknown" };
+      if (command.op === "outcome") {
+        if (performing.has(this.service)) return { kind: "outcome", outcome: "pending" };
+        const outcome = await this.service.outcome(command.id);
+        if (!active.valid) return error("stale");
+        if (outcome !== null) return { kind: "outcome", outcome };
+        if (this.pending?.id === command.id || performing.has(this.service)) return { kind: "outcome", outcome: "pending" };
+        return { kind: "absent", checkedAt: this.checks.now() };
+      }
       if (command.op === "status") {
         const observed = await this.observe();
         return { kind: "status", observed, verified: this.fresh(observed) };
       }
+      if (performing.has(this.service)) return error("busy");
       if (!(await this.accountActive())) {
         this.drop(document);
         return error("authentication");
@@ -97,6 +110,9 @@ export class RecoveryProtocol {
 
       let tried = false;
       let admitted = false;
+      if (performing.has(this.service)) return error("busy");
+      performing.add(this.service);
+      ownsAdmission = true;
       const outcome = await this.service.perform({
         id, action, observed, expires,
         admit: async (state) => {
@@ -104,7 +120,7 @@ export class RecoveryProtocol {
           tried = true;
           if (!matchesObservation(observed, state) || permitted(state) !== action || !this.fresh(state)) return false;
           if (await this.checks.authority() || !current()) return false;
-          if (!(await this.accountActive()) || !(await this.checks.connected(document)) || !current() || !this.fresh(state)) return false;
+          if (!(await this.accountActive()) || !(await this.checks.connected(document, id)) || !current() || !this.fresh(state)) return false;
           admitted = true;
           return true;
         },
@@ -114,6 +130,7 @@ export class RecoveryProtocol {
       this.pending = null;
       return error("unavailable");
     } finally {
+      if (ownsAdmission) performing.delete(this.service);
       active.valid = false;
       this.active = null;
     }

@@ -141,7 +141,7 @@ export async function startExtension(spindle: ExtSpindle, options: ExtensionOpti
   for (const permission of ["generation", "interceptor"]) if (granted.includes(permission)) open(permission);
   const offChanged = spindle.permissions.onChanged((change) => {
     granted = change.allGranted;
-    recovery.reset();
+    recovery.reset(lacking().length === 0);
     if (change.granted) open(change.permission);
     notice();
   });

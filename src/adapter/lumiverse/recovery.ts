@@ -64,7 +64,7 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service }:
   let route: RecoveryRoute | null = null;
   let protocol: RecoveryProtocol | null = null;
   let retry: Timer | undefined;
-  let check: { nonce: string; finish(value: boolean): void } | undefined;
+  let check: { document: string; nonce: string; finish(value: boolean): void } | undefined;
 
   const send = (payload: object) => socket.send({ type: "SPINDLE_BACKEND_MSG", extensionId: installation, payload: { recovery: RECOVERY, ...payload } });
   const authority = async (): Promise<RecoveryFault | null> => (await service.allowed()) ? connection.verify() : "unpaired";
@@ -74,7 +74,7 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service }:
   }
 
   // The worker rechecks the current grants and live registration under the local lock. A missing reply never admits.
-  function connected(document: string) {
+  function connected(document: string, id: string) {
     return new Promise<boolean>((resolve) => {
       if (!route || !protocol || check) return resolve(false);
       const nonce = recoveryId();
@@ -84,8 +84,8 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service }:
         if (check?.nonce === nonce) check = undefined;
         resolve(value);
       }
-      check = { nonce, finish };
-      void signed({ kind: "check", route, document, nonce }).catch(() => finish(false));
+      check = { document, nonce, finish };
+      void signed({ kind: "check", route, document, nonce, id }).catch(() => finish(false));
     });
   }
 
@@ -112,7 +112,9 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service }:
     const msg = payload.data;
     if (event !== "SPINDLE_FRONTEND_MSG" || !isRecord(msg) || msg.recovery !== RECOVERY || !recoveryRoute(msg.route)) return;
     const r = msg.route;
-    if (r.epoch !== epoch || r.user !== user || r.monitor !== monitor || r.installation !== installation || r.scope !== scope || r.base !== base || r.publicKey !== publicKey) return;
+    if (r.user !== user || r.monitor !== monitor || r.installation !== installation || r.scope !== scope || r.base !== base || r.publicKey !== publicKey) return;
+    if (msg.kind === "wake" && !protocol) return register();
+    if (r.epoch !== epoch) return;
     if (msg.kind === "challenge" && !route) {
       if (await authority() || r.epoch !== epoch || route) return;
       route = r;
@@ -132,7 +134,11 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service }:
     }
     const document = msg.document;
     if (!isId(document) || document === monitor) return;
-    if (msg.kind === "gone") return protocol.drop(document);
+    if (msg.kind === "gone") {
+      protocol.drop(document);
+      if (check?.document === document) check.finish(false);
+      return;
+    }
     if (msg.kind !== "request") return;
     const request = readRecoveryRequest(msg.request);
     if (!request) return;

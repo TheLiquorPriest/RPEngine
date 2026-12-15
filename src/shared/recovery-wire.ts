@@ -29,7 +29,7 @@ export interface RecoveryRequest {
   command: RecoveryCommand;
 }
 
-export type RecoveryFault = "unpaired" | "routing" | "permission" | "monitor" | "authentication" | "stale" | "busy" | "unavailable";
+export type RecoveryFault = "unenrolled" | "unpaired" | "routing" | "permission" | "monitor" | "authentication" | "stale" | "busy" | "unavailable";
 
 export interface RecoveryChallenge {
   route: RecoveryRoute;
@@ -45,6 +45,7 @@ export type RecoveryResult =
   | { kind: "error"; reason: RecoveryFault }
   | { kind: "status"; observed: RecoveryObservation; verified: boolean }
   | { kind: "prepared"; challenge: RecoveryChallenge }
+  | { kind: "absent"; checkedAt: number }
   | { kind: "outcome"; outcome: RecoveryOutcome };
 
 export interface RecoveryAnswer {
@@ -55,9 +56,9 @@ export interface RecoveryAnswer {
   result: RecoveryResult;
 }
 
-export type MonitorBody = RecoveryAnswer | { kind: "register"; route: RecoveryRoute } | { kind: "check"; route: RecoveryRoute; document: string; nonce: string };
+export type MonitorBody = RecoveryAnswer | { kind: "register"; route: RecoveryRoute } | { kind: "check"; route: RecoveryRoute; document: string; nonce: string; id: string };
 export type WorkerMessage =
-  | { kind: "challenge" | "ready"; route: RecoveryRoute }
+  | { kind: "challenge" | "ready" | "renew" | "wake"; route: RecoveryRoute }
   | { kind: "checked"; route: RecoveryRoute; nonce: string }
   | { kind: "gone"; route: RecoveryRoute; document: string }
   | { kind: "request"; route: RecoveryRoute; document: string; request: RecoveryRequest };
@@ -94,6 +95,7 @@ export async function verifyRecovery(key: string, body: unknown, signature: unkn
 export type RecoveryIntent = "status" | "prepare" | "confirm" | "outcome";
 export interface RecoveryLink {
   pending(): boolean;
+  ordinary(timeout: number): Promise<boolean>;
   ask(intent: RecoveryIntent, timeout: number, signal: AbortSignal): Promise<RecoveryResult>;
   cancel(): void;
 }

@@ -10,10 +10,10 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import type { BuildsStatus } from "../../src/shared/api";
 import { AppContext, type Route, type UiApp, useApp } from "../../src/ui/app";
-import { type Connector, createClient, type RpeClient } from "../../src/ui/client";
+import { type ClientState, type Connector, createClient, type RpeClient } from "../../src/ui/client";
 import type { RecoveryLink, RecoveryRoute, RecoveryIntent } from "../../src/shared/recovery-wire";
 import type { RecoveryObservation } from "../../src/shared/recovery";
-import { RecoveryStrip } from "../../src/ui/recovery";
+import { RecoveryOpen, RecoveryStrip } from "../../src/ui/recovery";
 import { recoveryWords } from "../../src/ui/recovery-words";
 import { Frame, PagesBar, routeFor } from "../../src/ui/frame";
 import type { PageEntry } from "../../src/ui/page-entry";
@@ -75,7 +75,7 @@ const RPE_3_2_1_3_06: Readonly<Record<string, (body: unknown) => unknown>> = {
 /** The stand-in and what the drawer is given beside it. */
 interface OldRpe {
   asked: { key: string; body: unknown }[];
-  /** Routes the stand-in answers beyond 3.2.1.3.06's, as RPE does once it has taken the new build. */
+  /** Routes the stand-in adds or changes once it has taken the new build. */
   taken: Record<string, (body: unknown) => unknown>;
   client: RpeClient;
   settings: UiSettings;
@@ -91,7 +91,7 @@ function oldRpe(): OldRpe {
     async request(method, path, body) {
       const at = path.split("?")[0] ?? path;
       const key = `${method} ${at}`;
-      const answer = RPE_3_2_1_3_06[key] ?? taken[key];
+      const answer = taken[key] ?? RPE_3_2_1_3_06[key];
       asked.push({ key, body: body === undefined ? undefined : JSON.parse(body) });
       if (answer === undefined) return { status: 404, text: JSON.stringify({ error: `RPE has no ${method} ${at}.` }) };
       return { status: 200, text: JSON.stringify(answer(body === undefined ? undefined : JSON.parse(body))) };
@@ -143,7 +143,7 @@ async function settled(): Promise<void> {
 }
 
 /** The drawer's frame as `extension.tsx` mounts it (its bar of pages atop, the frame under it, its page settings following RPE), on `client`, opened on `start` (Live, as a first opening is). */
-async function drawer(rpe: OldRpe, pages: readonly PageEntry[] = PAGES, start: Route = { page: "live", chat: "c1" }) {
+async function drawer(rpe: OldRpe, pages: readonly PageEntry[] = PAGES, start: Route = { page: "live", chat: "c1" }, recovery: { open(): void; ordinary?(): Promise<boolean> } | null = null) {
   const route = createStore<Route>(start);
   const app: UiApp = {
     shell: "drawer",
@@ -166,7 +166,7 @@ async function drawer(rpe: OldRpe, pages: readonly PageEntry[] = PAGES, start: R
         <div class="rpe-drawer-bar">
           <PagesBar place="drawer" current={at.page} disabled={() => false} go={(id) => app.go(routeFor(id, "c1", pages))} />
         </div>
-        <Frame route={at} pages={pages} />
+        <RecoveryOpen.Provider value={recovery}><Frame route={at} pages={pages} /></RecoveryOpen.Provider>
       </div>
     );
   }
@@ -296,7 +296,7 @@ test("the drawer recovers outside the disabled frame, leaves the draft mounted a
   };
   const operations: RecoveryIntent[] = [];
   const link: RecoveryLink = {
-    pending: () => false, cancel() {},
+    pending: () => false, cancel() {}, async ordinary() { return false; },
     async ask(intent) {
       operations.push(intent);
       if (intent === "status") return { kind: "status", observed, verified: true };
@@ -343,4 +343,105 @@ test("the drawer recovers outside the disabled frame, leaves the draft mounted a
     await act(() => render(null, root as unknown as HTMLElement));
     rpe.client.close();
   }
+});
+
+test("a failed explicit reconnect unlocks fresh review for the same healthy idle boot, never an automatic restart", async () => {
+  const rpe = oldRpe();
+  const state = createStore<ClientState>({ phase: "failed", error: "offline" });
+  const operations: RecoveryIntent[] = [];
+  let now = 10;
+  let pending = false;
+  let ordinary = false;
+  let maintenance: RecoveryObservation["maintenance"] = "none";
+  let revision = "first";
+  const link: RecoveryLink = {
+    pending: () => pending, cancel() {}, async ordinary() { return false; },
+    async ask(intent) {
+      operations.push(intent);
+      const observed: RecoveryObservation = {
+        service: "running", heartbeat: "advancing", readiness: "ready", work: "idle", action: "restart",
+        checkedAt: now, boot: "one", maintenance, revision,
+      };
+      if (intent === "status") return { kind: "status", observed, verified: true };
+      if (intent === "prepare") return { kind: "prepared", challenge: { observed, nonce: "held", id: "receipt", document: "one", key: "public", route: {} as RecoveryRoute, expires: now + 30000 } };
+      pending = true;
+      return { kind: "outcome", outcome: "unknown" };
+    },
+  };
+  const trigger = { current: null };
+  const timers = new Set<() => void>();
+  const app: UiApp = {
+    client: { ...rpe.client, state, reconnect() { state.set({ phase: "connecting" }); state.set({ phase: "failed", error: "offline" }); } },
+    route: createStore<Route>({ page: "live", chat: null }), shell: "drawer",
+    timers: { now: () => now, setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn as () => void); } },
+    keptHost: () => { throw new Error(); }, kept: () => Promise.withResolvers<never>().promise, go() {},
+  };
+  const root = page.document.createElement("div");
+  const button = (text: string) => root.querySelectorAll("button").find((node) => words(node) === text);
+  const tap = async (text: string) => { await act(() => button(text)!.click()); await settled(); };
+  try {
+    await act(() => render(
+      <AppContext.Provider value={app}>
+        <RecoveryStrip link={link} trigger={trigger} onOrdinary={(ok) => { ordinary = ok; }} />
+      </AppContext.Provider>, root as unknown as HTMLElement));
+    await settled();
+    button(recoveryWords.open)!.focus();
+    await tap(recoveryWords.open);
+    expect(button(recoveryWords.action.restart)).toBeUndefined();
+    await tap(recoveryWords.reconnect);
+    expect(operations).toEqual(["status", "status"]);
+    expect(button(recoveryWords.action.restart)).toBeDefined();
+    maintenance = "migration";
+    await tap(recoveryWords.check);
+    expect(button(recoveryWords.action.restart)).toBeUndefined();
+    maintenance = "none";
+    revision = "second";
+    now += 30000;
+    await act(() => { for (const callback of [...timers]) callback(); });
+    await settled();
+    expect(operations.at(-1)).toBe("status");
+    expect(button(recoveryWords.action.restart)).toBeUndefined();
+    await tap(recoveryWords.reconnect);
+    await tap(recoveryWords.action.restart);
+    expect(operations).not.toContain("confirm");
+    await tap(recoveryWords.confirm.restart);
+    expect(words(root)).toContain(recoveryWords.outcome.unknown);
+    await tap(recoveryWords.status);
+    expect(words(root)).toContain(recoveryWords.pending);
+    expect(words(root)).toContain(recoveryWords.state.running);
+    expect(button(recoveryWords.action.restart)).toBeUndefined();
+    await act(() => state.set({ phase: "relay", why: "returned" }));
+    await tap(recoveryWords.receipt);
+    expect(operations.at(-1)).toBe("outcome");
+    expect(operations.filter((op) => op === "confirm")).toHaveLength(1);
+    expect(ordinary).toBe(false);
+  } finally {
+    await act(() => render(null, root as unknown as HTMLElement));
+    expect(timers.size).toBe(0);
+    rpe.client.close();
+  }
+});
+
+test("only a freshly verified ordinary drawer can invoke the existing live service restart", async () => {
+  const rpe = oldRpe();
+  const read = RPE_3_2_1_3_06["GET /api/v1/service"]!;
+  rpe.taken["GET /api/v1/service"] = () => ({ ...(read(undefined) as object), restart: "none" });
+  rpe.taken["POST /api/v1/service/restart"] = () => OLD_BUILDS;
+  let opened = 0;
+  let allowed = false;
+  const shell = await drawer(rpe, PAGES, { page: "runtime" }, {
+    open() { opened++; },
+    async ordinary() { return allowed; },
+  });
+  const calls = () => rpe.asked.filter((a) => a.key === "POST /api/v1/service/restart");
+  try {
+    await act(() => shell.button("Restart").click());
+    await settled();
+    expect(opened).toBe(1);
+    expect(calls()).toHaveLength(0);
+    allowed = true;
+    await act(() => shell.button("Restart").click());
+    await settled();
+    expect(calls()).toHaveLength(1);
+  } finally { await shell.close(); }
 });

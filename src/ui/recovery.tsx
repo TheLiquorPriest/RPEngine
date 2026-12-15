@@ -1,15 +1,15 @@
 import { createContext } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Button, Row } from "../frontend/components";
 import { permitted } from "../shared/recovery";
 import { RECOVERY_LIFE_MS, type RecoveryIntent, type RecoveryLink, type RecoveryResult } from "../shared/recovery-wire";
 import { useApp } from "./app";
 import { recoveryWords as words } from "./recovery-words";
-import { useSelect } from "./store";
+import { type Store, useSelect } from "./store";
 import { useUiSetting } from "./ui-settings";
 import { duration } from "./words";
 
-export const RecoveryOpen = createContext<(() => void) | null>(null);
+export const RecoveryOpen = createContext<{ open(): void; ordinary?(timeout: number): Promise<boolean> } | null>(null);
 export const RECOVERY_CSS = `
 .rpe-recovery-strip{display:flex;align-items:center;justify-content:space-between;gap:var(--lre-s2);flex-wrap:wrap;font-size:var(--lre-fs-sm)}
 .rpe-recovery-sheet{background:var(--lre-surface);color:var(--lre-fg);border:1px solid var(--lre-border);border-radius:var(--lre-radius);width:min(92vw,28rem);max-height:85dvh;padding:var(--lre-s4);box-sizing:border-box;overflow:auto}
@@ -23,7 +23,12 @@ export const RECOVERY_CSS = `
 }
 `;
 
-export function RecoveryStrip({ link, trigger }: { link: RecoveryLink; trigger: { current: (() => void) | null } }) {
+export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
+  link: RecoveryLink;
+  trigger: { current: (() => void) | null };
+  requested?: Store<HTMLElement | null>;
+  onOrdinary?(available: boolean): void;
+}) {
   const { client, timers } = useApp();
   const connection = useSelect(client.state, (s) => s.phase);
   const connected = connection === "direct" || connection === "relay";
@@ -38,8 +43,10 @@ export function RecoveryStrip({ link, trigger }: { link: RecoveryLink; trigger: 
   const dialog = useRef<HTMLDialogElement>(null);
   const origin = useRef<HTMLElement | null>(null);
   const active = useRef<AbortController | null>(null);
-  const check = () => ask(link.pending() ? "outcome" : "status");
-  const ask = (op: RecoveryIntent) => {
+  const refreshAt = useRef(0);
+  const attempt = useRef<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const ask = (op: RecoveryIntent, rejoin = false) => {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
@@ -47,9 +54,16 @@ export function RecoveryStrip({ link, trigger }: { link: RecoveryLink; trigger: 
     void link.ask(op, timeout, controller.signal).then((answer) => {
       if (controller.signal.aborted) return;
       active.current = null;
-      setNow(timers.now());
+      const at = timers.now();
+      setNow(at);
+      if (answer.kind === "status") {
+        const age = at - answer.observed.checkedAt;
+        // An already stale answer or clock skew must not start a rapid retry loop.
+        refreshAt.current = at + RECOVERY_LIFE_MS - (answer.verified && age > 0 && age < RECOVERY_LIFE_MS ? age : 0);
+      }
       setIntent(null);
       setResult(answer);
+      if (rejoin && link.pending() && answer.kind === "status") ask("outcome");
       if (answer.kind !== "status" || answer.observed.work !== "busy" || answer.observed.maintenance !== "none") setWaiting(false);
       if (answer.kind === "outcome" && (answer.outcome === "recovered" || answer.outcome === "fallback")) client.reconnect();
     });
@@ -60,61 +74,104 @@ export function RecoveryStrip({ link, trigger }: { link: RecoveryLink; trigger: 
     link.cancel();
   };
   const dismiss = () => {
-    stop();
+    if (intent || result?.kind === "prepared") stop();
     setWaiting(false);
     setShown(false);
     setIntent(null);
-    if (result?.kind === "prepared") setResult(null);
+    attempt.current = null;
+    setFailed(null);
+    if (result?.kind === "prepared" || intent) setResult(null);
     dialog.current?.close?.();
     origin.current?.focus();
+    if (!origin.current?.isConnected && document.activeElement !== origin.current) {
+      dialog.current?.closest(".rpe-drawer-bar")?.querySelector<HTMLElement>("[data-recovery-strip] button")?.focus();
+    }
   };
-  useEffect(() => {
-    trigger.current = () => {
-      origin.current = document.activeElement as HTMLElement;
-      setShown(true);
+  const open = (from: HTMLElement | null) => {
+    if (!from) return;
+    origin.current = from;
+    requested?.set(null);
+    setShown(true);
+  };
+  useLayoutEffect(() => {
+    trigger.current = () => open(document.activeElement as HTMLElement);
+    const off = requested?.subscribe(open);
+    open(requested?.get() ?? null);
+    ask("status", true);
+    const unsubscribe = client.state.subscribe(({ phase }) => {
+      if (phase === "direct" || phase === "relay") {
+        const retry = attempt.current;
+        attempt.current = null;
+        setFailed(null);
+        if (retry) ask("status");
+      } else if ((phase === "failed" || phase === "signed-out") && attempt.current) {
+        setFailed(attempt.current);
+        attempt.current = null;
+        ask("status");
+      }
+    });
+    return () => {
+      trigger.current = null;
+      off?.();
+      unsubscribe();
+      stop();
     };
-    check();
-    return () => { trigger.current = null; stop(); };
   }, []);
   useEffect(() => {
     if (!shown) return;
     const sheet = dialog.current;
     sheet?.showModal?.();
-    if (result?.kind !== "outcome" || link.pending()) check();
+    if (link.pending()) ask("outcome");
+    else if (result?.kind !== "outcome" && (result?.kind !== "status" || !fresh)) ask("status", true);
     return () => sheet?.close?.();
   }, [shown]);
   useEffect(() => {
     if (intent) return;
-    if (!shown) {
-      if (result?.kind !== "status") return;
-      const timer = timers.setTimeout(() => setResult(null), RECOVERY_LIFE_MS);
-      return () => timers.clearTimeout(timer);
-    }
-    const polling = waiting || (result?.kind === "outcome" && result.outcome === "pending");
+    const polling = shown && (waiting || (result?.kind === "outcome" && result.outcome === "pending"));
+    const status = result?.kind === "status";
+    if (!polling && !status && result?.kind !== "prepared") return;
     const timer = timers.setTimeout(() => {
-      setNow(timers.now());
-      if (polling) check();
-    }, polling ? poll : tick);
+      const at = timers.now();
+      setNow(at);
+      if (polling) ask(link.pending() ? "outcome" : "status");
+      else if (status && at >= refreshAt.current) ask("status");
+    }, polling ? poll : Math.min(tick, status ? Math.max(1, refreshAt.current - now) : RECOVERY_LIFE_MS));
     return () => timers.clearTimeout(timer);
   }, [shown, waiting, intent, result, now, poll, tick]);
 
   const challenge = result?.kind === "prepared" ? result.challenge : null;
   const state = result?.kind === "status" ? result.observed : challenge?.observed;
+  const pending = link.pending();
+  const ordinary = connected && !pending && result?.kind === "error" && result.reason === "unenrolled";
+  useEffect(() => {
+    onOrdinary?.(ordinary);
+    return () => onOrdinary?.(false);
+  }, [ordinary]);
   const remaining = challenge ? challenge.expires - now : 0;
-  const ready = result?.kind === "status" && result.verified && now - result.observed.checkedAt < RECOVERY_LIFE_MS;
-  const action = state && (ready || remaining > 0) ? permitted(state) : null;
-  const reconnect = !connected && state?.readiness === "ready" && state.heartbeat === "advancing";
+  const age = state ? Math.max(0, now - state.checkedAt) : 0;
+  const fresh = !!state && Math.abs(now - state.checkedAt) < RECOVERY_LIFE_MS && (challenge ? remaining > 0 : result?.kind === "status" && result.verified);
+  const action = state && fresh && !pending ? permitted(state) : null;
+  const stamp = state ? JSON.stringify([state.boot, state.revision]) : null;
+  const reconnect = !connected && fresh && state?.readiness === "ready" && state.heartbeat === "advancing" && failed !== stamp;
+  const retryLink = () => {
+    if (challenge) return;
+    attempt.current = stamp;
+    setFailed(null);
+    setResult(null);
+    client.reconnect();
+  };
   const phase = intent ? words.intent[intent] : waiting ? words.waiting : !result ? words.unknown :
     result.kind === "error" ? words.fault[result.reason] : result.kind === "outcome" ? words.outcome[result.outcome] :
-    challenge ? remaining > 0 ? words.reviewing : words.fault.stale :
+    result.kind === "absent" ? words.absent : pending ? words.pending :
+    challenge ? fresh ? words.reviewing : words.fault.stale :
     state && state.maintenance !== "none" ? words.blocked + " " + words.state[state.maintenance] :
     reconnect ? words.reconnectFirst : action ? words.action[action] : words.unconfirmed;
 
   return (
     <>
       <div class="rpe-recovery-strip" data-recovery-strip>
-        <span>{words.link} · {words.connection[connection]} · {words.runtime} · {state ? words.state[state.service] : words.unknown}{result?.kind === "outcome" ? " · " + phase : ""}</span>
-        <Button size="sm" onClick={() => trigger.current?.()}>{words.open}</Button>
+        <span>{words.link} · {words.connection[connection]} · {words.runtime} · {state && fresh ? words.state[state.service] + " · " + duration(age) + " " + words.ago : words.unknown}{pending ? " · " + words.receipt : result?.kind === "outcome" ? " · " + phase : ""}</span>
+        <Button size="sm" onClick={(e) => open(e.currentTarget as HTMLElement)}>{words.open}</Button>
       </div>
       {shown && (
         <dialog ref={dialog} class="rpe-recovery-sheet" aria-label={words.title} onCancel={(e) => { e.preventDefault(); dismiss(); }}>
@@ -127,7 +184,7 @@ export function RecoveryStrip({ link, trigger }: { link: RecoveryLink; trigger: 
               <Row k={words.readiness} v={words.state[state.readiness]} />
               <Row k={words.work} v={words.state[state.work]} />
               <Row k={words.boot} v={<code class="lre-id">{state.boot ?? words.unknown}</code>} />
-              <Row k={words.age} v={duration(Math.max(0, now - state.checkedAt)) + " " + words.ago} />
+              <Row k={words.age} v={duration(age) + " " + words.ago} />
             </>}
             <div role="status" aria-live="polite">{words.phase} · {phase}</div>
             {challenge && action && <>
@@ -138,9 +195,10 @@ export function RecoveryStrip({ link, trigger }: { link: RecoveryLink; trigger: 
             <div class="rpe-recovery-actions">
               <Button onClick={dismiss}>{challenge ? words.cancel : words.close}</Button>
               {waiting ? <Button onClick={() => setWaiting(false)}>{words.stop}</Button> : <>
-                {!connected && <Button disabled={!!intent} onClick={() => client.reconnect()}>{words.reconnect}</Button>}
-                {!challenge || !action || reconnect ? <Button disabled={!!intent} onClick={check}>{words.check}</Button> : null}
-                {state?.work === "busy" && state.maintenance === "none" && !action && <Button disabled={!!intent} onClick={() => setWaiting(true)}>{words.wait}</Button>}
+                {!connected && !challenge && <Button disabled={!!intent} onClick={retryLink}>{words.reconnect}</Button>}
+                {pending && <Button disabled={!!intent} onClick={() => ask("outcome")}>{words.receipt}</Button>}
+                {!challenge || !action || reconnect ? <Button disabled={!!intent} onClick={() => ask("status")}>{pending ? words.status : words.check}</Button> : null}
+                {!pending && state?.work === "busy" && state.maintenance === "none" && !action && <Button disabled={!!intent} onClick={() => setWaiting(true)}>{words.wait}</Button>}
                 {action && !reconnect && <Button key={challenge ? "confirm" : "review"} variant={challenge && action === "interrupt" ? "danger" : "primary"} disabled={!!intent} onClick={() => ask(challenge ? "confirm" : "prepare")}>{challenge ? words.confirm[action] : words.action[action]}</Button>}
               </>}
             </div>

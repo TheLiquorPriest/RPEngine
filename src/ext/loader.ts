@@ -43,6 +43,7 @@ export interface ShellMount {
   /** RPE through the extension: start-up facts, requests, live updates. */
   road: PageRoad;
   recovery: RecoveryLink;
+  activate(): void;
 }
 
 /** What the mounted shell gives back: its cleanup, a way to show one of its pages in the drawer tab (whoever calls it opens the tab), and the chat surfaces it draws, where it draws any. */
@@ -247,7 +248,7 @@ export function loader(mount: MountShell): (ctx: SpindleFrontendContext) => () =
     const road = pageRoad(ctx);
     const tab = ctx.ui.registerDrawerTab(TAB);
     const recovery = recoveryPage(ctx);
-    const mounted = mount({ root: tab.root, ctx, road, recovery });
+    const mounted = mount({ root: tab.root, ctx, road, recovery, activate: () => tab.activate() });
     const panels: PanelsGrant = (listener) => road.onPermissions((missing) => listener(!missing.some((m) => m.permission === "ui_panels")));
     const surfaces = mounted.surfaces === undefined ? null : keepSurfaces(ctx, mounted.surfaces, panels);
     return () => {
