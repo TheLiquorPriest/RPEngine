@@ -4,6 +4,7 @@ import type { App, Area } from "../app/app";
 import { bindAuthority, type Admission, type AuthorityMount, type Enrollment, type Held, type RunnerRequest } from "./authority";
 import { requireEvidence, same, type EvidenceHost } from "./evidence/scope";
 import { mountRetention } from "./retention";
+import { piPhysicalOwner, type AccountReader, type CreatorInventory } from "./retention-physical";
 import { retentionIssuer, type RetentionOwner } from "./retention-issuer";
 
 export type RetentionAuthority = Omit<AuthorityMount, "inventory" | "seat" | "store" | "catalog" | "pending" | "open" | "close">;
@@ -14,13 +15,33 @@ export type RetentionConnect = (app: App, signal: AbortSignal) => Promise<{
   installed?(control: RetentionControl): void;
 }>;
 
+// Called only by the opted-in composition. Give the destination authority
+// the same authenticated owner whose enrollment the lane will observe.
+export function piRetention(connect: (app: App, signal: AbortSignal) => Promise<{
+  account: AccountReader;
+  inventory: CreatorInventory;
+  authority(owner: RetentionOwner): RetentionAuthority;
+  installed?(control: RetentionControl): void;
+}>): RetentionConnect {
+  return async (app, signal) => {
+    const input = await connect(app, signal);
+    const owner = await piPhysicalOwner(app, input.account, input.inventory, signal);
+    try {
+      return { owner, authority: input.authority(owner), installed: input.installed?.bind(input) };
+    } catch (error) {
+      await owner.close();
+      throw error;
+    }
+  };
+}
+
 export async function installRetention(app: App, connect: RetentionConnect) {
   const signal = app.builds.stopping;
   signal.throwIfAborted();
   const input = await connect(app, signal);
   const issuer = retentionIssuer(app, input.owner);
   try {
-    const mounted = await mountRetention(app, issuer, signal);
+    const mounted = await mountRetention(app, issuer, signal, input.owner.durable);
     try {
       const { authority } = input;
       const { refresh, provenance, ...inventory } = mounted;

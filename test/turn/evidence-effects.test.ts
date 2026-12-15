@@ -5,21 +5,24 @@ import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { link, lstat, mkdir, mkdtemp, rename, readFile, readdir, rm, stat, symlink, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type {
   AcceptedPart, Basis, Check, ContractFences, Delivery, EffectIntent, Fence, FenceDecision, JsonValue, Receipt, Ref, ReleaseCut, TrustedScope, WorkEvent,
 } from "rp-harness/contract";
 import { compose } from "../../src/app/compose";
 import { lineLog, openApp } from "../../src/app";
 import { makeBed, writeConfig } from "../app/helpers";
-import { physicalOwner, type FileEnrollment } from "../../src/turn/retention-physical";
+import type { Admission } from "../../src/turn/authority";
+import { digest, same } from "../../src/turn/evidence/scope";
+import type { RetentionOwner } from "../../src/turn/retention-issuer";
+import { physicalOwner, type FileEnrollment, type OriginalApproval } from "../../src/turn/retention-physical";
 import { takeFolderLock } from "../../src/app/data-folder";
-import type { RetentionConnect, RetentionControl } from "../../src/turn/retention-install";
+import { piRetention, type RetentionConnect, type RetentionControl } from "../../src/turn/retention-install";
 import { Auth } from "../../src/app/auth";
 import { makeBackup, type StoreCopier } from "../../src/app/backup";
 import { backupOps } from "../../src/app/backups-route";
 import { Builds } from "../../src/app/update";
-import { admitBackup, backupOwner, mountRetention, type RetentionIssuer, type RetentionRoot } from "../../src/turn/retention";
+import { admitBackup, backupOwner, mountRetention, retainedDurable, type RetentionIssuer, type RetentionRoot } from "../../src/turn/retention";
 import { CONFIG_DEFAULTS, dataPaths } from "../../src/app/config";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
@@ -1109,6 +1112,207 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
     await expect(start()).rejects.toThrow();
     expect(closed).toBe(11);
   } finally { lock.release(); await fixtures.close(); await bed.remove(); }
+});
+
+test("installed Pi inspection requires the original approved writer across restart", async () => {
+  const bed = await makeBed();
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const config = { lumiverse: { url: null, user: USER } };
+  const local = { resumeOnStart: false, fetch: async () => { throw Error("offline"); } } as const;
+  const chat = "c", session = "desk", store = "dock";
+  const root = { user: USER, chat, session };
+  const alone = { user: USER, chat: undefined, session: "alone" };
+  const first = { host: "rpe", user: USER, principal: "pilot", generation: "prior", grant: ref("writer") };
+  const path = { space: "harbor", branch: "south", epoch: "one", attempt: "first" };
+  const signed = { ...first, chat, session: "helm", path, grant: ref("approved") };
+  const agent = { id: signed.principal, definition: "assistant" };
+  const origin = { assignment: "trip", attempt: path.attempt, session: signed.session, run: "sail" };
+  const producer = { store, checkpoint: digest(["absent", path, origin]), submission: "ticket", attempt: path.attempt, run: origin.run };
+  const limits = { rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30,
+    documentBytes: 262144, pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 };
+  const registry = { rev: "list", actions: ["post"], roles: [], predicates: [] };
+  const signal = new AbortController().signal;
+  const files: FileEnrollment[] = [];
+  let account = first, closed = 0, settle = false;
+  let active: Admission | undefined, approval: OriginalApproval | undefined;
+  let bound: RetentionOwner | undefined;
+  const reads: string[] = [], attempts: string[] = [];
+  const connect = piRetention(async app => ({
+    account: auth => auth === app.auth ? account : undefined,
+    inventory: {
+      current: () => ({ scope: account, stamp: account.generation, stores: files.length }),
+      enrolled: file => files.find(item => item.file.dev === file.dev && item.file.ino === file.ino),
+      original(id, op, index) {
+        reads.push(JSON.stringify([id, op, index]));
+        if (id === store && op === "cross" && index === 0) return approval;
+      },
+      async close() { closed++; },
+    },
+    authority(owner) {
+      bound = owner;
+      return {
+        limits: () => limits, registry: () => registry,
+        work: current => ({
+          authorize: async () => ({ allowed: false, reason: "forbidden" }),
+          resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
+          checkBasis: (scope, basis) => current()!.evidence.validate(scope, basis),
+          record: (scope, event) => current()!.evidence.publish(scope, event),
+        }),
+        async recover() { return "unresolved"; },
+        async hold(locator) {
+          if (locator.kind === "recover") {
+            attempts.push(JSON.stringify([locator.key.store, locator.key.op, locator.key.index]));
+            if (!settle || !same(locator.key, { store, op: "cross", index: 0 })) return;
+          } else if (locator.kind !== "producer" || !same(locator.producer, producer)) return;
+          if (!active || locator.user !== USER) return;
+          const current = active;
+          return {
+            current: () => current === active ? current : undefined,
+            provenance(db, who, record) {
+              if (!db.inTransaction || !same(who, signed) || !current.binding ||
+                record.table !== "effect_intent" && record.table !== "effect_receipt" ||
+                !same(record.value, current.binding.request)) return;
+              return { complete: true, sources: [{ chat, kind: "scope" }],
+                peers: [{ chat, session, store, generation: signed.generation }] };
+            },
+            visible: (_, who, to, r) => same(who, signed) && to === signed.principal && r.space === path.space,
+            external: () => "current", attest: () => false, observed: () => false,
+            intake() { throw Error("unexpected"); },
+            destination(db) {
+              if ((db.inTransaction || settle) && db.query("SELECT 1 FROM kv WHERE user=? AND key='dock' AND value='1'").get(USER))
+                return ref("port");
+            },
+            release() {},
+          };
+        },
+      };
+    },
+  }));
+  async function start() {
+    const composition = compose({ ...local, retention: connect });
+    const app = await bed.open({ areas: composition.areas, config });
+    return { app, turns: composition.turns()! };
+  }
+  try {
+    const seed = compose(local);
+    const initial = await bed.open({ areas: seed.areas, config });
+    try {
+      const turns = seed.turns()!;
+      expect(retainedDurable(initial.db)).toBeUndefined();
+      const folders = await turns.chats.place(USER, chat, { character: null, chat: { name: chat } });
+      const { created, seed: source } = await initial.writes.run(db => {
+        for (const name of [session, signed.session]) db.run("INSERT INTO talk VALUES(?,?,?,1)", [USER, name, chat]);
+        db.run("INSERT INTO talk VALUES(?,?,NULL,1)", [USER, alone.session]);
+        return turns.store.user(USER).createChat({ id: chat });
+      });
+      await turns.harness.sessions.opensWith(root, chat);
+      const disk = turns.env.durable!;
+      const single = await disk.file({ user: USER, session: alone.session });
+      await mkdir(dirname(single), { recursive: true });
+      expect((await turns.harness.sessions.copyStore({ user: USER, chat }, single)).copied).toBeTrue();
+      const common = { scope: first, members: 1, origin: { kind: "talk", opened: 1 }, history: [], earlier: false,
+        aliases: async () => ({ items: [], done: true }) } satisfies Partial<FileEnrollment>;
+      files.push({ ...common, chat, session, store, attempt: path.attempt, members: 2,
+        aliases: async () => ({ items: [{ session: signed.session, origin: common.origin }], done: true }),
+        placement: { character: folders.character, folder: folders.chat, created, seed: source },
+        file: await identity(await disk.file(root)) },
+      { ...common, chat: undefined, session: alone.session, store: "solo", placement: null, file: await identity(single) });
+    } finally { await initial.close(); }
+    const { app, turns } = await start();
+    const owner = bound!;
+    try {
+      const { harness, env } = turns;
+      expect(owner.durable).toBe(env.durable);
+      expect(turns.authority!.current()).toEqual(first);
+      const seat = env.authority!.seat!;
+      expect(seat({ ...root, session: signed.session })).toBeDefined();
+      expect(seat(alone)?.check({ kind: "generation", task: 1, conversation: 1 })).toBe("unknown");
+      expect(seat({ ...alone, session: "../desk" })).toBeUndefined();
+      expect(seat({ ...root, session: alone.session })).toBeUndefined();
+      const declared = (await harness.definitions.workflows(root)).find(row => row.name === "request" && !row.header.contracts)!;
+      const file = await env.files.readBytes(root, declared.path, { offset: 0, length: limits.documentBytes });
+      if (file.status !== "bytes" || file.data.length !== file.size) throw Error("unresolved");
+      const workflow = { space: path.space, kind: "workflow", id: declared.name, rev: file.hash,
+        digest: digest({ path: declared.path, level: declared.level, hash: file.hash }) };
+      const empty = ref("empty"), policy = ref("policy");
+      const basis = { scope: path, contracts: [workflow], sources: [empty], reads: [] };
+      const common = { scope: signed, root: session, store, agent, actor: signed.principal, recipient: signed.principal,
+        origin, run: origin.run, basis, producer, checkpoint: producer.checkpoint, limits, registry };
+      const action = (id: "resolve" | "rebind", ...args: unknown[]): Admission => ({
+        ...common, use: { kind: "artifact", action: id, target: {
+          space: path.space, kind: "artifact-call", id, rev: signed.generation, digest: digest([id, ...args]),
+        } },
+      });
+      const { contracts } = harness;
+      active = action("resolve", workflow);
+      const resolved = await turns.authority!.produce(producer, signal, s => contracts!.resolve(s, workflow));
+      if (resolved.status !== "resolved") throw Error(resolved.status);
+      const selection = { work: origin, workflow, contractDigest: resolved.digest, basis,
+        state: "empty", proof: empty, comparison: empty } as const;
+      active = action("rebind", "bind", null, selection);
+      const book = await turns.authority!.produce(producer, signal, s => contracts!.rebind(s, "bind", null, selection));
+      if (!book.ok) throw Error(book.status);
+      const { bindingRev } = book;
+      const intent = { op: "cross", index: 0, actor: signed.principal, origin, basis, kind: "post", argsDigest: digest(["dock"]), target: "port" };
+      const request = { intent, action: "post", mode: "paired" } as const;
+      active = { ...common, use: { kind: "effect", intent, action: "post", bindingRev, local: false },
+        binding: { request, policy, empty, approval: { bindingRev, pinned: [policy, empty], checks: [], resources: ["harbor"] } } };
+      await turns.authority!.produce(producer, signal, async (_, { effects }) => {
+        const command = { ...request, args: ["dock"] };
+        expect((await effects.reserveIntent(command)).reserved).toBeTrue();
+        await effects.commitEffect(command, db => {
+          db.run("INSERT INTO kv VALUES(?,?,?)", [USER, "dock", "1"]);
+          return { state: "committed", changes: [ref("port")], prior: [], resultRefs: [], original: null, result: true };
+        });
+      });
+      expect(app.db.query("SELECT 1 FROM effect_fence WHERE settled=0").get()).toBeTruthy();
+      active = { ...active, use: { kind: "recover", op: intent.op, index: intent.index } };
+      approval = { scope: signed, root: session, store, account, work: origin, grant: signed.grant, intent, agent };
+    } finally { await app.close(); }
+    expect(owner.current()).toBeUndefined();
+    expect(closed).toBe(1);
+    // Engine discovers its own pin first. The independent Pi page supplies
+    // the same key again, then scans strictly beyond it for completion.
+    const key = JSON.stringify([store, "cross", 0]);
+    await expect(start()).rejects.toThrow("unresolved");
+    expect(attempts.splice(0)).toEqual([key, key]);
+    expect(reads.splice(0)).toEqual([key, key]);
+    account = { ...first, generation: "now", principal: "reader", grant: ref("current") };
+    for (const entry of files) { entry.scope = account; entry.history = [first.generation]; }
+    const approved = { ...approval, account };
+    for (approval of [undefined, { ...approved, store: "solo" }, { ...approved, account: first },
+      { ...approved, intent: { ...approved.intent, index: 1 } },
+      { ...approved, scope: { ...signed, generation: "unknown" } },
+      { ...approved, agent: undefined }, { ...approved, agent: { id: "reader", definition: "assistant" } },
+      { ...approved, grant: account.grant }, { ...approved, work: { ...origin, assignment: "elsewhere" } },
+      { ...approved, grant: account.grant, scope: { ...signed, grant: account.grant } },
+      { ...approved, scope: { ...signed, session: alone.session }, work: { ...origin, session: alone.session },
+        intent: { ...approved.intent, origin: { ...origin, session: alone.session } } }]) {
+      await expect(start()).rejects.toThrow();
+      expect(attempts.splice(0)).toEqual([key]);
+      expect(reads.splice(0)).toEqual([key]);
+    }
+    approval = approved;
+    await expect(start()).rejects.toThrow("unresolved");
+    expect(attempts.splice(0)).toEqual([key, key]);
+    expect(reads.splice(0)).toEqual([key, key, key]);
+    settle = true;
+    const resumed = await start();
+    try {
+      expect(resumed.turns.authority!.current()).toEqual(account);
+      expect(resumed.app.db.query("SELECT 1 FROM effect_fence WHERE settled=0").get()).toBeNull();
+      expect(resumed.app.db.query("SELECT value FROM kv WHERE user=? AND key='dock'").get(USER)).toEqual({ value: "1" });
+      expect(attempts).toEqual([key]);
+      expect(reads).toEqual([]);
+      const current = account;
+      account = { ...current, grant: ref("withdrawn") };
+      expect(resumed.turns.authority!.current()).toBeUndefined();
+      account = current;
+      expect(resumed.turns.env.authority!.seat!(alone)).toBeUndefined();
+    } finally { await resumed.app.close(); }
+    expect(bound!.current()).toBeUndefined();
+    expect(closed).toBe(15);
+  } finally { lock.release(); await bed.remove(); }
 });
 
 // Match the opposite participant at the public boundary. Its private artifact

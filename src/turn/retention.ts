@@ -3,7 +3,7 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
-import type { AuthorityPort, HostUserScope, InventoryState } from "rp-harness/contract";
+import type { AuthorityPort, DurablePort, HostUserScope, InventoryState } from "rp-harness/contract";
 import type { App } from "../app/app";
 import { removing, unplaced } from "../app/retained";
 import { databaseIdentity, storeStamp, type BackupAdmission, type BackupPeer } from "../app/retained-backup";
@@ -43,6 +43,7 @@ export interface RetentionIssuer {
 }
 
 const mounts = new WeakMap<Database, {
+  durable?: DurablePort;
   admit(): Promise<BackupAdmission>;
   owner(path: string): CopyOwner | undefined;
   opening(): boolean;
@@ -69,7 +70,12 @@ export function backupOwner(app: Installation, path: string) {
   return mounts.get(app.db)?.owner(path);
 }
 
-export async function mountRetention(app: Installation, issuer: RetentionIssuer, signal: AbortSignal) {
+// Harness observes the same port identity it uses for guarded seat opens.
+export function retainedDurable(db: Database) {
+  return mounts.get(db)?.durable;
+}
+
+export async function mountRetention(app: Installation, issuer: RetentionIssuer, signal: AbortSignal, durable?: DurablePort) {
   const { db, builds, writes, paths } = app;
   const { readSources: rows, readBytes: bytes } = app.config.workers;
   const abort = new AbortController();
@@ -424,6 +430,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     }
     let opening: "open" | "return" | undefined;
     mounts.set(db, {
+      durable,
       admit, owner: path => !admitted ? undefined : admitted.valid() ? view.owners.get(path) ?? null : null,
       opening: () => opening !== undefined && !stopped.aborted && builds.inventoryStartup === opening,
     });

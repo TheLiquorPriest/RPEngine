@@ -81,6 +81,7 @@ import type { LoreTurns } from "../lore/sources";
 import { TurnMarks } from "./marks";
 import { FOLDER_KIND } from "./live-routes";
 import { Requests, REQUESTS_KIND } from "./requests";
+import { retainedDurable } from "./retention";
 import { CARRIED_SESSION, Runs } from "./runs";
 import { stateSearcher, storySearcher } from "./searchers";
 import { createNearLook } from "./near";
@@ -1603,7 +1604,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     clock,
     // Each chat's database and each root session's of no chat (`DurablePort`, 4.113 (a)).
-    ...(options.seat === false ? {} : { durable: sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) }) }),
+    ...(options.seat === false ? {} : { durable: retainedDurable(app.db) ?? sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) }) }),
     // RPE's own setting keys, as its list declares them: they share sections with RPH's (`turn.*`, `limits.*`, `tools.*`), and RPH
     // passes them over where it logs a key in its sections that none of its settings names.
     settingKeys: app.settings.filter((s) => !RPH_SETTINGS.some((rph) => rph.key === s.key)).map((s) => s.key),
