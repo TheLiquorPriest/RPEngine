@@ -36,6 +36,9 @@ export interface RetentionIssuer {
     AsyncIterable<RetentionRoot>;
   pending(root: RetentionRoot, scan: number, signal: AbortSignal):
     AsyncIterable<{ keys: readonly Recovery[]; done: boolean }>;
+  opened?(): void;
+  refresh?(): void;
+  refreshed?(): void;
   close(): Promise<void>;
 }
 
@@ -85,7 +88,11 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     complete(scope.host === "rpe" && [user, generation, scope.principal, grant.space, grant.kind, grant.id, grant.rev, grant.digest].every(valid));
     let opened = false, scanned = false, walking = false, refreshing = false, failed = false;
     function live() {
-      if (failed || stopped.aborted || user !== app.config.lumiverse.user || user !== app.auth.owner) return false;
+      if (failed || stopped.aborted) return false;
+      if (user !== app.config.lumiverse.user || user !== app.auth.owner) {
+        failed = true;
+        return false;
+      }
       const now = issuer.current();
       return now?.state === "ready" && now.revision === revision && same(now.scope, scope);
     }
@@ -280,6 +287,8 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         placing = refreshing = true;
         await place();
         await writes.settled();
+        complete(builds.barred && !stopped.aborted);
+        issuer.refresh?.();
         const next = issuer.current();
         requireEvidence(next && next.revision !== revision && valid(next.revision) && same(next.scope, scope), "unresolved");
         revision = next.revision;
@@ -297,11 +306,15 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           }
         }
         for await (const batch of walk(changed, rows, stopped)) complete(batch.length === 0);
+        issuer.refreshed?.();
         view = changed;
         refreshing = false;
         complete(live() && builds.held(hold.id) && !db.inTransaction && !writes.waiting);
       } catch (error) {
-        if (placing || !live()) failed = true;
+        if (placing || !live()) {
+          failed = true;
+          await close();
+        }
         throw error;
       } finally {
         refreshing = false;
@@ -412,6 +425,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         complete(scanned && !opened);
         complete(live() && inventory(user).state === "ready");
         complete(builds.inventoryStartup === "open" || builds.confirmReturningInventory());
+        issuer.opened?.();
         opened = true;
       },
     };
