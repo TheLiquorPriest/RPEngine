@@ -12,7 +12,7 @@ import { Badge, Banner, Button, Empty, PageHeader } from "../../../frontend/comp
 import type { RpeClient } from "../../client";
 import type { PageEntry } from "../../page-entry";
 import { duration, errorWords, num } from "../../words";
-import { EffortSelect, effortsForModel, type ModelDraft, ModelPicker, type ModelPickerClient, type ModelPickerModel } from "../../model-picker";
+import { clearModelPickerCache, EffortSelect, effortsForModel, type ModelDraft, modelOptionLabel, ModelPicker, type ModelPickerClient, type ModelPickerModel } from "../../model-picker";
 import { SettingName } from "../settings/names";
 import { PriceFields, priceFieldsFor, priceOverrideOf, PriceShown } from "./pricing";
 import { NO_SIGNIN, SignInPanel, type SignInShown, signInCalls, signInSteps } from "./signin";
@@ -155,11 +155,38 @@ export function limitFieldsFor(was: ConnectionShown | null, model: string): { co
   return { contextWindow: String(entry?.contextWindow ?? ""), maxTokens: String(entry?.maxTokens ?? ""), audio: said(entry?.audio), video: said(entry?.video), ...priceFieldsFor(was, model) };
 }
 
+const REPLY_SOURCES = { override: "your override", provider: "provider", catalog: "catalogue" };
+
+function replyLength(model: ModelPickerModel | undefined): string {
+  const tokens = model?.maxReply;
+  if (tokens === undefined || !Number.isSafeInteger(tokens) || tokens < 1) return "not known";
+  const source = model?.maxReplySource;
+  return `${num(tokens)} tokens (${source ? REPLY_SOURCES[source] : "source unknown"})`;
+}
+
+/** The override box belongs to the selected id, even when it was typed by hand. */
+function replyPreview(model: ModelPickerModel | undefined, override: string | undefined, saved: number | undefined): string {
+  if (override === undefined) return replyLength(model);
+  if (!override) return saved !== undefined || model?.maxReplySource === "override" ? "Override removed on save. The new limit is not known yet." : replyLength(model);
+  const tokens = Number(override);
+  if (!Number.isSafeInteger(tokens) || tokens < 1) return "Enter a positive whole number of tokens.";
+  if (tokens === saved || (tokens === model?.maxReply && model.maxReplySource === "override")) return `${num(tokens)} tokens (your override)`;
+  return `${num(tokens)} tokens (your override on save)`;
+}
+
+interface Preview {
+  revision: number;
+  invalidate(): void;
+  override: string | undefined;
+  setOverride(value: string | undefined): void;
+}
+
 /** Live Model + Effort fields for `ConnectionForm` when a client is available: tracks loaded models so Effort shows supported-efforts advice. */
 function ConnectionFormModelAndEffortLive(props: {
   client: ModelPickerClient;
   was: ConnectionShown | null;
   draft: ModelDraft | null;
+  preview: Preview;
   readDraft(btn: HTMLButtonElement | null): ModelDraft | null;
   onSyncLimits(modelValue: string, target: HTMLInputElement | null | undefined): void;
 }) {
@@ -167,6 +194,7 @@ function ConnectionFormModelAndEffortLive(props: {
   const [models, setModels] = useState<readonly ModelPickerModel[]>([]);
   const [currentModel, setCurrentModel] = useState(was?.model ?? "");
   const supported = effortsForModel(models, currentModel);
+  const selected = models.find((model) => model.id === currentModel.trim());
   return (
     <>
       <div class="lre-field">
@@ -174,6 +202,8 @@ function ConnectionFormModelAndEffortLive(props: {
         <ModelPicker
           client={props.client}
           draft={props.draft}
+          draftRevision={props.preview.revision}
+          optionLabel={(model) => `${modelOptionLabel(model)} · Longest reply ${replyLength(model)}`}
           readDraft={props.readDraft}
           name="model"
           defaultValue={was?.model ?? ""}
@@ -181,10 +211,13 @@ function ConnectionFormModelAndEffortLive(props: {
           onModelsLoaded={setModels}
           onInput={(value, _picked, target) => {
             setCurrentModel(value);
-            props.onSyncLimits(value, target);
+            if (value.trim() !== currentModel.trim()) props.onSyncLimits(value, target);
           }}
         />
         <span class="lre-field-help">For an agent whose definition names none.</span>
+        <span class="lre-field-help" role="status" id="connection-reply-length" data-reply-length>
+          {currentModel.trim() ? `Longest reply · ${replyPreview(selected, props.preview.override, was?.limits?.[currentModel.trim()]?.maxTokens)}` : null}
+        </span>
       </div>
       <label class="lre-field">
         <span class="label">Thinking effort</span>
@@ -196,8 +229,29 @@ function ConnectionFormModelAndEffortLive(props: {
 }
 
 /** The form that adds a connection (`was` null) or changes one. Its key field starts empty: RPE never sends a key back. `fill` starts the limit fields with figures a test found, for the player to save or not. */
-function ConnectionForm(props: { client?: ModelPickerClient; was: ConnectionShown | null; action: Extract<ConnectionsAction, { kind: "form" }>; providers: readonly ProviderOffer[]; saving: boolean; refusal: string | null; onChange(next: ConnectionsAction): void; onSave(save: SaveConnection): void; onCancel(): void }) {
-  const { was, action } = props;
+interface ConnectionFormProps {
+  client?: ModelPickerClient;
+  was: ConnectionShown | null;
+  action: Extract<ConnectionsAction, { kind: "form" }>;
+  providers: readonly ProviderOffer[];
+  saving: boolean;
+  refusal: string | null;
+  onChange(next: ConnectionsAction): void;
+  onSave(save: SaveConnection): void;
+  onCancel(): void;
+}
+
+function LiveConnectionForm(props: ConnectionFormProps) {
+  const [revision, setRevision] = useState(0);
+  const [override, setOverride] = useState(() => {
+    const initial = props.action.fill?.maxTokens ?? props.was?.limits?.[props.was.model ?? ""]?.maxTokens;
+    return initial === undefined ? undefined : String(initial);
+  });
+  return <ConnectionForm {...props} preview={{ revision, invalidate: () => setRevision((n) => n + 1), override, setOverride }} />;
+}
+
+function ConnectionForm(props: ConnectionFormProps & { preview?: Preview }) {
+  const { was, action, preview } = props;
   const fill = action.fill;
   const start = limitFieldsFor(was, was?.model ?? "");
   const query = action.providerQuery ?? "";
@@ -251,6 +305,7 @@ function ConnectionForm(props: { client?: ModelPickerClient; was: ConnectionShow
   const syncLimitsForModel = (value: string, target: HTMLInputElement | null | undefined): void => {
     // The limit and pricing fields are for the model named here: another model's figures are not carried over to it.
     const fields = limitFieldsFor(was, value.trim());
+    preview?.setOverride(fields.maxTokens || undefined);
     const form = target?.form ?? (target?.closest?.("form") as HTMLFormElement | null | undefined);
     for (const name of ["contextWindow", "maxTokens", ...MEDIA, "costInput", "costOutput", "costCacheRead", "costCacheWrite"] as const) {
       const field =
@@ -360,8 +415,8 @@ function ConnectionForm(props: { client?: ModelPickerClient; was: ConnectionShow
               </label>
             ))
           : null}
-        {props.client !== undefined ? (
-          <ConnectionFormModelAndEffortLive client={props.client} was={was} draft={baseDraft} readDraft={readLiveDraft} onSyncLimits={syncLimitsForModel} />
+        {props.client && preview ? (
+          <ConnectionFormModelAndEffortLive client={props.client} preview={preview} was={was} draft={baseDraft} readDraft={readLiveDraft} onSyncLimits={syncLimitsForModel} />
         ) : (
           <>
             <div class="lre-field">
@@ -385,20 +440,20 @@ function ConnectionForm(props: { client?: ModelPickerClient; was: ConnectionShow
         {chosenAuth === "signin" ? null : (
           <label class="lre-field">
             <span class="label">Address</span>
-            <input name="baseUrl" class="lre-input" type="url" required={offer?.needsBaseUrl === true} defaultValue={was?.baseUrl ?? ""} autoComplete="off" spellcheck={false} />
+            <input name="baseUrl" onInput={preview?.invalidate} class="lre-input" type="url" required={offer?.needsBaseUrl === true} defaultValue={was?.baseUrl ?? ""} autoComplete="off" spellcheck={false} />
             <span class="lre-field-help">{offer?.needsBaseUrl === true ? "Required: where its calls go, since this provider has no address of its own." : "Optional: where its calls go instead of the provider's own address (for a proxy)."}</span>
           </label>
         )}
         {offer === null ? (
           <label class="lre-field">
             <span class="label">API</span>
-            <input name="api" class="lre-input" defaultValue={was?.api ?? ""} autoComplete="off" spellcheck={false} />
+            <input name="api" onInput={preview?.invalidate} class="lre-input" defaultValue={was?.api ?? ""} autoComplete="off" spellcheck={false} />
             <span class="lre-field-help">The API a compatible server speaks, where it speaks more than one.</span>
           </label>
         ) : offer.apis.length === 0 ? null : (
           <label key={`api:${chosenProvider}`} class="lre-field">
             <span class="label">API</span>
-            <select name="api" class="lre-input">
+            <select name="api" onChange={preview?.invalidate} class="lre-input">
               {offer.apis.length > 1 ? (
                 <option value="" selected={was?.provider !== chosenProvider || was?.api === undefined || !offer.apis.includes(was.api)}>
                   {`Default (${offer.apis[0]})`}
@@ -435,7 +490,7 @@ function ConnectionForm(props: { client?: ModelPickerClient; was: ConnectionShow
         </label>
         <label class="lre-field">
           <span class="label">Longest reply</span>
-          <input name="maxTokens" class="lre-input" type="number" inputMode="numeric" defaultValue={fill?.maxTokens === undefined ? start.maxTokens : String(fill.maxTokens)} autoComplete="off" />
+          <input name="maxTokens" min={1} aria-describedby={preview ? "connection-reply-length" : undefined} onInput={(event) => preview?.setOverride(event.currentTarget.value)} class="lre-input" type="number" inputMode="numeric" defaultValue={fill?.maxTokens === undefined ? start.maxTokens : String(fill.maxTokens)} autoComplete="off" />
           <span class="lre-field-help">In tokens, for its model, in place of the figure RPH would use. Leave it empty to use that figure.</span>
         </label>
         {MEDIA.map((part) => (
@@ -461,7 +516,7 @@ function ConnectionForm(props: { client?: ModelPickerClient; was: ConnectionShow
           <>
             <label class="lre-field">
               <span class="label">Key</span>
-              <input name="key" class="lre-input" type="password" defaultValue="" autoComplete="off" spellcheck={false} />
+              <input name="key" onInput={preview?.invalidate} class="lre-input" type="password" defaultValue="" autoComplete="off" spellcheck={false} />
               <span class="lre-field-help">{was === null ? "Sent to RPE once, and never shown again." : `${keyWords(was)} Type a new one to replace it, or leave it empty to keep it.`}</span>
             </label>
             {was?.key?.set === true ? (
@@ -660,6 +715,7 @@ function ConnectionRow(props: { view: ConnectionShown; offer: ProviderOffer | nu
 export function ConnectionsView(props: ConnectionsViewProps) {
   const { list, action } = props;
   const editing = action.kind === "form" ? action : null;
+  const Form = props.client ? LiveConnectionForm : ConnectionForm;
   const was = editing === null || editing.id === null ? null : (list?.connections.find((c) => c.id === editing.id) ?? null);
   return (
     <div class="lre-stack rpe-page" data-page="connections">
@@ -684,7 +740,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
           <span>{props.refusal}</span>
         </Banner>
       )}
-      {editing === null || list === null ? null : <ConnectionForm key={`${editing.id ?? "new"}:${JSON.stringify(editing.fill ?? null)}`} client={props.client} was={was} action={editing} providers={list.providers} saving={props.saving} refusal={props.refusal} onChange={props.onAction} onSave={(save) => props.onSave(save, editing.id)} onCancel={() => props.onAction({ kind: "none" })} />}
+      {editing === null || list === null ? null : <Form key={`${editing.id ?? "new"}:${JSON.stringify(editing.fill ?? null)}`} client={props.client} was={was} action={editing} providers={list.providers} saving={props.saving} refusal={props.refusal} onChange={props.onAction} onSave={(save) => props.onSave(save, editing.id)} onCancel={() => props.onAction({ kind: "none" })} />}
       {list === null ? (
         props.loading ? (
           <p class="lre-muted rpe-line">Reading the connections…</p>
@@ -709,6 +765,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 async function changeThen(client: Pick<RpeClient, "call">, change: () => Promise<unknown>): Promise<{ list: ConnectionsShown | null; refusal: string | null }> {
   try {
     await change();
+    clearModelPickerCache();
   } catch (error) {
     return { list: null, refusal: errorWords(error) };
   }
