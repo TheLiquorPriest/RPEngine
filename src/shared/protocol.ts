@@ -576,6 +576,7 @@ export type MindsRequest = Request<"lre.minds"> & { chatId: ChatId } & ({ op: "r
 export interface CancelTurnRequest extends Request<"lre.cancel"> {
   chatId: ChatId;
   turn: string;
+  target: { run: string; generation: string };
 }
 
 /**

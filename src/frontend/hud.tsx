@@ -42,8 +42,9 @@ export interface HudSize {
 
 /** The HUD pill; `waiting` is what it says while the chat's world cannot be drawn yet (RPE gets it ready, or works it out), in place of its values or beside them. */
 export function Hud(props: { resize(size: HudSize): void; waiting?: string | null }) {
-  const waiting = props.waiting ?? null;
   const app = useApp();
+  const failed = useSelect(app.sync, state => state.failed);
+  const waiting = props.waiting ?? failed;
   const view = useView();
   const viewport = useSelect(app.host.viewport, (vp) => vp);
   const activity = useSelect(app.sync, (state) => state.activity);
@@ -356,8 +357,9 @@ export function statusLineFull(view: StateView | null): view is StateView & { hu
  * this job.
  */
 export function StatusLine(props: { waiting?: string | null; extra?: ComponentChildren }) {
-  const waiting = props.waiting ?? null;
   const app = useApp();
+  const failed = useSelect(app.sync, state => state.failed);
+  const waiting = props.waiting ?? failed;
   const view = useView();
   const mobile = useSelect(app.host.viewport, (vp) => isMobile(vp));
   const activity = useSelect(app.sync, (state) => state.activity);

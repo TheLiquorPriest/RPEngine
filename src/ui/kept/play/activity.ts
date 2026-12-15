@@ -1,45 +1,24 @@
-// What the chat's live trace says is going on (plan §14, PlanChatUI-P1; build 3.2.2.5, 5.2): a turn's run begins, who is at
-// work, the newest progress line it gave, whether its model call is held by his pause on Live, and how
-// it ended. Folded from the events the page hears as they come, so the HUD and Now show a turn the moment
-// it starts, name the agent at work and the newest progress line, say Paused while the run is held, and
-// say a failed run failed; and, where a turn ended before a word of its reply went out and the empty reply
-// Lumiverse kept for it stays in the chat, what to do with that reply. A page that was not following when
-// these were told (opened while a turn runs, or after one ended) folds the same from the chat's newest
-// turn as the Live view reads it (`toldOfTurn`): its lean trace, its newest progress line, and the empty reply
-// it left standing. A failure of RPE's hide of the chat's old messages in Lumiverse after a turn (`history_hide`, plan 3.2.1 item 11)
-// is the line while no run goes on, until a hide ends well or the next run begins. Nothing is read on a timer.
-//
-// A run-level resume has a run kind. A call-level resume releases only that agent's paused call.
-// The lean turn read omits workflow and agent endings. Only active sessions establish open lanes
-// on reconnect. The live stream then advances them without fetching model traffic.
+// Only the current board inventory establishes an active run. Its scanned position,
+// not the number of returned rows, is where live changes start. An older turn
+// read can still describe a failure, but can never authorize a Stop.
 
+import type { BoardKey, BoardPath, BoardRead } from "../../../shared/board";
 import type { Activity } from "../../../shared/turn-activity";
-import type { HaltedTurn, JobRow, LiveEvent, LiveRunsReply, TurnReply, TurnRow, TurnState } from "../../../shared/api";
+import type { HaltedTurn, LiveEvent, TurnReply } from "../../../shared/api";
 import { endedWords } from "../../trace-view";
 
-/** One thing that waits on the player: its key (an approval's run and call, a job's id), its run where it ends with one, when it began, and its words. */
+/** Keep only the oldest wait's summary and count on the line. */
 interface Waiting {
-  key: string;
-  run?: string;
   at: number;
   words: string;
 }
-
-/** What the chat's runs hold beside the turn's line, kept across turns: what waits on the player, and the other runs going. */
-interface ChatWork {
-  approvals: readonly Waiting[];
-  jobs: readonly Waiting[];
-  beside: readonly string[];
-}
-
-const NO_WORK: ChatWork = { approvals: [], jobs: [], beside: [] };
 
 /**
  * What the page knows of the chat's run: the line shown (null when none runs and none failed), whether the run's call is held, and the
  * turn whose empty reply stays in the chat with what to do with it, which the line keeps saying until the next run begins. While a turn
  * runs, RPH's id for its run and the definition of each of its agents by handle, so the line can say whose thinking or writing streams;
- * its lead's handle, the lane of each of its agents at work (null: unassigned), and the phase its lead entered last. And what the
- * chat's runs hold beside it (`work`), absent while they hold nothing.
+ * its lead's handle, the lane of each of its agents at work (null: unassigned), and the phase its lead entered last. Also the
+ * other live runs whose end invalidates the beside count.
  */
 export interface RunLine {
   activity: Activity | null;
@@ -51,7 +30,7 @@ export interface RunLine {
   atWork?: Readonly<Record<string, string | null>>;
   paused?: readonly string[];
   phase?: string;
-  work?: ChatWork;
+  beside?: readonly string[];
   /** The line is a failure of RPE's hide of the chat's old messages: a hide that ends well clears it. */
   hide?: true;
 }
@@ -75,56 +54,13 @@ export function toldOfTurn(chat: string, turn: TurnReply, halted: readonly Halte
   return events;
 }
 
-/** A turn's read folded as if heard, with the chat's halted list: a run its trace leaves going on that the turn no longer runs (its end was never told) clears before halted turns are folded in so Resume still shows after a restart. */
-export function runOfTurn(chat: string, turn: TurnReply, halted: readonly HaltedTurn[] = [], live?: LiveRunsReply): RunLine {
+/** Standalone history can describe an outcome or a kept reply, never present authority. */
+export function runOfTurn(chat: string, turn: TurnReply, halted: readonly HaltedTurn[] = []): RunLine {
   if (turn.chat !== undefined && turn.chat !== chat) return NO_RUN;
   const base = foldRun(chat, NO_RUN, toldOfTurn(chat, turn));
-  let settled = base;
-  // A newly admitted run may be visible before its first kept trace record. Require both
-  // projections to identify it before restoring the line from those facts alone.
-  const latest = turn.runs?.findLast((r) => r.status === "running" && r.timings.ended === null);
-  const active = latest && live?.runs.find((r) => r.scope.chat === chat && r.scope.turn === turn.id && r.run === latest.run && r.what === "turn");
-  if (turn.status === "running" && active && active.run !== base.run) {
-    const label = latest.reply.progress.at(-1) || `${agentWords(undefined)} is at work`;
-    settled = { held: active.held, run: active.run, activity: { chatId: chat, turn: turn.id, state: "running", label, since: active.started } };
-  }
-  if (settled.activity?.state === "running") {
-    const match = latest?.run === settled.run ? latest : undefined;
-    if (turn.status !== "running" || (turn.runs?.length && !match)) settled = NO_RUN;
-    else {
-      const atWork = Object.fromEntries((active?.sessions ?? []).map((s) => [s.agent, s.agentLane ?? null]));
-      const owns = !!match && turn.chat === chat && !!turn.id?.trim() && settled.activity.turn === turn.id && turn.onPath === true;
-      const released = owns && match.kind !== "settle" && match.timings.released != null;
-      const cancellable = owns && (!live || !!active);
-      settled = { ...settled, atWork, activity: { ...settled.activity, cancellable, released, ...(released && turn.message ? { message: turn.message } : {}) } };
-    }
-  }
-  let work = settled.work ?? NO_WORK;
-  // JobRow has no question timestamp. Observe these together in row order, never backdate to job start.
-  const observed = Date.now();
-  for (const job of turn.jobs ?? []) if (job.scope.chat === chat) work = jobAfter(work, job, observed);
-  if (live) {
-    const beside = live.runs.filter((r) => r.scope.chat === chat && r.run !== settled.run).map((r) => r.run);
-    const approvals = live.waits.flatMap(({ scope, wait, run, agent, since }) =>
-      scope.chat === chat && wait.on === "approval" ? [{ key: approvalKey(run, agent.id, wait.id, wait.call), run, at: since, words: agentWords(agent.definition) }] : [],
-    );
-    work = { ...work, beside: [...new Set(beside)], approvals };
-  }
-  if (work !== (settled.work ?? NO_WORK)) settled = { ...settled, work };
-  settled = decorated(settled);
-  if (halted.length === 0) return settled;
+  const settled = base.activity?.state === "running" ? NO_RUN : base;
   const events: LiveEvent[] = [...halted].reverse().map((h) => ({ chat, seq: 0, kind: "turn_halted", at: h.at, data: { turn: h.turn, message: h.message, cause: h.cause } }));
   return foldRun(chat, settled, events);
-}
-
-/**
- * Whether a turn's row in the chat's list says its run line is none: the turn and each of its runs ended with their reply out, or owing
- * none (a Settle now run settled). Such a turn folds to `NO_RUN` whatever its trace holds; any other (one running, stopped, failed or at a
- * limit, which may have left an empty reply) is read whole for its line.
- */
-export function quietRow(row: TurnRow): boolean {
-  const ended = (status: TurnState): boolean => status === "released" || status === "no-reply";
-  return ended(row.status) && row.runs.every((run) => ended(run.status));
 }
 
 /** The line of a turn that ended before a word of its reply went out, where no failure of its run was told yet. */
@@ -162,11 +98,8 @@ function lanesAtWork(line: RunLine) {
 function decorated(line: RunLine): RunLine {
   const activity = line.activity;
   if (activity?.state !== "running") return line;
-  const work = line.work ?? NO_WORK;
   const lanes = lanesAtWork(line);
-  const waiting = [...work.approvals, ...work.jobs].sort((a, b) => a.at - b.at);
-  const beside = work.beside.filter((run) => run !== line.run).length;
-  const { phase: _phase, lanes: _lanes, waiting: _waiting, beside: _beside, ...rest } = activity;
+  const { phase: _phase, lanes: _lanes, ...rest } = activity;
   return {
     ...line,
     activity: {
@@ -174,68 +107,15 @@ function decorated(line: RunLine): RunLine {
       run: line.run,
       ...(line.phase === undefined ? {} : { phase: line.phase }),
       ...(lanes.length === 0 ? {} : { lanes }),
-      ...(waiting.length === 0 ? {} : { waiting: { count: waiting.length, first: waiting[0]!.words } }),
-      ...(beside === 0 ? {} : { beside }),
     },
   };
-}
-
-/** `work` with what a run's end takes away: its approvals still asked, and its place beside the turn. */
-function endedIn(work: ChatWork, run: string): ChatWork {
-  const approvals = work.approvals.filter((a) => a.run !== run);
-  const beside = work.beside.filter((r) => r !== run);
-  return approvals.length === work.approvals.length && beside.length === work.beside.length ? work : { ...work, approvals, beside };
-}
-
-function jobAfter(work: ChatWork, job: Pick<JobRow, "id" | "state" | "agent">, at: number): ChatWork {
-  const held = work.jobs.some((j) => j.key === job.id);
-  if (job.state === "asking") return held ? work : { ...work, jobs: [...work.jobs, { key: job.id, at, words: `${agentWords(job.agent)}’s job` }] };
-  return held ? { ...work, jobs: work.jobs.filter((j) => j.key !== job.id) } : work;
-}
-
-// Older records have only the agent's call id. Never discharge a sibling's question.
-function approvalKey(run: string, agent: string | undefined, question: string | undefined, call: string): string {
-  return JSON.stringify([run, agent, question ?? null, question === undefined ? call : null]);
-}
-
-/** The work of the chat's runs after one trace record. */
-function workAfter(work: ChatWork, record: Extract<LiveEvent, { kind: "trace" }>["data"]): ChatWork {
-  const { event: said, run, at, agent } = record;
-  switch (said.kind) {
-    case "run_started":
-      return said.run !== "turn" && !work.beside.includes(run) ? { ...work, beside: [...work.beside, run] } : work;
-    case "resumed":
-      // A run going on after it stopped; a paused agent let go (the call-level kind, with no `run`) changes nothing here.
-      return "run" in said && said.run !== "turn" && !work.beside.includes(run) ? { ...work, beside: [...work.beside, run] } : work;
-    case "run_ended":
-      return endedIn(work, run);
-    case "approval_asked": {
-      const key = approvalKey(run, agent?.id, said.question, said.callId);
-      if (work.approvals.some((a) => a.key === key)) return work;
-      return { ...work, approvals: [...work.approvals, { key, run, at, words: `${agentWords(agent?.definition)} · ${said.lane}` }] };
-    }
-    case "approval_answered": {
-      const key = approvalKey(run, agent?.id, said.question, said.callId);
-      return work.approvals.some((a) => a.key === key) ? { ...work, approvals: work.approvals.filter((a) => a.key !== key) } : work;
-    }
-    case "job":
-      return said.job.scope.chat === record.scope.chat ? jobAfter(work, said.job, at) : work;
-    default:
-      return work;
-  }
 }
 
 /** The run line after `events` (a chat's, in order) came. */
 export function foldRun(chat: string, before: RunLine, events: readonly LiveEvent[]): RunLine {
   let line = before;
-  const workBefore = before.work ?? NO_WORK;
-  let work = workBefore;
   for (const event of events) {
     if (event.chat !== chat) continue;
-    if (event.kind === "job") {
-      if (event.data.job.scope.chat === chat) work = jobAfter(work, event.data.job, event.at);
-      continue;
-    }
     if (event.kind === "released") {
       if (line.activity?.state === "running" && line.run === event.data.run && !line.activity.released) line = { ...line, activity: { ...line.activity, released: true } };
       continue;
@@ -286,23 +166,22 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
     const { event: said, scope, at, agent, run } = event.data;
     if (scope?.chat !== chat || !run) continue;
     if (line.run === run && line.activity?.turn && scope.turn !== line.activity.turn) continue;
-    work = workAfter(work, event.data);
     if (said.kind === "run_started" || (said.kind === "resumed" && "run" in said)) {
-      if (said.run !== "turn" || run === line.run || work.beside.includes(run)) continue;
-      if (line.run && line.activity?.state === "running" && !work.beside.includes(line.run)) work = { ...work, beside: [...work.beside, line.run] };
+      if (said.run !== "turn" || run === line.run) continue;
       const turn = scope.turn ?? null;
       const label = said.kind === "run_started" ? `${agentWords(said.lead)} is starting the turn` : `${agentWords(agent?.definition)} is going on with the turn`;
-      line = { held: false, run, agents: agent ? { [agent.id]: agent.definition } : {}, lead: agent?.id, activity: { chatId: chat, turn, state: "running", cancellable: !!turn?.trim(), label, since: at } };
+      line = { held: false, run, agents: agent ? { [agent.id]: agent.definition } : {}, lead: agent?.id, activity: { chatId: chat, turn, state: "running", cancellable: false, label, since: at } };
       continue;
     }
     if (run !== line.run) continue;
-    if (agent && line.agents?.[agent.id] !== agent.definition) line = { ...line, agents: { ...line.agents, [agent.id]: agent.definition } };
+    if (said.kind === "agent_started" && agent && line.agents?.[agent.id] !== agent.definition) line = { ...line, agents: { ...line.agents, [agent.id]: agent.definition } };
     if (said.kind === "agent_started" && line.activity?.state === "running") {
       line = { ...line, activity: { ...line.activity, label: `${agentWords(said.definition)} is at work` } };
       if (agent) line = { ...line, atWork: { ...line.atWork, [agent.id]: agent.agentLane ?? null } };
     } else if (said.kind === "agent_ended" && agent && line.atWork) {
       const { [agent.id]: _ended, ...rest } = line.atWork;
-      line = { ...line, atWork: rest };
+      const { [agent.id]: _definition, ...agents } = line.agents ?? {};
+      line = { ...line, atWork: rest, agents };
     } else if (said.kind === "workflow" && said.by === "chosen" && agent && agent.id === line.lead) {
       line = { ...line, phase: said.phase };
     } else if (said.kind === "paused" || (said.kind === "resumed" && "call" in said)) {
@@ -321,8 +200,110 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
       else line = failed ? { held: false, activity: { chatId: chat, turn: scope.turn ?? null, state: "failed", label: endedWords(undefined, outcome), since: at } } : NO_RUN;
     }
   }
-  if (line === before && work === workBefore) return before;
-  const empty = work.approvals.length === 0 && work.jobs.length === 0 && work.beside.length === 0;
-  const { work: _work, ...without } = line;
-  return decorated(empty ? (line.work === undefined ? line : without) : line.work === work ? line : { ...line, work });
+  return line === before ? before : decorated(line);
+}
+
+export interface Position extends BoardKey {
+  path: BoardPath;
+  through: number;
+  ended: boolean;
+}
+
+export function sameRun(a: BoardKey, b: BoardKey): boolean {
+  return a.run === b.run && a.generation === b.generation && a.scope.user === b.scope.user &&
+    a.scope.chat === b.scope.chat && a.scope.session === b.scope.session && a.scope.turn === b.scope.turn;
+}
+
+export function samePath(a: BoardPath, b: BoardPath): boolean {
+  return a.space === b.space && a.branch === b.branch && a.epoch === b.epoch &&
+    a.reality === b.reality && a.scene === b.scene && a.input === b.input &&
+    a.turn === b.turn && a.attempt === b.attempt && a.take === b.take;
+}
+
+export interface RunSnapshot {
+  line: RunLine;
+  position?: Position;
+  halted?: string;
+}
+
+/** Consume one authorized page. Never keep the page, its previews, attachment ids or agent payloads. */
+export function boardLine(chat: string, page: BoardRead): RunSnapshot {
+  const { scope, epoch, asOf, runs, rows, watermarks, waitingRev } = page;
+  if (!scope.space || !scope.branch || !epoch || scope.epoch !== epoch || !asOf || page.more || page.next ||
+      page.gaps.length) throw new Error(page.gaps[0]?.reason ?? "unavailable");
+  const live = runs.filter(r => r.source === "live");
+  const seen = new Set<string>();
+  for (const head of runs) {
+    if (head.scope.chat !== chat || !head.scope.user || !head.scope.session || !head.run?.trim() || !head.generation?.trim() ||
+        head.path.space !== scope.space || head.path.branch !== scope.branch || head.path.epoch !== epoch ||
+        head.scope.user !== runs[0]?.scope.user) throw new Error("stale");
+    if (head.source !== "live") continue;
+    if (seen.has(head.run) || head.state !== "active" || head.ended !== undefined ||
+        !head.liveRev?.trim() || !Array.isArray(head.asking) || !Array.isArray(head.waits)) throw new Error("stale");
+    seen.add(head.run);
+  }
+  const turns = live.filter(r => r.what === "turn");
+  if (!turns.length) {
+    const last = runs.findLast(r => r.what === "turn" && (!scope.turn || r.turn === scope.turn));
+    if (!last) return { line: NO_RUN };
+    if (!last.turn || last.state !== "ended") throw new Error("unknown");
+    const end = rows.findLast(row => sameRun(row, last) && row.lifecycle?.kind === "run_ended");
+    const outcome = end?.lifecycle;
+    const position = { run: last.run, generation: last.generation, scope: last.scope, path: last.path, through: end?.seq ?? 0, ended: true };
+    if (outcome?.kind !== "run_ended" || !end) return { line: NO_RUN, position, halted: last.turn };
+    if (outcome.status !== "failed" && outcome.status !== "limit") {
+      return { line: NO_RUN, position, halted: outcome.status === "stopped" ? last.turn : undefined };
+    }
+    const activity: Activity = { state: "failed", chatId: chat, turn: last.turn, since: end.at, label: endedWords(last.kind, outcome) };
+    return { line: { activity, held: false }, position, halted: last.turn };
+  }
+  const selected = scope.turn ? turns.filter(r => r.turn === scope.turn) : turns;
+  const head = selected[0];
+  if (selected.length !== 1 || !head || !head.turn?.trim() || head.scope.turn !== head.turn ||
+      head.path.turn !== undefined && head.path.turn !== head.turn || head.started === undefined ||
+      !Number.isFinite(head.started) || !waitingRev?.trim()) throw new Error("stale");
+  const marks = watermarks.filter(m => sameRun(m, head));
+  const mark = marks[0];
+  // Stock's cut has its own revision, but belongs to the same path epoch.
+  if (marks.length !== 1 || !mark?.asOf || mark.epoch !== epoch || mark.through !== mark.high ||
+      (mark.through !== null && (!Number.isSafeInteger(mark.through) || mark.through < 0))) throw new Error("stale");
+  const position: Position = { run: head.run, scope: head.scope, generation: head.generation, path: head.path, through: mark.through ?? 0, ended: false };
+  let lead: string | undefined;
+  let previous = 0;
+  let released = false;
+  for (const row of rows) {
+    if (!sameRun(row, head)) continue;
+    if (!Number.isSafeInteger(row.seq) || row.seq <= previous || row.seq > position.through || row.kind === "run_ended") throw new Error("stale");
+    previous = row.seq;
+    if (row.lifecycle?.kind === "run_started" || row.lifecycle?.kind === "resumed" && "run" in row.lifecycle) lead = row.agent?.id;
+    if (row.kind === "released" && head.kind !== "settle") released = true;
+  }
+  const waiting = new Map<string, Waiting>();
+  for (const run of live) {
+    const add = (kind: string, id: string, agent: { id: string; definition: string }, at: number, rev: string) => {
+      if (!id || !agent?.id || !rev || !Number.isFinite(at)) throw new Error("stale");
+      const key = JSON.stringify([kind, run.run, run.generation, agent.id, id]);
+      const older = waiting.get(key);
+      if (!older || older.at > at) waiting.set(key, { at, words: agentWords(agent.definition) });
+    };
+    for (const wait of run.waits ?? []) {
+      if (wait.ended !== undefined) continue;
+      const reason = wait.reason;
+      if (reason.on === "approval" || reason.on === "player") {
+        if (!wait.agent) throw new Error("stale");
+        add(reason.on, reason.on === "player" ? reason.question : reason.id, wait.agent, wait.since, wait.rev);
+      }
+    }
+    for (const ask of run.asking ?? []) add("player", ask.id, ask.agent, ask.at, ask.rev);
+  }
+  const agents = Object.fromEntries((head.agents ?? []).map(a => [a.id, a.definition]));
+  const atWork = Object.fromEntries((head.sessions ?? []).map(s => [s.agent, s.agentLane ?? null]));
+  const target = { run: head.run, generation: head.generation };
+  const label = `${agentWords(lead ? agents[lead] : undefined)} is at work`;
+  const activity: Activity = { chatId: chat, turn: head.turn, state: "running", since: head.started, run: head.run, target, label, released, cancellable: true };
+  const beside = live.filter(r => r !== head).map(r => r.run);
+  if (beside.length) activity.beside = beside.length;
+  const first = [...waiting.values()].sort((a, b) => a.at - b.at)[0];
+  if (first) activity.waiting = { count: waiting.size, first: first.words };
+  return { position, line: decorated({ activity, run: head.run, lead, agents, atWork, held: !!head.held, beside }) };
 }

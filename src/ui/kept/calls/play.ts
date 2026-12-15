@@ -12,6 +12,7 @@
 // narrator's view, the tidy-up switch) are read and set as the chat's settings, at its level, through the settings routes (PlanChatUI-P4
 // item 2); the engine choice goes with the old engines and is not offered.
 
+import { takeStop } from "../play/source";
 import type { RequestBody } from "../../../frontend/registry";
 import type { TapAsk } from "../../../shared/api";
 import type { JsonValue } from "../../../shared/json";
@@ -90,7 +91,7 @@ export const calls: CallFile = {
     switch (request.type) {
       case "lre.cancel": {
         const { chatId: chat, turn } = request;
-        if (ctx.looking() || !chat?.trim() || chat !== ctx.chat() || !turn?.trim()) throw new Refusal("conflict", "This turn is no longer available to stop.");
+        if (ctx.looking() || !chat?.trim() || chat !== ctx.chat() || !turn?.trim() || !takeStop(ctx.client, chat, turn, request.target)) throw new Refusal("conflict", "This turn is no longer available to stop.");
         // A joined answer belongs to a different target. Never redirect or repeat this press.
         const receipt = replyOf(await ctx.client.call("POST /api/v1/chats/:chat/turns/:turn/stop", { chat, turn }, { singleAttempt: true }));
         if (typeof receipt.stopped !== "boolean") throw new Refusal("internal", "No Stop receipt was returned.");

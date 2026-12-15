@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { RpeError } from "../../../../src/ui/client";
 import { chatState } from "../../../../src/ui/kept/play/source";
-import { recordedRpe, runTrace } from "./bed";
+import { BOARD, recordedRpe, runTrace } from "./bed";
 import { CHAT, LATER, recordedView } from "./recorded";
 
 /** Lets every answer on its way land: the recorded RPE answers in promises alone, so their turns are enough. */
@@ -24,9 +24,8 @@ describe("the chat's state from RPE", () => {
     expect(state.get()).toMatchObject({ chatId: CHAT, view: null, status: "syncing", failed: null });
     await settle();
     expect(state.get()).toMatchObject({ chatId: CHAT, view: FIRST, status: "live", failed: null });
-    // The state is read of this chat; besides it only the chat's newest turn, for the run line, and its halted list, for Resume, are asked for.
-    expect(rpe.asked.every((call) => ["GET /api/v1/chats/:chat/state", "GET /api/v1/chats/:chat/turns", "GET /api/v1/chats/:chat/halted"].includes(call.key) && call.chat === CHAT)).toBe(true);
-    expect(rpe.asked.some((call) => call.key === "GET /api/v1/chats/:chat/halted")).toBe(true);
+    expect(rpe.asked.map(call => call.key).sort()).toEqual([BOARD, "GET /api/v1/chats/:chat/state"]);
+    expect(rpe.asked.every(call => call.chat === CHAT)).toBe(true);
     state.stop();
   });
 

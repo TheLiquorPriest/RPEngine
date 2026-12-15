@@ -17,6 +17,8 @@ export interface Activity {
   released?: boolean;
   message?: string;
   cancellable?: boolean;
+  /** Local observation, replaced on every new cut even when the turn id is reused. */
+  target?: { run: string; generation: string };
   /** The phase of its workflow the turn's lead entered last (build 2's newest `workflow` record it chose with a phase). */
   phase?: string;
   /** Open agents grouped by their assigned lane, in board order. */

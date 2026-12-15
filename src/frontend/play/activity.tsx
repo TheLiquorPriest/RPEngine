@@ -50,9 +50,11 @@ function failureRoute(activity: Activity) {
   return activity.turn === null ? { page: "live", chat: activity.chatId } : { page: "turns", chat: activity.chatId, at: [activity.turn] };
 }
 
-function current(app: App, target: Activity): boolean {
+function current(app: App, observed: Activity): boolean {
   const { chatId, activity } = app.sync.get();
-  return chatId === target.chatId && activity?.chatId === chatId && activity.state === "running" && activity.cancellable === true && !!target.turn && activity.turn === target.turn && !!target.run && activity.run === target.run;
+  return !!observed.target && activity?.target === observed.target && chatId === observed.chatId &&
+    activity.chatId === chatId && activity.state === "running" && activity.cancellable === true &&
+    !!observed.turn && activity.turn === observed.turn && !!observed.run && activity.run === observed.run;
 }
 
 /**
@@ -65,7 +67,7 @@ export function ActivityLine(props: { compact?: boolean }) {
   const pending = useRef(false);
   const mounted = useRef(true);
   const [busy, setBusy] = useState(false);
-  const [received, setReceived] = useState<string | undefined>();
+  const [received, setReceived] = useState<Activity["target"]>();
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -107,16 +109,16 @@ export function ActivityLine(props: { compact?: boolean }) {
   const { text, warn } = runningWords(activity);
   const stop = async (): Promise<void> => {
     const { chatId, turn } = activity;
-    if (!turn || received === activity.run || pending.current || !current(app, activity)) return;
+    if (!turn || !activity.target || received === activity.target || pending.current || !current(app, activity)) return;
     pending.current = true;
     setBusy(true);
     try {
       if (!(await app.host.confirm("Stop this turn?", activity.label, "warning", "Stop"))) return;
       if (!mounted.current || !current(app, activity)) return;
-      const receipt = await app.request({ type: "lre.cancel", chatId, turn });
+      const receipt = await app.request({ type: "lre.cancel", chatId, turn, target: activity.target });
       // The end event can remove the line before the receipt arrives. The chat App owns its toasts.
       if (receipt && app.sync.get().chatId === chatId) {
-        if (mounted.current) setReceived(activity.run);
+        if (mounted.current) setReceived(activity.target);
         app.toast(receipt.cancelled ? "Stop requested." : "No turn was stopped.", receipt.cancelled ? "info" : "error");
       }
     } finally {
@@ -141,7 +143,7 @@ export function ActivityLine(props: { compact?: boolean }) {
         <span class="lre-num lre-activity-time">{elapsed}</span>
       </button>
       {activity.turn === null ? null : (
-        <button type="button" class="lre-activity" data-lre-activity="stop" aria-label="Stop this turn" title="Stop this turn" disabled={busy || received === activity.run || !current(app, activity)} onClick={() => void stop()}>
+        <button type="button" class="lre-activity" data-lre-activity="stop" aria-label="Stop this turn" title="Stop this turn" disabled={busy || received === activity.target || !current(app, activity)} onClick={() => void stop()}>
           <Icon name="close" size={16} />
           {props.compact ? null : <span>Stop</span>}
         </button>

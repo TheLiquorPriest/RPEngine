@@ -3,6 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { thinkingHeadings } from "../../src/turn/turns";
+import { openSet, shippedTexts } from "../guidance/set";
 import { ThinkingOut } from "../../src/turn/thinking-out";
 
 /** A clock the test moves by hand. */
@@ -96,4 +97,33 @@ test("as shipped, with no bound, every piece of thinking reaches the chat, gathe
   out.end();
   expect(sent.join("")).toBe(pieces.join(""));
   expect(sent.length).toBeLessThanOrEqual(Math.ceil((4000 * 5) / 250) + 1);
+});
+
+test("shipped lane rows precede each agent and piece, and a reopened sink starts fresh", async () => {
+  const set = await openSet(shippedTexts());
+  try {
+    const progress = await set.guidance().part("progress");
+    if (progress?.format !== "lines") throw new Error("progress");
+    const lanes = ["gm", "story", "record", "reply", "cast", "world", "Tide", undefined];
+    const headings = ["GM", "Story", "Record", "Reply", "Cast", "World", "Tide", "Unassigned"];
+    const clock = handClock();
+    const sent: string[] = [];
+    const expected: string[] = [];
+    for (let cycle = 0; cycle < 3; cycle++) {
+      const heading = thinkingHeadings(progress, () => null);
+      const out = new ThinkingOut({ reasoning: piece => sent.push(piece), progress: row => sent.push(row) },
+        { clock, chars: null, held: progress.line("thinking_held"), everyMs: 25, silenceMs: 1000, still: () => "still" });
+      for (const [index, agentLane] of lanes.entries()) {
+        const agent = { id: String(index), definition: "gm", agentLane };
+        out.thinking(String(index), heading(agent));
+        expected.push(headings[index]!, "The GM thinks:", String(index));
+      }
+      out.end();
+      out.thinking("late", heading({ id: "late", definition: "gm", agentLane: "gm" }));
+      clock.pass(2000);
+      expect(sent).toEqual(expected);
+    }
+  } finally {
+    await set.close();
+  }
 });

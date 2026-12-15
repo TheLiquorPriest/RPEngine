@@ -17,7 +17,7 @@ import { buildCatalog } from "../../../../src/frontend/ui-registry";
 import type { StateView } from "../../../../src/shared/state-view";
 import { type HandTimers, handTimers } from "../bed";
 import { openPage, type Page, PageElement } from "../dom";
-import { type RecordedRpe, recordedRpe, trace } from "./bed";
+import { BOARD, board, type RecordedRpe, recordedRpe, trace } from "./bed";
 import { button, leave, openPlay, until, words } from "./mount";
 import { CHAT, LATER, recordedView, refused } from "./recorded";
 
@@ -110,12 +110,13 @@ describe("the Play page", () => {
     const rpe = recordedRpe(CHAT, FIRST);
     let stopped = true;
     const post = "POST /api/v1/chats/:chat/turns/:turn/stop";
-    rpe.answer = (key) => key === post ? { stopped } : { turns: [], halted: [] };
+    let active = board(CHAT, "turn-1");
+    rpe.answer = (key) => key === post ? { stopped } : active;
     const { root, route } = await openPlay(page.document, rpe.client, handTimers(), CHAT);
     try {
       await until("HUD", () => !!root.querySelector(".lre-hud"));
       const start = { kind: "run_started", run: "turn", lead: "author" } satisfies import("../../../../src/shared/api").TraceEvent;
-      rpe.publish([trace(CHAT, 1, start)]);
+
       const line = () => root.querySelector('.lre-hud [data-lre-activity="running"]');
       const stop = () => root.querySelector('.lre-hud [data-lre-activity="stop"]')!;
       const sent = () => rpe.asked.filter((a) => a.key === post);
@@ -129,25 +130,38 @@ describe("the Play page", () => {
       page.window.answer = true;
       await act(() => {
         stop().click();
-        rpe.publish([trace(CHAT, 2, start, undefined, "next", "turn-2")]);
+        active = board(CHAT, "turn-1", "run-1", "replacement");
+        rpe.publish([trace(CHAT, 2, start, undefined, "run-1", "turn-1", "replacement")]);
       });
       expect(sent()).toHaveLength(0);
+      await until("same turn replaced", () => !!stop() && !stop().disabled);
+      await act(() => {
+        stop().click();
+        active = board(CHAT, "turn-2", "next");
+        rpe.publish([trace(CHAT, 3, start, undefined, "next", "turn-2")]);
+      });
+      expect(sent()).toHaveLength(0);
+      await until("different turn", () => !!stop() && !stop().disabled);
       await act(() => { stop().click(); stop().click(); });
       await until("Stop receipt", () => words(root).includes("Stop requested."));
       expect(sent()).toEqual([{ key: post, chat: CHAT, turn: "turn-2", singleAttempt: true, body: undefined }]);
       expect(stop().disabled).toBe(true);
-      await act(() => rpe.publish([trace(CHAT, 3, start, undefined, "third", "turn-3")]));
+      active = board(CHAT, "turn-3", "third");
+      await act(() => rpe.publish([trace(CHAT, 4, start, undefined, "third", "turn-3")]));
+      await until("third turn", () => !!stop() && !stop().disabled);
       stopped = false;
       await act(() => stop().click());
       await until("negative receipt", () => words(root).includes("No turn was stopped."));
       expect(sent()).toHaveLength(2);
       // The successful stop can take down the line before the route answers.
       const receipt = Promise.withResolvers<unknown>();
-      rpe.answer = () => receipt.promise;
-      await act(() => rpe.publish([trace(CHAT, 4, start, undefined, "last", "turn-4")]));
+      active = board(CHAT, "turn-4", "last", "gen", 5);
+      rpe.answer = key => key === post ? receipt.promise : active;
+      await act(() => rpe.publish([trace(CHAT, 5, start, undefined, "last", "turn-4")]));
+      await until("last turn", () => !!stop() && !stop().disabled);
       await act(() => stop().click());
       const outcome = { status: "stopped", released: false, usage: { calls: 1, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } } satisfies import("../../../../src/shared/api").RunOutcome;
-      await act(() => rpe.publish([trace(CHAT, 5, { kind: "run_ended", outcome }, undefined, "last", "turn-4")]));
+      await act(() => rpe.publish([trace(CHAT, 6, { kind: "run_ended", outcome }, undefined, "last", "turn-4")]));
       expect(line()).toBeNull();
       receipt.resolve({ stopped: true });
       await until("late Stop receipt", () => words(root).split("Stop requested.").length === 3);
@@ -160,7 +174,11 @@ describe("the Play page", () => {
 
   test("compact HUD keeps the warning count and time", async () => {
     const rpe = recordedRpe(CHAT, FIRST);
-    rpe.answer = () => ({ turns: [], halted: [] });
+    const active = board(CHAT, "turn-1", "run-1", "gen", 3);
+    active.runs[0]!.waits = ["a", "b"].map(id => ({
+      id, rev: "1", since: 1, agent: { id: "lead", definition: "author" }, reason: { on: "approval", id, call: "c" },
+    }));
+    rpe.answer = () => active;
     const width = page.window.innerWidth;
     page.window.innerWidth = 360;
     const root = await open(rpe, handTimers());
@@ -178,6 +196,11 @@ describe("the Play page", () => {
       expect(words(line.querySelector(".lre-activity-time"))).toEndWith(" s");
       expect(line.getAttribute("aria-label")).toContain("Waiting on you (2)");
       expect(line.querySelector("button")).toBeNull();
+      active.gaps = [{ reason: "expired" }];
+      rpe.reset();
+      await until("expired inventory", () => words(root.querySelector(".lre-hud")).includes("expired"));
+      expect(root.querySelector('.lre-hud [data-lre-activity="stop"]')).toBeNull();
+      expect(words(root)).not.toContain("Waiting on you");
     } finally {
       page.window.innerWidth = width;
       await leave(root);
@@ -187,8 +210,9 @@ describe("the Play page", () => {
   test("the extension marker follows the shared run through release, row reuse, unrelated ends and cleanup", async () => {
     const rpe = recordedRpe(CHAT, FIRST);
     const late = Promise.withResolvers<unknown>();
-    const turn = { id: "turn-1", chat: CHAT, onPath: true, message: "reply", runs: [{ run: "run-1", status: "running", timings: { released: 2, ended: null } }] };
-    rpe.answer = (key) => key.endsWith("/:turn") ? turn : { turns: [], halted: [] };
+    const active = board(CHAT, "turn-1", "run-1", "gen", 4);
+    const turn = { id: "turn-1", status: "running", onPath: true, message: "reply", timings: { released: 3 }, runs: [{ kind: "new", status: "running", timings: { released: 3, ended: null } }] };
+    rpe.answer = key => key === BOARD ? active : { turns: [turn] };
     const host = webHost({ revokeMs: () => 1000 });
     const chat = createStore<string | null>(CHAT);
     const opened: unknown[] = [];
@@ -242,9 +266,10 @@ describe("the Play page", () => {
       rpe.answer = () => late.promise;
       rpe.publish([start, { kind: "released", data: { run: "run-1", at: 6 } }]);
       chat.set(null);
-      late.resolve(turn);
+      late.resolve(active);
       await until("late result", () => true);
       expect(second.textContent).toBe("");
+      expect(rpe.asked.some(c => c.key.endsWith("/:turn") || c.key.endsWith("/live/runs"))).toBe(false);
     } finally {
       release?.();
       unmount?.();
