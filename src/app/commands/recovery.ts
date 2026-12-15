@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { deniedFile, eraseId, lease, stagingFile } from "../recovery/lease";
 import { unlinkSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, statSync } from "node:fs";
-import { lstat, readFile, rename, rm } from "node:fs/promises";
+import { lstat, readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isRecord } from "../../shared/json";
 import { type RecoveryBinding } from "../../shared/recovery";
@@ -152,6 +152,7 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
     requireFact(!existsSync(places.swapped));
     let undo: (() => Promise<void>) | undefined;
     let binding: RecoveryBinding | undefined;
+    let staged: Consent | undefined;
     let amended = false;
     try {
       await copyBuild(copiedFile(data), folder);
@@ -171,13 +172,18 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
       requireFact(last.ready?.boot === current.ready?.boot && last.invocation === current.invocation);
       requireFact(location === consent.repository && await recordedSource(data) === source);
       await initializeInstallation(consent);
+      staged = consent;
       await writeWhole(stagingFile(data), JSON.stringify(consent));
       amended = true;
       await changePin(io.home, source, uid, binding, true, installed.text);
       const actual = await installation(paths, config, io, user, (await manifest(source, uid)).value);
       requireFact(actual.installation === host.installation && actual.scope === host.scope);
       await rm(startedFile(data), { force: true });
-      await rename(stagingFile(data), consentFile(data));
+      consentChange(data, () => {
+        requireFact(!existsSync(deniedFile(data)) && !existsSync(consentFile(data)) &&
+          readFileSync(stagingFile(data), "utf8") === JSON.stringify(consent));
+        renameSync(stagingFile(data), consentFile(data));
+      });
       undo = await replaceUnit(ctl, monitor, monitorText, () => effective(ctl, monitor, monitorText, [command]), true, true);
       const end = performance.now() + config.commandLine.startMs;
       while (performance.now() < end) {
@@ -192,18 +198,12 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
       }
       throw new Error("Recovery monitor failed to start.");
     } catch (error) {
-      if (existsSync(consentFile(data))) await rename(consentFile(data), deniedFile(data));
-      if (existsSync(stagingFile(data))) await rename(stagingFile(data), deniedFile(data));
+      if (staged) consentChange(data, () => select(data, io, user, staged));
       await undo?.();
       if (amended && binding) await changePin(io.home, source, uid, binding, false);
       await rm(folder, { recursive: true, force: true });
       if (binding) requireFact(await control(data, config.commandLine.waitMs, "erase", eraseId(data, binding.publicKey)) === true);
-      if (binding) consentChange(data, () => {
-        if (existsSync(deniedFile(data))) {
-          requireFact(JSON.parse(readFileSync(deniedFile(data), "utf8")).binding.publicKey === binding?.publicKey);
-          unlinkSync(deniedFile(data));
-        }
-      });
+      if (staged && existsSync(deniedFile(data))) retire(data, staged);
       throw error;
     }
   });
@@ -213,7 +213,9 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
 // The operation lock cannot serve this purpose while confirmation owns it.
 // Never hold this short lock over I/O to a runtime, host or manager.
 function consentChange<T>(data: string, change: () => T) {
-  const db = new Database(join(operationRoot(data), "withdrawal.db"), { create: true });
+  const file = join(operationRoot(data), "withdrawal.db");
+  if (existsSync(file)) safePath(file, process.getuid?.() ?? 0);
+  const db = new Database(file, { create: true });
   try {
     db.run("PRAGMA busy_timeout = 0");
     db.run("BEGIN EXCLUSIVE");
@@ -229,7 +231,7 @@ export function withdraw(paths: DataPaths, io: CliIO, user?: string) {
   return consentChange(data, () => select(data, io, user));
 }
 
-function select(data: string, io: CliIO, user?: string) {
+function select(data: string, io: CliIO, user?: string, expected?: Consent) {
   const files = [consentFile(data), stagingFile(data), deniedFile(data)].filter(file => existsSync(file));
   if (!files.length) return null;
   const file = files[0]!;
@@ -238,6 +240,7 @@ function select(data: string, io: CliIO, user?: string) {
   const c = JSON.parse(readFileSync(file, "utf8")) as Consent;
   checkOwner(data, process.getuid?.() ?? 0, c, io);
   requireFact(user === undefined || c.binding.user === user);
+  if (expected) requireFact(JSON.stringify(c) === JSON.stringify(expected));
   if (file !== deniedFile(data)) {
     renameSync(file, deniedFile(data));
     const fd = openSync(operationRoot(data), "r");
@@ -251,6 +254,13 @@ export function stillWithdrawn(data: string, selected: Consent | null) {
   if (selected === null) return requireFact(!existsSync(deniedFile(data)));
   safePath(deniedFile(data), selected.uid);
   requireFact(readFileSync(deniedFile(data), "utf8") === JSON.stringify(selected));
+}
+
+function retire(data: string, selected: Consent) {
+  consentChange(data, () => {
+    stillWithdrawn(data, selected);
+    unlinkSync(deniedFile(data));
+  });
 }
 
 export { removeManaged };
@@ -307,10 +317,8 @@ export async function revoke(paths: DataPaths, config: AppConfig, io: CliIO, c: 
   }
   check();
   await changePin(io.home, c.source, c.uid, c.binding, false, undefined, check);
-  consentChange(data, () => {
-    check();
-    unlinkSync(deniedFile(data));
-  });
+  check();
+  retire(data, c);
   return true;
 }
 

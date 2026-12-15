@@ -10,7 +10,7 @@ import { approvedRuntime, consentFile, initializeInstallation, manifestShape, re
 import { sha256, STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
 import { SIGN_IN_PART } from "../../src/app/command-routes";
 import { inspect } from "../../src/app/recovery/unit";
-import { deniedFile, eraseId } from "../../src/app/recovery/lease";
+import { deniedFile, eraseId, stagingFile } from "../../src/app/recovery/lease";
 import { removeManaged, revoke, withdraw, stillWithdrawn } from "../../src/app/commands/recovery";
 import { startRecoveryTransport } from "../../src/adapter/lumiverse/recovery";
 import { recoveryPage } from "../../src/adapter/lumiverse/recovery-page";
@@ -151,7 +151,11 @@ test("two public pins coexist, a changed key conflicts and extension replacement
   expect(await present(fresh)).toBeTrue();
   expect(await present(b)).toBeTrue();
   expect(await secrets.read(RECOVERY_KEY)).toMatchObject({ publicKey: fresh.publicKey });
+  // A withdrawal can also select an enrollment between pin and publication.
+  await rename(fileOfConsent, stagingFile(data));
   const retry = withdraw(bed.paths, io, "one")!;
+  expect(await Bun.file(stagingFile(data)).exists()).toBeFalse();
+  expect(await Bun.file(fileOfConsent).exists()).toBeFalse();
   await expect(stale()).rejects.toThrow();
   await expect(exclusive(data, "remove", () => revoke(bed.paths, bed.config(), io,
     { ...retry, journal: originalSelection.journal }))).rejects.toThrow();
