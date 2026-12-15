@@ -5,7 +5,7 @@
 // narrowing is in the address: `runtime/log/job/<id>`); and where the time goes across the latest turns.
 
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { BuildsStatus, SessionReply, UpdateRoom } from "../../../shared/api";
 import { type Route, useApp } from "../../app";
 import { Banner, PageHeader } from "../../../frontend/components";
@@ -17,6 +17,7 @@ import { bytesWords, errorWords } from "../../words";
 import { type BuildsReader, type BuildsShown, BuildsView, NO_BUILDS, readBuilds, readSession, SessionLine, SkewLine } from "./builds";
 import { type LogFilter, logAt, logFilterOf, LogView } from "./logs";
 import { type FreedShown, NO_RESTART, NOT_FREED, type RestartShown, ServiceView, watchRestart } from "./service";
+import { RecoveryOpen } from "../../recovery";
 import { TimingsView } from "./timings";
 
 export { NO_BUILDS, readBuilds, readSession } from "./builds";
@@ -69,19 +70,36 @@ export function RoomLine(props: { room: UpdateRoom }) {
 
 function ServicePart(props: { onBack(): void; update: string }) {
   const app = useApp();
+  const recovery = useContext(RecoveryOpen);
   // Read again as an update goes on, so the room it needs is said when one waits as well as before.
   const service = useRead(() => app.client.call("GET /api/v1/service", {}), [props.update]);
   const [restart, setRestart] = useState<RestartShown>(NO_RESTART);
   const pollMs = useUiSetting("jobPollMs");
   const watching = useRef<(() => void) | null>(null);
-  useEffect(() => () => watching.current?.(), []);
-  const restartNow = (): void => {
+  const timeout = useUiSetting("startMs");
+  const mounted = useRef(true);
+  useEffect(() => () => {
+    mounted.current = false;
+    watching.current?.();
+  }, []);
+  const restartNow = async (): Promise<void> => {
     if (restart.busy || service.value === null) return;
-    const since = service.value.since;
+    const { since, unit } = service.value;
     const pressed = app.timers.now();
     setRestart({ busy: true, answer: null, problem: null });
+    if (recovery) {
+      const allowed = await recovery.ordinary?.(timeout);
+      if (!mounted.current) return;
+      const { phase } = app.client.state.get();
+      if (!allowed || (phase !== "direct" && phase !== "relay")) {
+        setRestart(NO_RESTART);
+        recovery.open();
+        return;
+      }
+    }
     app.client.call("POST /api/v1/service/restart", {}).then(
       (answer: BuildsStatus) => {
+        if (!mounted.current) return;
         const coming = answer.restart === "waiting" || answer.restart === "restarting";
         setRestart({ busy: false, answer, problem: null, ...(coming ? { waiting: true as const } : {}) });
         if (!coming) {
@@ -89,13 +107,23 @@ function ServicePart(props: { onBack(): void; update: string }) {
           return;
         }
         // RPE goes down and comes back: the page waits for the process that started after this one, then says which build it runs and how long it took, and reads again what it shows.
-        watching.current = watchRestart(app.client, since, pressed, { every: pollMs, timers: app.timers }, (back) => {
+        watching.current = watchRestart(app.client, since, pressed, {
+          every: pollMs, timers: app.timers, unit,
+          stopped() {
+            setRestart({ ...NO_RESTART, problem: "The service did not confirm a restart. Check its current state." });
+            service.again();
+          },
+        }, (back) => {
           setRestart((now) => ({ ...now, back }));
           service.again();
           props.onBack();
         });
       },
-      (error: unknown) => setRestart({ busy: false, answer: null, problem: errorWords(error) }),
+      (error: unknown) => {
+        if (!mounted.current) return;
+        setRestart({ busy: false, answer: null, problem: errorWords(error) });
+        service.again();
+      },
     );
   };
   const [freed, setFreed] = useState<FreedShown>(NOT_FREED);
@@ -112,7 +140,7 @@ function ServicePart(props: { onBack(): void; update: string }) {
   };
   return (
     <>
-      <ServiceView how={service.value} problem={service.problem} restart={restart} onRestart={restartNow} freed={freed} onFree={freeNow} />
+      <ServiceView onRecovery={recovery?.ordinary ? undefined : recovery?.open} standalone={app.shell === "web"} how={service.value} problem={service.problem} restart={restart} onRestart={restartNow} freed={freed} onFree={freeNow} />
       {/* An RPE before 3.2.2 says nothing of the room an update needs: the line is left out, and Update works as it did there. */}
       {service.value?.room === undefined ? null : <RoomLine room={service.value.room} />}
     </>

@@ -5,11 +5,13 @@
 // account's systemctl; its calls into Lumiverse are the adapter's (`adapter/lumiverse/install-calls.ts`),
 // and this file names no other area.
 
-import { mkdir, readdir, readFile, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { requireFact } from "./recovery/unit";
+import { readdir, readFile, lstat } from "node:fs/promises";
+import { join } from "node:path";
 import { appCopyPlaces, copiedFile } from "./app-copy";
 import type { Env } from "./config";
-import { writeWhole } from "./disk";
+
+import { CONFIG_DEFAULTS } from "./config";
 import { memoryBytes } from "./service-memory";
 
 /** Where a program on this machine reaches what listens on `address` at `port`: an address that takes every one of the machine's is reached on its loopback. */
@@ -47,13 +49,9 @@ export function accountProgram(env: Env, uid: number | null): Program {
   };
 }
 
-/** `systemctl --user <args>`: the account's own service manager, as today's runtime reaches it (LumiAH `systemctlOf`). */
-export function accountSystemctl(env: Env, uid: number | null): Systemctl {
-  const run = accountProgram(env, uid);
-  return async (args) => {
-    const ran = await run("systemctl", ["--user", ...args]);
-    return ran.code === 127 ? { ...ran, err: "There is no systemctl on this machine's PATH: RPE's service, as the previous runtime's, is a systemd user unit." } : ran;
-  };
+/** Keep all command-line operations on the same fixed user manager as recovery. */
+export function accountSystemctl(_env: Env, uid: number | null, wait = CONFIG_DEFAULTS.commandLine.waitMs): Systemctl {
+  return async args => (await import("./recovery/manager")).localManager(uid ?? 0, wait)(args);
 }
 
 /**
@@ -102,11 +100,11 @@ const UNIT_NAME_MOST = 255;
 
 /**
  * Why `name` cannot be the name of RPE's service, by systemd's own rule for a unit's name (its
- * ASCII letters, digits and `: _ . \ -`, the whole name with `rpe-` and `.service` at most 255
+ * ASCII letters, digits and `: _ . -`, the whole name with `rpe-` and `.service` at most 255
  * characters); null where it can.
  */
 export function unitNameRefusal(name: string): string | null {
-  if (!/^[A-Za-z0-9:_.\\-]+$/.test(name)) return "a unit's name is made of ASCII letters, digits and these: : _ . \\ -";
+  if (!/^[A-Za-z0-9:_.-]+$/.test(name)) return "a unit's name is made of ASCII letters, digits and these: : _ . -";
   const unit = `rpe-${name}.service`;
   return unit.length > UNIT_NAME_MOST ? `the unit's name, ${unit.length} characters with its "rpe-" and ".service", is more than the ${UNIT_NAME_MOST} systemd allows` : null;
 }
@@ -117,17 +115,17 @@ export function serviceNameOf(username: string): string {
   return (
     username
       .toLowerCase()
-      .replace(/[^a-z0-9:_.\\-]+/g, "-")
+      .replace(/[^a-z0-9:_.-]+/g, "-")
       .replace(/^[-_.]+/, "")
       .slice(0, room) || "rpe"
   );
 }
 
-/** A word of a unit's ExecStart: quoted when it must be, `%` and `$` escaped (systemd.service(5)); no control character, which would start a line of its own. */
-function unitWord(word: string): string {
-  if (/[\u0000-\u001f\u007f]/.test(word)) throw new Error(`A path for RPE's unit holds a control character (${JSON.stringify(word)}): no unit is written with it.`);
-  const escaped = word.replace(/%/g, "%%").replace(/\$/g, "$$$$");
-  return /^[A-Za-z0-9_@%+=:,./$-]+$/.test(escaped) ? escaped : `"${escaped.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+/** systemctl show joins argv with spaces. Only render words we can recover
+ * literally, without quoting, environment expansion or specifiers. */
+export function unitWord(word: string): string {
+  if (!/^[\p{L}\p{M}\p{N}_@+=:,./[\]-]+$/u.test(word)) throw new Error("This path cannot be verified in a systemd command.");
+  return word;
 }
 
 /** What RPE's unit holds besides its name. */
@@ -143,6 +141,7 @@ export interface UnitFacts {
   memory: string;
   /** Seconds before the service is started again (`service.restartWaitSeconds`). */
   restartWait: number;
+  timeout?: number;
 }
 
 const MIB = 1024n ** 2n;
@@ -187,6 +186,7 @@ export function rpeUnitText(u: UnitFacts): string {
     `ExecStartPre=${before}`,
     `ExecStart=${exec}`,
     "Restart=always",
+    `TimeoutStopSec=${u.timeout ?? 30}`,
     `RestartSec=${u.restartWait}`,
     // The soft ceiling lets cgroup v2 reclaim file page cache smoothly; past MemoryMax systemd stops RPE rather than let it take the machine's memory from Lumiverse.
     ...(high === null ? [] : [`MemoryHigh=${high}`]),
@@ -204,30 +204,34 @@ export async function rpeServiceOf(data: string, env: Env, home: string): Promis
   let names: string[];
   try {
     names = await readdir(folder);
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return null;
   }
+  let found: RpeService | null = null;
   for (const unit of names.sort()) {
     const name = /^rpe-(.+)\.service$/.exec(unit)?.[1];
     if (name === undefined) continue;
-    const text = await readFile(join(folder, unit), "utf8").catch(() => "");
-    if (text.split("\n").includes(`${DATA_LINE}${data}`)) return { name, unit, file: join(folder, unit) };
+    const info = await lstat(join(folder, unit));
+    if (!info.isFile() || (info.uid !== process.getuid?.() && info.uid !== 0)) continue;
+    const text = await readFile(join(folder, unit), "utf8");
+    if (text.split("\n").includes(`${DATA_LINE}${data}`)) {
+      if (found) throw new Error("Multiple services name this data folder.");
+      found = { name, unit, file: join(folder, unit) };
+    }
   }
-  return null;
-}
-
-/** Writes RPE's unit, whole in one step, and starts it: enabled, so the account's manager starts it again after a reboot, and restarted, so it runs what was just written. */
-export async function startRpeService(service: RpeService, text: string, systemctl: Systemctl): Promise<void> {
-  await mkdir(dirname(service.file), { recursive: true, mode: 0o755 });
-  await writeWhole(service.file, text, 0o644);
-  await mustRun(systemctl, ["daemon-reload"]);
-  await mustRun(systemctl, ["enable", service.unit]);
-  await mustRun(systemctl, ["restart", service.unit]);
+  return found;
 }
 
 /** Stops RPE's service and removes its unit; RPE's data folder is not touched. */
-export async function removeRpeService(service: RpeService, systemctl: Systemctl): Promise<void> {
-  await mustRun(systemctl, ["disable", "--now", service.unit]);
-  await rm(service.file, { force: true });
-  await mustRun(systemctl, ["daemon-reload"]);
+export async function removeRpeService(service: RpeService, systemctl: Systemctl, expectedData?: string): Promise<void> {
+  const { fragment, removeManaged, verifyRuntime } = await import("./recovery/unit");
+  const { pendingOperation } = await import("./recovery/operation");
+  const before = fragment(service.file);
+  requireFact(before);
+  const data = before.text.split("\n")[1]?.slice(DATA_LINE.length);
+  requireFact(data && data.startsWith("/") && before.text.split("\n")[1] === DATA_LINE + data &&
+    (!expectedData || data === expectedData) && !pendingOperation(data));
+  await removeManaged(systemctl, service, before.text, enabled =>
+    verifyRuntime(systemctl, service, before.text, data, process.execPath, enabled));
 }

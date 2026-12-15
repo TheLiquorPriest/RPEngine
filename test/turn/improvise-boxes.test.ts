@@ -242,6 +242,7 @@ describe("2. Operation classification, answer flags (raised / asked), non-blocki
       const ctx: ToolCtx = {
         scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id },
         agent,
+        ...(tool.right === "records.world" && { right: "yes" }),
         run: "run-1",
         callId: `call-${Math.random()}`,
         signal: new AbortController().signal,

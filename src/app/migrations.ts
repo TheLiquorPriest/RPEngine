@@ -20,6 +20,7 @@ import { join } from "node:path";
 import type { Log } from "rp-harness/contract";
 import { NO_OWNER } from "./auth";
 import { OWNER_ONLY_FILE, OWNER_ONLY_FOLDER } from "./disk";
+import { retainedSchema } from "./retained";
 
 /** The areas that bring tables, in the order their migrations run. */
 export const MIGRATION_AREAS = ["app", "store", "cast", "story", "lore", "prompt", "files", "harness", "migrate", "build"] as const;
@@ -206,6 +207,7 @@ export function migrate(db: Database, migrations: Migrations, options: MigrateOp
   const user = options.user;
   if (user === null || user === "") throw new MigrationError(NO_OWNER);
   const applied = appliedMigrations(db);
+  if (applied.get("harness")?.has(35) && retainedSchema(db) !== "complete") throw new MigrationError("unavailable");
   for (const area of migrations.areas()) {
     const ran = applied.get(area);
     if (ran === undefined) continue;

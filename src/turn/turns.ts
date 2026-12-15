@@ -742,6 +742,12 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     }
   }
 
+  /** Host generations can remain active after our own run has ended. */
+  get generating(): boolean {
+    for (const generations of this.#generating.values()) if (generations.size) return true;
+    return false;
+  }
+
   /** Pending changes and final callbacks, including those whose runs already ended. */
   get pending(): number {
     return this.#intakes.size + this.#recording.size + this.#callbacks.size;
@@ -1684,6 +1690,14 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     if (part.final) return;
     const key = `${user}\0${turn}`;
     this.#partCounts.set(key, (this.#partCounts.get(key) ?? 0) + 1);
+  }
+
+  // The owner writer has already stopped the pinned Harness work. Never
+  // invoke the positional Harness stop a second time for the same tag.
+  async stopAdapter(user: string, turn: string, traceRun: string) {
+    const run = this.#d.runs.running(user, turn);
+    if (!run || run.traceRun !== traceRun || run.finished !== null || run.generation === null) return false;
+    return this.#d.stopGeneration(run.generation);
   }
 
   /**
