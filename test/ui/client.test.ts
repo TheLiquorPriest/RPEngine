@@ -10,6 +10,7 @@ import type { ExtensionStatusReply, LiveEvent } from "../../src/shared/api";
 import { type ClientState, createClient, extensionConnector, isJoined, KEY_LET_GO, type LiveListener, pathOf, replyOf, type RpeClient, RpeError, webConnector } from "../../src/ui/client";
 import { type ExtensionHeard, RoadLine, watchExtension } from "../../src/ui/frame";
 import { proofOf, sha256Hex } from "../../src/shared/page-proof";
+import { openDesk } from "../../src/ui/pages/assistant/desk";
 import { createUiSettings } from "../../src/ui/ui-settings";
 import type { FetchInit, RelayChannel, RoadDeps, SocketHandlers, StartAnswer, Timers } from "../../src/ui/roads";
 import { CHAT, RECORDED, turnListAt } from "./recorded";
@@ -814,6 +815,79 @@ describe("the page's settings in the drawer's client", () => {
     const state = await settled(client);
     expect(state.phase === "relay" ? state.why : "").toContain("did not prove that it is RPE");
     expect(opened).toEqual([]);
+  });
+
+  test("a redraw interval coalesces Assistant resets and disposal stops deferred answers", async () => {
+    const timers = new ManualTimers();
+    const channel = new Channel(() => ({ status: 202, body: { answer: "pending" } }));
+    const client = track(createClient(extensionConnector(channel, browser(refused, "open", timers).deps)));
+    const desk = openDesk(client, CHAT, () => {}, { timers, redrawMs: () => 100 });
+    desk.open("talk-1");
+    await settle();
+    const detail = () => channel.requests.filter((r) => r.path.includes("/talks/talk-1")).length;
+    expect(detail()).toBe(2);
+    for (let i = 0; i < 100; i++) channel.send([], true);
+    await settle();
+    timers.advance(100);
+    await settle();
+    expect(detail()).toBe(4);
+    timers.advance(1000);
+    await settle();
+    expect(channel.requests.filter((r) => r.path.endsWith("/answers/pending"))).toHaveLength(4);
+    const before = channel.requests.length;
+    desk.dispose();
+    timers.advance(5000);
+    await settle();
+    expect(channel.requests).toHaveLength(before);
+  });
+
+  test("a released slow request cannot hold a reopen or disconnect its replacement", async () => {
+    const started = Promise.withResolvers<void>();
+    const slow = Promise.withResolvers<{ status: number; text(): Promise<string> }>();
+    let reads = 0;
+    const { deps } = browser(async (url) => {
+      if (url.includes("/api/v1/status")) return rpeStatus(url);
+      if (++reads === 1) {
+        started.resolve();
+        return slow.promise;
+      }
+      return json(200, { seq: 7 })();
+    });
+    const client = track(createClient(extensionConnector(new Channel(() => { throw new Error("unexpected relay"); }), deps)));
+    const release = new AbortController();
+    const key = "GET /api/v1/talks/:talk/work";
+    const old = client.call(key, { talk: "talk-1" }, { signal: release.signal }).catch((error) => error);
+    await started.promise;
+    release.abort();
+    expect(await old).toMatchObject({ name: "AbortError" });
+    const fresh = await client.call(key, { talk: "talk-1" }, { signal: new AbortController().signal });
+    expect(fresh.seq).toBe(7);
+    slow.reject(new Error("old"));
+    await settle();
+    expect(reads).toBe(2);
+    expect(client.state.get().phase).toBe("direct");
+  });
+
+  test("a gone deferred read is replaced once and a lost Assistant write never crosses roads", async () => {
+    const timers = new ManualTimers();
+    const channel = new Channel((r) => r.path.endsWith("/answers/gone")
+      ? { status: 410, body: { error: "gone" } }
+      : { status: 202, body: { answer: "gone" } });
+    const client = track(createClient(extensionConnector(channel, browser(refused, "open", timers).deps)));
+    const answer = client.call("GET /api/v1/talks/:talk/work", { talk: "talk-1" }, { signal: new AbortController().signal }).catch((error) => error);
+    await settle();
+    timers.advance(1000);
+    await settle();
+    timers.advance(1000);
+    await settle();
+    expect(await answer).toMatchObject({ status: 410 });
+    expect(channel.requests.map((r) => r.path.split("/").at(-1))).toEqual(["work", "gone", "work", "gone"]);
+
+    const { deps, fetched } = browser(async (url) => url.includes("/api/v1/status") ? rpeStatus(url) : refused());
+    const direct = track(createClient(extensionConnector(channel, deps)));
+    await expect(direct.call("POST /api/v1/talks/:talk/stop", { talk: "talk-1" }, { singleAttempt: true })).rejects.toThrow();
+    expect(fetched.filter((r) => r.init.method === "POST")).toHaveLength(1);
+    expect(channel.requests.some((r) => r.method === "POST")).toBe(false);
   });
 
   test("a request RPE took in hand and answered with an id is asked for every second until its answer is ready", async () => {
