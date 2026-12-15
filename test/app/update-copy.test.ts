@@ -324,7 +324,7 @@ describe("RPE's own copy takes a new build", () => {
       release: async () => {},
       async sample(_ctl, _service, _text, cfg, _data, _bun, _uid, hold) {
         if (hold) holds.push(hold.until - Date.now());
-        const build = (await current()).includes("new2") ? "new2" : "old1";
+        const build = String((await Bun.file(join(m.p.current, STATEMENT_FILE)).json()).build);
         const pulse = { invocation: fields.InvocationID, pid: Number(fields.MainPID), boot: starts.length.toString().padStart(32, "d"),
           target: target(cfg), sequence: stale && build === "new2" ? 1 : ++sequence, build };
         const returning = ["testing", "returning"].includes(transition(data)?.phase ?? "");
@@ -341,10 +341,10 @@ describe("RPE's own copy takes a new build", () => {
     const stat = await lstat(data, { bigint: true });
     const publicKey = "a".repeat(64);
     const c: Consent = {
-      uid: process.getuid!(), data, bun: m.bun, runtime: m.service, text: m.old, source: m.source,
-      statement: (await m.copy.installed())!, build: "old1", repository: await repository(m.source),
+      uid: process.getuid!(), data, bun: m.bun, runtime: m.service, text: await readFile(m.service.file, "utf8"), source: m.source,
+      statement: (await m.copy.installed())!, build: (await Bun.file(join(m.p.current, STATEMENT_FILE)).json()).build, repository: await repository(m.source),
       program: sha256(await current()), device: stat.dev + "/" + stat.ino, target: target(m.config),
-      binding: { base: "https://example.invalid", scope: "user", user: "one", publicKey, installation: "fixture" },
+      binding: { base: "https://fixture.invalid", scope: "user", user: OWNER, publicKey, installation: "fixture" },
       journal: initializeJournal(data, publicKey), monitor: m.service, monitorText: "fixture", executable: "fixture",
       manager: "fixture", manifest: "fixture",
     };
@@ -690,18 +690,44 @@ describe("RPE's own copy takes a new build", () => {
   });
 
   test("an earlier installation needs an explicit local stop, then bootstrap verifies a fresh boot and retires the previous script", async () => {
-    const { old, p, d, request, fields, actions, starts } = await replacement();
+    const m = await replacement();
+    const { old, p, d, request, fields, actions, starts, service, copy, text, bun, processOf } = m;
     await writeFile(request.service.file, old.replace("TimeoutStopSec=30\n", "").replace("MemoryHigh=614M\n", ""));
     await writeFile(p.beforeStart, LEGACY_START);
     Object.assign(fields, { TimeoutStopUSec: "1min 30s", MemoryHigh: "infinity" });
     await expect(install(request, d)).rejects.toThrow("Stop the earlier service");
     expect(actions).toEqual([]);
     Object.assign(fields, { ActiveState: "inactive", SubState: "dead", MainPID: "0", InvocationID: "" });
-    await install(request, d);
+    await exclusive(data, "update", () => install(request, d));
     expect(actions).toEqual(["daemon-reload", "start rpe-reader.service"]);
     expect(starts).toEqual(["// build new2\n"]);
     expect(await readFile(p.beforeStart, "utf8")).not.toBe(LEGACY_START);
     expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("old1");
+    expect(transition(data)).toBeNull();
+
+    // The first enrolled Update must use the newly installed script and
+    // unit without inheriting the legacy timeout or borrowing its identity.
+    const c = await enrolled(m);
+    const hash = await build("new3");
+    fields.MainPID = String(process.pid);
+    const prior = { pid: process.pid, invocation: fields.InvocationID, boot: "1".padStart(32, "d"),
+      sequence: 3, build: "new2", target: c.target };
+    await writeFile(pulseFile(data), JSON.stringify(prior));
+    await exclusive(data, "update", async () => {
+      expect(await copy.fetch(hash)).toEqual({ build: "new3" });
+      const facts = { from: "new2", to: "new3", keep: 1, hash };
+      const plan = await planSwap(d.ctl, service, text, data, bun, facts, prior, 20000, processOf, 60001);
+      await expectReturn(data, prior, facts.to, hash, c.statement);
+      await managedSwap(d.ctl, service, text, data, bun, () => copy.swapIn(facts.from, facts.to, 1, hash), facts, processOf, 60001, plan);
+    });
+    await m.prestart();
+    starts.push(await current());
+    fields.InvocationID = "c".repeat(32);
+    const pulse = { ...prior, boot: "2".padStart(32, "d"), invocation: fields.InvocationID, build: "new3", sequence: 2 };
+    await finishReturn(data, pulse, hash, handoff =>
+      copy.cameUp({ handoff, d, service, config: request.config, pulse, hash, signal: new AbortController().signal }));
+    expect((await approvedRuntime(c)).hash).toBe(hash);
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("new2");
     expect(transition(data)).toBeNull();
   });
 

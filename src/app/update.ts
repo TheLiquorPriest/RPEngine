@@ -823,8 +823,10 @@ export class Builds {
         }
         try {
           if (file.prepareSwap) {
+            const reservation = this.#reservation;
             await this.#prepare(file, await file.settings());
             if (this.#blocked || this.#ready !== ready) return this.status();
+            if (!reservation || this.#reservation !== reservation) throw new RouteError(409, "RPE is busy with maintenance.");
           }
           this.#restart = "restarting";
           this.#swap(file, file.copy);
@@ -955,6 +957,7 @@ export class Builds {
   async #prepare(file: AppFile, settings: UpdateSettings) {
     const ready = this.#ready;
     if (!ready || this.#blocked || !file.prepareSwap) return;
+    if (!this.#reservation) throw new RouteError(409, "RPE is busy with maintenance.");
     const facts = { from: this.deps.version, to: ready.build, hash: ready.hash, keep: settings.keepCopies };
     // A simultaneous explicit press shares the same reservation and check.
     this.#preparing ??= file.prepareSwap(facts).finally(() => { this.#preparing = undefined; });

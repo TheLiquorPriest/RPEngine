@@ -85,6 +85,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
   let returning = true;
   let prior: Pulse | undefined;
   let planned: PlannedSwap | undefined;
+  let runningHash: string | null = null;
   const after: { run: (() => Promise<void>) | null } = { run: null };
   /** How this run ends: a stop, unless it restarts (and says why) or fails. */
   const ending: { is: EndingAsk } = { is: { why: "stop" } };
@@ -128,6 +129,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
               const text = unitFor({ config: current, bun: process.execPath, service, update, data: paths.root });
               planned = await planSwap(manager, service, text, paths.root, process.execPath, facts,
                 app.runtime.identity(), config.service.stopWaitMs);
+              requireFact(planned.installed === runningHash);
               life.signal.throwIfAborted();
             },
             copy: {
@@ -174,6 +176,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
       requireFact(app.runtime);
       const pulse = await app.runtime.returned(life.signal);
       const hash = await copy?.installed() ?? null;
+      runningHash = hash;
       if (copy) {
         requireFact(hash);
         const current = await verifyBuild(appCopyPlaces(paths.root).current, hash);
@@ -228,6 +231,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
       if (ending.is.why === "restart" || ending.is.why === "update") {
         requireFact(local && prior && managed);
         const previous = await copy?.installed() ?? null;
+        requireFact(previous === runningHash);
         within();
         await expectReturn(paths.root, prior, ending.is.why === "update" ? ending.is.to : options.version, after.run ? app.builds.stagedHash : previous, previous);
         if (after.run) {
