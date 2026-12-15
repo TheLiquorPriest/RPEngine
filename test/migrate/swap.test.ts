@@ -1,7 +1,7 @@
 // The swap and going back, through RPE's own command line: `rpe up` against the migration fixture, a
 // stand-in for the address today's runtime listens on (its `GET /healthz` while today's service runs,
-// RPE's status once RPE's service runs), the account's systemctl as a program on the PATH that writes
-// down what it is asked and starts and stops those two, and a stand-in Lumiverse for the sign-in, the
+// RPE's status once RPE's service runs), an injected user manager that checks both services and
+// records each action, and a stand-in Lumiverse for the sign-in, the
 // connections and the extensions list. `up` stops today's service only once it is idle, then backs up
 // and migrates; RPE takes today's loopback (its address, its model name, its key), so today's
 // connection, never changed, reaches RPE; RPE's service starts in today's place, and today's is
@@ -13,11 +13,16 @@ import { Database } from "bun:sqlite";
 import type { Server } from "bun";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, existsSync } from "node:fs";
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type App, lineLog, openApp, rawRoute } from "../../src/app";
 import { type CliIO, runCli } from "../../src/app/cli";
 import { dataPaths, loadConfig } from "../../src/app/config";
+import { STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
+import type { Host } from "../../src/app/commands/up-service";
+import * as manager from "../../src/app/recovery/manager";
+import { target } from "../../src/app/recovery/runtime";
+import type { Driver } from "../../src/app/recovery/unit-install";
 import { CapturingFold } from "../../src/migrate/capture";
 import { failureFile, failuresFolder, readFailure, unreadFile } from "../../src/migrate/failures";
 import { sha256 } from "../../src/migrate/files";
@@ -40,8 +45,6 @@ const LIGHT = ["interceptor", "generation_parameters", "generation", "cors_proxy
 /** The fixture's other Lumiverse user, by the name it signs in with: theirs is the same invented password. */
 const OTHER_NAME = "someone-else";
 const ACCOUNTS: Readonly<Record<string, string>> = { [USERNAME]: USER, [OTHER_NAME]: OTHER_USER };
-/** Today's service unit, as an older `lumiah up --systemd` wrote it: the only place its memory cap is kept. */
-const TODAYS_UNIT = "[Service]\nExecStart=/opt/bun/bin/bun lumiah.js serve\nMemoryMax=3G\n";
 /** The build this rpe is, as the tests run it. */
 const BUILD = "test";
 /** A backend file as the build stamps one, as far as its build goes: `scripts/build.ts` writes the id in where the code reads it. */
@@ -117,33 +120,6 @@ function lumiverseStandIn(todaysUrl: string): LumiverseStandIn {
   return { url: `http://127.0.0.1:${server.port}`, connections, extension, changes, stop: () => server.stop(true) };
 }
 
-/**
- * The account's systemctl: writes down what it is asked, and plays the two services on the one
- * address: today's runs while its flag file is there, and is started at boot while its "on" file is;
- * RPE's runs while its flag file is there. Told to, it plays today's build writing a file no row
- * names as its service stops, RPE failing to come up, and the terminal closing as one call is made.
- * A terminal hangs up its whole foreground process group: the command line, and the systemctl it
- * waits on, which dies (as the manager goes on with the job it was given). The stand-in signals those
- * two alone, not the group, which in a test run may hold the shell that started it.
- */
-const SYSTEMCTL = `#!/bin/sh
-echo "systemctl $*" >> "$RPE_SWAP_LOG"
-case "$*" in
-  "--user is-active --quiet lumiah-home.service") [ -e "$RPE_SWAP_TODAY" ] || exit 3 ;;
-  "--user is-enabled --quiet lumiah-home.service") [ -e "$RPE_SWAP_TODAY_ON" ] || exit 1 ;;
-  "--user is-active --quiet rpe-"*) [ -e "$RPE_SWAP_RPE" ] || exit 3 ;;
-  "--user stop lumiah-home.service")
-    rm -f "$RPE_SWAP_TODAY"
-    if [ -n "$RPE_SWAP_STRAY" ]; then echo "written as it stopped" > "$RPE_SWAP_STRAY"; fi ;;
-  "--user start lumiah-home.service") touch "$RPE_SWAP_TODAY" ;;
-  "--user disable lumiah-home.service") rm -f "$RPE_SWAP_TODAY_ON" ;;
-  "--user enable lumiah-home.service") touch "$RPE_SWAP_TODAY_ON" ;;
-  "--user restart rpe-"*|"--user start rpe-"*) if [ -z "$RPE_SWAP_RPE_FAILS" ]; then touch "$RPE_SWAP_RPE"; fi ;;
-  "--user stop rpe-"*|"--user disable --now rpe-"*) rm -f "$RPE_SWAP_RPE" ;;
-esac
-if [ -n "$RPE_SWAP_HANGUP" ] && [ "$*" = "--user $RPE_SWAP_HANGUP" ]; then kill -HUP "$PPID"; sleep 0.2; kill -HUP "$$"; fi
-`;
-
 describe("the swap, and going back", () => {
   let fixture: Fixture;
   let lumiverse: LumiverseStandIn;
@@ -159,6 +135,138 @@ describe("the swap, and going back", () => {
   let flags: { today: string; todayOn: string; rpe: string };
   /** The port RPE's config names before the swap. */
   let ownPort: number;
+
+  // Keep the user manager's loaded state across CLI calls. Only a reload
+  // picks up a new fragment. The process, user and command are checked
+  // independently from the values printed by show.
+  const bun = process.execPath;
+  const priorUnit = "lumiah-home.service";
+  let priorCommand: string[];
+  let priorText: string;
+  let loaded: string | null = null;
+  let enabled = false;
+  let starts = 0;
+  let resumes = 0;
+  let sequence = 0;
+  const observed: string[] = [];
+  const program = () => [bun, join(data, "app", "current", "rpe.js"), "serve", "--data", data];
+  const invocation = (prior: boolean) => String(prior ? resumes : starts).padStart(32, prior ? "a" : "b");
+  const pid = (prior: boolean) => prior ? 401 + resumes : 701 + starts;
+  const action = (args: string[]) => "{ path=" + bun + " ; argv[]=" + args.join(" ") + " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }";
+
+  function userManager(fault: Record<string, string>): Driver {
+    return {
+      async ctl(args) {
+        const call = args.join(" ");
+        const name = args.at(-1);
+        const prior = name === priorUnit;
+        if (args[0] === "show" && name === "rpe-" + OTHER_NAME + ".service")
+          return { code: 4, out: "Id=" + name + "\nLoadState=not-found\nActiveState=inactive\nFragmentPath=\nDropInPaths=\nJob=\n", err: "" };
+        if (!prior && name !== UNIT && call !== "daemon-reload") throw Error("Unexpected service");
+        const active = existsSync(prior ? flags.today : flags.rpe);
+        const result = (code = 0, out = "") => ({ code, out, err: "" });
+        if (args[0] === "show") {
+          observed.push("show " + name);
+          expect(args.slice(0, 3)).toEqual(["show", "--all", "--no-pager"]);
+          expect(args[3]).toContain("ExecStart");
+          if (!prior && loaded === null) return result(4, "Id=" + (fault.wrongRpe ? "rpe-stranger.service" : UNIT) + "\nLoadState=not-found\nActiveState=inactive\nFragmentPath=\nDropInPaths=\nJob=\n");
+          const file = join(unitFolder, name!);
+          const fragment = prior ? priorText : loaded!;
+          const changed = !prior && fragment.includes("\nStartLimitBurst=4\n");
+          const fields = {
+            Id: prior && fault.wrongUnit ? "lumiah-stranger.service" : name,
+            FragmentPath: file, LoadState: "loaded", DropInPaths: "", Job: "", Result: "success",
+            NeedDaemonReload: await readFile(file, "utf8").catch(() => null) === fragment ? "no" : "yes",
+            UnitFileState: (prior ? existsSync(flags.todayOn) : enabled) ? "enabled" : "disabled",
+            Type: "simple", ActiveState: active ? "active" : "inactive", SubState: active ? "running" : "dead",
+            MainPID: active ? pid(prior) : 0, InvocationID: active ? invocation(prior) : "",
+            ActiveEnterTimestampMonotonic: "15000", InactiveEnterTimestampMonotonic: "10000",
+            ExecStart: action(prior ? priorCommand : program()),
+            ...(!prior ? { ExecStartPre: action([bun, join(data, "app", "before-start.mjs"), data, changed ? "3" : "5"]) } : {}),
+            MemoryMax: prior ? "3221225472" : "1073741824", MemoryHigh: prior ? "infinity" : "858783744",
+            Restart: "always", RestartUSec: "2s", TimeoutStopUSec: "30s",
+            StartLimitBurst: changed ? "4" : "6", StartLimitIntervalUSec: changed ? "30s" : "1min",
+          };
+          return result(0, Object.entries(fields).map(([key, value]) => key + "=" + value).join("\n"));
+        }
+        appendFileSync(log, "systemctl --user " + call + "\n");
+        observed.push(call);
+        switch (call) {
+          case "is-active --quiet " + UNIT: return result(active ? 0 : 3);
+          case "stop " + priorUnit:
+            await rm(flags.today);
+            if (fault.RPE_SWAP_STRAY) await writeFile(fault.RPE_SWAP_STRAY, "written as it stopped\n");
+            break;
+          case "start " + priorUnit:
+            expect(existsSync(flags.rpe)).toBe(false);
+            await writeFile(flags.today, "");
+            resumes++;
+            break;
+          case "disable " + priorUnit:
+            expect(existsSync(flags.rpe)).toBe(true);
+            expect(active).toBe(false);
+            await rm(flags.todayOn);
+            break;
+          case "daemon-reload":
+            loaded = await readFile(join(unitFolder, UNIT), "utf8").catch(() => null);
+            break;
+          case "enable " + UNIT:
+            expect(loaded).not.toBeNull();
+            expect(enabled).toBe(false);
+            enabled = true;
+            break;
+          case "start " + UNIT:
+            expect(enabled).toBe(true);
+            expect(active || existsSync(flags.today)).toBe(false);
+            expect(await readFile(join(data, "app", "current", "rpe.js"), "utf8")).toBe("// the app, as built\n");
+            await writeFile(flags.rpe, "");
+            starts++;
+            sequence = 0;
+            break;
+          case "stop " + UNIT:
+            await rm(flags.rpe);
+            break;
+          case "disable --now " + UNIT:
+            await rm(flags.rpe);
+            enabled = false;
+            break;
+          case "disable " + UNIT:
+            expect(active).toBe(false);
+            enabled = false;
+            break;
+          default: throw Error("Unexpected manager action " + call);
+        }
+        if (fault.RPE_SWAP_HANGUP === call) {
+          // The manager completed the action but the CLI lost its reply.
+          process.emit("SIGHUP", "SIGHUP");
+          return result(1);
+        }
+        return result();
+      },
+      async process(get, uid, command) {
+        const prior = get("Id") === priorUnit;
+        observed.push("process " + get("Id"));
+        expect(uid).toBe(process.getuid!());
+        const actual = prior ? [...priorCommand] : program();
+        if (prior && fault.wrongProcess) actual[actual.length - 1] = join(fixture.root, "other.json");
+        if (command.join("\0") !== actual.join("\0")) throw Error("Prior process does not match");
+        expect(command).toEqual(actual);
+        expect(get("MainPID")).toBe(String(pid(prior)));
+        expect(get("InvocationID")).toBe(invocation(prior));
+        return { pid: pid(prior), invocation: invocation(prior) };
+      },
+      async sample(_ctl, service, text, cfg, root, executable, uid, hold) {
+        observed.push(hold ? "hold" : "ready");
+        if (!existsSync(flags.rpe) || service.unit !== UNIT || text !== loaded || uid !== process.getuid!() ||
+            root !== data || executable !== bun || cfg.port !== place.port) throw Error("Unexpected readiness probe");
+        const pulse = { build: BUILD, target: target(await loadConfig(dataPaths(data), {})), pid: pid(false),
+          sequence: fault.stalled ? 1 : ++sequence, boot: String(starts).padStart(32, "c"), invocation: invocation(false) };
+        return { ...pulse, state: "running", maintenance: "none", pulse, ready: { ...pulse, updating: false, work: "idle" } };
+      },
+      async clearWindow(ms) { observed.push("window " + ms); },
+      async release() { observed.push("release"); },
+    };
+  }
 
   /** Today's storage and today's runtime's folders, by path and checksum: Lumiverse's data folder, and the runtime's config and data folders. */
   const todays = async (): Promise<Map<string, string>> => {
@@ -187,6 +295,7 @@ describe("the swap, and going back", () => {
     const path = new URL(url).pathname;
     if (path === "/api/v1/status") return Response.json({ name: "rpe", version: BUILD });
     if (path === "/api/v1/status/builds") return Response.json({ name: "rpe", version: BUILD, started: 1, builds: { running: BUILD, disk: BUILD, broken: null, extension: registered, agree: true, restart: "none", words: "" } });
+    if (path === "/api/v1/command/busy") return Response.json({ busy: 0 });
     if (path === "/api/v1/command/status") return Response.json({ keys: [{ kind: "web", last4: null, made: 1, ends: null, taken: false }], switches: [], builds: null });
     if (path === "/api/v1/connections") return Response.json({ connections: [] });
     return Response.json({ error: `No ${path}.` }, { status: 404 });
@@ -197,7 +306,7 @@ describe("the swap, and going back", () => {
     const io: CliIO = {
       out: (t) => lines.push(t),
       err: (t) => lines.push(t),
-      env: { PATH: `${join(fixture.root, "bin")}:/usr/bin:/bin`, RPE_SWAP_LOG: log, RPE_SWAP_TODAY: flags.today, RPE_SWAP_TODAY_ON: flags.todayOn, RPE_SWAP_RPE: flags.rpe, XDG_RUNTIME_DIR: join(fixture.root, "run"), ...more },
+      env: { PATH: join(fixture.root, "bin"), XDG_RUNTIME_DIR: join(fixture.root, "run") },
       home,
       now: () => Date.UTC(2026, 10, 14, 12, 0, 0),
       secret: async () => PASSWORD,
@@ -212,16 +321,25 @@ describe("the swap, and going back", () => {
             return Promise.reject(error);
           }
         }
-        return url.startsWith(`http://127.0.0.1:${place.port}/`) && !existsSync(flags.today) && !existsSync(flags.rpe) ? Promise.reject(new TypeError(`Unable to connect to ${url}`)) : fetch(url, init);
+        return url.startsWith(`http://127.0.0.1:${place.port}/`) && !existsSync(flags.today) && (!existsSync(flags.rpe) || more.RPE_SWAP_RPE_FAILS) ? Promise.reject(new TypeError(`Unable to connect to ${url}`)) : fetch(url, init);
       },
     };
     // RPE's command socket is a file the command line looks for before it asks (`onSocket` answers on it only while RPE's service runs).
     const socket = join(data, "command.sock");
     await writeFile(socket, "");
     let code: number;
+    observed.length = 0;
+    const driver = userManager(more);
+    const host: Host = { platform: "linux", uid: process.getuid!(), bun, driver };
+    // down has no CLI host hook. Stub only its local manager and process
+    // boundary, leaving verification, locking and deletion on the CLI path.
+    const local = line[0] === "down" ? spyOn(manager, "localManager").mockReturnValue(driver.ctl) : null;
+    const processOf = line[0] === "down" ? spyOn(manager, "runningProcess").mockImplementation(driver.process) : null;
     try {
-      code = await runCli(line, io, { version: BUILD, appFile: join(fixture.root, "build", "rpe.js") });
+      code = await runCli(line, io, { host, version: BUILD, appFile: join(fixture.root, "build", "rpe.js") });
     } finally {
+      processOf?.mockRestore();
+      local?.mockRestore();
       await rm(socket, { force: true });
     }
     return { code, out: lines.join("\n") };
@@ -263,10 +381,10 @@ describe("the swap, and going back", () => {
     // Its config is one written before `lumiah up --systemd` recorded its unit there: the unit is found where that line put it, and holds the memory cap alone.
     Object.assign(config.runtime, { port: place.port, tuning: { drainMs: 1500, drainPollMs: 500 }, service: null });
     await writeFile(configFile, JSON.stringify(config, null, 2));
-    await writeFile(join(unitFolder, "lumiah-home.service"), TODAYS_UNIT);
+    priorCommand = [bun, join(fixture.sources.runtime!.dataDir, IDENT, "lumiah.js"), "serve", "--config", configFile];
+    priorText = "[Service]\nExecStart=" + priorCommand.join(" ") + "\nMemoryMax=3G\n";
+    await writeFile(join(unitFolder, priorUnit), priorText);
     await mkdir(join(fixture.root, "bin"), { recursive: true });
-    await writeFile(join(fixture.root, "bin", "systemctl"), SYSTEMCTL);
-    await chmod(join(fixture.root, "bin", "systemctl"), 0o755);
     // RPE's config names today's own connection, as a user might have set it by hand, and a port of its own; it gives RPE a second to come up.
     await mkdir(data, { recursive: true });
     const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null) });
@@ -282,6 +400,8 @@ describe("the swap, and going back", () => {
     await mkdir(join(fixture.root, "build", "guidance-harness"), { recursive: true });
     await writeFile(join(fixture.root, "build", "rpe.js"), "// the app, as built\n");
     await writeFile(join(fixture.root, "build", "guidance", "a.md"), "shipped");
+    const build = join(fixture.root, "build");
+    await writeFile(join(build, STATEMENT_FILE), statementText(await statementOf(build, BUILD)));
     // A real run of his own data has passed here: `rpe migrate` makes it, and the swap's own run comes after it.
     const proven = await rpe(["migrate", "--lumiverse", fixture.sources.lumiverse, "--user", USER, "--data", data]);
     if (proven.code !== 0) throw new Error(`the real run before the switch stopped: ${proven.out}`);
@@ -349,6 +469,57 @@ describe("the swap, and going back", () => {
     }
   });
 
+  test("a manager naming another RPE unit fails preflight before sign-in, staging or any service action", async () => {
+    const before = await treeSums(data);
+    const original = await todays();
+    const result = await up({ wrongRpe: "1" });
+    expect(result.code).toBe(1);
+    expect(result.out).toContain("Cannot verify the managed service.");
+    expect(observed).toEqual(["show " + UNIT]);
+    expect(await asked()).toEqual([]);
+    expect(await treeSums(data)).toEqual(before);
+    expect(await todays()).toEqual(original);
+    expect(lumiverse.changes).toEqual([]);
+  });
+
+  test("a wrong prior unit or process is refused before touching either service, the connection or migration data", async () => {
+    const before = await todays();
+    const config = await rpeConfig();
+    const units = await treeSums(unitFolder);
+    const database = async () => [...await treeSums(data)].filter(([path]) => ["rpe.db", "rpe.db-wal"].includes(path));
+    const rows = await database();
+    const next = join(data, "app", "next");
+    expect(existsSync(next)).toBe(false);
+    const staged: string[] = [];
+    const backups = await treeSums(join(data, "backups"));
+    const counts = await held();
+    for (const fault of ["wrongUnit", "wrongProcess"]) {
+      const result = await up({ [fault]: "1" });
+      expect(result.code).toBe(1);
+      expect(result.out).toContain(fault === "wrongUnit" ? "Cannot verify the managed service." : "Prior process does not match");
+      expect(observed).toContain("show " + priorUnit);
+      expect(observed.includes("process " + priorUnit)).toBe(fault === "wrongProcess");
+      expect(await asked()).toEqual([]);
+      expect(await treeSums(unitFolder)).toEqual(units);
+      expect(existsSync(flags.today) && existsSync(flags.todayOn)).toBe(true);
+      expect(enabled || existsSync(flags.rpe)).toBe(false);
+      expect(await rpeConfig()).toEqual(config);
+      expect(await database()).toEqual(rows);
+      expect(await held()).toEqual(counts);
+      expect(await treeSums(join(data, "backups"))).toEqual(backups);
+      expect(lumiverse.changes).toEqual([]);
+      expect(await todays()).toEqual(before);
+      for (const path of ["current", "known-good", "before-start.mjs", "transition.json", "source.json", "swapped.json"])
+        expect(existsSync(join(data, "app", path))).toBe(false);
+      if (existsSync(next)) {
+        staged.push(fault);
+        // Start each probe with the same empty staging area.
+        await rm(next, { recursive: true });
+      }
+    }
+    expect(staged, "Wrong identity must not stage or replace app/next").toEqual([]);
+  });
+
   test("while today's build stays busy, `rpe up` stops nothing and changes nothing of today's, nor anything in Lumiverse", async () => {
     answers = [{ turns: 1, requests: 1 }];
     const before = await todays();
@@ -371,16 +542,17 @@ describe("the swap, and going back", () => {
     const stray = join(fixture.userFolder, STRAY);
     const before = await todays();
     const { code, out } = await up({ RPE_SWAP_STRAY: stray });
+    await rm(stray);
+    expect(observed).toContain("process " + priorUnit);
     expect(code).toBe(1);
-    expect(await asked()).toEqual(["health idle", "systemctl --user is-active --quiet lumiah-home.service", "systemctl --user stop lumiah-home.service", "systemctl --user start lumiah-home.service"]);
+    expect(await asked()).toEqual(["health idle", "systemctl --user stop lumiah-home.service", "systemctl --user start lumiah-home.service"]);
     expect(out).toContain(`found, not classified: user storage: ${STRAY}`);
     expect(out).toContain("The switch did not go through: the run was refused, as the report says.");
-    expect(out).toContain("Put back as it was: lumiah-home.service runs again.");
+    expect(out).toContain("Put back as it was: lumiah-home.service runs again; RPE's prior installation is restored.");
     expect(out).toContain("Nothing of the previous build's was changed.");
     expect(existsSync(join(unitFolder, "lumiah-home.service"))).toBe(true);
     expect(existsSync(flags.today)).toBe(true);
-    // Past the file today's build wrote as it stopped, today's storage is as it was.
-    await rm(stray);
+    // Apart from the file written on stop, the previous storage is unchanged.
     expect(await todays()).toEqual(before);
   });
 
@@ -390,9 +562,9 @@ describe("the swap, and going back", () => {
     const [configBefore, before] = [await readFile(join(data, "config.json"), "utf8"), await todays()];
     const { code, out } = await up({ RPE_SWAP_RPE_FAILS: "1" });
     expect(code).toBe(1);
-    expect(await asked()).toEqual(["health idle", "systemctl --user is-active --quiet lumiah-home.service", "systemctl --user stop lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user restart ${UNIT}`, `systemctl --user disable --now ${UNIT}`, "systemctl --user daemon-reload", "systemctl --user start lumiah-home.service"]);
+    expect(await asked()).toEqual(["health idle", "systemctl --user stop lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user start ${UNIT}`, `systemctl --user stop ${UNIT}`, `systemctl --user disable ${UNIT}`, "systemctl --user start lumiah-home.service", "systemctl --user daemon-reload"]);
     expect(out).toContain(`The switch did not go through: RPE did not answer at http://127.0.0.1:${place.port} within 1 seconds of its service starting`);
-    expect(out).toContain(`Put back as it was: ${UNIT} is removed; ${MARK_OFF}; RPE's config is as it was; the switch's record is taken out; lumiah-home.service runs again.`);
+    expect(out).toContain(`Put back as it was: ${UNIT} is stopped; ${MARK_OFF}; RPE's config is as it was; the switch's record is taken out; lumiah-home.service runs again; RPE's prior installation is restored.`);
     // Today's build answers again; RPE's service is gone; nothing of today's changed.
     expect(existsSync(flags.today)).toBe(true);
     expect(existsSync(join(unitFolder, UNIT))).toBe(false);
@@ -405,6 +577,29 @@ describe("the swap, and going back", () => {
     lumiverse.changes.length = 0;
   });
 
+  test("a dispatched start without an advancing private pulse rolls the whole switch back before disabling the prior service", async () => {
+    await rm(log, { force: true });
+    const before = await todays();
+    const config = await rpeConfig();
+    const { code, out } = await up({ stalled: "1" });
+    expect(code).toBe(1);
+    expect(out).toContain("The switch did not go through: No verified return from the managed service.");
+    expect(observed.filter(op => op === "ready").length).toBeGreaterThan(1);
+    expect(await asked()).toEqual(["health idle", "systemctl --user stop lumiah-home.service", "systemctl --user daemon-reload",
+      "systemctl --user enable " + UNIT, "systemctl --user start " + UNIT, "systemctl --user stop " + UNIT,
+      "systemctl --user disable " + UNIT, "systemctl --user start lumiah-home.service", "systemctl --user daemon-reload"]);
+    expect(existsSync(flags.today) && existsSync(flags.todayOn)).toBe(true);
+    expect(enabled || existsSync(flags.rpe) || existsSync(join(unitFolder, UNIT))).toBe(false);
+    expect(loaded).toBeNull();
+    expect(await rpeConfig()).toEqual(config);
+    expect(await todays()).toEqual(before);
+    expect(lumiverse.changes).toEqual([MARKED, MARKED]);
+    expect(lumiverse.connections.get(TODAYS_CONNECTION)?.metadata).toEqual({});
+    lumiverse.changes.length = 0;
+    for (const name of ["current", "source.json", "swapped.json", "transition.json", "before-start.mjs"])
+      expect(existsSync(join(data, "app", name))).toBe(false);
+  });
+
   test("told to stop as it stops today's service (a closed terminal), the swap ends there and starts today's service again, changing nothing", async () => {
     await rm(log, { force: true });
     answers = [{ turns: 0, requests: 0 }];
@@ -414,8 +609,8 @@ describe("the swap, and going back", () => {
     expect(out).toContain(`The previous runtime ${RUNTIME} stops now, and RPE answers in its place once the migration has run again: do not interrupt the switch. Interrupted all the same, it puts back what it did before it ends.`);
     expect(out).toContain("Told to stop (SIGHUP): the switch ends once the step under way is done, and puts back what it did.");
     expect(out).toContain("The switch did not go through: it was told to stop (SIGHUP).");
-    expect(out).toContain("Put back as it was: lumiah-home.service runs again.");
-    expect(await asked()).toEqual(["health idle", "systemctl --user is-active --quiet lumiah-home.service", "systemctl --user stop lumiah-home.service", "systemctl --user start lumiah-home.service"]);
+    expect(out).toContain("Put back as it was: lumiah-home.service runs again; RPE's prior installation is restored.");
+    expect(await asked()).toEqual(["health idle", "systemctl --user stop lumiah-home.service", "systemctl --user start lumiah-home.service"]);
     expect(existsSync(flags.today)).toBe(true);
     expect(existsSync(join(unitFolder, UNIT))).toBe(false);
     expect(await readFile(join(data, "config.json"), "utf8")).toBe(configBefore);
@@ -427,11 +622,11 @@ describe("the swap, and going back", () => {
     await rm(log, { force: true });
     answers = [{ turns: 0, requests: 0 }];
     const [configBefore, before] = [await readFile(join(data, "config.json"), "utf8"), await todays()];
-    const { code, out } = await up({ RPE_SWAP_HANGUP: `restart ${UNIT}` });
+    const { code, out } = await up({ RPE_SWAP_HANGUP: `start ${UNIT}` });
     expect(code).toBe(1);
     expect(out).toContain("The switch did not go through: it was told to stop (SIGHUP).");
-    expect(out).toContain(`Put back as it was: ${UNIT} is removed; ${MARK_OFF}; RPE's config is as it was; the switch's record is taken out; lumiah-home.service runs again.`);
-    expect(await asked()).toEqual(["health idle", "systemctl --user is-active --quiet lumiah-home.service", "systemctl --user stop lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user restart ${UNIT}`, `systemctl --user disable --now ${UNIT}`, "systemctl --user daemon-reload", "systemctl --user start lumiah-home.service"]);
+    expect(out).toContain(`Put back as it was: ${UNIT} is stopped; ${MARK_OFF}; RPE's config is as it was; the switch's record is taken out; lumiah-home.service runs again; RPE's prior installation is restored.`);
+    expect(await asked()).toEqual(["health idle", "systemctl --user stop lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user start ${UNIT}`, `systemctl --user stop ${UNIT}`, `systemctl --user disable ${UNIT}`, "systemctl --user start lumiah-home.service", "systemctl --user daemon-reload"]);
     // Never both on: today's unit runs, and is still started at boot; RPE's is gone.
     expect(existsSync(flags.today)).toBe(true);
     expect(existsSync(flags.todayOn)).toBe(true);
@@ -450,7 +645,7 @@ describe("the swap, and going back", () => {
     const { code, out } = await up();
     expect(code).toBe(0);
     // Stopped only after it said it was idle; switched off only after RPE answered in its place.
-    expect(await asked()).toEqual(["health busy", "health busy", "health idle", "systemctl --user is-active --quiet lumiah-home.service", "systemctl --user stop lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user restart ${UNIT}`, "systemctl --user disable lumiah-home.service"]);
+    expect(await asked()).toEqual(["health busy", "health busy", "health idle", "systemctl --user stop lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user start ${UNIT}`, "systemctl --user disable lumiah-home.service"]);
     expect(out).toContain("Migration real run");
     expect(out).toContain("The previous runtime: took home, registered with this Lumiverse for this user");
     // Today's unit, which the config doesn't name, is backed up whole, and left where today's install line finds it.
@@ -459,11 +654,20 @@ describe("the swap, and going back", () => {
     const entries = await new Bun.Archive(await Bun.file(backup).bytes()).files();
     const kept = [...entries].filter(([name]) => name.endsWith("unit/lumiah-home.service"));
     expect(kept.length).toBe(1);
-    expect(await kept[0]?.[1].text()).toBe(TODAYS_UNIT);
-    expect(await readFile(join(unitFolder, "lumiah-home.service"), "utf8")).toBe(TODAYS_UNIT);
+    expect(await kept[0]?.[1].text()).toBe(priorText);
+    expect(await readFile(join(unitFolder, "lumiah-home.service"), "utf8")).toBe(priorText);
     expect(out).toContain(`RPE answers on "LumiRPEngine" (${TODAYS_CONNECTION}), a connection in Lumiverse that reached the previous runtime, under its model name (${TODAYS_MODEL}): it is left as it is`);
     expect(out).toContain(`Started ${UNIT}, RPE's service: RPE answers at http://127.0.0.1:${place.port}, where the previous runtime home did, under its model name (${TODAYS_MODEL}) and with its key.`);
     expect(out).toContain("Stopped and switched off lumiah-home.service, the previous build's service.");
+    expect(observed.indexOf("process " + priorUnit)).toBeGreaterThanOrEqual(0);
+    expect(observed.indexOf("process " + priorUnit)).toBeLessThan(observed.indexOf("stop " + priorUnit));
+    expect(observed.filter(op => op === "ready").length).toBeGreaterThanOrEqual(2);
+    expect(observed.lastIndexOf("ready")).toBeLessThan(observed.indexOf("disable " + priorUnit));
+    expect(observed.lastIndexOf("process " + UNIT)).toBeGreaterThan(observed.lastIndexOf("ready"));
+    expect(await readFile(join(data, "app", "current", STATEMENT_FILE), "utf8")).toBe(await readFile(join(fixture.root, "build", STATEMENT_FILE), "utf8"));
+    expect(await Bun.file(join(data, "app", "source.json")).json()).toMatchObject({ file: join(fixture.root, "build", "rpe.js") });
+    expect(existsSync(join(data, "app", "transition.json"))).toBe(false);
+    expect(existsSync(join(data, "app", "swapped.json"))).toBe(false);
     // No new connection to choose chat by chat: the chats on today's connection are RPE's now.
     expect(out).not.toContain("choose the connection");
     const text = await readFile(join(unitFolder, UNIT), "utf8");
@@ -490,7 +694,7 @@ describe("the swap, and going back", () => {
     expect(out).toContain(`This RPE belongs to the Lumiverse user ${USER}, and this run is for ${OTHER_USER}: one RPE serves one Lumiverse user.`);
     expect(out).toContain(`An earlier run carried the data of the Lumiverse user ${USER} into this data folder, and this run is for ${OTHER_USER}: one RPE serves one Lumiverse user.`);
     expect(out).toContain("Nothing was stopped or changed.");
-    // Its config, its sign-in, its keys and its runs as they were; nothing asked of systemctl or changed in Lumiverse.
+    // Preflight may read unit identity. It must never mutate either service or the account.
     expect(await keep(data)).toEqual(dataBefore);
     expect(await asked()).toEqual([]);
     expect(lumiverse.changes).toEqual([]);
@@ -514,7 +718,9 @@ describe("the swap, and going back", () => {
     expect(out).toContain(`RPE's connection in Lumiverse, "LumiRPEngine" (${TODAYS_CONNECTION}), is already as it should be.`);
     expect(lumiverse.changes).toEqual([]);
     expect(providerKeys()).toContain(sha256(LOOPBACK_KEY));
-    expect(await asked()).toEqual(["systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user restart ${UNIT}`]);
+    expect(await asked()).toEqual([]);
+    expect(observed).toContain("process " + UNIT);
+    expect(observed.filter(x => x === "ready").length).toBeGreaterThanOrEqual(3);
     expect(await todays()).toEqual(before);
   });
 
@@ -525,6 +731,9 @@ describe("the swap, and going back", () => {
     await writeFile(global, `${(await readFile(global, "utf8").catch(() => "")).trimEnd()}\nupdate:\n  startTries: 3\n  startWindowSeconds: 30\n`);
     await rm(log, { force: true });
     expect((await rpe(["up", "--url", lumiverse.url, "--user", USERNAME, "--data", data])).code).toBe(0);
+    expect(observed).toContain("window 60000");
+    expect(observed).toContain("hold");
+    expect(await asked()).toEqual(["systemctl --user stop " + UNIT, "systemctl --user daemon-reload", "systemctl --user start " + UNIT]);
     expect((await readFile(join(unitFolder, UNIT), "utf8")).split("\n")).toEqual(expect.arrayContaining(["StartLimitIntervalSec=30", "StartLimitBurst=4"]));
   });
 
@@ -546,8 +755,10 @@ describe("the swap, and going back", () => {
     const { code, out } = await up();
     expect(code).toBe(0);
     expect(performance.now() - started).toBeLessThan(1500);
-    expect(await asked()).toEqual([`systemctl --user is-active --quiet ${UNIT}`, "systemctl --user is-active --quiet lumiah-home.service", "systemctl --user is-enabled --quiet lumiah-home.service"]);
-    expect(out).toContain(`The switch stands: RPE's service ${UNIT} runs, and RPE answers at http://127.0.0.1:${place.port}, where the previous runtime ${RUNTIME} answered; the previous build's service lumiah-home.service is switched off; the extension Lumiverse has installed is this build (${BUILD}). Nothing was stopped or changed, and the migration was not made again.`);
+    expect(await asked()).toEqual([`systemctl --user is-active --quiet ${UNIT}`]);
+    expect(observed).toContain("show " + priorUnit);
+    expect(observed).toContain("process " + UNIT);
+    expect(out).toContain(`The switch stands: RPE's service ${UNIT} runs, and RPE answers at http://127.0.0.1:${place.port}, where the previous runtime ${RUNTIME} answered; the previous build's service lumiah-home.service is switched off; the extension Lumiverse has installed is this build (${BUILD}). The migration was not made again.`);
     expect(out).toContain("carries what changed on the previous build's side since the last run (read at ");
     expect(out).toContain(`): stop RPE's service (systemctl --user stop ${UNIT}), run rpe migrate --lumiverse ${fixture.sources.lumiverse} --user ${USER} --data ${data}, then start it again (systemctl --user start ${UNIT}).`);
     expect(await held()).toEqual(had);
@@ -564,7 +775,8 @@ describe("the swap, and going back", () => {
     const { code, out } = await up();
     expect(code).toBe(0);
     expect(out).not.toContain("The switch stands");
-    expect(await asked()).toEqual([`systemctl --user is-active --quiet ${UNIT}`, "systemctl --user is-active --quiet lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user restart ${UNIT}`, "systemctl --user disable lumiah-home.service"]);
+    expect(await asked()).toEqual([`systemctl --user start ${UNIT}`]);
+    expect(observed).toContain("show " + priorUnit);
     expect(await held()).toEqual({ chats: had.chats, runs: had.runs + 1, backups: had.backups + 1 });
     expect(existsSync(flags.rpe)).toBe(true);
     expect(await todays()).toEqual(before);
@@ -581,7 +793,8 @@ describe("the swap, and going back", () => {
     const { code, out } = await up();
     expect(code).toBe(0);
     expect(out).not.toContain("The switch stands");
-    expect(await asked()).toEqual([`systemctl --user is-active --quiet ${UNIT}`, "systemctl --user is-active --quiet lumiah-home.service", "systemctl --user is-enabled --quiet lumiah-home.service", `systemctl --user is-active --quiet ${UNIT}`, `systemctl --user stop ${UNIT}`, "systemctl --user is-active --quiet lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user restart ${UNIT}`, "systemctl --user disable lumiah-home.service"]);
+    expect(await asked()).toEqual([`systemctl --user is-active --quiet ${UNIT}`, `systemctl --user stop ${UNIT}`, `systemctl --user start ${UNIT}`, "systemctl --user disable lumiah-home.service"]);
+    expect(observed).toContain("hold");
     expect(existsSync(flags.todayOn)).toBe(false);
     expect(out).toContain(`The connection connection-own in Lumiverse, RPE's own until now, is played no longer once RPE answers in the previous runtime's place: the chats on it belong on "LumiRPEngine".`);
     expect(await rpeConfig()).toMatchObject({ lumiverse: { connections: [TODAYS_CONNECTION] } });
@@ -682,7 +895,7 @@ describe("the swap, and going back", () => {
     expect(out).toContain(`Then switch the extension off and on again, so that it starts with them in hand. The ${PREVIOUS_PERMISSIONS.length} permissions it asks for: ${PREVIOUS_PERMISSIONS.join(", ")}.`);
     expect(out).toContain(`bun <the extension's folder>/dist/lumiah.js up --name ${RUNTIME} --systemd. It reads its address from its own config, keeps its registration, and takes up its service's unit, which the switch only switched off, with the memory cap it holds: all as the switch left them.`);
     // Today's unit is where today's install line finds it, switched off, with the memory cap it held.
-    expect(await readFile(join(unitFolder, "lumiah-home.service"), "utf8")).toBe(TODAYS_UNIT);
+    expect(await readFile(join(unitFolder, "lumiah-home.service"), "utf8")).toBe(priorText);
     // RPE answered on today's connection: no chat was moved to one of RPE's own.
     expect(out).not.toContain("  5. ");
     // A second `rpe down` has nothing to stop, and says so.
@@ -712,6 +925,37 @@ describe("the swap, and going back", () => {
     } finally {
       await app.close();
       place = serve(port);
+    }
+  });
+
+  // Keep this last. A failed refusal must not change which connection a
+  // later canonical migration selects or which provider key it presents.
+  test("with no matching connection a wrong prior identity must be refused before creating a connection or changing keys", async () => {
+    const saved = new Map(lumiverse.connections);
+    lumiverse.connections.clear();
+    await rm(log, { force: true });
+    try {
+      const changes = lumiverse.changes.length;
+      const config = await rpeConfig();
+      const keys = providerKeys().sort();
+      const original = await todays();
+      const had = await held();
+      const { code, out } = await up({ wrongUnit: "1" });
+      expect(code).toBe(1);
+      expect(out).toContain("Cannot verify the managed service.");
+      expect(observed).toContain("show " + priorUnit);
+      expect(await asked()).toEqual([]);
+      expect(await held()).toEqual(had);
+      expect(await todays()).toEqual(original);
+      expect({
+        calls: lumiverse.changes.slice(changes),
+        connections: lumiverse.connections.size,
+        sameConfig: JSON.stringify(await rpeConfig()) === JSON.stringify(config),
+        sameKeys: JSON.stringify(providerKeys().sort()) === JSON.stringify(keys),
+      }).toEqual({ calls: [], connections: 0, sameConfig: true, sameKeys: true });
+    } finally {
+      lumiverse.connections.clear();
+      for (const [id, profile] of saved) lumiverse.connections.set(id, profile);
     }
   });
 });
