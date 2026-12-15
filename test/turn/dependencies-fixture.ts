@@ -13,7 +13,7 @@ import { migrate, Migrations } from "../../src/app/migrations";
 import type { DependencyCommand, DependencyEdit } from "../../src/shared/api/dependencies";
 import { STORE_MIGRATIONS } from "../../src/store";
 import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
-import { DEPENDENCY_STEP } from "../../src/turn/dependency-tables";
+import { EvidenceService } from "../../src/turn/evidence";
 import {
   type DependencyCut, type ReceivingRequest,
   dependencyDigest, requireChoice,
@@ -100,8 +100,8 @@ export async function fixture() {
   function upgrade(add: boolean) {
     const registry = new Migrations();
     registry.add("store", STORE_MIGRATIONS);
-    const prior = HARNESS_MIGRATIONS.filter(s => s.version < 35);
-    registry.add("harness", add ? [...prior, EVIDENCE_STEP, WORK_STEP, DEPENDENCY_STEP] : prior);
+    const prior = HARNESS_MIGRATIONS.filter(s => s.version < 37);
+    registry.add("harness", add ? HARNESS_MIGRATIONS : prior);
     migrate(db, registry, { user: USER, version: add ? "after" : "before", backups: join(dir, "backups"), now: () => 1 });
   }
   upgrade(false);
@@ -172,6 +172,8 @@ export async function fixture() {
         visible: (_, __, recipient, r) => recipient === "writer" && !facts.hidden.has(r.id),
         observed: (_, observation) => "recipient" in observation && observation.recipient === "writer"
           && [...events.values()].some(row => Bun.deepEquals(row.delivery, observation)),
+        provenance: () => facts.authorized ? { complete: true, sources: [],
+          peers: [{ chat, session: cut.scope.session, store: "local", generation: cut.scope.generation }] } : undefined,
         ...projection,
       }),
     };

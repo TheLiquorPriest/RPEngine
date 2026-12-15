@@ -56,6 +56,7 @@ export interface FetchInit {
   headers: Record<string, string>;
   body?: string;
   signal?: AbortSignal;
+  redirect?: "error";
 }
 export type Fetcher = (url: string, init: FetchInit) => Promise<{ status: number; text(): Promise<string>; arrayBuffer?: () => Promise<ArrayBuffer>; headers?: { get(name: string): string | null } }>;
 
@@ -442,7 +443,7 @@ export function directRoad(base: string, credential: Credential, deps: RoadDeps,
     kind: "direct",
     async request(method, path, body, token, options) {
       const headers = options?.binary === true ? { authorization: `Bearer ${token}` } : headersFor(token, body);
-      const answer = await deps.fetch(new URL(path, base).toString(), { method, headers, ...(body === undefined ? {} : { body }) });
+      const answer = await deps.fetch(new URL(path, base).toString(), { method, headers, ...(method === "GET" ? {} : { redirect: "error" }), ...(body === undefined ? {} : { body }) });
       if (options?.binary === true && typeof answer.arrayBuffer === "function") {
         const bytes = new Uint8Array(await answer.arrayBuffer());
         const contentType = answer.headers?.get?.("content-type") ?? undefined;

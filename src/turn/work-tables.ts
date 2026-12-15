@@ -24,5 +24,14 @@ CREATE INDEX work_high ON work_interval(user,seat,store,length(last),last);
 CREATE TABLE work_claim (
   user TEXT NOT NULL, owner TEXT NOT NULL, op TEXT NOT NULL, identity TEXT NOT NULL,
   claim TEXT NOT NULL, PRIMARY KEY(user,owner,op)
-);`,
+);
+${["work_link", "work_interval", "work_claim"].map(table => `CREATE TRIGGER retain_${table} AFTER INSERT ON ${table}
+BEGIN
+  INSERT INTO evidence_unplaced VALUES(NEW.user,'${table}',NEW.rowid);
+END;`).join("\n")}
+CREATE TRIGGER reclaim_work AFTER UPDATE OF claim ON work_claim WHEN OLD.claim='' AND NEW.claim<>''
+BEGIN
+  INSERT INTO evidence_unplaced VALUES(NEW.user,'work_claim',NEW.rowid);
+END;
+`,
 };

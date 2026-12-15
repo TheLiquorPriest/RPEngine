@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Delivery, WorkEvent } from "rp-harness/contract";
+import { retainedSources, retainedBackup, unplaced } from "../../src/app/retained";
 import { problemsOf } from "../../src/app/routes";
 import type { DependencyEdit } from "../../src/shared/api/dependencies";
 import { DependencyWaits, type DependencyCheckpoint, type DependencySignal } from "../../src/turn/dependencies/wait";
@@ -22,6 +23,15 @@ test("page press, recorded reason, CAS and receipt survive migration and restart
   expect(problemsOf(set.reply, item)).toEqual([]);
   expect(item.state).toBe("pending");
   await f.restart();
+  const { db } = f.host.evidence;
+  expect(unplaced(db, USER)).toBe(false);
+  expect(retainedBackup(db, USER)).toBe(true);
+  const plan = db.query<{ detail: string }, [string]>(
+    "EXPLAIN QUERY PLAN SELECT 1 FROM dependency_choice WHERE user=? LIMIT 1").all(USER);
+  expect(plan.some(row => row.detail.startsWith("SEARCH dependency_choice"))).toBe(true);
+  expect(retainedSources(db, USER, f.chat, "session", f.cut.scope.session)).toBe(true);
+  expect(retainedSources(db, USER, f.chat, "run", f.cut.run)).toBe(true);
+  expect(retainedSources(db, USER, f.chat, "session", "other")).toBe(false);
   expect(await set.handle({ ...call, body })).toEqual(item);
   expect(f.facts.wakes).toEqual([item.decisionRev]);
   const page = await list.handle({ ...call, query: target, body: undefined });

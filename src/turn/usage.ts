@@ -22,6 +22,7 @@
 // weight changed changes it for every row kept. It is tokens weighed, never money.
 
 import type { Database } from "bun:sqlite";
+import { expiryFilter } from "../app/retained";
 import type { AgentOperation, CallCache, Effort, Log, PartSpend, RequestPart, RequestPartKind, SentItem, TraceRecord, Usage, UsageCost } from "rp-harness/contract";
 import { addUsage, emptyUsage } from "../shared/usage-sum";
 import type { Writes } from "./kv";
@@ -797,8 +798,8 @@ export class CallRows {
     // Age detail only. Terminal watermarks must outlive replayable source rows.
     const key = partition === undefined ? { where: "", args: [] } : traceKey(this.db, partition);
     return await this.writes.run((into) =>
-      into.run("DELETE FROM call WHERE user = ? AND started < ?" + key.where, [user, before, ...key.args]).changes +
-      into.run("DELETE FROM agent_sent WHERE user = ? AND started < ?" + key.where, [user, before, ...key.args]).changes,
+      into.run("DELETE FROM call WHERE user = ? AND started < ?" + key.where + expiryFilter(into, user, "call"), [user, before, ...key.args]).changes +
+      into.run("DELETE FROM agent_sent WHERE user = ? AND started < ?" + key.where + expiryFilter(into, user, "agent_sent"), [user, before, ...key.args]).changes,
       "removing old rows of model calls");
   }
 

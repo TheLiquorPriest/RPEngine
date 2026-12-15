@@ -21,5 +21,9 @@ CREATE INDEX dependency_beat ON dependency_choice(user,path,scene,beat,seq) WHER
 CREATE INDEX dependency_required ON dependency_choice(user,path,scene,beat,input,stage,seq)
   WHERE current=1 AND blocking=1;
 CREATE INDEX dependency_retention ON dependency_choice(user,session);
+CREATE TRIGGER retain_dependency_choice AFTER INSERT ON dependency_choice
+BEGIN
+  INSERT INTO evidence_unplaced VALUES(NEW.user,'dependency_choice',NEW.seq);
+END;
 `,
 };

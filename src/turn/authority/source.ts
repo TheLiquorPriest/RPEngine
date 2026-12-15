@@ -242,7 +242,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         runner = await input.enroll?.(structuredClone(request), signal);
         if (!runner) return;
         try {
-          requireEvidence(lead === await definition(selection), "stale");
+          requireEvidence(typeof runner.provenance === "function" && lead === await definition(selection), "stale");
           const checked = current();
           requireEvidence(checked && same(row, thread.get(user, session)), "forbidden");
           initial = digest(checked);
@@ -252,6 +252,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           throw error;
         }
       }
+      const provenance = runner?.provenance;
       function known(ref: Ref) {
         if (request) return !closed && !signal.aborted && !!auth && authenticated(app, auth)
           && approved.some(grant => same(grant, ref));
@@ -263,6 +264,11 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         current: () => {
           const now = current();
           if (now && (!initial || initial === digest(now))) return now;
+        },
+        provenance(db, scope, origin) {
+          if (closed || !runner || !provenance || runner.provenance !== provenance) return;
+          const proof = provenance.call(runner, db, scope, origin);
+          if (!closed && runner.provenance === provenance) return proof;
         },
         approved: (db, call) => runner?.approved?.(db, call),
         unit: (db, op, index) => runner?.unit?.(db, op, index),
