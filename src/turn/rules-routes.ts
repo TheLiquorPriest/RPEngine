@@ -19,7 +19,7 @@ const T = shape.text();
 const N = shape.number();
 const opt = shape.optional;
 
-const factValue = shape.object({ count: N, names: opt(shape.list(T)), by: opt(shape.record(N)), namesBy: opt(shape.record(shape.list(T))), fields: opt(shape.record(shape.json())) });
+const factValue = shape.object({ count: N, names: opt(shape.list(T)), by: opt(shape.record(N)), namesBy: opt(shape.record(shape.list(T))), rowGroups: opt(shape.record(shape.list(shape.list(T)))), fields: opt(shape.record(shape.json())) });
 const listedFields = { name: T, counts: T, by: opt(shape.list(T)), fields: opt(shape.list(T)), from: shape.oneOf("rph", "host"), clash: opt(shape.literal(true)) };
 const listedBase = shape.object(listedFields);
 type FactMirrored = Holds<Exactly<Infer<typeof listedBase>, ListedFact>>;
