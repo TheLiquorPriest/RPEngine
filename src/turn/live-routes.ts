@@ -1,13 +1,7 @@
-// Live's controls of a turn going on (plan §14 Live: "Stop, pause, say something to the Author"; C-19): his pause holds the run before
-// its agents' next model call (the call in flight finishes, and Stop still stops it), his resume lets it go, and a line he says reaches
-// the lead at its next call as his words. Each is RPH's (`LiveApi.pause`, `letGo`, `say`, his own presses) on the run's own id; RPH tells
-// each in the trace (`paused`, `resumed`, `said`), which the live hub carries, and a page opened while a run is held reads that at once
-// here. A file written into a turn's folder is told on the chat's live socket (`FOLDER_KIND`), so the page shows the folder as it grows.
-//
-// The chat's standing sessions as Live shows them: each as its records say it stands (`SessionsApi.standing`), with where it works now
-// read from the runs going on (`RunView.sessions`). His words to one session or into a shared window, and his pause, let go and stop of
-// one session, are RPH's owner-only calls (`LiveApi.tell`, `pauseSession`, `letGoSession`, `stopSession`), each answered with what it did.
-
+// §5.1 and §14. Live reads, standing sessions and the .13 controls. Each
+// mutation enters the same owner service as the generation-pinned routes.
+import { relaySteer, type SteerContext } from "./steer";
+import { pressQuery, pressShape, queryPress, receiptShape, steerRoutes, turnPressQuery } from "./steer-routes";
 import type { RunView, SessionAtWork, StandingView, WaitView } from "rp-harness/contract";
 import { type Exactly, type Holds, type Infer, liveKind, liveWatchSummaryShape, route, RouteError, runViewShape, runWaitShape, seatUnkept, shape, taskGraphNodeShape, usage, waitViewShape } from "../app";
 import { JoinedTurnError } from "../store";
@@ -50,8 +44,8 @@ const liveRunsReply = shape.named(
     tasks: shape.list(taskGraphNodeShape),
   }),
 );
-const controlled = shape.named("TurnControlled", "Whether the control took: false when the turn's run is not going on (or, for resume, was not held by his pause; for say, the words were empty).", shape.object({ done: shape.yesNo() }));
-const said = shape.named("TurnSay", "What he says to the Author while the turn runs: it reaches the lead at its next model call, as his words.", shape.object({ text: T }));
+const controlled = shape.named("TurnControlled", "Whether the control took: false when the turn's run is not going on (or, for resume, was not held by his pause; for say, the words were empty).", shape.object({ done: shape.yesNo(), receipt: opt(receiptShape) }));
+const said = shape.named("TurnSay", "What he says to the Author while the turn runs: it reaches the lead at its next model call, as his words.", shape.object({ text: T, press: opt(pressShape) }));
 
 const stretchStatus = shape.named("StretchStatus", "How a standing session's stretch ended, or that it is at work; cut: a restart cut it off, its work kept.", shape.oneOf("working", "done", "asked", "limit", "stopped", "failed", "cut"));
 const atWorkFields = {
@@ -95,14 +89,14 @@ const liveSessions = shape.named("LiveSessions", "The chat's standing sessions, 
 const tellBody = shape.named(
   "LiveTell",
   "His words to a standing session or into a shared window: to as an agent's say writes it (@ and a session's key, or a window's name); wake false leaves them waiting without waking it (into a window, true wakes its members); urgent puts them before a session at work at its next request.",
-  shape.object({ to: T, words: T, wake: opt(shape.yesNo()), urgent: opt(shape.yesNo()) }),
+  shape.object({ to: T, words: T, press: opt(pressShape), wake: opt(shape.yesNo()), urgent: opt(shape.yesNo()) }),
 );
 const told = shape.named(
   "LiveTold",
   "What became of his words: at-work, heard at the session's next request; inbox, taken at its next stretch; woken, a stretch began for them; window, said into the window; null where to names no standing session and no window.",
-  shape.object({ became: shape.nullable(shape.oneOf("at-work", "inbox", "woken", "window")) }),
+  shape.object({ receipt: opt(receiptShape), became: shape.nullable(shape.oneOf("at-work", "inbox", "woken", "window")) }),
 );
-const sessionControlled = shape.named("SessionControlled", "Whether his press took: false where the session was held already (pause), was not held (let go), had no stretch at work (stop), or is not one of the chat's.", shape.object({ done: shape.yesNo() }));
+const sessionControlled = shape.named("SessionControlled", "Whether his press took: false where the session was held already (pause), was not held (let go), had no stretch at work (stop), or is not one of the chat's.", shape.object({ done: shape.yesNo(), receipt: opt(receiptShape) }));
 
 type StandingShown = Infer<typeof standingShown>;
 
@@ -132,12 +126,9 @@ export function sessionsShown(standing: readonly StandingView[], running: readon
  * run as the page does (the Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
  */
 export function liveOps(turns: Turns) {
-  /** The RPH run of the turn going on now; null when none runs. A turn of another chat is not there; a joined one is answered as a fact. */
-  const runOf = (user: string, chat: string, turn: string): string | null => {
-    const row = turns.store.user(user).turn(turn);
-    if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
-    if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
-    return turns.runs.running(user, turn)?.traceRun ?? null;
+  const control = async (user: string, action: Parameters<typeof relaySteer>[2], context?: SteerContext) => {
+    const { done, receipt } = await relaySteer(turns, user, action, context);
+    return { done: done === true, receipt };
   };
   return {
     /** The runs going on now (a turn's, a job's, a talk's), of one chat or of every chat: each with the agents at work in it, when it started, whether it is held, and what it waits on. */
@@ -219,28 +210,11 @@ export function liveOps(turns: Turns) {
         resumable: hasResumable,
       };
     },
-    /** Holds every piece tagged with a turn before its next model call (the call in flight finishes; Stop still stops it). */
-    async pause(user: string, chat: string, turn: string) {
-      const run = runOf(user, chat, turn);
-      const tagged = turns.harness.live.running(user).some((r) => r.scope.chat === chat && r.scope.turn === turn);
-      if (run === null && !tagged) return { done: false };
-      if (await turns.harness.live.pauseTurn(user, chat, turn)) return { done: true };
-      return { done: run !== null && (await turns.harness.live.pause(user, run)) };
-    },
-    /** Lets every piece tagged with a turn go on where his pause held it. */
-    async resume(user: string, chat: string, turn: string) {
-      const run = runOf(user, chat, turn);
-      if (await turns.harness.live.letGoTurn(user, chat, turn)) return { done: true };
-      return { done: run !== null && (await turns.harness.live.letGo(user, run)) };
-    },
-    /** Says something to the Author while the turn runs: routes through Pi Durable standing tell first (waking a parked lead if needed), falling back to legacy in-memory run say for custom non-standing leads. */
-    async say(user: string, chat: string, turn: string, text: string) {
-      const run = runOf(user, chat, turn);
-      if (text.trim() === "") return { done: false };
-      const lead = turns.runs.running(user, turn)?.lead ?? "author";
-      const became = await turns.harness.live.tell(user, chat, `@${lead}`, text, { turn, wake: true, urgent: true });
-      if (became !== false) return { done: true };
-      return { done: run !== null && turns.harness.live.say(user, run, text) };
+    pause: (user: string, chat: string, turn: string, context?: SteerContext) => control(user, { kind: "pauseTurn", chat, turn }, context),
+    resume: (user: string, chat: string, turn: string, context?: SteerContext) => control(user, { kind: "letGoTurn", chat, turn }, context),
+    async say(user: string, chat: string, turn: string, text: string, context?: SteerContext) {
+      if (!text.trim()) return { done: false };
+      return control(user, { kind: "sayTurn", chat, turn, text }, context);
     },
     /** The chat's standing sessions, each with its display name, sheet link, and the run its stretch works in now. */
     async standing(user: string, chat: string) {
@@ -248,23 +222,20 @@ export function liveOps(turns: Turns) {
       const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
       return { sessions: sessionsShown(standing, turns.harness.live.running(user).filter((r) => r.scope.chat === chat), namer) };
     },
-    /** His words to a standing session (`@<key>`) or into a shared window (its name), answered with what became of them. */
-    async tell(user: string, chat: string, to: string, words: string, options: { wake?: boolean; urgent?: boolean }) {
-      const became = await turns.harness.live.tell(user, chat, to, words, options);
-      return { became: became === false ? null : became };
+    async tell(user: string, chat: string, to: string, words: string, options: { wake?: boolean; urgent?: boolean }, context?: SteerContext) {
+      const { became, receipt } = await relaySteer(turns, user, { kind: "tell", chat, to, text: words, ...options }, context);
+      return { became: became ?? null, receipt };
     },
-    /** Holds one standing session before its agent's next request. */
-    pauseSession: async (user: string, chat: string, key: string) => ({ done: await turns.harness.live.pauseSession(user, chat, key) }),
-    /** Lets his hold of one standing session go. */
-    letGoSession: async (user: string, chat: string, key: string) => ({ done: await turns.harness.live.letGoSession(user, chat, key) }),
-    /** Stops the stretch of one standing session under way; its inbox and its work so far stay. */
-    stopSession: async (user: string, chat: string, key: string) => ({ done: await turns.harness.live.stopSession(user, chat, key) }),
+    pauseSession: (user: string, chat: string, key: string, context?: SteerContext) => control(user, { kind: "pauseSession", chat, key }, context),
+    letGoSession: (user: string, chat: string, key: string, context?: SteerContext) => control(user, { kind: "letGoSession", chat, key }, context),
+    stopSession: (user: string, chat: string, key: string, context?: SteerContext) => control(user, { kind: "stopSession", chat, key }, context),
   };
 }
 
 export function liveRoutes(turns: Turns) {
   const ops = liveOps(turns);
   return [
+    ...steerRoutes(turns),
     route({
       method: "GET",
       path: "/api/v1/live/runs",
@@ -293,7 +264,8 @@ export function liveRoutes(turns: Turns) {
       does: "Holds a turn's run before its next model call (the call in flight finishes; Stop still stops it).",
       reply: controlled,
       joined: true,
-      handle: ({ user, params }) => ops.pause(user, params.chat, params.turn),
+      query: turnPressQuery,
+      handle: call => ops.pause(call.user, call.params.chat, call.params.turn, { call, press: queryPress(call.query, call.params.chat, call.params.turn) }),
     }),
     route({
       method: "POST",
@@ -303,7 +275,8 @@ export function liveRoutes(turns: Turns) {
       does: "Lets a turn's run go on where his pause held it.",
       reply: controlled,
       joined: true,
-      handle: ({ user, params }) => ops.resume(user, params.chat, params.turn),
+      query: turnPressQuery,
+      handle: call => ops.resume(call.user, call.params.chat, call.params.turn, { call, press: queryPress(call.query, call.params.chat, call.params.turn) }),
     }),
     route({
       method: "POST",
@@ -314,7 +287,7 @@ export function liveRoutes(turns: Turns) {
       body: said,
       reply: controlled,
       joined: true,
-      handle: ({ user, params, body }) => ops.say(user, params.chat, params.turn, body.text),
+      handle: call => ops.say(call.user, call.params.chat, call.params.turn, call.body.text, { call, press: call.body.press }),
     }),
     route({
       method: "GET",
@@ -327,40 +300,47 @@ export function liveRoutes(turns: Turns) {
     }),
     route({
       method: "POST",
+      takesChat: false,
       path: "/api/v1/chats/:chat/live/tell",
       access: "page",
       group: "turns",
       does: "His words to a standing session (@ and its key) or into a shared window (its name), as an agent's say puts words: to a session into its inbox, waking it unless wake is false, before it at its next request where urgent and it is at work; into a window as a line of its conversation. Answers what became of them once they are stored.",
       body: tellBody,
       reply: told,
-      handle: ({ user, params, body }) => ops.tell(user, params.chat, body.to, body.words, { ...(body.wake === undefined ? {} : { wake: body.wake }), ...(body.urgent === undefined ? {} : { urgent: body.urgent }) }),
+      handle: call => ops.tell(call.user, call.params.chat, call.body.to, call.body.words, { urgent: call.body.urgent, wake: call.body.wake }, { call, press: call.body.press }),
     }),
     route({
       method: "POST",
+      takesChat: false,
       path: "/api/v1/chats/:chat/live/sessions/:key/pause",
       access: "page",
       group: "turns",
       does: "Holds one standing session: its agent waits before its next request, and a stretch begun meanwhile before its first.",
       reply: sessionControlled,
-      handle: ({ user, params }) => ops.pauseSession(user, params.chat, params.key),
+      query: pressQuery,
+      handle: call => ops.pauseSession(call.user, call.params.chat, call.params.key, { call, press: queryPress(call.query, call.params.chat) }),
     }),
     route({
       method: "POST",
+      takesChat: false,
       path: "/api/v1/chats/:chat/live/sessions/:key/let-go",
       access: "page",
       group: "turns",
       does: "Lets his hold of one standing session go: its agent goes on where it waited.",
       reply: sessionControlled,
-      handle: ({ user, params }) => ops.letGoSession(user, params.chat, params.key),
+      query: pressQuery,
+      handle: call => ops.letGoSession(call.user, call.params.chat, call.params.key, { call, press: queryPress(call.query, call.params.chat) }),
     }),
     route({
       method: "POST",
+      takesChat: false,
       path: "/api/v1/chats/:chat/live/sessions/:key/stop",
       access: "page",
       group: "turns",
       does: "Stops the stretch of one standing session under way, and what it started; its inbox and its work so far stay.",
       reply: sessionControlled,
-      handle: ({ user, params }) => ops.stopSession(user, params.chat, params.key),
+      query: pressQuery,
+      handle: call => ops.stopSession(call.user, call.params.chat, call.params.key, { call, press: queryPress(call.query, call.params.chat) }),
     }),
   ] as const;
 }

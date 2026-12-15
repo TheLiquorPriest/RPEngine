@@ -116,14 +116,15 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     db.run("RELEASE incomplete");
     const joined = { ...options, version: "joined" };
     const current = migrate(db, registry(), joined);
-    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38], ["harness", 39]]);
+    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38], ["harness", 39], ["harness", 40]]);
     expect(await readdir(options.backups)).toHaveLength(2);
     db.close();
     db = openDatabase(file, 2000);
     expect(migrate(db, registry(), joined)).toEqual({ applied: [], backup: null });
     expect(db.query("SELECT value FROM kv WHERE user=? AND key='original'").get(USER)).toEqual({ value: '{ "amount":25 }' });
     for (const object of ["INDEX work_high", "TRIGGER reclaim_work", "TABLE work_link", "INDEX dependency_required",
-      "TRIGGER retain_dependency_choice", "TABLE dependency_choice"]) {
+      "TRIGGER retain_dependency_choice", "TABLE dependency_choice", "INDEX talk_authorization_op",
+      "TRIGGER immutable_talk_authorization", "TABLE talk_authorization"]) {
       db.run("SAVEPOINT damaged");
       db.run("DROP " + object);
       expect(() => migrate(db, registry(), joined)).toThrow("unavailable");
@@ -148,7 +149,7 @@ test("fresh and upgraded recovery lookups seek only the owner's queued and runni
       db.run("INSERT INTO job(user,id,state) VALUES('other','one','running'),('other','two','queued')");
       if (upgrade) {
         expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='job_by_state'").get()).toBeNull();
-        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38], ["harness", 39]]);
+        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38], ["harness", 39], ["harness", 40]]);
       }
       expect(migrate(db, registry(), options)).toEqual({ applied: [], backup: null });
       expect(db.query<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + sql).all(USER).map(r => r.detail))
@@ -185,6 +186,7 @@ test("a collision rolls back all of step 35 and leaves the prior step and the ba
 for (const [step, collision, created] of [
   [36, "work_by_attempt", "work_link"], [37, "dependency_required", "dependency_choice"],
   [38, "job_by_state", "trace_projection"], [39, "trace_projection", "turn_ledger_speech_source"],
+  [40, "talk_authorization_op", "talk_authorization"],
 ] as const) {
   test("a failed harness migration " + step + " preserves the earlier prefix and its copy", async () => {
     const root = await mkdtemp(join(tmpdir(), "collision-"));

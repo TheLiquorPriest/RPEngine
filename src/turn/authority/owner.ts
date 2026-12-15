@@ -114,7 +114,12 @@ export function press(facts: Admission, target: Press, control: Control, variant
     && (variant.kind !== "tell" || !variant.session || variant.session === scope.session), "forbidden");
   requireEvidence(generation === target.generation && use.target.rev === target.rev && target.rev === control.expectedRev
     && control.epoch === path.epoch && control.turn === scope.turn && control.run === run
-    && control.attempt === path.attempt && control.sessionIncarnation === incarnation, "stale");
+    && (variant.kind === "retry" || variant.kind === "runOn"
+      ? !!path.attempt && !!control.attempt && /^[0-9a-f]{64}$/.test(control.attempt)
+        && control.attempt === facts.live?.head.attempt
+        && facts.live.head.members.filter(m => m.run === variant.run && m.agent.id === variant.agent).length === 1
+      : control.attempt === path.attempt)
+    && control.sessionIncarnation === incarnation, "stale");
   const intent = { space: path.space, kind: "command", id: control.op, rev: control.expectedRev, digest: digest([scope, control, variant]) };
   const owner = { ...scope, intent };
   const argsDigest = digest({ scope: owner, control, variant });
