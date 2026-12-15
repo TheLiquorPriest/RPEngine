@@ -275,15 +275,20 @@ export class StandInDb {
   readonly dir: string;
   readonly path: string;
   private readonly db: Database;
+  private readonly cleanup: DisposableStack;
 
   /** A new file in a folder of its own; `ddl` lets a test make a Lumiverse RPE does not know. */
   constructor(ddl = LUMIVERSE_DDL) {
+    using setup = new DisposableStack();
     this.dir = mkdtempSync(join(tmpdir(), "rpe-standin-"));
+    setup.defer(() => rmSync(this.dir, { recursive: true, force: true }));
     this.path = join(this.dir, "lumiverse.db");
     this.db = new Database(this.path, { create: true });
+    setup.defer(() => this.db.close());
     this.db.run("PRAGMA journal_mode = WAL");
     this.db.run("PRAGMA foreign_keys = ON");
     this.db.run(ddl);
+    this.cleanup = setup.move();
   }
 
   /** The whole of what the stand-in holds, written in one transaction, parents first. */
@@ -317,7 +322,6 @@ export class StandInDb {
   }
 
   close(): void {
-    this.db.close();
-    rmSync(this.dir, { recursive: true, force: true });
+    this.cleanup.dispose();
   }
 }
