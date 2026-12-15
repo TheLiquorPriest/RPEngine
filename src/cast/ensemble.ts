@@ -4,6 +4,7 @@
 // that member may know, and the lore reads it as all its members together. Who the members are is read from the castings at the
 // reading, as everything of the cast is, so a group follows the path as the session it names does.
 
+import { createHash } from "node:crypto";
 import type { AgentRef } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
 import { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX, groupKey } from "../shared/cast-group";
@@ -31,7 +32,7 @@ export interface Group {
 export function groupsOn(record: CastRecord, characters: readonly Character[]): Map<string, Group> {
   const out = new Map<string, Group>();
   for (const member of castOn(record, characters)) {
-    if (member.group === null) continue;
+    if (member.as !== "supporting" || member.group === null) continue;
     const key = groupKey(member.group);
     if (!/[\p{L}\p{N}]/u.test(key)) continue;
     const group = out.get(key);
@@ -98,61 +99,65 @@ export function isUserCharacter(
   return person !== null && "id" in person && person.id === ctx.world.pov;
 }
 
-/**
- * What `plays` names (`NamesPort.played`) at a scope's reading, as the session a definition plays is keyed by: a character by its id, or a
- * group by its key, each with its name. Told the definition: `ensemble` plays a group and nothing else; any other, a character and
- * nothing else. Told none: words written `ensemble:<name or key>` name a group alone; other words a character by its id or name where
- * one answers, else a group by its key or name (plan 3.2.2 part 7, point 25). None where nothing answers.
- */
-export function playedAt(store: Store, scope: { user: string; chat?: string; turn?: string }, plays: string, definition?: string): { id: string; name: string; user?: true } | undefined {
-  if (scope.chat === undefined || plays.trim() === "") return undefined;
-  const { chat } = scope;
-  const group = (words: string): { id: string; name: string } | undefined => {
-    const found = groupAt(store, scope.user, chat, scope.turn ?? null, words);
-    return found === null ? undefined : { id: found.key, name: found.name };
+interface Played {
+  id: string;
+  name: string;
+  user?: true;
+  playedBy?: SessionOf;
+  membershipRev?: string;
+}
+
+/** A bare character address follows its current player. An explicit definition never switches roles. */
+export function playedAt(store: Store, scope: { user: string; chat?: string; turn?: string }, plays: string, definition?: string): Played | undefined {
+  const { user, chat, turn } = scope;
+  const said = plays.trim().replace(/^@(?=(character|ensemble):)/i, "");
+  if (chat === undefined || !said) return undefined;
+  const here = castHere(store, user, chat, turn ?? null);
+  if (here === null) return undefined;
+  const { record, characters, chats } = here;
+  const groups = groupsOn(record, characters);
+  const resolved = (id: string, name: string, members: Character[], playedBy?: SessionOf): Played => {
+    const membership = members.map((c) => ({ id: c.id, own: isUserCharacter(store, user, chat, c, turn ?? null) }));
+    const protectedPlayer = membership.some((m) => m.own);
+    return {
+      id, name,
+      ...(protectedPlayer ? { user: true } : {}),
+      ...(playedBy === undefined ? {} : {
+        playedBy,
+        membershipRev: createHash("sha256").update(JSON.stringify([user, chat, turn ?? null, playedBy.key, membership])).digest("hex"),
+      }),
+    };
   };
-  const resolvedCharacter = (words: string): { id: string; name: string; user?: true; casting: Pick<Member, "as" | "group"> | null; session: SessionOf | null; group?: Group } | undefined => {
-    const here = castHere(store, scope.user, chat, scope.turn ?? null);
-    const chats = here?.chats ?? chatLine(store.user(scope.user), chat);
-    const found = findCharacter(store.db, scope.user, chats, words);
-    if (found === null) return undefined;
-    const isUser = isUserCharacter(store, scope.user, chat, found, scope.turn ?? null);
-    const casting = here === null ? null : castingInForce(here.record, found);
-    const session = sessionOf(found, casting);
-    const grp =
-      session?.definition === ENSEMBLE_DEFINITION && here !== null && casting?.group != null
-        ? groupsOn(here.record, here.characters).get(groupKey(casting.group))
-        : undefined;
-    return { id: found.id, name: found.name, ...(isUser ? { user: true as const } : {}), casting, session, ...(grp !== undefined ? { group: grp } : {}) };
-  };
-  if (definition === ENSEMBLE_DEFINITION) {
-    const byGroup = group(plays);
-    if (byGroup !== undefined) return byGroup;
-    const byMember = resolvedCharacter(plays);
-    return byMember?.session?.definition === ENSEMBLE_DEFINITION && byMember.group !== undefined
-      ? { id: byMember.group.key, name: byMember.group.name }
-      : undefined;
+  const group = (found: Group) => resolved(found.key, found.name, found.members.map((m) => m.character), { definition: "ensemble", key: `ensemble:${found.key}` });
+  const explicitGroup = said.toLowerCase().startsWith(ENSEMBLE_PREFIX);
+  const personal = /^character:/i.test(said);
+  if (personal && definition !== undefined && definition !== "character") return undefined;
+  if (explicitGroup || definition === ENSEMBLE_DEFINITION) {
+    if (definition !== undefined && definition !== ENSEMBLE_DEFINITION) return undefined;
+    const named = groups.get(groupKey(unprefixed(said)));
+    if (named !== undefined) return group(named);
+    if (explicitGroup || personal) return undefined;
   }
-  if (definition !== undefined) {
-    const found = resolvedCharacter(plays);
-    if (found === undefined) return undefined;
-    // Route cast characters through `castingInForce` / `sessionOf`: extras (`session === null`) and grouped supporting cast
-    // (`session.definition === "ensemble"`) must never spawn rogue standalone `character:<id>` sessions.
-    if (found.casting !== null && (found.session === null || found.session.definition !== "character")) return undefined;
-    return { id: found.id, name: found.name, ...(found.user === true ? { user: true as const } : {}) };
+  const character = findCharacter(store.db, user, chats, personal ? said.slice("character:".length) : said);
+  if (character === null) {
+    const named = definition === undefined && !personal ? groups.get(groupKey(said)) : undefined;
+    return named === undefined ? undefined : group(named);
   }
-  if (plays.trim().toLowerCase().startsWith(ENSEMBLE_PREFIX)) return group(plays);
-  const found = resolvedCharacter(plays);
-  if (found !== undefined) {
-    if (found.casting !== null) {
-      if (found.session === null) return group(plays);
-      if (found.session.definition === ENSEMBLE_DEFINITION && found.group !== undefined) {
-        return { id: found.group.key, name: found.group.name };
-      }
-    }
-    return { id: found.id, name: found.name, ...(found.user === true ? { user: true as const } : {}) };
+  const casting = castingInForce(record, character);
+  const session = sessionOf(character, casting);
+  if (session?.definition === "ensemble") {
+    if (definition !== undefined && definition !== ENSEMBLE_DEFINITION) return undefined;
+    const found = groups.get(session.key.slice(ENSEMBLE_PREFIX.length));
+    return found === undefined ? undefined : group(found);
   }
-  return group(plays);
+  if (definition === ENSEMBLE_DEFINITION || (session === null && casting !== null)) return undefined;
+  if (session === null && (personal || definition === "character")) {
+    // A bound persona can have an understudy before its first casting. The lane checks the owner's setting.
+    return isUserCharacter(store, user, chat, character, turn ?? null) ? { id: character.id, name: character.name, user: true } : undefined;
+  }
+  // A custom definition may look up a character without acquiring the character definition's authority.
+  const player = definition === undefined || definition === "character" ? session : null;
+  return resolved(character.id, character.name, [character], player ?? undefined);
 }
 
 /** The session that plays a character: its own, or its group's. */
@@ -217,9 +222,9 @@ const wordsOf = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L
  * words it fills, so a member whose name is part of another's ("Corran" in "Ash Corran") is named only where it stands alone. Code
  * matches names; it never reads what a text means.
  */
-export function membersNamed(members: readonly Member[], said: readonly string[]): Member[] {
+export function membersNamed<T extends Pick<Member, "character">>(members: readonly T[], said: readonly string[]): T[] {
   let words = wordsOf(said.join(" "));
-  const found = new Set<Member>();
+  const found = new Set<T>();
   const keys = members.flatMap((m) => [m.character.name, m.character.id].map((w) => ({ m, key: wordsOf(w) }))).filter((k) => k.key.trim() !== "");
   for (const { m, key } of keys.sort((a, b) => b.key.length - a.key.length)) {
     if (!words.includes(key)) continue;
@@ -249,7 +254,7 @@ const NAMES_MARK = "\u0001names\u0001";
  * is the names, and nowhere else; where it is not (the line's words changed since, or it was written otherwise), those the whole brief
  * names. Each by `membersNamed`. None where it names none.
  */
-export function membersOfBrief(group: Pick<Group, "members">, brief: string, line: ((names: string) => string | null) | null): Member[] {
+export function membersOfBrief<T extends Pick<Member, "character">>(group: { members: readonly T[] }, brief: string, line: ((names: string) => string | null) | null): T[] {
   const shaped = line?.(NAMES_MARK) ?? null;
   const at = shaped === null ? -1 : shaped.indexOf(NAMES_MARK);
   if (shaped !== null && at >= 0) {

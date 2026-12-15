@@ -4,7 +4,7 @@
 // struck or its strike taken back, a perception written, corrected or struck, a character's casting set or pinned, its base redrawn, a
 // source bound, said again or taken away, and which of the world's people it is. Each calls the cast's own functions the page's routes call
 // (`castOps`, `src/cast/routes.ts`), which the cast area gives once its routes are made, so each does what the page does, in the cast's own
-// words of refusal, as the user's own change of no turn that the next briefing tells the Author of. Words: `.tools/<tool>.md`,
+// words of refusal. Private wording stays out of the next briefing. Words: `.tools/<tool>.md`,
 // `.tools/cast_desk.md`, `.prompts/cast_desk-answers.md`.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
@@ -13,7 +13,7 @@ import { BASE_PARTS, CASTINGS, SOURCE_KINDS } from "../../cast/record";
 import type { CastOps } from "../../cast/routes";
 import { CHARACTER_LISTS, type CastBaseAsk, type CastPerceptionAsk, type CastSourceAsk, type CharacterList } from "../../cast/shapes";
 import { oneOf, type Reply, TEXT, TEXTS, WHOLE, YES_NO } from "../../iface/kit";
-import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
+import { type AssistantCall, type AssistantFamily, isTalk, receipt } from "../kit";
 import { pointedAnswer } from "../outline";
 import { plain } from "../plain";
 import { refusing } from "../refused";
@@ -101,6 +101,25 @@ export const family: AssistantFamily = {
           const count = whole(args.count);
           const record = await cast.perceptions(user, chat, { turn: turn === "" ? undefined : turn, count });
           return call.reply().line("perceptions_read", { chat, n: record.turns.length, one: record.turns.length === 1 }).data({ chat, record: plain(record) });
+        });
+      },
+    },
+    {
+      name: "cast_reword",
+      tier: "write",
+      at: "chat",
+      properties: { who: TEXT, id: TEXT, rev: TEXT, text: TEXT },
+      required: ["who", "id", "rev", "text"],
+      example: {},
+      async run(args, call) {
+        if (call.company || !isTalk(call.scope) || call.agent.job !== undefined || call.agent.definition !== call.settings.agent || call.agent.plays !== undefined) return call.reply().line("not_given").fail();
+        return await casting(call, async (cast, user, chat) => {
+          const who = text(args.who);
+          const id = text(args.id);
+          if (!who || !id || !text(args.rev) || !text(args.text) || typeof args.rev !== "string" || typeof args.text !== "string") return call.reply().line("reword_needs_entry").fail();
+          const done = await cast.reword(user, chat, who, { id, rev: args.rev, text: args.text }, { surface: "assistant", session: call.scope.session, callId: call.callId });
+          const reply = call.reply().line(done.changed ? "reworded" : "reword_unchanged", { id, who }).data({ chat, id, who, changed: done.changed });
+          return done.changed ? receipt(reply, { changed: [`chat:${chat}:cast:${who}`], changes: [] }) : reply;
         });
       },
     },

@@ -1,14 +1,13 @@
-// The jobs he starts from the Cast page for the session that plays a character (`job-routes.ts`, `ownJobs`), and how a group's such job
-// is known to be for the members it was started for. Their briefs are the lines of `.prompts/cast-jobs.md`: one character's, or a
-// group's members' with their names in `{{names}}`. RPH keeps a job's brief for its whole life (a restart, a resume), so the members of
-// a group's job are read back from it (`membersOfBrief`), by the line of its purpose, wherever they are asked for: the members' views
-// of its stretches (`events.ts`) and the chat's jobs as what waits reads them (`lane.ts`).
+// Cast jobs keep the selection made at admission. Busy checks survive regrouping, but a private
+// view also requires current membership. Only legacy jobs need their brief read back (5.carry).
 
 import { loadGuidance } from "../app/guidance";
-import { type Group, membersOfBrief } from "../cast/ensemble";
-import type { Member } from "../cast/record";
-import { IN_ORDER_PURPOSE } from "../cast/waiting";
-import type { FilesPort, Scope } from "rp-harness/contract";
+import { castHere, type Group, groupsOn, membersOfBrief, playsGroup } from "../cast/ensemble";
+import { castingItemId, type Member } from "../cast/record";
+import { groupKey } from "../shared/cast-group";
+import type { Store } from "../store";
+import { IN_ORDER_PURPOSE, type JobRead } from "../cast/waiting";
+import type { FilesPort, JobView, Scope } from "rp-harness/contract";
 
 /** The part whose lines brief the jobs he starts for the session that plays a character. */
 export const CAST_JOBS_PART = "cast-jobs";
@@ -37,21 +36,54 @@ export function isOwnPurpose(purpose: string | undefined): purpose is OwnPurpose
   return purpose === TAKE_IN_PURPOSE || purpose === IN_ORDER_PURPOSE || purpose === WEIGH_PURPOSE;
 }
 
-/**
- * How the members of a group a job of its session is for are read back from its brief (`membersOfBrief`), by the line of its purpose
- * as the chat's guidance words it now, the part read once for every job asked of; a job of another purpose by its whole brief. None
- * where it names none.
- */
-export async function groupJobReader(files: Pick<FilesPort, "layers" | "read">, scope: Scope): Promise<(group: Pick<Group, "members">, job: { brief: string; for?: string }) => Member[]> {
+type Selection = Pick<JobView, "brief" | "for" | "memberIds">;
+type BriefFiles = Pick<FilesPort, "layers" | "read">;
+
+export async function groupJobReader(files: BriefFiles, scope: Scope) {
   const part = await loadGuidance(files, scope).part(CAST_JOBS_PART);
-  return (group, job) => {
+  return <T extends Pick<Member, "character">>(group: { members: readonly T[] }, job: Selection): T[] => {
+    if (job.memberIds !== undefined) return group.members.filter((m) => job.memberIds?.includes(m.character.id));
     if (!isOwnPurpose(job.for) || part?.format !== "lines") return membersOfBrief(group, job.brief, null);
     const name = OWN_JOBS[job.for].members;
     return membersOfBrief(group, job.brief, (names) => part.line(name, { names }) ?? null);
   };
 }
 
-/** The members of `group` one job of its session is for (`groupJobReader`). */
-export async function groupJobMembers(files: Pick<FilesPort, "layers" | "read">, scope: Scope, group: Pick<Group, "members">, job: { brief: string; for?: string }): Promise<Member[]> {
+/** Intersect with the current group before showing any private view, even after a resume. */
+export async function groupJobMembers(files: BriefFiles, scope: Scope, group: Pick<Group, "members">, job: Selection): Promise<Member[]> {
+  if (job.memberIds !== undefined) return group.members.filter((m) => job.memberIds?.includes(m.character.id));
   return (await groupJobReader(files, scope))(group, job);
+}
+
+/** Project only scoped jobs. A legacy Cast brief can name someone no longer in the group.
+ * If the selection is lost, hold plausible past and present members for admission, never for reading. */
+export async function castJobReads(store: Store, files: BriefFiles, scope: Scope, jobs: readonly JobView[]): Promise<JobRead[]> {
+  const scoped = jobs.filter((j) => j.scope.user === scope.user && j.scope.chat === scope.chat);
+  const legacy = scoped.some((j) => playsGroup({ definition: j.agent }) && j.memberIds === undefined);
+  const read = legacy ? await groupJobReader(files, scope) : null;
+  const here = legacy ? await store.afar(() => castHere(store, scope.user, scope.chat, null)) : null;
+  const groups = here && groupsOn(here.record, here.characters);
+  const candidates = new Map<string, Pick<Member, "character">[]>();
+  if (here) for (const character of here.characters) {
+    const rows = here.record.items.get(castingItemId(character.id))?.rows ?? [];
+    const keys = new Set(rows.flatMap(({ value }) => typeof value.group === "string" ? [groupKey(value.group)] : []));
+    for (const key of keys) {
+      const members = candidates.get(key) ?? [];
+      members.push({ character });
+      candidates.set(key, members);
+    }
+  }
+  return scoped.map((j): JobRead => {
+    const common = { id: j.id, ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
+    if (!playsGroup({ definition: j.agent })) return { ...common, plays: j.plays ?? null };
+    const key = groupKey(j.plays ?? "");
+    let members = j.memberIds;
+    if (members === undefined && read !== null) {
+      const own = isOwnPurpose(j.for);
+      const possible = (own ? candidates.get(key) : groups?.get(key)?.members) ?? [];
+      const named = read({ members: possible }, j);
+      members = (own && !named.length ? possible : named).map((m) => m.character.id);
+    }
+    return { ...common, plays: null, ...(j.plays !== undefined ? { group: j.plays } : {}), members: [...new Set(members)] };
+  });
 }

@@ -9,12 +9,17 @@
 // holds no `self_read` is handed what waits whole, as before there were sizes. Played through the stand-in Lumiverse on the scripted
 // model. Every name is invented.
 
-import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JsonObject } from "rp-harness/contract";
 import type { Answer } from "rp-harness/testing/rig";
 import { CastRecord, chatLine, findCharacter } from "../../src/cast";
+import { addCharacter, castingItemId, writeCast } from "../../src/cast/record";
+import { groupAt } from "../../src/cast/ensemble";
+import { isFor, isGoing } from "../../src/cast/waiting";
+import { Lines, SHIPPED_GUIDANCE } from "../../src/iface/texts";
+import { castJobReads, groupJobMembers } from "../../src/turn/group-jobs";
 import { untakenPerceptions } from "../../src/cast/memory";
 import { castAt } from "../../src/cast/path";
 import { NO_SESSION } from "../../src/turn/turns";
@@ -212,6 +217,18 @@ test("the press starts one job for each character the cast holds, however its na
 
   // A name the cast does not hold starts nothing, and is answered so in the cast's words.
   expect(await press(["Nobody Here"])).toEqual({ jobs: [], refused: [{ character: "Nobody Here", why: "There is no Nobody Here in the cast." }] });
+  const answers = Lines.parse(readFileSync(join(SHIPPED_GUIDANCE, ".prompts", "cast-answers.md"), "utf8"), "cast-answers.md");
+  await b.app.writes.run((db) => {
+    addCharacter(db, USER, CHAT, "Lark", 1);
+    const extra = addCharacter(db, USER, CHAT, "Mica", 1);
+    writeCast(b.turns.store, { user: USER, chat: CHAT, turn: null, by: "player", agent: null, job: null, at: null, now: 3 },
+      [{ character: extra.id, part: "casting", item: castingItemId(extra.id), value: { as: "extra" } }]);
+  });
+  expect(await press(["Mica", "Lark"])).toEqual({ jobs: [], refused: [
+    { character: "Mica", why: answers.line("page_take_in_not_played", { who: "Mica", as: "extra" })! },
+    { character: "Lark", why: answers.line("page_take_in_not_played", { who: "Lark" })! },
+  ] });
+  expect((await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs).toEqual([]);
   // Two ways of writing her name are one character: one job, under the name the cast holds.
   const first = await press([WREN, WREN.toLowerCase()]);
   expect(first.refused).toEqual([]);
@@ -323,7 +340,10 @@ test("a supporting character in a group is taken in by its group's session: one 
   const b = await openTurnBed({ legacyAuthor: true, off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: routed(cast, theirs, 20) });
   beds.push(b);
   await play(b, "I ask whether the boat came.");
-  const pressed = (await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [ASH] })).body;
+  const starts = spyOn(b.turns.harness.jobs, "start");
+  const pressed = (await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [ASH, ASH.toLowerCase()] })).body;
+  const memberIds = starts.mock.calls[0]?.[1].memberIds;
+  starts.mockRestore();
   expect(pressed.refused).toEqual([]);
   expect(pressed.jobs.map((j) => j.character)).toEqual([ASH]);
   await jobDone(b);
@@ -335,4 +355,45 @@ test("a supporting character in a group is taken in by its group's session: one 
   const ash = findCharacter(b.turns.store.db, USER, chatLine(u, CHAT), ASH)!;
   expect(untakenPerceptions(CastRecord.read(b.turns.store, USER, castAt(u, CHAT, null)), ash.id)).toEqual([]);
   expect((await b.turns.harness.sessions.standing(USER, CHAT)).map((s) => s.key)).toEqual(["ensemble:the-lamp"]);
+  expect(memberIds).toEqual([ash.id]);
+  if (!memberIds || !job) throw new Error("missing admitted job");
+  const scope = { user: USER, chat: CHAT, session: NO_SESSION };
+  const other = await b.app.writes.run((db) => {
+    const other = addCharacter(db, USER, CHAT, "Pell", 1);
+    writeCast(b.turns.store, { user: USER, chat: CHAT, turn: null, by: "player", agent: null, job: null, at: null, now: 4 }, [
+      { character: ash.id, part: "casting", item: castingItemId(ash.id), value: { group: null } },
+      { character: other.id, part: "casting", item: castingItemId(other.id), value: { as: "supporting", group: "The Lamp" } },
+    ]);
+    return other;
+  });
+  // Supply the exact selection captured at admission, independent of the harness's persistence work.
+  const saved = { ...job, brief: other.name, memberIds };
+  const states = ["queued", "running", "held", "asking", "running", "done"] satisfies (typeof job.state)[];
+  const reads = await castJobReads(b.turns.store, b.turns.files, scope, states.map((state) => ({ ...saved, state })));
+  expect(reads.map(isGoing)).toEqual([true, true, true, true, true, false]);
+  for (const read of reads) {
+    expect(isFor(read, ash, () => null)).toBe(true);
+    expect(isFor(read, other, () => null)).toBe(false);
+  }
+  // Rejoin the page's actual busy check at its JobsOf boundary. Only Ash is held while the job waits.
+  const projection = spyOn(b.turns, "castJobs");
+  const answers = Lines.parse(readFileSync(join(SHIPPED_GUIDANCE, ".prompts", "cast-answers.md"), "utf8"), "cast-answers.md");
+  try {
+    for (const read of reads) {
+      projection.mockResolvedValue([read]);
+      const answer = (await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [ash.id, other.id], for: "in-order" })).body;
+      expect(answer.jobs).toEqual([]);
+      expect(answer.refused).toEqual([
+        { character: ASH, why: isGoing(read) ? answers.line("page_take_in_going", { who: ASH, job: job.id })! : answers.line("page_in_order_nothing", { who: ASH })! },
+        { character: other.name, why: answers.line("page_in_order_nothing", { who: other.name })! },
+      ]);
+    }
+  } finally {
+    projection.mockRestore();
+  }
+  const group = groupAt(b.turns.store, USER, CHAT, null, "the-lamp")!;
+  expect(await groupJobMembers(b.turns.files, scope, group, saved)).toEqual([]);
+  const { memberIds: _, ...old } = job;
+  const legacy = await castJobReads(b.turns.store, b.turns.files, scope, [old, { ...old, brief: "" }, { ...saved, memberIds: [] }, { ...saved, scope: { ...saved.scope, user: "elsewhere" } }]);
+  expect(legacy.map((j) => j.members)).toEqual([[ash.id], [ash.id, other.id], []]);
 });

@@ -226,6 +226,7 @@ export function SessionView(props: SessionViewProps) {
   }
   const group = shown.group ?? s.settings.group ?? "";
   const dials = offscreenDials(casting);
+  const personal = casting !== "extra" && s.key.startsWith("character:");
   const offscreenOff = shown.offscreen["offscreen.on"] === false;
   return (
     <div class="lre-stack rpe-cast-session" data-session={s.key} data-state={s.state}>
@@ -338,9 +339,9 @@ export function SessionView(props: SessionViewProps) {
           </div>
         )}
         {/* Parking rests a session of the character's own: shown where one plays it (`sessionOf`), or where it is parked already. */}
-        {(casting === "extra" || s.key.startsWith("ensemble:")) && !s.settings.parked ? null : (
+        {!personal && !s.settings.parked ? null : (
           <label class="lre-inline" data-parked>
-            <input type="checkbox" checked={s.settings.parked} disabled={busy} onChange={(e) => props.onWrite({ what: "parked", parked: checked(e) })} /> <span>Parked: its session rests and is not woken, and its sheet stays; unparked, it comes back with its window as it rested</span>
+            <input type="checkbox" checked={s.settings.parked} disabled={busy} onChange={(e) => props.onWrite({ what: "parked", parked: checked(e) })} /> <span>{personal ? "Parked: its session rests and is not woken, and its sheet stays; unparked, it comes back with its window as it rested" : "Clear the old parking mark by unchecking this box"}</span>
           </label>
         )}
       </div>

@@ -1,12 +1,14 @@
 // The Cast page's own hands (plan §14 Cast, §7.1; build 4's sheet): what the owner does to a character from its sheet. Each form sends one
 // edit. What is being typed is the page's (`cast.tsx` keeps it as drafts and gives it back), so these hold nothing; what came of an edit is
-// the page's too. Every edit is his own change, which the Author is told of in the next briefing.
+// the page's too. Private wording stays out of the next briefing.
 
-import type { BaseAsk, BaseDocument, CastingAsk, CastMemberRow, CastRole, CharacterReply, EntryRow, NoteAsk, PerceptionAsk, PersonAsk, SourceAsk, SourceBindingKind, SourceBindingRow } from "../../shared/api";
+import type { BaseAsk, BaseDocument, CastingAsk, CastRewordAsk, CastMemberRow, CastRole, CharacterReply, EntryRow, NoteAsk, PerceptionAsk, PersonAsk, SourceAsk, SourceBindingKind, SourceBindingRow } from "../../shared/api";
+import { groupKey } from "../../shared/cast-group";
 import { Badge, Button, Disclosure } from "../../frontend/components";
 
 /** One edit the page sends: by the route that makes it. */
 export type CastEdit =
+  | { what: "reword"; body: CastRewordAsk }
   | { what: "casting"; body: CastingAsk }
   | { what: "base"; body: BaseAsk }
   | { what: "sources"; body: SourceAsk }
@@ -37,6 +39,23 @@ const text = (drafts: Drafts, name: string, fallback: string): string => {
   return typeof held === "string" ? held : fallback;
 };
 
+export function WordingEditor(props: FormProps & { id: string; rev: string; original: string }) {
+  const { id, rev, original } = props;
+  const draft = `reword.${rev}`;
+  const words = text(props.drafts, draft, original);
+  return (
+    <Disclosure summary="Edit wording">
+      <div class="lre-stack" data-edit="reword">
+        <label class="lre-field">
+          <span class="label">Replacement text</span>
+          <textarea class="lre-input" value={words} disabled={props.busy} onInput={(e) => props.onDraft(draft, typed(e))} />
+        </label>
+        <Button busy={props.busy} disabled={!words.trim() || words === original} onClick={() => props.onEdit({ what: "reword", body: { id, rev, text: words } })}>Save wording</Button>
+      </div>
+    </Disclosure>
+  );
+}
+
 /**
  * Sets how large a part it plays, pinned so it stands over the Author's or not, its line, its group and whether it is parked; takes a pin
  * away. The group and parking are sent only where he changed them; sent where the casting, its pin and its line stand as they were, they go
@@ -50,9 +69,10 @@ export function CastingEditor(props: FormProps & { member: CastMemberRow }) {
   const line = text(props.drafts, "casting.line", casting?.line ?? "");
   const groupNow = casting?.group ?? "";
   const group = text(props.drafts, "casting.group", groupNow);
-  const parkedNow = casting?.parked ?? false;
+  const parkedNow = casting?.parked ?? props.member.obsoleteParked ?? false;
+  const personal = (casting !== null || props.drafts["casting.as"] !== undefined) && (as === "principal" || (as === "supporting" && !/[\p{L}\p{N}]/u.test(groupKey(group))));
   const held = props.drafts["casting.parked"];
-  const parked = typeof held === "boolean" ? held : parkedNow;
+  const parked = personal && (typeof held === "boolean" ? held : parkedNow);
   // Only what he changed of the group and the parking goes. A casting that stands as it was is not said again.
   const changed: Pick<CastingAsk, "group" | "parked"> = { ...(group.trim() === groupNow ? {} : { group: group.trim() === "" ? null : group.trim() }), ...(parked === parkedNow ? {} : { parked }) };
   const standing = casting !== null && as === casting.as && pin === casting.pinned && line.trim() === (casting.line ?? "");
@@ -80,9 +100,13 @@ export function CastingEditor(props: FormProps & { member: CastMemberRow }) {
           <span class="label">Its group: a supporting character is played by its group's ensemble, with the others who share it (empty: none, and a session of its own plays it)</span>
           <input class="lre-input" value={group} spellcheck={false} onInput={(e) => props.onDraft("casting.group", typed(e))} />
         </label>
-        <label class="lre-inline">
-          <input type="checkbox" checked={parked} onChange={(e) => props.onDraft("casting.parked", (e.currentTarget as HTMLInputElement).checked)} /> <span>Parked: its session rests and is not woken, and its sheet stays</span>
-        </label>
+        {personal ? (
+          <label class="lre-inline">
+            <input type="checkbox" checked={parked} onChange={(e) => props.onDraft("casting.parked", (e.currentTarget as HTMLInputElement).checked)} /> <span>Parked: its session rests and is not woken, and its sheet stays</span>
+          </label>
+        ) : parkedNow ? (
+          <Button variant="ghost" busy={props.busy} onClick={() => props.onEdit({ what: "casting", body: { as: casting?.pinned ? casting.as : null, pin: casting?.pinned ?? false, parked: false } })}>Clear parking</Button>
+        ) : null}
         <div class="lre-inline rpe-wrap">
           <Button
             busy={props.busy}

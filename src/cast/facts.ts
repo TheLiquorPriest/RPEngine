@@ -8,7 +8,7 @@
 // (`waiting.ts`; the jobs are the host's to say). The facts of what waits to be taken in count only the characters a session plays
 // (`sessionOf`: a principal or a supporting character, its own session or its group's) and that are not parked, each held row with the address of that session (`session`), since
 // nobody takes in what one no session plays perceived. Each counts everyone so, grouped by casting, with the names it counts (`names`,
-// and per casting `namesBy`), so a rule's header picks the castings it cares about; the rows of a field are every one's, whatever the
+// and per casting `namesBy`), so a rule's header picks the castings it cares about; each field carries its source rows' groups for that
 // pick. Who was on stage, and in which scene each turn was played, is the caller's to say. Code decides nothing about whose perceptions
 // or memories matter, and holds nothing back for any of it: it counts.
 // And, for a turn, who on stage cast as principal or supporting has a base that lacks one or more of its six parts (`cast.base.lacking`):
@@ -44,6 +44,8 @@ export type StageHow = "scene" | "owner" | "none";
 
 /** Who was on stage in one turn, by name or cast id, how that was read, and the moment: the place in words and the story's date and time there. */
 export interface StageRead {
+  /** Ordered participants for settlement, separate from final presence in who. */
+  participants?: readonly string[];
   who: readonly string[];
   how: StageHow;
   place: string | null;
@@ -160,7 +162,8 @@ async function baseOlder(deps: { store: Store; sources: SourceReader }, scope: S
     who.push(character.name);
     for (const s of older) sources.push({ who: character.name, kind: s.kind, id: s.ref, ...(s.defines !== null ? { defines: s.defines } : {}), ...(s.title !== null ? { title: s.title } : { gone: true }) });
   }
-  return { count: who.length, names: who, fields: { sources } };
+  // This fact declares no groups. Even its ungrouped source rows retain their individual positions.
+  return { count: who.length, names: who, fields: { sources }, rowGroups: { sources: sources.map(() => []) } };
 }
 
 /**
@@ -213,7 +216,8 @@ function historyOwed(record: CastRecord, closed: readonly ClosedScene[], named: 
   }
   const rows = [...owed.values()];
   // The rows are those who keep a history: principals and supporting characters. An extra and one not cast keep none.
-  return valueOf(rows, { held: rows.filter((r) => r.group === "principal" || r.group === "supporting").map((r) => ({ name: r.name, casting: r.group, scenes: r.scenes })) });
+  const keepers = rows.filter((r) => r.group === "principal" || r.group === "supporting");
+  return valueOf(rows, { held: keepers.map((r) => ({ name: r.name, casting: r.group, scenes: r.scenes })) }, { held: memberships(keepers) });
 }
 
 /** The characters with growth proposed and not accepted on the reading. */
@@ -232,7 +236,7 @@ function growthWaiting(record: CastRecord, characters: readonly Character[], at:
   );
   const counted = valueOf([...new Map(rows.map((r) => [r.name, r])).values()]);
   for (const group of UNPERCEIVED_GROUPS) (counted.by as Record<string, number>)[group] = Math.max(0, ...rows.filter((r) => r.group === group).map((r) => r.turns));
-  return { ...counted, count: Math.max(0, ...rows.map((r) => r.turns)), fields: { proposed: rows.map((r) => ({ who: r.name, casting: r.group, id: r.id, text: r.text, cause: r.cause, since: r.since, turns: r.turns })) } };
+  return { ...counted, count: Math.max(0, ...rows.map((r) => r.turns)), rowGroups: { proposed: memberships(rows) }, fields: { proposed: rows.map((r) => ({ who: r.name, casting: r.group, id: r.id, text: r.text, cause: r.cause, since: r.since, turns: r.turns })) } };
 }
 
 /** The cast's facts, in the shape the turn lane's facts registry takes an area's (`FactSource`). */
@@ -255,14 +259,21 @@ function momentOf(stage: StageRead | undefined): string | null {
   return stage?.time == null || stage.place == null ? null : `${stage.time}\n${nameKey(stage.place)}`;
 }
 
-function valueOf(gaps: readonly Pick<Gap, "name" | "group">[], fields?: FactValue["fields"]): FactValue {
+function memberships(rows: readonly Pick<Gap, "group">[]): string[][] {
+  return rows.map((row) => [row.group]);
+}
+
+function valueOf(gaps: readonly Pick<Gap, "name" | "group">[], fields?: FactValue["fields"], rowGroups?: FactValue["rowGroups"]): FactValue {
   const by: Record<string, number> = {};
   const namesBy: Record<string, string[]> = {};
   for (const group of UNPERCEIVED_GROUPS) {
     namesBy[group] = gaps.filter((g) => g.group === group).map((g) => g.name);
     by[group] = namesBy[group].length;
   }
-  return { count: gaps.length, names: gaps.map((g) => g.name), by, namesBy, ...(fields !== undefined ? { fields } : {}) };
+  return { count: gaps.length, names: gaps.map((g) => g.name), by, namesBy, ...(fields === undefined ? {} : {
+    fields,
+    rowGroups: rowGroups ?? Object.fromEntries(Object.keys(fields).filter((key) => Array.isArray(fields[key])).map((key) => [key, memberships(gaps)])),
+  }) };
 }
 
 /** How many of the turns counted had their stage read each way. */
@@ -316,7 +327,7 @@ export function castFacts(deps: {
           ...(wanted.stage ? { "stage.unperceived": valueOf([], { read: "none", missing: [] }) } : {}),
           ...(wanted.path ? { "path.unperceived": valueOf([], { messages: [], read: readsOf([]), missing: [] }) } : {}),
           ...Object.fromEntries([...waits].map((n) => [n, n === "path.untaken.turns" ? valueOf([]) : valueOf([], { [n === "dream.due" ? "due" : "held"]: [] })])),
-          ...(wanted.older ? { "cast.base.older": { count: 0, names: [], fields: { sources: [] } } } : {}),
+          ...(wanted.older ? { "cast.base.older": { count: 0, names: [], fields: { sources: [] }, rowGroups: { sources: [] } } } : {}),
           ...(wanted.proposed ? { "cast.growth.proposed": { count: 0, names: [] } } : {}),
           ...(wanted.lacking ? { "cast.base.lacking": valueOf([], { lacking: [] }) } : {}),
           ...(wanted.history ? { "scene.history.owed": valueOf([], { held: [] }) } : {}),
@@ -359,11 +370,21 @@ export function castFacts(deps: {
         return known.get(said) ?? null;
       };
       /** The characters on stage at the turn read, each once, as the cast holds them: a name it holds no character for is none of them. */
-      const onStageNow = turn === null ? [] : [...new Map((stage.get(turn)?.who ?? []).flatMap((said) => characterNamed(said) ?? []).map((c) => [c.id, c] as const)).values()];
+      const uniqueCharacters = (names: readonly string[]) => {
+        const people = new Map<string, Character>();
+        for (const name of names) {
+          const c = characterNamed(name);
+          if (c !== null) people.set(c.id, c);
+        }
+        return [...people.values()];
+      };
+      const onStageNow = turn === null ? [] : uniqueCharacters(stage.get(turn)?.who ?? []);
+      const participants = (t: string) => stage.get(t)?.participants ?? stage.get(t)?.who ?? [];
+      const settling = turn === null ? [] : uniqueCharacters(participants(turn));
       const gapsIn = async (turns: readonly string[]): Promise<Gap[]> => {
         const out = new Map<string, Gap>();
         for (const t of turns) {
-          for (const said of stage.get(t)?.who ?? []) {
+          for (const said of participants(t)) {
             const character = characterNamed(said);
             if (character !== null && perceivedIn.get(character.id)?.has(t) === true) continue;
             const key = character?.id ?? `name:${nameKey(said)}`;
@@ -396,14 +417,29 @@ export function castFacts(deps: {
       }
       if (wanted.path) {
         const gaps = await gapsIn(earlier);
-        const messages = [...new Set(gaps.flatMap((g) => g.turns.map((t) => at.replyOf(t)).filter((m): m is number => m !== null)))].sort((a, b) => a - b);
-        values["path.unperceived"] = valueOf(gaps, { messages, read: readsOf(earlier.map((t) => stage.get(t)?.how ?? "none")), missing: missingOf(gaps) });
+        const byMessage = new Map<number, Set<Group>>();
+        for (const gap of gaps) for (const t of gap.turns) {
+          const message = at.replyOf(t);
+          if (message === null) continue;
+          const groups = byMessage.get(message) ?? new Set<Group>();
+          groups.add(gap.group);
+          byMessage.set(message, groups);
+        }
+        const messages = [...byMessage.keys()].sort((a, b) => a - b);
+        values["path.unperceived"] = valueOf(gaps, { messages, read: readsOf(earlier.map((t) => stage.get(t)?.how ?? "none")), missing: missingOf(gaps) }, {
+          missing: memberships(gaps),
+          messages: messages.map((m) => [...byMessage.get(m)!]),
+        });
       }
       const addressOf = (character: Character): string | null => {
         const session = sessionOf(character, castingInForce(record, character));
         return session === null ? null : `@${session.key}`;
       };
-      if (waits.size > 0) Object.assign(values, await waitingValues({ deps, scope, at, played, record, waiting, groupOf, waits, busy: (character) => inHand(character).length > 0, onStage: onStageNow, addressOf, parked: (character) => castingInForce(record, character)?.parked === true }));
+      const parked = (character: Character) => {
+        const casting = castingInForce(record, character);
+        return casting?.parked === true && sessionOf(character, casting)?.definition === "character";
+      };
+      if (waits.size > 0) Object.assign(values, await waitingValues({ deps, scope, at, played, record, waiting, groupOf, waits, busy: (character) => inHand(character).length > 0, onStage: settling, addressOf, parked }));
       if (wanted.older) {
         try {
           values["cast.base.older"] = await baseOlder(deps, scope, chats);

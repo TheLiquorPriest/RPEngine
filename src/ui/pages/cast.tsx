@@ -27,7 +27,7 @@ import { counted, errorWords, num } from "../words";
 import type { PageEntry } from "../page-entry";
 import { KeptSlot } from "../kept/slot";
 import { useUiSettings } from "../ui-settings";
-import { BASE_WORDS, BaseEditor, CastingEditor, type CastEdit, type Drafts, NoteLine, NoteWriter, PerceptionWriter, PersonEditor, SourceBinder, SourceLine } from "./cast-edit";
+import { BASE_WORDS, BaseEditor, CastingEditor, type CastEdit, type Drafts, NoteLine, NoteWriter, PerceptionWriter, PersonEditor, SourceBinder, SourceLine, WordingEditor } from "./cast-edit";
 import { type SessionState, sheetCall } from "./cast-routes";
 import { SessionPanel } from "./cast-session";
 
@@ -245,10 +245,15 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
     edit(edit) {
       const character = shown.open;
       if (character === null || shown.editing !== null) return;
+      const target = edit.what === "reword" ? shown.character?.character.id : character;
+      if (target === undefined || (edit.what === "reword" && shown.at !== null)) return;
       show({ editing: edit.what, edited: null, editProblem: null });
-      const params = { chat, character };
+      const params = { chat, character: target };
       const done = (words: { changed: boolean; notes: string[] }): void => {
-        show({ editing: null, edited: { edit: edit.what, ...words }, drafts: {} });
+        const drafts = { ...shown.drafts };
+        if (edit.what === "reword") delete drafts[`reword.${edit.body.rev}`];
+        else for (const name of Object.keys(drafts)) if (!name.startsWith("reword.")) delete drafts[name];
+        show({ editing: null, edited: { edit: edit.what, ...words }, drafts });
         readList();
         if (shown.open === character) {
           readOne(character);
@@ -257,6 +262,9 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
       };
       const failed = (error: unknown): void => show({ editing: null, editProblem: errorWords(error) });
       switch (edit.what) {
+        case "reword":
+          client.call("POST /api/v1/chats/:chat/cast/:character/reword", params, { body: edit.body }).then((answer) => done({ changed: answer.changed, notes: [] }), failed);
+          break;
         case "casting":
           client.call("POST /api/v1/chats/:chat/cast/:character/casting", params, { body: edit.body }).then(done, failed);
           break;
@@ -775,7 +783,7 @@ function StruckBanner(props: { struck: { ask: StrikeAsk; answer: CastStrikeReply
 function EditedBanner(props: { edited: NonNullable<CastShown["edited"]> }) {
   const { edited } = props;
   return (
-    <Banner tone="info" icon="check" title={edited.changed ? "Done: the Author is told of it in the next briefing" : "Nothing changed: it already stood so"}>
+    <Banner tone="info" icon="check" title={edited.changed && edited.edit === "reword" ? "Wording saved" : edited.changed ? "Done: the Author is told of it in the next briefing" : "Nothing changed: it already stood so"}>
       {edited.notes.map((note, i) => (
         <span key={i}>{note}</span>
       ))}
@@ -963,6 +971,9 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
       writes={entry.writes}
       busy={shown.striking === entry.id}
       onStrike={props.onStrike}
+      more={shown.at === null && c.turn === null && entry.rev && !entry.struck && (entry.part === "memory" || entry.part === "mind") && typeof entry.fields.text === "string" ? (
+        <WordingEditor key={entry.rev} {...form} id={entry.id} rev={entry.rev} original={entry.fields.text} />
+      ) : null}
       {...extra}
     />
   );
