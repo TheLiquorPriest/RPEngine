@@ -42,11 +42,21 @@ export interface RetentionIssuer {
   close(): Promise<void>;
 }
 
-const mounts = new WeakMap<Database, { admit(): Promise<BackupAdmission>; owner(path: string): CopyOwner | undefined }>();
+const mounts = new WeakMap<Database, {
+  admit(): Promise<BackupAdmission>;
+  owner(path: string): CopyOwner | undefined;
+  opening(): boolean;
+}>();
 const starting = new WeakSet<Database>();
 const key = (chat: string | undefined, session: string) => JSON.stringify([chat ?? null, session]);
 const valid = (id: string) => typeof id === "string" && !!id.trim() && id.isWellFormed() && !id.includes("\0");
 const complete = (ok: unknown) => requireEvidence(ok, "unavailable");
+
+// Only the installed issuer's synchronous opened hook may finish physical
+// startup. Observing a return gate or an unbarred database is insufficient.
+export function openingRetention(db: Database) {
+  return mounts.get(db)?.opening() === true;
+}
 
 export async function admitBackup(app: Installation) {
   const mount = mounts.get(app.db);
@@ -412,7 +422,11 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         throw error;
       }
     }
-    mounts.set(db, { admit, owner: path => !admitted ? undefined : admitted.valid() ? view.owners.get(path) ?? null : null });
+    let opening: "open" | "return" | undefined;
+    mounts.set(db, {
+      admit, owner: path => !admitted ? undefined : admitted.valid() ? view.owners.get(path) ?? null : null,
+      opening: () => opening !== undefined && !stopped.aborted && builds.inventoryStartup === opening,
+    });
     return {
       inventory, pending, provenance, close, refresh,
       store: (owner: Owner) => lookup(owner)?.root.store,
@@ -422,11 +436,15 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         if (session && lookup({ user: account, chat, session })) return session;
       },
       open() {
-        complete(scanned && !opened);
+        complete(scanned && !opened && !opening);
         complete(live() && inventory(user).state === "ready");
-        complete(builds.inventoryStartup === "open" || builds.confirmReturningInventory());
-        issuer.opened?.();
-        opened = true;
+        const gate = builds.inventoryStartup;
+        requireEvidence(gate === "open" || gate === "return" && builds.confirmReturningInventory(), "unavailable");
+        opening = gate;
+        try {
+          issuer.opened?.();
+          opened = true;
+        } finally { opening = undefined; }
       },
     };
   } catch (error) {

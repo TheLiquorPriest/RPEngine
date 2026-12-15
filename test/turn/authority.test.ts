@@ -8,7 +8,9 @@ import { dirname, join } from "node:path";
 import { lstat, mkdir } from "node:fs/promises";
 import * as applicationAuthority from "../../src/turn/authority";
 import type { RetentionConnect } from "../../src/turn/retention-install";
-import type { PhysicalWriter } from "../../src/turn/retention-issuer";
+import { takeFolderLock } from "../../src/app/data-folder";
+import { physicalOwner, type FileEnrollment } from "../../src/turn/retention-physical";
+import type { PhysicalWriter, RetentionOwner } from "../../src/turn/retention-issuer";
 import { admitBackup, mountRetention, type RetentionRoot } from "../../src/turn/retention";
 import type { AppFile } from "../../src/app/update";
 import { recoveryActivity } from "../../src/turn/area";
@@ -66,8 +68,9 @@ async function mounted(
   bed: Bed,
   configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
   options: {
-    appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, RetentionRoot["file"]>;
-    pending?(app: App, state: WriterState): ReturnType<PhysicalWriter["pending"]>;
+    appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, FileEnrollment>;
+    pending?(app: App, state: WriterState, owner: RetentionOwner,
+      after: Parameters<PhysicalWriter["pending"]>[1]): ReturnType<PhysicalWriter["pending"]>;
   } = {},
   tool = false,
 ) {
@@ -162,31 +165,41 @@ async function mounted(
     },
   };
   const retained = options.retained;
-  const connect: RetentionConnect = async at => {
+  const connect: RetentionConnect = async (at, stop) => {
     if (!retained) throw Error("missing inventory");
     configure?.(input, at, composition.turns);
-    return {
-      owner: {
-        current: () => state.unavailable ? undefined : { scope: { ...account, generation: state.generation, grant: state.grant }, revision: state.writer, stores: retained.size },
-        async resolve(location) {
-          const session = location.chat === "ship" && !location.session ? "thread" : location.session;
-          if (!session || roots.get(session) !== location.chat) return;
-          const file = retained.get(session);
-          const writer = input.seat({ user: OWNER, chat: location.chat, session });
-          if (!file || !writer) return;
-          return {
-            file, writer, history: [], catalog: session === "catalog",
-            async aliases() { return { items: session === "thread" ? [{ session: "second" }] : [], done: true }; },
-            async pending() {
-              state.batches++;
-              return options.pending?.(at, state) ?? { items: [], done: true };
+    const owner = await physicalOwner(at, auth => auth === at.auth && auth.owner === OWNER && !state.unavailable
+      ? { ...account, generation: state.generation, grant: state.grant } : undefined, {
+      current: () => ({ scope: account, stamp: state.writer, stores: retained.size }),
+      enrolled: file => [...retained.values()].find(item => item.file.dev === file.dev && item.file.ino === file.ino),
+      original: () => undefined,
+      async observe(hold) {
+        const first = hold.current();
+        if (!first?.barred) throw Error("missing held writer");
+        const seat = input.seat({ user: OWNER, chat: first.chat, session: first.session });
+        const initial = seat?.current();
+        if (!seat || !initial || initial.store !== first.store || initial.generation !== first.scope.generation ||
+          initial.attempt !== first.attempt) throw Error("missing seat");
+        let closed = false;
+        return {
+          writer: {
+            ...seat,
+            current() {
+              const held = hold.current();
+              if (!closed && held && same(initial, seat.current())) return { ...initial, writer: held.writer };
             },
-          };
-        },
-        close: input.close,
+          },
+          async pending(_, after) {
+            if (closed || !hold.current()?.barred) throw Error("lost writer");
+            state.batches++;
+            return options.pending?.(at, state, owner, after) ?? { items: [], done: true };
+          },
+          close() { closed = true; },
+        };
       },
-      authority: input,
-    };
+      close: input.close,
+    }, stop);
+    return { owner, authority: input };
   };
   const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
     ...(retained && { retention: connect }),
@@ -230,27 +243,44 @@ async function mounted(
     await area.mount!(at);
   } });
   if (options.after) areas.push(options.after);
-  const app = await bed.open({ areas, appFile: options.appFile, config: { lumiverse: { url: null, user: OWNER } } });
+  const lock = retained && await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  if (lock) areas.unshift({ name: "folder", stopping: () => lock.release() });
+  const app = await bed.open({ areas, appFile: options.appFile, config: { lumiverse: { url: null, user: OWNER } } })
+    .catch(error => { lock?.release(); throw error; });
   const turns = composition.turns()!;
-  await app.writes.run(db => {
+  if (!retained) await app.writes.run(db => {
     const store = turns.store.user(OWNER);
     if (!store.chat("ship")) store.createChat({ id: "ship" });
     for (const id of ["thread", "second", "alone"]) db.run(
       "INSERT OR IGNORE INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [OWNER, id, roots.get(id) ?? null, 30]);
   });
-  await turns.chats.place(OWNER, "ship", { character: null, chat: { name: "Ship" } });
+  const folders = await turns.chats.place(OWNER, "ship", { character: null, chat: { name: "Ship" } });
+  const { created, seed } = turns.store.user(OWNER).chat("ship")!;
+  const chatPlacement = { character: folders.character, folder: folders.chat, created, seed };
   const token = await app.auth.mintSession("web shell");
   const auth = app.auth.answer("page", token.token, "tcp")!;
   const authority = turns.authority!;
   const scope = await authority.read(auth, target, signal, async s => s);
   return { app, authority, lane: turns.lane, env: turns.env, harness: turns.harness, auth, state, store: turns.store,
-    port: turns.env.authority!, scope, placed, model, continuation };
+    port: turns.env.authority!, scope, placed, model, continuation, placement: chatPlacement };
 }
 
 async function bed() {
   const b = await makeBed();
   beds.push(b);
   return b;
+}
+
+function fileEnrollment(session: string, file: FileEnrollment["file"], placement: FileEnrollment["placement"]): FileEnrollment {
+  const chat = session === "thread" ? "ship" : undefined;
+  return {
+    scope: structuredClone(account), session, file, chat, placement, store: chat ? "dock" : "store-" + session,
+    earlier: false, attempt: "one", history: [], members: chat ? 2 : 1,
+    origin: session === "catalog" ? { kind: "catalog" } : { kind: "talk", opened: 30 },
+    async aliases() {
+      return { items: chat ? [{ session: "second", origin: { kind: "talk", opened: 30 } }] : [], done: true };
+    },
+  };
 }
 
 async function retainedFiles(b: Bed) {
@@ -270,10 +300,10 @@ async function retainedFiles(b: Bed) {
   } finally {
     await seed.app.close();
   }
-  const files = new Map<string, RetentionRoot["file"]>();
+  const files = new Map<string, FileEnrollment>();
   for (const [session, path] of locations) {
     const { dev, ino } = await lstat(path, { bigint: true });
-    files.set(session, { dev, ino });
+    files.set(session, fileEnrollment(session, { dev, ino }, session === "thread" ? seed.placement : null));
   }
   return files;
 }
@@ -488,12 +518,14 @@ test("the installed return walks every writer behind the gate and admits only af
   let returning = true;
   let lane!: () => Turns | null;
   let walked = 0;
+  let physical!: RetentionOwner;
   let admitted = 0;
   const after: Area = { name: "return", async mount(app) {
     const { builds } = app;
     const turns = lane()!;
     const authority = turns.authority!;
     expect(walked).toBe(retained.size);
+    expect(() => physical.opened()).toThrow("unresolved");
     expect(authority.current()).toEqual(account);
     expect(turns.env.authority!.inventory(account)).toBe("ready");
     expect(builds.barred).toBeTrue();
@@ -515,7 +547,9 @@ test("the installed return walks every writer behind the gate and admits only af
   } };
   const ready = await mounted(b, (_, __, turns) => { lane = turns; }, {
     retained, after, appFile: returningFile(b, () => returning),
-    async pending(app) {
+    async pending(app, _, owner) {
+      physical = owner;
+      expect(() => owner.opened()).toThrow("unresolved");
       walked++;
       expect(app.builds.barred).toBeTrue();
       expect(lane()!.authority!.current()).toBeUndefined();
@@ -526,6 +560,7 @@ test("the installed return walks every writer behind the gate and admits only af
   const { app, authority, auth } = ready;
   expect(admitted).toBe(0);
   expect(ready.model.requests).toHaveLength(0);
+  expect(() => physical.opened()).toThrow("unresolved");
   expect(app.builds.barred).toBeFalse();
   expect(await authority.read(auth, target, signal, async () => ++admitted)).toBe(1);
   const hold = { id: "new", until: app.now() + app.config.service.managerStopMs };
@@ -546,6 +581,7 @@ test.each(["replacement", "cleared", "interrupted", "shutdown", "admission", "gr
     let returning = true;
     const appFile = returningFile(b, () => returning);
     let walked = false;
+    let continued = false;
     let closed = 0;
     let reached = false;
     let stopped!: AbortSignal;
@@ -553,7 +589,7 @@ test.each(["replacement", "cleared", "interrupted", "shutdown", "admission", "gr
     await expect(mounted(b, (input, app) => {
       stopped = app.builds.stopping;
       input.close = async () => { closed++; };
-    }, { retained, appFile, after, async pending(app, state) {
+    }, { retained, appFile, after, async pending(app, state, _, cursor) {
       walked = true;
       if (failure === "replacement") appFile.returning = () => true;
       if (failure === "cleared") returning = false;
@@ -567,15 +603,50 @@ test.each(["replacement", "cleared", "interrupted", "shutdown", "admission", "gr
       if (failure === "grant") state.grant = ref("another");
       if (failure === "generation") state.generation = "another";
       if (failure === "missing") state.unavailable = true;
-      const items = failure === "pending" ? [{ op: "unknown", index: 1 }] : [];
-      return { items, done: failure !== "partial" };
+      if (failure === "pending" || failure === "partial") {
+        if (!cursor) return { items: [{ op: "unknown", index: 1 }], done: false };
+        continued = cursor.op === "unknown" && cursor.index === 1;
+        if (failure === "partial") return { items: [], done: false };
+      }
+      return { items: [], done: true };
     } })).rejects.toThrow();
     expect(walked).toBeTrue();
+    if (failure === "pending" || failure === "partial") expect(continued).toBeTrue();
     expect(reached).toBeFalse();
     expect(stopped.aborted).toBeTrue();
     expect(closed).toBe(1);
   },
 );
+
+test.each(["grant", "activity", "transaction"])("the installed return rechecks the physical owner at open (%s)", async change => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let pages = 0;
+  let attempted = false;
+  let accepted = false;
+  let reached = false;
+  await expect(mounted(b, undefined, {
+    retained, appFile: returningFile(b, () => true),
+    after: { name: "return", mount() { reached = true; } },
+    async pending(app, state, owner) {
+      if (++pages === retained.size) {
+        const open = owner.opened;
+        owner.opened = () => {
+          attempted = true;
+          if (change === "grant") state.grant = ref("withdrawn");
+          if (change === "activity") app.builds.admitted();
+          if (change === "transaction") app.db.transaction(open)();
+          else open();
+          accepted = true;
+        };
+      }
+      return { items: [], done: true };
+    },
+  })).rejects.toThrow("unresolved");
+  expect(attempted).toBeTrue();
+  expect(accepted).toBeFalse();
+  expect(reached).toBeFalse();
+});
 
 test("the installed return cannot borrow a recovery hold, Update or a late return flag", async () => {
   const b = await bed();
@@ -656,7 +727,12 @@ test("the installed writer keeps recovery closed under the service return gate a
     async startsOn() { throw Error("unexpected"); }, async settings() { throw Error("unexpected"); },
     async sleep() { throw Error("unexpected"); },
   };
-  const { app, authority, auth } = await mounted(b, undefined, { retained, appFile });
+  const { app, authority, auth } = await mounted(b, undefined, {
+    retained, appFile, async pending(_, __, owner) {
+      expect(() => owner.opened()).toThrow("unresolved");
+      return { items: [], done: true };
+    },
+  });
   returning = true;
   expect(app.builds.barred).toBeTrue();
   expect(await app.builds.busy()).toBe(1);
@@ -1512,7 +1588,7 @@ test.each(["direct", "installed"])("an Engine write commits once through the fac
   const filePath = await seed.env.durable!.file({ user: OWNER, chat: "ship" });
   await seed.app.close();
   const { dev, ino } = await lstat(filePath, { bigint: true });
-  const options = mode === "direct" ? { file: { dev, ino } } : { retained: new Map([["thread", { dev, ino }]]) };
+  const options = mode === "direct" ? { file: { dev, ino } } : { retained: new Map([["thread", fileEnrollment("thread", { dev, ino }, seed.placement)]]) };
   const { authority, scope: { principal }, state, port, harness, env, app } = await mounted(b, undefined, options);
   const a = facts(principal);
   const owner = { user: OWNER, chat: "ship", session: "thread" };

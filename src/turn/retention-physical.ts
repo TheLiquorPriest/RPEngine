@@ -7,6 +7,7 @@ import type { App } from "../app/app";
 import { sessionDatabases } from "../tree/session-database";
 import { requireEvidence, same } from "./evidence/scope";
 import { placedMember, type Membership, type PhysicalWriter, type RetentionOwner } from "./retention-issuer";
+import { openingRetention } from "./retention";
 import { placementStamp } from "./retention-placement";
 
 type FileId = PhysicalWriter["file"];
@@ -114,7 +115,7 @@ export async function physicalOwner(app: App, account: AccountReader, inventory:
     return {
       current,
       opened() {
-        requireEvidence(!opened && !builds.barred && current(), "unresolved");
+        requireEvidence(!opened && current() && !db.inTransaction && !writes.waiting && openingRetention(db), "unresolved");
         opened = true;
       },
       refresh() {
