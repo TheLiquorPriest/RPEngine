@@ -15,7 +15,7 @@ import { takeFolderLock } from "../data-folder";
 import { readText, writeWhole } from "../disk";
 import { RECOVERY_KEY, SecretsFile, signingKey } from "../secrets";
 import { rpeService, rpeServiceOf, unitNameRefusal, type Systemctl, type RpeService } from "../up";
-import { digest, localManager, managerPath, monitorFile, monitorUnit, runningProcess, runtimeBuild, sampleRuntime, submit } from "../recovery/manager";
+import { arm, digest, localManager, managerPath, monitorFile, monitorUnit, runningProcess, runtimeBuild, sampleRuntime, submit } from "../recovery/manager";
 import { activeOwner, exclusive, operationRoot } from "../recovery/operation";
 import { control, target } from "../recovery/runtime";
 import { initializeJournal } from "../recovery/enrollment-journal";
@@ -361,7 +361,8 @@ async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start:
   const ctl = localManager(uid, config.commandLine.waitMs);
   const manager: Manager = {
     data, config, user: binding.user, publicKey: binding.publicKey, journal: c.journal,
-    authorized,
+    authorized: () => sessionState(config.lumiverse.database, binding.user, binding.user,
+      Date.now(), config.service.sessionRows) !== "inactive" && authorized(),
     async allowed() {
       try {
         if (!await linked()) return false;
@@ -380,6 +381,12 @@ async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start:
       const copy = await approvedRuntime(c);
       const sample = await sampleRuntime(ctl, runtime, copy.text, config, data, bun, uid, hold);
       requireFact(sample.statement === copy.hash && sample.target === c.target);
+      if (sample.state === "stopped") {
+        const loaded = await verifyRuntime(ctl, runtime, copy.text, data, bun);
+        requireFact(loaded("ActiveState") === "inactive" && loaded("SubState") === "dead" && loaded("MainPID") === "0" &&
+          ["", "0"].includes(loaded("Job")) && loaded("Result") !== "start-limit-hit" &&
+          sample.generation === loaded("InactiveEnterTimestampMonotonic"));
+      }
       if (sample.state === "running") {
         // The owner socket can take the entire probe deadline. Read back
         // the actual manager and process after it, including on timeout.
@@ -391,7 +398,8 @@ async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start:
       return sample;
     },
     async release(id) { await control(data, config.commandLine.waitMs, "release", id); },
-    execute: command => submit(localManager(uid, config.service.managerStopMs + config.commandLine.startMs), runtime, command),
+    arm: (action, sample) => arm(ctl, runtime, action, sample),
+    execute: (_command, admission) => submit(ctl, runtime, config, data, admission),
     async fallback(from, to) {
       const copy = await approvedRuntime(c);
       return from === copy.failed && to === copy.build;

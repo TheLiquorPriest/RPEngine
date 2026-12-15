@@ -21,6 +21,7 @@ export interface Receipt {
   unit: string | null;
   result: RecoveryOutcome;
   returned: string | null;
+  returnedPid: number | null;
   at: number;
 }
 
@@ -58,7 +59,7 @@ export function initializeJournal(data: string, key: string): JournalRef {
     db.run("PRAGMA synchronous = FULL");
     db.run("CREATE TABLE enrollment (generation TEXT PRIMARY KEY, owner TEXT NOT NULL, total INTEGER NOT NULL)");
     db.run("INSERT INTO enrollment VALUES (?, ?, 0)", [generation, key]);
-    db.run("CREATE TABLE receipts (id TEXT PRIMARY KEY, result TEXT NOT NULL, invocation TEXT NOT NULL, boot TEXT, build TEXT NOT NULL, at INTEGER NOT NULL, returned TEXT, target TEXT NOT NULL, statement TEXT, unit TEXT)");
+    db.run("CREATE TABLE receipts (id TEXT PRIMARY KEY, result TEXT NOT NULL, invocation TEXT NOT NULL, boot TEXT, build TEXT NOT NULL, at INTEGER NOT NULL, returned TEXT, target TEXT NOT NULL, statement TEXT, unit TEXT, returnedPid INTEGER)");
     append(paths.intents, generation);
     return { generation, database: identity(paths.database), intents: identity(paths.intents) };
   } finally { db.close(); }
@@ -116,7 +117,7 @@ export class Journal {
   record(id: string, sample: Sample) {
     this.check();
     this.db.transaction(() => {
-      this.db.run("INSERT INTO receipts VALUES (?, 'pending', ?,?,?,?,NULL,?,?,?)", [
+      this.db.run("INSERT INTO receipts VALUES (?, 'pending', ?,?,?,?,NULL,?,?,?,NULL)", [
         id, sample.invocation, sample.pulse?.boot ?? null, sample.build, Date.now(), sample.target, sample.statement ?? null, sample.unit ?? null,
       ]);
       this.db.run("UPDATE enrollment SET total=total+1");
@@ -125,10 +126,10 @@ export class Journal {
     this.check();
   }
 
-  completed(id: string, invocation: string) {
+  completed(id: string, invocation: string, pid?: number) {
     this.check();
-    requireFact(isId(invocation));
-    this.db.run("UPDATE receipts SET returned=? WHERE id=? AND result='pending' AND returned IS NULL", [invocation, id]);
+    requireFact(isId(invocation) && (pid === undefined || Number.isSafeInteger(pid) && pid > 1));
+    this.db.run("UPDATE receipts SET returned=?, returnedPid=? WHERE id=? AND result='pending' AND returned IS NULL", [invocation, pid ?? null, id]);
   }
 
   done(id: string, result: RecoveryOutcome) {

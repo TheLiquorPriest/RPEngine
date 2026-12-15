@@ -3,17 +3,17 @@
 import { isRecord } from "../../shared/json";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { lstat } from "node:fs/promises";
-import { sha256 } from "../build-statement";
-import type { AppConfig } from "../config";
+import { appCopyPlaces } from "../app-copy";
+import { sha256, STATEMENT_FILE } from "../build-statement";
+import { dataPaths, type AppConfig } from "../config";
 import { commandSocketPath, type LockHolder } from "../data-folder";
 import { writeWhole } from "../disk";
 import { RECOVERY_KEY, rotateRecovery, type SecretsFile } from "../secrets";
 import type { Builds } from "../update";
 import { activeOwner, operationRoot, sameOwner } from "./operation";
-import { deniedFile, eraseId } from "./lease";
-import { existsSync } from "node:fs";
-import { requireFact } from "./unit";
+import { deniedFile, eraseId, lease } from "./lease";
+import { existsSync, lstatSync } from "node:fs";
+import { fragment, requireFact } from "./unit";
 
 export const controlPath = "/_local/recovery";
 export const pulseFile = (data: string) => join(operationRoot(data), "pulse");
@@ -30,17 +30,39 @@ export interface Pulse {
 }
 export type Health = Pulse & { work: "unknown" | "busy" | "idle"; updating: boolean; returning?: boolean };
 
+// Both peers derive this request id independently. No client supplies the
+// service, process, command, paths or a capability to acquire a new hold.
+export function exitId(data: string, id: string, until: number, pulse: Pulse, expected?: { unit?: string; statement?: string }) {
+  const permission = fragment(join(operationRoot(data), "allowed.json"));
+  requireFact(permission && !existsSync(deniedFile(data)));
+  const { runtime, target } = JSON.parse(permission.text);
+  const file = fragment(runtime.file);
+  const statement = fragment(join(appCopyPlaces(data).current, STATEMENT_FILE));
+  requireFact(file && statement && target === pulse.target);
+  const unit = sha256(JSON.stringify([runtime, file.text]));
+  const hash = sha256(statement.text);
+  if (expected) requireFact(expected.unit === unit && expected.statement === hash);
+  const key = lstatSync(dataPaths(data).secrets, { bigint: true });
+  return sha256(JSON.stringify([lease(data), id, until, pulse.boot, pulse.invocation, pulse.pid, pulse.build, target,
+    permission, unit, file.stamp, hash, statement.stamp, String(key.ino), String(key.ctimeNs)])).slice(0, 32);
+}
+
 export class RuntimeControl {
   private readonly pulse: Pulse;
   private active = false;
   private checking = false;
-  private outside?: { id: string; owner: LockHolder };
+  private outside?: { id: string; until: number; owner: LockHolder; lease: string };
+  private exit?: () => void;
+
+  onRecoveryStop(stop: () => void) {
+    this.exit = stop;
+  }
 
   async outsideStop(): Promise<boolean> {
     const held = this.outside;
     if (!held) return false;
     const owner = await activeOwner(this.data);
-    return sameOwner(held.owner, owner) && this.builds.held(held.id);
+    return sameOwner(held.owner, owner) && held.lease === lease(this.data) && this.builds.held(held.id);
   }
   private writing?: Promise<void>;
   private written = false;
@@ -147,29 +169,49 @@ export class RuntimeControl {
         this.mutations.delete(work);
       }
     }
+    if (op === "exit") {
+      const held = this.outside;
+      const until = Number(request.headers.get("x-until"));
+      if (!held || held.owner.what !== "recovery" || held.until !== until || until <= Date.now() ||
+          !this.exit || this.checking || this.mutations.size || !this.builds.held(held.id)) return no();
+      const owner = await activeOwner(this.data);
+      if (!sameOwner(held.owner, owner) || this.outside !== held || !this.active || !this.written ||
+          this.builds.maintenance || this.builds.stopping.aborted || !this.exit || this.checking || this.mutations.size ||
+          held.lease !== lease(this.data) || id !== exitId(this.data, held.id, until, this.pulse) ||
+          until <= Date.now() || !this.builds.held(held.id)) return no();
+      // Commit synchronously on the runtime thread, under the original
+      // idle epoch. Only this instance can request its own graceful close.
+      const stop = this.exit;
+      this.exit = undefined;
+      stop();
+      return Response.json({ id, boot: this.pulse.boot, invocation: this.pulse.invocation });
+    }
     if (op === "release") {
       if (this.outside?.id === id) this.outside = undefined;
       this.builds.release(id);
       return Response.json(true);
     }
-    if (!this.written || (op !== "hold" && op !== "ready")) return no();
+    const holding = op === "hold" || op === "recheck";
+    if (!this.written || (!holding && op !== "ready")) return no();
     const until = Number(request.headers.get("x-until"));
-    if (op === "hold" && (!Number.isSafeInteger(until) || until <= Date.now() || until > Date.now() + this.config.service.managerStopMs)) return no();
-    const owner = op === "hold" ? await activeOwner(this.data) : null;
-    if (op === "hold") {
+    if (holding && (!Number.isSafeInteger(until) || until <= Date.now() || until > Date.now() + this.config.service.managerStopMs)) return no();
+    const owner = holding ? await activeOwner(this.data) : null;
+    if (holding) {
+      if (op === "recheck" && (!this.outside || this.outside.id !== id || this.outside.until !== until ||
+          !sameOwner(this.outside.owner, owner) || this.outside.lease !== lease(this.data) || !this.builds.held(id))) return no();
       if (!owner || !["recovery", "update", "migration"].includes(owner.what)) return no();
     }
     // A blocked activity provider must not accumulate more unresolved calls.
     if (this.checking || this.mutations.size) return Response.json({ ...this.pulse, work: "unknown", updating: this.builds.maintenance, returning: this.builds.returning, id });
     this.checking = true;
     try {
-      const work = await this.builds.recoveryWork(op === "hold" ? { id, until } : undefined);
+      const work = await this.builds.recoveryWork(holding ? { id, until } : undefined);
       if (owner && work === "idle") {
         if (!sameOwner(owner, await activeOwner(this.data)) || !this.builds.held(id) || !this.active || !this.written) {
           this.builds.release(id);
           return no();
         }
-        this.outside = { id, owner };
+        this.outside = { id, owner, until, lease: lease(this.data) };
       }
       return this.active && this.written ? Response.json({ ...this.pulse, work, updating: this.builds.maintenance, returning: this.builds.returning, id }) : no();
     } finally {
@@ -178,9 +220,9 @@ export class RuntimeControl {
   }
 }
 
-export async function control(data: string, wait: number, op: "rotate" | "erase" | "ready" | "hold" | "release", id = newId(), until = 0, signal?: AbortSignal) {
+export async function control(data: string, wait: number, op: "rotate" | "erase" | "ready" | "hold" | "recheck" | "exit" | "release", id = newId(), until = 0, signal?: AbortSignal) {
   const unix = commandSocketPath(data);
-  const st = await lstat(unix);
+  const st = lstatSync(unix);
   requireFact(st.isSocket() && st.uid === process.getuid?.() && !(st.mode & 0o077));
   const res = await fetch("http://rpe.local" + controlPath, {
     unix, method: "POST", redirect: "error", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(wait)]) : AbortSignal.timeout(wait),

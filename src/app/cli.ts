@@ -98,7 +98,13 @@ export async function runCli(argv: readonly string[], io: CliIO, options: CliOpt
           if (!options.recovery) throw new Error("Recovery transport unavailable.");
           return await monitorCommand(paths, config, io, options.recovery);
         }
-        return await serveCommand(paths, config, io, options);
+        if (!io.env.INVOCATION_ID) return await serveCommand(paths, config, io, options);
+        // A monitor can ask only this runtime to enter the same bounded
+        // shutdown path as a service stop. Restart=always owns its return.
+        const exit = Promise.withResolvers<void>();
+        const area: Area = { name: "recovery", mounted(app) { app.runtime?.onRecoveryStop(exit.resolve); } };
+        return await serveCommand(paths, config, { ...io, stopped: () => Promise.race([io.stopped(), exit.promise]) },
+          { ...options, areas: [...(options.areas ?? []), area] });
       case "check":
         return await checkCommand(paths, config, flags.into, withinOf(flags.within), io, options);
       case "status":

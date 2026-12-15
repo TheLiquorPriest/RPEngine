@@ -1,6 +1,6 @@
 // 5.resiliency. Invented private folders and manager observations. No systemd calls.
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdir, readFile, rename, symlink, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { takeFolderLock } from "../../src/app/data-folder";
@@ -26,11 +26,12 @@ import { lineLog } from "../../src/app/app";
 import { Builds } from "../../src/app/update";
 import { RECOVERY_KEY, SecretsFile, rotateRecovery, signingKey } from "../../src/app/secrets";
 import { HealthHistory, type Sample } from "../../src/app/recovery/health";
-import { monitorUnit, submit } from "../../src/app/recovery/manager";
+import * as platform from "../../src/app/recovery/manager";
+import { arm, monitorUnit, submit } from "../../src/app/recovery/manager";
 import { exclusive, operationRoot } from "../../src/app/recovery/operation";
-import { control, controlPath, newId, pulseFile } from "../../src/app/recovery/runtime";
+import { control, controlPath, exitId, newId, pulseFile } from "../../src/app/recovery/runtime";
 import { initializeJournal, Journal } from "../../src/app/recovery/enrollment-journal";
-import { LocalRecovery, type Manager } from "../../src/app/recovery/service";
+import { LocalRecovery, type Dispatch, type Manager } from "../../src/app/recovery/service";
 import { RecoveryProtocol } from "../../src/app/recovery/protocol";
 import { RECOVERY, signRecovery, verifyRecovery, type RecoveryAnswer, type RecoveryRoute } from "../../src/shared/recovery-wire";
 import { hex, pinned, recoveryPin, type RecoveryBinding } from "../../src/shared/recovery";
@@ -166,6 +167,52 @@ test("two public pins coexist, a changed key conflicts and extension replacement
   await symlink(source, file);
   await expect(change(b)).rejects.toThrow();
   expect(await readFile(source, "utf8")).toBe("fixture");
+});
+
+test("Down rejects replacement of the selected approval or unit before it gets the lock", async () => {
+  const data = bed.paths.root;
+  const io = { ...cliIo(), home: bed.root };
+  const uid = process.getuid!();
+  const runtime = rpeService("fixture", io.env, io.home);
+  const monitor = rpeService("monitor-" + sha256(data).slice(0, 32), io.env, io.home);
+  const text = rpeUnitText({ data, name: runtime.name, bun: process.execPath, memory: "1G",
+    startLimit: { tries: 5, windowMs: 60000 }, restartWait: 2 });
+  const secrets = new SecretsFile(bed.paths.secrets);
+  const make = async () => {
+    const publicKey = await rotateRecovery(secrets);
+    const binding = { user: "fixture", publicKey };
+    await writeFile(consentFile(data), JSON.stringify({ data, uid, bun: process.execPath, binding, runtime, monitor,
+      journal: initializeJournal(data, publicKey) }));
+    return publicKey;
+  };
+  await mkdir(join(runtime.file, ".."), { recursive: true });
+  await writeFile(runtime.file, text);
+  let key = await make();
+  let reads = 0;
+  const actions: string[] = [];
+  const fake = spyOn(platform, "localManager").mockReturnValue(async args => {
+    if (args[0] !== "show") actions.push(args.join(" "));
+    reads++;
+    // The second administrator completes revocation and pairs again.
+    if (reads === 1) {
+      await rm(deniedFile(data));
+      key = await make();
+    } else {
+      await rm(runtime.file);
+      await writeFile(runtime.file, text);
+    }
+    return { code: 0, err: "", out: "Id=" + runtime.unit };
+  });
+  try {
+    for (const attempt of [1, 2]) {
+      expect(await runCli(["down", "--data", data], io, { version: "fixture" })).toBe(1);
+      expect(reads).toBe(attempt);
+      expect(actions).toEqual([]);
+      expect(await readFile(runtime.file, "utf8")).toBe(text);
+      expect(await secrets.read(RECOVERY_KEY)).toMatchObject({ publicKey: key });
+      expect(JSON.parse(await readFile(attempt === 1 ? consentFile(data) : deniedFile(data), "utf8")).binding.publicKey).toBe(key);
+    }
+  } finally { fake.mockRestore(); }
 });
 
 test("the authenticated account, installation ownership, status and grants must agree", async () => {
@@ -477,7 +524,7 @@ test("the final document check cannot transfer a hold or start to another genera
       const next = await sample(hold);
       if (hold && next.ready) {
         until ??= hold.until;
-        expect(hold).toEqual({ id, until });
+        expect(hold).toMatchObject({ id, until });
         next.ready.work = await builds.recoveryWork(hold);
         if (cause === "close" && admitted) open = false;
       }
@@ -597,6 +644,21 @@ test("absence needs the lock and completion survives monitor loss before return 
   await other.close();
 });
 
+test("a reopened completion cannot lend its invocation to a different PID", async () => {
+  const { manager, state } = fixture();
+  const id = newId();
+  const journal = new Journal(manager.data, manager.publicKey, manager.journal, 10);
+  journal.record(id, state.current);
+  state.current = running();
+  journal.completed(id, state.current.invocation, state.current.pid + 1);
+  journal.close();
+  const service = new LocalRecovery(manager, burst);
+  try {
+    expect(await service.outcome(id)).toBe("unknown");
+    expect(state.executions).toBe(0);
+  } finally { await service.close(); }
+});
+
 test("status polling cannot consume a cold receipt's pulse history", async () => {
   const { manager, state } = fixture();
   const id = newId();
@@ -655,20 +717,159 @@ test("an invocation replaced during return or fallback verification never earns 
   }
 });
 
-test("a manager failure or an automatic restart after job completion is ambiguous", async () => {
+async function managedProof() {
+  const data = bed.paths.root;
   const service = rpeService("example", {}, bed.root);
+  const config = bed.config();
+  const text = "Restart=always\n";
+  const statement = "fixture";
+  await mkdir(join(service.file, ".."), { recursive: true });
+  await mkdir(appCopyPlaces(data).current, { recursive: true });
+  await writeFile(service.file, text);
+  await writeFile(join(appCopyPlaces(data).current, STATEMENT_FILE), statement);
+  config.commandLine.askEveryMs = 1;
+  const evidence = { statement: sha256(statement), unit: sha256(JSON.stringify([service, text])) };
+  const show = (invocation: string, pid: number, active: string, sub: string, job: string, restarts: number) => ({
+    code: 0, err: "", out: ["Id=" + service.unit, "InvocationID=" + invocation, "MainPID=" + pid, "ActiveState=" + active,
+      "SubState=" + sub, "Job=" + job, "NRestarts=" + restarts, "InactiveEnterTimestampMonotonic=1"].join("\n"),
+  });
+  return { data, service, config, evidence, show };
+}
+
+test("start must witness its own job on the activation and an unambiguous completion", async () => {
+  const { data, service, config, evidence, show } = await managedProof();
   const invocation = newId();
-  for (const condition of ["failed", "automatic", "completed"]) {
+  const sample: Sample = { ...evidence, state: "stopped", generation: "1", invocation: "", pid: 0, target: "fixture", build: "test", maintenance: "none" };
+  const guard = await arm(async () => show("", 0, "inactive", "dead", "", 0), service, "start", sample);
+  await expect(arm(async () => show(invocation, 17, "active", "running", "", 0), service, "start", sample)).rejects.toThrow();
+  for (const condition of ["failed", "automatic", "no-op", "different", "missing", "replacement", "completed"]) {
+    let probes = 0;
+    let jobs = 0;
     const result = await submit(async args => {
-      if (args[0] === "show") return { code: 0, err: "", out: [
-        "Id=" + service.unit, "InvocationID=" + invocation, "ActiveState=active", "SubState=running", "Job=",
-        "NRestarts=" + (condition === "automatic" ? "1" : "0"),
-      ].join("\n") };
-      expect(args).toEqual(["--job-mode=fail", "start", service.unit]);
-      return { code: condition === "failed" ? 1 : 0, err: "", out: "" };
-    }, service, "start");
-    expect(result).toEqual(condition === "completed" ? { invocation } : "unknown");
+      if (args[0] === "show") {
+        if (probes++ === 0 && condition !== "no-op") return show(invocation, 0, "activating", "start-pre", condition === "different" ? "2" : "1", 0);
+        return show(condition === "replacement" ? newId() : invocation, 71, "active", "running", "", condition === "automatic" ? 1 : 0);
+      }
+      jobs++;
+      expect(args).toEqual(["--job-mode=fail", "--show-transaction", "--no-block", "start", service.unit]);
+      return { code: condition === "failed" ? 1 : 0, err: condition === "missing" ? "" : "Enqueued anchor job 1 " + service.unit + "/start.", out: "" };
+    }, service, config, data, { id: newId(), action: "start", until: Date.now() + 1000, sample, guard, valid: () => true });
+    expect(jobs).toBe(1);
+    expect(result).toEqual(condition === "completed" ? { invocation, pid: 71 } : "unknown");
   }
+});
+
+test("only the attributed cold start reaches a durable recovered receipt", async () => {
+  const { data, service, evidence, show } = await managedProof();
+  for (const witnessed of [true, false]) {
+    const { manager, state } = fixture();
+    const { config } = manager;
+    config.commandLine.askEveryMs = 1;
+    Object.assign(state.current, evidence, { generation: "1", invocation: "", pid: 0 });
+    const next = { ...running(), ...evidence };
+    let starting = false;
+    const ctl = async (args: readonly string[]) => {
+      if (args[0] !== "show") {
+        expect(args).toEqual(["--job-mode=fail", "--show-transaction", "--no-block", "start", service.unit]);
+        state.executions++;
+        state.current = next;
+        starting = witnessed;
+        return { code: 0, out: "Enqueued anchor job 1 " + service.unit + "/start.", err: "" };
+      }
+      if (!state.executions) return show("", 0, "inactive", "dead", "", 0);
+      if (starting) {
+        starting = false;
+        return show(next.invocation, 0, "activating", "start-pre", "1", 0);
+      }
+      return show(next.invocation, next.pid, "active", "running", "", 0);
+    };
+    manager.arm = (action, sample) => arm(ctl, service, action, sample);
+    manager.execute = (_, admission) => submit(ctl, service, config, data, admission);
+    const live = new LocalRecovery(manager, burst);
+    const id = newId();
+    const request = { id, observed: await live.observe(), action: "start" as const, expires: Date.now() + 10000, admit: async () => true };
+    try {
+      expect(await live.perform(request)).toBe("pending");
+      await live.settled();
+    } finally { await live.close(); }
+    const reopened = new LocalRecovery(manager, burst);
+    try {
+      expect(await reopened.perform(request)).toBe(witnessed ? "recovered" : "unknown");
+      expect(state.executions).toBe(1);
+    } finally { await reopened.close(); }
+  }
+});
+
+test("graceful exit is local to the same owner, hold epoch, deadline, statement and boot", async () => {
+  const original = process.env.INVOCATION_ID;
+  process.env.INVOCATION_ID = newId();
+  const { data, service, config, evidence, show } = await managedProof();
+  const next = newId();
+  try {
+    const app = await bed.open();
+    await app.start();
+    const runtime = app.runtime!;
+    const pulse = runtime.identity();
+    const sample: Sample = { ...pulse, ...evidence, state: "running", pulse, maintenance: "none" };
+    await writeFile(consentFile(data), JSON.stringify({ runtime: service, target: pulse.target }));
+    await rotateRecovery(new SecretsFile(bed.paths.secrets));
+    app.builds.recoveryActivity(() => "idle" as const);
+    let stops = 0;
+    runtime.onRecoveryStop(() => { stops++; });
+    await exclusive(data, "recovery", async () => {
+      const ask = (op: "hold" | "recheck" | "exit", id: string, until: number) => control(data, 3000, op, id, until);
+      const until = Date.now() + 10000;
+      const first = newId();
+      expect(await ask("hold", first, until)).toMatchObject({ work: "idle" });
+      const stale = exitId(data, first, until, pulse, sample);
+      app.builds.admitted();
+      await expect(ask("recheck", first, until)).rejects.toThrow();
+      await expect(ask("exit", stale, until)).rejects.toThrow();
+      await control(data, 3000, "release", first);
+      const id = newId();
+      expect(await ask("hold", id, until)).toMatchObject({ work: "idle" });
+      expect(await ask("recheck", id, until)).toMatchObject({ work: "idle" });
+      const proof = exitId(data, id, until, pulse);
+      await expect(ask("exit", proof, until + 1)).rejects.toThrow();
+      await expect(ask("exit", exitId(data, id, until, { ...pulse, boot: newId() }), until)).rejects.toThrow();
+      await writeFile(join(appCopyPlaces(data).current, STATEMENT_FILE), "changed");
+      await expect(ask("exit", proof, until)).rejects.toThrow();
+      await writeFile(join(appCopyPlaces(data).current, STATEMENT_FILE), "fixture");
+      expect(stops).toBe(0);
+      let polls = 0;
+      const result = await submit(async args => {
+        expect(args[0]).toBe("show");
+        return polls++ ? show(next, 33, "active", "running", "", 2) : show(pulse.invocation, 0, "activating", "auto-restart", "", 1);
+      }, service, config, data, { id, until, action: "restart", sample, guard: { restarts: 1, close() {} }, valid: () => true });
+      expect(result).toEqual({ invocation: next, pid: 33 });
+      expect(stops).toBe(1);
+      await expect(ask("exit", exitId(data, id, until, pulse), until)).rejects.toThrow();
+    });
+  } finally {
+    if (original === undefined) delete process.env.INVOCATION_ID;
+    else process.env.INVOCATION_ID = original;
+  }
+});
+
+test("interruption needs the original pinned handle and a still stationary pulse", async () => {
+  const { data, service, config, evidence, show } = await managedProof();
+  const sample = { ...running(), ...evidence, ready: undefined, issue: "timeout" as const };
+  const pulse = sample.pulse!;
+  let interrupts = 0;
+  const request: Dispatch = { id: newId(), until: Date.now() + 1000, sample, action: "interrupt", valid: () => true,
+    guard: { restarts: 0, close() {}, interrupt() { interrupts++; return true; } } };
+  const next = newId();
+  for (const mode of ["pulse", "boot", "lost", "unrelated", "completed"]) {
+    let polls = 0;
+    await writeFile(pulseFile(data), JSON.stringify({ ...pulse, sequence: mode === "pulse" ? 9 : pulse.sequence, boot: mode === "boot" ? newId() : pulse.boot }));
+    const result = await submit(async args => {
+      expect(args[0]).toBe("show");
+      if (polls++ === 0 && mode === "completed") return show(pulse.invocation, 0, "activating", "auto-restart", "", 0);
+      return show(next, 57, "active", "running", "", 1);
+    }, service, config, data, mode === "lost" ? { ...request, guard: { restarts: 0, close() {} } } : request);
+    expect(result).toEqual(mode === "completed" ? { invocation: next, pid: 57 } : mode === "unrelated" ? "unknown" : "refused");
+  }
+  expect(interrupts).toBe(2);
 });
 
 test("the real admission and protocol honor cancellation through dispatch and sign rejoined results", async () => {

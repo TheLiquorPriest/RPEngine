@@ -1,5 +1,6 @@
 // §4.6, 5.resiliency. Inspect the local user manager and its actual process.
 // No target, executable, switch, build or service name comes from a request.
+import { readFileSync } from "node:fs";
 import { lstat, readFile, readlink } from "node:fs/promises";
 import { join } from "node:path";
 import { appCopyPlaces, copiedFile } from "../app-copy";
@@ -9,9 +10,11 @@ import { memoryHighOf, type RpeService, type Systemctl, unitWord } from "../up";
 import { memoryRefusal } from "../service-memory";
 import { isRecord } from "../../shared/json";
 import { matches, type Sample } from "./health";
-import { control, newId, pulseFile, target, type Health, type Pulse } from "./runtime";
+import type { Dispatch, Guard } from "./service";
+import { pinProcess } from "./pidfd";
+import { control, exitId, newId, pulseFile, target, type Health, type Pulse } from "./runtime";
 import { operationRoot } from "./operation";
-import { field, requireFact, safePath, verifyRuntime, type Loaded } from "./unit";
+import { field, fragment, requireFact, safePath, verifyRuntime, type Loaded } from "./unit";
 
 export const managerPath = "/usr/bin/systemctl";
 
@@ -21,10 +24,11 @@ export function localManager(uid: number, wait: number): Systemctl {
   return async args => {
     const proc = Bun.spawn([managerPath, "--user", ...args], {
       env: { XDG_RUNTIME_DIR: "/run/user/" + uid, LANG: "C", SYSTEMD_COLORS: "0", SYSTEMD_PAGER: "" },
-      timeout: wait, killSignal: "SIGKILL", stdout: "pipe", stderr: "ignore",
+      timeout: wait, killSignal: "SIGKILL", stdout: "pipe", stderr: args.includes("--show-transaction") ? "pipe" : "ignore",
     });
-    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-    return { out, code, err: "" };
+    const [out, code, err] = await Promise.all([new Response(proc.stdout).text(), proc.exited,
+      proc.stderr ? new Response(proc.stderr).text() : ""]);
+    return { out, code, err };
   };
 }
 
@@ -83,7 +87,7 @@ export async function runningProcess(get: Loaded, uid: number, command: string[]
 }
 
 export async function sampleRuntime(ctl: Systemctl, service: RpeService, text: string, config: AppConfig,
-  data: string, bun: string, uid: number, hold?: { id: string; until: number }, processOf = runningProcess): Promise<Sample> {
+  data: string, bun: string, uid: number, hold?: { id: string; until: number; recheck?: boolean }, processOf = runningProcess): Promise<Sample> {
   const get = await verifyRuntime(ctl, service, text, data, bun);
   const { build, hash } = await runtimeBuild(data, uid);
   const sample: Sample = { build, statement: hash, unit: sha256(JSON.stringify([service, text])), target: target(config), state: "unknown", maintenance: "none", pid: 0, invocation: "" };
@@ -100,7 +104,7 @@ export async function sampleRuntime(ctl: Systemctl, service: RpeService, text: s
   const id = hold?.id ?? newId();
   let answer: unknown;
   try {
-    answer = await control(data, config.commandLine.waitMs, hold ? "hold" : "ready", id, hold?.until);
+    answer = await control(data, config.commandLine.waitMs, hold?.recheck ? "recheck" : hold ? "hold" : "ready", id, hold?.until);
   } catch (error) {
     sample.issue = error instanceof Error && error.name === "TimeoutError" ? "timeout" : "control";
   }
@@ -121,16 +125,100 @@ export async function sampleRuntime(ctl: Systemctl, service: RpeService, text: s
   return sample;
 }
 
-// systemctl waits for its own job by default. Never infer completion from a
-// later boot if the client was killed, a job conflicted or the result was lost.
-export async function submit(ctl: Systemctl, service: RpeService, command: "start" | "restart") {
-  const reply = await ctl(["--job-mode=fail", command, service.unit]);
-  if (reply.code !== 0) return "unknown" as const;
-  const result = await ctl(["show", "--all", "--no-pager", "--property=Id,InvocationID,ActiveState,SubState,Job,NRestarts", service.unit]);
-  if (result.code !== 0) return "unknown" as const;
+// Keep the exact manager transition separate from application readiness.
+// A successful no-op StartUnit and a later show of an active unit are not
+// evidence of a launch. Never send RestartUnit, which targets by name alone.
+async function progress(ctl: Systemctl, service: RpeService) {
+  const properties = "Id,InvocationID,MainPID,ActiveState,SubState,Job,NRestarts,InactiveEnterTimestampMonotonic";
+  const result = await ctl(["show", "--all", "--no-pager", "--property=" + properties, service.unit]);
   const get = (name: string) => field(result.out, name);
-  const invocation = get("InvocationID");
-  if (get("Id") !== service.unit || get("ActiveState") !== "active" || get("SubState") !== "running" ||
-      get("NRestarts") !== "0" || !["", "0"].includes(get("Job")) || !/^[a-f0-9]{32}$/.test(invocation)) return "unknown" as const;
-  return { invocation };
+  requireFact(result.code === 0 && get("Id") === service.unit && /^\d+$/.test(get("NRestarts")));
+  return { invocation: get("InvocationID"), pid: get("MainPID"), active: get("ActiveState"), sub: get("SubState"),
+    job: get("Job"), restarts: Number(get("NRestarts")), generation: get("InactiveEnterTimestampMonotonic") };
+}
+
+export async function arm(ctl: Systemctl, service: RpeService, action: Dispatch["action"], sample: Sample): Promise<Guard> {
+  const before = await progress(ctl, service);
+  requireFact(["", "0"].includes(before.job) && Number.isSafeInteger(before.restarts));
+  if (action === "start") {
+    requireFact(before.active === "inactive" && before.sub === "dead" && before.pid === "0" &&
+      /^\d+$/.test(before.generation) && before.generation === sample.generation);
+  } else {
+    requireFact(before.active === "active" && before.sub === "running" && before.pid === String(sample.pid) &&
+      before.invocation === sample.invocation);
+  }
+  const handle = action === "interrupt" ? await pinProcess(sample.pid) : { close() {} };
+  return { restarts: before.restarts, ...handle };
+}
+
+function unchangedCopy(service: RpeService, data: string, sample: Sample) {
+  const unit = fragment(service.file);
+  const statement = fragment(join(appCopyPlaces(data).current, STATEMENT_FILE));
+  return unit && statement && sha256(JSON.stringify([service, unit.text])) === sample.unit && sha256(statement.text) === sample.statement;
+}
+
+export async function submit(ctl: Systemctl, service: RpeService, config: AppConfig, data: string, request: Dispatch) {
+  const { id, sample, guard, action, until, valid } = request;
+  if (!guard || Date.now() >= until || !unchangedCopy(service, data, sample)) return "refused" as const;
+  const end = performance.now() + config.service.managerStopMs + config.commandLine.startMs;
+  let anchor: string | undefined;
+  if (action === "start") {
+    if (sample.state !== "stopped" || !sample.generation || !valid() || Date.now() >= until) return "refused" as const;
+    const result = await ctl(["--job-mode=fail", "--show-transaction", "--no-block", "start", service.unit]);
+    if (result.code) return "unknown" as const;
+    const anchors = (result.out + "\n" + result.err).split("\n").filter(line => line.startsWith("Enqueued anchor job "));
+    const match = /^Enqueued anchor job ([1-9]\d*) (\S+)\/start\.$/.exec(anchors[0] ?? "");
+    if (anchors.length !== 1 || !match || match[2] !== service.unit) return "unknown" as const;
+    anchor = match[1];
+  } else {
+    const { pulse } = sample;
+    if (!matches(sample, pulse) || sample.state !== "running") return "refused" as const;
+    if (action === "restart") {
+      const proof = exitId(data, id, until, pulse, sample);
+      if (!valid() || Date.now() >= until) return "refused" as const;
+      const result = await control(data, config.commandLine.waitMs, "exit", proof, until);
+      if (!isRecord(result) || result.id !== proof || result.invocation !== pulse.invocation || result.boot !== pulse.boot) return "unknown" as const;
+    } else {
+      const latest = JSON.parse(readFileSync(pulseFile(data), "utf8")) as Pulse;
+      if (sample.issue !== "timeout" || sample.ready || !matches(sample, latest) || latest.boot !== pulse.boot ||
+          latest.sequence !== pulse.sequence || !valid() || Date.now() >= until || !guard.interrupt?.()) return "refused" as const;
+    }
+  }
+
+  // A Start job must be seen attached to the new invocation during its
+  // pre-start. For Restart=always require the original invocation's restart
+  // delay and exactly one increment. A missed transition stays ambiguous.
+  let delay = false;
+  let launched: string | undefined;
+  while (performance.now() < end) {
+    const now = await progress(ctl, service);
+    const running = now.active === "active" && now.sub === "running";
+    const quiet = ["", "0"].includes(now.job);
+    if (action === "start") {
+      if (now.restarts !== 0 || (!quiet && now.job !== anchor)) break;
+      if (!quiet && now.active === "activating" && now.sub === "start-pre") launched ??= now.invocation;
+    } else if (!delay) {
+      if (now.invocation !== sample.invocation || now.restarts !== guard.restarts || !quiet) break;
+      delay = now.active === "activating" && now.sub === "auto-restart" && now.pid === "0";
+    } else if (now.sub === "auto-restart") {
+      if (!quiet || now.invocation !== sample.invocation || now.restarts !== guard.restarts || now.pid !== "0") break;
+    } else if (now.sub === "auto-restart-queued") {
+      if (now.invocation !== sample.invocation || now.restarts !== guard.restarts + 1 || now.pid !== "0") break;
+    } else {
+      if (now.restarts !== guard.restarts + 1 || now.invocation === sample.invocation ||
+          (!running && now.active !== "activating")) break;
+      launched ??= now.invocation;
+    }
+    if (launched && launched !== now.invocation) break;
+    if (running && now.invocation !== sample.invocation) {
+      const pid = Number(now.pid);
+      if (quiet && launched === now.invocation && /^[a-f0-9]{32}$/.test(launched) && Number.isSafeInteger(pid) && pid > 1) {
+        return { invocation: launched, pid };
+      }
+      break;
+    }
+    if (now.active === "failed" || now.active === "inactive") break;
+    await Bun.sleep(Math.min(config.commandLine.askEveryMs, Math.max(1, end - performance.now())));
+  }
+  return "unknown" as const;
 }
