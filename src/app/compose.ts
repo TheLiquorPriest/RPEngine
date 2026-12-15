@@ -44,6 +44,7 @@ import { storeArea } from "../store/area";
 import { storyArea } from "../story/area";
 import { treeArea } from "../tree/area";
 import { retainedBackup } from "./retained";
+import { retentionArea, type RetentionConnect } from "../turn/retention-install";
 import { admitBackup, backupOwner } from "../turn/retention";
 import { carryMovedNames, carryReportOf, carryScope, FileVersions, folderSettingsStore, harnessReads, levelFiles, markCarryReportSeen, MOUNTS, NO_CHAT, OwnFiles, readMovedNames, RPE_GUIDANCE, runInstallCarry, storeOwner, treeReader, unreadSettingsFor } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
@@ -62,6 +63,8 @@ import type { SettingsReader } from "./config-read";
 import { type LevelFound, writeSetting } from "./settings-routes";
 
 export interface ComposeOptions {
+  /** Authenticated storage and operation owners, installed before the lane opens. */
+  retention?: RetentionConnect;
   /** Lumiverse's network as the door reaches it: the machine's when absent. */
   fetch?: AdapterDeps["fetch"];
   open?: AdapterDeps["open"];
@@ -424,6 +427,7 @@ export function compose(options: ComposeOptions = {}): Composition {
         if (isHistoryFile(saved.path)) await installLines();
       },
     })),
+    ...(options.retention ? [retentionArea(options.retention)] : []),
     turn.area,
     // Carry renamed definition names and per-agent settings from config files into agent folders and profile folders once at install, and record the comparison report.
     {

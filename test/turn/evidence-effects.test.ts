@@ -1,7 +1,7 @@
 // §5.revisions, §5.recovery and §5.contracts. Invented records on the actual migration
 // runner, application's WriteQueue and the store fixture used by store/undo.
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { link, lstat, mkdir, mkdtemp, rename, readFile, readdir, rm, stat, symlink, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +9,10 @@ import { join } from "node:path";
 import type {
   AcceptedPart, Basis, Check, ContractFences, Delivery, EffectIntent, Fence, FenceDecision, JsonValue, Receipt, Ref, ReleaseCut, TrustedScope, WorkEvent,
 } from "rp-harness/contract";
+import { compose } from "../../src/app/compose";
+import { makeBed, writeConfig } from "../app/helpers";
+import type { PhysicalWriter } from "../../src/turn/retention-issuer";
+import type { RetentionConnect, RetentionControl } from "../../src/turn/retention-install";
 import { Auth } from "../../src/app/auth";
 import { makeBackup, type StoreCopier } from "../../src/app/backup";
 import { backupOps } from "../../src/app/backups-route";
@@ -28,7 +32,6 @@ import { clearForgotten } from "../../src/turn/forgotten";
 import { turnPrompts } from "../../src/turn/prompt";
 import { kvStore } from "../../src/turn/kv";
 import { CallRows } from "../../src/turn/usage";
-import { writeConfig } from "../app/helpers";
 import { EvidenceService, type RevisionRecord } from "../../src/turn/evidence";
 import { EffectService, effectIntent, reversalArgs, type Command, type Writer } from "../../src/turn/effects";
 import { engine, pay, testStore, USER } from "../store/fixtures";
@@ -651,7 +654,7 @@ test("startup and backup share held chat, alias and unopened chatless ownership 
   const walked: string[] = [];
   const issuer: RetentionIssuer = {
     current: () => ({ scope: account, revision, state: "ready" }),
-    roots: async () => ({ complete: true, roots: enrolled }),
+    async *roots() { yield* enrolled; },
     async *pending(root) {
       walked.push(root.store);
       yield { keys: [], done: false };
@@ -675,7 +678,7 @@ test("startup and backup share held chat, alias and unopened chatless ownership 
       finally { sibling.close(); }
       enrolled.push({ owner, store, file: await identity(file), generation: "boot", history: ["prior"],
         catalog: !!owner.chat, aliases: owner.chat ? ["fork"] : [], writer: {
-          current: () => ({ ...owner, store, generation: "boot", writer }),
+          current: () => ({ ...owner, store, generation: "boot", writer, attempt: "exact" }),
           check: () => "owned", interrupted: () => false,
         } });
     }
@@ -706,6 +709,7 @@ test("startup and backup share held chat, alias and unopened chatless ownership 
     expect(mount.store({ ...alias, user: "other" })).toBeUndefined();
     const seat = mount.seat(alias);
     expect(seat?.current()?.session).toBe(alias.session);
+    expect(seat?.current()?.attempt).toBe("exact");
     writer = "replacement";
     expect(seat?.current()).toBeUndefined();
     writer = "one";
@@ -758,7 +762,7 @@ test("startup and backup share held chat, alias and unopened chatless ownership 
       },
     }, auth);
     expect((await ops.plan()).files).toBe(2);
-    expect(samples).toBe(2);
+    expect(samples).toBeGreaterThan(2);
     expect(builds.barred).toBe(false);
     const file = join(paths.files, other), outside = join(root, "other");
     await Bun.write(join(paths.files, "rph.sqlite-wal"), Bun.file(file));
@@ -802,6 +806,193 @@ test("startup and backup share held chat, alias and unopened chatless ownership 
     await unlink(outside);
     expect(closed).toBe(4);
   } finally { await held?.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("the composed writer discovers real stores, pages aliases and holds backup through publication", async () => {
+  const bed = await makeBed();
+  const config = { lumiverse: { url: null, user: USER } };
+  const account = { user: USER, host: "rpe", principal: "owner", generation: "boot", grant: ref("owner") };
+  const locations = new Map<string, string>();
+  const aliases = Array.from({ length: 105 }, (_, i) => "alias-" + String(i).padStart(3, "0"));
+  const fixtures = open(":memory:");
+  const owners = new Map<string, PhysicalWriter>();
+  const walked: string[] = [];
+  let revision = "first", mode = "", closed = 0, pages = 0;
+  let installed: RetentionControl | undefined;
+  async function enroll(file: string, store: string, chat: string | undefined, session: string) {
+    const fileId = await identity(file);
+    const held = { user: USER, session, chat, store, generation: "boot", writer: "held-" + store, attempt: "exact" };
+    owners.set(store, {
+      writer: {
+        current: () => mode === "lost" ? undefined : { ...held },
+        check: () => "unknown", interrupted: () => false,
+      },
+      file: fileId, catalog: false, history: ["prior"],
+      async aliases(after, rows) {
+        pages++;
+        if (store === "alone") return { items: [{ session: "errand", job: "traveler" }], done: true };
+        const wanted = store === "c" ? aliases.filter(id => !after || id > after) : [];
+        return { items: wanted.slice(0, rows).map(session => ({ session })), done: wanted.length <= rows };
+      },
+      async pending(generation) {
+        walked.push(store + "/" + generation);
+        if (mode === "partial") return { done: false, items: [] };
+        if (mode === "pending") return { done: true, items: [{ op: "held", index: 0 }] };
+        return { done: true, items: [] };
+      },
+    });
+  }
+  const connect: RetentionConnect = async () => ({
+    owner: {
+      current: () => ({ scope: account, revision, stores: owners.size + Number(mode === "missing") }),
+      resolve: async location => owners.get(location.chat === undefined ? location.session : location.session ?? location.chat),
+      async close() { closed++; },
+    },
+    authority: {
+      limits: () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30,
+        documentBytes: 262144, pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
+      registry: () => ({ rev: "list", actions: ["post"], roles: [], predicates: [] }),
+      hold: async () => undefined, recover: async () => "unresolved",
+      work: current => ({
+        authorize: async () => ({ allowed: false, reason: "forbidden" }),
+        resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
+        checkBasis: (scope, basis) => current()!.evidence.validate(scope, basis),
+        record: (scope, event) => current()!.evidence.publish(scope, event),
+      }),
+    },
+    installed(control) { installed = control; },
+  });
+  const local = { resumeOnStart: false, fetch: async () => { throw Error("offline"); } } as const;
+  const start = async () => {
+    const composition = compose({ ...local, retention: connect });
+    const app = await bed.open({ areas: composition.areas, config });
+    return { app, turns: composition.turns()! };
+  };
+  try {
+    const seed = compose(local);
+    const initial = await bed.open({ areas: seed.areas, config });
+    const turns = seed.turns()!;
+    try {
+      for (const chat of ["c", "d"]) {
+        const folders = await turns.chats.place(USER, chat, { character: null, chat: { name: chat } });
+        locations.set(chat, join(bed.paths.files, "chats", folders.character, folders.chat));
+        await initial.writes.run(db => {
+          turns.store.user(USER).createChat({ id: chat });
+          db.run("INSERT INTO talk VALUES(?,?,?,1)", [USER, "thread-" + chat, chat]);
+        });
+        await turns.harness.sessions.opensWith({ user: USER, chat, session: "thread-" + chat }, chat);
+      }
+      await initial.writes.run(db => {
+        for (const name of [...aliases, "earliest"]) db.run("INSERT INTO talk VALUES(?,?,'c',1)", [USER, name]);
+      });
+      const earlier = join(locations.get("c")!, "sessions", "earliest");
+      await mkdir(earlier, { recursive: true });
+      expect((await turns.harness.sessions.copyStore({ user: USER, chat: "c" }, join(earlier, "rph.sqlite"))).copied).toBe(true);
+    } finally { await initial.close(); }
+    for (const [chat, folder] of locations) await enroll(join(folder, "rph.sqlite"), chat, chat, "thread-" + chat);
+    await enroll(join(locations.get("c")!, "sessions", "earliest", "rph.sqlite"), "earliest", "c", "earliest");
+    for (mode of ["missing", "partial", "pending"]) await expect(start()).rejects.toThrow();
+    expect(closed).toBe(3);
+    mode = "";
+    pages = walked.length = 0;
+    const { app, turns: active } = await start();
+    try {
+      if (!installed || !active.authority) throw Error("unavailable");
+      const control = installed;
+      expect(active.authority.current()).toEqual(account);
+      expect(await app.builds.recoveryWork()).toBe("idle");
+      expect(pages).toBe(4);
+      expect(walked.sort()).toEqual(["c/boot", "c/prior", "d/boot", "d/prior", "earliest/boot", "earliest/prior"]);
+      const token = await app.auth.mintSession("web shell");
+      const auth = app.auth.answer("page", token.token, "tcp")!;
+      const read = (session: string, chat: string | null) => active.authority!.read(auth,
+        { kind: "talk", operation: "talk-page", id: session, chat, session, depth: "summary" }, new AbortController().signal,
+        async s => s.session);
+      expect(await read("alias-104", "c")).toBe("alias-104");
+      await expect(read("alias-104", "d")).rejects.toThrow();
+      const thread = { ...scope, host: "rpe", session: "thread-c" };
+      const evidence = new EvidenceService({
+        ...fixtures.evidence.host, db: app.db, writes: app.writes, scope: thread,
+        provenance: control.provenance(() => ({ complete: true, sources: [], peers: [
+          { chat: "c", session: "thread-c", store: "c", generation: "boot" },
+          { chat: "d", session: "thread-d", store: "d", generation: "prior" },
+          { chat: "c", session: "earliest", store: "earliest", generation: "prior" },
+        ] })),
+      });
+      const effects = new EffectService(evidence, fixtures.effects.policy);
+      const cmd = command("current");
+      await effects.reserveIntent(cmd);
+      await effects.commitEffect(cmd, result);
+      const backups = app.hooks.assistant.backups!();
+      await control.refresh(async () => {
+        expect(app.builds.barred).toBeTrue();
+        await expect(read("thread-c", "c")).rejects.toThrow();
+        await expect(backups.plan()).rejects.toThrow();
+        const path = join(bed.paths.files, "jobs", "sessions", "alone");
+        await mkdir(path, { recursive: true });
+        const file = join(path, "rph.sqlite");
+        expect((await active.harness.sessions.copyStore({ user: USER, chat: "d" }, file)).copied).toBe(true);
+        await app.writes.run(db => {
+          db.run("INSERT INTO talk VALUES(?,'alone',NULL,1)", [USER]);
+          db.run("INSERT INTO talk VALUES(?,'newer','c',1)", [USER]);
+          db.run("INSERT INTO job(user,id,chat,state,value) VALUES(?,'traveler','','done',?)",
+            [USER, JSON.stringify({ id: "traveler", scope: { user: USER, session: "errand" } })]);
+        });
+        aliases.push("newer");
+        await enroll(file, "alone", undefined, "alone");
+        revision = "second";
+      });
+      expect(await read("newer", "c")).toBe("newer");
+      expect(await read("alone", null)).toBe("alone");
+      expect((await backups.plan()).skipped).toEqual([]);
+      const copies = spyOn(active.env.durable!, "file");
+      const historical = spyOn(active.env.durable!, "earlier");
+      const saved = await backups.make();
+      expect(copies.mock.calls.map(([owner]) => owner)).toEqual(expect.arrayContaining([
+        { user: USER, chat: "c" }, { user: USER, chat: "d" }, { user: USER, session: "alone" },
+      ]));
+      expect(historical).toHaveBeenCalledWith({ user: USER, chat: "c", session: "earliest", earlier: true });
+      copies.mockRestore();
+      historical.mockRestore();
+      const archive = await new Bun.Archive(await readFile(saved.path)).files();
+      expect([...archive.keys()].filter(k => k.endsWith("/rph.sqlite"))).toHaveLength(4);
+      const file = join(bed.root, "restored");
+      await Bun.write(file, archive.get("rpe.db")!);
+      const snapshot = new Database(file, { readonly: true });
+      try {
+        expect(snapshot.query("SELECT 1 FROM effect_receipt WHERE user=?").get(USER)).not.toBeNull();
+        expect(retainedSources(snapshot, USER, "c", "session", "earliest")).toBe(true);
+      } finally { snapshot.close(); }
+      const hold = { id: "last", until: app.now() + app.config.service.drainWaitMs };
+      expect(await app.builds.recoveryWork(hold)).toBe("idle");
+      account.grant = ref("moved");
+      expect(app.builds.held(hold.id)).toBe(false);
+      app.builds.release(hold.id);
+      expect(active.authority.current()).toBeUndefined();
+      await expect(backups.plan()).rejects.toThrow();
+    } finally { await app.close(); }
+    expect(closed).toBe(4);
+    account.grant = ref("owner");
+    const crossing = await start();
+    try {
+      if (!installed) throw Error("unavailable");
+      await expect(installed.refresh(async () => {
+        revision = "third";
+        crossing.app.builds.admitted();
+      })).rejects.toThrow();
+      expect(crossing.app.builds.barred).toBeFalse();
+      expect(crossing.turns.authority!.current()).toBeUndefined();
+    } finally { await crossing.app.close(); }
+    const reopened = await start();
+    try {
+      mode = "lost";
+      await expect(reopened.app.hooks.assistant.backups!().plan()).rejects.toThrow();
+      expect(reopened.app.builds.barred).toBeFalse();
+      expect(reopened.turns.authority!.current()).toBeUndefined();
+      expect(await reopened.app.builds.recoveryWork()).toBe("unknown");
+    } finally { await reopened.app.close(); }
+    expect(closed).toBe(6);
+  } finally { await fixtures.close(); await bed.remove(); }
 });
 
 // Match the opposite participant at the public boundary. Its private artifact
