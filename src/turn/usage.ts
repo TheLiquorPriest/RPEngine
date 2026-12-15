@@ -806,7 +806,8 @@ export class CallRows {
   ofTurns(user: string, turns: readonly string[], partition?: string): CallRow[] {
     const ids = JSON.stringify(turns);
     const key = traceSelection(this.db, user, ids, partition);
-    return this.db.query<CallColumns, string[]>(`SELECT * FROM call WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, n`)
+    // ORDER BY started otherwise favors walking the user's entire time index.
+    return this.db.query<CallColumns, string[]>(`SELECT * FROM call INDEXED BY call_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, n`)
       .all(user, ids, ...key.args).map(callOf);
   }
 
@@ -815,7 +816,7 @@ export class CallRows {
     const ids = JSON.stringify(turns);
     const key = traceSelection(this.db, user, ids, partition);
     return this.db
-      .query<Omit<SentRow, "from"> & { chosen: SentItem["from"] }, string[]>(`SELECT run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen FROM agent_sent WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, ord`)
+      .query<Omit<SentRow, "from"> & { chosen: SentItem["from"] }, string[]>(`SELECT run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen FROM agent_sent INDEXED BY agent_sent_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, ord`)
       .all(user, ids, ...key.args)
       .map(({ chosen, ...row }) => ({ ...row, from: chosen }));
   }

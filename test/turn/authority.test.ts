@@ -624,6 +624,7 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
   expect(rows(repaired.app)).toHaveLength(2);
   expect(callsKept(repaired.app)).toHaveLength(2);
   const { calls: usage, ledger: kept } = repaired.turns;
+  const queries = spyOn(repaired.app.db, "query");
   expect(() => usage.ofTurns(OWNER, [turn])).toThrow("ambiguous");
   expect(() => usage.sentOfTurns(OWNER, [turn])).toThrow("ambiguous");
   await expect(kept.read(OWNER, scope.chat, turn)).rejects.toThrow("ambiguous");
@@ -645,6 +646,16 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
   expect(() => kept.pieceOf(OWNER, turn, earlier.pieces[0]!.id)).toThrow("ambiguous");
   expect(kept.pieceOf(OWNER, turn, earlier.pieces[0]!.id, two)).toBeNull();
   expect(kept.pieceOf(OWNER, turn, later.pieces[0]!.id, two)).toMatchObject({ run, agent: agent.id });
+  const statements = new Set(queries.mock.calls.map(([sql]) => sql).filter(sql =>
+    sql.includes("AND trace_scope = ?") && sql.includes("turn IN (SELECT value FROM json_each(?))")));
+  queries.mockRestore();
+  // A time-ordered index on user alone would walk all the user's history.
+  const plans = [...statements].flatMap(sql => repaired.app.db.query<{ detail: string }, null[]>("EXPLAIN QUERY PLAN " + sql)
+    .all(...Array.from(sql.matchAll(/\?/g), () => null)).map(row => row.detail));
+  for (const table of ["call", "agent_sent", "turn_ledger_piece", "turn_ledger_call", "turn_ledger_speech"]) {
+    expect(plans).toContain(`SEARCH ${table} USING INDEX ${table}_turn (user=? AND turn=?)`);
+  }
+  expect(plans).toContain("SEARCH turn_ledger_piece USING INDEX turn_ledger_piece_id (user=? AND turn=? AND id=?)");
   expect(await usage.prune(OWNER, Number.MAX_SAFE_INTEGER, two)).toBe(2);
   expect(usage.keptOfTurn(OWNER, turn, one)).toBe(1);
   expect(usage.keptOfTurn(OWNER, turn, two)).toBe(0);

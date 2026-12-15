@@ -1,12 +1,14 @@
 // §5.3. Mount the same lane as the authority fixture without opening a listener.
 import { expect, spyOn, test } from "bun:test";
-import type { StockTraceRecord, TrustedRunScope } from "rp-harness/contract";
+import type { StockTraceRecord, StreamPiece, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel } from "rp-harness/testing/rig";
 import { isRecord } from "../../src/shared/json";
 import { boardLifecycle } from "../../src/turn/board/active";
 import type { App } from "../../src/app";
 import { compose } from "../../src/app/compose";
 import { bindAuthority, type Admission, type AuthorityMount } from "../../src/turn/authority";
+import { TRACE_STEP } from "../../src/turn/trace-tables";
+import { traceScope } from "../../src/turn/trace-projection";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { digest, same } from "../../src/turn/evidence/scope";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
@@ -33,6 +35,8 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
     enrolled?: { run: string; scope: TrustedRunScope } } =
     { barred: true, generation: epoch, writer: "first", revoked: false };
   const roots = new Map([[session, chat], ["fleet", chat], ["crew", chat], ["catalog", undefined], ["solo", undefined]]);
+  let currentFacts: () => Admission | undefined;
+  let lookup: string | undefined;
   const input: AuthorityMount = {
     limits: () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30, documentBytes: 262144,
       pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
@@ -73,18 +77,22 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
         visible: () => false, external: () => "unknown", delivery: () => !state.revoked, release() {},
       };
     },
-    work: current => ({
-      async authorize() { return { allowed: false, reason: "forbidden" }; },
-      async resolveRecipient() { return { resolved: false, reason: "unknown" }; },
-      checkBasis: (scope, basis) => current()!.evidence.validate(scope, basis),
-      record: (scope, event) => current()!.evidence.publish(scope, event),
-    }),
+    work(current) {
+      currentFacts = () => current()?.facts;
+      return {
+        async authorize() { return { allowed: false, reason: "forbidden" }; },
+        async resolveRecipient() { return { resolved: false, reason: "unknown" }; },
+        checkBasis: (scope, basis) => current()!.evidence.validate(scope, basis),
+        record: (scope, event) => current()!.evidence.publish(scope, event),
+      };
+    },
     async hold(locator) {
       const admitted = state.admitted;
       if (!admitted || locator.kind !== "producer") return;
       return {
         current: () => state.revoked ? undefined : admitted,
-        visible: (_, scope, reader, ref) => reader === scope.principal && scope.user === OWNER && ref.space === scope.path.space,
+        visible: (_, scope, reader, ref) => scope.user === OWNER && reader === admitted.recipient
+          && same(scope, admitted.scope) && same(ref, admitted.scope.grant),
         external: (_, ref) => same(ref, admitted.scope.grant) ? "current" : "unknown", destination: () => undefined, attest: () => false, observed: () => false,
         intake() { throw Error("unexpected"); }, release() {},
       };
@@ -93,9 +101,14 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
   const areas = composition.areas.map(area => !enabled || area.name !== "turn" ? area : { ...area, async mount(at: App) {
     await at.writes.run(db => {
       if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
+      if (!db.query("SELECT 1 FROM sqlite_master WHERE name='trace_projection'").get()) db.exec(TRACE_STEP.sql);
     });
     bindAuthority(at, input);
-    await area.mount!(at);
+    const queries = spyOn(at.db, "query");
+    try {
+      await area.mount!(at);
+      lookup = queries.mock.calls.find(([sql]) => sql.includes("FROM trace_projection"))?.[0];
+    } finally { queries.mockRestore(); }
   } });
   try {
     const app = await bed.open({ areas, config: { lumiverse: { url: null, user: OWNER },
@@ -157,7 +170,7 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
       }, signal, () => placed.set(session, null));
       return { posted };
     }
-    return { app, bed, turns, state, auth, read, produce, model, hold, post, close: () => bed.remove() };
+    return { app, bed, turns, state, auth, read, produce, model, hold, post, lookup, facts: () => currentFacts(), close: () => bed.remove() };
   } catch (error) {
     await bed.remove();
     throw error;
@@ -367,6 +380,20 @@ async function history(m: Awaited<ReturnType<typeof fixture>>, run: string) {
 
 test("an enrolled talk is visible to a separate page while held and persists across reopen", async () => {
   const m = await fixture(true);
+  const port = m.turns.env.trace;
+  const record = port.record!;
+  const stream = port.stream!;
+  const feed: (StockTraceRecord | StreamPiece)[] = [];
+  const observed: { facts?: Admission } = {};
+  port.record = item => {
+    observed.facts ??= m.facts();
+    feed.push(structuredClone(item));
+    record(item);
+  };
+  port.stream = piece => {
+    feed.push(structuredClone(piece));
+    stream(piece);
+  };
   try {
     const { posted } = await m.post();
     const signal = new AbortController().signal;
@@ -374,6 +401,9 @@ test("an enrolled talk is visible to a separate page while held and persists acr
     try {
       await Promise.race([m.model.received(1), posted.then(() => { throw Error("premature"); })]);
       const { run, scope } = m.state.enrolled!;
+      const hint = m.turns.trace[boardLifecycle]!.snapshot(scope);
+      expect(hint.get(scope, run)).toMatchObject({ run, generation, what: "talk" });
+      expect(m.app.db.query("SELECT through FROM trace_projection WHERE user = ? AND run = ?").get(OWNER, run)).toBeNull();
       const active = await m.read("chat");
       expect(active).toMatchObject({ runs: [{ generation, run, source: "live", state: "active", what: "talk" }] });
       if (!isRecord(active)) throw Error("missing");
@@ -431,14 +461,72 @@ test("an enrolled talk is visible to a separate page while held and persists acr
     expect(await m.read("chat")).toMatchObject({ runs: [], rows: [], gaps: [{ reason: "unknown" }] });
     const saved = await history(m, run);
     expect(m.model.requests).toHaveLength(1);
+    const { facts } = observed;
+    const terminal = feed.at(-1);
+    if (!facts?.producer || !terminal || !("event" in terminal)) throw Error("missing producer");
+    expect(terminal.event.kind).toBe("run_ended");
+    expect(feed.filter(item => !("event" in item))).toHaveLength(2);
+    const partition = traceScope(facts, terminal);
+    if (!m.lookup) throw Error("missing lookup");
+    const plan = m.app.db.query<{ detail: string }, string[]>("EXPLAIN QUERY PLAN " + m.lookup).all(OWNER, partition, run);
+    expect(plan).toHaveLength(1);
+    expect(plan[0]!.detail).toMatch(/SEARCH trace_projection USING INDEX .*\(user=\? AND trace_scope=\? AND run=\?\)/);
+    const rows = (app: App) => app.db.query(`SELECT p.through, c.n FROM trace_projection p JOIN call c
+      ON p.user = c.user AND p.trace_scope = c.trace_scope AND p.run = c.run
+      WHERE p.user = ? AND p.trace_scope = ? AND p.run = ?`).all(OWNER, partition, run);
+    expect(rows(m.app)).toEqual([{ through: terminal.seq, n: 1 }]);
     await m.app.close();
+
+    // Use the original authenticated enrollment on a fresh in-memory index.
+    // The first replayed start must already be invisible, even before the end.
+    const sameGeneration = await fixture(true, m.bed);
+    const { turns } = sameGeneration;
+    const calls = spyOn(turns.calls, "record");
+    const ledger = spyOn(turns.ledger, "record");
+    sameGeneration.state.admitted = facts;
+    try {
+      const authority = turns.authority!;
+      await authority.produce(facts.producer, signal, async scope => {
+        const index = turns.trace[boardLifecycle]!;
+        const before = index.snapshot(scope);
+        for (const item of feed) {
+          const { path, run, generation, attempt } = item;
+          const target = { path, run, generation, attempt, scope: item.scope };
+          if ("event" in item) {
+            expect(authority.trace({ ...target, agent: item.agent?.id, kind: item.event.kind })).toBeTrue();
+            turns.env.trace.record!(item);
+          } else {
+            expect(authority.trace({ ...target, agent: item.agent })).toBeTrue();
+            turns.env.trace.stream!(item);
+          }
+          expect(before.current()).toBeTrue();
+          expect(index.snapshot(scope).next()).toEqual({ reason: "unknown" });
+        }
+        await turns.env.trace.flush();
+      });
+      expect(await history(sameGeneration, run)).toEqual(saved);
+      expect(await sameGeneration.read("chat")).toMatchObject({ runs: [], rows: [], gaps: [{ reason: "unknown" }] });
+      expect(calls.mock.calls).toHaveLength(0);
+      expect(ledger.mock.calls).toHaveLength(0);
+      expect(rows(sameGeneration.app)).toEqual([{ through: terminal.seq, n: 1 }]);
+      expect(sameGeneration.model.requests).toHaveLength(0);
+    } finally {
+      calls.mockRestore();
+      ledger.mockRestore();
+      await sameGeneration.app.close();
+    }
+
     const reopened = await fixture(true, m.bed, "next");
     expect(await reopened.read("chat")).toMatchObject({ runs: [], rows: [], gaps: [{ reason: "unknown" }] });
     expect(await history(reopened, run)).toEqual(saved);
     expect(await reopened.read("run", undefined, reopened.auth, run, { chat, session, generation: "next" }))
       .toMatchObject({ runs: [], rows: [], watermarks: [], gaps: [{ reason: "unknown" }] });
     expect(reopened.model.requests).toHaveLength(0);
-  } finally { await m.close(); }
+  } finally {
+    port.record = record;
+    port.stream = stream;
+    await m.close();
+  }
 });
 
 test("a lost live offset hides the enrolled label while the committed stream remains recoverable", async () => {
@@ -483,6 +571,7 @@ test("a lost live offset hides the enrolled label while the committed stream rem
       }
     }
     await history(m, m.state.enrolled!.run);
+    expect(m.app.db.query("SELECT through FROM trace_projection WHERE user = ?").get(OWNER)).toBeNull();
   } finally {
     port.stream = stream;
     await m.close();
