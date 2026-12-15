@@ -13,8 +13,10 @@ import type {
   AcceptedPart, Basis, Check, ContractFences, Delivery, EffectIntent, Fence, FenceDecision, JsonValue, Receipt, Ref, ReleaseCut, TrustedScope, WorkEvent,
 } from "rp-harness/contract";
 import { compose } from "../../src/app/compose";
+import { lineLog, openApp } from "../../src/app";
 import { makeBed, writeConfig } from "../app/helpers";
-import type { PhysicalWriter } from "../../src/turn/retention-issuer";
+import { physicalOwner, type FileEnrollment } from "../../src/turn/retention-physical";
+import { takeFolderLock } from "../../src/app/data-folder";
 import type { RetentionConnect, RetentionControl } from "../../src/turn/retention-install";
 import { Auth } from "../../src/app/auth";
 import { makeBackup, type StoreCopier } from "../../src/app/backup";
@@ -860,41 +862,64 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
   const config = { lumiverse: { url: null, user: USER } };
   const account = { user: USER, host: "rpe", principal: "owner", generation: "boot", grant: ref("owner") };
   const locations = new Map<string, string>();
+  const placements = new Map<string, FileEnrollment["placement"]>();
   const aliases = Array.from({ length: 105 }, (_, i) => "alias-" + String(i).padStart(3, "0"));
   const fixtures = open(":memory:");
-  const owners = new Map<string, PhysicalWriter>();
+  const owners = new Map<string, FileEnrollment>();
   const walked: string[] = [];
-  let revision = "first", mode = "", closed = 0, pages = 0;
+  const stamps = new Set<string>();
+  let revision = "first", mode = "", closed = 0, pages = 0, watching = 0;
   let installed: RetentionControl | undefined;
   async function enroll(file: string, store: string, chat: string | undefined, session: string) {
     const fileId = await identity(file);
-    const held = { user: USER, session, chat, store, generation: "boot", writer: "held-" + store, attempt: "exact" };
     owners.set(store, {
-      writer: {
-        current: () => mode === "lost" ? undefined : { ...held },
-        check: () => "unknown", interrupted: () => false,
-      },
-      file: fileId, catalog: false, history: ["prior"],
+      scope: structuredClone(account), chat, session, store, earlier: store === "earliest", attempt: "exact",
+      file: fileId, origin: { kind: "talk", opened: 1 }, placement: chat ? placements.get(chat)! : null, history: ["prior"],
+      get members() { return store === "c" ? aliases.length + 1 : store === "alone" ? 2 : 1; },
       async aliases(after, rows) {
         pages++;
-        if (store === "alone") return { items: [{ session: "errand", job: "traveler" }], done: true };
+        if (store === "alone") return { items: [{ session: "errand", origin: { kind: "job", job: "traveler", started: 1 } }], done: true };
         const wanted = store === "c" ? aliases.filter(id => !after || id > after) : [];
-        return { items: wanted.slice(0, rows).map(session => ({ session })), done: wanted.length <= rows };
-      },
-      async pending(generation) {
-        walked.push(store + "/" + generation);
-        if (mode === "partial") return { done: false, items: [] };
-        if (mode === "pending") return { done: true, items: [{ op: "held", index: 0 }] };
-        return { done: true, items: [] };
+        return { items: wanted.slice(0, rows).map(session => ({ session, origin: session === "scene"
+          ? { kind: "session", scene: "start", openedBy: "turn" } : { kind: "talk", opened: 1 } })), done: wanted.length <= rows };
       },
     });
   }
-  const connect: RetentionConnect = async () => ({
-    owner: {
-      current: () => ({ scope: account, revision, stores: owners.size + Number(mode === "missing") }),
-      resolve: async location => owners.get(location.chat === undefined ? location.session : location.session ?? location.chat),
+  const connect: RetentionConnect = async (app, signal) => ({
+    owner: await physicalOwner(app, auth => auth === app.auth ? account : undefined, {
+      current: () => ({ scope: account, stamp: revision, stores: owners.size + Number(mode === "missing") }),
+      enrolled: file => [...owners.values()].find(o => file.dev === o.file.dev && file.ino === o.file.ino),
+      original: () => undefined,
+      async observe(hold) {
+        const first = hold.current();
+        if (!first?.barred) throw Error("unavailable");
+        expect(first.attempt).toBe("exact");
+        expect(hold.original("unknown", 0)).toBeUndefined();
+        stamps.add(first.writer);
+        watching++;
+        let live = true;
+        return {
+          writer: {
+            current() {
+              const row = hold.current();
+              if (!live || mode === "lost" || !row) return;
+              const { session, chat, store, writer, attempt } = row;
+              return { user: row.scope.user, generation: row.scope.generation, session, chat, store, writer, attempt };
+            },
+            check: () => "unknown", interrupted: () => false,
+          },
+          async pending(generation, after) {
+            if (!hold.current()?.barred || !live) throw Error("unavailable");
+            walked.push(first.store + "/" + generation);
+            if (mode === "partial") return { done: false, items: [] };
+            if (mode === "pending" && !after) return { done: false, items: [{ op: "held", index: 0 }] };
+            return { done: true, items: [] };
+          },
+          close() { expect(live).toBeTrue(); live = false; watching--; },
+        };
+      },
       async close() { closed++; },
-    },
+    }, signal),
     authority: {
       limits: () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30,
         documentBytes: 262144, pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
@@ -912,19 +937,23 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
   const local = { resumeOnStart: false, fetch: async () => { throw Error("offline"); } } as const;
   const start = async () => {
     const composition = compose({ ...local, retention: connect });
-    const app = await bed.open({ areas: composition.areas, config });
+    const base = bed.config(config);
+    const app = await openApp({ areas: composition.areas, config: { ...base, workers: { ...base.workers, readSources: 4 } },
+      paths: bed.paths, version: "1.0.0", now: () => bed.clock.now, log: lineLog(() => {}, () => bed.clock.now) });
     return { app, turns: composition.turns()! };
   };
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
   try {
     const seed = compose(local);
     const initial = await bed.open({ areas: seed.areas, config });
     const turns = seed.turns()!;
     try {
-      for (const chat of ["c", "d"]) {
+      for (const chat of ["c", "d", "e", "f"]) {
         const folders = await turns.chats.place(USER, chat, { character: null, chat: { name: chat } });
         locations.set(chat, join(bed.paths.files, "chats", folders.character, folders.chat));
         await initial.writes.run(db => {
-          turns.store.user(USER).createChat({ id: chat });
+          const row = turns.store.user(USER).createChat({ id: chat });
+          placements.set(chat, { character: folders.character, folder: folders.chat, created: row.created, seed: row.seed });
           db.run("INSERT INTO talk VALUES(?,?,?,1)", [USER, "thread-" + chat, chat]);
         });
         await turns.harness.sessions.opensWith({ user: USER, chat, session: "thread-" + chat }, chat);
@@ -940,6 +969,7 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
     await enroll(join(locations.get("c")!, "sessions", "earliest", "rph.sqlite"), "earliest", "c", "earliest");
     for (mode of ["missing", "partial", "pending"]) await expect(start()).rejects.toThrow();
     expect(closed).toBe(3);
+    expect(watching).toBe(0);
     mode = "";
     pages = walked.length = 0;
     const { app, turns: active } = await start();
@@ -948,8 +978,9 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
       const control = installed;
       expect(active.authority.current()).toEqual(account);
       expect(await app.builds.recoveryWork()).toBe("idle");
-      expect(pages).toBe(4);
-      expect(walked.sort()).toEqual(["c/boot", "c/prior", "d/boot", "d/prior", "earliest/boot", "earliest/prior"]);
+      expect(pages).toBe(4 + Math.ceil(aliases.length / 4));
+      expect(watching).toBe(5);
+      expect(walked.sort()).toEqual([...owners.keys()].flatMap(store => [store + "/boot", store + "/prior"]).sort());
       const token = await app.auth.mintSession("web shell");
       const auth = app.auth.answer("page", token.token, "tcp")!;
       const read = (session: string, chat: string | null) => active.authority!.read(auth,
@@ -975,20 +1006,37 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
         expect(app.builds.barred).toBeTrue();
         await expect(read("thread-c", "c")).rejects.toThrow();
         await expect(backups.plan()).rejects.toThrow();
+        const folders = await active.chats.place(USER, "g", { character: null, chat: { name: "g" } });
+        const added = join(bed.paths.files, "chats", folders.character, folders.chat, "rph.sqlite");
         const path = join(bed.paths.files, "jobs", "sessions", "alone");
         await mkdir(path, { recursive: true });
         const file = join(path, "rph.sqlite");
         expect((await active.harness.sessions.copyStore({ user: USER, chat: "d" }, file)).copied).toBe(true);
+        expect((await active.harness.sessions.copyStore({ user: USER, chat: "f" }, added)).copied).toBe(true);
         await app.writes.run(db => {
+          const row = active.store.user(USER).createChat({ id: "g" });
+          placements.set("g", { character: folders.character, folder: folders.chat, created: row.created, seed: row.seed });
+          db.run("INSERT INTO talk VALUES(?,'thread-g','g',1)", [USER]);
           db.run("INSERT INTO talk VALUES(?,'alone',NULL,1)", [USER]);
           db.run("INSERT INTO talk VALUES(?,'newer','c',1)", [USER]);
-          db.run("INSERT INTO job(user,id,chat,state,value) VALUES(?,'traveler','','done',?)",
-            [USER, JSON.stringify({ id: "traveler", scope: { user: USER, session: "errand" } })]);
+          db.run("INSERT INTO session(user,id,chat,scene,opened_by) VALUES(?,'scene','c','start','turn')", [USER]);
+          db.run("INSERT INTO job(user,id,chat,started,state,value) VALUES(?,'traveler','',1,'done',?)",
+            [USER, JSON.stringify({ id: "traveler", started: 1, scope: { user: USER, session: "errand" } })]);
         });
-        aliases.push("newer");
+        aliases.push("newer", "scene");
         await enroll(file, "alone", undefined, "alone");
+        await enroll(added, "g", "g", "thread-g");
         revision = "second";
       });
+      expect(watching).toBe(7);
+      expect(await read("thread-g", "g")).toBe("thread-g");
+      await app.writes.run(db => db.run(`INSERT INTO job(user,id,chat,started,state,value) VALUES(?,'traveler','',1,'done',?)
+        ON CONFLICT(user,id) DO UPDATE SET value=excluded.value`,
+        [USER, JSON.stringify({ id: "traveler", started: 1, scope: { user: USER, session: "errand" }, transcript: [] })]));
+      await expect(app.writes.run(db => {
+        db.run("DELETE FROM talk WHERE user=? AND id='newer'", [USER]);
+        throw Error("rollback");
+      })).rejects.toThrow("rollback");
       expect(await read("newer", "c")).toBe("newer");
       expect(await read("alone", null)).toBe("alone");
       expect((await backups.plan()).skipped).toEqual([]);
@@ -1002,7 +1050,7 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
       copies.mockRestore();
       historical.mockRestore();
       const archive = await new Bun.Archive(await readFile(saved.path)).files();
-      expect([...archive.keys()].filter(k => k.endsWith("/rph.sqlite"))).toHaveLength(4);
+      expect([...archive.keys()].filter(k => k.endsWith("/rph.sqlite"))).toHaveLength(7);
       const file = join(bed.root, "restored");
       await Bun.write(file, archive.get("rpe.db")!);
       const snapshot = new Database(file, { readonly: true });
@@ -1029,6 +1077,7 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
       })).rejects.toThrow();
       expect(crossing.app.builds.barred).toBeFalse();
       expect(crossing.turns.authority!.current()).toBeUndefined();
+      expect(watching).toBe(0);
     } finally { await crossing.app.close(); }
     const reopened = await start();
     try {
@@ -1039,7 +1088,44 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
       expect(await reopened.app.builds.recoveryWork()).toBe("unknown");
     } finally { await reopened.app.close(); }
     expect(closed).toBe(6);
-  } finally { await fixtures.close(); await bed.remove(); }
+    expect(stamps.size).toBe(6);
+    expect(watching).toBe(0);
+    mode = "";
+    const old = owners.get("d")!;
+    owners.set("d", { ...old, history: [] });
+    await expect(start()).rejects.toThrow();
+    owners.set("d", old);
+    const moved = await start();
+    try {
+      moved.app.config.lumiverse.user = "another";
+      expect(moved.turns.authority!.current()).toBeUndefined();
+      await expect(admitBackup(moved.app)).rejects.toThrow();
+      moved.app.config.lumiverse.user = USER;
+      expect(moved.turns.authority!.current()).toBeUndefined();
+      await expect(moved.app.hooks.assistant.backups!().plan()).rejects.toThrow();
+    } finally { await moved.app.close(); }
+    const cold = await start();
+    try {
+      const { app, turns } = cold;
+      const token = await app.auth.mintSession("web shell");
+      const auth = app.auth.answer("page", token.token, "tcp")!;
+      const disclose = () => turns.authority!.read(auth, { kind: "talk", operation: "talk-page", id: "alone",
+        chat: null, session: "alone", depth: "summary" }, new AbortController().signal, async s => s.session);
+      expect(await disclose()).toBe("alone");
+      const hold = { id: "drift", until: app.now() + app.config.service.drainWaitMs };
+      expect(await app.builds.recoveryWork(hold)).toBe("idle");
+      await app.writes.run(db => db.run("UPDATE talk SET opened=opened+1 WHERE user=? AND id='thread-g'", [USER]));
+      expect(app.builds.held(hold.id)).toBeFalse();
+      app.builds.release(hold.id);
+      await expect(disclose()).rejects.toThrow();
+      expect(await app.builds.recoveryWork()).toBe("unknown");
+    } finally { await cold.app.close(); }
+    expect(watching).toBe(0);
+    await expect(start()).rejects.toThrow();
+    lock.release();
+    await expect(start()).rejects.toThrow();
+    expect(closed).toBe(11);
+  } finally { lock.release(); await fixtures.close(); await bed.remove(); }
 });
 
 // Match the opposite participant at the public boundary. Its private artifact

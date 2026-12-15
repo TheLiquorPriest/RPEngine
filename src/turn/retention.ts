@@ -36,14 +36,27 @@ export interface RetentionIssuer {
     AsyncIterable<RetentionRoot>;
   pending(root: RetentionRoot, scan: number, signal: AbortSignal):
     AsyncIterable<{ keys: readonly Recovery[]; done: boolean }>;
+  opened?(): void;
+  refresh?(): void;
+  refreshed?(): void;
   close(): Promise<void>;
 }
 
-const mounts = new WeakMap<Database, { admit(): Promise<BackupAdmission>; owner(path: string): CopyOwner | undefined }>();
+const mounts = new WeakMap<Database, {
+  admit(): Promise<BackupAdmission>;
+  owner(path: string): CopyOwner | undefined;
+  opening(): boolean;
+}>();
 const starting = new WeakSet<Database>();
 const key = (chat: string | undefined, session: string) => JSON.stringify([chat ?? null, session]);
 const valid = (id: string) => typeof id === "string" && !!id.trim() && id.isWellFormed() && !id.includes("\0");
 const complete = (ok: unknown) => requireEvidence(ok, "unavailable");
+
+// Only the installed issuer's synchronous opened hook may finish physical
+// startup. Observing a return gate or an unbarred database is insufficient.
+export function openingRetention(db: Database) {
+  return mounts.get(db)?.opening() === true;
+}
 
 export async function admitBackup(app: Installation) {
   const mount = mounts.get(app.db);
@@ -85,7 +98,11 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     complete(scope.host === "rpe" && [user, generation, scope.principal, grant.space, grant.kind, grant.id, grant.rev, grant.digest].every(valid));
     let opened = false, scanned = false, walking = false, refreshing = false, failed = false;
     function live() {
-      if (failed || stopped.aborted || user !== app.config.lumiverse.user || user !== app.auth.owner) return false;
+      if (failed || stopped.aborted) return false;
+      if (user !== app.config.lumiverse.user || user !== app.auth.owner) {
+        failed = true;
+        return false;
+      }
       const now = issuer.current();
       return now?.state === "ready" && now.revision === revision && same(now.scope, scope);
     }
@@ -280,6 +297,8 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         placing = refreshing = true;
         await place();
         await writes.settled();
+        complete(builds.barred && !stopped.aborted);
+        issuer.refresh?.();
         const next = issuer.current();
         requireEvidence(next && next.revision !== revision && valid(next.revision) && same(next.scope, scope), "unresolved");
         revision = next.revision;
@@ -297,11 +316,15 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           }
         }
         for await (const batch of walk(changed, rows, stopped)) complete(batch.length === 0);
+        issuer.refreshed?.();
         view = changed;
         refreshing = false;
         complete(live() && builds.held(hold.id) && !db.inTransaction && !writes.waiting);
       } catch (error) {
-        if (placing || !live()) failed = true;
+        if (placing || !live()) {
+          failed = true;
+          await close();
+        }
         throw error;
       } finally {
         refreshing = false;
@@ -399,7 +422,11 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         throw error;
       }
     }
-    mounts.set(db, { admit, owner: path => !admitted ? undefined : admitted.valid() ? view.owners.get(path) ?? null : null });
+    let opening: "open" | "return" | undefined;
+    mounts.set(db, {
+      admit, owner: path => !admitted ? undefined : admitted.valid() ? view.owners.get(path) ?? null : null,
+      opening: () => opening !== undefined && !stopped.aborted && builds.inventoryStartup === opening,
+    });
     return {
       inventory, pending, provenance, close, refresh,
       store: (owner: Owner) => lookup(owner)?.root.store,
@@ -409,9 +436,15 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         if (session && lookup({ user: account, chat, session })) return session;
       },
       open() {
-        complete(scanned && !opened && !builds.barred);
+        complete(scanned && !opened && !opening);
         complete(live() && inventory(user).state === "ready");
-        opened = true;
+        const gate = builds.inventoryStartup;
+        requireEvidence(gate === "open" || gate === "return" && builds.confirmReturningInventory(), "unavailable");
+        opening = gate;
+        try {
+          issuer.opened?.();
+          opened = true;
+        } finally { opening = undefined; }
       },
     };
   } catch (error) {
