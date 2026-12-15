@@ -174,7 +174,7 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
       {rows.length === 0 ? null : (
         <ul class="rpe-plain lre-stack" data-changes>
           {rows.map((row) => (
-            <ChangeLine key={row.change} row={row} said={thread.undone[row.change] ?? (row.undone ? UNDONE_ALREADY : undefined)} busy={thread.busy === row.change} onUndo={() => props.onUndo(row.change)} />
+            <ChangeLine key={row.change} row={row} said={thread.undone[row.change] ?? (row.undone ? UNDONE_ALREADY : undefined)} busy={thread.busy.includes(row.change)} onUndo={() => props.onUndo(row.change)} />
           ))}
         </ul>
       )}
@@ -420,7 +420,7 @@ function Composer(props: AssistantViewProps & { working: boolean; label: string 
           {/* New words came below while he reads further up: the way down sits by Send, over none of the rows he reads. */}
           {props.behind && !props.drafting ? <IconButton icon="chevron-down" label="Jump to the latest" variant="secondary" onClick={props.onLatest} /> : null}
           {props.working ? (
-            <Button variant="danger" busy={shown.thread?.busy === "stop"} onClick={props.onStop}>
+            <Button variant="danger" busy={shown.thread?.busy.includes("stop")} onClick={props.onStop}>
               Stop
             </Button>
           ) : null}
@@ -490,7 +490,7 @@ function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
       {work.asks.length === 0 || work.ended || work.run !== thread.talk.run || thread.workProblem !== null ? null : (
         <ul class="rpe-plain lre-stack" data-talk-asks-waiting>
           {work.asks.map((ask) => (
-            <AskLine key={ask.question ?? `${ask.agent}:${ask.callId}:${ask.since}`} ask={ask} now={now} busy={thread.busy === ask.approval} onAnswer={(go) => { if (ask.approval !== null) props.onAnswer(ask.approval, go); }} />
+            <AskLine key={ask.question ?? `${ask.agent}:${ask.callId}:${ask.since}`} ask={ask} now={now} busy={ask.approval !== null && thread.busy.includes(`approval:${ask.approval}`)} onAnswer={(go) => { if (ask.approval !== null) props.onAnswer(ask.approval, go); }} />
           ))}
         </ul>
       )}
@@ -532,7 +532,7 @@ export function AssistantView(props: AssistantViewProps) {
             {...(shown.thread === null ? {} : { subtitle: `${shown.thread.talk.chat === null ? "Of no chat" : "Of this chat"} · opened ${when(shown.thread.talk.opened)}${shown.thread.talk.state === "closed" ? " · closed" : ""}` })}
             onBack={() => props.onOpen(null)}
             backLabel="the threads"
-            actions={shown.thread !== null && shown.thread.talk.state === "open" ? <ThreadMenu close={{ busy: shown.thread.busy === "close", onClose: props.onClose }} /> : undefined}
+            actions={shown.thread !== null && shown.thread.talk.state === "open" ? <ThreadMenu close={{ busy: shown.thread.busy.includes("close"), onClose: props.onClose }} /> : undefined}
           />
         </div>
       ) : (
