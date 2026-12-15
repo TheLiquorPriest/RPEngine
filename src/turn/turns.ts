@@ -1692,6 +1692,14 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     this.#partCounts.set(key, (this.#partCounts.get(key) ?? 0) + 1);
   }
 
+  // The owner writer has already stopped the pinned Harness work. Never
+  // invoke the positional Harness stop a second time for the same tag.
+  async stopAdapter(user: string, turn: string, traceRun: string) {
+    const run = this.#d.runs.running(user, turn);
+    if (!run || run.traceRun !== traceRun || run.finished !== null || run.generation === null) return false;
+    return this.#d.stopGeneration(run.generation);
+  }
+
   /**
    * Stops a turn's run where it stands (plan §10.10 "Stop"); false when it is not going on. While its
    * reply is not out, Lumiverse is told first: its generation ends as stopped, keeping what it had, and
