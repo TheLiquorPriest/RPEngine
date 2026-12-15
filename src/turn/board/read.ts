@@ -40,6 +40,24 @@ function belongs(scope: RunScope, actual: RunScope) {
   return scope.user === actual.user && scope.chat === actual.chat && scope.turn === actual.turn && scope.session === actual.session;
 }
 
+// Stock returns either material or a run of missing units. A continuation
+// starts exactly at the end of that segment and keeps the original upper bound.
+function covered(range: ReadRange, end: number): boolean {
+  const { from, to, text, total, missing, next, cursor } = range;
+  if (!Number.isSafeInteger(to) || !range.revision || !Array.isArray(missing)
+    || total !== undefined && (!Number.isSafeInteger(total) || total < to)) return false;
+  const stop = Math.min(end, total ?? end);
+  if (next === undefined ? cursor !== undefined || to !== stop : !cursor || next !== to || to <= from || to >= stop) return false;
+  if (text !== undefined) return typeof text === "string" && !missing.length && text.length === to - from
+    && !/[\uD800-\uDFFF]/u.test(text);
+  let at = from;
+  for (const gap of missing) {
+    if (!gap || gap.from !== at || !Number.isSafeInteger(gap.to) || gap.to <= at || gap.to > to) return false;
+    at = gap.to;
+  }
+  return at === to;
+}
+
 // Enumerate the public fields. A private source, receipt or grant cannot ride
 // along on a summary or the scope of a live projection.
 export function summary(key: BoardKey, row: TraceSummary, chars: number): BoardRow {
@@ -62,10 +80,10 @@ export class BoardReader {
     requireEvidence(this.pin.current(), "stale");
   }
 
-  read<T>(candidate: Candidate, access: Pick<ReadTarget, "depth" | "field" | "operation" | "parts">, call: (scope: TrustedRunScope) => Promise<T>) {
+  async read<T>(candidate: Candidate, access: Pick<ReadTarget, "depth" | "field" | "operation" | "parts">, call: (scope: TrustedRunScope) => Promise<T>) {
     this.check();
     const { run, generation, scope } = candidate;
-    return this.binding.authority.read(this.auth, {
+    const result = await this.binding.authority.read(this.auth, {
       ...access, rev: generation, kind: "run", id: run, run, generation, session: scope.session, turn: scope.turn, chat: scope.chat ?? null,
     }, this.signal, async trusted => {
       this.check();
@@ -75,17 +93,20 @@ export class BoardReader {
       this.check();
       return result;
     });
+    this.check();
+    return result;
   }
 
   async heads(scope: TrustedRunScope, run: string, cursor?: string) {
     const { watches } = this.sources;
     if (!watches.runHeads) throw new EvidenceError("unavailable");
+    this.check();
     const page = await watches.runHeads(scope, run, {
-      limit: 1, scan: 1, bytes: this.binding.limits.boardReadBytes, signal: this.signal, cursor,
+      limit: 1, scan: 1, bytes: Math.floor(this.binding.limits.boardReadBytes / 2), signal: this.signal, cursor,
     });
     this.check();
     requireEvidence(same(page.scope, scope.path) && page.epoch === scope.path.epoch && page.generation === scope.generation
-      && page.items.length <= 1 && page.items.every(h => h.run === run && !!h.generation), "stale");
+      && page.items.length + page.gaps.length <= 1 && page.items.every(h => h.run === run && !!h.generation), "stale");
     return page;
   }
 
@@ -97,12 +118,17 @@ export class BoardReader {
     this.check();
     requireEvidence(page.run === target.run && page.generation === target.generation && same(page.scope, target.scope.path)
       && page.epoch === target.scope.path.epoch && page.items.length <= (request.limit ?? 0), "stale");
+    // Each visited slot may also explain a preceding sequence hole.
+    if (page.gaps.length + page.items.length > 2 * (request.scan ?? 0) || (page.next?.length ?? 0) > (request.bytes ?? 0)) {
+      return { ...page, gaps: [], items: [], more: false, next: undefined, unavailable: "overloaded", through: null };
+    }
     let prior = request.after ?? 0;
     for (const row of page.items) {
       requireEvidence(row.run === target.run && row.seq > prior && row.seq <= (page.through ?? 0)
         && (request.agent === undefined || row.agent?.id === request.agent) && (!request.seqs || request.seqs.includes(row.seq)), "stale");
       prior = row.seq;
     }
+    if (page.unavailable) requireEvidence(!page.more && !page.items.length, "stale");
     if (page.more) requireEvidence(page.next && page.through !== null && page.next !== request.cursor, "stale");
     return page;
   }
@@ -123,8 +149,8 @@ export class BoardReader {
     return {
       ...key, what, path: scope.path, source: live ? "live" : legacy ? "legacy" : "history",
       rev: head?.rev ?? legacy?.revision, liveRev: live?.rev, turn: c.turn ?? key.scope.turn, kind: c.kind,
-      started: live?.started ?? info.started ?? c.started, ended: info.ended ?? c.ended,
-      state: head?.state ?? (live ? "active" : info.ended !== undefined || c.ended !== undefined ? "ended" : "unknown"),
+      started: live?.started ?? info.started, ended: info.ended,
+      state: head?.state ?? (live ? "active" : info.ended !== undefined ? "ended" : "unknown"),
       previousRun, usage, reply, progress, sessions: live?.sessions ?? info.sessions, held: live?.held,
       agents: live?.agents, holds: live?.holds, waiting: live?.waiting, asking, waits,
     };
@@ -144,8 +170,27 @@ export class BoardReader {
       && part.items.every(r => r.seq > prior.through), "stale");
     page.watermarks.push({ ...key, asOf, oldest, high, through, epoch });
     if (part.unavailable) page.gaps.push({ ...key, reason: part.unavailable });
-    for (const { from, to, reason } of part.gaps) page.gaps.push({ ...key, from, to, reason });
-    for (const row of part.items) page.rows.push(summary(key, row, traceShownChars));
+    for (const { from, to, reason } of part.gaps) {
+      // Stock uses equal endpoints for a single missing index slot. Board
+      // spans are half-open, including a damaged slot at the requested seek.
+      requireEvidence(Number.isSafeInteger(from) && Number.isSafeInteger(to) && from > 0 && to >= from, "stale");
+      page.gaps.push({ ...key, from, to: from === to ? from + 1 : to, reason });
+    }
+    const view = page.runs[0];
+    for (const row of part.items) {
+      page.rows.push(summary(key, row, traceShownChars));
+      const life = row.lifecycle;
+      if (!view || !life) continue;
+      // Only a lifecycle row bound to this generation can supply these times.
+      if (life.kind === "run_started" || life.kind === "resumed" && "run" in life) {
+        view.what = life.run;
+        view.started ??= row.at;
+        if (life.kind === "resumed") view.previousRun = life.previousRun;
+      } else if (life.kind === "run_ended") {
+        view.ended = row.at;
+        view.state = "ended";
+      }
+    }
     if (!part.more && !part.unavailable && seqs) {
       // A seek ending inside a hole has no following slot from which the
       // source can infer the gap. Only report the requested suffix.
@@ -166,7 +211,7 @@ export class BoardReader {
     requireEvidence(generation && [from, to].every(Number.isSafeInteger) && from < to);
     const { boardReadRows: scan, boardReadBytes: bytes } = this.binding.limits;
     const { watches, evidence } = this.sources;
-    const budget = { scan, bytes: Math.floor(bytes / 2), cursor, signal: this.signal };
+    const budget = { scan: "seq" in request ? scan - 1 : scan, bytes: Math.floor(bytes / 2), cursor, signal: this.signal };
     const identity = "seq" in request ? { seq: request.seq } : { agent: request.agent, call: request.call, attempt: request.attempt };
     const blank = (unavailable: BoardRange["unavailable"]): BoardRange => ({
       ...identity, run, generation, scope: this.pin.path, epoch: this.pin.path.epoch, revision: "seq" in request ? request.rev : "",
@@ -177,12 +222,14 @@ export class BoardReader {
         const { seq, rev } = request;
         requireEvidence(Number.isSafeInteger(seq));
         if (!watches.tracePage || !evidence) return blank("unavailable");
+        if (budget.scan < 1) return blank("overloaded");
         // Resolve the immutable reference under a summary lease, then acquire
         // detail authority for that exact reference and field.
         const page = await this.read(c, { depth: "summary", operation: "trace-page" }, async scope => {
           const info = await this.pin.project(scope, run, generation);
+          this.check();
           if (!info || info.legacy) return;
-          return this.traces({ scope, run, generation }, { fields: "summary", seqs: [seq], after: seq - 1, at: seq, limit: 1, scan: 1, bytes });
+          return this.traces({ scope, run, generation }, { fields: "summary", seqs: [seq], after: seq - 1, at: seq, limit: 1, scan: 1, bytes: budget.bytes });
         });
         if (!page) return blank("unavailable");
         if (page.unavailable) return blank(page.unavailable);
@@ -191,11 +238,14 @@ export class BoardReader {
         const ref = row.detail;
         if (!ref) return blank("unavailable");
         if (ref.rev !== rev || ref.space !== page.scope.space || ref.kind !== "trace" || ref.part !== undefined || ref.digest !== rev) return blank("stale");
-        if (!row.truncated?.some(entry => entry.field === field && same(entry.ref, ref))) return blank("absent");
+        const entry = row.truncated?.find(entry => entry.field === field && same(entry.ref, ref));
+        if (!entry) return blank("absent");
         return this.read(c, { depth: "detail", field, operation: "trace-detail", parts: ref }, async scope => {
           if (!same(page.scope, scope.path)) return blank("stale");
           const range = await evidence.range(scope, ref, field, { ...budget, from, to });
+          this.check();
           if (!range.unavailable && range.revision !== rev) return blank("stale");
+          if (!range.unavailable && range.total !== entry.size) return blank("unreadable");
           return checked(scope, range);
         });
       }
@@ -206,6 +256,7 @@ export class BoardReader {
         if (!info || info.legacy || !watches.streamRange) return blank("unavailable");
         this.check();
         const stream = await watches.streamRange({ scope, run, generation }, agent, call, attempt, request.field, from, to, budget);
+        this.check();
         if (stream.run !== run || stream.agent !== agent || stream.call !== call || stream.attempt !== attempt) return blank("stale");
         return checked(scope, stream);
       });
@@ -216,8 +267,9 @@ export class BoardReader {
           || range.field !== field || range.from !== from || range.to > to || range.to < from) return blank("stale");
       if (range.unavailable) return blank(range.unavailable);
       const { epoch, revision, text, total, missing, next } = range;
-      if ((next !== undefined && (!range.cursor || next <= from || next !== range.to)) ||
-          (text && (/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(text) || text.length !== range.to - from))) return blank("unreadable");
+      if (missing?.length > budget.scan || text !== undefined && text.length > bytes || (range.cursor?.length ?? 0) > bytes) return blank("oversize");
+      if (!covered(range, to)) return blank("unreadable");
+      if (range.cursor && size([c, { ...request, from: next, cursor: range.cursor }]) > bytes) return blank("oversize");
       const result = { ...identity, run, generation, scope: scope.path, epoch, revision, field, from, to: range.to,
         text, total, missing, next, cursor: range.cursor };
       return size(result) <= bytes ? result : blank("oversize");
