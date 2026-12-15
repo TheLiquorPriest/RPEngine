@@ -12,8 +12,6 @@ export interface Candidate {
   generation?: string;
   turn?: string;
   kind?: BoardRun["kind"];
-  started?: number;
-  ended?: number;
 }
 
 export type Position =
@@ -51,8 +49,6 @@ interface TurnRow {
   held: string | null;
   kind: BoardRun["kind"];
   received: number;
-  started: number | null;
-  ended: number | null;
   tie: number;
 }
 
@@ -70,13 +66,15 @@ export async function discover(db: Database, user: string, q: BoardSelection, pi
     case "single":
       return { target: exact(user, q) };
     case "active": {
+      const following: Position = { source: chat !== null && pin.turn ? "turn" : "job" };
+      if (pin.activeUnavailable) return { next: following, reason: "unavailable" };
       const entry = await pin.active(pos.after);
-      if (!entry) return { next: { source: chat !== null && pin.turn ? "turn" : "job" } };
+      if (!entry) return { next: following };
       const { view, key } = entry;
       if (!key || key === pos.after || view.scope.user !== user || (view.scope.chat ?? null) !== chat ||
           (chat === null && view.what !== "job")) throw new EvidenceError("forbidden");
       const next: Position = { source: "active", after: key };
-      if (!view.generation || !view.run || !view.scope.session) return { next, reason: "unknown" };
+      if (!view.run || !view.scope.session) return { next, reason: "unknown" };
       const { session, turn } = view.scope;
       const scope = chat === null ? { user, session } : { user, chat, session, turn };
       return { next, target: { run: view.run, scope, generation: view.generation } };
@@ -85,7 +83,7 @@ export async function discover(db: Database, user: string, q: BoardSelection, pi
       if (!pin.turn || chat === null) throw new EvidenceError("stale");
       // In an ordinary SQLite index rowid is the final tie breaker.
       const row = db.query<TurnRow, (number | string)[]>(`
-        SELECT trace_run AS run, chat, session, held, kind, received, started, ended, rowid AS tie
+        SELECT trace_run AS run, chat, session, held, kind, received, rowid AS tie
         FROM turn_run INDEXED BY turn_run_turn WHERE user = ? AND turn = ?
         ${pos.after ? "AND (received, rowid) > (?, ?)" : ""}
         ORDER BY received, rowid LIMIT 1`).get(user, pin.turn, ...pos.after ?? []);
@@ -95,7 +93,7 @@ export async function discover(db: Database, user: string, q: BoardSelection, pi
       if (!row.run || !row.session) return { next, reason: "unknown" };
       return { next, target: {
         run: row.run, scope: { user, chat, session: row.session, turn: row.held ?? pin.turn },
-        turn: pin.turn, kind: row.kind, started: row.started ?? row.received, ended: row.ended ?? undefined,
+        turn: pin.turn, kind: row.kind,
       } };
     }
     case "job": {
@@ -114,7 +112,7 @@ export async function discover(db: Database, user: string, q: BoardSelection, pi
         WHERE user = ?1 AND id = ?2`).get(user, row.id, bytes);
       if (!row.id || !job || typeof job.session !== "string" || !job.session || (chat === null && row.turn !== null)) return { reason: "unreadable" };
       return { target: {
-        run: row.id, started: row.started, scope: chat === null ? { user, session: job.session }
+        run: row.id, scope: chat === null ? { user, session: job.session }
           : { user, chat, session: job.session, turn: row.turn ?? undefined },
       } };
     }

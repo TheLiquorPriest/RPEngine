@@ -189,7 +189,8 @@ test("mounted boards seek tied runs and jobs, keeping active and historic genera
     expect(jobs.flatMap(p => p.rows.map(r => r.run))).toEqual(["solo", "solo"]);
     expect(JSON.stringify([chat, jobs])).not.toContain("hidden");
     expect(m.state.details).toBe(0);
-    expect(m.state.calls).toBe(10);
+    // A generation discovery leaves one slot for the first trace scan.
+    expect(m.state.calls).toBe(12);
   } finally { await m.close(); }
 });
 
@@ -288,5 +289,77 @@ test("pre-index logs reopen one bounded slab at a time and report missing, chang
     expect(huge.gaps[0]?.reason).toBe("oversize");
     expect(huge.more).toBeFalse();
     expect(m.state.calls).toBe(0);
+  } finally { await m.close(); }
+});
+
+test("range coverage rejects inconsistent material, malformed holes and stale or revoked reads", async () => {
+  const m = await mounted();
+  try {
+    const query = { ...exact, agent: AUTHOR.id, call: 1, attempt: 2, field: "text", from: 1, to: 5 };
+    const get = () => callRoute(m.stream, { user: USER, params, query });
+    const original = m.sources.watches.streamRange!;
+    for (const fragment of [
+      { text: "", missing: [] }, { missing: [] }, { text: "word", missing: [{ from: 1, to: 5 }] },
+      { missing: [{ from: 0, to: 5 }] }, { missing: [{ from: 1, to: 6 }] },
+      { missing: [{ from: 1, to: 3 }, { from: 2, to: 5 }] },
+      { missing: [{ from: 1, to: 2 }, { from: 3, to: 5 }] },
+      { missing: [{ from: 1, to: 1 }, { from: 1, to: 5 }] },
+      { missing: [{ from: 1, to: 4.5 }] }, { text: "word", missing: [], total: 3 },
+      { text: "wo", missing: [], to: 3 }, { text: "w\uD800rd", missing: [] },
+    ]) {
+      m.sources.watches.streamRange = async (...args) => ({ ...await original(...args), ...fragment });
+      expect((await get()).unavailable).toBe("unreadable");
+    }
+    for (const bound of ["from", "to"]) {
+      m.sources.watches.streamRange = async (...args) => {
+        const result = await original(...args);
+        Reflect.deleteProperty(result.missing[0]!, bound);
+        return result;
+      };
+      expect((await get()).unavailable).toBe("unreadable");
+    }
+    m.sources.watches.streamRange = async (...args) => {
+      const result = await original(...args);
+      m.state.current = false;
+      return result;
+    };
+    await expect(get()).rejects.toMatchObject({ status: 409 });
+    m.state.current = true;
+    m.scanning(() => { m.state.current = false; });
+    await expect(callRoute(m.range, { user: USER, params, query: { ...exact, seq: 1, rev: ref.rev,
+      field: "text", from: 0, to: 3 } })).rejects.toMatchObject({ status: 409 });
+    expect(m.state.details).toBe(0);
+  } finally { await m.close(); }
+});
+
+test("a one-slot scan separates head discovery and refuses unbounded omissions and continuation", async () => {
+  const m = await mounted();
+  try {
+    m.limits.boardReadRows = 1;
+    const { generation, ...query } = exact;
+    const small = await callRoute(m.range, { user: USER, params, query: { ...exact, seq: 1, rev: ref.rev,
+      field: "text", from: 0, to: 3 } });
+    expect(small.unavailable).toBe("overloaded");
+    expect(m.state.details).toBe(0);
+    const first = await callRoute(m.run, { user: USER, params, query });
+    expect(m.state.calls).toBe(0);
+    expect(first.more).toBeTrue();
+    const second = await callRoute(m.run, { user: USER, params, query: { ...query, cursor: first.next! } });
+    expect(second.rows.map(row => row.seq)).toEqual([1]);
+    expect(m.state.calls).toBe(1);
+    const read = m.sources.watches.tracePage!;
+    m.sources.watches.tracePage = async (...args) => ({
+      ...await read(...args), gaps: Array.from({ length: 10 }, () => ({ from: 1, to: 2, reason: "unknown" as const })),
+    });
+    const overflow = await callRoute(m.run, { user: USER, params, query: exact });
+    expect(overflow.rows).toEqual([]);
+    expect(overflow.gaps.map(gap => gap.reason)).toEqual(["overloaded"]);
+    const stream = m.sources.watches.streamRange!;
+    m.sources.watches.streamRange = async (...args) => ({ ...await stream(...args), to: 2, missing: [{ from: 1, to: 2 }],
+      next: 2, cursor: "c".repeat(m.limits.boardReadBytes) });
+    const part = await callRoute(m.stream, { user: USER, params, query: { ...exact, agent: AUTHOR.id, call: 1, attempt: 2,
+      field: "text", from: 1, to: 4 } });
+    expect(part.unavailable).toBe("oversize");
+    expect(part.cursor).toBeUndefined();
   } finally { await m.close(); }
 });
