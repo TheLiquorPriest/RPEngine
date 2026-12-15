@@ -5,7 +5,7 @@
 // reading, as everything of the cast is, so a group follows the path as the session it names does.
 
 import { createHash } from "node:crypto";
-import type { AgentRef } from "rp-harness/contract";
+import type { AgentRef, Scope } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
 import { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX, groupKey } from "../shared/cast-group";
 import type { Store } from "../store";
@@ -27,6 +27,9 @@ export interface Group {
   name: string;
   members: Member[];
 }
+
+/** A job may use only its admitted members still playing in this group. */
+export type JobMembers = (scope: Scope, id: string, group: Group) => Promise<Member[]>;
 
 /** The groups the castings on a reading name, by key. A name of no letter or digit at all names no group. */
 export function groupsOn(record: CastRecord, characters: readonly Character[]): Map<string, Group> {
@@ -158,6 +161,21 @@ export function playedAt(store: Store, scope: { user: string; chat?: string; tur
   // A custom definition may look up a character without acquiring the character definition's authority.
   const player = definition === undefined || definition === "character" ? session : null;
   return resolved(character.id, character.name, [character], player ?? undefined);
+}
+
+/** A personal address from an earlier casting cannot read for the new player. */
+export function obsoletePersonal(store: Store, scope: Scope, agent: { plays?: string; definition?: string; job?: string }): boolean {
+  if (agent.definition !== "character" || agent.plays === undefined) return false;
+  const { user, chat } = scope;
+  const character = findCharacter(store.db, user, chatLine(store.user(user), chat), agent.plays);
+  if (!character) return true;
+  const personal = (turn: string | null) => {
+    const here = castHere(store, user, chat, turn);
+    if (!here) return false;
+    const casting = castingInForce(here.record, character);
+    return casting === null ? isUserCharacter(store, user, chat, character, turn) : sessionOf(character, casting)?.definition === "character";
+  };
+  return !personal(scope.turn ?? null) || (agent.job !== undefined && scope.turn !== undefined && !personal(null));
 }
 
 /** The session that plays a character: its own, or its group's. */

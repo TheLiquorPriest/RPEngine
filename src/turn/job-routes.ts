@@ -41,9 +41,10 @@ const T = shape.text();
 const N = shape.number();
 const opt = shape.optional;
 
-/** A job whole as RPH keeps it, without what RPE keeps beside a carried job's record and no page reads: the earlier build's transcript and the mark. */
+/** Keep the private Cast selection and migration metadata off page and Assistant responses. */
 function wholeOf(job: JobView): JobView {
-  const { transcript: _transcript, carried: _carried, ...whole } = job as JobView & { transcript?: unknown; carried?: unknown };
+  const carried: JobView & { transcript?: unknown; carried?: unknown } = job;
+  const { memberIds: _memberIds, transcript: _transcript, carried: _carried, ...whole } = carried;
   return whole;
 }
 
@@ -98,7 +99,7 @@ export function refusalStatus(refusal: JobRefusal): number {
 /** A job's view as RPH answers it, or its refusal thrown as the route's answer, led by `lead`. */
 function viewOrThrow(answer: JobView | JobRefusal, lead: string): JobView {
   if ("refused" in answer) throw new RouteError(refusalStatus(answer), `${lead}: ${refusalWords(answer)}`);
-  return answer;
+  return wholeOf(answer);
 }
 
 const jobState = shape.oneOf("queued", "held", "running", "asking", "done", "failed", "cancelled", "off-path", "interrupted");
@@ -404,7 +405,7 @@ export function jobOps(deps: JobRoutesDeps) {
       }
       const who = "character" in j ? j.character.name : textOf(j.members.map((m) => m.name));
       if ("refused" in answer) refused.push({ character: who, why: refusalWords(answer) });
-      else started.push({ character: who, job: answer });
+      else started.push({ character: who, job: wholeOf(answer) });
     }
     return { jobs: started, refused };
   };
@@ -489,7 +490,7 @@ export function jobOps(deps: JobRoutesDeps) {
     /** Cancels a job; one that has ended already is given as it ended. */
     async cancel(user: string, id: string): Promise<{ job: JobView }> {
       const job = await jobOf(user, id);
-      return { job: (await jobs.cancel(user, job.id)) ?? job };
+      return { job: wholeOf((await jobs.cancel(user, job.id)) ?? job) };
     },
     /** Starts again a job that was interrupted by a restart, failed or was cancelled: a new job of his with the same agent, brief, attachments and limits, tied to no turn. */
     again: async (user: string, id: string) => {
@@ -657,7 +658,7 @@ export function jobOps(deps: JobRoutesDeps) {
         }
         return {
           started: true,
-          job: answer,
+          job: wholeOf(answer),
           character: { id: userChar.id, name: userChar.name },
           why: null,
         };

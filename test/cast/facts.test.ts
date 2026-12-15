@@ -430,8 +430,11 @@ describe("what waits for a character's own agent", () => {
     expect(values["scene.untaken"]).toMatchObject({ count: 1, names: ["Odile"], namesBy: { supporting: ["Odile"] }, fields: { held: [{ name: "Odile", casting: "supporting", session: "@ensemble:the-hart", perceptions: 1, since: 3, turns: 1, scenes: ["Supper"] }] } });
     expect(values["path.untaken.turns"]).toMatchObject({ count: 0, names: [], by: { supporting: 0 } });
 
-    // Her agent says it was taken in with nothing to remember: nothing waits for anyone.
-    expect((await b.call("remember", { memories: [{ taken: [odile] }] }, second.id, ODILE)).error).toBeUndefined();
+    // The old personal address cannot settle a group member's perception.
+    expect((await b.call("remember", { memories: [{ taken: [odile] }] }, second.id, ODILE)).error).toBe(true);
+    expect((await read(second.id))["scene.untaken"]?.count).toBe(1);
+    const ensemble = { id: "ensemble-1", definition: "ensemble", plays: "the-hart" };
+    expect((await b.call("remember", { who: "Odile", memories: [{ taken: [odile] }] }, second.id, ensemble)).error).toBeUndefined();
     values = await read(second.id);
     expect([values["scene.untaken"]?.count, values["path.untaken"]?.count, values["stage.untaken"]?.count]).toEqual([0, 0, 0]);
   });

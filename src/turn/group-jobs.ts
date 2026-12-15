@@ -39,30 +39,17 @@ export function isOwnPurpose(purpose: string | undefined): purpose is OwnPurpose
 type Selection = Pick<JobView, "brief" | "for" | "memberIds">;
 type BriefFiles = Pick<FilesPort, "layers" | "read">;
 
-export async function groupJobReader(files: BriefFiles, scope: Scope) {
+async function groupJobReader(files: BriefFiles, scope: Scope) {
   const part = await loadGuidance(files, scope).part(CAST_JOBS_PART);
   return <T extends Pick<Member, "character">>(group: { members: readonly T[] }, job: Selection): T[] => {
-    if (job.memberIds !== undefined) return group.members.filter((m) => job.memberIds?.includes(m.character.id));
     if (!isOwnPurpose(job.for) || part?.format !== "lines") return membersOfBrief(group, job.brief, null);
     const name = OWN_JOBS[job.for].members;
     return membersOfBrief(group, job.brief, (names) => part.line(name, { names }) ?? null);
   };
 }
 
-/** Intersect with the current group before showing any private view, even after a resume. */
-export async function groupJobMembers(files: BriefFiles, scope: Scope, group: Pick<Group, "members">, job: Selection): Promise<Member[]> {
-  if (job.memberIds !== undefined) return group.members.filter((m) => job.memberIds?.includes(m.character.id));
-  return (await groupJobReader(files, scope))(group, job);
-}
-
-/** Project only scoped jobs. A legacy Cast brief can name someone no longer in the group.
- * If the selection is lost, hold plausible past and present members for admission, never for reading. */
-export async function castJobReads(store: Store, files: BriefFiles, scope: Scope, jobs: readonly JobView[]): Promise<JobRead[]> {
-  const scoped = jobs.filter((j) => j.scope.user === scope.user && j.scope.chat === scope.chat);
-  const legacy = scoped.some((j) => playsGroup({ definition: j.agent }) && j.memberIds === undefined);
-  const read = legacy ? await groupJobReader(files, scope) : null;
-  const here = legacy ? await store.afar(() => castHere(store, scope.user, scope.chat, null)) : null;
-  const groups = here && groupsOn(here.record, here.characters);
+/** Include former members when reading old briefs so a shorter name cannot take over a departed member's selection. */
+function pastMembers(here: ReturnType<typeof castHere>) {
   const candidates = new Map<string, Pick<Member, "character">[]>();
   if (here) for (const character of here.characters) {
     const rows = here.record.items.get(castingItemId(character.id))?.rows ?? [];
@@ -73,6 +60,30 @@ export async function castJobReads(store: Store, files: BriefFiles, scope: Scope
       candidates.set(key, members);
     }
   }
+  return candidates;
+}
+
+/** Intersect the admitted selection with membership both at the requested reading and now. */
+export async function groupJobMembers(store: Store, files: BriefFiles, scope: Scope, group: Group, job: Selection): Promise<Member[]> {
+  if (job.memberIds?.length === 0) return [];
+  const here = await store.afar(() => castHere(store, scope.user, scope.chat, null));
+  const current = here && groupsOn(here.record, here.characters).get(group.key);
+  if (!current) return [];
+  const ids = job.memberIds ?? (await groupJobReader(files, scope))({ members: pastMembers(here).get(group.key) ?? [] }, job).map((m) => m.character.id);
+  const admitted = new Set(ids);
+  const allowed = new Set(current.members.filter((m) => admitted.has(m.character.id)).map((m) => m.character.id));
+  return group.members.filter((m) => allowed.has(m.character.id));
+}
+
+/** Project only scoped jobs. A legacy Cast brief can name someone no longer in the group.
+ * If the selection is lost, hold plausible past and present members for admission, never for reading. */
+export async function castJobReads(store: Store, files: BriefFiles, scope: Scope, jobs: readonly JobView[]): Promise<JobRead[]> {
+  const scoped = jobs.filter((j) => j.scope.user === scope.user && j.scope.chat === scope.chat);
+  const legacy = scoped.some((j) => playsGroup({ definition: j.agent }) && j.memberIds === undefined);
+  const read = legacy ? await groupJobReader(files, scope) : null;
+  const here = legacy ? await store.afar(() => castHere(store, scope.user, scope.chat, null)) : null;
+  const groups = here && groupsOn(here.record, here.characters);
+  const candidates = pastMembers(here);
   return scoped.map((j): JobRead => {
     const common = { id: j.id, ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
     if (!playsGroup({ definition: j.agent })) return { ...common, plays: j.plays ?? null };

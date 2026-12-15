@@ -22,7 +22,7 @@ import { castAt, type CastAt } from "./path";
 import { perceivedTurn } from "./perceive";
 import type { JsonObject } from "../shared/json";
 import { groupKey } from "../shared/cast-group";
-import { groupsOn, playsGroup, sessionOf } from "./ensemble";
+import { groupsOn, type JobMembers, obsoletePersonal, playsGroup, sessionOf } from "./ensemble";
 import { BASE_PARTS, baseOf, bindingsOf, type Character, castingInForce, CASTINGS, CastRecord, charactersOf, chatLine, findCharacter, nameKey } from "./record";
 import { personOfCharacter, worldAt } from "./secrets";
 import { type SourceReader, sourcesNow } from "./sources";
@@ -302,6 +302,7 @@ export function castFacts(deps: {
   onStage: OnStage;
   scenes: ScenesOf;
   jobs: JobsOf;
+  jobMembers?: JobMembers;
   sources: SourceReader;
   playerMind(scope: Scope): Promise<boolean>;
   settings(scope: Scope): Promise<Pick<CastSettings, "dreamAfterHours">>;
@@ -642,6 +643,7 @@ async function sceneOpenedCarried(input: {
   deps: {
     store: Store;
     scenes: ScenesOf;
+    jobMembers?: JobMembers;
     priorPieceInScene?(arg: { user: string; chat: string; turns: readonly string[]; agent: AgentRef }): Promise<boolean> | boolean;
   };
   scope: Scope;
@@ -657,7 +659,10 @@ async function sceneOpenedCarried(input: {
   if (agent === undefined || agent.plays === undefined || turn === null || present.length === 0) {
     return { count: 0, names: [] };
   }
+  const group = playsGroup(agent) ? groupsOn(record, characters).get(groupKey(agent.plays)) : undefined;
+  const members = !group ? [] : agent.job === undefined ? group.members : await deps.jobMembers?.(scope, agent.job, group) ?? [];
   const names = await deps.store.offThread(() => {
+    if (obsoletePersonal(deps.store, scope, agent)) return [];
     const reading: OwnReading = {
       store: deps.store,
       user: scope.user,
@@ -679,7 +684,6 @@ async function sceneOpenedCarried(input: {
     };
     if (playsGroup(agent)) {
       const presentKeys = new Set(present.map(nameKey));
-      const members = groupsOn(record, characters).get(groupKey(agent.plays!))?.members ?? [];
       for (const m of members) {
         if (!presentKeys.has(nameKey(m.character.name))) continue;
         for (const carried of carriedToward(reading, m.character, present)) add(carried.who);
