@@ -3,6 +3,7 @@
 // edit of his with an Undo that a receipt names and `gm_edit_undo` takes. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
+import type { Command } from "../../src/turn/effects";
 import { inventedWorld } from "../store/fixtures";
 import { CHAT, USER, openTurnBed, playsWorld, type TurnBed } from "../turn/bed";
 import { bindDesk, dataOf, linesOf, TALK_OF_CHAT, TALK_OF_NONE, talkOffer } from "./talk";
@@ -181,6 +182,7 @@ test("the GM tools refuse a malformed tail through a chat or an explicitly named
     const other = await offer.call("gm_routine_change", { ...named, ops: [{ op: "despawn", entity: "bram" }] });
     expect(linesOf(other)[0]).toContain("Operation 1 of this edit cannot be read");
     expect(dataOf(await offer.call("gm_edits_list", named))[0]).toEqual({ edits: [] });
+    expect(b.desk.state.bindings).toBe(0);
   }
 });
 
@@ -230,6 +232,12 @@ test("desk checkpoints survive lost acknowledgement, retry and grouped Undo with
   expect((await offer.call("gm_time", { ...pause, to: false }))?.error).toBeDefined();
   expect(s.ownerChanges(CHAT)).toHaveLength(2);
   await effects.recover(admission.op, 0);
+  const command: Command = { mode: "paired", action: "gm_time", intent: admission.intents[0]!,
+    args: { chat: CHAT, tool: "gm_time", args: pause, invocation: admission.invocation, parent: null } };
+  const prior = effects.receipt(admission.op, 0)!.receipt;
+  const placed = await effects.reconcileEffect(command, prior, { state: "placed" });
+  expect(placed.receipt.seq).not.toBe(prior.seq);
+  expect(receiptOf(await offer.call("gm_time", pause)).changes).toEqual(ids);
   expect((await b.turns.talks.undoThread(TALK_OF_CHAT, ids[0]!)).changes).toHaveLength(2);
   expect((await offer.call("gm_time", pause))?.error).toBeDefined();
   expect(effects.receipt(admission.op, 0)?.receipt.state).toBe("reversed");
@@ -255,15 +263,37 @@ test("only a known destination and the exact persisted invocation expose a cross
   expect((await offer.call("gm_time", { ...args, chat: scope.chat }))?.error).toBeDefined();
   expect(s.ownerChanges(scope.chat)).toHaveLength(0);
   expect(s.ownerChanges(CHAT)).toHaveLength(0);
+  expect(b.desk.state.bindings).toBe(1);
+  b.desk.state.interrupt = "provenance";
+  expect((await offer.call("gm_time", args))?.error).toBeDefined();
+  expect(store.db.query("SELECT 1 FROM effect_intent WHERE user=?").get(USER)).toBeNull();
+  b.desk.state.interrupt = "";
   const ids = receiptOf(await offer.call("gm_time", args)).changes;
   const { admission, callId } = b.desk.last();
+  const destination = b.desk.effects.evidence.path;
+  const origins = store.db.query("SELECT origin,kind,item FROM evidence_retention WHERE user=? AND destination=? ORDER BY kind").all(USER, destination);
+  expect(origins).toEqual([
+    { origin: CHAT, kind: "placement", item: "" },
+    { origin: scope.chat, kind: "run", item: admission.work.run },
+    { origin: scope.chat, kind: "session", item: scope.session },
+  ]);
+  expect(store.db.query("SELECT 1 FROM evidence_unplaced WHERE user=?").get(USER)).toBeNull();
   const entry = { id: "page", tool: "gm_time", call: callId, anchor: ids[0], unique: true };
   const page = (invocation?: string) => talks.changePage(scope, [{ ...entry, invocation }], 10).pages.get(entry.id);
   expect(page()?.changeState).toBe("uncertain");
-  expect(page("other")?.ids).toEqual([]);
+  expect(page("other")).toMatchObject({ ids: [], changeState: "uncertain" });
   expect(page(admission.invocation)?.ids).toEqual(ids);
+  const mixed = talks.changePage(scope, [
+    { ...entry, id: "wrong", tool: "gm_edit", invocation: admission.invocation },
+    { ...entry, invocation: admission.invocation },
+  ], 10);
+  expect(mixed.pages.get("wrong")).toEqual({ ids: [], changeState: "uncertain" });
+  expect(mixed.pages.get(entry.id)?.ids).toEqual(ids);
   await b.app.writes.run(db => db.run("UPDATE talk_change SET invocation='other' WHERE change=?", [ids[1]!]));
   expect(page(admission.invocation)?.ids).toEqual([]);
+  b.desk.state.replay = true;
+  expect((await offer.call("gm_time", args))?.error).toBeDefined();
+  b.desk.state.replay = false;
   expect((await talks.undoThread(scope, ids[0]!)).changes).toEqual([]);
   await b.app.writes.run(db => db.run("UPDATE talk_change SET invocation=? WHERE change=?", [admission.invocation, ids[1]!]));
   expect((await talks.undoThread(scope, ids[0]!)).changes).toHaveLength(2);
@@ -298,7 +328,7 @@ test("desk job identity survives completion and rejects a remapped session in th
     for (const scope of [one, two]) {
       const id = "job-" + scope.session;
       db.run("INSERT INTO own_job(user,session,job,gate,started) VALUES(?,?,?,1,1)", [USER, scope.session, id]);
-      db.run("INSERT INTO job(user,id,chat,state,value) VALUES(?,?,?,'running',?)", [USER, id, CHAT, JSON.stringify({ id, scope })]);
+      db.run("INSERT INTO job(user,id,chat,state,value) VALUES(?,?,?,'running',?)", [USER, id, CHAT, JSON.stringify({ id, scope, state: "running", startedBy: "user" })]);
     }
   });
   const args = { control: "pause", to: true };
@@ -314,7 +344,69 @@ test("desk job identity survives completion and rejects a remapped session in th
   expect((await first.call("gm_time", args))?.error).toBeDefined();
   expect((await talks.undo(USER, a[0]!)).changes).toHaveLength(0);
   expect(units().get(c[0]!)?.members).toEqual(c);
-  await b.app.writes.run(db => db.run("UPDATE job SET state='done',ended=2 WHERE id=?", ["job-" + two.session]));
+  await b.app.writes.run(db => db.run("UPDATE job SET state='done',ended=2,value=json_set(value,'$.state','done','$.ended',2) WHERE id=?", ["job-" + two.session]));
   expect((await second.call("gm_time", args))?.error).toBeDefined();
   expect((await talks.undo(USER, c[0]!)).changes).toHaveLength(2);
+});
+
+test("desk groups require the journal on direct GM Undo and cannot consume a native edit", async () => {
+  const b = await bed();
+  const { talks, store } = b.turns;
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  const s = store.user(USER);
+  const path = `/api/v1/chats/${CHAT}`;
+  const native = await b.page<{ applied: boolean; undo: string }>("POST", path + "/taps", {
+    kind: "ops", ops: [{ op: "set", entity: "bram", field: "description", value: "Cook" }],
+  });
+  expect(native.body.applied).toBe(true);
+  expect((await offer.call("gm_edit_undo", { edit: native.body.undo }))?.error).toBeDefined();
+  const result = receiptOf(await offer.call("gm_time", { control: "pause", to: true }));
+  const group = result.changed[0]!.slice(5);
+  const take = (id: string) => b.page<{ applied: boolean; words: string }>("POST", path + "/edits/" + id + "/undo");
+  const unbound = await take(group);
+  expect(unbound.body.applied).toBe(false);
+  expect(unbound.body.words.length).toBeGreaterThan(0);
+  expect((await b.app.writes.run(() => s.undo(result.changes[0]!))).changes).toEqual([]);
+  expect(await talks.desk.undo(USER, CHAT, group)).toBe(true);
+  expect(s.headState(CHAT).state.world.time.paused).toBe(false);
+  expect((await take(native.body.undo)).body.applied).toBe(true);
+});
+
+test("desk job Undo all refuses incomplete, corrupted and oversized selections before touching a sibling", async () => {
+  const b = await bed();
+  const { talks, store } = b.turns;
+  const scope = { user: USER, chat: CHAT, session: "talk-dune" };
+  const job = { id: "job-dune", scope, state: "running", started: 1, startedBy: "user", agent: "assistant", brief: "", usage: {} };
+  await b.app.writes.run(db => {
+    db.run("INSERT INTO own_job(user,session,job,gate,started) VALUES(?,?,?,1,1)", [USER, scope.session, job.id]);
+    db.run("INSERT INTO job(user,id,chat,state,value) VALUES(?,?,?,'running',?)", [USER, job.id, CHAT, JSON.stringify(job)]);
+  });
+  const offer = await talkOffer(b, scope);
+  const first = receiptOf(await offer.call("gm_time", { control: "pause", to: true })).changes;
+  const second = receiptOf(await offer.call("gm_edit", {
+    ops: [{ op: "set", entity: "bram", field: "description", value: "x".repeat(4096) }],
+  })).changes;
+  const s = store.user(USER);
+  const path = `/api/v1/jobs/${job.id}`;
+  const limits = talks.limits.bind(talks);
+  const normal = await limits(scope);
+  const unchanged = async () => {
+    expect((await b.page("GET", path + "/changes")).status).toBe(503);
+    const outcome = await b.page<{ recorded: string[]; left: unknown[] }>("POST", path + "/undo");
+    expect(outcome.body.recorded).toEqual([]);
+    expect(outcome.body.left.length).toBeGreaterThan(0);
+    expect(s.ownerChanges(CHAT)).toHaveLength(first.length + second.length);
+    expect(s.headState(CHAT).state.world.time.paused).toBe(true);
+  };
+  expect((await b.page("GET", path + "/changes")).status).toBe(200);
+  try {
+    talks.limits = async () => ({ ...normal, members: first.length });
+    await unchanged();
+    talks.limits = async () => ({ ...normal, bytes: 3000 });
+    await unchanged();
+  } finally {
+    talks.limits = limits;
+  }
+  await b.app.writes.run(db => db.run("DELETE FROM talk_change WHERE user=? AND change=?", [USER, first[1]!]));
+  await unchanged();
 });

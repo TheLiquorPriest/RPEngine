@@ -482,10 +482,14 @@ export class PlayService {
         const asked = await this.requested(user, chat, ask);
         if (asked !== undefined) return { applied: true, reports: [], undo: null, words: "", asked };
       }
+      // A malformed Assistant operation cannot select a chat for settings or a head read.
+      const parsed = desk && ask.kind === "ops" ? this.readOps(ask, ask.ops.length) : undefined;
+      desk?.authorize(user, chat);
       const settings = await this.deps.settings(user, chat);
+      if (parsed && parsed.length > settings.editOps) throw new Refused("bad_request", { line: "edit_ops_count", fields: { most: settings.editOps } });
       const tell = ask.tell ?? null;
       // Parse before recordOwnerEdit warms the head or queues a write. Cite exactly what resolves.
-      const prepared = ask.kind === "ops" ? { kind: ask.kind, ops: this.readOps(ask, settings), tell } : ask;
+      const prepared = ask.kind === "ops" ? { kind: ask.kind, ops: parsed ?? this.readOps(ask, settings.editOps), tell } : ask;
       const { kind: _kind, tell: _tell, ...request } = prepared;
       const resolve = (head: Head): Resolved => {
         switch (prepared.kind) {
@@ -516,6 +520,7 @@ export class PlayService {
   }
 
   deskMarker(desk: DeskWrite, user: string, chat: string, ask: OwnChange) {
+    desk.authorize(user, chat);
     const deps = { ...this.deps, desk };
     return new OwnService(deps).change(user, chat, ask);
   }
@@ -820,8 +825,8 @@ export class PlayService {
     return { opened, events: w.events.filter((e) => !opened.includes(e)), store };
   }
 
-  private readOps(ask: Extract<TapAsk, { kind: "ops" }>, settings: PlaySettings): EditOp[] {
-    const ops = parseEditOps(ask.ops, settings.editOps, {
+  private readOps(ask: Extract<TapAsk, { kind: "ops" }>, most: number): EditOp[] {
+    const ops = parseEditOps(ask.ops, most, {
       registry: this.deps.store.env.registry,
       routineOnly: ask.routineOnly === true,
       unread: (n) => {
@@ -829,7 +834,7 @@ export class PlayService {
         throw new Refused("bad_request", { line: "edit_op_unread", fields: { n } });
       },
     });
-    if (!Array.isArray(ops)) throw new Refused("bad_request", { line: "edit_ops_count", fields: { most: settings.editOps } });
+    if (!Array.isArray(ops)) throw new Refused("bad_request", { line: "edit_ops_count", fields: { most } });
     return ops;
   }
 

@@ -12,6 +12,7 @@
 import type { JobView } from "rp-harness/contract";
 import { route, RouteError, shape } from "../app";
 import { leftLines, playAnswers } from "../play/service";
+import { isRecord } from "../shared/json";
 import { shownChange } from "../shared/cast-projection";
 import { type ChangeLimits, UNDOES } from "../store/change-units";
 import { requireEvidence } from "./evidence/scope";
@@ -63,6 +64,7 @@ export function ownerJobOps(turns: Turns) {
   const jobOf = async (user: string, id: string): Promise<JobView> => {
     const job = await turns.harness.jobs.get(user, id);
     if (job === undefined) throw new RouteError(404, `There is no job ${id}.`);
+    requireEvidence(job.scope.user === user && job.id === id && job.scope.session, "stale");
     return job;
   };
 
@@ -77,15 +79,16 @@ export function ownerJobOps(turns: Turns) {
     return turns.store.db.query(`SELECT 1 FROM change c
       LEFT JOIN turn t ON t.user = c.user AND t.id = c.turn
       JOIN chat h ON h.user = c.user AND h.id = coalesce(c.chat, t.chat) AND h.deleted IS NULL
-      JOIN job j ON j.user = c.user AND j.id = ?3 AND j.chat = ?4 AND j.turn IS ?5 AND j.value IS NOT NULL
+      JOIN job j ON j.user = c.user AND j.id = ?3 AND j.chat = ?4 AND j.turn IS ?5 AND j.value IS NOT NULL AND j.state = ?8
       WHERE c.user = ?1 AND c.id = ?2 AND c.op <> 'cast.observe' AND
-        ((c.job = j.id AND h.id = j.chat AND c.turn = coalesce(j.turn, '')) OR
+        ((c.job = j.id AND h.id = j.chat AND c.turn = coalesce(j.turn, '')
+            AND NOT EXISTS (SELECT 1 FROM talk_change WHERE user=c.user AND change=c.id)) OR
           ((c.job IS NULL OR c.job = j.id) AND (j.chat = '' OR j.chat = h.id OR ?7) AND EXISTS (
             SELECT 1 FROM talk_change l JOIN own_job o ON o.user = l.user AND o.session = l.talk
-            WHERE l.user = c.user AND l.change = c.id AND l.talk = ?6 AND o.job = j.id
+            WHERE j.turn IS NULL AND l.user = c.user AND l.change = c.id AND l.talk = ?6 AND o.job = j.id
               AND l.target = h.id AND l.invocation IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM talk WHERE user = l.user AND id = l.talk)
-          )))`).get(user, id, job.id, job.scope.chat ?? "", job.scope.turn ?? null, job.scope.session, desk ? 1 : 0) !== null;
+          )))`).get(user, id, job.id, job.scope.chat ?? "", job.scope.turn ?? null, job.scope.session, desk ? 1 : 0, job.state) !== null;
   };
 
   /**
@@ -95,6 +98,13 @@ export function ownerJobOps(turns: Turns) {
    */
   const candidates = (user: string, job: JobView, limits: ChangeLimits) => {
     const db = turns.store.db;
+    if (!db.query(`SELECT 1 FROM job WHERE user=? AND id=? AND chat=? AND turn IS ? AND state=?
+      AND CASE WHEN octet_length(value)<=? THEN CASE WHEN json_valid(value) THEN
+        json_extract(value,'$.id')=id AND json_extract(value,'$.scope.user')=user
+        AND json_extract(value,'$.scope.session')=? AND json_extract(value,'$.scope.turn') IS turn
+        AND coalesce(json_extract(value,'$.scope.chat'),'')=chat AND json_extract(value,'$.state')=state
+        AND json_extract(value,'$.ended') IS ? END END`)
+      .get(user, job.id, job.scope.chat ?? "", job.scope.turn ?? null, job.state, limits.bytes, job.scope.session, job.ended ?? null)) return;
     const native = db.query<{ id: number }, [string, string, number]>(
       "SELECT id FROM change INDEXED BY change_job WHERE user=? AND job=? LIMIT ?"
     ).all(user, job.id, limits.members + 1);
@@ -103,7 +113,8 @@ export function ownerJobOps(turns: Turns) {
     ).all(user, job.scope.session, limits.members + 1);
     const ids = [...new Set([...native, ...linked].map(r => r.id))].sort((a, b) => a - b);
     if (ids.length > limits.members) return;
-    return ids.filter(id => belongs(user, job, id));
+    const visible = ids.filter(id => !db.query("SELECT 1 FROM change WHERE user=? AND id=? AND op='cast.observe'").get(user, id));
+    return visible.every(id => belongs(user, job, id)) ? visible : undefined;
   };
 
   /** Each of `ids` with the changes of his that undid it (`cite.undoes`). */
@@ -128,22 +139,25 @@ export function ownerJobOps(turns: Turns) {
       const limits = await turns.talks.limits(job.scope);
       const words = await playAnswers(RPE_GUIDANCE);
       const candidatesAtRead = candidates(user, job, limits);
-      requireEvidence(candidatesAtRead, "unavailable");
+      if (!candidatesAtRead) throw new RouteError(503, "unavailable");
       const { db } = turns.store;
       const s = turns.store.user(user);
       const { rows, units, deferred } = turns.talks.jobUnits(user, candidatesAtRead, limits);
-      requireEvidence(!deferred.size && candidatesAtRead.every(id => units.get(id)?.issue !== "oversize"), "unavailable");
+      if (deferred.size) throw new RouteError(503, "unavailable");
       const tools = new Map<number, string>();
-      const changes = candidatesAtRead.flatMap(id => {
+      const changes = candidatesAtRead.map(id => {
         const link = db.query<{ tool: string }, [string, string, number, number]>(
           "SELECT tool FROM talk_change WHERE user=? AND talk=? AND change=? AND octet_length(tool)<=?"
         ).get(user, job.scope.session, id, limits.bytes);
         if (link) tools.set(id, link.tool);
         // A mixed legacy tap may still show the job's own bounded rows, but
         // cannot authorize a preview or reversal. Never infer a desk origin.
-        if (!rows.has(id) && (units.get(id)?.issue !== "uncertain" || !link || deskTool(link.tool))) return [];
+        if (!rows.has(id) && (units.get(id)?.issue !== "uncertain" || !link || deskTool(link.tool))) throw new RouteError(503, "unavailable");
         const row = s.change(id);
-        return row ? [shownChange(row)] : [];
+        if (!row || (!rows.has(id) && isRecord(row.cite) && typeof row.cite.tap === "string" && row.cite.tap.startsWith("desk:"))) {
+          throw new RouteError(503, "unavailable");
+        }
+        return shownChange(row);
       });
       const ids = changes.map(c => c.id);
       const undone = undoneBy(user, ids, limits.members);
@@ -163,10 +177,20 @@ export function ownerJobOps(turns: Turns) {
       if (previews.size) {
         requireEvidence([...stamps].every(([chat, stamp]) => s.undoStamp(chat) === stamp), "stale");
         const current = turns.talks.jobUnits(user, ids, limits);
-        requireEvidence(ids.every(id => belongs(user, job, id) && !current.units.get(id)?.issue &&
+        requireEvidence(JSON.stringify(candidates(user, job, limits)) === JSON.stringify(ids) && ids.every(id =>
           JSON.stringify(units.get(id)) === JSON.stringify(current.units.get(id))), "stale");
       }
-      return {
+      let bytes = limits.bytes;
+      let remaining = limits.members;
+      for (const table of ["consent", "gap_check", "rule_firing"]) {
+        const sizes = db.query<{ size: number }, [string, string, number]>(
+          `SELECT octet_length(body) AS size FROM ${table} WHERE user=? AND job=? LIMIT ?`
+        ).all(user, job.id, remaining + 1);
+        remaining -= sizes.length;
+        bytes -= sizes.reduce((sum, r) => sum + r.size, 0);
+        if (remaining < 0 || bytes < 0) throw new RouteError(503, "unavailable");
+      }
+      const page = {
         job: job.id,
         changes: changes.map((c) => {
           // What an Undo of it would do now, as the undo route would find it: a change whose turn left the chat's story is taken back by nothing.
@@ -176,7 +200,7 @@ export function ownerJobOps(turns: Turns) {
           const undo = !proven ? { ops: [], left: [{ code: "not_reversible" }] } :
             c.applied && !unit.undone ? previews.get(first) ?? s.undoPreview(c.id, limits) : { ops: [], left: [] };
           if (proven && c.applied) previews.set(first, undo);
-          return {
+          const entry = {
             id: String(c.id),
             lane: c.lane,
             op: c.op,
@@ -194,6 +218,9 @@ export function ownerJobOps(turns: Turns) {
             undone: proven ? unit.undone : false,
             undo: { ...undo, leftWords: leftLines(words, undo.left) },
           };
+          bytes -= Buffer.byteLength(JSON.stringify(entry));
+          if (bytes < 0) throw new RouteError(503, "unavailable");
+          return entry;
         }),
         told: {
           gapChecks: toldRows(db, user, "gap-check", of).map((r) => ({ check: r.body, at: r.at })),
@@ -203,6 +230,8 @@ export function ownerJobOps(turns: Turns) {
           dropped: [],
         },
       };
+      if (Buffer.byteLength(JSON.stringify(page)) > limits.bytes) throw new RouteError(503, "unavailable");
+      return page;
     },
     /** Undoes one change a job recorded, as the user's own, by the thread's road: a change made in an edit with the whole edit. */
     async undoChange(user: string, id: string, change: string, signal?: AbortSignal) {

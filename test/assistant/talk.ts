@@ -4,7 +4,6 @@
 
 import { EffectService, effectIntent, reversalArgs } from "../../src/turn/effects";
 import { EvidenceService } from "../../src/turn/evidence";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { digest, same } from "../../src/turn/evidence/scope";
 import { FIRST_REALITY } from "../../src/store/types";
 import { isRecord } from "../../src/shared/json";
@@ -42,25 +41,36 @@ export function linesOf(result: ToolResult | undefined): string[] {
   return (result?.content ?? []).flatMap((part, i) => (kinds[i] === "line" && part.type === "text" ? [part.text] : []));
 }
 
-// The scripted host issues one authenticated checkpoint per call. The stock runner
-// has no producer for these calls yet. Never infer admission from a tool result.
+// This fixture exercises the R writer with scripted admissions and a peer.
+// It deliberately does not emulate the Pi producer's dispatch reservation.
 export async function bindDesk(b: TurnBed) {
   const { store, talks, env } = b.turns;
   const db = store.db;
   const s = store.user(USER);
   await b.app.writes.run(into => {
-    if (!into.query("SELECT 1 FROM sqlite_master WHERE name='effect_intent'").get()) into.run(EVIDENCE_STEP.sql);
     for (const t of [TALK_OF_CHAT, TALK_OF_NONE])
       into.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,0)", [USER, t.session, t.chat ?? null]);
   });
   const state = { allow: true, lose: false, nested: false, controller: new AbortController(),
-    interrupt: "", replay: false, issue: true, known: new Set([CHAT]) };
+    interrupt: "", replay: false, issue: true, known: new Set([CHAT]), bindings: 0 };
   const path = { space: "river", branch: "main", epoch: "first", reality: FIRST_REALITY };
   const scope: TrustedScope = { host: "local", user: USER, chat: CHAT, principal: "owner", generation: "boot", path,
     grant: { space: path.space, kind: "grant", id: "owner", rev: "1", digest: "watch" } };
+  const provenance = new Map<string, { chat: string | undefined; session: string; job?: string; run?: string }>();
   const evidence = new EvidenceService({
     db, writes: b.app.writes, scope, recipient: "reader", store: "local", rows: 500, bytes: 65536, now: () => 1,
-    authorize: () => true, visible: () => true, attest: () => false, observed: () => false,
+    provenance: (into, caller, fact) => {
+      if (into !== db || !into.inTransaction || !same(caller, scope) ||
+          (fact.table !== "effect_intent" && fact.table !== "effect_receipt")) return;
+      const source = provenance.get(fact.value.intent.op);
+      if (!source || state.interrupt === "provenance") return;
+      const { chat, session, job, run } = source;
+      const sources: { chat: string | undefined; kind: "session" | "job" | "run"; item: string }[] = [{ chat, kind: "session", item: session }];
+      if (job) sources.push({ chat, kind: "job", item: job });
+      if (run) sources.push({ chat, kind: "run", item: run });
+      return { complete: true, peers: [{ store: "seat", generation: scope.generation, chat, session }], sources };
+    },
+    authorize: (_, who) => same(who, scope), visible: () => true, attest: () => false, observed: () => false,
     external: (_, ref) => ref.kind === "grant" ? "current" : "unknown",
     producer: () => false, intake: () => undefined,
   });
@@ -93,16 +103,21 @@ export async function bindDesk(b: TurnBed) {
   const basis = { scope: path, sources: [], reads: [], contracts: [] };
   const issued = new Map<string, ToolAdmission>();
   let last: { admission: ToolAdmission; callId: string } | undefined;
-  const page = new Map<string, string>();
   talks.desk.connect({
     history: (_, user, chat) => user === USER && chat === CHAT && state.allow ? effects : undefined,
-    displayed: (_, called, entry) => page.get(JSON.stringify([called.session, entry])),
     bind: (into, { user, chat, invocation, group }) => {
-      if (!state.allow || user !== USER || !state.known.has(chat)) return;
-      const version = group ? originals.get(group) : undefined;
+      state.bindings++;
+      if (!state.allow || user !== USER || !state.known.has(chat) || chat !== scope.chat) return;
+      const initial = group ? originals.get(group) : undefined;
+      const current = initial && effects.receipt(initial.op, initial.index)?.receipt;
+      const version = current?.state === "placed" ? current : initial;
+      if (group && version) originals.set(group, version);
       const stamp = s.undoStamp(chat);
       if (!invocation) {
         if (!group || !version) return;
+        const original = provenance.get(version.op);
+        if (!original) return;
+        provenance.set(group, original);
         return { effects, mode: "paired", stamp, version,
           intent: effectIntent({ op: group, kind: "gm_edit_undo", actor: "owner", index: 0, basis, target: group,
             origin: { assignment: "undo", attempt: "one" } }, reversalArgs(group, [version])) };
@@ -135,10 +150,11 @@ export async function bindDesk(b: TurnBed) {
           ? { ...scope, session: ctx.scope.session, chat: undefined } : { ...scope, ...ctx.scope },
           work, basis, intents: [intent], approvals: [], fences: [] };
         issued.set(invocation, admission);
+        provenance.set(op, { chat: ctx.scope.chat, session: ctx.scope.session, job: job?.job, run: ctx.run });
         last = { admission, callId: ctx.callId };
       }
       return tool.run(args, { ...ctx, ...last, signal: AbortSignal.any([state.controller.signal, ctx.signal]) });
     },
   });
-  return { state, effects, page, last: () => last! };
+  return { state, effects, last: () => last! };
 }

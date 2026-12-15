@@ -559,10 +559,11 @@ export class Talks {
     if (!current || current.chat !== scope.chat) return { pages, targets, ...changeUnits(db, scope.user, [], limits) };
     let room = limits.bytes;
     let keyRoom = limits.bytes;
-    const tools = new Map<number, string>();
+    const tools = new Map<string, string>();
     for (const entry of calls.slice(0, limit)) {
       const page: CallPage = { ids: [] };
       pages.set(entry.id, page);
+      tools.set(entry.id, entry.tool);
       if (ids.length >= limit) {
         page.changeState = "pending";
         continue;
@@ -595,6 +596,10 @@ export class Talks {
       const links = db.query<{ change: number }, [string, string, string, string, number, number, number]>(`SELECT change FROM talk_change
         WHERE user = ? AND talk = ? AND call = ? AND invocation = ? AND (at, change) > (?, ?) ORDER BY at, change LIMIT ?`
       ).all(scope.user, scope.session, entry.call, invocation, cursor?.at ?? Number.MIN_SAFE_INTEGER, cursor?.change ?? 0, remaining + 1);
+      if (!links.length && after === undefined && (deskTool(entry.tool) ||
+          db.query("SELECT 1 FROM talk_change WHERE user=? AND talk=? AND call=? LIMIT 1").get(scope.user, scope.session, entry.call))) {
+        page.changeState = "uncertain";
+      }
       keyRoom -= key * links.length;
       if (links.length > remaining) {
         links.pop();
@@ -602,13 +607,12 @@ export class Talks {
       }
       for (const link of links) {
         ids.push(link.change);
-        tools.set(link.change, entry.tool);
         page.ids.push(link.change);
       }
     }
     const { rows, units, origins, deferred } = this.#units(scope, ids, limits);
-    for (const link of origins) if (tools.get(link.change) === link.tool) targets.set(link.change, link.target);
-    for (const page of pages.values()) {
+    const byId = new Map(origins.map(link => [link.change, link]));
+    for (const [entry, page] of pages) {
       const split = page.ids.findIndex((id) => deferred.has(id));
       if (split >= 0) {
         page.ids.length = split;
@@ -620,10 +624,13 @@ export class Talks {
       }
       page.ids = page.ids.filter((id) => {
         const unit = units.get(id);
-        if (!targets.has(id) || !unit || unit.issue) {
+        const link = byId.get(id);
+        if (!link || link.tool !== tools.get(entry) || !unit || unit.issue) {
           page.changeState = unit?.issue ?? "uncertain";
+          if (page.changeState === "uncertain") delete page.changeNext;
           return false;
         }
+        targets.set(id, link.target);
         return true;
       });
     }
@@ -699,7 +706,34 @@ export class Talks {
     const recorded: { id: number }[] = [];
     const left: Report[] = [];
     const { rows, units, deferred } = this.#units({ user }, [...changes], limits);
-    if (deferred.size) return { changes: [], left: [{ code: "not_reversible" }] };
+    const refuse = { changes: [], left: [{ code: "not_reversible" }] };
+    if (deferred.size || changes.some(id => !rows.has(id) || !units.has(id))) return refuse;
+    const selected = new Set(units.values());
+    for (const unit of selected) {
+      if (unit.issue || (authorize && !unit.members.every(authorize))) return refuse;
+    }
+    // A small edit can restore a much larger value. Check the generated inverses
+    // for a multi-edit job before settling even the first journal group.
+    if (source?.kind === "job" && selected.size > 1) {
+      let { bytes, members } = limits;
+      const stamps = new Map<string, string>();
+      for (const unit of selected) {
+        const first = unit.members[0]!;
+        const chat = rows.get(first)?.chat;
+        if (!chat || unit.undone || s.change(first)?.job !== null) continue;
+        signal?.throwIfAborted();
+        const stamp = stamps.get(chat) ?? s.undoStamp(chat);
+        stamps.set(chat, stamp);
+        const preview = await this.#d.store.readChanges(user, { kind: "undo", chat, members: unit.members, limits }).catch(() => null);
+        signal?.throwIfAborted();
+        if (preview?.kind !== "undo" || preview.plan.stamp !== stamp ||
+            preview.plan.left.some(r => r.values?.reason === "oversize")) return refuse;
+        members -= preview.plan.inputs.length;
+        bytes -= Buffer.byteLength(JSON.stringify({ inputs: preview.plan.inputs, outcomes: preview.plan.outcomes }));
+        if (members < 0 || bytes < 0) return refuse;
+      }
+      for (const [chat, stamp] of stamps) if (s.undoStamp(chat) !== stamp) return refuse;
+    }
     for (const id of changes) {
       if (visited.has(id)) continue;
       const row = rows.get(id);
