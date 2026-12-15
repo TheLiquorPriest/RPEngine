@@ -1,7 +1,7 @@
 // Private lane adapter. All producer reads are indexed local observations
 // under held custody. No harness calls or lease acquisition inside a writer.
 import type { Database } from "bun:sqlite";
-import type { AgentRef, EffectIntent, PieceSummary, ToolAdmission, WorkEvent } from "rp-harness/contract";
+import type { AgentRef, Delivery, EffectIntent, PieceSummary, ToolAdmission, WorkEvent } from "rp-harness/contract";
 import type { CallAuth } from "../../app/routes";
 import type { DependencyCommand, DependencySelection, DependencyTarget } from "../../shared/api/dependencies";
 import { deepFreeze } from "../../shared/json";
@@ -12,7 +12,7 @@ import { slot } from "../evidence/scope";
 import type { WorkBridge, WorkHost } from "../work";
 import {
   dependencyDigest, requireChoice, same, selected, validRef,
-  type DependencyAction, type DependencyBudget, type DependencyCut, type DependencyHost, type DependencyProof, type ReceivingRequest,
+  type DependencyAction, type DependencyBudget, type DependencyCut, type DependencyHost, type DependencyProof, type ReceivingRequest, type ReceivingStage,
 } from "./proof";
 
 export type DependencyLocator =
@@ -49,7 +49,8 @@ export interface DependencyLease extends Pick<DependencyHost, "evidence" | "limi
   bridge: WorkBridge;
   work: Pick<WorkHost, "current" | "producer" | "target" | "result" | "visible">;
   piece(db: Database, assignment: string, piece: string, version: string): ProducerPiece | undefined;
-  request(db: Database, proof: DependencyProof): ReceivingRequest | undefined;
+  // The exact event for this minimum, even after a later wire observation.
+  request(db: Database, proof: DependencyProof, stage: ReceivingStage): ReceivingRequest | undefined;
   release(): void;
 }
 
@@ -115,11 +116,12 @@ function producer(lease: DependencyLease, store: string, cut: DependencyCut, cho
   return proof;
 }
 
-function receiving(lease: DependencyLease, store: string, cut: DependencyCut, proof: DependencyProof, b: DependencyBudget): ReceivingRequest | undefined {
+function receiving(lease: DependencyLease, store: string, cut: DependencyCut, proof: DependencyProof,
+  stage: ReceivingStage, b: DependencyBudget): ReceivingRequest | undefined {
   const { evidence: e } = lease;
-  const read = lease.request(e.db, proof);
-  if (!read || !proof.head.result || !same(read.work, proof.attempt) || read.reader !== cut.reader
-    || read.incarnation !== cut.incarnation || !same(read.input, cut.input)) return;
+  const read = lease.request(e.db, proof, stage);
+  if (!read || read.delivery.status !== stage || read.delivery.form !== "whole" || !proof.head.result
+    || !same(read.work, proof.attempt) || read.reader !== cut.reader || read.incarnation !== cut.incarnation || !same(read.input, cut.input)) return;
   const d = read.delivery;
   const event = inbox(e, store, b, read.event, true);
   const source = lease.work.producer(e.db, read.event);
@@ -127,18 +129,44 @@ function receiving(lease: DependencyLease, store: string, cut: DependencyCut, pr
     || !source || !same(event, source.event) || !same(source.delivery, d)
     || !same(event.work, cut.work) || event.causeId !== d.id || event.rev !== d.source.rev || !event.payloadRef
     || !same(event.payloadRef, d.source) || !same(d.source, proof.head.result.result) || !e.host.observed(e.db, d)) return;
-  const latest = e.db.query<{ body: string | null }, (number | string)[]>(`
-    SELECT CASE WHEN octet_length(body)<=? THEN body END body FROM delivery
-    WHERE user=? AND path=? AND id=? ORDER BY seq DESC LIMIT 1`).get(b.bytes, e.user, e.path, d.id);
-  if (!latest || !same(JSON.parse(take(b, latest.body)), d)) return;
   const revision = e.db.query<{ body: string | null }, (number | string)[]>(`
     SELECT CASE WHEN octet_length(body)<=? THEN body END body FROM evidence_revision
     WHERE user=? AND path=? AND slot=? AND rev=?`).get(b.bytes, e.user, e.path, slot(d.source), d.source.rev);
   if (!revision) return;
   const r: RevisionRecord = JSON.parse(take(b, revision.body));
   if (!same(r.producer, proof.attempt) || !r.audience.includes(cut.reader) || !same(r.material.source, d.source)
-    || r.material.size !== d.size || r.material.unit !== d.unit || !e.visible(d.source, cut.reader)) return;
-  return read;
+    || !e.visible(d.source, cut.reader) || r.material.unit === "tokens"
+    || (r.material.unit === "utf16" && r.material.size !== d.size)) return;
+
+  // EvidenceService validated the conversion on intake. Compare the original
+  // material with the offer, then the exact selected event with its own row.
+  // A request slice can move on the wire. An unknown wire proves no response.
+  const history = e.db.query<{ body: string | null }, (number | string)[]>(`
+    SELECT CASE WHEN octet_length(body)<=? THEN body END body FROM delivery
+    WHERE user=? AND path=? AND id=? ORDER BY seq LIMIT 6`);
+  const expected: Delivery["status"][] = ["offered", "admitted", "request-visible"];
+  if (stage !== "request-visible") expected.push("transport");
+  if (d.responseSeq) expected.push("response");
+  if (stage === "acknowledged") expected.push("acknowledged");
+  let wire: Delivery["span"];
+  for (const row of history.iterate(b.bytes, e.user, e.path, d.id)) {
+    const item: Delivery = JSON.parse(take(b, row.body));
+    if (item.status !== expected.shift() || item.id !== d.id || item.offeredSeq !== d.offeredSeq || item.request !== read.request
+      || item.conversation !== read.conversation || item.recipient !== cut.reader || !same(item.source, d.source)) return;
+    if (item.status === "offered") {
+      const { source, mode, size, unit, requiredBy, recoveryRef } = item;
+      if (item.form !== "unknown" || !same({ source, mode, size, unit, requiredBy, recoveryRef }, r.material)) return;
+      continue;
+    }
+    if (item.form !== "whole" || item.placedSeq !== d.placedSeq || item.entry !== d.entry) return;
+    if (item.status === "admitted") continue;
+    if (!item.span || item.visibleSeq !== d.visibleSeq || item.size !== d.size || item.unit !== d.unit
+      || item.span.digest !== d.source.digest || item.span.part !== d.span?.part) return;
+    if (item.status === "transport") wire = item.span;
+    if (item.status === "response" && item.responseSeq !== d.responseSeq) return;
+    if (item.status !== "request-visible" && (!wire || item.sentSeq !== d.sentSeq || !same(wire, item.span))) return;
+    if (item.status === stage) return same(item, d) ? read : undefined;
+  }
 }
 
 function bind(lease: DependencyLease, locator: DependencyLocator) {
@@ -192,7 +220,7 @@ function bind(lease: DependencyLease, locator: DependencyLocator) {
       });
     },
     proof: (_, cut, choice, b) => producer(lease, admitted.workStore, cut, choice, b),
-    receiving: (_, cut, proof, b) => receiving(lease, admitted.deliveryStore, cut, proof, b),
+    receiving: (_, cut, proof, stage, b) => receiving(lease, admitted.deliveryStore, cut, proof, stage, b),
     decision(db, row) {
       live(db);
       return lease.decision(db, row);
