@@ -7,6 +7,7 @@ export interface RecoveryChecks {
   authority(): Promise<RecoveryFault | null>;
   connected(document: string, id: string): Promise<boolean>;
   now(): number;
+  requestsPerSecond?: number;
 }
 
 const error = (reason: RecoveryFault): RecoveryResult => ({ kind: "error", reason });
@@ -60,7 +61,8 @@ export class RecoveryProtocol {
     if (this.pending && now >= this.pending.expires) this.pending = null;
     if (now - this.window >= 1000) { this.window = now; this.requests = 0; }
     // Bound host lookups across tabs. Never queue a press behind another operation.
-    if (this.active || ++this.requests > 4) return error("busy");
+    const limit = this.checks.requestsPerSecond ?? 4;
+    if (this.active || !Number.isSafeInteger(limit) || ++this.requests > limit) return error("busy");
     const active = { document, valid: true };
     this.active = active;
     const { key, command } = request;

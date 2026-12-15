@@ -22,6 +22,9 @@ import { LocalRecovery, type Manager } from "../recovery/service";
 import { effective, field, inspect, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
 import type { RecoveryTransportOptions } from "../recovery/transport-port";
 import { changePin, installation, manifest, saved } from "./recovery-host";
+import { readConfig, diskTexts } from "../config-read";
+import { sharedLevels } from "../../tree";
+import { recoveryTiming } from "../../adapter/lumiverse/recovery-install";
 import { sessionState } from "../../adapter/lumiverse/recovery-session";
 import { updateSettingsOf } from "./update-settings";
 import { unitFor } from "./up-service";
@@ -279,6 +282,11 @@ export async function monitorCommand(paths: DataPaths, config: AppConfig, io: Cl
   finally { lock.release(); }
 }
 
+// The settings registry is shared with older installations.
+function configuredRate(service: AppConfig["service"] & { recoveryRequestsPerSecond?: number }) {
+  return service.recoveryRequestsPerSecond;
+}
+
 async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start: RecoveryFactory, raw: string, c: Consent) {
   const data = resolve(paths.root);
   const { uid, binding, runtime, bun } = c;
@@ -351,9 +359,11 @@ async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start:
           snapshot = stamp();
           const signIn = await saved(paths, binding.user);
           const privateKey = await signingKey(secrets, binding.publicKey);
+          const timing = recoveryTiming(readConfig(await diskTexts(sharedLevels(paths.files)), null));
           requireFact(authorized());
           handle = start({
-            binding, signIn, privateKey, service, linked,
+            binding, signIn, privateKey, service, linked, timing,
+            requestsPerSecond: configuredRate(config.service),
             registered(ready) { registered = ready; },
             async refresh(hash, live, current, instance) {
               await exclusive(data, "pin", async () => {

@@ -35,4 +35,9 @@ export interface RecoveryTransportOptions {
   linked?(): Promise<boolean>;
   refresh?(hash: string, manifest: unknown, current: () => boolean, instance: string): Promise<void>;
   registered?(ready: boolean): void;
+  requestsPerSecond?: number;
+  timing?: {
+    sessionCheckMs: number;
+    socket: { pingMs: number; pongMs: number; openMs: number; retryMs: number; retryMaxMs: number };
+  };
 }

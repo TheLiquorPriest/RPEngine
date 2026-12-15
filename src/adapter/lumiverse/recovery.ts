@@ -20,22 +20,23 @@ interface RecoveryIO {
   sessionClock: LumiverseSocketDeps["clock"];
 }
 
-function recoveryConnection(io: RecoveryIO, binding: RecoveryBinding, signIn: StoredSignIn, allowed: () => Promise<boolean>) {
+function recoveryConnection(io: RecoveryIO, binding: RecoveryBinding, signIn: StoredSignIn, allowed: () => Promise<boolean>, timing: RecoveryTransportOptions["timing"]) {
   const { base, user, installation, publicKey, scope } = binding;
   const url = new URL(base);
   if (url.origin !== base || (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))) ||
     !safeKey(user) || !safeKey(installation) || !/^[\w-]+$/.test(installation) || !isKey(publicKey) || (scope !== "operator" && scope !== "user") ||
     signIn.user !== user || !signIn.token) throw new Error("Invalid recovery enrollment");
+  const settings = timing?.socket ?? SOCKET_DEFAULTS;
   const monitor = newFrontendSession();
   const shutdown = new AbortController();
   const session = new LumiverseSession({
-    base, signIn: { ...signIn }, clock: io.sessionClock, owner: () => user, save: async () => {}, log: () => {},
+    base, signIn: { ...signIn }, clock: io.sessionClock, keepEveryMs: timing && (() => timing.sessionCheckMs), owner: () => user, save: async () => {}, log: () => {},
     async fetch(url, init) {
       if (url.endsWith("/api/v1/ws-ticket") && !(await allowed())) throw new Error();
-      return io.fetch(url, { ...init, signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(SOCKET_DEFAULTS.openMs)]) });
+      return io.fetch(url, { ...init, signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(settings.openMs)]) });
     },
   });
-  const socket = new LumiverseSocket({ clock, session, open: io.open, frontendSession: monitor, log: () => {} });
+  const socket = new LumiverseSocket({ clock, session, open: io.open, settings: () => settings, frontendSession: monitor, log: () => {} });
   session.keep();
   const off = session.onChange(state => {
     if (state.state !== "signed-in") {
@@ -68,11 +69,12 @@ function recoveryConnection(io: RecoveryIO, binding: RecoveryBinding, signIn: St
 export type { RecoveryTransportOptions, RecoveryAdmission, RecoveryService } from "../../app/recovery/transport-port";
 
 /** Outbound only. No seat, ordinary relay, page token, RPE listener or secrets writer. */
-export function startRecoveryTransport({ binding, signIn, privateKey, service, linked, refresh, registered }: RecoveryTransportOptions,
+export function startRecoveryTransport({ binding, signIn, privateKey, service, linked, refresh, registered, timing, requestsPerSecond }: RecoveryTransportOptions,
   io: RecoveryIO = { fetch, open: bunSocket, sessionClock: clock }) {
   if (privateKey.extractable || privateKey.type !== "private" || privateKey.algorithm.name !== "Ed25519" || !privateKey.usages.includes("sign")) throw new Error("Invalid recovery signing key");
   const { base, scope, publicKey, user, installation } = binding;
-  const connection = recoveryConnection(io, { base, scope, publicKey, user, installation }, signIn, linked ?? (() => service.allowed()));
+  const connection = recoveryConnection(io, { base, scope, publicKey, user, installation }, signIn, linked ?? (() => service.allowed()), timing);
+  const settings = timing?.socket ?? SOCKET_DEFAULTS;
   const { socket, monitor } = connection;
   let epoch = "";
   let route: RecoveryRoute | null = null;
@@ -92,7 +94,7 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service, l
     return new Promise<boolean>((resolve) => {
       if (!route || !protocol || check) return resolve(false);
       const nonce = recoveryId();
-      const timer = setTimeout(() => finish(false), SOCKET_DEFAULTS.pongMs);
+      const timer = setTimeout(() => finish(false), settings.pongMs);
       function finish(value: boolean) {
         clearTimeout(timer);
         if (check?.nonce === nonce) check = undefined;
@@ -116,7 +118,7 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service, l
     drop();
     if (!socket.open) return;
     epoch = recoveryId();
-    retry = setTimeout(register, SOCKET_DEFAULTS.retryMaxMs);
+    retry = setTimeout(register, settings.retryMaxMs);
     send({ kind: "hello", binding: { base, scope, publicKey }, epoch });
   }
 
@@ -146,7 +148,7 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service, l
     if (msg.kind === "renew") return register();
     if (msg.kind === "ready" && !protocol) {
       clearTimeout(retry);
-      protocol = new RecoveryProtocol(route, service, { authority, connected, now: Date.now });
+      protocol = new RecoveryProtocol(route, service, { authority, connected, now: Date.now, requestsPerSecond });
       registered?.(true);
       return;
     }
@@ -177,7 +179,7 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service, l
     void receive(event, payload).catch(() => {
       if (epoch !== heard) return;
       drop();
-      if (socket.open) retry = setTimeout(register, SOCKET_DEFAULTS.retryMaxMs);
+      if (socket.open) retry = setTimeout(register, settings.retryMaxMs);
     });
   });
   socket.start();

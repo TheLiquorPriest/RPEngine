@@ -185,13 +185,14 @@ export class LocalRecovery implements RecoveryService {
     while (performance.now() < end) {
       const next = await m.sample().catch(() => null);
       if (!next) {
-        await Bun.sleep(commandLine.askEveryMs);
+        await Bun.sleep(Math.min(commandLine.askEveryMs, Math.max(1, end - performance.now())));
         continue;
       }
       const view = this.history.observe(next, true);
       if (next.invocation === before.returned && returned(before, next, view) && await (m.returning?.() ?? this.allowed())) {
+        if (performance.now() >= end) break;
         if (next.build === before.build) return this.journal.done(id, "recovered");
-        if (await m.fallback(before.build, next.build)) return this.journal.done(id, "fallback");
+        if (await m.fallback(before.build, next.build) && performance.now() < end) return this.journal.done(id, "fallback");
       }
       if (next.invocation && next.invocation !== before.returned) break;
       await Bun.sleep(Math.min(service.heartbeatMs, Math.max(1, end - performance.now())));

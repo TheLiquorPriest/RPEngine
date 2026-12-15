@@ -1,10 +1,17 @@
 // Host response interpretation belongs to the adapter. No host rows or
 // credentials cross the recovery service interface.
+import type { ConfigRead } from "../../app/config-read";
+import { lumiverseSettings } from "./settings";
 import { missing } from "../../ext/permissions";
 import { isRecord, safeKey } from "../../shared/json";
 import type { RecoveryBinding } from "../../shared/recovery";
 import { EXTENSION_IDENTIFIER } from "./pipe-wire";
 import { LumiverseSession, type Fetch, type StoredSignIn } from "./session";
+
+export function recoveryTiming(read: ConfigRead) {
+  const { sessionCheckMs, socket } = lumiverseSettings(read);
+  return { sessionCheckMs, socket };
+}
 
 export function grants(value: unknown) {
   return Array.isArray(value) && !missing(value).length;
