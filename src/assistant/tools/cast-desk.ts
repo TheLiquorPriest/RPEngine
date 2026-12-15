@@ -110,7 +110,7 @@ export const family: AssistantFamily = {
       at: "chat",
       properties: { who: TEXT, id: TEXT, rev: TEXT, text: TEXT },
       required: ["who", "id", "rev", "text"],
-      example: {},
+      example: { who: "c-7", id: "mem-42", rev: "3ca27804726f69504344ac0d52d5195d79ed9866fb0930785109176501c607bf", text: "I heard the ferry bell twice before the fog lifted." },
       async run(args, call) {
         if (call.company || !isTalk(call.scope) || call.agent.job !== undefined || call.agent.definition !== call.settings.agent || call.agent.plays !== undefined) return call.reply().line("not_given").fail();
         return await casting(call, async (cast, user, chat) => {
