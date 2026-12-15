@@ -109,6 +109,22 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 {"op": "store", "what": "knife", "in": "satchel", "source": {"from": "prose", "message": "m-0016"}}
 ```
 
+### merge (two records of one item)
+
+- `keep`: the exact id of the record that stays.
+- `drop`: the exact id of the second record of that same item. Its count, contents and grants to use it pass to the record you keep.
+- `expected`: the review value returned with the pair. Copy it unchanged. A confirmed write requires it.
+
+Only the standing Author or Keeper with the right to make this change can merge. Compare the two records with the source, including the count, owner, location and contents. A shared name can belong to two different items. Leave both records alone when the evidence is unclear.
+
+Suppose the reply identifies the lantern from the dock as the brass lantern already on the boat. Check the two ids in that world. Try the following operation alone in `operations` with `trial: true` on the call.
+
+```json
+{"op": "merge", "keep": "brass_lantern", "drop": "dock_lantern", "source": {"from": "prose", "message": "m-0110"}}
+```
+
+Check the result. To record it, copy `expected` from the result into the operation, keep the source and omit `trial`. A named trial cannot hold a merge. If the review is stale, read both records again before deciding.
+
 ### pay (money and goods)
 
 - `who`: who pays.
