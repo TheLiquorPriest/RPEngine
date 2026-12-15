@@ -270,6 +270,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           const proof = provenance.call(runner, db, scope, origin);
           if (!closed && runner.provenance === provenance) return proof;
         },
+        ...(runner?.prepareRead && { prepareRead: runner.prepareRead.bind(runner) }),
         approved: (db, call) => runner?.approved?.(db, call),
         unit: (db, op, index) => runner?.unit?.(db, op, index),
         delivery: db => !!request && !!runner?.delivery?.(db) && authenticated(app, auth)

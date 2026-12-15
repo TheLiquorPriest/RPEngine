@@ -8,7 +8,7 @@ import { digest, requireEvidence, same } from "../evidence/scope";
 import { Operation } from "./operation";
 import { sameScope } from "./owner";
 import { validate } from "./proof";
-import type { Admission, ApprovalPlan, ProducerPort } from "./types";
+import type { Admission, ApprovalPlan, CorrectionGrant, ProducerCall, ProducerPort } from "./types";
 
 function index(n: number) {
   return Number.isSafeInteger(n) && n >= 0;
@@ -79,6 +79,31 @@ function matches(a: Admission, { call, plan }: ApprovalPlan, original: ToolAdmis
     });
 }
 
+export function preview(call: Omit<ProducerCall, "op" | "invocation">, scope: Admission["scope"],
+  grant: Omit<CorrectionGrant, "firstInvocation"> & { firstInvocation?: string }, invocation?: string) {
+  const { source, firstInvocation, version } = grant;
+  const args = call.args;
+  if (!scope.chat || call.name !== "correction_preview" || call.from !== "host" || call.tier !== "read"
+    || call.right !== undefined || call.requiredRight !== undefined || call.permission !== undefined
+    || call.permissions !== undefined || call.actions !== undefined || call.switchable !== undefined
+    || source.space !== scope.path.space || ![source.id, source.kind, source.rev, source.digest, version].every(nonblank)
+    || !args || typeof args !== "object" || Array.isArray(args) || args.ref !== source.id || args.rev !== source.rev
+    || (call.gateArgs !== undefined && !same(call.gateArgs, args))) return false;
+  return Object.keys(args).every(k => ["chat", "ref", "rev", "cursor"].includes(k))
+    && (!Object.hasOwn(args, "chat") || args.chat === scope.chat)
+    && (Object.hasOwn(args, "cursor") ? nonblank(args.cursor) && nonblank(firstInvocation) && firstInvocation !== invocation
+      : firstInvocation === invocation);
+}
+
+export function correction(op: Operation | undefined, admission: ToolAdmission) {
+  if (!op?.current()) return;
+  const approved = op.dispatched(admission.op);
+  const grant = approved?.read?.correction;
+  if (approved && grant && matches(op.facts, approved, admission) && op.current()) {
+    return structuredClone({ ...grant, call: approved.call, checkpoint: op.facts.checkpoint });
+  }
+}
+
 export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
   connection: () => ContractFences | undefined): ProducerPort {
   function source() {
@@ -141,18 +166,31 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       const op = source();
       if (!op || !nonblank(call.name) || !nonblank(call.op) || !nonblank(call.invocation)) return;
       op.evidence.bounded(call);
+      call = structuredClone(call);
+      if (original) {
+        op.evidence.bounded(original);
+        original = structuredClone(original);
+      }
+      if (op.held.prepareRead && (!await op.held.prepareRead(structuredClone(call), op.facts.checkpoint, !!original, () => op.current())
+        || !op.current())) return;
       const approved = structuredClone(op.held.approved?.(app.db, structuredClone(call)));
       if (!approved || !same(approved.call, call) || !op.current()) return;
       op.evidence.bounded(approved);
       const { plan, read } = approved;
+      if (call.name === "correction_preview" && (!read?.correction || plan.units.length)) return;
       const refs = [...plan.approvals];
       if (!plan.units.length) {
         if (!read || ["say", "delegate", "work_wait"].includes(call.name)
-          || call.tier !== "read" || call.from !== "rph" || call.actions !== undefined || call.switchable !== undefined
+          || call.tier !== "read" || call.actions !== undefined || call.switchable !== undefined
           || call.permission !== undefined || call.permissions !== undefined
           || [call.args, call.gateArgs].some(v => v && typeof v === "object" && Object.hasOwn(v, "into"))
           || read.requiredRight !== call.requiredRight || read.right !== call.right
           || (call.requiredRight === undefined ? call.right !== undefined : !nonblank(call.requiredRight) || !nonblank(call.right))) return;
+        if (read.correction) {
+          if (!op.held.prepareRead || !op.facts.enrollment?.authorization || op.facts.use.kind !== "evidence"
+            || op.facts.use.target.kind !== "talk" || !same(plan.approvals, [read.policy, read.correction.source])
+            || !preview(call, op.scope, read.correction, call.invocation)) return;
+        } else if (call.from !== "rph") return;
         refs.push(read.policy);
       } else if (read) return;
       for (const unit of plan.units) {
@@ -166,7 +204,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       if (!op.current()) return;
       const prior = op.approval(call.op);
       if (prior && !same(prior, approved) || original && (!prior || !matches(op.facts, approved, original))) return;
-      op.pin(approved);
+      op.pin(approved, !!original);
       return structuredClone(plan);
     },
     async effect(use, run) {

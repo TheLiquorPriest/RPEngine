@@ -122,7 +122,7 @@ export class Operation {
   readonly scope;
   // The public port re-enters the writer after awaiting its seat. Recheck
   // every approval made during this lease, including concurrent dispatches.
-  readonly #plans = new Map<string, { approved: ApprovalPlan; step: number }>();
+  readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean }>();
   #step = 0;
   #live = true;
   #admitted = false;
@@ -244,10 +244,15 @@ export class Operation {
     return this.#plans.get(op)?.approved;
   }
 
-  pin(approved: ApprovalPlan) {
+  dispatched(id: string) {
+    const entry = this.#plans.get(id);
+    if (entry?.dispatched && this.approvalsSince(entry.step - 1)) return entry.approved;
+  }
+
+  pin(approved: ApprovalPlan, dispatched: boolean) {
     const id = approved.call.op;
     requireEvidence(this.open && (this.#plans.has(id) || this.#plans.size < this.facts.limits.scan), "unavailable");
-    this.#plans.set(id, { approved, step: ++this.#step });
+    this.#plans.set(id, { approved, step: ++this.#step, dispatched });
   }
 
   private approvalsSince(start: number) {

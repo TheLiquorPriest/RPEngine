@@ -12,7 +12,7 @@ import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
 import { Operation } from "./operation";
 import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
-import { enrolled, producerPort, requestBasis } from "./producer";
+import { correction, enrolled, producerPort, requestBasis } from "./producer";
 import { validate } from "./proof";
 import { discover, observer, unsettled } from "./recovery";
 import type { AuthoritySource, Catalog, LaneAuthority, Lookup, Press, ReadTarget, Recovery, SeatOwner } from "./types";
@@ -366,6 +366,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       return run({ kind: "producer", user: user(), producer: structuredClone(producer) }, signal,
         op => call(structuredClone(op.scope), { evidence: op.evidence, effects: op.effects }));
     },
+    correction: admission => correction(local.getStore(), admission),
     trace: target => local.getStore()?.trace(target) === true,
     beatCount: (scope, work) => local.getStore()?.beatCount(scope, work),
   };

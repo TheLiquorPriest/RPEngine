@@ -3,7 +3,7 @@
 import type { Database } from "bun:sqlite";
 import type {
   AgentRef, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
-  JsonValue, ReplySink, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
+  JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
 import type { CallAuth } from "../../app/routes";
 import type { EvidenceService } from "../evidence";
@@ -50,15 +50,18 @@ export type ProducerCall = Parameters<ProducerPort["authorize"]>[0];
 export type ProducerPlan = NonNullable<Awaited<ReturnType<ProducerPort["authorize"]>>>;
 export type RunnerRequest = Catalog & { writer: string; run: string; agent: AgentRef; inputDigest: string };
 export type Enrollment = {
+  authorization?: string;
   request: RunnerRequest; origin: WorkRef; submission: string; checkpoint: string; basis: AuthorityLease["basis"];
   record: NonNullable<ReturnType<ProducerPort["record"]>>;
 };
-export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string };
+export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string };
+export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
 export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: ReadApproval };
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
 export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
+  prepareRead?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean): Promise<boolean>;
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
   unit?(db: Database, op: string, index: number): Unit | undefined;
   delivery?(db: Database): boolean;
@@ -150,6 +153,7 @@ export interface LaneAuthority extends LaneCalls {
     stored?: () => void): Promise<void>;
   produce<T>(producer: Producer, signal: AbortSignal, call: (scope: TrustedRunScope,
     services: { evidence: EvidenceService; effects: EffectService }) => Promise<T>): Promise<T>;
+  correction?(admission: ToolAdmission): (CorrectionGrant & { call: ProducerCall; checkpoint: string }) | undefined;
   trace(target: TraceTarget): boolean;
   beatCount(scope: TrustedScope, work: WorkRef): { value: number; proof: Ref } | undefined;
 }
