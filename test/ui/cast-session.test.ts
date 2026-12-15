@@ -68,9 +68,13 @@ describe("the session panel", () => {
     const ensemble = view({ session: { ...SESSION, key: "ensemble:the-mill", settings: { ...SESSION.settings, group: "The Mill" } } }, "supporting");
     expect(ensemble.text).toContain("Its group's ensemble plays it, with the others of the group The Mill: ensemble:the-mill.");
     expect(elements(ensemble.tree).some((e) => e.props["data-parked"] !== undefined)).toBe(false);
+    const stale = view({ session: { ...SESSION, key: "ensemble:the-mill", settings: { ...SESSION.settings, group: "The Mill", parked: true } } }, "supporting");
+    changeOf(stale.tree, "Clear the old parking mark", { currentTarget: { checked: false } });
+    expect(stale.wrote).toEqual([{ what: "parked", parked: false }]);
     const parked = view({ session: { ...SESSION, state: "resting", settings: { ...SESSION.settings, parked: true } } });
     expect(parked.text).toContain("resting: the character is parked, so it is not woken");
     const extra = view({ session: { ...SESSION, state: "not opened", window: null, last: null, inbox: { words: 0, payloads: 0 } }, offscreen: { "offscreen.extras": "off", "offscreen.on": false } }, "extra");
+    expect(elements(extra.tree).some((e) => e.props["data-parked"] !== undefined)).toBe(false);
     expect(extra.text).toContain("An extra has no session of its own");
     expect(extra.text).toContain("No window yet: it has not run.");
     expect(extra.text).toContain("Nothing waits for it.");
