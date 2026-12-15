@@ -43,7 +43,12 @@ export function validate(a: Admission, locator: Lookup) {
     requireEvidence(use.kind === "recover" && !catalog && locator.key.store === a.store && use.op === locator.key.op
       && use.index === locator.key.index, "unresolved");
   } else {
-    requireEvidence(producer && same(producer, locator.producer) && producer.store === a.store && producer.run === a.run
+    if (locator.kind === "post") {
+      requireEvidence("root" in origin && !producer && agent && use.kind === "evidence" && use.action === "record"
+        && use.target.kind === "talk" && locator.session === scope.session && locator.run === a.run && a.root === scope.session
+        && use.target.digest === digest([scope.session, a.run, agent.definition, locator.message, null])
+        && !!catalog === (scope.chat === undefined), "forbidden");
+    } else requireEvidence(producer && same(producer, locator.producer) && producer.store === a.store && producer.run === a.run
       && producer.checkpoint === a.checkpoint && producer.attempt === path.attempt && nonblank(producer.submission)
       && nonblank(a.run) && nonblank(path.attempt) && (use.kind === "work" || use.kind === "evidence"
         || use.kind === "effect" || use.kind === "artifact"), "forbidden");
@@ -96,15 +101,27 @@ export function validate(a: Admission, locator: Lookup) {
 // current artifact and binding in the Harness. Never accept a claimed count.
 export function beatProof(a: Admission, work: WorkRef) {
   if (!a.beats || !a.registry.predicates.includes("beatCount")) return;
-  const { chosen, window, role } = a.beats;
+  const { chosen, revision, window, role } = a.beats;
   const { bindingRev, artifact, parts, use } = chosen;
   const { path } = a.scope;
+  const all = revision.parts;
   const keys = parts.map(p => p.part);
-  if (!same(work, a.origin) || !same(work, chosen.work) || (window !== null && !same(window, chosen))
+  if (artifact.kind !== "artifact" || artifact.id !== revision.artifact || artifact.rev !== revision.rev
+    || artifact.digest !== revision.contentDigest || !same(revision.scope, path)
+    || revision.origin && !same(revision.origin, work) || all.length > a.limits.rows
+    || !same(parts, all.filter(p => p.part && /^b[0-9]{2}$/.test(p.part)))
+    || new Set(all.map(p => p.part)).size !== all.length
+    || !all.every(p => reference(p, path.space) && nonblank(p.part))) return;
+  if (window) {
+    // Pi retains the old immutable part revisions of untouched window members.
+    if (!reference(window.head, path.space) || window.head.kind !== "window" || !same(window.artifact, artifact)
+      || !same(window.parts, all) || !all.every(p => p.id === window.head.id && p.kind === "window-part")) return;
+  } else if (!all.every(p => p.id === artifact.id && p.kind === "part" && p.rev === p.digest)) return;
+  if (!same(work, a.origin) || !same(work, chosen.work)
     || !nonblank(bindingRev) || !nonblank(use) || !reference(artifact, path.space)
     || (a.use.kind === "effect" && bindingRev !== a.use.bindingRev)
     || !keys.length || keys.length > a.limits.rows || new Set(keys).size !== keys.length || !keys.every(nonblank)
-    || !same(keys, [...keys].sort()) || !parts.every(p => reference(p, path.space) && p.id === artifact.id && p.kind === "part" && p.rev === p.digest)) return;
+    || !same(keys, [...keys].sort())) return;
   const stamp = digest([path, work, bindingRev, "beatCount", use, artifact, keys]);
   if (role && (!reference(role, path.space) || role.kind !== "role" || role.id !== artifact.id
     || !role.part || !a.registry.roles.includes(role.part) || role.rev !== a.scope.grant.rev

@@ -13,8 +13,8 @@ import type { Admission, Catalog, Held, TraceTarget } from "./types";
 
 function selection(a: Admission) {
   if (!a.beats) return [];
-  const { chosen, role } = a.beats;
-  return [chosen.artifact, ...chosen.parts, ...(role ? [role] : [])];
+  const { chosen, revision, window, role } = a.beats;
+  return [chosen.artifact, ...revision.parts, ...(window ? [window.head] : []), ...(role ? [role] : [])];
 }
 
 class Effects extends EffectService {
@@ -160,7 +160,10 @@ export class Operation {
 
   trace(t: TraceTarget) {
     const { scope, producer, traceAttempt, agent, run } = this.facts;
-    return !!producer && t.run === run && t.attempt === traceAttempt && t.agent === agent?.id
+    const post = "root" in this.facts.origin && this.facts.use.kind === "evidence" && this.facts.use.target.kind === "talk";
+    const attempt = post ? t.attempt === undefined || Number.isSafeInteger(t.attempt) && t.attempt > 0
+      : !!producer && t.attempt === traceAttempt;
+    return attempt && t.run === run && t.agent === agent?.id
       && t.generation === scope.generation && same(t.path, scope.path) && t.scope.user === scope.user
       && t.scope.chat === scope.chat && t.scope.turn === scope.turn && t.scope.session === scope.session && this.current();
   }

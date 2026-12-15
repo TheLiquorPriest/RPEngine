@@ -23,8 +23,9 @@ export function chatStamp(store: Store, scope: TrustedScope): string {
   if (scope.chat === undefined) return digest(null);
   const user = store.user(scope.user);
   const row = user.chat(scope.chat);
-  requireEvidence(row && row.deleted === null && (!scope.path.turn || user.turn(scope.path.turn)?.chat === row.id), "forbidden");
-  return digest(row);
+  const turn = scope.path.turn ? user.turn(scope.path.turn) : null;
+  requireEvidence(row && row.deleted === null && (!scope.path.turn || turn?.chat === row.id), "forbidden");
+  return digest([row, turn]);
 }
 
 export function sameScope(a: TrustedScope, b: TrustedScope): boolean {
@@ -59,7 +60,7 @@ export function readDestination(facts: Admission, target: ReadTarget) {
       && target.id === (scope.chat ?? scope.user) && scope.session === facts.root
       && (generation === undefined || generation === scope.generation) && !parts && !scope.turn && !run, "forbidden");
   } else if (target.kind === "talk") {
-    requireEvidence(target.id === scope.session && target.session === scope.session && !parts
+    requireEvidence(target.id === scope.session && target.session === scope.session && !parts && !run && !scope.turn
       && (generation === undefined || generation === scope.generation)
       && (kind === "talk-entry" ? id === target.entry && target.rev === rev && field && generation
         : (kind === "talk-head" || kind === "talk-page") && id === scope.session && rev === scope.generation), "forbidden");
@@ -69,7 +70,8 @@ export function readDestination(facts: Admission, target: ReadTarget) {
         || kind === "trace-page" && !parts || kind === "trace-detail" && parts && !Array.isArray(parts)
           && parts.space === scope.path.space && field
         || kind === "stream" && Array.isArray(parts) && parts.length === 3 && nonblank(parts[0])
-          && Number.isSafeInteger(parts[1]) && Number.isSafeInteger(parts[2]) && field), "forbidden");
+          && Number.isSafeInteger(parts[1]) && Number.isSafeInteger(parts[2]) && parts[1] >= 0 && parts[2] >= 0
+          && (field === "text" || field === "thinking")), "forbidden");
   }
 }
 
