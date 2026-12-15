@@ -5,6 +5,8 @@ import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
+import { takeFolderLock } from "../../src/app/data-folder";
+import { createRetainedThread, createdRetention } from "../../src/turn/retention-creator";
 import { compose } from "../../src/app/compose";
 import type { LaneAuthority, ProducerCall, RunnerRequest, TalkRead } from "../../src/turn/authority";
 import { retainedBackup, retainedLink, retainedSources } from "../../src/app/retained";
@@ -29,6 +31,22 @@ const stock: ReadTemplate = { id: "steps", family: "todo",
 const tool: HostTool = { name: "correction_preview", family: "revisions", tier: "read", reading: true, replay: "safe",
   parameters: { type: "object", properties: { ref: { type: "string" }, rev: { type: "string" } }, required: ["ref", "rev"] },
   description: "", async run() { throw Error("unexpected"); } };
+
+function authorityInputs(owner: RetentionOwner, turns: () => Turns | undefined, policy: () => boolean): Omit<EnrollmentOwner, "retain"> {
+  return {
+    owner, turns,
+    limits: () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30,
+      documentBytes: 262144, pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
+    registry: () => ({ rev: "list", actions: policy() ? ["post"] : [], roles: [], predicates: [] }),
+    hold: async () => undefined, recover: async () => "unresolved",
+    work: current => ({
+      authorize: async () => ({ allowed: false, reason: "forbidden" }),
+      resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
+      checkBasis: (s, basis) => current()!.evidence.validate(s, basis),
+      record: (s, event) => current()!.evidence.publish(s, event),
+    }),
+  };
+}
 
 async function fixture(preview = false, production = false) {
   const bed = await makeBed();
@@ -84,19 +102,7 @@ async function fixture(preview = false, production = false) {
     { contextWindow: 128_000, maxTokens: 4000 });
   let turns: Turns | undefined;
   const connect: RetentionConnect = async app => {
-    const input: Omit<EnrollmentOwner, "retain"> = {
-      owner, turns: () => turns,
-      limits: () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30,
-        documentBytes: 262144, pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
-      registry: () => ({ rev: "list", actions: !production || state.policy ? ["post"] : [], roles: [], predicates: [] }),
-      hold: async () => undefined, recover: async () => "unresolved",
-      work: current => ({
-        authorize: async () => ({ allowed: false, reason: "forbidden" }),
-        resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
-        checkBasis: (s, basis) => current()!.evidence.validate(s, basis),
-        record: (s, event) => current()!.evidence.publish(s, event),
-      }),
-    };
+    const input = authorityInputs(owner, () => turns, () => !production || state.policy);
     issuer = production ? originalAuthority(app, input) : retentionAuthority(app, {
       ...input,
       async retain({ run }) {
@@ -345,6 +351,100 @@ test.each(["registration", "policy"])("a stale %s cannot dispatch the original s
   });
   await expect(send()).rejects.toThrow();
   expect(checked).toBeTrue();
+});
+
+test("issued chat and chatless posts retain traces but lose their original authority on reopen", async () => {
+  const bed = await makeBed();
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const config = { lumiverse: { url: null, user: OWNER } };
+  const offline = { resumeOnStart: false, fetch: async () => { throw Error("offline"); } } as const;
+  const model = scriptedModel([
+    { pieces: [{ call: "tool_search", args: { guide: "todo" } }] }, { pieces: [{ text: "B" }] },
+    { pieces: [{ text: "B" }] },
+  ], { contextWindow: 128_000, maxTokens: 4000 });
+  const open = async () => {
+    let turns: Turns | undefined;
+    let issuer: RetentionAuthority | undefined;
+    let physical: RetentionOwner | undefined;
+    const retention = createdRetention((app, owner) => {
+      physical = owner;
+      issuer = originalAuthority(app, authorityInputs(owner, () => turns, () => true));
+      return issuer;
+    });
+    const composition = compose({ ...offline, retention,
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const app = await bed.open({ areas: composition.areas, config });
+    turns = composition.turns()!;
+    return { app, turns, lane: turns.authority!, issuer: issuer!, owner: physical! };
+  };
+  try {
+    const seed = compose(offline);
+    const setup = await bed.open({ areas: seed.areas, config });
+    const first = seed.turns()!;
+    await first.chats.place(OWNER, chat, { character: null, chat: { name: chat } });
+    await setup.writes.run(() => first.store.user(OWNER).createChat({ id: chat }));
+    const token = await setup.auth.mintSession("web shell");
+    const auth = setup.auth.answer("page", token.token, "tcp")!;
+    const shared = await createRetainedThread(setup, first, auth, chat);
+    const alone = await createRetainedThread(setup, first, auth, null);
+    await setup.close();
+    const before = await open();
+    const { app, lane } = before;
+    const send = (session: string, read?: TalkRead) => lane.post(auth, session, "bay", {
+      progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+    }, signal, undefined, read);
+    await expect(send(alone.session, { kind: "guide", tool: "todo" })).rejects.toThrow();
+    expect(app.db.query("SELECT 1 FROM talk_authorization").get()).toBeNull();
+    await send(shared.session, { kind: "guide", tool: "todo" });
+    await send(alone.session);
+    expect(model.requests).toHaveLength(3);
+    const rows = app.db.query<{ original: string; run: string; state: string; binding: string | null }, [string]>(
+      "SELECT original,run,state,binding FROM talk_authorization WHERE user=? ORDER BY rowid LIMIT 3").all(OWNER);
+    expect(rows.map(r => r.state)).toEqual(["closed", "closed"]);
+    const runs = rows.map(row => {
+      const { original }: { original: OriginalTalk } = JSON.parse(row.original);
+      const { request } = original;
+      const { session, chat } = request.scope;
+      const thread = chat ? shared : alone;
+      expect(request.store).toBe(thread.store);
+      expect(session).toBe(thread.session);
+      expect(original.origin.attempt).toBe(thread.attempt);
+      expect(retainedSources(app.db, OWNER, chat, "run", row.run)).toBeTrue();
+      return { request, session, chat: chat ?? null, run: row.run };
+    });
+    const memo: ReadBinding = JSON.parse(rows[0].binding!);
+    const key = { run: rows[0].run, op: memo.op, invocation: memo.invocation, checkpoint: memo.checkpoint, session: shared.session, chat };
+    expect(await lane.receipt!(auth, key, "verify", signal)).toBeTrue();
+    const trace = (host: typeof before, at: typeof runs[number]) => host.lane.read(auth,
+      { kind: "run", operation: "trace-page", depth: "summary", session: at.session, chat: at.chat,
+        id: at.run, run: at.run, generation: at.request.scope.generation }, signal,
+      scope => host.turns.harness.watches.tracePage!({ scope, run: at.run, generation: scope.generation }, {}));
+    for (const run of runs) expect((await trace(before, run)).items.length).toBeGreaterThan(0);
+    await expect(trace(before, { ...runs[0], session: alone.session, chat: null })).rejects.toThrow();
+    expect(retainedBackup(app.db, OWNER)).toBeTrue();
+    expect(() => retainedBackup(app.db, "other")).toThrow("forbidden");
+    const held = before.owner.current()!;
+    await app.close();
+    expect(lane.current()).toBeUndefined();
+    expect(before.owner.current()).toBeUndefined();
+    const after = await open();
+    try {
+      expect(after.lane.current()).toEqual(held.scope);
+      expect(after.owner.current()!.revision).not.toBe(held.revision);
+      expect(retainedBackup(after.app.db, OWNER)).toBeTrue();
+      for (const run of runs) {
+        expect(await after.issuer.enroll!(run.request, signal)).toBeUndefined();
+        expect(after.app.db.query("SELECT through FROM trace_projection WHERE user=? AND run=?").get(OWNER, run.run)).toBeTruthy();
+      }
+      expect(await after.lane.receipt!(auth, key, "verify", signal)).toBeFalse();
+      expect(await after.lane.receipt!(auth, key, "withdraw", signal)).toBeFalse();
+      await after.app.auth.endSession(auth.credential!.hash);
+      await expect(trace(after, runs[0])).rejects.toThrow();
+      expect(model.requests).toHaveLength(3);
+    } finally { await after.app.close(); }
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
 });
 
 test("the authenticated send seals its exact registered read and rechecks it after reopening both writers", async () => {

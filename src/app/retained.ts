@@ -22,6 +22,8 @@ const steps = [
   { version: 36, tables: work, triggers: [...work.map(t => "retain_" + t), "reclaim_work"], indexes: ["work_by_attempt", "work_high"] },
   { version: 37, tables: ["dependency_choice"], triggers: ["retain_dependency_choice"],
     indexes: ["dependency_current", "dependency_beat", "dependency_required", "dependency_retention"] },
+  { version: 38, tables: [], triggers: [], indexes: ["job_by_state"] },
+  { version: 39, tables: ["trace_projection"], triggers: [], indexes: ["turn_ledger_speech_source"] },
   { version: 40, tables: ["talk_authorization"],
     triggers: ["retain_talk_authorization", "lost_talk_authorization", "immutable_talk_authorization"],
     indexes: ["talk_authorization_op", "talk_authorization_invocation"] },
@@ -30,13 +32,31 @@ const steps = [
 type Layout = { version: number; state: "absent" | "partial" | "complete"; tables: string[] };
 const layouts = new WeakMap<Database, Layout>();
 
+// Step 39 rebuilds four primary keys and extends an existing speech table.
+// Their names and most of their index names also exist before that step.
+function scopedHistory(db: Database) {
+  const key = db.query("SELECT 1 FROM pragma_table_info(?) WHERE name='trace_scope' AND pk>0");
+  for (const table of ["call", "agent_sent", "turn_ledger_piece", "turn_ledger_call", "trace_projection"]) {
+    if (!key.get(table)) return false;
+  }
+  const indexes = ["call_started", "call_chat", "call_turn", "call_dedup", "agent_sent_started",
+    "agent_sent_turn", "turn_ledger_piece_turn", "turn_ledger_piece_id", "turn_ledger_call_turn"];
+  return !!db.query(`SELECT 1 WHERE
+    EXISTS(SELECT 1 FROM pragma_table_info('trace_projection') WHERE name='through')
+    AND (SELECT count(*) FROM pragma_table_info('turn_ledger_speech') WHERE name IN ('trace_scope','source_seq'))=2
+    AND (SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN ('${indexes.join("','")}'))=${indexes.length}
+    AND EXISTS(SELECT 1 FROM pragma_index_info('call_dedup') WHERE name='trace_scope')`).get();
+}
+
 // Accept a genuine prefix during upgrade. A missing table, trigger, index or
 // migration in a recorded prefix is not evidence of an empty store.
-function layout(db: Database): Layout {
+function layout(db: Database, inspect = false): Layout {
   const version = db.query<{ schema_version: number }, []>("PRAGMA schema_version").get()?.schema_version;
   if (version === undefined) throw new Error("unavailable");
   const cached = layouts.get(db);
-  if (cached?.version === version) return cached;
+  // Migration rows can change without a schema cookie change. Re-read them
+  // for startup and backup, leaving the fast path for live cleanup queries.
+  if (!inspect && cached?.version === version) return cached;
   const recorded = db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='migration'").get()
     ? new Set(db.query<{ version: number }, []>(
       "SELECT version FROM migration WHERE area='harness' AND version BETWEEN 35 AND 40").all().map(r => r.version)) : undefined;
@@ -52,7 +72,10 @@ function layout(db: Database): Layout {
       ended = true;
       continue;
     }
-    if (ended || n !== tables.length + triggers.length + indexes.length || (recorded && !recorded.has(step.version))) {
+    if (ended || n !== tables.length + triggers.length + indexes.length || (recorded && !recorded.has(step.version)) ||
+        (step.version === 38 && !db.query(`SELECT 1 FROM pragma_index_list('job') WHERE name='job_by_state' AND partial=0
+          AND (SELECT group_concat(name, ',' ORDER BY seqno) FROM pragma_index_info('job_by_state'))='user,state'`).get()) ||
+        (step.version === 39 && !scopedHistory(db))) {
       result.state = "partial";
       break;
     }
@@ -65,15 +88,18 @@ function layout(db: Database): Layout {
   ).get()?.n;
   const issued = recorded && db.query("SELECT 1 FROM migration WHERE area='retention' AND version=1").get();
   if (issued || found) {
-    if (ended || !issued || found !== inventory.length) result.state = "partial";
+    // The creator uses a separate area starting at Harness 39. Either area
+    // may still be waiting for its last migration on the first joined open.
+    if (!result.tables.includes("trace_projection") || !issued || found !== inventory.length) result.state = "partial";
     else result.tables.push(...inventory);
   }
+  if (inspect && !recorded && result.state !== "absent") return { ...result, state: "partial" };
   if (!db.inTransaction) layouts.set(db, result);
   return result;
 }
 
 export function retainedSchema(db: Database) {
-  return layout(db).state;
+  return layout(db, true).state;
 }
 
 // Only the verified event intake or decision writer can place a derived row.
@@ -108,7 +134,7 @@ export type SourceLocation = { chat: string | undefined } & (
 );
 
 export function unplaced(db: Database, user: string): boolean {
-  return retainedSchema(db) !== "complete" || !!db.query("SELECT 1 FROM evidence_unplaced WHERE user=? LIMIT 1").get(user);
+  return layout(db).state !== "complete" || !!db.query("SELECT 1 FROM evidence_unplaced WHERE user=? LIMIT 1").get(user);
 }
 
 // R has one queued writer per database. Enter before the final synchronous
@@ -134,7 +160,7 @@ export async function duringCleanup<T>(db: Database, user: string, remove: () =>
 
 export function retainedSources(db: Database, user: string, chat: string | undefined,
   kind?: SourceLocation["kind"], item?: string): boolean {
-  const schema = retainedSchema(db);
+  const schema = layout(db).state;
   if (schema !== "complete") return schema === "partial";
   if (unplaced(db, user)) return true;
   const origin = chat ?? "";
@@ -148,7 +174,7 @@ export function retainedSources(db: Database, user: string, chat: string | undef
 // A forgotten talk and its job links are keyed by account, with no chat
 // column. A different callback scope must never authorize dropping them.
 export function retainedLink(db: Database, user: string, kind: "session" | "job", id: string): boolean {
-  const schema = retainedSchema(db);
+  const schema = layout(db).state;
   if (schema !== "complete") return schema === "partial";
   return unplaced(db, user) || !!db.query(
     "SELECT 1 FROM evidence_retention WHERE user=? AND kind=? AND item=? LIMIT 1").get(user, kind, id);
@@ -157,7 +183,7 @@ export function retainedLink(db: Database, user: string, kind: "session" | "job"
 // Pin the actual rows selected by the existing expiry indexes, including
 // chatless runs. An unplaced record makes absence unprovable for this user.
 export function expiryFilter(db: Database, user: string, table: "job" | "call" | "agent_sent" | "turn_prompt" | "own_job"): string {
-  const schema = retainedSchema(db);
+  const schema = layout(db).state;
   if (schema === "absent") return "";
   if (schema === "partial" || unplaced(db, user)) return " AND 0";
   const where = `SELECT 1 FROM evidence_retention p WHERE p.user=${table}.user`;
@@ -177,11 +203,11 @@ export function expiryFilter(db: Database, user: string, table: "job" | "call" |
 /** A whole database can only be archived for its owner. Use two index ranges
  * instead of scanning for an unequal user, and never return an account id. */
 export function retainedBackup(db: Database, owner: string | null): boolean {
-  const schema = retainedSchema(db);
+  const { state: schema, tables } = layout(db, true);
   if (schema === "partial") throw new Error("unavailable");
   if (schema === "absent") return false;
   let present = false;
-  for (const table of layout(db).tables) {
+  for (const table of tables) {
     const row = db.query<{ mine: number; other: number }, [string]>(
       `SELECT EXISTS(SELECT 1 FROM ${table} WHERE user=?1) AS mine,
         EXISTS(SELECT 1 FROM ${table} WHERE user<?1) OR EXISTS(SELECT 1 FROM ${table} WHERE user>?1) AS other`,

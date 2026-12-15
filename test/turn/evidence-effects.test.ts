@@ -31,7 +31,7 @@ import { admitBackup, backupOwner, mountRetention, retainedDurable, type Retenti
 import { CONFIG_DEFAULTS, dataPaths } from "../../src/app/config";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
-import { expiryFilter, retainedSources } from "../../src/app/retained";
+import { expiryFilter, retainedBackup, retainedSources } from "../../src/app/retained";
 import { TreeChats, TREE_MIGRATIONS } from "../../src/tree/chats";
 import { type PruneDeps, planPrune } from "../../src/tree/prune";
 import { TreeNotes } from "../../src/tree/notes";
@@ -121,10 +121,12 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     expect(db.query("SELECT value FROM kv WHERE user=? AND key='original'").get(USER)).toEqual({ value: '{ "amount":25 }' });
     for (const object of ["INDEX work_high", "TRIGGER reclaim_work", "TABLE work_link", "INDEX dependency_required",
       "TRIGGER retain_dependency_choice", "TABLE dependency_choice", "TABLE retention_alias", "TABLE retention_original",
-      "TABLE retention_store", "TABLE retention_owner", "INDEX talk_authorization_op",
+      "TABLE retention_store", "TABLE retention_owner", "INDEX job_by_state", "INDEX call_dedup",
+      "INDEX turn_ledger_speech_source", "TABLE trace_projection", "INDEX talk_authorization_op",
       "TRIGGER immutable_talk_authorization", "TABLE talk_authorization"]) {
       db.run("SAVEPOINT damaged");
       db.run("DROP " + object);
+      expect(() => retainedBackup(db, USER)).toThrow("unavailable");
       expect(() => migrate(db, registry(), joined)).toThrow("unavailable");
       db.run("ROLLBACK TO damaged");
       db.run("RELEASE damaged");
@@ -133,6 +135,46 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     expect(retainedSources(db, USER, "unknown")).toBe(true);
     expect(retainedSources(db, "other", "unknown")).toBe(false);
   } finally { db.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("either area can finish the joined upgrade without losing the other area's retained history", () => {
+  const options = { user: USER, version: "joined", backups: null, now: () => 1 };
+  for (const version of [39, 40]) {
+    const db = openDatabase(":memory:", 2000);
+    try {
+      const prior = registry(version);
+      if (version === 39) prior.add("retention", RETENTION_MIGRATIONS);
+      migrate(db, prior, options);
+      expect(retainedBackup(db, USER)).toBeFalse();
+      db.run("INSERT INTO trace_projection VALUES(?,'scope','one',7)", [USER]);
+      expect(retainedBackup(db, USER)).toBeTrue();
+      expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version]))
+        .toEqual(version === 39 ? [["harness", 40]] : [["retention", 1]]);
+      expect(migrate(db, registry(), options)).toEqual({ applied: [], backup: null });
+      expect(db.query("SELECT through FROM trace_projection WHERE user=? AND trace_scope='scope' AND run='one'").get(USER))
+        .toEqual({ through: 7 });
+      expect(retainedBackup(db, USER)).toBeTrue();
+      for (const damage of [
+        "DELETE FROM migration WHERE area='harness' AND version=38",
+        "DELETE FROM migration WHERE area='harness' AND version=39",
+        "DELETE FROM migration WHERE area='harness' AND version=40",
+        "DELETE FROM migration WHERE area='retention' AND version=1",
+        "DROP INDEX job_by_state; CREATE INDEX job_by_state ON job(state,user)",
+        "ALTER TABLE agent_sent RENAME COLUMN trace_scope TO unscoped",
+        "ALTER TABLE trace_projection RENAME COLUMN through TO unscoped",
+        "DROP TABLE migration",
+      ]) {
+        db.run("SAVEPOINT damaged");
+        db.exec(damage);
+        expect(() => retainedBackup(db, USER)).toThrow("unavailable");
+        db.run("ROLLBACK TO damaged");
+        db.run("RELEASE damaged");
+        expect(retainedBackup(db, USER)).toBeTrue();
+      }
+      db.run("INSERT INTO trace_projection VALUES('another','scope','one',7)");
+      expect(() => retainedBackup(db, USER)).toThrow("forbidden");
+    } finally { db.close(); }
+  }
 });
 
 test("fresh and upgraded recovery lookups seek only the owner's queued and running jobs", () => {
@@ -192,7 +234,17 @@ for (const [step, collision, created] of [
     const db = openDatabase(join(root, "story.db"), 2000);
     try {
       migrate(db, registry(step - 1), { ...options, version: "prior" });
-      db.run("CREATE TABLE " + collision + "(user TEXT)");
+      if (step === 39) {
+        // An unrecorded projection is already a partial store. Also exercise
+        // rollback at the final CREATE using a conflicting index name.
+        db.run("SAVEPOINT incomplete");
+        db.run("CREATE TABLE trace_projection(user TEXT)");
+        expect(() => retainedBackup(db, USER)).toThrow("unavailable");
+        expect(() => migrate(db, registry(), options)).toThrow("unavailable");
+        db.run("ROLLBACK TO incomplete");
+        db.run("RELEASE incomplete");
+        db.run("CREATE INDEX trace_projection ON job(user)");
+      } else db.run("CREATE TABLE " + collision + "(user TEXT)");
       expect(() => migrate(db, registry(), options)).toThrow("harness migration " + step);
       expect(db.query("SELECT max(version) AS v FROM migration WHERE area='harness'").get()).toEqual({ v: step - 1 });
       expect(db.query("SELECT 1 FROM sqlite_schema WHERE name=?").get(created)).toBeNull();
