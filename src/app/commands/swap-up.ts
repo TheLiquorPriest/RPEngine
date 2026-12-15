@@ -256,6 +256,9 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
   const settings = await readyToMigrate();
   const plan = await swapCheck({ sources, options: { data: paths.root, version, env: io.env, tree: treeLayout(), settings, runs: { tables: { area: "harness", migrations: HARNESS_MIGRATIONS }, keep: keepCarriedRun, keepJob: carryJob } }, rpe: { address: current.address, port: current.port }, waitMs: current.commandLine.waitMs, reach: (is) => connectionsWhere(call, is) }, swapIo);
   if (plan === null) return 1;
+  // Verify before creating a connection or staging any files. The later
+  // checks at each service action still have to observe the current process.
+  if (plan.took?.unit) await swapIo.prior(plan.took.config);
 
   // Every connection in Lumiverse that reaches today's runtime is kept as it is and becomes RPE's own (R-109); RPE makes its own only where Lumiverse holds none.
   const taken = plan.connections;
