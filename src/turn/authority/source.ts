@@ -7,7 +7,7 @@ import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
 import { authenticated } from "./owner";
-import type { Admission, AuthorityMount, AuthoritySource, Catalog, Original, ReadTarget, SeatOwner } from "./types";
+import type { Admission, AuthorityMount, AuthoritySource, Catalog, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner } from "./types";
 
 const installations = new WeakMap<App, AuthorityMount | null>();
 
@@ -75,6 +75,17 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       LEFT JOIN turn_ledger l ON l.user=p.user AND l.turn=p.turn
       WHERE p.user=? AND p.run=? ORDER BY p.agent LIMIT ?`);
 
+  const job = app.db.query<{ id: string; chat: string; turn: string | null; started: number; session: string | null },
+    [string, string, number]>(`SELECT id,chat,turn,started,
+      CASE WHEN octet_length(value)<=?3 THEN CASE WHEN json_valid(value) THEN
+        CASE WHEN json_extract(value,'$.id')=id AND json_extract(value,'$.scope.user')=user
+          AND json_extract(value,'$.started')=started AND json_extract(value,'$.scope.chat') IS nullif(chat,'')
+          AND json_extract(value,'$.scope.turn') IS turn AND json_type(value,'$.scope.session')='text'
+          THEN json_extract(value,'$.scope.session') END END END AS session FROM job WHERE user=?1 AND id=?2`);
+  const runs = app.db.query<{ chat: string; session: string; turn: string; run: string; received: number },
+    [string, string, number]>(`SELECT chat,session,coalesce(held,turn) AS turn,trace_run AS run,received
+      FROM turn_run INDEXED BY turn_run_turn WHERE user=? AND turn=? ORDER BY received LIMIT ?`);
+
   function inventory(user: string) {
     requireEvidence(user === owner && user === app.config.lumiverse.user, "forbidden");
     const view = structuredClone(input.inventory(user));
@@ -86,8 +97,9 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
   }
 
   function address(owner: SeatOwner) {
-    const id = input.store({ ...owner });
-    const writer = input.seat({ ...owner })?.current();
+    const { user, chat, session } = owner;
+    const id = input.store({ user, chat, session });
+    const writer = input.seat({ user, chat, session })?.current();
     if (nonblank(id) && writer && Object.hasOwn(writer, "chat") && writer.user === owner.user
       && writer.chat === owner.chat && writer.session === owner.session && writer.store === id
       && nonblank(writer.writer) && writer.generation === inventory(owner.user).scope.generation) return writer;
@@ -97,6 +109,10 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     const { user, chat, session } = owner;
     const writer = address(owner);
     requireEvidence(writer && nonblank(session), "forbidden");
+    if (writer.attempt !== undefined) {
+      requireEvidence(nonblank(writer.attempt) && (!attempt || writer.attempt === attempt), "stale");
+      attempt = writer.attempt;
+    }
     const account = inventory(user).scope;
     const row = chat === undefined ? undefined : store.user(user).chat(chat);
     const placed = chat === undefined ? undefined : placement.get(user, chat);
@@ -133,6 +149,11 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       const post = locator.kind === "post" ? locator : undefined;
       const target = locator.kind === "page" ? locator.target : undefined;
       let lead: string | undefined;
+      let runner: RunnerHold | undefined;
+      let request: RunnerRequest | undefined;
+      let initial: string | undefined;
+      let opened: number | undefined;
+      let approved: readonly Ref[] = [];
       let closed = false;
       function current(): Admission | undefined {
         if (closed || signal.aborted || !auth || !authenticated(app, auth)) return;
@@ -140,14 +161,24 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         if (op !== undefined && (!original || original.control.op !== op || !same(original.target, target))) return;
         let selected: Catalog | undefined;
         let record: unknown;
-        if (target?.kind === "talks") {
+        const saved = target?.run && job.get(user, target.run, input.limits().documentBytes);
+        if (saved && target) {
+          const chat = saved.chat || undefined;
+          if (!nonblank(saved.session) || !Number.isSafeInteger(saved.started) || saved.turn !== (target.turn ?? null)
+            || saved.chat !== (target.chat ?? "") || !chat && saved.turn !== null || target.session !== saved.session) return;
+          record = saved;
+          selected = resolve({ user, chat, session: saved.session }, saved.turn ?? undefined, original?.control.attempt);
+        } else if (target?.kind === "talks") {
           selected = catalog(user, target.chat ?? undefined);
           record = selected?.scope.grant;
         } else if (target?.turn) {
           if (!target.run) return;
           const scan = app.config.workers.readSources;
           const pieces = turn.all(user, target.run, scan + 1);
-          const row = pieces[0];
+          const indexed = pieces.length ? [] : runs.all(user, target.turn, scan + 1);
+          requireEvidence(indexed.length <= scan, "unavailable");
+          const matches = indexed.filter(item => item.run === target.run);
+          const row = pieces[0] ?? (matches.length === 1 ? matches[0] : undefined);
           if (!row || !nonblank(row.chat) || row.turn !== target.turn || row.chat !== target.chat
             || row.run !== target.run || pieces.length > scan || !pieces.every(piece => same(piece, row))) return;
           record = row;
@@ -173,39 +204,82 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           limits: input.limits(), registry: input.registry() };
         if (post && lead) {
           const agent = input.lead?.(structuredClone(scope), lead);
-          if (!agent || agent.definition !== lead) return;
+          const enrollment = runner?.current(app.db);
+          if (!agent || agent.definition !== lead || !request || !enrollment || !same(enrollment.request, request)
+            || !same(request.agent, agent) || !same(request.scope, scope) || request.writer !== writer.writer
+            || request.store !== selected.store || request.root !== selected.root || !Object.hasOwn(enrollment.request.scope, "chat")) return;
           const aggregate = scope.chat === undefined ? catalog(user, undefined) : undefined;
           if (!aggregate && scope.chat === undefined) return;
           const digestOfSend = digest([scope.session, post.run, lead, post.message, null]);
           const use: AuthorityUse = { kind: "evidence", action: "record", target: {
             space: scope.path.space, id: scope.session, kind: "talk", rev: post.run, digest: digestOfSend } };
-          return { ...common, use, agent, actor: agent.id, catalog: aggregate, checkpoint: sign([root, agent, use]) };
+          const { origin, basis, submission } = enrollment;
+          const checkpoint = sign([root, agent, use, enrollment]);
+          return { ...common, use, origin, basis, enrollment, agent, actor: agent.id, recipient: agent.id, catalog: aggregate, checkpoint,
+            producer: { store: selected.store, checkpoint, submission, attempt: origin.attempt, run: post.run } };
         }
         if (!target) return;
         const action = original ? command(scope, original) : "operation" in target ? { use: readUse(scope, target) } : undefined;
-        if (action) return { ...common, ...action, checkpoint: sign([root, action]) };
+        if (action) return { ...common, ...action, checkpoint: sign([root, action]),
+          threadRun: target.kind === "run" && !saved && !target.turn };
       }
       if (post) {
         const row = thread.get(user, post.session);
         if (!row || !definition) return;
+        opened = row.opened;
         const at = resolve({ user, chat: row.chat ?? undefined, session: post.session });
         const { chat, session } = at.scope;
-        const request: RunScope = { user, chat, session };
-        lead = await definition(request);
-        const checked = current();
-        if (!checked || !same(checked.scope, at.scope) || !same(row, thread.get(user, session))) return;
+        const selection: RunScope = { user, chat, session };
+        const writer = address(at.scope)?.writer;
+        lead = await definition(selection);
+        if (!writer || !at.scope.path.attempt || !authenticated(app, auth) || signal.aborted
+          || !same(row, thread.get(user, session)) || !same(at, resolve({ user, chat, session }))
+          || address(at.scope)?.writer !== writer) return;
+        const agent = input.lead?.(structuredClone(at.scope), lead);
+        if (!agent || agent.definition !== lead) return;
+        request = structuredClone({ ...at, writer, run: post.run, agent,
+          inputDigest: digest([session, post.run, lead, post.message, null]) });
+        runner = await input.enroll?.(structuredClone(request), signal);
+        if (!runner) return;
+        try {
+          requireEvidence(typeof runner.provenance === "function" && lead === await definition(selection), "stale");
+          const checked = current();
+          requireEvidence(checked && same(row, thread.get(user, session)), "forbidden");
+          initial = digest(checked);
+          approved = structuredClone([checked.scope.grant, ...checked.catalog ? [checked.catalog.scope.grant] : []]);
+        } catch (error) {
+          runner.release();
+          throw error;
+        }
       }
+      const provenance = runner?.provenance;
       function known(ref: Ref) {
+        if (request) return !closed && !signal.aborted && !!auth && authenticated(app, auth)
+          && approved.some(grant => same(grant, ref));
         const now = current();
         return !!now && (same(now.scope.grant, ref) || "root" in now.origin && same(now.origin.root, ref)
           || !!now.catalog && same(now.catalog.scope.grant, ref));
       }
       return {
-        current, destination: () => undefined,
-        visible: (_, s, to, ref) => s.user === user && s.principal === to && known(ref),
-        external: (_, ref) => known(ref) ? "current" : "unknown",
+        current: () => {
+          const now = current();
+          if (now && (!initial || initial === digest(now))) return now;
+        },
+        provenance(db, scope, origin) {
+          if (closed || !runner || !provenance || runner.provenance !== provenance) return;
+          const proof = provenance.call(runner, db, scope, origin);
+          if (!closed && runner.provenance === provenance) return proof;
+        },
+        approved: (db, call) => runner?.approved?.(db, call),
+        unit: (db, op, index) => runner?.unit?.(db, op, index),
+        delivery: db => !!request && !!runner?.delivery?.(db) && authenticated(app, auth)
+          && same(request.scope, resolve(request.scope).scope) && address(request.scope)?.writer === request.writer
+          && same(thread.get(user, request.scope.session), { chat: request.scope.chat ?? null, opened }),
+        destination: (db, intent) => runner?.destination?.(db, intent),
+        visible: (_, s, to, ref) => s.user === user && (request?.agent.id ?? s.principal) === to && (known(ref) || runner?.visible(app.db, s, to, ref) === true),
+        external: (_, ref) => known(ref) ? "current" : runner?.external(app.db, ref) ?? "unknown",
         attest: () => false, observed: () => false, intake() { requireEvidence(false, "forbidden"); },
-        release() { closed = true; press?.release(); },
+        release() { closed = true; runner?.release(); press?.release(); },
       };
     },
   };

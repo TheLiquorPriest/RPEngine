@@ -5,16 +5,18 @@ import type {
   AuthorityLease, Control, OwnerCommand, Ref, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { join } from "node:path";
+import { lstat } from "node:fs/promises";
+import { mountRetention, type RetentionRoot } from "../../src/turn/retention";
 import type { AppFile } from "../../src/app/update";
 import { recoveryActivity } from "../../src/turn/area";
 import type { Turns } from "../../src/turn/lane";
 import { compose } from "../../src/app/compose";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
 import type { App, Area } from "../../src/app";
-import { bindAuthority, type Admission, type AuthorityMount, type Original, type Producer, type ReadTarget } from "../../src/turn/authority";
+import { bindAuthority, type Admission, type ApprovalPlan, type AuthorityMount, type Held, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
-import { digest } from "../../src/turn/evidence/scope";
+import { digest, same } from "../../src/turn/evidence/scope";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
 
 const beds: Bed[] = [];
@@ -43,12 +45,27 @@ function facts(principal = account.principal): Admission {
   };
 }
 
+function placement(a: Admission): Held["provenance"] {
+  const { scope, store, binding, eventDigest } = structuredClone(a);
+  const { generation, chat, session } = scope;
+  return (db, who, origin) => {
+    if (!db.inTransaction || !same(scope, who) || store !== "dock" || session !== "thread" || chat !== "ship") return;
+    if (origin.table === "effect_intent" || origin.table === "effect_receipt") {
+      if (!binding || !same(binding.request, origin.value)) return;
+    } else if (origin.table !== "event_inbox" || digest(origin.value) !== eventDigest) return;
+    return { complete: true, sources: [{ chat, kind: "scope" }], peers: [{ store, generation, chat, session }] };
+  };
+}
+
 async function mounted(
   bed: Bed,
   configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
-  options: { appFile?: AppFile; after?: Area } = {},
+  options: { appFile?: AppFile; after?: Area; file?: RetentionRoot["file"] } = {},
+  tool = false,
 ) {
-  const model = scriptedModel([{ pieces: [{ text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }],
+  const model = scriptedModel(tool ? [
+    { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
+  ] : [{ pieces: [{ text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }],
     { contextWindow: 128_000, maxTokens: 4000 });
   const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
     harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
@@ -56,13 +73,17 @@ async function mounted(
     hidden?: boolean; unavailable?: boolean; closed: number; generation: string; writer: string } = { barred: true, revoked: false, batches: 0,
     closed: 0, generation: account.generation, writer: "first" };
   const roots = new Map([["thread", "ship"], ["second", "ship"], ["fleet", "ship"],
-    ["alone", undefined], ["catalog", undefined]]);
+    ["alone", undefined], ["catalog", undefined], ["journey", "ship"], ["solo", undefined]]);
   // A fresh disposable writer places one talk per empty seat. The storage
-  // callback opens that single claim. Reopens own no prior task.
+  // callback opens that claim. The independently approved tool allows
+  // a single follow-up generation on that conversation. Reopens own none.
   const placed = new Map<string, string | null>();
+  const conversations = new Map<string, number>();
+  const continuation = new Set<string>();
+  const { limits, registry } = facts();
   const input: AuthorityMount = {
-    limits: () => facts().limits,
-    registry: () => facts().registry,
+    limits: () => limits,
+    registry: () => registry,
     catalog: (_, chat) => chat ? "fleet" : "catalog",
     store: o => o.user === OWNER && roots.has(o.session) && roots.get(o.session) === o.chat
       ? o.chat ? "dock" : "store-" + o.session : undefined,
@@ -70,11 +91,15 @@ async function mounted(
       const store = input.store(owner);
       if (!store) return;
       return {
-        current: () => ({ ...owner, store, writer: state.writer, generation: state.generation }),
+        current: () => ({ ...owner, store, writer: state.writer, generation: state.generation, attempt: "one" }),
         check(key) {
           if (key.kind !== "generation" || key.task <= 0 || key.conversation <= 0) return "unknown";
           const stamp = digest(key);
-          if (placed.get(owner.session) === null) placed.set(owner.session, stamp);
+          if (placed.get(owner.session) === null) {
+            conversations.set(owner.session, key.conversation);
+            placed.set(owner.session, stamp);
+          } else if (placed.get(owner.session) !== stamp && conversations.get(owner.session) === key.conversation
+            && continuation.delete(owner.session)) placed.set(owner.session, stamp);
           return placed.get(owner.session) === stamp ? "owned" : "unknown";
         },
         interrupted: () => false,
@@ -89,7 +114,24 @@ async function mounted(
       if (state.original?.control.op !== op) return;
       return { current: () => state.revoked ? undefined : state.original, release() {} };
     },
-    lead: (_, definition) => ({ id: definition + "-1", definition }),
+    lead: (_, definition) => definition === "assistant" ? { id: "assistant-1", definition } : undefined,
+    async enroll(request) {
+      const { run, agent, scope } = request;
+      const { session } = scope;
+      if (request.inputDigest !== digest([session, run, agent.definition, "bay", null])) return;
+      return {
+        current: () => state.revoked ? undefined : {
+          request, origin: { assignment: "voyage", attempt: "one", session, run, talk: session },
+          submission: "ticket", checkpoint: "entry",
+          basis: { scope: scope.path, reads: [], contracts: [], sources: [] },
+          record: { role: "lead", session, withdrawn: [], parts: [] },
+        },
+        provenance: () => undefined,
+        visible: () => false, external: () => "unknown",
+        delivery: () => !state.revoked,
+        release() {},
+      };
+    },
     work: current => ({
       async authorize() { return { allowed: false, reason: "forbidden" }; },
       async resolveRecipient() { return { resolved: false, reason: "unknown" }; },
@@ -99,6 +141,7 @@ async function mounted(
     async hold(locator) {
       return {
         current: () => state.revoked && locator.kind !== "recover" ? undefined : state.admitted,
+        provenance: state.admitted ? placement(state.admitted) : () => undefined,
         visible: (_, s, recipient, r) => s.user === OWNER && recipient === s.principal && r.space === path.space,
         external: (_, r) => r.id === "lost" ? "unknown" : "current",
         destination(db) {
@@ -119,6 +162,30 @@ async function mounted(
     // The isolated host fixture supplies the store's recovery index.
     await at.writes.run(db => db.exec("CREATE INDEX IF NOT EXISTS job_by_state ON job(user,state)"));
     configure?.(input, at, composition.turns);
+    const file = options.file;
+    if (file) {
+      const owner = { user: OWNER, chat: "ship", session: "thread" };
+      const writer = input.seat(owner)!;
+      const { hold, enroll, close } = input;
+      const retained = await mountRetention(at, {
+        current: () => ({ scope: account, revision: "first", state: "ready" }),
+        roots: async () => ({ complete: true, roots: [{ owner, store: "dock", generation: account.generation,
+          aliases: [], file, writer }] }),
+        async *pending() { yield { keys: [], done: true }; },
+        close,
+      }, signal);
+      Object.assign(input, retained);
+      input.hold = async (...args) => {
+        const held = await hold(...args);
+        if (held) held.provenance = retained.provenance(held.provenance);
+        return held;
+      };
+      input.enroll = async (...args) => {
+        const held = await enroll?.(...args);
+        if (held) held.provenance = retained.provenance(held.provenance);
+        return held;
+      };
+    }
     const inventory = input.inventory;
     input.inventory = user => {
       const view = inventory(user);
@@ -142,7 +209,7 @@ async function mounted(
   const authority = turns.authority!;
   const scope = await authority.read(auth, target, signal, async s => s);
   return { app, authority, lane: turns.lane, env: turns.env, harness: turns.harness, auth, state, store: turns.store,
-    port: turns.env.authority!, scope, placed };
+    port: turns.env.authority!, scope, placed, model, continuation };
 }
 
 async function bed() {
@@ -506,6 +573,26 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
       harness.watches.tracePage!({ scope, run, generation }, {}));
     expect(pageOfTrace.unavailable).toBeUndefined();
     expect(pageOfTrace.items.length).toBeGreaterThan(0);
+    // Keep the actual authenticated head on the second page. The first
+    // page contributes no association or proof of its own.
+    const watches = harness.watches;
+    let followed = false;
+    harness.watches = {
+      ...watches,
+      async runHeads(at, id, request) {
+        const rows = await watches.runHeads!(at, id, { signal: request.signal });
+        if (!request.cursor) return { ...rows, items: [], more: true, next: "later" };
+        expect(request.cursor).toBe("later");
+        followed = true;
+        return rows;
+      },
+    };
+    try {
+      const after = await authority.read(auth, selected, signal, scope =>
+        harness.watches.tracePage!({ scope, run, generation }, {}));
+      expect(followed).toBe(true);
+      expect(after.items).toEqual(pageOfTrace.items);
+    } finally { harness.watches = watches; }
     const record = pageOfTrace.items.find(item => item.kind === "call_started")!;
     const { call, attempt, agent } = record;
     if (!call || !attempt || !agent) throw Error("missing call");
@@ -522,12 +609,12 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
   };
   for (const session of ["thread", "alone"]) {
     await first.authority.post(first.auth, session, "bay", {
-      progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+      progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify({ session, e })); },
     }, signal, () => first.placed.set(session, null));
   }
   const a = await read(first, "ship", "thread");
   const c = await read(first, null, "alone");
-  const control: Control = { op: "press", expectedRev: a.rev, epoch: first.scope.path.epoch, run: a.latestRun! };
+  const control: Control = { op: "press", expectedRev: a.rev, attempt: first.scope.path.attempt, epoch: first.scope.path.epoch, run: a.latestRun! };
   const variant: OwnerCommand = { kind: "say", run: a.latestRun!, text: "Harbor" };
   const destination = { chat: "ship", session: "thread", kind: "run", id: a.latestRun!, run: a.latestRun!,
     generation: a.generation, rev: a.rev };
@@ -566,6 +653,271 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
   expect((await read(second, null, "alone")).rev).toBe(c.rev);
 });
 
+test("the page cannot substitute an input, runner or seat for the held enrollment", async () => {
+  type Change = "attempt" | "input" | "agent" | "role" | "revoked" | "writer";
+  let change: Change = "attempt";
+  let released = 0;
+  const owner = await mounted(await bed(), input => {
+    const issue = input.enroll!;
+    input.enroll = async (request, signal) => {
+      const hold = await issue(request, signal);
+      if (!hold) return;
+      if (change === "writer") owner.state.writer = "other";
+      return {
+        ...hold,
+        current(db) {
+          const now = hold.current(db);
+          if (!now || change === "revoked") return;
+          if (change === "attempt") now.origin.attempt = "other";
+          if (change === "input") now.request.inputDigest = "other";
+          if (change === "role") now.record.role = "sub";
+          if (change === "agent") now.request.agent.id = "other";
+          return now;
+        },
+        release() { released++; hold.release(); },
+      };
+    };
+  });
+  const send = (message: string) => owner.authority.post(owner.auth, "thread", message, {
+    progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+  }, signal);
+  await expect(send("B")).rejects.toThrow("forbidden");
+  const changes: Change[] =
+    ["attempt", "input", "role", "agent", "revoked", "writer"];
+  for (change of changes) await expect(send("bay")).rejects.toThrow("forbidden");
+  expect(released).toBe(changes.length);
+  expect(owner.model.requests).toHaveLength(0);
+  expect(owner.port.producer!.capture()).toBeUndefined();
+  expect(owner.port.producer!.record()).toBeUndefined();
+});
+
+test("the actual runner checks the approved effective call again before dispatch", async () => {
+  const seen: string[] = [];
+  const first = await mounted(await bed(), input => {
+    const issue = input.enroll!;
+    input.enroll = async (request, signal) => {
+      const hold = await issue(request, signal);
+      if (!hold) return;
+      const policy = { ...ref("reader"), space: request.scope.path.space };
+      hold.visible = (_, scope, to, value) => same(scope, request.scope) && to === request.agent.id && same(value, policy);
+      hold.external = (_, value) => same(value, policy) ? "current" : "unknown";
+      hold.approved = (_, call) => {
+        if (call.name !== "todo" || call.from !== "rph" || call.tier !== "read" || call.parent
+          || digest(call.args) !== digest({ items: [] }) || call.gateArgs !== undefined) return;
+        seen.push(digest(call));
+        if (seen.length === 2 && seen[1] === seen[0]) first.continuation.add(request.scope.session);
+        return { call, plan: { approvals: [], units: [] }, read: { policy } };
+      };
+      return hold;
+    };
+  }, {}, true);
+  await first.authority.post(first.auth, "thread", "bay", {
+    progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+  }, signal, () => first.placed.set("thread", null));
+  expect(first.model.requests).toHaveLength(2);
+  expect(seen.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(seen).size).toBe(1);
+});
+
+function enrollment() {
+  const a = facts();
+  const { scope, root, store, basis } = a;
+  const { run, checkpoint, submission } = producer;
+  const agent = { id: "worker", definition: "keeper" };
+  const origin = { ...work, session: scope.session, conversation: "2" };
+  const inputDigest = digest([submission]);
+  const use: Admission["use"] = { kind: "evidence", action: "record", target: { ...ref("input"), digest: inputDigest } };
+  const request = { scope, root, store, writer: "first", run, agent, inputDigest };
+  const admitted: Admission = { ...a, agent, actor: agent.id, recipient: agent.id, origin, use, producer,
+    enrollment: { request, origin, submission, checkpoint, basis, record: { session: scope.session, role: "lead", parts: [], withdrawn: [] } } };
+  return { admitted, scope, origin, basis };
+}
+
+test("only the captured submission can reuse its approved arguments and reconcile its own key", async () => {
+  const call: ProducerCall = { name: "todo", args: { items: [] }, tier: "read", from: "rph",
+    op: "unit", invocation: "task" };
+  const plan = { approvals: [], units: [] };
+  const { authority, port, state } = await mounted(await bed(), input => {
+    const resolve = input.hold;
+    input.hold = async (locator, signal) => {
+      const held = await resolve(locator, signal);
+      if (held) {
+        const policy = ref("reader");
+        held.approved = () => ({ call, plan, read: { policy } });
+        held.visible = (_, scope, recipient, value) => recipient === "worker" && (same(scope.grant, value) || same(policy, value));
+      }
+      return held;
+    };
+  });
+  const service = port.producer!;
+  const { admitted, scope, origin, basis } = enrollment();
+  state.admitted = admitted;
+  const capture = await authority.produce(producer, signal, async () => {
+    const restore = service.capture()!;
+    const lease = (await port.acquire())!;
+    lease.release();
+    expect(lease.current()).toBe(false);
+    const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation,
+      approvals: [], intents: [], fences: [] };
+    expect(await service.authorize(call, admission)).toBeUndefined();
+    expect(await service.authorize(call)).toEqual(plan);
+    expect(await service.authorize({ ...call, gateArgs: {} }, admission)).toBeUndefined();
+    expect(await service.authorize({ ...call, args: {} }, admission)).toBeUndefined();
+    expect(await service.authorize(call, { ...admission, parent: "other" })).toBeUndefined();
+    expect(await service.authorize(call, { ...admission, work: { ...origin, conversation: "3" } })).toBeUndefined();
+    expect(await restore(() => service.authorize(call, admission))).toEqual(plan);
+    await expect(service.recover("other", 0, async () => true)).rejects.toThrow();
+    state.revoked = true;
+    expect(await service.authorize(call, admission)).toBeUndefined();
+    expect(service.record()).toBeUndefined();
+    await restore(() => service.recover(call.op, 0, async () => {
+      const lease = await port.acquire();
+      expect(lease?.use).toEqual({ kind: "recover", op: call.op, index: 0 });
+      expect(lease?.origin).toEqual(origin);
+      expect(service.capture()).toBeUndefined();
+      expect(await service.authorize(call)).toBeUndefined();
+      lease?.release();
+    }));
+    return restore;
+  });
+  state.revoked = false;
+  await expect(capture(async () => true)).rejects.toThrow("forbidden");
+});
+
+test("registered reads require the exact policy and effective right through dispatch", async () => {
+  const { admitted, scope, origin, basis } = enrollment();
+  let approved: ApprovalPlan | undefined;
+  let policyCurrent = true;
+  const policy = ref("reader");
+  const { authority, port, state } = await mounted(await bed(), input => {
+    const issue = input.hold;
+    input.hold = async (...args) => {
+      const held = (await issue(...args))!;
+      held.approved = () => approved;
+      held.visible = (_, s, to, r) => same(s, scope) && to === admitted.recipient && (same(r, policy) || same(r, scope.grant));
+      held.external = (_, r) => same(r, policy) && !policyCurrent ? "changed" : "current";
+      return held;
+    };
+  });
+  const service = port.producer!;
+  state.admitted = admitted;
+  await authority.produce(producer, signal, async () => {
+    for (const name of ["contract_check", "artifact_list", "work_list"]) {
+      const call: ProducerCall = { name, requiredRight: "start", right: "yes", tier: "read", from: "rph",
+        op: name, invocation: "check", args: name === "contract_check" ? { mode: "bindings" } : {} };
+      const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation, approvals: [], intents: [], fences: [] };
+      const read = { policy, requiredRight: "start", right: "yes" };
+      const plan = { approvals: [], units: [] };
+      approved = { call, plan };
+      expect(await service.authorize(call)).toBeUndefined();
+      const before = (await port.acquire())!;
+      approved = { call, plan, read };
+      expect(await service.authorize(call)).toEqual(plan);
+      expect(before.current()).toBe(true);
+      expect(await service.authorize(call, admission)).toEqual(plan);
+      expect(await service.authorize({ ...call, args: { limit: 9 } }, admission)).toBeUndefined();
+      expect(await service.authorize({ ...call, right: "other" }, admission)).toBeUndefined();
+      approved = { call, plan, read: { ...read, requiredRight: "other" } };
+      expect(await service.authorize(call, admission)).toBeUndefined();
+      approved = { call, plan, read };
+      await Promise.resolve();
+      policyCurrent = false;
+      expect(before.current()).toBe(false);
+      expect(await service.authorize(call, admission)).toBeUndefined();
+      policyCurrent = true;
+      expect(before.current()).toBe(false);
+      before.release();
+      const bad: Partial<ProducerCall>[] = [{ tier: "write" }, { actions: ["post"] }, { args: { into: "copy" } },
+        { gateArgs: { into: "copy" } }, { switchable: { kind: "command-tool", name: "move", target: "move" } },
+        { right: undefined }, { permissions: {} }];
+      for (const [i, change] of bad.entries()) {
+        const other = { ...call, ...change, op: name + i };
+        approved = { call: other, plan, read };
+        expect(await service.authorize(other)).toBeUndefined();
+      }
+    }
+  });
+});
+
+test("each bound unit needs its own fence and a live independent approval", async () => {
+  const { admitted, scope, origin, basis } = enrollment();
+  const call: ProducerCall = { name: "post", tier: "write", from: "rph", args: {}, op: "post", invocation: "task" };
+  const units = ["first", "second"].map(id => ({ kind: "post", action: "post", target: ref(id),
+    bindingRev: "original", local: true, resolved: {} }));
+  const plan = { approvals: [], units };
+  const intents = units.map(({ kind, target }, index) => ({ kind, target: target.id, index, actor: scope.principal,
+    op: call.op, origin, basis, argsDigest: digest([index]) }));
+  const fences = intents.map((intent, index) => ({ index, action: "post", bindingRev: "original", op: call.op,
+    id: digest([scope, intent, "post", "original"]), scope: scope.path, basis, grant: scope.grant, pinned: [] }));
+  const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation, approvals: [], intents, fences };
+  let allowed = true;
+  const { authority, port, state } = await mounted(await bed(), input => {
+    const issue = input.hold;
+    input.hold = async (...args) => {
+      const held = (await issue(...args))!;
+      held.approved = () => allowed ? { call, plan } : undefined;
+      held.visible = (_, s, to, r) => same(s, scope) && to === admitted.recipient && r.space === path.space;
+      const binding = effect(true, scope.principal).admission.binding!;
+      const unit = { ...binding, beats: null, request: { ...binding.request, intent: intents[0]! } };
+      held.provenance = placement({ ...admitted, binding: unit });
+      held.unit = (_, op, i) => op === call.op && i === 0 ? unit : undefined;
+      return held;
+    };
+  });
+  state.admitted = admitted;
+  const service = port.producer!;
+  await authority.produce(producer, signal, async () => {
+    expect(await service.authorize(call)).toEqual(plan);
+    const dispatch = (await port.acquire())!;
+    expect(await service.authorize(call, admission)).toEqual(plan);
+    expect(dispatch.current()).toBe(true);
+    for (const wrong of [[fences[0]!, { ...fences[1]!, index: 7 }], [fences[0]!, fences[0]!],
+      [...fences].reverse(), [fences[0]!, { ...fences[1]!, id: "other" }]]) {
+      expect(await service.authorize(call, { ...admission, fences: wrong })).toBeUndefined();
+    }
+    const use = { kind: "effect", intent: intents[0]!, action: "post", bindingRev: "original", local: true } satisfies Extract<Admission["use"], { kind: "effect" }>;
+    await expect(service.effect!(use, async () => {
+      const lease = (await port.acquire())!;
+      expect(lease.current()).toBe(true);
+      const answer = await service.prepare!();
+      if (!answer.prepared) throw Error("missing reservation");
+      expect(answer.fence).toEqual(fences[0]!);
+      expect(lease.held(answer.fence)).toBe(true);
+      await Promise.resolve();
+      allowed = false;
+      expect(dispatch.current()).toBe(false);
+      dispatch.release();
+      expect(lease.current()).toBe(false);
+      return true;
+    })).rejects.toThrow("unresolved");
+    expect(await service.authorize(call, admission)).toBeUndefined();
+  });
+});
+
+test("run heads use the stored job session and recheck the original owner after awaits", async () => {
+  const { env, harness, authority, auth } = await mounted(await bed());
+  for (const { key, owner } of [{ key: "journey", owner: "ship" }, { key: "solo", owner: undefined }]) {
+    const scope = { user: OWNER, chat: owner, session: key };
+    const run = "job-" + key;
+    const jobs = env.store.jobs;
+    await jobs.set(scope, { scope, id: run, agent: "keeper", brief: "A", started: 30, startedBy: "user",
+      state: "done", usage: { input: 0, output: 0, calls: 0, cacheRead: 0, cacheWrite: 0 } });
+    const query: ReadTarget = { kind: "run", id: run, run, chat: owner ?? null, session: key,
+      generation: account.generation, operation: "run-heads", depth: "summary" };
+    await authority.read(auth, query, signal, async trusted => {
+      expect(trusted.session).toBe(key);
+      expect(trusted.chat).toBe(owner);
+      expect(Object.hasOwn(trusted, "chat")).toBe(true);
+      const heads = await harness.watches.runHeads!(trusted, run, {});
+      expect(heads.items).toEqual([]);
+    });
+    await expect(authority.read(auth, { ...query, operation: "trace-page" }, signal, async () => true)).rejects.toThrow("unavailable");
+    await expect(authority.read(auth, { ...query, session: owner === undefined ? "alone" : "thread" }, signal, async () => true)).rejects.toThrow();
+    await expect(authority.read(auth, { ...query, chat: owner === undefined ? "ship" : null }, signal, async () => true)).rejects.toThrow();
+    await expect(authority.read(auth, query, signal, async () => jobs.delete(scope, run))).rejects.toThrow("stale");
+  }
+});
+
 test("a writer replacement cannot retain a task or interrupt an unrelated run", () => {
   const owner = { user: OWNER, chat: undefined, session: "catalog" };
   const stamp = { ...owner, store: "catalog-store", generation: "one", writer: "writer" };
@@ -601,6 +953,39 @@ function effect(local: boolean, principal: string) {
   };
   return { admission, intent, action };
 }
+
+test("missing, ambiguous, moved or revoked evidence rolls back the reservation", async () => {
+  const { admission, intent, action } = effect(true, account.principal);
+  let problem = "";
+  const owner = await mounted(await bed(), input => {
+    const issue = input.hold;
+    input.hold = async (...args) => {
+      const held = (await issue(...args))!;
+      const prove = held.provenance;
+      held.provenance = (db, scope, origin) => {
+        const proof = prove(db, scope, origin);
+        if (!proof || origin.table !== "effect_receipt") return proof;
+        const peer = proof.peers[0]!;
+        if (problem === "missing") return;
+        if (problem === "incomplete") return { ...proof, peers: [] };
+        if (problem === "ambiguous") return { ...proof, peers: [peer, { ...peer, store: "other" }] };
+        if (problem === "moved") return { ...proof, peers: [{ ...peer, session: "another" }] };
+        if (problem === "foreign") return { ...proof, peers: [{ ...peer, generation: "old" }] };
+        if (problem === "revoked") owner.state.revoked = true;
+        return proof;
+      };
+      return held;
+    };
+  });
+  owner.state.admitted = admission;
+  for (problem of ["missing", "incomplete", "ambiguous", "moved", "foreign", "revoked"]) {
+    await expect(owner.authority.produce(producer, signal,
+      scope => owner.env.contracts!.prepare(scope, intent, action, { bindingRev: "original" }))).rejects.toThrow("unavailable");
+    for (const table of ["effect_intent", "effect_receipt", "evidence_peer", "evidence_retention", "evidence_unplaced"]) {
+      expect(owner.app.db.query("SELECT 1 FROM " + table + " LIMIT 1").get()).toBeNull();
+    }
+  }
+});
 
 test("reopen discovers the Engine pin and refuses admission without its missing Harness decision", async () => {
   const b = await bed();
@@ -658,7 +1043,16 @@ test("the actual private participant binds artifact reads and rejects a changed 
 
 test("an Engine write commits once through the factory's private participant", async () => {
   const b = await bed();
-  const { authority, scope: { principal }, state, port, harness, env, app } = await mounted(b);
+  const seed = await mounted(b);
+  seed.state.admitted = { ...facts(), producer, use: { kind: "artifact", action: "list", target: {
+    space: path.space, kind: "artifact-call", id: "list", rev: account.generation, digest: digest(["list", {}]),
+  } } };
+  await seed.authority.produce(producer, signal, scope => seed.harness.artifacts!.list(scope, {}));
+  const filePath = await seed.env.durable!.file({ user: OWNER, chat: "ship" });
+  await seed.app.close();
+  const { dev, ino } = await lstat(filePath, { bigint: true });
+  const options = { file: { dev, ino } };
+  const { authority, scope: { principal }, state, port, harness, env, app } = await mounted(b, undefined, options);
   const a = facts(principal);
   const owner = { user: OWNER, chat: "ship", session: "thread" };
   const declared = (await harness.definitions.workflows(owner)).find(row => row.name === "request" && !row.header.contracts)!;
@@ -698,6 +1092,11 @@ test("an Engine write commits once through the factory's private participant", a
       return { state: "committed", changes: [ref("port")], prior: [], resultRefs: [], original: null, result: true };
     });
     expect(lease.confirmed(intent, outcome.receipt)).toBe(true);
+    expect(app.db.query("SELECT store,generation FROM evidence_peer WHERE user=?").all(OWNER))
+      .toEqual([{ store: producer.store, generation: account.generation }]);
+    expect(app.db.query("SELECT item FROM evidence_retention WHERE user=? AND origin=? AND kind='session'").all(OWNER, "ship"))
+      .toEqual([{ item: "thread" }]);
+    expect(app.db.query("SELECT 1 FROM evidence_unplaced").get()).toBeNull();
     expect(lease.confirmed(intent, { ...outcome.receipt, seq: "123" })).toBe(false);
     expect((await effects.reserveIntent(command)).reserved).toBe(false);
     expect(app.db.query("SELECT 1 FROM effect_fence WHERE settled=0").get()).toBeNull();
@@ -720,19 +1119,39 @@ test("an Engine write commits once through the factory's private participant", a
   });
   await app.close();
   let recovered = 0;
-  const reopened = await mounted(b, input => {
+  let missing = true;
+  let interrupted = false;
+  const recover = (input: AuthorityMount) => {
     const hold = input.hold;
     input.hold = async (locator, signal) => {
       if (locator.kind !== "recover" || locator.key.op !== later.op) return;
-      recovered++;
       const held = (await hold(locator, signal))!;
+      const prove = placement(next);
+      held.provenance = (db, scope, source) => {
+        if (missing || interrupted && recovered > 0) return;
+        const proof = prove(db, scope, source);
+        if (source.table === "effect_receipt" && source.receipt.attempt === work.attempt && source.receipt.state === "committed"
+          && source.value.intent.op === later.op && proof) recovered++;
+        return proof;
+      };
       held.current = db => db.query("SELECT 1 FROM kv WHERE user=? AND key='visits' AND value='1'").get(OWNER)
         ? { ...next, use: { kind: "recover", op: later.op, index: later.index } } : undefined;
       return held;
     };
-  });
+  };
+  await expect(mounted(b, recover, options)).rejects.toThrow("unresolved");
+  // The original receipt is proven at lookup but the hold disappears
+  // during peer acknowledgement. The local fence must remain for restart.
+  missing = false;
+  interrupted = true;
+  await expect(mounted(b, recover, options)).rejects.toThrow("unresolved");
   expect(recovered).toBe(1);
+  interrupted = false;
+  const reopened = await mounted(b, recover, options);
+  expect(recovered).toBeGreaterThanOrEqual(3);
   expect(reopened.app.db.query("SELECT 1 FROM effect_fence WHERE settled=0").get()).toBeNull();
+  expect(reopened.app.db.query("SELECT item FROM evidence_retention WHERE user=? AND origin=? AND kind='session'").all(OWNER, "ship"))
+    .toEqual([{ item: "thread" }]);
   expect(reopened.app.db.query("SELECT value FROM kv WHERE user=? AND key='visits'").get(OWNER)).toEqual({ value: "1" });
 });
 
@@ -746,7 +1165,8 @@ test("a producer can publish only the observed event and a current ordered selec
   await authority.produce(producer, signal, async scope => {
     expect(authority.beatCount(scope, work)).toBeUndefined();
     const trace = { scope, run: work.run, generation: scope.generation, path };
-    expect(authority.trace(trace)).toBe(true);
+    expect(authority.trace({ ...trace, kind: "run_started" })).toBe(true);
+    expect(authority.trace(trace)).toBe(false);
     expect(authority.trace({ ...trace, agent: "unknown" })).toBe(false);
     await expect(env.evidence!.publish(scope, { ...event, sourceStore: "other" })).rejects.toThrow();
     await expect(env.evidence!.publish(scope, { ...event, at: 51 })).rejects.toThrow();
