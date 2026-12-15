@@ -11,7 +11,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentRef, FilesPort, JsonObject, Scope, ToolCtx } from "rp-harness/contract";
+import { lineLog } from "../../src/app";
 import { WriteQueue } from "../../src/app/database";
+import { Workers } from "../../src/app/workers/pool";
 import { loadGuidance } from "../../src/app/guidance";
 import { CAST_MIGRATIONS, CAST_STORE_AREA, castFacts } from "../../src/cast";
 import { castClockOffThread } from "../../src/cast/kit";
@@ -27,6 +29,7 @@ import { migrateStore, openStore, timeDue } from "../../src/store";
 import { foldAway } from "../../src/store/away-thread";
 import type { FoldJob, StoreBrief } from "../../src/store/away";
 import { STORY_STORE_AREA, writeStory } from "../../src/story";
+import { openSceneOf, storySliceOf } from "../../src/story/fold";
 import { RPE_GUIDANCE } from "../../src/tree/shipped";
 import { BuildFurtherService } from "../../src/turn/build-further";
 import { givenViews, type EventsDeps } from "../../src/turn/events";
@@ -34,10 +37,11 @@ import { TurnLedgerStore, promisesOfTurnOffThread } from "../../src/turn/ledger"
 import { createNearLook } from "../../src/turn/near";
 import { OwnJobs } from "../../src/turn/own-jobs";
 import { Runs } from "../../src/turn/runs";
-import { closedScenesAt, countedOn, scenesOf, stagesAt, stagesAtOffThread, type SceneRef, type Stage } from "../../src/turn/stage";
+import { closedScenesAt, countedOn, scenesOf, stageAt, stagesAt, stagesAtOffThread, type SceneRef, type Stage } from "../../src/turn/stage";
 import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
 import { compiledPromises } from "../../src/turn/world-overview";
 import { PORTS } from "../iface/rig";
+import { CHAT as TABLE_CHAT, openTable, USER as TABLE_USER } from "../cast/rig";
 import { engine, goTo, inventedWorld, play, POV, registry, tick } from "../store/fixtures";
 
 const USER = "u-offthread";
@@ -221,6 +225,94 @@ async function buildHeavyChat(name: string) {
 }
 
 describe("WS4 (Part C): off-thread folds with 0 main-thread guardLong fallbacks", () => {
+  test("a rebased closing reply starts after the owner's edit and only its own path's ended job", async () => {
+    const file = join(folder, "stage-rebase.db");
+    const jobs: FoldJob[] = [];
+    const logs: string[] = [];
+    const workers = new Workers({ threads: 1, name: "stage-rebase", log: lineLog(() => {}) });
+    const away = {
+      path: file,
+      run: (brief: StoreBrief, job: FoldJob) => {
+        jobs.push(job);
+        return workers.run("fold", { brief, job });
+      },
+    };
+    const doc = inventedWorld();
+    const t = await openTable(doc, { file, store: { away, workerFoldAt: 2, log: (message) => logs.push(message) } });
+    try {
+      const user = TABLE_USER;
+      const chat = TABLE_CHAT;
+      const writer = { user, chat, by: "author", agent: "author-1", job: null };
+      await t.writes.run(() => t.s.putWorld(hashJson(doc), doc));
+      const opening = await t.begin();
+      const [scene] = await t.writes.run(() => writeStory(t.store, { ...writer, turn: opening.id }, [{ part: "scene", item: null, value: { place: "The Common Room", who: ["Hale"] } }]));
+      await t.tie(opening);
+      const first = await t.begin();
+      await t.writes.run(() => t.s.addChanges(first.id, engine(goTo("bram", "far_road"))));
+      await t.tie(first);
+      const sibling = await t.swipe();
+      await t.tie(sibling, "Other reply.");
+
+      // Both arrivals fall between the swipes and the next reply. The job belongs only to first.
+      await t.writes.run(() => {
+        t.s.addChanges(first.id, engine(goTo("odile", "common_room")).map((c) => ({ ...c, job: "visit" })));
+        t.s.endJob("visit");
+        t.s.addOwnerChanges(chat, engine(goTo("tam", "common_room"), tick(1)));
+      });
+      const reply = await t.begin();
+      await t.writes.run(() => t.s.addChanges(reply.id, engine(goTo("odile", "cellar"), goTo("tam", "market_square"))));
+      await t.writes.run(() => writeStory(t.store, { ...writer, turn: reply.id }, [{ part: "scene", item: scene!.item, value: { close: true } }]));
+      await t.tie(reply);
+      const read = () => countedOn(stageAt(t.store, user, chat, reply.id)!);
+      const original = await t.store.afar(read);
+      expect(original).toMatchObject({ participants: ["Hale", "Tam"], who: ["Bram"], how: "owner" });
+
+      await t.showSwipe(first);
+      const served = t.s.path(chat).find((entry) => entry.turn === reply.id)!;
+      expect(served.own).toBe(false);
+      const node = served.node!;
+      expect(node).not.toBeNull();
+      expect(node).not.toBe(reply.node);
+      const rebased = await t.store.afar(read);
+      t.store.dropCaches();
+      jobs.length = 0;
+      logs.length = 0;
+      const cold = await stagesAtOffThread(t.store, user, chat, [reply.id]);
+      expect(countedOn(cold.get(reply.id)!)).toEqual(rebased);
+      expect(rebased).toMatchObject({ participants: ["Hale", "Odile", "Tam"], who: [], how: "none" });
+      expect(jobs).toContainEqual({ user, node });
+      expect(jobs.filter((job) => "startOf" in job)).toEqual([{ user, startOf: reply.id, atNode: node }]);
+      const count = jobs.length;
+      expect(await stagesAtOffThread(t.store, user, chat, [reply.id])).toEqual(cold);
+      const start = await t.store.afar(() => t.s.startOf(reply.id, node).state);
+      const end = await t.store.afar(() => t.s.stateAt(reply.id, node).state);
+      expect(jobs.length).toBe(count);
+      expect(openSceneOf(storySliceOf(start))?.id).toBe(scene!.item);
+      expect(storySliceOf(end).items[scene!.item]?.closedBy).toBe(reply.id);
+      const positions = (state: typeof start) => ["bram", "odile", "tam"].map((id) => state.world.entities[id]!.fields.place);
+      expect(positions(start)).toEqual(["far_road", "common_room", "common_room"]);
+      expect(positions(end)).toEqual(["far_road", "cellar", "market_square"]);
+      expect(positions(await t.store.afar(() => t.s.startOf(reply.id).state))).toEqual(["common_room", "cellar", "common_room"]);
+      expect(guardWarnings(logs)).toEqual([]);
+
+      await t.writes.run(() => t.s.addOwnerChanges(chat, engine(goTo("bram", "common_room"))));
+      await t.play();
+      expect(await t.store.afar(() => stageAt(t.store, user, chat, null)?.who)).toEqual(["Bram"]);
+      expect(await t.store.afar(read)).toEqual(rebased);
+      await t.showSwipe(sibling);
+      expect(await t.store.afar(read)).toEqual(original);
+      await t.showSwipe(first);
+      expect(await t.store.afar(read)).toEqual(rebased);
+      expect(guardWarnings(logs)).toEqual([]);
+    } finally {
+      await t.writes.close();
+      await workers.close();
+      t.store.close();
+      t.db.close();
+      expect(workers.running).toBe(0);
+    }
+  });
+
   test("sceneOpenedCarried / scenesOf offloads cleanly and memoizes across multiple characters on the same turn", async () => {
     const h = await buildHeavyChat("scenes-and-carried");
     try {

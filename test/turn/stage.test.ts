@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { countedOn, namedStretches, SCENE_WINDOW, stageAt, stagesAtOffThread } from "../../src/turn/stage";
 import { writeStory } from "../../src/story/record";
+import { StoreInputError } from "../../src/store";
 import { CHAT, openTable, USER } from "../cast/rig";
 import { engine, goTo, inventedWorld, POV } from "../store/fixtures";
 
@@ -122,6 +123,13 @@ describe("participation during the turn", () => {
     expect(await read()).toMatchObject({ who: ["Bram"], participants: ["Bram"] });
     await t.showSwipe(first);
     expect(await read()).toMatchObject({ who: ["Odile"], participants: ["Odile", "Tam"] });
+    const served = t.s.path(CHAT).find((entry) => entry.turn === later.id)!.node!;
+    expect(t.s.startOf(later.id, served).state.world.entities[POV]!.fields.place).toBe("cellar");
+    expect(t.s.startOf(later.id).state.world.entities[POV]!.fields.place).toBe("common_room");
+    expect(t.s.stateAt(later.id, served).node).toBe(served);
+    expect(t.s.stateAt(later.id).node).toBe(later.node);
+    expect(() => t.s.startOf(first.id, served)).toThrow(StoreInputError);
+    expect(() => t.s.stateAt(first.id, served)).toThrow(StoreInputError);
     expect(countedOn(stageAt(t.store, USER, CHAT, first.id)!)).toMatchObject({ who: ["Odile"], participants: ["Bram", "Odile"] });
     await t.showSwipe(sibling);
     expect(await read()).toMatchObject({ who: ["Bram"], participants: ["Bram"] });

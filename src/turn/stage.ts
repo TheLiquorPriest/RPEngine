@@ -13,8 +13,8 @@ import type { HistoryRange } from "rp-harness/contract";
 import { isGone, kindIs } from "../engine/scope";
 import { entitiesAt } from "../engine/whereabouts";
 import { calendarOf, formatClock } from "../engine/calendar";
-import { openScenePlaceOf, ownerPlaceOf, type Folded, type Store, type StoreState, type UserStore } from "../store";
-import { BLANK_REVISION, clockRecorded } from "../store/blank";
+import { openScenePlaceOf, ownerPlaceOf, type Store, type StoreState, type UserStore } from "../store";
+import { clockRecorded } from "../store/blank";
 import { storyAt, type StoryAt } from "../story/path";
 import { nameKey, openSceneOf, storySliceOf } from "../story/fold";
 import type { ClosedScene } from "../cast/facts";
@@ -133,18 +133,6 @@ function cloneSceneRef(ref: SceneRef | null): SceneRef | null {
   return ref === null ? null : { ...ref };
 }
 
-/** A reply can still be showing after an earlier reply changed. Fold that exact node, without
- * the later owner/job writes a turnStart or head reading would lay over it. */
-function servedNode(store: Store, u: UserStore, chat: string, node: string | null): Folded {
-  const user = u.id;
-  const job = node === null ? { user, revision: u.chat(chat)?.revision ?? BLANK_REVISION } : { user, node };
-  const [held] = u.foldJob(job);
-  const mark = store.markOf(user, chat);
-  const hit = held && store.cached(`${user}\u0000${held.key}`, mark, node === null ? mark : store.nodeMark(user, chat, node, mark));
-  if (!hit) throw new Error("Missing fold for the served stage");
-  return hit.folded;
-}
-
 function playedStage(store: Store, u: UserStore, line: StoryAt, turn: string): Stage | null {
   const row = u.turn(turn);
   const reply = line.replyOf(turn);
@@ -160,15 +148,10 @@ function playedStage(store: Store, u: UserStore, line: StoryAt, turn: string): S
     },
   };
   const shown = reply === null ? null : at.messages[reply];
-  const node = shown?.turn === turn && shown.own === false ? shown.node : null;
-  const end = node === null ? u.stateAt(turn) : servedNode(store, u, row.chat, node);
-  const start = () => {
-    if (node === null) return u.startOf(turn).state;
-    const prev = store.db.query<{ prev: string | null; chat: string | null }, [string, string]>(
-      "SELECT n.prev, t.chat FROM path_node n LEFT JOIN path_node p ON p.user = n.user AND p.key = n.prev LEFT JOIN turn t ON t.user = p.user AND t.id = p.turn WHERE n.user = ? AND n.key = ?",
-    ).get(u.id, node);
-    return servedNode(store, u, prev?.chat ?? at.chat, prev?.prev ?? null).state;
-  };
+  // Both cuts follow the same swipe. The start includes changes placed before this reply.
+  const node = shown?.turn === turn && shown.own === false ? shown.node ?? undefined : undefined;
+  const end = u.stateAt(turn, node);
+  const start = () => u.startOf(turn, node).state;
   const people = stagePeople(store, u, at.chat, end.state);
   const stage = stageOf(store, end.state, sceneOf(new StoryRecord(at, storySliceOf(end.state))), people);
   stage.participants = participantsIn(store, u, at, turn, end, start, people, countedOn(stage).who);
