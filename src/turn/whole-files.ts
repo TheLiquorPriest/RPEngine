@@ -313,12 +313,15 @@ export class WholeFileGate {
     this.#d.notify?.(chat, true);
 
     const k = this.#key(user, chat);
-    return await new Promise<{ action: "proceed" | "open_files" | "aborted"; items: WholeFileInForce[] }>((resolve) => {
+    return await new Promise<{ action: "proceed" | "open_files" | "aborted"; items: WholeFileInForce[] }>((resolve, reject) => {
       const onAbort = (): void => {
         if (this.#pending.get(k)?.signature === signature) this.#pending.delete(k);
-        void deleteKv(this.#d.writes, user, waitKey).finally(() => this.#d.notify?.(chat, false));
-        resolve({ action: "aborted", items });
+        void deleteKv(this.#d.writes, user, waitKey)
+          .finally(() => this.#d.notify?.(chat, false))
+          .then(() => resolve({ action: "aborted", items }), reject);
       };
+      // The stop may have arrived during the write of the question.
+      if (signal.aborted) return onAbort();
       signal.addEventListener("abort", onAbort, { once: true });
       this.#pending.set(k, {
         signature,
