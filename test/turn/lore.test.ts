@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentRef } from "rp-harness/contract";
 import type { RecordedRequest } from "rp-harness/testing/rig";
+import { LEDGER_NAMESPACE } from "../../src/shared/ledger";
 import { putBindings } from "../../src/lore/bindings";
 import { EntryNumbers } from "../../src/lore/ids";
 import { addCharacter } from "../../src/cast";
@@ -156,14 +157,14 @@ test("mounted world and lore ports honor tool scope, activation and cancellation
     expect(text).not.toContain(OIL.content);
     expect((await tool.run({ spot: ["common_room", "thornbury"] }, ctx)).details).toMatchObject({ refused: { reason: "oversized", retryable: false } });
     expect((await tool.run({ spot: "common_room" }, { ...ctx, scope: { ...scope, chat: "elsewhere" } })).details).toMatchObject({ refused: { reason: "stale" } });
-    const port = turns.env.lore!.read as (scope: typeof ctx.scope, ids: string[], reader: AgentRef, signal?: AbortSignal, purpose?: "tool" | "activation") => Promise<unknown[]>;
+    const port = turns.env.lore!.read;
     const ids = ["e-100", "e-101"];
     expect(await port(scope, ids, ctx.agent, ctx.signal, "tool").catch((e: unknown) => e)).toMatchObject({ reason: "oversized" });
     expect(await port(scope, ids, ctx.agent, ctx.signal, "activation")).toEqual([]);
-    expect(await port(scope, ids, ctx.agent)).toEqual([]);
+    expect(await port(scope, ids, ctx.agent).catch((e: unknown) => e)).toMatchObject({ reason: "oversized" });
     const stop = AbortSignal.abort();
     expect(await port(scope, ids, ctx.agent, stop).catch((e: unknown) => e)).toBe(stop.reason);
-    const search = turns.env.lore!.search as (scope: typeof ctx.scope, query: { text: string }, reader: AgentRef, signal?: AbortSignal) => Promise<unknown[]>;
+    const search = turns.env.lore!.search;
     expect(await search(scope, { text: "gate" }, ctx.agent, stop).catch((e: unknown) => e)).toBe(stop.reason);
     const token = (await app.auth.mintPageToken(USER, "extension")).token;
     for (const [key, value] of [["tools.perCall", 2], ["tools.maxAnswerBytes", 2]]) {
@@ -179,5 +180,119 @@ test("mounted world and lore ports honor tool scope, activation and cancellation
     worker.mockRestore();
   }
 
+  expect(b.model.requests).toHaveLength(0);
+});
+
+test("mounted activation selects 109 distinct rows, preserves secrets and refuses an incomplete dense search", async () => {
+  const b = (bed = await openTurnBed({ answers: [] }));
+  await playsWorld(b, coastWorld());
+  const { app, db, turns } = b;
+  const turn = await app.writes.run(() => turns.store.user(USER).beginTurn({ chat: CHAT, kind: "new" }));
+  const scope = { user: USER, chat: CHAT, session: "s-books", turn: turn.id };
+  const port = turns.env.lore!;
+  const lead = { id: "lead", definition: "lead" };
+  const tobin = { id: "reader", definition: "character", plays: "tobin" };
+  const orrin = { ...tobin, plays: "orrin" };
+  const signal = new AbortController().signal;
+  db.run("INSERT INTO world_books (id, name, user_id) VALUES (?, ?, ?), ('detached', 'Other', ?)", BOOK.id, BOOK.name, USER, USER);
+  db.run("INSERT INTO personas (id, name, user_id, attached_world_book_id) VALUES ('reader-persona', 'Reader', ?, ?)", USER, BOOK.id);
+  await app.writes.run((d) => d.run(
+    "INSERT INTO turn_prompt (user, turn, chat, layout, lore, cut, received, persona) VALUES (?, ?, ?, '[]', '[]', '{}', 1, 'reader-persona')",
+    [USER, turn.id, CHAT]));
+  db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 3000)
+    INSERT INTO world_book_entries(id, world_book_id, uid, key, content, comment, revision)
+    SELECT 'row-' || i, ?, i, '["harp"]', 'harp ' || i, 'Page ' || i, i FROM n`, BOOK.id);
+  const insert = (id: string, text: string, extensions = {}, book = BOOK.id) =>
+    db.run("INSERT INTO world_book_entries (id, world_book_id, uid, key, content, comment, extensions) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      id, book, id, JSON.stringify([id]), text, id, JSON.stringify(extensions));
+  insert("sunstone", "{{// Secret (known to Orrin): A sunstone lies in the bay.}}");
+  insert("latecopy", "A compass points south.", { [LEDGER_NAMESPACE]: { secretCopyOf: { entry: "detached/original" } } });
+  insert("original", "A compass points south.", { [LEDGER_NAMESPACE]: { lore: { secret: true, holders: ["orrin"] } } }, "detached");
+  const raw = Array.from({ length: 109 }, (_, i) => "row-" + (3000 - i));
+  const numbers = await new EntryNumbers(app.db, app.writes).of(USER, [...raw, "sunstone", "latecopy", "original", "missing"]);
+  const id = (key: string) => "e-" + numbers.get(key);
+  const ids = raw.map(id);
+  const worker = spyOn(app.workers, "run");
+  const source = b.composition.door.lumiverse()!.reads;
+  const entries = spyOn(source, "entries");
+  try {
+    const result = await port.read(scope, ids, lead, signal, "activation");
+    expect(result.map((entry) => entry.id)).toEqual(ids);
+    expect(result[0]).toMatchObject({ revision: "3000", source: BOOK.name, text: "harp 3000" });
+    expect(worker.mock.calls.filter(([name]) => name === "loreRead")).toHaveLength(1);
+    expect(await port.read(scope, ids, lead, signal, "tool").catch((error: unknown) => error)).toMatchObject({ reason: "oversized" });
+    expect(await port.read(scope, [id("missing"), id("original")], lead)).toEqual([]);
+    expect(await port.read(scope, [id("sunstone"), id("latecopy")], tobin)).toEqual([]);
+    expect((await port.read(scope, [id("sunstone")], orrin))[0]?.text).toContain("sunstone");
+    expect(await port.search(scope, { text: "sunstone" }, tobin)).toEqual([]);
+    expect(await port.search(scope, { text: "latecopy" }, tobin)).toEqual([]);
+    expect((await port.search(scope, { text: "sunstone", sources: [BOOK.name] }, orrin))[0]?.id).toBe(id("sunstone"));
+    expect(await port.search(scope, { text: "harp", sources: ["Other"] }, lead)).toEqual([]);
+    expect(await port.search(scope, { text: "harp", limit: 5 }, lead)).toHaveLength(5);
+    expect(worker.mock.calls.some(([name]) => name === "loreSearch")).toBe(true);
+    db.run("UPDATE world_book_entries SET content = zeroblob(?) WHERE id = 'row-1'", app.config.workers.readBytes + 1);
+    expect((await port.read(scope, ids, lead, signal, "activation")).map((entry) => entry.id)).toEqual(ids);
+    expect(await port.read(scope, [ids[0]!], tobin).catch((error: unknown) => error)).toMatchObject({ reason: "oversized" });
+    expect(await port.search(scope, { text: "harp" }, lead).catch((error: unknown) => error)).toMatchObject({ reason: "oversized" });
+    expect(entries).not.toHaveBeenCalled();
+  } finally {
+    entries.mockRestore();
+    worker.mockRestore();
+  }
+  expect(b.model.requests).toHaveLength(0);
+});
+
+test("in-flight lore is discarded after Stop, a book edit or either side of a redirect changing", async () => {
+  const b = (bed = await openTurnBed({ answers: [] }));
+  await playsWorld(b, world());
+  const { app, db, turns } = b;
+  const turn = await app.writes.run(() => turns.store.user(USER).beginTurn({ chat: CHAT, kind: "new" }));
+  const scope = { user: USER, chat: CHAT, session: "s-redirect", turn: "redirect" };
+  await app.writes.run((d) => d.run(`INSERT INTO turn(user, id, chat, node, depth, kind, status, joined, created)
+    VALUES (?, ?, ?, 'old', 1, 'continue', 'joined', ?, 1)`, [USER, scope.turn, CHAT, turn.id]));
+  db.run("INSERT INTO world_books (id, name, user_id) VALUES (?, ?, ?)", BOOK.id, BOOK.name, USER);
+  db.run("UPDATE chats SET metadata = ? WHERE id = ?", JSON.stringify({ chat_world_book_ids: [BOOK.id] }), CHAT);
+  db.run("INSERT INTO world_book_entries (id, world_book_id, uid, key, content, comment) VALUES (?, ?, '1', ?, ?, ?)",
+    OIL.id, BOOK.id, JSON.stringify(OIL.keys), OIL.content, OIL.title);
+  const ids = ["e-" + (await new EntryNumbers(app.db, app.writes).of(USER, [OIL.id])).get(OIL.id)];
+  const lead = { id: "lead", definition: "lead" };
+  const port = turns.env.lore!;
+  const read = (signal?: AbortSignal) => port.read(scope, ids, lead, signal).catch((e: unknown) => e);
+  expect(await read()).toMatchObject([{ revision: "1" }]);
+  const source = b.composition.door.lumiverse()!.reads;
+  const file = source.bookFile!.bind(source);
+  const snapshot = spyOn(source, "bookFile");
+  const worker = spyOn(app.workers, "run");
+  const during = (change: () => void) => snapshot.mockImplementationOnce((user) => {
+    const result = file(user);
+    setImmediate(change);
+    return result;
+  });
+  try {
+    const stop = new AbortController();
+    during(() => stop.abort());
+    expect(await read(stop.signal)).toBe(stop.signal.reason);
+    expect(worker.mock.calls.some(([name]) => name === "loreRead")).toBe(true);
+    const cancel = new AbortController();
+    during(() => cancel.abort());
+    expect(await port.search(scope, { text: "oil" }, lead, cancel.signal).catch((e: unknown) => e)).toBe(cancel.signal.reason);
+    expect(worker.mock.calls.some(([name]) => name === "loreSearch")).toBe(true);
+    during(() => db.run("UPDATE world_book_entries SET revision = 2 WHERE id = ?", OIL.id));
+    expect(await read()).toMatchObject({ reason: "stale" });
+    expect(await read()).toMatchObject([{ revision: "2" }]);
+    during(() => { void app.writes.run((d) => d.run(
+      "INSERT INTO turn_prompt (user, turn, chat, layout, lore, cut, received, speaker) VALUES (?, ?, ?, '[]', '[]', '{}', 1, 'changed')",
+      [USER, turn.id, CHAT])); });
+    expect(await read()).toMatchObject({ reason: "stale" });
+    for (const id of [scope.turn, turn.id]) {
+      during(() => { void app.writes.run((d) => d.run("UPDATE turn SET generation = 'changed' WHERE user = ? AND id = ?", [USER, id])); });
+      expect(await read()).toMatchObject({ reason: "stale" });
+    }
+    during(() => { void app.writes.run((d) => d.run("UPDATE turn SET joined = NULL WHERE user = ? AND id = ?", [USER, scope.turn])); });
+    expect(await port.search(scope, { text: "oil" }, lead).catch((e: unknown) => e)).toMatchObject({ reason: "stale" });
+  } finally {
+    worker.mockRestore();
+    snapshot.mockRestore();
+  }
   expect(b.model.requests).toHaveLength(0);
 });

@@ -7,6 +7,8 @@ import { Database } from "bun:sqlite";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
+import { openBookSnapshot } from "../../src/adapter/lumiverse/book-snapshot";
+import { readLimits } from "../../src/app/workers/reads";
 import { attachedBooks, loreBooks } from "../../src/adapter/lumiverse/books";
 import { createDbReader, type DbReader } from "../../src/adapter/lumiverse/db";
 import { preferDatabase, SourceOff } from "../../src/adapter/lumiverse/reads";
@@ -69,6 +71,30 @@ function readerFor(user: string): { db: StandInDb; reader: DbReader; logs: strin
   open.defer(() => reader.close());
   return { db, reader, logs };
 }
+
+test("a book snapshot follows generation attachments, refuses excess and cannot cross users", async () => {
+  const { db, reader } = readerFor("user-a");
+  expect(reader.bookFile!("user-b")).toBeNull();
+  const source = reader.bookFile!("user-a")!;
+  const snapshot = openBookSnapshot(source.file, readLimits(), ["e-a", "e-b"]);
+  open.defer(snapshot.close);
+  const { books } = snapshot;
+  const at = { speaker: "char-c", persona: "p-a" };
+  expect(await books.attached("user-a", "chat-a", at)).toEqual(await attachedBooks(reader, "chat-a", at));
+  expect(await books.attached("user-a", "chat-g")).toEqual(await attachedBooks(reader, "chat-g"));
+  expect(await books.attached("user-a", "chat-b")).toEqual([]);
+  expect(await books.attached("user-b", "chat-b")).toEqual([]);
+  expect(await books.entries("user-a", "book-b")).toEqual([]);
+  expect(await books.entry("user-a", "e-b", "book-b")).toBeNull();
+  expect(await books.entries("user-a", "book-chat")).toMatchObject([{ id: "e-a", revision: 1, book: "book-chat" }]);
+  expect(source.current()).toBe(true);
+  db.run("UPDATE world_book_entries SET revision = 2 WHERE id = 'e-a'");
+  expect(source.current()).toBe(false);
+  expect((await books.entry("user-a", "e-a", "book-chat"))?.revision).toBe(1);
+  const limited = openBookSnapshot(source.file, { ...readLimits(), readSources: 1 }, null);
+  open.defer(limited.close);
+  expect(await limited.books.attached("user-a", "chat-a").catch((error: unknown) => error)).toMatchObject({ reason: "oversized" });
+});
 
 test("a schema failure closes the stand-in writer and removes its database and sidecars", () => {
   const close = spyOn(Database.prototype, "close");

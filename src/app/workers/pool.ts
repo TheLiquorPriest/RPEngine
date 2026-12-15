@@ -355,7 +355,7 @@ export class Workers {
   }
 
   #failed(job: Job, error: unknown): void {
-    const privateRead = job.task === "loreRead" || job.task === "worldQuery" || job.task === "parseJson";
+    const privateRead = job.task === "loreRead" || job.task === "loreSearch" || job.task === "worldQuery" || job.task === "parseJson";
     this.#log.warn("a task failed on a worker thread", { workers: this.#name, task: job.task, error: privateRead ? "unavailable" : error instanceof Error ? error.message : String(error) });
     job.reject(error);
   }

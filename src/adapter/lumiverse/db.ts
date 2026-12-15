@@ -369,6 +369,16 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
 
   const reader: DbReader = {
     kind: "database",
+    bookFile(asker) {
+      if (asker !== user) return null;
+      const source = file();
+      const stamp = () => row(source.db.query(Q.version).get()).data_version;
+      const before = stamp();
+      return {
+        file: { path: deps.path, dev: source.dev, ino: source.ino, user },
+        current: () => !closed && file() === source && stamp() === before,
+      };
+    },
     async chat(chat) {
       const r = await step(`chat ${chat}`, (db) => db.query(Q.chat).get(chat, user));
       return r === null ? null : mapped(`chat ${chat}`, () => chatFrom(row(r)));

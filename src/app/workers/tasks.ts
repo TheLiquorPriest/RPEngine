@@ -14,7 +14,9 @@ import type { WorldQueryInput, WorldQueryOutput } from "../../iface/world-query"
 import type { Packet, ReadResult } from "./reads";
 import { historyTexts, type HistoryTexts, installHistoryTexts } from "../../iface/history-lines";
 import { shippedTexts } from "../../iface/texts";
-import type { LoreReadInput } from "../../lore/port";
+import type { LoreBooks, LoreWorlds } from "../../lore/sources";
+import type { Store } from "../../store/store";
+import type { LoreReadInput, LoreSearchInput, SearchOutput } from "../../lore/port";
 import type { CatalogueInput } from "../../lore/lore";
 import type { WorldDoc } from "../../shared/world";
 import type { FoldDone, FoldJob, StoreBrief } from "../../store/away";
@@ -24,13 +26,31 @@ import { grepLines } from "./grep";
 
 const decoder = new TextDecoder();
 
+async function loreSnapshot<I extends LoreReadInput, T>(packet: Packet<I>,
+  project: (input: I, store: Store, castName: NonNullable<LoreWorlds["castName"]>, host?: LoreBooks) => Promise<T>): Promise<ReadResult<T>> {
+  const { unpack, ReadRefused } = await import("./reads");
+  const input = unpack(packet);
+  const [{ snapshot }, { STORE_AREAS }, { chatLine, findCharacter }] =
+    await Promise.all([import("../../iface/read-snapshot"), import("../../turn/store-areas"), import("../../cast/record")]);
+  return snapshot(STORE_AREAS, input.brief, input.scope, async (store) => {
+    const { file, scope, brief, sources } = input;
+    if (file && file.user !== scope.user) throw new ReadRefused("stale");
+    const source = file && (await import("../../adapter/lumiverse/book-snapshot")).openBookSnapshot(
+      file, { ...brief.limits, readBytes: brief.remaining }, sources.plan?.named ?? null);
+    try {
+      return await project(input, store, (user, chat, said) =>
+        findCharacter(store.db, user, chatLine(store.user(user), chat), said)?.name ?? null, source?.books);
+    } finally {
+      source?.close();
+    }
+  });
+}
+
 export const TASKS = {
-  loreRead: async (packet: Packet<LoreReadInput>): Promise<ReadResult<LoreEntry[]>> => {
-    const input = (await import("./reads")).unpack(packet);
-    const [{ snapshot }, { STORE_AREAS }, { projectLore }, { chatLine, findCharacter }] = await Promise.all([import("../../iface/read-snapshot"), import("../../turn/store-areas"), import("../../lore/port"), import("../../cast/record")]);
-    return snapshot(STORE_AREAS, input.brief, input.scope, (store) => projectLore(input, store, (user, chat, said) =>
-      findCharacter(store.db, user, chatLine(store.user(user), chat), said)?.name ?? null));
-  },
+  loreRead: async (packet: Packet<LoreReadInput>): Promise<ReadResult<LoreEntry[]>> =>
+    loreSnapshot(packet, (await import("../../lore/port")).projectLore),
+  loreSearch: async (packet: Packet<LoreSearchInput>): Promise<ReadResult<SearchOutput>> =>
+    loreSnapshot(packet, (await import("../../lore/port")).projectSearch),
   worldQuery: async (packet: Packet<WorldQueryInput>): Promise<ReadResult<WorldQueryOutput>> => {
     const input = (await import("./reads")).unpack(packet);
     const [{ snapshot }, { STORE_AREAS }, { projectWorld }, { castAt }, { CastRecord, chatLine, charactersOf, findCharacter }, { holdersOf }, { ReadRefused }] =
