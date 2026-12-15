@@ -71,21 +71,23 @@ export interface Rig {
 }
 
 /** The tools on a chat of `doc`, or of the blank world a chat that names none plays (`"blank"`). */
-export async function rig(more: Partial<EngineDeps> = {}, doc: WorldDoc | "blank" = world()): Promise<Rig> {
+export async function rig(more: Partial<EngineDeps> = {}, doc: WorldDoc | "blank" = world(), db = new Database(":memory:")): Promise<Rig> {
   const revision = doc === "blank" ? BLANK_REVISION : hashJson(doc);
-  const db = new Database(":memory:");
   migrateStore(db);
   const store = openStore({ db, registry: registry(), worlds: (r: string) => (doc !== "blank" && r === revision ? doc : undefined), areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA] });
   const writes = new WriteQueue(db, 10);
   const s = store.user(USER);
-  await writes.run(() => s.createChat(doc === "blank" ? { id: CHAT } : { id: CHAT, world: doc.id, revision }));
+  await writes.run(() => {
+    if (doc !== "blank" && db.filename !== ":memory:") s.putWorld(revision, doc);
+    s.createChat(doc === "blank" ? { id: CHAT } : { id: CHAT, world: doc.id, revision });
+  });
   const turn = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new" }));
   const deps: EngineDeps = { store: s, env: store.env, writes, files: shippedTexts(), search: stateScan, ...PORTS, ...more };
   const tools = new Map((await engineTools(deps)).map((t) => [t.name, t]));
   const call = async (name: string, args: JsonObject, agent = { id: "gm-1", definition: "gm", parent: "author-1" }, permissions?: ToolCtx["permissions"]): Promise<ToolResult> => {
     const tool = tools.get(name);
     if (!tool) throw new Error(`no tool ${name}`);
-    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, onUpdate: () => undefined, ...(permissions === undefined ? {} : { permissions }) };
+    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined, ...(permissions === undefined ? {} : { permissions }) };
     return tool.run(args, ctx);
   };
   return { store, s, writes, turn, tools, deps, call };

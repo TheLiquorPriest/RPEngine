@@ -34,19 +34,22 @@ export function ownersOf(db: Database): Map<string, Owner> {
     if (columns.includes("chat") && columns.includes("turn") && has("turn", "chat")) out.set(name, { chat: 'COALESCE(t."chat", tt."chat")', joins: turnJoin('t."turn"') });
     else if (columns.includes("chat")) out.set(name, { chat: `t."chat"`, joins: "" });
     else if (columns.includes("turn") && has("turn", "chat")) out.set(name, { chat: "tt.\"chat\"", joins: turnJoin(`t."turn"`) });
-    else if (columns.includes("node") && has("path_node", "key") && has("turn", "chat")) out.set(name, { chat: "tt.\"chat\"", joins: `LEFT JOIN "path_node" pn ON pn."user" = t."user" AND pn."key" = t."node" ${turnJoin('pn."turn"')}` });
+    // Only these two store tables reference path nodes. evidence_stale.node is a digest.
+    else if ((name === "snapshot" || name === "turn_read") && columns.includes("node") && has("path_node", "key") && has("turn", "chat")) out.set(name, { chat: "tt.\"chat\"", joins: `LEFT JOIN "path_node" pn ON pn."user" = t."user" AND pn."key" = t."node" ${turnJoin('pn."turn"')}` });
     else if (name === "chat" && columns.includes("id")) out.set(name, { chat: `t."id"`, joins: "" });
   }
   return out;
 }
 
 /** The bytes a table and its indexes take, by the database's own page count. */
-function pagesOf(db: Database): Map<string, number> {
+function pagesOf(db: Database, names: string[]): number {
   try {
-    return new Map(db.query<{ name: string; bytes: number }, []>("SELECT name, sum(pgsize) AS bytes FROM dbstat GROUP BY name").all().map((r) => [r.name, r.bytes]));
+    // Leave installation pages (including private journals) in rest without walking them.
+    const pages = db.query<{ bytes: number }, [string]>("SELECT pgsize AS bytes FROM dbstat WHERE name=? AND aggregate=TRUE");
+    return names.reduce((sum, name) => sum + (pages.get(name)?.bytes ?? 0), 0);
   } catch {
     // A build of SQLite without the page statistics: each table is measured by the size of its rows alone.
-    return new Map();
+    return 0;
   }
 }
 
@@ -62,7 +65,6 @@ export interface RowShares {
  * with them) shared by the length of each chat's rows in it. What is left of `size` is `rest`.
  */
 export function rowShares(db: Database, user: string, size: number): RowShares {
-  const pages = pagesOf(db);
   const chats = new Map<string, number>();
   for (const [name, owner] of ownersOf(db)) {
     const columns = db.query<{ name: string }, []>(`PRAGMA table_info("${name}")`).all().map((c) => c.name);
@@ -71,7 +73,7 @@ export function rowShares(db: Database, user: string, size: number): RowShares {
     const total = rows.reduce((sum, r) => sum + r.n, 0);
     if (total === 0) continue;
     const indexes = db.query<{ name: string }, []>(`PRAGMA index_list("${name}")`).all().map((i) => i.name);
-    const held = [name, ...indexes].reduce((sum, n) => sum + (pages.get(n) ?? 0), 0);
+    const held = pagesOf(db, [name, ...indexes]);
     const bytes = held > 0 ? held : total;
     for (const r of rows) if (r.chat !== null) chats.set(r.chat, (chats.get(r.chat) ?? 0) + Math.round((bytes * r.n) / total));
   }

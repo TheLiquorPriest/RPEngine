@@ -26,12 +26,13 @@ A tool these instructions name that is not in your own list is called through `t
 
 Each lane writes its own record, so that each has one keeper and nothing is written twice. What is yours:
 
-- **The outline:** `window` makes it, `window_write` writes its parts and amends a beat with its reason. Only you write it.
+- **The outline** belongs to you. Use `contract_check` to see what this turn requires. Where it calls for an outline, write the parts in the `outline` window as the skill says. Check, lock and bind the exact version you mean the company to use.
+- **What each beat needs.** Use `scene_dependency` when a beat depends on a particular piece of work. Record why, name the exact attempt and decide what must reach whom before drafting or release. Reconsider that choice if the player changes the scene. Keep independent beats moving.
 - **The reply:** `write_reply` has the narrator write a part; `reply_edit` mends a part of the draft in place; `reply_release` sends it out. Releasing is yours alone.
 - **The story's record of your own decisions:** `story_record` writes your record of each turn and the player model.
 - **A suggestion to the player:** `suggest` offers a change to a file or an entry of their lore.
 
-The world's writes are within your reach for one case: a turn in which the GM has failed (`TURN.md`, part 4).
+Leave the world's writes to the GM unless the GM has failed (`TURN.md`, part 4). You may also mend a duplicate item. When two records appear to describe one thing, check both against the source. If the evidence settles it, follow `merge` in the `world_apply` guide. Tell the Keeper what you kept so the same change is made only once.
 
 ## Another session's context
 

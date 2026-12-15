@@ -49,6 +49,11 @@ export const IFACE_DEFAULTS = Object.freeze({
   worldChars: 6000,
   /** The most items of a list about a world's document (issues of a lint, revisions of its history) one answer gives. */
   worldListed: 20,
+  itemAdviceChanges: 512,
+  itemAdviceEntities: 512,
+  itemAdviceLinks: 4096,
+  itemAdviceNameChars: 65536,
+  itemAdviceGroup: 64,
 });
 
 export type IfaceSettings = { -readonly [K in keyof typeof IFACE_DEFAULTS]: number };
@@ -58,18 +63,23 @@ export type IfaceSettings = { -readonly [K in keyof typeof IFACE_DEFAULTS]: numb
  * taken in by the host (the turn lane) for the chat a call is in, at each turn.
  */
 export const IFACE_SETTING_DEFS = {
-  nearMatches: { key: "engine.nearMatches", default: IFACE_DEFAULTS.nearMatches, takes: { type: "whole", least: 0 }, perConnection: false, name: "Near matches listed", about: "How many near matches an answer about a name that is not there lists.", effect: "turn" },
+  itemAdviceChanges: { key: "engine.itemAdviceChanges", default: IFACE_DEFAULTS.itemAdviceChanges, takes: { type: "whole", least: 0 }, perConnection: false, name: "Changes checked for item advice", about: "How many recent changes of the current turn to check on a world read. A single write with more changes gets no item advice. Zero turns advice off. This never limits the write itself.", effect: "turn" },
+  itemAdviceEntities: { key: "engine.itemAdviceEntities", default: IFACE_DEFAULTS.itemAdviceEntities, takes: { type: "whole", least: 0 }, perConnection: false, name: "World records checked for item advice", about: "Skip item advice when the selected world has more entity records than this. Raising it lets larger worlds be checked and takes more time. Zero turns advice off.", effect: "turn" },
+  itemAdviceLinks: { key: "engine.itemAdviceLinks", default: IFACE_DEFAULTS.itemAdviceLinks, takes: { type: "whole", least: 0 }, perConnection: false, name: "Links checked for item advice", about: "Skip item advice when the selected world's relations and owner entries together exceed this count. Raising it lets more complex inventories be checked and takes more time.", effect: "turn" },
+  itemAdviceNameChars: { key: "engine.itemAdviceNameChars", default: IFACE_DEFAULTS.itemAdviceNameChars, takes: { type: "whole", least: 0 }, perConnection: false, name: "Characters checked for item advice", about: "Skip item advice when entity names and ids in the selected world together exceed this many characters. Raising it lets longer lists of names be checked. Names and review values are never shortened.", effect: "turn" },
+  itemAdviceGroup: { key: "engine.itemAdviceGroup", default: IFACE_DEFAULTS.itemAdviceGroup, takes: { type: "whole", least: 0 }, perConnection: false, name: "Items sharing a name for duplicate checks", about: "Skip a name or noun shared by more visible items than this. Raising it compares larger groups and may take longer. Values below two skip name comparisons. Near matches limits the pairs returned.", effect: "turn" },
+  nearMatches: { key: "engine.nearMatches", default: IFACE_DEFAULTS.nearMatches, takes: { type: "whole", least: 0 }, perConnection: false, name: "Near matches listed", about: "How many near matches an answer about a name that is not there lists. This also limits duplicate pairs in item advice. Zero suppresses those pairs.", effect: "turn" },
   nearDistance: { key: "engine.nearDistance", default: IFACE_DEFAULTS.nearDistance, takes: { type: "number", least: 0 }, perConnection: false, name: "Spelling distance of a near match", about: "How far off in spelling a name may be and still be offered as a near match, as a part of the name's length: 0.25 lets a quarter of its letters differ.", effect: "turn" },
   queryDepth: { key: "engine.queryDepth", default: IFACE_DEFAULTS.queryDepth, takes: { type: "whole", least: 0 }, perConnection: false, name: "Depth of a world query", about: "How many levels below its point world_query shows when it names no depth.", effect: "turn" },
   // A search that may give no hit at all would answer nothing whatever it was asked.
-  searchHits: { key: "engine.searchHits", default: IFACE_DEFAULTS.searchHits, takes: { type: "whole", least: 1 }, perConnection: false, name: "Hits a world search gives", about: "The most things one world_search answers with.", effect: "turn" },
+  searchHits: { key: "engine.searchHits", default: IFACE_DEFAULTS.searchHits, takes: { type: "whole", least: 1 }, perConnection: false, name: "Hits a world search gives", about: "The most things one world_search answers with. Together with engine.worldListItems this limits the items checked and findings returned in item advice. The smaller count applies.", effect: "turn" },
   dueItems: { key: "engine.maxDueItems", default: IFACE_DEFAULTS.dueItems, takes: { type: "whole", least: 0 }, perConnection: false, name: "Things falling due listed", about: "The most things falling due in a span an answer lists, soonest first; how many more fall in it is said.", effect: "turn" },
   creditScoreAssumed: { key: "engine.creditScoreAssumed", default: IFACE_DEFAULTS.creditScoreAssumed, takes: { type: "whole", least: 300, most: 850 }, perConnection: false, name: "Score assumed for someone with none", about: "The credit score the finance tables are read at for someone with no score recorded.", effect: "turn" },
   editOps: { key: "engine.maxEditOps", default: IFACE_DEFAULTS.editOps, takes: { type: "whole", least: 1 }, perConnection: false, name: "Operations one GM edit carries", about: "The most operations one GM edit carries; an edit with more is refused naming this setting, and one already recorded is never held to it.", effect: "turn" },
   placeCap: { key: "engine.placesBeforeReport", default: IFACE_DEFAULTS.placeCap, takes: { type: "whole", least: 0 }, perConnection: false, name: "Places a chat makes before each further one is reported", about: "The places a chat makes in play before each further one is reported, where the world sets no placeCap of its own. A place past it is made all the same.", effect: "turn" },
   carriedChars: { key: "engine.carriedChars", default: IFACE_DEFAULTS.carriedChars, takes: { type: "whole", least: 1 }, perConnection: false, name: "Characters of an old record read at once", about: "The most characters of what an earlier build recorded for a migrated turn that one turn_carried answers with; the rest is read on from where it stops.", effect: "turn" },
-  worldChars: { key: "engine.worldChars", default: IFACE_DEFAULTS.worldChars, takes: { type: "whole", least: 1 }, perConnection: false, name: "Characters of a world's document read at once", about: "The most characters of a world's document one world_read answers with; a longer value is answered as an outline to read further into.", effect: "turn" },
-  worldListed: { key: "engine.worldListItems", default: IFACE_DEFAULTS.worldListed, takes: { type: "whole", least: 1 }, perConnection: false, name: "Items of a list about a world listed", about: "The most items of a list about a world's document, such as the issues of its lint or its revisions, that one answer gives; how many more there are is said.", effect: "turn" },
+  worldChars: { key: "engine.worldChars", default: IFACE_DEFAULTS.worldChars, takes: { type: "whole", least: 1 }, perConnection: false, name: "Characters of a world's document read at once", about: "The most characters of a world's document one world_read answers with; a longer value is answered as an outline to read further into. This also limits the text and data of item advice together. A finding that cannot fit is omitted whole.", effect: "turn" },
+  worldListed: { key: "engine.worldListItems", default: IFACE_DEFAULTS.worldListed, takes: { type: "whole", least: 1 }, perConnection: false, name: "Items of a list about a world listed", about: "The most items of a list about a world's document, such as the issues of its lint or its revisions, that one answer gives; how many more there are is said. Together with engine.searchHits this limits items checked and findings returned in item advice. The smaller count applies.", effect: "turn" },
 } as const satisfies NumberSettings<keyof IfaceSettings>;
 
 /** Every setting the engine's tools read, as a config file writes it. */
@@ -446,6 +456,8 @@ export interface AreaCall {
   permissions?: Readonly<Record<string, CallPermission>>;
   /** For a tool that declares `right`: the caller's resolved state of that right in `permissions.yml` (`ToolCtx.right`). */
   right?: string;
+  /** A question hands its source to another reader. Keep reviewer-only material out of that source. */
+  forReader?: boolean;
   /** The shared window whose line woke this piece of work (`ToolCtx.wakingWindow`); reads automatically read an open table trial of this name. */
   wakingWindow?: string;
   reply(): Reply;
@@ -491,6 +503,7 @@ export interface AreaSpec<C extends AreaCall> {
   lane?: string;
   /** The right in `permissions.yml` that gates this tool (`HostTool.right`). */
   right?: string;
+  rightStates?: HostTool["rightStates"];
   /** Its answer is something it read: RPH adds `whole` and `into` (`HostTool.reading`). Defaults to true for read-tier tools. */
   reading?: boolean;
   /** The schema of the structured `data` every non-error answer carries (`HostTool.dataSchema`); defaults to `{ type: "object" }`. */
@@ -738,6 +751,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
     tier: spec.tier,
     ...(spec.lane !== undefined ? { lane: spec.lane } : {}),
     ...(spec.right !== undefined ? { right: spec.right } : {}),
+    ...(spec.rightStates !== undefined ? { rightStates: spec.rightStates } : {}),
     ...(isReading ? { reading: true as const } : {}),
     ...(spec.tier === "read" && isReading && spec.replay === "safe" ? { parallel: true as const } : {}),
     ...(spec.lanes !== undefined
@@ -776,7 +790,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       // Each line the call says is told to the chat's keeper as the answers part's last use there, once the call is over.
       const use = lastUse(worded, area.lastUse, scope, area.part);
       const lines = use.lines;
-      const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.keepChanges !== undefined ? { keepChanges: ctx.keepChanges } : {}), ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
+      const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(asks !== undefined && { forReader: true }), ...(ctx.keepChanges !== undefined ? { keepChanges: ctx.keepChanges } : {}), ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
       try {
         // A parked source is private to the same reader, scope, tool and selectors, even if
         // another caller reuses the same run and call ids.

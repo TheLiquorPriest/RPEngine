@@ -24,6 +24,7 @@
 
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
+import { duringCleanup, retainedSources } from "../app/retained";
 import { lstat, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { CompactView, EarlierStore, ForgetView, JobView, SessionView, StandingView } from "rp-harness/contract";
@@ -220,6 +221,7 @@ interface Tally {
 
 /** Plans forgetting a closed session through RPH (and deleting its non-window folder files after), sparing any session whose chat is at work or whose earlier store is uncarried. */
 async function planSessionPrune(deps: PruneDeps, user: string, chat: string, sessions: string, id: string, earlier: readonly EarlierStore[], tally: Tally): Promise<Planned | null> {
+  if (retainedSources(deps.db, user, chat, "session", id)) return null;
   const uncarriedStore = earlier.find((e) => "uncarried" in e.state && (e.session === id || e.sessions.includes(id)));
   if (uncarriedStore !== undefined && (await stat(uncarriedStore.path).then((s) => s.isFile(), () => false))) {
     tally.spared.push({ session: id, why: "uncarried", sessions: [], jobs: [] });
@@ -248,6 +250,9 @@ async function planSessionPrune(deps: PruneDeps, user: string, chat: string, ses
     tally.spared.push({ session: id, why: "uncarried", sessions: [], jobs: [] });
     return null;
   }
+  const dependent = (view: typeof fv) => view.sessions.some(s => retainedSources(deps.db, user, chat, "session", s))
+    || view.jobs.some(j => retainedSources(deps.db, user, chat, "job", j));
+  if (dependent(fv)) return null;
   const disk = await sessionTaken(deps, folder);
   const files = (disk?.files ?? 0) + (disk === null && (fv.conversations > 0 || fv.entries > 0) ? Math.max(1, fv.conversations) : 0);
   const bytes = (disk?.bytes ?? 0) + fv.bytes;
@@ -255,21 +260,28 @@ async function planSessionPrune(deps: PruneDeps, user: string, chat: string, ses
   // Pass `disks: []` so `takePlanned` does not remove files before `deps.forget()` finishes; `run` forgets first, then cleans remaining non-window files.
   return {
     kind: "session",
+    retained: () => dependent(fv),
     path: below(deps.files, folder),
     files: Math.max(files, 1),
     bytes,
     disks: [],
     run: async () => {
+      const current = await deps.forget!(user, chat, id, { plan: true });
+      if ("refused" in current || current.uncarried !== undefined || dependent(current)) throw new RouteError(409, "unresolved");
       const res = await deps.forget!(user, chat, id);
       if ("refused" in res) {
         if (res.refused === "working") {
           throw new RouteError(409, `Session ${id} could not be forgotten while work is under way (${res.sessions.join(", ") || "chat"}). Try again once it is over.`);
         }
+        if (res.refused === "unsupported") throw new RouteError(409, "unavailable");
         if (res.refused === "held" || (res.refused === "unwritten" && !res.kept)) {
           throw new RouteError(409, `Session ${id} could not be forgotten right now (${res.refused}).`);
         }
       }
-      for (const d of disk?.disks ?? []) await rm(d, { recursive: true, force: true });
+      if ("uncarried" in res && res.uncarried !== undefined) throw new RouteError(409, "unresolved");
+      for (const d of disk?.disks ?? []) {
+        await rm(d, { recursive: true, force: true });
+      }
       await removeIfEmpty(folder);
     },
   };
@@ -277,6 +289,28 @@ async function planSessionPrune(deps: PruneDeps, user: string, chat: string, ses
 
 /** What `what` takes of one chat, by its setting or (for his presses of one chat) as asked; `taken`: folders already in the plan, which empty folders are not looked for inside; `name`: the window he named. */
 async function planChat(deps: PruneDeps, user: string, chat: string, what: PruneWhat, tally: Tally, taken: readonly string[] = [], name?: string | null): Promise<Planned[]> {
+  const retained = (session?: string) => {
+    switch (what) {
+      case "derived": case "empty-folders": return false;
+      case "suggestions": return retainedSources(deps.db, user, chat, "suggestions");
+      case "versions": return retainedSources(deps.db, user, chat, "notes");
+      case "turns": return deps.chats.retainsTurnFiles(user, chat, session);
+      case "sessions": case "closed-sessions": case "earlier-stores":
+        return retainedSources(deps.db, user, chat, "files") || retainedSources(deps.db, user, chat, "session", session);
+      case "workspace": return retainedSources(deps.db, user, chat, "files");
+      case "window": return deps.chats.retainsTurnFiles(user, chat, session);
+      default: return retainedSources(deps.db, user, chat);
+    }
+  };
+  const candidates = await chatCandidates(deps, user, chat, what, tally, taken, name);
+  return candidates.filter(p => {
+    const dependent = p.retained;
+    p.retained = () => retained(p.session) || dependent?.() === true;
+    return !p.retained();
+  });
+}
+
+async function chatCandidates(deps: PruneDeps, user: string, chat: string, what: PruneWhat, tally: Tally, taken: readonly string[], name?: string | null): Promise<Planned[]> {
   const { loc, disk } = chatFolder(deps, user, chat);
   const sessions = join(disk, SESSIONS_FOLDER);
   switch (what) {
@@ -292,7 +326,7 @@ async function planChat(deps: PruneDeps, user: string, chat: string, what: Prune
       for (const id of candidates) {
         if (held.has(id)) continue;
         const goes = await planSessionPrune(deps, user, chat, sessions, id, earlier, tally);
-        if (goes !== null) out.push(goes);
+        if (goes !== null) out.push({ ...goes, session: id });
       }
       return out;
     }
@@ -308,7 +342,7 @@ async function planChat(deps: PruneDeps, user: string, chat: string, what: Prune
       tally.sessionsKept = (tally.sessionsKept ?? 0) + Math.min(kept, closed.length);
       for (const s of closed.slice(kept)) {
         const goes = await planSessionPrune(deps, user, chat, sessions, s.id, earlier, tally);
-        if (goes !== null) out.push(goes);
+        if (goes !== null) out.push({ ...goes, session: s.id });
       }
       return out;
     }
@@ -335,7 +369,8 @@ async function planChat(deps: PruneDeps, user: string, chat: string, what: Prune
         const folder = dirname(e.path);
         const filesCount = disks.some((d) => d.endsWith(`/${SESSION_DATABASE}`)) ? 1 : disks.length;
         out.push({
-          kind: "earlier-store",
+          kind: "earlier-store", session: e.session,
+          retained: () => e.sessions.some(id => retainedSources(deps.db, user, chat, "session", id)),
           path: below(deps.files, e.path),
           files: filesCount,
           bytes,
@@ -354,7 +389,7 @@ async function planChat(deps: PruneDeps, user: string, chat: string, what: Prune
       const window = windows.find((w) => w.path === named);
       if (window === undefined) throw new RouteError(404, `The chat keeps no scene's or chat's window at ${named === "" ? "the folder named" : named}: name one as the chat's keeping lists it.`);
       const out: Planned[] = [];
-      for (const w of windows.filter((o) => o === window || o.path.startsWith(window.path))) out.push({ kind: "window", path: below(deps.files, w.disk), files: w.files, bytes: w.bytes, disks: w.own });
+      for (const w of windows.filter((o) => o === window || o.path.startsWith(window.path))) out.push({ kind: "window", session: w.session ?? undefined, path: below(deps.files, w.disk), files: w.files, bytes: w.bytes, disks: w.own });
       // Its folders left empty once its files are gone (`gm/` of a window `gm/sub/table`) go with it; one that came to hold anything since stays.
       const last = out.at(-1);
       if (last !== undefined) last.run = () => removeIfEmpty(window.disk);
@@ -384,6 +419,7 @@ async function planChat(deps: PruneDeps, user: string, chat: string, what: Prune
     }
     case "rows": {
       if (deps.chats.placed(user).find((c) => c.chat === chat)?.deleted == null) throw new RouteError(409, `Lumiverse has not deleted chat ${chat}: only a deleted chat's rows are pruned whole.`);
+      if (retainedSources(deps.db, user, chat)) return [];
       const linked = deps.db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'message_link'").get()?.n === 1;
       if (linked && (deps.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM message_link WHERE user = ? AND source_chat = ?").get(user, chat)?.n ?? 0) > 0) {
         throw new RouteError(409, `A chat made from chat ${chat} still reads its turns, so its rows stay until the last of them goes.`);
@@ -399,7 +435,10 @@ async function planChat(deps: PruneDeps, user: string, chat: string, what: Prune
           disks: [],
           run: async () => {
             await deps.dropStored?.(user, chat);
-            await deps.writes.run((db) => removeChatRows(db, user, chat), "removing a deleted chat's rows");
+            await deps.writes.run((db) => {
+              if (retainedSources(db, user, chat)) throw new RouteError(409, "unresolved");
+              removeChatRows(db, user, chat);
+            }, "removing a deleted chat's rows");
           },
         },
       ];
@@ -416,6 +455,7 @@ async function planChat(deps: PruneDeps, user: string, chat: string, what: Prune
     }
     case "chat": {
       if (deps.chats.placed(user).find((c) => c.chat === chat)?.deleted == null) throw new RouteError(409, `Lumiverse has not deleted chat ${chat}: only a deleted chat's files are pruned whole.`);
+      if (retainedSources(deps.db, user, chat)) return [];
       // The folder goes whole; its standing sessions and its scenes' and own windows are named apart first, each counted once, so he sees them before he presses.
       const out: Planned[] = [];
       for (const id of (await folderNames(sessions)).filter((id) => isStandingSession(id))) {
@@ -448,7 +488,11 @@ async function planJobSessions(deps: PruneDeps, user: string): Promise<Planned[]
     const last = ended.length > 0 ? Math.max(...ended) : Math.max(0, ...(await filesOf(join(root, id))).map((f) => f.at));
     if (last >= before) continue;
     const one = await measure(join(root, id));
-    out.push({ kind: "job-session", path: below(deps.files, join(root, id)), files: one.files, bytes: one.bytes, disks: [join(root, id)] });
+    const retained = () => retainedSources(deps.db, user, undefined, "files")
+      || retainedSources(deps.db, user, undefined, "session", id)
+      || of.some(j => retainedSources(deps.db, user, undefined, "job", j.id));
+    if (retained()) continue;
+    out.push({ kind: "job-session", retained, path: below(deps.files, join(root, id)), files: one.files, bytes: one.bytes, disks: [join(root, id)] });
   }
   return out;
 }
@@ -511,6 +555,7 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
   } else {
     const chat = chatNamed(ask);
     if (deps.turning(user, chat)) throw new RouteError(409, "A turn of this chat is going on: prune once it is over.");
+    if (ask.what !== "empty-folders" && ask.what !== "derived" && retainedSources(deps.db, user, chat, "scope")) throw new RouteError(409, "unresolved");
     planned = await planChat(deps, user, chat, ask.what, tally, [], ask.name);
     chats = [chat];
   }
@@ -526,7 +571,10 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
     spared: tally.spared,
     take: async (by = "you") => {
       if (backup !== null) await rm(join(deps.backups, backup.name), { force: true });
-      else await takePlanned(planned);
+      else await duringCleanup(deps.db, user, () => {
+        if (planned.some(p => p.retained?.())) throw new RouteError(409, "unresolved");
+        return takePlanned(planned);
+      });
       if (by === "you") await deps.writes.run((db) => db.run("INSERT INTO tree_prune (user, at) VALUES (?, ?) ON CONFLICT (user) DO UPDATE SET at = excluded.at", [user, deps.now()]), "keeping when you last pruned");
     },
   };

@@ -19,12 +19,16 @@
 // it, each under way, passed or where it stopped and why, so the Runtime page shows it from its arrival to the
 // restart and a refused one beside the build that goes on running.
 
+import type { Arrival, SwapFacts } from "./recovery/unit-install";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, realpath, rm, stat, statfs } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import type { JsonValue, Log } from "rp-harness/contract";
 import { DATABASE_FILE } from "./config";
 import type { ConfigRead } from "./config-read";
+import { readText, writeWhole } from "./disk";
+import { acquire, operationRoot } from "./recovery/operation";
+import { RouteError } from "./routes";
 import type { Setting } from "./setting-list";
 
 /** What a file says its build is, or why it said none. */
@@ -86,11 +90,12 @@ function placedIn(words: string, folders: readonly string[]): string {
 }
 
 /** `bun <file> --version`, as the build writes it (`rpe <build>`); a file that does not answer within `waitMs` is stopped and counts as not starting. Why it gave none names no absolute path. */
-export async function versionOf(bun: string, file: string, waitMs: number): Promise<BuildOf> {
+export async function versionOf(bun: string, file: string, waitMs: number, signal?: AbortSignal): Promise<BuildOf> {
   const install = dirname(file);
   const folders = [install, await realpath(install).catch(() => install)];
   try {
-    const proc = Bun.spawn([bun, file, "--version"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: waitMs, killSignal: "SIGKILL" });
+    signal?.throwIfAborted();
+    const proc = Bun.spawn([bun, file, "--version"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", signal, timeout: waitMs, killSignal: "SIGKILL" });
     const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     const said = /^rpe (\S+)\n?$/.exec(out);
     if (code === 0 && said?.[1] !== undefined) return { build: said[1] };
@@ -148,14 +153,15 @@ export async function removeLeftChecks(data: string): Promise<void> {
  * that hasn't ended within `waitMs` is stopped, and counts as failed; one the data folder's disk has
  * no room for is not begun, and says both figures. Null where it starts; else why not.
  */
-export async function startCheck(bun: string, file: string, data: string, waitMs: number): Promise<string | null> {
+export async function startCheck(bun: string, file: string, data: string, waitMs: number, signal?: AbortSignal): Promise<string | null> {
   let into: string | null = null;
   try {
     await removeLeftChecks(data);
     const room = await updateRoom(data);
     if (room.free < room.needed) return `there is no room for its check: it needs ${sizeWords(room.needed)} for one copy of the database with its log, and the data folder's disk has ${sizeWords(room.free)} free`;
     into = await mkdtemp(join(data, CHECK_PREFIX));
-    const proc = Bun.spawn([bun, file, "check", "--data", data, "--into", into, "--within", String(Math.max(1, Math.floor(waitMs / 1000) - 1))], { stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: waitMs, killSignal: "SIGKILL" });
+    signal?.throwIfAborted();
+    const proc = Bun.spawn([bun, file, "check", "--data", data, "--into", into, "--within", String(Math.max(1, Math.floor(waitMs / 1000) - 1))], { stdout: "pipe", stderr: "pipe", stdin: "ignore", signal, timeout: waitMs, killSignal: "SIGKILL" });
     const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     if (code === 0) return null;
     if (proc.signalCode !== null) return `it did not finish checking that it starts on this RPE's data within ${waitMs / 1000} s`;
@@ -253,15 +259,18 @@ export interface CopyUpdate {
   /** Drops the copy fetched. */
   drop(): Promise<void>;
   /** Once the app has closed: the copy fetched takes the installed copy's place, the `keep` that it replaces kept as known-good, and the swap is marked until the new build comes up. */
-  swapIn(from: string, to: string, keep: number): Promise<void>;
+  swapIn(from: string, to: string, keep: number, hash: string): Promise<void>;
   /** What the unit's pre-start step did last when a swapped-in build did not come up, in words; null where it did nothing. */
   fellBack(): Promise<string | null>;
   /** This build has come up: the mark of a swap is let go. */
-  cameUp(): Promise<void>;
+  cameUp(arrival?: Arrival): Promise<void>;
 }
 
 /** The app file this process was started from, and what a restart onto another build of it needs. */
 export interface AppFile {
+  maintenance?(): Promise<{ release(): void }>;
+  returning?(): boolean;
+  prepareSwap?(facts: SwapFacts): Promise<void>;
   path: string;
   /** Asks a file its build (`versionOf`), giving it `waitMs` to say it. */
   buildOf(path: string, waitMs: number): Promise<BuildOf>;
@@ -281,6 +290,9 @@ export interface AppFile {
 }
 
 export interface BuildsDeps {
+  data?: string;
+  decisionMs?: number;
+  admitting?: () => boolean;
   version: string;
   /** Null where the process runs from no single file: it then reads none, and never restarts. */
   file: AppFile | null;
@@ -295,6 +307,9 @@ export interface BuildsDeps {
 const NOT_TOLD = "The extension's build is not the running one, and the extension has not told RPE that a new app file arrived with the hash stated for it, so RPE has taken none: an update of the extension that does not state its hash is not taken.";
 
 /** The app's file and builds: the start's hash, the file as read last, the extension's build, and a restart onto a new one. */
+type Barrier = { id: string; until: number; epoch: number; deadline: number; sampled?: "sync" | "async" };
+type Work = "busy" | "idle" | "unknown";
+export type RecoveryActivity = () => Work | Promise<Work>;
 export class Builds {
   #started: string | null = null;
   /** The file as read last: its hash, and what it said of its build. */
@@ -306,6 +321,234 @@ export class Builds {
   readonly #stop = new AbortController();
   readonly #pending: (() => number)[] = [];
   #epoch = 0;
+  #barrier: Barrier | null = null;
+  #deciding = false;
+  #reserving = false;
+  #preparing?: Promise<void>;
+  #reservation?: { release(): void };
+
+  /** The owner hands this to serve before close, through the delayed swap. */
+  takeReservation() {
+    const reservation = this.#reservation;
+    this.#reservation = undefined;
+    return reservation;
+  }
+
+  #release() {
+    if (this.#restart !== "waiting" && this.#restart !== "restarting" && !this.#arrivals) this.takeReservation()?.release();
+  }
+
+  async #reserve(file: AppFile): Promise<boolean> {
+    if (this.#blocked || this.#reserving || file.returning?.()) return false;
+    const data = this.deps.data;
+    // Only an explicit press for the same checked copy can take over an
+    // existing wait. An unrelated same-file restart never lends its lock.
+    if (this.#reservation) return this.#waitingForCopy;
+    this.#reserving = true;
+    try {
+      if (file.maintenance) this.#reservation = await file.maintenance();
+      else if (data) this.#reservation = await acquire(data, "update");
+      if (!this.barred) return true;
+      this.takeReservation()?.release();
+      return false;
+    } catch {
+      return false;
+    } finally {
+      this.#reserving = false;
+    }
+  }
+
+  #recovery?: RecoveryActivity;
+  #paired = false;
+
+  /** The paired owner supplies one cut including hidden work, effects and final delivery. */
+  recoveryActivity(read: () => Promise<Work>): void;
+  recoveryActivity(read: () => Work, host?: "paired" | "legacy"): void;
+  recoveryActivity(read: RecoveryActivity, host?: "paired" | "legacy"): void {
+    this.admitted();
+    this.#paired = host === "paired";
+    this.#recovery = read;
+  }
+
+  // Undefined for ordinary startup. Once the original return is lost it
+  // cannot be re-established by observing a later true value.
+  #initialReturn?: { file: AppFile; read: NonNullable<AppFile["returning"]>; epoch: number } | null;
+  #openingInventory?: { confirmed: boolean };
+
+  get returning() {
+    const file = this.deps.file;
+    const returning = !!file?.returning?.();
+    const initial = this.#initialReturn;
+    if (initial && (!returning || file !== initial.file || file.returning !== initial.read)) this.#initialReturn = null;
+    return returning;
+  }
+
+  /** The original service gate may outlast the inventory walk. No other
+   * maintenance or hold can stand in for it, even if admission stays barred. */
+  get inventoryStartup() {
+    const returning = this.returning;
+    if (this.#initialReturn === null || this.stopping.aborted || this.#deciding || this.#barrier || this.#maintaining ||
+      this.#checking || this.#waiting || this.#preparing || this.deps.admitting?.()) return "blocked";
+    if (!returning) return "open";
+    return this.#initialReturn?.epoch === this.#epoch ? "return" : "blocked";
+  }
+
+  /** A barred result alone cannot prove that the installed inventory opened.
+   * Its own open must confirm synchronously, inside this exact call. */
+  openReturningInventory(open: () => void): boolean {
+    if (this.#openingInventory || this.inventoryStartup !== "return") return false;
+    const receipt = { confirmed: false };
+    this.#openingInventory = receipt;
+    try {
+      open();
+      return receipt.confirmed && this.inventoryStartup === "return";
+    } finally {
+      this.#openingInventory = undefined;
+    }
+  }
+
+  confirmReturningInventory(): boolean {
+    const receipt = this.#openingInventory;
+    if (!receipt || receipt.confirmed || this.inventoryStartup !== "return") return false;
+    receipt.confirmed = true;
+    return true;
+  }
+
+  get maintenance() {
+    return this.returning || this.#maintaining;
+  }
+
+  get #maintaining() {
+    return this.#reserving || !!this.#reservation || this.#arrivals > 0 || this.#restart === "waiting" || this.#restart === "restarting";
+  }
+
+  held(id: string): boolean {
+    const barrier = this.#barrier;
+    if (!barrier || barrier.id !== id || !barrier.sampled) return false;
+    const current = () => this.#barrier === barrier && barrier.epoch === this.#epoch &&
+      !this.stopping.aborted && !this.maintenance && performance.now() < barrier.deadline && (this.deps.now ?? Date.now)() < barrier.until;
+    let valid = false;
+    try {
+      if (!current()) return false;
+      // The paired inventory is synchronous. Its lease can be withdrawn even
+      // when no RPE admission has changed the epoch.
+      if (barrier.sampled === "sync") {
+        const work = this.#recovery?.();
+        if (work instanceof Promise) void work.catch(() => {});
+        if (work !== "idle") return false;
+      }
+      valid = !this.#liveBusy() && current();
+      return valid;
+    } catch {
+      return false;
+    } finally {
+      if (!valid) delete barrier.sampled;
+    }
+  }
+
+  release(id: string): void {
+    if (this.#barrier?.id === id) this.#barrier = null;
+  }
+
+  async recoveryWork(hold?: { id: string; until: number }): Promise<Work> {
+    if (this.maintenance || this.stopping.aborted) return "unknown";
+    const now = this.deps.now ?? Date.now;
+    if (hold) {
+      if (hold.until <= now() || !Number.isSafeInteger(hold.until)) return "unknown";
+      if (this.barred) {
+        if (!this.held(hold.id) || this.#barrier?.until !== hold.until) {
+          this.release(hold.id);
+          return "unknown";
+        }
+      } else {
+        if (this.deps.admitting?.()) return "busy";
+        this.#barrier = { ...hold, epoch: this.#epoch, deadline: performance.now() + (hold.until - now()) };
+      }
+    }
+    const barrier = this.#barrier;
+    let work: Work = "unknown";
+    try {
+      work = await this.#sample(false, hold ? barrier : null);
+      if (this.maintenance || this.stopping.aborted || (hold && (!this.barred || this.#barrier !== barrier || barrier?.epoch !== this.#epoch))) return "unknown";
+      return work;
+    } catch {
+      return "unknown";
+    } finally {
+      if (hold && this.#barrier === barrier && (work !== "idle" || barrier?.epoch !== this.#epoch)) this.release(hold.id);
+    }
+  }
+
+  // A missing owner can invalidate a live count after the last asynchronous
+  // listing. Refuse the decision instead of waiting for a different owner.
+  #liveBusy(): boolean {
+    return this.#pending.some(count => {
+      const n = count();
+      if (!Number.isSafeInteger(n) || n < 0) throw new Error("RPE could not verify that all work settled.");
+      return n !== 0;
+    });
+  }
+
+  /** Count jobs under the gate, then sample the live aggregate last. No await
+   * separates the final epoch/pending check from committing a local restart. */
+  async #sample(local: boolean, barrier: Barrier | null, commit?: () => void): Promise<Work> {
+    const epoch = this.#epoch;
+    const counts = await Promise.all(this.#running.map(count => count()));
+    if (this.stopping.aborted || (barrier && (this.#barrier !== barrier || !this.barred))) return "unknown";
+    if (counts.some(n => !Number.isSafeInteger(n) || n < 0)) return "unknown";
+    if (counts.some(n => n !== 0) || this.#epoch !== epoch || this.#liveBusy()) return "busy";
+    // Even an observation without a hold needs a barred host inventory.
+    // Close only across the synchronous read, never across its caller's wait.
+    const deciding = this.#deciding;
+    this.#deciding = true;
+    let read;
+    try {
+      read = this.#recovery?.();
+    } finally {
+      this.#deciding = deciding;
+    }
+    const activity = read instanceof Promise ? await read : read;
+    if (this.stopping.aborted || (barrier && (this.#barrier !== barrier || !this.barred))) return "unknown";
+    if (this.#epoch !== epoch || this.#liveBusy()) return "busy";
+    if (activity === "busy") return "busy";
+    // A process with no turn area has no harness to consult for a local restart.
+    if (activity !== "idle" && (!local || this.#recovery)) return "unknown";
+    if (barrier) barrier.sampled = read instanceof Promise ? "async" : "sync";
+    commit?.();
+    return "idle";
+  }
+
+  async #decide(commit: () => void): Promise<boolean> {
+    if (this.#liveBusy()) {
+      // The POST that started this wait is itself one of the server presses.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      return false;
+    }
+    const ms = this.deps.decisionMs;
+    const deadline = ms === undefined ? Infinity : performance.now() + ms;
+    this.#deciding = true;
+    let valid = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const work = await this.#whileOpen(async () => {
+        const probe = this.#sample(true, null, () => {
+          if (!valid || performance.now() >= deadline || this.#restart !== "waiting") return;
+          this.#restart = "restarting";
+          commit();
+        });
+        if (ms === undefined) return await probe;
+        return await Promise.race([probe, new Promise<Work>(resolve => {
+          timer = setTimeout(() => resolve("unknown"), ms);
+        })]);
+      });
+      if (this.#restart === "restarting" || this.stopping.aborted) return true;
+      if (work !== "busy" || performance.now() >= deadline) throw new Error("RPE could not verify that all work settled.");
+      return false;
+    } finally {
+      valid = false;
+      this.#deciding = false;
+      clearTimeout(timer);
+    }
+  }
 
   /** What may be running, by area: each gives how many of its turns or jobs run now. */
   readonly #running: (() => number | Promise<number>)[] = [];
@@ -318,6 +561,7 @@ export class Builds {
   /** How many words of the extension that a new app file arrived are being taken now, and whether Update now was pressed while one was: the press is carried out once the build is ready. */
   #arrivals = 0;
   #pressed = false;
+  #waitingForCopy = false;
   /** The newest update heard of, stage by stage. */
   #update: UpdateProgress | null = null;
 
@@ -329,7 +573,11 @@ export class Builds {
 
   /** This gate closes synchronously with the last idle check, before the service is told. */
   get barred(): boolean {
-    return this.stopping.aborted || this.#restart === "restarting";
+    return this.#deciding || this.#blocked;
+  }
+
+  get #blocked() {
+    return this.returning || this.stopping.aborted || this.#restart === "restarting" || (this.#barrier !== null && performance.now() < this.#barrier.deadline && (this.deps.now ?? Date.now)() < this.#barrier.until);
   }
 
   admitted(): void {
@@ -349,12 +597,13 @@ export class Builds {
 
   async drained(): Promise<void> {
     await Promise.allSettled([this.#arriving, this.#checking, this.#waiting?.promise]);
+    if (this.stopping.aborted) this.takeReservation()?.release();
   }
 
   /** A stalled count or timer cannot keep a restart alive after close. Remove the listener on
    * every normal poll, even during a long wait for work to settle. */
   async #whileOpen<T>(read: () => Promise<T>): Promise<T | null> {
-    if (this.barred) return null;
+    if (this.stopping.aborted) return null;
     const end = Promise.withResolvers<null>();
     const wake = () => end.resolve(null);
     this.stopping.addEventListener("abort", wake, { once: true });
@@ -391,7 +640,11 @@ export class Builds {
 
   /** Keeps the app file's hash as it is at the start; an installed copy keeps what happened to the last swap. */
   async start(): Promise<void> {
-    const copy = this.deps.file?.copy;
+    const file = this.deps.file;
+    const read = file?.returning;
+    if (this.#initialReturn !== undefined) this.#initialReturn = null;
+    else if (file && read?.call(file)) this.#initialReturn = { file, read, epoch: this.#epoch };
+    const copy = file?.copy;
     if (copy !== undefined) {
       this.#fellBack = await copy.fellBack();
       if (this.#fellBack !== null) this.deps.log.warn("RPE's service put back the known-good copy.", { why: this.#fellBack });
@@ -400,9 +653,13 @@ export class Builds {
     if (this.deps.file !== null) this.#started = await hashOf(this.deps.file.path);
   }
 
+  get stagedHash() {
+    return this.#ready?.hash ?? null;
+  }
+
   /** This build is up and listening: the mark of the swap that brought it is let go. */
-  async cameUp(): Promise<void> {
-    await this.deps.file?.copy?.cameUp();
+  async cameUp(arrival?: Arrival): Promise<void> {
+    await this.deps.file?.copy?.cameUp(arrival);
   }
 
   /** An area's turns or jobs, counted each time a restart waits for them to end. */
@@ -414,6 +671,16 @@ export class Builds {
   async busy(): Promise<number> {
     if (this.barred) return 1;
     const epoch = this.#epoch;
+    // A paired host exposes only a scoped busy indication. Use the same
+    // barred decision as recovery, including the last live identity check.
+    if (this.#paired) {
+      try {
+        const work = await this.#sample(false, null);
+        return work === "idle" && !this.barred && this.#epoch === epoch ? 0 : 1;
+      } catch {
+        return 1;
+      }
+    }
     const counts = await Promise.all(this.#running.map((count) => count()));
     return this.#busy(epoch, counts);
   }
@@ -426,6 +693,12 @@ export class Builds {
 
   /** The extension registered, as `build`; null where it did not say. A file that is its own source reads the file again where it is another build; an installed copy takes nothing on a registration, which states no hash. */
   registered(build: string | null): void {
+    // The migration owner needs the actual registration while it still
+    // owns the gate. Reporting the version must not start an update.
+    if (this.returning && !this.stopping.aborted) {
+      this.#extension = build;
+      return;
+    }
     if (this.barred) return;
     this.#extension = build;
     if (this.deps.file?.copy !== undefined) return;
@@ -434,7 +707,8 @@ export class Builds {
 
   /** Reads the app file again, and restarts onto a new build where its settings let it; what it found. An installed copy reads nothing: it takes a build only on the extension's word (`arrived`). */
   check(): Promise<BuildsStatus> {
-    if (this.barred || this.deps.file?.copy !== undefined) return Promise.resolve(this.status());
+    if (this.#checking) return this.#checking;
+    if (this.barred || this.maintenance || this.deps.file?.copy !== undefined) return Promise.resolve(this.status());
     this.#checking ??= this.#read(false).finally(() => {
       this.#checking = null;
     });
@@ -449,14 +723,60 @@ export class Builds {
    * hash is not taken. Whether it was taken, and where it stands, in words.
    */
   arrived(hash: string | null, now = false): Promise<{ taken: boolean; words: string }> {
-    this.#arrivals += 1;
-    const run = this.#arriving.then(() => this.#arrive(hash, now));
-    this.#arriving = run.catch(() => undefined);
-    // A press made while this was under way and that it could not carry out (the build was refused) is let go with it.
-    return run.finally(() => {
-      this.#arrivals -= 1;
-      if (this.#arrivals === 0) this.#unpress();
+    if (this.barred || this.maintenance) return Promise.resolve({ taken: false, words: this.status().words });
+    return this.#queue(hash, now);
+  }
+
+  #queue(hash: string | null, now: boolean, accepted?: PromiseWithResolvers<boolean>) {
+    this.#arrivals++;
+    const run = this.#arriving.then(async () => {
+      const file = this.deps.file;
+      if (file?.copy && !(await this.#reserve(file))) return { taken: false, words: this.status().words };
+      if (this.barred) return { taken: false, words: this.status().words };
+      const path = this.#inbox();
+      if (accepted && hash && path) {
+        await writeWhole(path, hash);
+        accepted.resolve(true);
+      }
+      const result = await this.#arrive(hash, now);
+      if (path && hash && !result.taken && !this.stopping.aborted && await readText(path) === hash) await rm(path);
+      return result;
+    }).catch(error => {
+      // A storage failure is not a temporary refusal to admit the digest.
+      accepted?.reject(error);
+      throw error;
+    }).finally(() => {
+      accepted?.resolve(false);
+      this.#arrivals--;
+      if (!this.#arrivals) this.#unpress();
+      this.#release();
     });
+    this.#arriving = run.catch(() => undefined);
+    return run;
+  }
+
+  #inbox() {
+    return this.deps.data && this.deps.file?.copy ? join(operationRoot(this.deps.data), "arrival") : null;
+  }
+
+  /** Only a fixed statement digest crosses the extension boundary. The
+   * installed source and every file are verified again after a crash. */
+  async receive(hash: string | null): Promise<{ taken: boolean; words: string }> {
+    if (!hash || !this.#inbox()) return this.told(hash);
+    if (!/^[a-f0-9]{64}$/i.test(hash)) return { taken: false, words: "Invalid build hash." };
+    const accepted = Promise.withResolvers<boolean>();
+    if (!this.barred && !this.maintenance) {
+      void this.#queue(hash.toLowerCase(), false, accepted).catch(error => this.deps.log.error("RPE could not check the update.", { error: String(error) }));
+      if (await accepted.promise) return this.#accepted();
+    }
+    throw new RouteError(409, "RPE could not reserve the update. Try again after maintenance.", { taken: false });
+  }
+
+  async resumeArrival() {
+    const path = this.#inbox();
+    if (!path || this.#fellBack || this.maintenance || this.barred) return;
+    const hash = await readText(path);
+    if (hash && /^[a-f0-9]{64}$/.test(hash)) await this.receive(hash);
   }
 
   /**
@@ -466,9 +786,21 @@ export class Builds {
    */
   told(hash: string | null): { taken: boolean; words: string } {
     if (this.barred) return { taken: false, words: this.status().words };
+    if (hash && this.#inbox()) return { taken: false, words: this.status().words };
     const refused = this.#refusal(hash);
+    if (refused !== null) {
+      if (!this.maintenance) {
+        this.#refused = refused;
+        this.#arrivedNow(refused);
+      }
+      return { taken: false, words: `RPE takes no app file: ${refused}.` };
+    }
+    if (this.maintenance || this.deps.file?.maintenance) return { taken: false, words: this.status().words };
     void this.arrived(hash).catch((error: unknown) => this.deps.log.error("RPE could not take the app file the extension brought", { error: error instanceof Error ? error.message : String(error) }));
-    if (refused !== null) return { taken: false, words: `RPE takes no app file: ${refused}.` };
+    return this.#accepted();
+  }
+
+  #accepted() {
     return { taken: true, words: "RPE checks the app file the extension brought against the hash stated for it, and that it starts on a copy of its data, after this answer: the Runtime page shows each stage, and RPE's log says how it ended." };
   }
 
@@ -483,7 +815,7 @@ export class Builds {
   #unpress(): void {
     if (!this.#pressed) return;
     this.#pressed = false;
-    if (this.#restart === "waiting" && this.#ready === null) this.#restart = "none";
+    if (this.#restart === "waiting" && !this.#waiting) this.#restart = "none";
   }
 
   async #arrive(hash: string | null, now: boolean): Promise<{ taken: boolean; words: string }> {
@@ -511,6 +843,7 @@ export class Builds {
       return answer(false);
     }
     if (this.barred) return answer(false);
+    this.#ready = null;
     this.#arrivedNow();
     this.#enter("checked");
     const fetched = await copy.fetch(stated);
@@ -541,18 +874,20 @@ export class Builds {
     this.#ready = { build: fetched.build, hash: stated };
     this.#enter("restart");
     // Update now pressed while this build arrived is carried out now, as the press is at any other time.
+    const service = (now || this.#pressed || settings.restart) && await file.service();
+    if (this.barred) return answer(false);
     const pressed = now || this.#pressed;
     this.#pressed = false;
     if (pressed) log.info("RPE has a new build that starts, and restarts onto it now, as you pressed Update now.", { running: version, build: fetched.build });
     else if (settings.restart) log.info("RPE has a new build that starts, and will restart onto it once no turn or job runs.", { running: version, build: fetched.build });
     else log.info(`RPE has a new build that starts, and waits for you to press Update now: "${DEFS.restart.name}" is off, so RPE does not restart onto it by itself.`, { running: version, build: fetched.build });
     if (!settings.restart && !pressed) this.#restart = "off";
-    else if (!(await file.service())) this.#restart = "by hand";
-    else if (this.barred) return answer(false);
+    else if (!service) this.#restart = "by hand";
     else {
       this.#restart = "waiting";
       void this.#waitThenRestart(file, copy, pressed).catch((error: unknown) => {
         this.#restart = "none";
+        this.#release();
         this.#leave(error instanceof Error ? error.message : String(error));
         log.error("RPE's restart onto its new build failed; it goes on running its build", { error: error instanceof Error ? error.message : String(error) });
       });
@@ -567,13 +902,14 @@ export class Builds {
    * restarts as soon as the build is ready (`#arrive`), the answer saying so. Run by hand, it cannot.
    */
   async now(): Promise<BuildsStatus> {
-    if (this.barred) return this.status();
+    if (this.#blocked) return this.status();
     const { file } = this.deps;
     if (file?.copy !== undefined) {
+      const arrival = this.#arriving;
       const service = await file.service();
-      if (this.barred) return this.status();
+      if (this.#blocked || arrival !== this.#arriving || (this.#waiting && !this.#waitingForCopy)) return this.status();
       // The build is not ready yet: where one is arriving or being checked, the press is remembered and carried out when it is (`#arrive`).
-      if (this.#ready === null) {
+      if (this.#ready === null || (this.#arrivals && !this.#waiting)) {
         if (service && this.#arrivals > 0) {
           this.#pressed = true;
           this.#restart = "waiting";
@@ -582,15 +918,35 @@ export class Builds {
       }
       if (!service) this.#restart = "by hand";
       else if (this.#restart !== "restarting") {
-        this.#restart = "restarting";
-        this.#swap(file, file.copy);
+        const ready = this.#ready;
+        if (!(await this.#reserve(file))) throw new RouteError(409, "RPE is busy with maintenance.");
+        if (this.#blocked || this.#ready !== ready) {
+          this.#release();
+          return this.status();
+        }
+        try {
+          if (file.prepareSwap) {
+            const reservation = this.#reservation;
+            await this.#prepare(file, await file.settings());
+            if (this.#blocked || this.#ready !== ready) return this.status();
+            if (!reservation || this.#reservation !== reservation) throw new RouteError(409, "RPE is busy with maintenance.");
+          }
+          this.#restart = "restarting";
+          this.#swap(file, file.copy);
+        } catch (error) {
+          this.#restart = "none";
+          this.#release();
+          throw error;
+        }
       }
       return this.status();
     }
     // Asked by the user, a file whose check failed is checked again: the check may have failed for a reason that has passed (a full temporary folder, a machine under load).
     if (this.#seen !== null && "failed" in this.#seen.result) this.#seen = null;
-    await this.check();
-    return await this.#read(true);
+    if (this.#checking) await this.#checking;
+    if (this.barred || this.maintenance) return this.status();
+    this.#checking ??= this.#read(true).finally(() => { this.#checking = null; });
+    return await this.#checking;
   }
 
   /** As known now, without reading the file. */
@@ -621,7 +977,28 @@ export class Builds {
 
   async #read(asked: boolean): Promise<BuildsStatus> {
     const { file, version } = this.deps;
-    if (file === null || this.barred) return this.status();
+    if (file === null || this.barred || this.maintenance) return this.status();
+    // The file can be checked by a registration, status or an explicit
+    // press. Serialize a changed file before launching any child process.
+    const hash = await hashOf(file.path);
+    if (this.barred || this.maintenance) return this.status();
+    if (hash !== null && hash === this.#started) {
+      this.#seen = null;
+      this.#restart = "none";
+      return this.status();
+    }
+    if (!(await this.#reserve(file))) {
+      if (asked) throw new RouteError(409, "RPE is busy with maintenance.");
+      return this.status();
+    }
+    try {
+      return await this.#checkedFile(file, version, asked);
+    } finally {
+      this.#release();
+    }
+  }
+
+  async #checkedFile(file: AppFile, version: string, asked: boolean) {
     const settings = await file.settings();
     await this.#readFile(file, settings);
     if (this.barred) return this.status();
@@ -637,8 +1014,9 @@ export class Builds {
     else if (this.barred) return this.status();
     else {
       this.#restart = "waiting";
-      void this.#waitThenRestart(file, undefined, false).catch((error: unknown) => {
+      void this.#waitThenRestart(file, undefined, false, asked).catch((error: unknown) => {
         this.#restart = "none";
+        this.#release();
         this.#leave(error instanceof Error ? error.message : String(error));
         this.deps.log.error("RPE's restart onto its new app file failed; it goes on running its build", { error: error instanceof Error ? error.message : String(error) });
       });
@@ -679,6 +1057,16 @@ export class Builds {
     else if (result.build !== version) log.info("RPE's app file on disk is another build.", { running: version, disk: result.build });
   }
 
+  async #prepare(file: AppFile, settings: UpdateSettings) {
+    const ready = this.#ready;
+    if (!ready || this.#blocked || !file.prepareSwap) return;
+    if (!this.#reservation) throw new RouteError(409, "RPE is busy with maintenance.");
+    const facts = { from: this.deps.version, to: ready.build, hash: ready.hash, keep: settings.keepCopies };
+    // A simultaneous explicit press shares the same reservation and check.
+    this.#preparing ??= file.prepareSwap(facts).finally(() => { this.#preparing = undefined; });
+    await this.#preparing;
+  }
+
   /** Closes the app and ends the process for its service to start it again; an installed copy first swaps the build checked into the copy's place, once the app has closed. The restart says it is an update, to the build asked for. */
   #swap(file: AppFile, copy: CopyUpdate | undefined): void {
     const ready = this.#ready;
@@ -689,16 +1077,17 @@ export class Builds {
       file.restart(
         async () => {
           const settings = await file.settings();
-          await copy.swapIn(this.deps.version, ready.build, settings.keepCopies);
+          await copy.swapIn(this.deps.version, ready.build, settings.keepCopies, ready.hash);
         },
         { why: "update", to },
       );
   }
 
   /** Waits until no turn or job runs (at once where `now`), then restarts; a file read again first, and given up where it is the running build again, or does not start. */
-  async #waitThenRestart(file: AppFile, copy: CopyUpdate | undefined, now: boolean): Promise<void> {
+  async #waitThenRestart(file: AppFile, copy: CopyUpdate | undefined, now: boolean, asked = now): Promise<void> {
     if (this.#waiting || this.barred) return;
     this.#waiting = Promise.withResolvers<void>();
+    this.#waitingForCopy = !!copy;
     try {
       for (;;) {
         const settings = await this.#whileOpen(() => file.settings());
@@ -716,19 +1105,34 @@ export class Builds {
           this.#restart = "none";
           return;
         }
-        if (now) break;
-        const epoch = this.#epoch;
-        const counts = await this.#whileOpen(() => Promise.all(this.#running.map((count) => count())));
-        if (counts === null || this.barred) return;
-        if (this.#busy(epoch, counts) === 0) break;
+        if (!asked && !settings.restart) {
+          this.#restart = "off";
+          return;
+        }
+        const service = await this.#whileOpen(() => file.service());
+        if (this.barred) return;
+        if (!service) {
+          this.#restart = "by hand";
+          return;
+        }
+        if (copy && file.prepareSwap) {
+          await this.#whileOpen(() => this.#prepare(file, settings));
+          if (this.barred) return;
+        }
+        if (now) {
+          this.#restart = "restarting";
+          this.#swap(file, copy);
+          return;
+        }
+        if (await this.#decide(() => this.#swap(file, copy))) return;
         await this.#whileOpen(() => file.sleep(settings.lookEveryMs));
         if (this.barred) return;
       }
-      this.#restart = "restarting";
-      this.#swap(file, copy);
     } finally {
       this.#waiting.resolve();
+      this.#waitingForCopy = false;
       this.#waiting = null;
+      this.#release();
     }
   }
 
@@ -743,17 +1147,35 @@ export class Builds {
    * A restart onto the same files, for values that hold only at a restart: once no turn and no job runs, as "Update now" restarts. Run by
    * hand, it cannot, and says so; while one is waiting or under way it is not asked twice.
    */
-  async restartHere(): Promise<BuildsStatus> {
+  async restartHere(extension = false): Promise<BuildsStatus> {
     if (this.barred) return this.status();
     const { file, log } = this.deps;
-    if (file === null || !(await file.service())) {
+    const service = file && await file.service();
+    if (this.barred || this.maintenance || this.#checking) return this.status();
+    if (!file || !service) {
       this.#restart = "by hand";
       return this.status();
     }
-    if (this.barred || this.#restart === "waiting") return this.status();
+    if (!(await this.#reserve(file))) throw new RouteError(409, "RPE is busy with maintenance.");
+    if (extension && this.deps.data) {
+      const root = operationRoot(this.deps.data);
+      try {
+        // A stale drawer or missing browser pin cannot downgrade an enrolled
+        // installation to the ordinary extension restart.
+        if (await readText(join(root, "allowed.json")) !== null || await readText(join(root, "revoked.json")) !== null) throw new Error();
+      } catch {
+        this.#release();
+        throw new RouteError(409, "Use runtime recovery for this installation.");
+      }
+    }
+    if (this.barred) {
+      this.#release();
+      return this.status();
+    }
     this.#restart = "waiting";
     void this.#waitIdle(file).catch((error: unknown) => {
       this.#restart = "none";
+      this.#release();
       log.error("RPE's restart asked from a page failed; it goes on running", { error: error instanceof Error ? error.message : String(error) });
     });
     return this.status();
@@ -765,21 +1187,25 @@ export class Builds {
     this.#waiting = Promise.withResolvers<void>();
     try {
       for (;;) {
-        const epoch = this.#epoch;
-        const counts = await this.#whileOpen(() => Promise.all(this.#running.map((count) => count())));
-        if (counts === null || this.barred) return;
-        if (this.#busy(epoch, counts) === 0) break;
+        if (await this.#decide(() => {
+          this.deps.log.info("RPE restarts, as it was asked from a page.", { running: this.deps.version });
+          file.restart(undefined, { why: "restart" });
+        })) return;
         const settings = await this.#whileOpen(() => file.settings());
         if (settings === null) return;
         await this.#whileOpen(() => file.sleep(settings.lookEveryMs));
         if (this.barred) return;
+        const service = await this.#whileOpen(() => file.service());
+        if (this.barred) return;
+        if (!service) {
+          this.#restart = "by hand";
+          return;
+        }
       }
-      this.#restart = "restarting";
-      this.deps.log.info("RPE restarts, as it was asked from a page.", { running: this.deps.version });
-      file.restart(undefined, { why: "restart" });
     } finally {
       this.#waiting.resolve();
       this.#waiting = null;
+      this.#release();
     }
   }
 }

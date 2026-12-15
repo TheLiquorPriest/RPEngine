@@ -20,10 +20,10 @@
 //     reply: { holdSeconds: 540, removeEmpty: true }  seconds after a reply asked for whole arrives at which its turn stops with what it has;
 //                                        whether RPE deletes the empty reply a turn left when it failed or was stopped before its first word
 //     relay:
-//       flushSeconds: 0.25               seconds between a page's frames
-//       frameKiB: 256                    KiB of characters in one frame; a longer list goes in parts
+//       flushSeconds: 0.1                seconds between a page's frames
+//       frameKiB: 256                    KiB per encoded relay frame
 //       leaseSeconds: 60                 seconds a page's follow lasts unless the page asks again
-//       holdKiB: 1024                    KiB of characters a page may have waiting before its chats' events are held
+//       holdKiB: 1024                    KiB of queued events and pending frame data per page
 //       retrySeconds: 30                 seconds before registering again with an extension that did not take it
 //     question: { maxKiB: 8192 }         KiB the extension's question may carry
 //     extension:                         the light extension's values, sent with RPE's registration and the page's start facts
@@ -87,13 +87,9 @@ const GLOBAL = ["shipped", "global"] as const;
 const SESSION_DAYS_S = 7 * 24 * 60 * 60;
 /** Lumiverse closes a socket that has sent nothing for 120 seconds (`ws/bus.ts:17-18`). */
 const SILENT_CLOSE_S = 120;
-/**
- * Lumiverse drops a frame over 1 MiB as it counts bytes (`ws/handler.ts:17-18`, `:262-281`). A character of a frame's data takes at most
- * three of them inside the frame's JSON, and the frame's own fields fit in what is left.
- */
-const FRAME_MOST_KIB = 340;
-/** Lumiverse holds at most 8 MiB waiting for a socket (`ws/transport.ts:4`), counted in bytes, three at most to a character. */
-const HOLD_MOST_KIB = Math.floor((8 * KIB) / 3);
+/** Lumiverse's encoded frame limit and pending socket capacity (ws/handler.ts and ws/transport.ts). */
+const FRAME_MOST_KIB = KIB;
+const HOLD_MOST_KIB = 8 * KIB;
 /** Lumiverse gives at most 1000 rows a page (`types/pagination.ts:12-14`). */
 const PAGE_ROWS = 1000;
 /** Bun's server lets a connection sit idle ten seconds by default: a comment line goes out inside them. */
@@ -126,10 +122,10 @@ export const LUMIVERSE_SETTING_DEFS = {
   readKept: setting("reads.kept", KEPT, { type: "whole", least: 1 }, "Chats, books and presets held", "How many chats, books and presets have what RPE read of them held at once; the one left alone longest goes first."),
   dryRun: setting("dryRun.waitSeconds", DRY_RUN_MS / S, { type: "number", least: 0.1 }, "Dry run wait", "Seconds a dry run is waited for before the reply goes on without its blocks' names."),
   comment: setting("stream.commentSeconds", COMMENT_MS / S, { type: "number", least: 0.1 }, "Stream comment", "Seconds a reply's stream may send nothing before a comment line keeps its connection open.", "use", [{ above: IDLE_S - 1, says: "The server lets a connection sit idle ten seconds: a reply's stream that sends nothing that long is closed before its comment line." }]),
-  flush: setting("relay.flushSeconds", RELAY_DEFAULTS.flushMs / S, { type: "number", least: 0.001 }, "Relay flush", "Seconds between the relay's frames to a page; a frame for every event floods Lumiverse's socket."),
-  frame: setting("relay.frameKiB", RELAY_DEFAULTS.frameChars / KIB, { type: "whole", least: 1 }, "Relay frame", "KiB of characters in one relay frame; a longer list goes in parts.", "use", [{ above: FRAME_MOST_KIB, says: "Lumiverse drops a frame over 1 MiB, and a frame this long can pass it: the page then misses those events." }]),
+  flush: setting("relay.flushSeconds", RELAY_DEFAULTS.flushMs / S, { type: "number", least: 0.001 }, "Relay flush", "Seconds between relay frames for one page. Each frame gathers live updates.", "use", [{ below: 0.1, says: "Frequent frames can fill the receiving queue and disconnect the relay." }]),
+  frame: setting("relay.frameKiB", RELAY_DEFAULTS.frameChars / KIB, { type: "whole", least: 1 }, "Relay frame", "KiB per encoded relay frame. Larger batches travel in parts.", "use", [{ above: FRAME_MOST_KIB, says: "The relay divides batches at Lumiverse's 1 MiB frame limit." }]),
   lease: setting("relay.leaseSeconds", RELAY_DEFAULTS.leaseMs / S, { type: "number", least: 1 }, "Relay lease", "Seconds a page's follow lasts unless the page asks again."),
-  hold: setting("relay.holdKiB", RELAY_DEFAULTS.holdChars / KIB, { type: "whole", least: 1 }, "Relay hold", "KiB of characters a page may have waiting before its chats' events are held.", "use", [{ above: HOLD_MOST_KIB, says: "Lumiverse holds at most 8 MiB waiting for a socket: past it, it drops what waits." }]),
+  hold: setting("relay.holdKiB", RELAY_DEFAULTS.holdChars / KIB, { type: "whole", least: 1 }, "Relay hold", "KiB of queued events and pending frame data per page.", "use", [{ above: HOLD_MOST_KIB, says: "Lumiverse holds at most 8 MiB waiting for a socket: past it, it drops what waits." }]),
   relayRetry: setting("relay.retrySeconds", RELAY_DEFAULTS.retryMs / S, { type: "number", least: 0.1 }, "Registration retry", "Seconds before RPE registers again with an extension that did not take its registration."),
   wholeHold: setting("reply.holdSeconds", WHOLE_HOLD_MS / S, { type: "number", least: 1 }, "Whole reply hold", "Seconds after a reply asked for whole arrives at which its turn stops with what it has; Lumiverse ends a generation that has had no text for ten minutes, and nothing reaches it while a whole reply is written.", "use", [{ above: SILENT_GENERATION_S - 1, says: "Lumiverse ends a generation with no text for ten minutes: a turn still writing then loses its reply whole." }]),
   questionBody: setting("question.maxKiB", QUESTION_BODY_BYTES / KIB, { type: "whole", least: 1 }, "Question size", "KiB the extension's question before a generation may carry.", "start"),

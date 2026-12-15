@@ -164,7 +164,12 @@ describe("ModelPicker and EffortSelect", () => {
           postBodies.push(options.body);
           return {
             connection: options.body.provider,
-            models: [{ id: "beacon-1", name: "Beacon One", efforts: ["off", "medium", "high"] }],
+            models: [
+              { id: "beacon-1", name: "Beacon One", efforts: ["off", "medium", "high"], maxReply: 8192, maxReplySource: "provider" },
+              { id: "beacon-2", name: "Beacon Two", maxReply: 4096, maxReplySource: "catalog" },
+              { id: "beacon-3", name: "Beacon Three", maxReply: 512, maxReplySource: "override" },
+              { id: "beacon-4", name: "Beacon Four" },
+            ],
           };
         }
         if (key === "GET /api/v1/settings") {
@@ -205,15 +210,15 @@ describe("ModelPicker and EffortSelect", () => {
     };
 
     const root = page.document.createElement("div") as PageElement;
-    await act(() => {
+    const showForm = (saved?: ConnectionShown) => act(() => {
       render(
         <AppContext.Provider value={app}>
           <ConnectionsView
             client={client}
-            list={list}
+            list={saved ? { ...list, connections: [saved] } : list}
             loading={false}
             problem={null}
-            action={{ kind: "form", id: null }}
+            action={{ kind: "form", id: saved?.id ?? null }}
             saving={false}
             refusal={null}
             onAction={() => undefined}
@@ -235,6 +240,7 @@ describe("ModelPicker and EffortSelect", () => {
         root as unknown as HTMLElement,
       );
     });
+    await showForm();
     await flush();
 
     // Auto-load sent provider without unsaved key
@@ -270,6 +276,58 @@ describe("ModelPicker and EffortSelect", () => {
     const modelInput = root.querySelector('input[name="model"]') as unknown as HTMLInputElement;
     expect(modelInput.value).toBe("beacon-1");
     expect(words(root.querySelector("[data-effort-hint]"))).toBe("Supported by model: off, medium, high.");
+    const capacity = () => words(root.querySelector("[data-reply-length]"));
+    expect(capacity()).toContain("8,192 tokens (provider)");
+    expect(words(root.querySelector("[data-model-select]"))).toContain("4,096 tokens (catalogue)");
+    const type = async (name: string, value: string) => {
+      const input = root.querySelector(`input[name="${name}"]`)!;
+      input.focus();
+      await act(() => {
+        input.value = value;
+        input.dispatchEvent(new PageEvent("input", { bubbles: true }));
+      });
+      expect(page.document.activeElement).toBe(input);
+    };
+    expect(root.querySelector("[data-reply-length]")?.getAttribute("role")).toBe("status");
+    await type("maxTokens", "0");
+    expect(capacity()).toContain("positive whole number");
+    await type("maxTokens", "2750");
+    expect(capacity()).toContain("2,750 tokens (your override on save)");
+    await type("maxTokens", "");
+    expect(capacity()).toContain("8,192 tokens (provider)");
+    await type("model", "beacon-2");
+    expect(capacity()).toContain("4,096 tokens (catalogue)");
+    await type("model", "beacon-3");
+    expect(capacity()).toContain("512 tokens (your override)");
+    await type("maxTokens", "1024");
+    await type("maxTokens", "");
+    expect(capacity()).toContain("Override removed on save");
+    await type("model", "beacon-4");
+    expect(capacity()).toContain("not known");
+    await type("model", "custom");
+    expect(capacity()).toContain("not known");
+    await type("model", "beacon-1");
+    await type("baseUrl", "https://next.example/v1");
+    expect(capacity()).toContain("not known");
+    expect(postBodies).toHaveLength(2);
+    await act(() => loadBtn.click());
+    await flush();
+    expect(postBodies[2]?.baseUrl).toBe("https://next.example/v1");
+    expect(capacity()).toContain("8,192 tokens (provider)");
+
+    await showForm({
+      id: "bay", name: "Bay", provider: "openai-compatible", auth: "key", model: "custom",
+      default: false, key: null, limitsInForce: null, limits: { custom: { maxTokens: 950 }, "beacon-3": { maxTokens: 512 } },
+    });
+    await flush();
+    expect(postBodies[3]?.connection).toBe("bay");
+    expect(capacity()).toContain("950 tokens (your override)");
+    await type("model", "beacon-3");
+    expect(capacity()).toContain("512 tokens (your override)");
+    expect(root.querySelector('input[name="maxTokens"]')?.value).toBe("512");
+    await type("model", "beacon-1");
+    expect(root.querySelector('input[name="maxTokens"]')?.value).toBe("");
+    expect(capacity()).toContain("8,192 tokens (provider)");
 
     await act(() => render(null, root as unknown as HTMLElement));
   });

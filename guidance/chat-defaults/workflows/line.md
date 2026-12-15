@@ -2,6 +2,10 @@
 # A workflow the Author chooses from the index of workflows in its opening. `when` says when it fits; the
 # composer's Depth control offers it by the same line.
 when: the reply the moment wants is one person's own words and nothing else, from someone on stage whose words may go out as the reply
+contracts:
+  version: 1
+  definitions: {}
+  uses: []
 # Its phases, in order, each a name and one line; the Author marks each with `workflow` as it enters it.
 phases:
   read: Whether the reply is dialogue alone, the person may answer as the reply, and you trust their session for this moment.
