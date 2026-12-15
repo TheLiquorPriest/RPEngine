@@ -20,7 +20,7 @@
 // lore found by its own fields, each secret mark of it its own secret, held by those it names and those the story made holders; a mark a
 // character does not hold is left out of what it reads, and an entry it may not know is not there for it.
 
-import { type ReadLimits, ReadRefused } from "../app/workers/reads";
+import { checkBytes, type ReadLimits, ReadRefused } from "../app/workers/reads";
 import type { LinesPart } from "../app/guidance";
 import type { ActivatedLore, LoreEntry, LoreHit, LoreKnowing, LoreQuery, LoreSecret } from "rp-harness/contract";
 import { blankWorld } from "../engine/authoring";
@@ -74,6 +74,24 @@ interface Chosen {
   limits: Readonly<SearchLimits>;
   /** His books: the ids the lore reads of the books the chat reads; null for `auto`, all of them. */
   books: readonly string[] | null;
+}
+
+/** Shared for one query only. Each member gets a separate visibility pass. */
+export interface SearchRead {
+  signal: AbortSignal;
+  most: number;
+  remaining: number;
+  perCall: number;
+  books?: LoreBook[];
+  rows: Map<string, LoreBookEntry[]>;
+  gathered?: Gathered[];
+  near?: readonly string[] | null;
+  originals: Map<string, LoreBookEntry | null>;
+}
+
+function charge(read: SearchRead, value: unknown): void {
+  read.signal.throwIfAborted();
+  read.remaining -= checkBytes(value, { readBytes: read.remaining });
 }
 
 export interface LoreOptions {
@@ -417,8 +435,10 @@ export class Lore {
       const { line: _, ...lines } = part;
       inputs.lines = lines;
     }
+    checkBytes(inputs, limits);
     const named = new Set<string>();
-    for (const id of ids) {
+    for (const [i, id] of ids.entries()) {
+      if (i > 0 && i % limits.readSources === 0) await new Promise<void>((resolve) => setImmediate(resolve));
       signal.throwIfAborted();
       const ref = await this.numbers.refOf(at.user, id);
       signal.throwIfAborted();
@@ -430,13 +450,11 @@ export class Lore {
     signal.throwIfAborted();
     const world = await this.worldAtOffThread(at);
     signal.throwIfAborted();
-    inputs.books = await this.booksOf(at, world, chosen.books, { most: limits.perCall, signal });
-    let left = limits.maxAnswerBytes;
+    inputs.books = await this.booksOf(at, world, chosen.books, { most: limits.readSources, signal });
+    let left = limits.readBytes - checkBytes(inputs, limits);
     const originals = new Set<string>();
     const add = (row: LoreBookEntry, target: LoreBookEntry[]) => {
-      if (row.content.length > left) throw new ReadRefused("oversized");
-      left -= Buffer.byteLength(JSON.stringify(row));
-      if (left < 0) throw new ReadRefused("oversized");
+      left -= checkBytes(row, { readBytes: left });
       target.push(row);
     };
     // A lookup by entry id alone can make the HTTP adapter walk every book the user owns.
@@ -447,7 +465,7 @@ export class Lore {
       const rows = await this.books.entries(at.user, book.id);
       signal.throwIfAborted();
       for (const [i, row] of rows.entries()) {
-        if (i > 0 && i % limits.perCall === 0) {
+        if (i > 0 && i % limits.readSources === 0) {
           await new Promise<void>((resolve) => setImmediate(resolve));
           signal.throwIfAborted();
         }
@@ -461,10 +479,11 @@ export class Lore {
       if (!restricted && named.size === held.size) break;
     }
     for (const id of held) originals.delete(id);
-    if (originals.size > limits.perCall) throw new ReadRefused("oversized");
+    if (originals.size > limits.readSources) throw new ReadRefused("oversized");
     for (const id of originals) {
       signal.throwIfAborted();
       const row = await this.books.entry(at.user, id);
+      signal.throwIfAborted();
       if (row === null) continue;
       if (row.id !== id) throw new ReadRefused("stale");
       add(row, inputs.originals);
@@ -487,13 +506,13 @@ export class Lore {
   }
 
   /** Every entry of the chat's books and its world that the query finds, best first, as the lead and the GM search. */
-  search(at: LoreAt, query: LoreQuery): Promise<LoreHit[]> {
-    return this.find(at, query);
+  search(at: LoreAt, query: LoreQuery, read?: SearchRead): Promise<LoreHit[]> {
+    return this.find(at, query, undefined, undefined, read);
   }
 
   /** The entries of the chat's world and books that the query finds and the character a reader plays (`readAs`) may know, best first. */
-  searchAs(at: LoreAt, plays: string, query: LoreQuery): Promise<LoreHit[]> {
-    return this.find(at, query, plays);
+  searchAs(at: LoreAt, plays: string, query: LoreQuery, read?: SearchRead): Promise<LoreHit[]> {
+    return this.find(at, query, plays, undefined, read);
   }
 
   /**
@@ -510,9 +529,8 @@ export class Lore {
    * Searches lore under the chat's narrator secret rules (`4.59 (f)`), filtering hidden entries and
    * secrets BEFORE ranking and semantic search so nothing hidden leaks through hits or snippets.
    */
-  searchAsNarrator(at: LoreAt, query: LoreQuery, view: NarratorView, plays?: string): Promise<LoreHit[]> {
-    if (!leavesOutSecrets(view)) return plays === undefined ? this.search(at, query) : this.searchAs(at, plays, query);
-    return this.find(at, query, plays, view);
+  searchAsNarrator(at: LoreAt, query: LoreQuery, view: NarratorView, plays?: string, read?: SearchRead): Promise<LoreHit[]> {
+    return this.find(at, query, plays, leavesOutSecrets(view) ? view : undefined, read);
   }
 
   /**
@@ -667,8 +685,9 @@ export class Lore {
     return true;
   }
 
-  private async entries(at: LoreAt, ids: readonly string[], plays?: string, narrator?: NarratorView): Promise<LoreEntry[]> {
+  private async entries(at: LoreAt, ids: readonly string[], plays?: string, narrator?: NarratorView, budget?: SearchRead): Promise<LoreEntry[]> {
     const s = await this.settingsOf(at);
+    budget?.signal.throwIfAborted();
     const refs = await Promise.all(ids.map((id) => this.numbers.refOf(at.user, id)));
     // The book entries a reader names are the ones bound to a character or attached for it: read as it may know them, switched off or not.
     const named = new Set(refs.flatMap((ref) => (ref?.kind === "book" ? [this.numbers.entry(at.user, ref.n)] : [])).filter((id): id is string => id !== null));
@@ -713,8 +732,8 @@ export class Lore {
         }
       } else if (ref?.kind === "book") {
         const id = this.numbers.entry(at.user, ref.n);
-        read ??= this.readBatch ? Promise.resolve(this.readBatch) : this.booksOf(at, world, s.books).then(async (list) => {
-          const rows = await Promise.all(list.map((b) => this.books.entries(at.user, b.id)));
+        read ??= this.readBatch ? Promise.resolve(this.readBatch) : this.booksOf(at, world, s.books, budget).then(async (list) => {
+          const rows = await this.rowsOf(at, list, budget);
           return { books: new Map(list.map((b) => [b.id, b])), rows: new Map(rows.flat().map((r) => [r.id, r])) };
         });
         const chat = await read;
@@ -727,11 +746,11 @@ export class Lore {
           if (world !== null) {
             holders ??= new HoldersAt(world);
             if (pov !== null) {
-              povBookReads ??= this.bookReads(at, world, s, pov, holders, undefined, named);
+              povBookReads ??= this.bookReads(at, world, s, pov, holders, undefined, named, budget);
               resolvedPovBooks = await povBookReads;
             }
             if (as !== undefined) {
-              bookReads ??= this.bookReads(at, world, s, as, holders, undefined, named);
+              bookReads ??= this.bookReads(at, world, s, as, holders, undefined, named, budget);
               resolvedAsBooks = await bookReads;
             }
           }
@@ -742,7 +761,7 @@ export class Lore {
         if (as !== undefined) {
           if (world === null) continue;
           holders ??= new HoldersAt(world);
-          bookReads ??= this.bookReads(at, world, s, as, holders, undefined, named);
+          bookReads ??= this.bookReads(at, world, s, as, holders, undefined, named, budget);
           const text = (await bookReads).bookText(row);
           if (text !== null) out.push(bookEntry(ref.n, row, book, bookTitle(row, s.lore.titleWords, text), { text, secrets: [] }));
           continue;
@@ -757,9 +776,10 @@ export class Lore {
     return out;
   }
 
-  private async find(at: LoreAt, query: LoreQuery, plays?: string, narrator?: NarratorView): Promise<LoreHit[]> {
+  private async find(at: LoreAt, query: LoreQuery, plays?: string, narrator?: NarratorView, read?: SearchRead): Promise<LoreHit[]> {
     const s = await this.settingsOf(at);
-    const limit = Math.max(0, Math.floor(query.limit ?? s.lore.searchLimit));
+    read?.signal.throwIfAborted();
+    const limit = Math.min(read?.perCall ?? Infinity, Math.max(0, Math.floor(query.limit ?? s.lore.searchLimit)));
     const world = await this.worldAtOffThread(at);
     const as = plays === undefined || world === null ? undefined : this.personIn(at, world, plays)?.id;
     if (limit === 0 || (plays !== undefined && as === undefined)) return [];
@@ -772,11 +792,14 @@ export class Lore {
     const holders = (as === undefined && !omitSecrets) || world === null ? null : new HoldersAt(world);
     const reads = as === undefined || world === null || holders === null ? null : new CharacterReads(world, world.world, as, holders);
     const povReads = !omitSecrets || pov === null || world === null || holders === null ? null : new CharacterReads(world, world.world, pov, holders);
-    const gathered = await this.gather(at, world, asked, s, query.text);
+    read?.signal.throwIfAborted();
+    const gathered = read?.gathered ?? await this.gather(at, world, asked, s, query.text, read);
+    if (read) read.gathered = gathered;
     // Where the index found the books' entries, a character reads them as lore among those alone.
     const rows = this.books.found === undefined ? undefined : gathered.flatMap((g) => (g.kind === "book" ? [g.row] : []));
-    const bookReads = as === undefined || world === null || holders === null ? null : await this.bookReads(at, world, s, as, holders, rows);
-    const povBookReads = !omitSecrets || pov === null || world === null || holders === null ? null : await this.bookReads(at, world, s, pov, holders, rows);
+    const bookReads = as === undefined || world === null || holders === null ? null : await this.bookReads(at, world, s, as, holders, rows, undefined, read);
+    const povBookReads = !omitSecrets || pov === null || world === null || holders === null ? null : await this.bookReads(at, world, s, pov, holders, rows, undefined, read);
+    read?.signal.throwIfAborted();
     for (const g of gathered) {
       if (g.kind === "world") {
         if (omitSecrets && narrator !== undefined) {
@@ -810,8 +833,10 @@ export class Lore {
     // No snippet is cut by the search itself: none costs a token, as today's lore tools ask (`backend/agents/tools/lore.ts:361-362`).
     const searchPurpose = as === undefined || omitSecrets ? ("gm" as const) : AS_CHARACTER;
     const { hits } = loreSearch({ reg: base.registry, world: { ...base.world, lore }, state: base.state, tokens: () => 0 }, { query: query.text, purpose: searchPurpose, ...(searchPurpose === AS_CHARACTER && as !== undefined ? { as } : {}), tokenBudget: 0, limit, limits: s.limits });
+    read?.signal.throwIfAborted();
     const hit = hits.flatMap((h) => found.get(h.id) ?? []);
     const numbers = await this.numbers.of(at.user, hit.flatMap((f) => (f.kind === "book" ? [f.entry] : [])));
+    read?.signal.throwIfAborted();
     const worldNumbers = world === null ? new Map<string, number>() : await this.numbers.ofWorld(at.user, world.world.id, hit.flatMap((f) => (f.kind === "world" ? [f.key] : [])));
     const words = wordsOf(query.text, s.limits);
     const byWords = hit.flatMap((f): LoreHit[] => {
@@ -819,7 +844,7 @@ export class Lore {
       const id = n === undefined ? null : f.kind === "book" ? bookEntryId(n) : worldEntryId(n);
       return id === null ? [] : [{ id, source: f.source, title: f.title, snippet: snippetOf(f.text, words, s.lore.snippetChars) || f.title, how: "words" }];
     });
-    return [...byWords, ...(await this.byMeaning(at, query, plays, s, limit, byWords, narrator))];
+    return [...byWords, ...(await this.byMeaning(at, query, plays, s, limit, byWords, narrator, read))];
   }
 
   /**
@@ -827,13 +852,19 @@ export class Lore {
    * of `LoreOptions.meaning`, which answers nothing while no embedding connection is set, so with none every hit is by words and nothing calls out.
    * What a character or telling writer may not know is left out as in a read: each entry is read under the same rules.
    */
-  private async byMeaning(at: LoreAt, query: LoreQuery, plays: string | undefined, s: Chosen, limit: number, words: readonly LoreHit[], narrator?: NarratorView): Promise<LoreHit[]> {
+  private async byMeaning(at: LoreAt, query: LoreQuery, plays: string | undefined, s: Chosen, limit: number, words: readonly LoreHit[], narrator?: NarratorView, budget?: SearchRead): Promise<LoreHit[]> {
     const room = limit - words.length;
     if (this.meaning === undefined || room <= 0) return [];
-    const near = await this.meaning.find(at, query.text, limit);
+    budget?.signal.throwIfAborted();
+    const near = budget?.near !== undefined ? budget.near : await this.meaning.find(at, query.text, limit);
+    if (budget) {
+      budget.signal.throwIfAborted();
+      if (near && near.length > limit) throw new ReadRefused("oversized");
+      budget.near = near;
+    }
     if (near === null) return [];
     const taken = new Set(words.map((h) => h.id));
-    const read = await this.entries(at, near.filter((id) => !taken.has(id)), plays, narrator);
+    const read = await this.entries(at, near.filter((id) => !taken.has(id)), plays, narrator, budget);
     return read
       .filter((e) => query.sources === undefined || query.sources.includes(e.source))
       .slice(0, room)
@@ -905,8 +936,8 @@ export class Lore {
    * disabled entries, `shared/lore.ts` `engineWroteEntry`). For a search (`query`) through the lore
    * search index, a book's entries are those `indexed` finds.
    */
-  private async gather(at: LoreAt, world: WorldAt | null, asked: (source: string) => boolean, s: Chosen, query?: string): Promise<Gathered[]> {
-    return (await this.gatherRaw(at, world, asked, s, query)).map((r): Gathered => {
+  private async gather(at: LoreAt, world: WorldAt | null, asked: (source: string) => boolean, s: Chosen, query?: string, budget?: SearchRead): Promise<Gathered[]> {
+    return (await this.gatherRaw(at, world, asked, s, query, budget)).map((r): Gathered => {
       if (r.kind === "world") return { ...r, title: worldTitle(r.entry, r.key), text: publicText(typeof r.entry.content === "string" ? r.entry.content : "") };
       const text = publicText(r.row.content);
       return { ...r, title: bookTitle(r.row, s.lore.titleWords, text), text };
@@ -914,16 +945,20 @@ export class Lore {
   }
 
   /** The entries `gather` finds, as they are held: the rows alone, with nothing worked out of them. */
-  private async gatherRaw(at: LoreAt, world: WorldAt | null, asked: (source: string) => boolean, s: Chosen, query?: string): Promise<Raw[]> {
+  private async gatherRaw(at: LoreAt, world: WorldAt | null, asked: (source: string) => boolean, s: Chosen, query?: string, budget?: SearchRead): Promise<Raw[]> {
     const out: Raw[] = [];
     if (world !== null && asked(world.world.name)) {
-      for (const [key, entry] of Object.entries(world.world.lore)) {
-        if (!hasOwn(world.world.lore, key) || isCopy(entry)) continue;
+      for (const key in world.world.lore) {
+        if (!hasOwn(world.world.lore, key)) continue;
+        const entry = world.world.lore[key]!;
+        if (isCopy(entry)) continue;
+        if (budget) charge(budget, [key, entry]);
         out.push({ kind: "world", key, entry, source: world.world.name });
       }
     }
-    const read = (await this.booksOf(at, world, s.books)).filter((book) => asked(book.name));
-    const rows = query === undefined || this.books.found === undefined ? await Promise.all(read.map((book) => this.books.entries(at.user, book.id))) : await this.indexed(at, world, read, query, s);
+    const read = (await this.booksOf(at, world, s.books, budget)).filter((book) => asked(book.name));
+    budget?.signal.throwIfAborted();
+    const rows = query === undefined || this.books.found === undefined ? await this.rowsOf(at, read, budget) : await this.indexed(at, world, read, query, s, budget);
     for (const [i, book] of read.entries()) {
       for (const row of rows[i] ?? []) {
         if (engineWroteEntry(row.extensions)) continue;
@@ -938,10 +973,14 @@ export class Lore {
    * asked whole or, where it may stand for itself with an `s`, as the start of a word, then those the world's lookup table leads the query to by a
    * term or a topic it says, read by id. No other entry of the books is read.
    */
-  private async indexed(at: LoreAt, world: WorldAt | null, read: readonly LoreBook[], text: string, s: Chosen): Promise<LoreBookEntry[][]> {
+  private async indexed(at: LoreAt, world: WorldAt | null, read: readonly LoreBook[], text: string, s: Chosen, budget?: SearchRead): Promise<LoreBookEntry[][]> {
     const books = new Set(read.map((b) => b.id));
     const words = [...new Set(wordsOf(text, s.limits))].map((w): LoreIndexWord => ({ text: w, prefix: w.length >= STEM_FROM }));
     const found = words.length === 0 || books.size === 0 || this.books.found === undefined ? [] : await this.books.found(at.user, [...books], words, s.lore.searchCandidates);
+    if (budget) {
+      charge(budget, found);
+      if (found.some((row) => !books.has(row.book))) throw new ReadRefused("stale");
+    }
     // An entry named only by words the ranking leaves out (a stop word, one shorter than the shortest) is found by its name said whole, as the search matches a name: the index is asked of the names alone for the query's own words of that kind, and one of which none of its names is made of them alone is let go.
     const left = (w: string): boolean => w.length < s.limits.minTerm || s.limits.stopWords.includes(w);
     const bare = [...new Set(plainWords(text).filter(left))].map((w): LoreIndexWord => ({ text: w, prefix: false, names: true }));
@@ -950,7 +989,12 @@ export class Lore {
         const said = plainWords(name);
         return said.length > 0 && said.join(" ").length >= s.limits.minTerm && said.every(left);
       });
-    const barely = bare.length === 0 || books.size === 0 || this.books.found === undefined ? [] : (await this.books.found(at.user, [...books], bare, s.lore.searchCandidates)).filter(named);
+    const candidates = bare.length === 0 || books.size === 0 || this.books.found === undefined ? [] : await this.books.found(at.user, [...books], bare, s.lore.searchCandidates);
+    if (budget) {
+      charge(budget, candidates);
+      if (candidates.some((row) => !books.has(row.book))) throw new ReadRefused("stale");
+    }
+    const barely = candidates.filter(named);
     const have = new Set([...found, ...barely].map((r) => r.id));
     // The table names a book entry `book:<book>/<entry>`, or one of its marks with `#n` after it.
     const led = new Map<string, string>();
@@ -958,12 +1002,33 @@ export class Lore {
       const m = /^book:([^/]+)\/([^#]+)/.exec(id);
       if (m?.[1] !== undefined && m[2] !== undefined && books.has(m[1]) && !have.has(m[2])) led.set(m[2], m[1]);
     }
-    const more = await Promise.all([...led].map(async ([entry, book]) => {
+    if (budget && led.size > budget.most) throw new ReadRefused("oversized");
+    const more: LoreBookEntry[] = [];
+    for (const [entry, book] of led) {
+      budget?.signal.throwIfAborted();
       const row = await this.books.entry(at.user, entry);
-      return row !== null && row.book === book ? [row] : [];
-    }));
-    const rows = [...found, ...barely.filter((r) => !found.some((f) => f.id === r.id)), ...more.flat()];
+      if (budget) charge(budget, row);
+      if (row !== null && row.book === book && row.id === entry) more.push(row);
+    }
+    const rows = [...found, ...barely.filter((r) => !found.some((f) => f.id === r.id)), ...more];
     return read.map((b) => rows.filter((r) => r.book === b.id));
+  }
+
+  private async rowsOf(at: LoreAt, books: readonly LoreBook[], read?: SearchRead): Promise<LoreBookEntry[][]> {
+    if (!read) return Promise.all(books.map((book) => this.books.entries(at.user, book.id)));
+    const out: LoreBookEntry[][] = [];
+    for (const book of books) {
+      read.signal.throwIfAborted();
+      let rows = read.rows.get(book.id);
+      if (!rows) {
+        rows = await this.books.entries(at.user, book.id);
+        charge(read, rows);
+        if (rows.some((row) => row.book !== book.id)) throw new ReadRefused("stale");
+        read.rows.set(book.id, rows);
+      }
+      out.push(rows);
+    }
+    return out;
   }
 
   /**
@@ -972,30 +1037,42 @@ export class Lore {
    * those its world lists, those attached to the chat, then those an earlier build copied world entries
    * from, whose entries are read as their books have them now. A book the user has not is left out.
    */
-  private async booksOf(at: LoreAt, world: WorldAt | null, only: readonly string[] | null, read?: { most: number; signal: AbortSignal }): Promise<LoreBook[]> {
-    const listed = world === null ? [] : loreBooksOf(world.world);
-    const copied = world === null ? [] : Object.values(world.world.lore).flatMap((entry) => {
-      const source = loreSourceOf(entry.source);
-      return source.kind === "book" ? [source.bookId] : [];
-    });
+  private async booksOf(at: LoreAt, world: WorldAt | null, only: readonly string[] | null, read?: { most: number; signal: AbortSignal; books?: LoreBook[] }): Promise<LoreBook[]> {
+    read?.signal.throwIfAborted();
+    if (read?.books) return read.books;
+    const ids = new Set<string>();
+    const include = (id: string) => {
+      if (only !== null && !only.includes(id)) return;
+      ids.add(id);
+      if (read && ids.size > read.most) throw new ReadRefused("oversized");
+    };
+    if (world) for (const id of loreBooksOf(world.world)) include(id);
     // The books of the turn's own generation: the speaker's in a group chat and the generation's persona, as Lumiverse decides them for it.
     const generation = at.turn === undefined ? null : ((await this.turns.generation?.(at.user, at.chat, at.turn)) ?? null);
     // His choice of books (`lore.books`): `auto` reads every book the chat reads, a list only those of them it names (today's `loreBookIds`).
     read?.signal.throwIfAborted();
-    const ids = [...new Set([...listed, ...(await this.books.attached(at.user, at.chat, generation ?? undefined)), ...copied])].filter((id) => only === null || only.includes(id));
+    const attached = await this.books.attached(at.user, at.chat, generation ?? undefined);
+    read?.signal.throwIfAborted();
+    for (const id of attached) include(id);
+    if (world) for (const key in world.world.lore) {
+      if (!hasOwn(world.world.lore, key)) continue;
+      const source = loreSourceOf(world.world.lore[key]!.source);
+      if (source.kind === "book") include(source.bookId);
+    }
     if (read) {
-      if (ids.length > read.most) throw new ReadRefused("oversized");
       const selected: LoreBook[] = [];
       for (const id of ids) {
         read.signal.throwIfAborted();
         const book = await this.books.book(at.user, id);
+        read.signal.throwIfAborted();
         if (book === null) continue;
         if (book.id !== id) throw new ReadRefused("stale");
         selected.push(book);
       }
+      read.books = selected;
       return selected;
     }
-    const books = await Promise.all(ids.map((id) => this.books.book(at.user, id)));
+    const books = await Promise.all(Array.from(ids, (id) => this.books.book(at.user, id)));
     return books.filter((book): book is LoreBook => book !== null);
   }
 
@@ -1004,14 +1081,32 @@ export class Lore {
    * mark held back as its fields and text say, and who holds what at the point `world` stands at (`CharacterReads`). `only` reads those rows
    * alone (a search's, through the index) in place of every entry of the books.
    */
-  private async bookReads(at: LoreAt, world: WorldAt, s: Chosen, who: EntityId, holders: HoldersAt, only?: readonly LoreBookEntry[], named?: ReadonlySet<string>): Promise<CharacterReads> {
+  private async bookReads(at: LoreAt, world: WorldAt, s: Chosen, who: EntityId, holders: HoldersAt, only?: readonly LoreBookEntry[], named?: ReadonlySet<string>, read?: SearchRead): Promise<CharacterReads> {
     if (this.readBatch && named) {
       // Only the immutable document is common. Each reader still gets its own visibility check.
       this.readBatch.doc ??= worldWithBooks(world.world, [...this.readBatch.rows.values()], (id) => this.books.entry(at.user, id), named);
       return new CharacterReads(world, await this.readBatch.doc, who, holders);
     }
-    const rows = only ?? (await Promise.all((await this.booksOf(at, world, s.books)).map((book) => this.books.entries(at.user, book.id)))).flat();
-    return new CharacterReads(world, await worldWithBooks(world.world, rows, (id) => this.books.entry(at.user, id), named), who, holders);
+    const rows = only ?? (await this.rowsOf(at, await this.booksOf(at, world, s.books, read), read)).flat();
+    if (!read) return new CharacterReads(world, await worldWithBooks(world.world, rows, (id) => this.books.entry(at.user, id), named), who, holders);
+    // copiedOriginals treats failed lookups as absent. Resolve and budget them here
+    // so an overloaded search cannot be mistaken for a successful empty search.
+    const have = new Set(rows.map((row) => row.id));
+    for (const row of rows) {
+      const copy = secretCopyOf(row.extensions);
+      if (!copy || hasSecretMarks(row.content)) continue;
+      const id = copy.entry.slice(copy.entry.indexOf("/") + 1);
+      if (!id || have.has(id) || read.originals.has(id)) continue;
+      if (read.originals.size >= read.most) throw new ReadRefused("oversized");
+      read.signal.throwIfAborted();
+      const original = await this.books.entry(at.user, id);
+      charge(read, original);
+      if (original && original.id !== id) throw new ReadRefused("stale");
+      read.originals.set(id, original);
+    }
+    const doc = await worldWithBooks(world.world, rows, async (id) => read.originals.get(id) ?? null, named);
+    read.signal.throwIfAborted();
+    return new CharacterReads(world, doc, who, holders);
   }
 
   /**

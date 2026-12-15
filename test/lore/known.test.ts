@@ -192,9 +192,44 @@ test("one worker snapshot preserves group variants and source identity across a 
     }
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(count).toBe(before);
-    await expect(port.read(scope, Array(readLimits().perCall + 1).fill(bell), agent())).rejects.toBeInstanceOf(ReadRefused);
-    rows.push({ ...row, id: "long", content: "x".repeat(readLimits().maxAnswerBytes) });
-    await expect(port.read(scope, wanted, agent())).rejects.toMatchObject({ reason: "oversized" });
+    const excess = Array(readLimits().perCall + 1).fill(bell);
+    expect(await port.read(scope, excess, agent()).catch((e: unknown) => e)).toBeInstanceOf(ReadRefused);
+    expect(await publicPort.read(scope, excess, agent(), undefined, "activation")).toHaveLength(excess.length);
+    let allowed = true;
+    const changed = lorePort(lore, index, () => {
+      const found = allowed ? group : group.slice(1);
+      allowed = false;
+      return found;
+    }, undefined, reads);
+    expect(await changed.read(scope, CROWN, agent()).catch((e: unknown) => e)).toMatchObject({ reason: "stale" });
+    const beforeSearch = count;
+    const found = await port.search(scope, { text: "crown" }, agent());
+    expect(found.some((hit) => hit.id === W.drowned_crown)).toBe(true);
+    expect(count - beforeSearch).toBe(bookCount);
+    allowed = true;
+    expect(await changed.search(scope, { text: "crown" }, agent()).catch((e: unknown) => e)).toMatchObject({ reason: "stale" });
+    const abortSearch = new AbortController();
+    const priorSearch = count;
+    shelf.entries = async (user, book) => { count++; abortSearch.abort(); return entries(user, book); };
+    expect(await port.search(scope, { text: "crown" }, agent(), abortSearch.signal).catch((e: unknown) => e)).toBe(abortSearch.signal.reason);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(count).toBe(priorSearch + 1);
+    shelf.entries = async (user, book) => { count++; return entries(user, book); };
+    const small = lorePort(lore, index, () => group, undefined, { ...reads, readSources: 1 });
+    expect(await small.search(scope, { text: "crown" }, agent()).catch((e: unknown) => e)).toMatchObject({ reason: "oversized" });
+    const largeLines = new Lore({
+      books: shelf, worlds: storeWorlds(store), turns: new Tags(), numbers: db.numbers,
+      lines: async () => ({
+        name: "fixture", kind: "prompts", header: {}, source: { path: "fixture", level: "chat" },
+        format: "lines", names: [], text: "", lines: new Map([["hidden", "t".repeat(5000)]]), line: () => undefined,
+      }),
+    });
+    const limitedLines = lorePort(largeLines, index, undefined, undefined, { ...reads, readBytes: 4096 });
+    const prior = count;
+    expect(await limitedLines.read(scope, wanted, agent()).catch((e: unknown) => e)).toMatchObject({ reason: "oversized" });
+    expect(count).toBe(prior);
+    rows.push({ ...row, id: "long", content: "x".repeat(readLimits().readBytes) });
+    expect(await port.read(scope, wanted, agent()).catch((e: unknown) => e)).toMatchObject({ reason: "oversized" });
     expect(workers.pending).toBe(0);
   } finally {
     await workers.close();

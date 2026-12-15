@@ -407,7 +407,7 @@ export const WORLD_QUERY: ToolSpec = {
     if (call.deps.placeSources !== undefined && at.ref.startsWith("place:") && part === undefined) {
       const slice = placeSliceOf(reading.state);
       const held = sourcesOf(slice, at.id);
-      const most = call.deps.readLimits?.perCall ?? readLimits().perCall;
+      const most = call.deps.readLimits?.readSources ?? readLimits().readSources;
       if (held.length > most) throw new ReadRefused("oversized");
       const bound = call.deps.placeSources.bindings(call.scope.user, at.id);
       if (bound.length > most || new Set([...bound, ...held].map((row) => row.entry)).size > most) throw new ReadRefused("oversized");

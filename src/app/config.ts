@@ -204,6 +204,10 @@ export interface AppConfig {
   workers: {
     /** The most worker threads RPE runs heavy work on at once; null: the machine's cores less one, at least one. */
     threads: number | null;
+    backlog: number | null;
+    readTimeoutSeconds: number | null;
+    readBytes: number;
+    readSources: number;
     /** Seconds a worker thread with no task is kept before it ends and lets go of its memory; null: kept until RPE stops. */
     idleSeconds: number | null;
   };
@@ -233,7 +237,7 @@ export const CONFIG_DEFAULTS: Readonly<AppConfig> = Object.freeze({
   commandLine: { waitMs: 3000, signInMs: 30_000, startMs: 30_000, askEveryMs: 250 },
   service: { portLast: 7899, memory: "1G", restartWait: 2, drainWaitMs: 5 * 60_000, stopWaitMs: 20_000, logLines: 2000, timingsTurns: 100 },
   switches: { nameLength: 200 },
-  workers: { threads: null, idleSeconds: 300 },
+  workers: { threads: null, idleSeconds: 300, backlog: null, readTimeoutSeconds: 30, readBytes: 8 * 1024 * 1024, readSources: 100 },
   index: { batch: 500 },
 });
 
@@ -299,6 +303,10 @@ export const SERVER_SETTING_DEFS = {
   nameLength: { key: "switches.maxNameChars", default: D.switches.nameLength, takes: whole(1), advice: [{ above: 10_000, says: "A name this long is kept for every switch." }], levels: GLOBAL, perConnection: false, name: "The longest name a switch takes", about: "Characters in the longest name of a hook, a command, an MCP server or a connection's place that RPE's registry of what is switched on takes; a longer name is refused.", effect: "start" },
   workerParseBytes: { key: "server.workerParseBytes", default: D.server.workerParseBytes, takes: whole(1), advice: [{ below: 1024, says: "Nearly every request's body is parsed on a worker, which costs more than it saves." }, { above: GIB, says: "No request's body is parsed on a worker: a long prompt's parse holds up the others." }], levels: GLOBAL, perConnection: false, name: "Parsed on a worker from", about: "Bytes from which a request's body is parsed on a worker thread, so that a long prompt's parse never holds up another request.", effect: "start" },
   threads: { key: "workers.threads", default: D.workers.threads, takes: whole(1), advice: [{ above: 256, says: "Over 256 worker threads at once, more than a machine has cores." }], orNone: true, none: "the machine's cores less one, at least one", levels: GLOBAL, perConnection: false, name: "Worker threads", about: "The most worker threads RPE runs its heavy work on at once: parsing very large requests, searching.", effect: "start" },
+  backlog: { key: "workers.backlog", default: D.workers.backlog, takes: whole(0), orNone: true, none: "two waiting tasks per thread", levels: GLOBAL, perConnection: false, name: "Waiting worker tasks", about: "How many tasks each pool may queue while its threads are busy. Zero refuses new work at once. A fold has one extra place and Stop and approval requests have their own parser.", effect: "start" },
+  readTimeout: { key: "workers.readTimeoutSeconds", default: D.workers.readTimeoutSeconds, takes: whole(1), orNone: true, none: "wait until the read finishes or is stopped", levels: GLOBAL, perConnection: false, name: "Seconds for one world or lore read", about: "Time for a single read including its wait and source lookups. On expiry the reader releases the caller and ends its worker. An outstanding book lookup may still occupy a place until it returns.", effect: "start" },
+  readBytes: { key: "workers.readBytes", default: D.workers.readBytes, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Bytes per world or lore read", about: "Total budget for data sent to and from reader threads for one request, including source rows, wording and repeated passes. A read that cannot fit is refused whole. Larger budgets use more memory for each simultaneous read.", effect: "start" },
+  readSources: { key: "workers.readSources", default: D.workers.readSources, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Sources per world or lore read", about: "The most books, original entries, group members or bound sources a reader may consult in each set. A read that needs more is refused whole.", effect: "start" },
   threadIdle: { key: "workers.idleSeconds", default: D.workers.idleSeconds, takes: whole(1), advice: [{ below: 10, says: "A thread may end between two tasks of one turn, and each start takes about a fifth of a second." }, { above: 86_400, says: "A thread with nothing to do keeps its memory over a day." }], orNone: true, none: "a thread is kept until RPE stops", levels: GLOBAL, perConnection: false, name: "Idle worker thread ended after", about: "Seconds a worker thread with no task is kept before it ends and lets go of its memory, about 50 MB for each; the next task starts one again, which takes about a fifth of a second.", effect: "start" },
   batch: { key: "database.indexBatch", default: D.index.batch, takes: whole(1), advice: [{ above: 100_000, says: "Over 100,000 rows are written in one transaction, which holds the index file that long." }], levels: GLOBAL, perConnection: false, name: "Index rows written at once", about: "Rows the index file's writer writes in one transaction.", effect: "start" },
   copiesKept: { key: "database.copiesKept", default: D.database.copiesKept, takes: whole(0), advice: [{ above: 1000, says: "Over 1000 copies of RPE's database are kept on disk." }], levels: GLOBAL, perConnection: false, name: "Copies before migrations kept", about: "Copies of RPE's database taken before a new version's migrations that are kept; the oldest are removed once a new version has started. rpe backup's archives and the migration's backups are never removed.", effect: "start" },
@@ -441,7 +449,11 @@ export function limitsOf(read: ConfigRead, log: Log | null = null): AppLimits {
     commandLine: { waitMs: n(s.waitMs), signInMs: n(s.signInMs), startMs: n(s.startMs), askEveryMs: n(s.askEveryMs) },
     service: { portLast: n(s.portLast), memory: checkedSetting(read, s.memory, memoryText, D.service.memory, log), restartWait: n(s.restartWait), drainWaitMs: n(s.drainWait) * 1000, stopWaitMs: n(s.stopWait) * 1000, logLines: n(s.logLines), timingsTurns: n(s.timingsTurns) },
     switches: { nameLength: n(s.nameLength) },
-    workers: { threads: read.value(s.threads) as number | null, idleSeconds: read.value(s.threadIdle) as number | null },
+    workers: {
+      threads: read.value(s.threads) as number | null, idleSeconds: read.value(s.threadIdle) as number | null,
+      backlog: read.value(s.backlog) as number | null, readTimeoutSeconds: read.value(s.readTimeout) as number | null,
+      readBytes: read.value(s.readBytes) as number, readSources: read.value(s.readSources) as number,
+    },
     index: { batch: n(s.batch) },
   };
 }

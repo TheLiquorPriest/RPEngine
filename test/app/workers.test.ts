@@ -11,6 +11,7 @@ import { Answers } from "../../src/app/answers";
 import { Builds } from "../../src/app/update";
 import { IndexFile } from "../../src/app/index-file/index-file";
 import { Workers, TaskTimedOut, WorkersBusy, WorkersClosed } from "../../src/app/workers/pool";
+import { checked, checkBytes, pack, type ReadBrief, readLimits, ReadRefused, unpack } from "../../src/app/workers/reads";
 import { grepLines } from "../../src/app/workers/grep";
 
 const log = lineLog(() => undefined);
@@ -136,6 +137,7 @@ test("bounded workers refuse overload and cancel queued and running reads withou
   const busy = workers.run("grepLines", { text: "a".repeat(60), source: "(a+)+b", flags: "", lineChars: 1000, most: 10 },
     [], { signal: running.signal }).catch((error: unknown) => error);
   const queued = workers.run("parseJson", bytes, [], { signal: waiting.signal }).catch((error: unknown) => error);
+  expect(() => workers.admitRead("reader")).toThrow(WorkersBusy);
   await expect(workers.run("parseJson", bytes)).rejects.toBeInstanceOf(WorkersBusy);
   const status = appRoutes("1.0.0", 0, null, new Builds({ version: "1.0.0", file: null, log }), new Answers(60_000))
     .find((route) => route.path === STATUS_PATH)!;
@@ -153,4 +155,26 @@ test("bounded workers refuse overload and cancel queued and running reads withou
   expect(workers.pending).toBe(0);
   await workers.close();
   await expect(workers.run("parseJson", bytes)).rejects.toBeInstanceOf(WorkersClosed);
+});
+
+test("one clone budget covers map keys, wording, fields, answers and a second pass", () => {
+  const limits = { ...readLimits(), readBytes: 2048 };
+  const brief: ReadBrief = { path: "", mark: "", limits, settings: {}, remaining: limits.readBytes };
+  const fields = new Map([["key", { field: "x".repeat(360) }]]);
+  const input = { brief, args: { at: "x".repeat(390) }, fields };
+  const sent = pack(brief, input);
+  fields.clear();
+  const worker = unpack(sent);
+  expect(worker.fields.size).toBe(1);
+  expect(worker.brief.remaining).toBe(brief.remaining);
+  const reply = { fields: worker.fields, parts: ["y".repeat(300)] };
+  const packet = pack(worker.brief, reply);
+  expect(checked(brief, { ok: true, packet })).toEqual(reply);
+  expect(brief.remaining).toBe(worker.brief.remaining);
+  expect(brief.remaining).toBe(limits.readBytes - sent.bytes.byteLength - packet.bytes.byteLength);
+  expect(() => pack(brief, input)).toThrow(ReadRefused);
+  expect(() => checkBytes(new Map([["x".repeat(2048), 0]]), limits)).toThrow(ReadRefused);
+  expect(() => checkBytes(new Map([["x", "📘".repeat(520)]]), limits)).toThrow(ReadRefused);
+  // Even when the preflight fits, structural overhead can put the actual encoded data over budget.
+  expect(() => pack({ ...brief, remaining: 100 }, Array(60).fill(42))).toThrow(ReadRefused);
 });

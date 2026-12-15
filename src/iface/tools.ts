@@ -76,6 +76,7 @@ export function withReality(spec: ToolSpec): ToolSpec {
           const value = args[field];
           if (value !== undefined && value !== null && typeof value !== "string") return call.reply().line("needs_field", { field }).fail();
         }
+        if (typeof args.trial === "string" && args.trial.trim()) call = { ...call, trial: args.trial.trim() };
         if (call.deps.reads) return (await import("./world-query")).queryAway(call.deps.reads, args, call);
       }
       const { [REALITY_ARG]: said, ...rest } = args;

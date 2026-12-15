@@ -9,23 +9,24 @@
 // With the index, every entry read carries the notes the story has written on it (its overlays on the
 // path the read is at, each with the turn it was written on), as the lore map and a character's known lore do.
 
-import type { AgentRef, LoreEntry, LoreHit, LorePort, Scope } from "rp-harness/contract";
+import { isDeepStrictEqual } from "node:util";
+import type { AgentRef, LoreEntry, LoreHit, LorePort, LoreQuery, Scope } from "rp-harness/contract";
 import { renderTemplate } from "rp-harness/helpers";
 import type { LinesPart } from "../app/guidance";
-import { admitted, checked, checkBytes, type ReadBrief, type ReadLimits, readLimits, ReadRefused, type ToolReads } from "../app/workers/reads";
+import { admitted, checked, checkBytes, pack, type ReadBrief, type ReadLimits, readLimits, ReadRefused, type ToolReads } from "../app/workers/reads";
 import type { Store } from "../store/store";
 import { leavesOutSecrets } from "../engine/feed";
 import type { NarratorView } from "../shared/narrator-view";
 import { EntryNumbers } from "./ids";
 import { LoreIndex } from "./indexing";
-import { Lore, type LoreSources } from "./lore";
+import { Lore, type LoreSources, type SearchRead } from "./lore";
 import { storePath, storeWorlds, type LoreWorlds } from "./sources";
 
 /** The members of the group a reader plays, by the cast's id and name, in the cast's order (none where no casting names it); null for a reader that plays no group. */
-export type GroupMembers = (scope: Scope, reader: AgentRef) => readonly { id: string; name: string }[] | null | Promise<readonly { id: string; name: string }[] | null>;
+export type GroupMembers = (scope: Scope, reader: AgentRef, signal?: AbortSignal) => readonly { id: string; name: string }[] | null | Promise<readonly { id: string; name: string }[] | null>;
 
 /** The chat's narrator secret view (`secrets.narrator.knowledge`, `secrets.narrator.secrets`) when `reader` is writing the telling; null otherwise. */
-export type NarratorViewFor = (scope: Scope, reader: AgentRef) => Promise<NarratorView | null>;
+export type NarratorViewFor = (scope: Scope, reader: AgentRef, signal?: AbortSignal) => Promise<NarratorView | null>;
 
 type Group = Awaited<ReturnType<GroupMembers>>;
 type Reader = Pick<LoreIndex, "read" | "readAs"> & Partial<Pick<LoreIndex, "readAsNarrator">>;
@@ -44,7 +45,9 @@ export interface LoreReadInput extends Request {
 }
 
 interface CancellableLore extends LorePort {
-  read(scope: Scope, ids: readonly string[], who: AgentRef, signal?: AbortSignal): Promise<LoreEntry[]>;
+  read(scope: Scope, ids: readonly string[], who: AgentRef, signal?: AbortSignal, purpose?: "tool" | "activation"): Promise<LoreEntry[]>;
+  search(scope: Scope, query: LoreQuery, who: AgentRef, signal?: AbortSignal): Promise<LoreHit[]>;
+  inRead(scope: Scope, ids: readonly string[], who: AgentRef, brief: ReadBrief, active: AbortSignal, purpose: "tool" | "activation" | "sources"): Promise<LoreEntry[]>;
 }
 
 export function lorePort(
@@ -54,45 +57,71 @@ export function lorePort(
   narratorView?: NarratorViewFor,
   reads?: ToolReads,
 ): CancellableLore {
+  async function request(scope: Scope, ids: readonly string[], who: AgentRef, limits: ReadLimits, active?: AbortSignal): Promise<Request> {
+    active?.throwIfAborted();
+    checkBytes(ids, limits);
+    const view = await narratorView?.(scope, who, active) ?? null;
+    active?.throwIfAborted();
+    const group = await members?.(scope, who, active) ?? null;
+    active?.throwIfAborted();
+    if (group && group.length > limits.readSources) throw new ReadRefused("oversized");
+    const req = { scope, ids, who, view, group };
+    checkBytes(req, limits);
+    return { ...req, view: structuredClone(view), group: structuredClone(group) };
+  }
+  // A world's bound entries share its admission, deadline, snapshot mark and byte balance.
+  const inRead: CancellableLore["inRead"] = async (scope, ids, who, brief, active, purpose) => {
+    if (!reads) throw new ReadRefused("unavailable");
+    if (purpose === "tool" && ids.length > brief.limits.perCall) throw new ReadRefused("oversized");
+    const req = await request(scope, ids, who, brief.limits, active);
+    if (!ids.length || req.group?.length === 0) return [];
+    const restricted = req.group !== null || who.plays !== undefined || (req.view !== null && leavesOutSecrets(req.view));
+    const sources = await lore.readSources(scope, ids, restricted, brief.limits, active);
+    active.throwIfAborted();
+    const input = { ...req, brief, sources, indexed: index !== undefined && purpose !== "sources" };
+    const entries = checked(brief, await reads.workers.run("loreRead", pack(brief, input), [], { signal: active }), active);
+    active.throwIfAborted();
+    const current = await request(scope, ids, who, brief.limits, active);
+    if (!isDeepStrictEqual(current.view, req.view) || !isDeepStrictEqual(current.group, req.group)) throw new ReadRefused("stale");
+    return entries;
+  };
   return {
-    async read(scope, ids, who, signal) {
-      const request = async (limits: ReadLimits, active?: AbortSignal): Promise<Request> => {
-        active?.throwIfAborted();
-        if (ids.length > limits.perCall) throw new ReadRefused("oversized");
-        checkBytes(ids, limits);
-        const view = await narratorView?.(scope, who) ?? null;
-        active?.throwIfAborted();
-        const group = await members?.(scope, who) ?? null;
-        active?.throwIfAborted();
-        if (group && group.length > limits.perCall) throw new ReadRefused("oversized");
-        return { scope, ids, who, view, group };
-      };
+    inRead,
+    async read(scope, ids, who, signal, purpose = "tool") {
       if (!reads) {
         const limits = readLimits();
-        return readFor(lore, index ?? lore, await request(limits, signal), limits, signal);
+        if (purpose === "tool" && ids.length > limits.perCall) throw new ReadRefused("oversized");
+        return readFor(lore, index ?? lore, await request(scope, ids, who, limits, signal), limits, signal);
       }
-      return admitted(reads, scope, signal, async (brief, active) => {
-        const req = await request(brief.limits, active);
-        if (!ids.length || req.group?.length === 0) return [];
-        const restricted = req.group !== null || who.plays !== undefined || (req.view !== null && leavesOutSecrets(req.view));
-        const sources = await lore.readSources(scope, ids, restricted, brief.limits, active);
-        active.throwIfAborted();
-        const input = { ...req, brief, sources, indexed: index !== undefined };
-        checkBytes(input, brief.limits);
-        return checked(await reads.workers.run("loreRead", input, [], { signal: active }));
-      });
+      return admitted(reads, scope, signal, (brief, active) => inRead(scope, ids, who, brief, active, purpose),
+        who.job === undefined ? {} : { job: who.job });
     },
-    async search(scope, query, who) {
-      const view = narratorView === undefined ? null : await narratorView(scope, who);
-      const group = (await members?.(scope, who)) ?? null;
-      const search = (plays?: string) => view !== null && leavesOutSecrets(view)
-        ? lore.searchAsNarrator(scope, query, view, plays)
-        : plays === undefined ? lore.search(scope, query) : lore.searchAs(scope, plays, query);
-      if (group === null) return search(who.plays);
-      if (group.length > readLimits().perCall) throw new ReadRefused("oversized");
-      const hits: LoreHit[][] = [];
-      for (const member of group) hits.push(await search(member.id));
-      return foundByAny(hits, query.limit);
+    async search(scope, query, who, signal) {
+      const run = async (limits: ReadLimits, active: AbortSignal) => {
+        active.throwIfAborted();
+        if (query.sources && query.sources.length > limits.readSources) throw new ReadRefused("oversized");
+        const remaining = limits.readBytes - checkBytes(query, limits);
+        const budget: SearchRead = { signal: active, most: limits.readSources, perCall: limits.perCall, remaining, rows: new Map(), originals: new Map() };
+        const { view, group } = await request(scope, [], who, limits, active);
+        const search = (plays?: string) => view !== null && leavesOutSecrets(view)
+          ? lore.searchAsNarrator(scope, query, view, plays, budget)
+          : plays === undefined ? lore.search(scope, query, budget) : lore.searchAs(scope, plays, query, budget);
+        const hits: LoreHit[][] = [];
+        for (const plays of group === null ? [who.plays] : group.map((m) => m.id)) {
+          active.throwIfAborted();
+          const found = await search(plays);
+          active.throwIfAborted();
+          budget.remaining -= checkBytes(found, { readBytes: budget.remaining });
+          hits.push(found);
+          if (group && hits.length < group.length) await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        const current = await request(scope, [], who, limits, active);
+        if (!isDeepStrictEqual(current.view, view) || !isDeepStrictEqual(current.group, group)) throw new ReadRefused("stale");
+        return group === null ? hits[0]! : foundByAny(hits, Math.min(query.limit ?? limits.perCall, limits.perCall));
+      };
+      if (!reads) return run(readLimits(), signal ?? new AbortController().signal);
+      return admitted(reads, scope, signal, (brief, active) => run(brief.limits, active),
+        who.job === undefined ? {} : { job: who.job });
     },
     activated: (scope) => lore.activated(scope),
   };
@@ -115,7 +144,7 @@ async function readFor(lore: Lore, reader: Reader, { scope, ids, who, view, grou
     return entries;
   }
   const byId = new Map<string, Map<string, { entry: LoreEntry; names: string[] }>>();
-  let left = limits.maxAnswerBytes;
+  let left = limits.readBytes;
   for (const member of group) {
     const entries = await read(member.id);
     signal?.throwIfAborted();
@@ -125,6 +154,7 @@ async function readFor(lore: Lore, reader: Reader, { scope, ids, who, view, grou
       seen.add(entry.id);
       const variants = byId.get(entry.id) ?? new Map<string, { entry: LoreEntry; names: string[] }>();
       byId.set(entry.id, variants);
+      checkBytes(entry, limits);
       const key = JSON.stringify(entry);
       const same = variants.get(key);
       left -= Buffer.byteLength(member.name) + (same ? 0 : Buffer.byteLength(key));

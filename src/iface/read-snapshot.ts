@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import type { Scope } from "rp-harness/contract";
-import { checkBytes, type ReadBrief, readMark, ReadRefused, type ReadResult } from "../app/workers/reads";
+import { pack, type ReadBrief, readMark, ReadRefused, type ReadResult } from "../app/workers/reads";
 import { createRegistry } from "../engine/registry-impl";
 import { ALL_PACKS } from "../packs/index";
 import type { StoreArea } from "../store/areas";
@@ -18,10 +18,9 @@ export async function snapshot<T>(areas: readonly StoreArea[], brief: ReadBrief,
         ...brief.settings, db, registry: createRegistry(ALL_PACKS), worlds: storedWorlds(db), areas, onWorker: true,
         handlerFailed: () => { throw new ReadRefused("unavailable"); },
       });
-      if (readMark(store, scope) !== brief.mark) throw new ReadRefused("stale");
+      if (readMark(store, scope, brief) !== brief.mark) throw new ReadRefused("stale");
       const value = await project(store);
-      checkBytes(value, brief.limits);
-      return { ok: true, value };
+      return { ok: true, packet: pack(brief, value) };
     } finally {
       try {
         if (db.inTransaction) db.run("ROLLBACK");

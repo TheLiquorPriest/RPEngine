@@ -121,11 +121,16 @@ export class Workers {
     return this.#stop.signal;
   }
 
+  #full(fold = false): boolean {
+    return !this.#idle.length && this.#all.size + this.#ending.size >= this.#threads &&
+      this.#queue.length >= this.#backlog + (fold ? 1 : 0);
+  }
+
   /** Bound preparation too, including time spent awaiting host sources between worker reads. */
   admitRead(user: string): () => void {
     if (this.#closed) throw new WorkersClosed();
     const count = this.#reads.get(user) ?? 0;
-    if (count >= this.#threads + Math.ceil(this.#backlog / 2) || this.#admitted >= this.#threads + this.#backlog) throw new WorkersBusy();
+    if (this.#full() || count >= this.#threads + Math.ceil(this.#backlog / 2) || this.#admitted >= this.#threads + this.#backlog) throw new WorkersBusy();
     this.#admitted++;
     this.#reads.set(user, count + 1);
     let held = true;
@@ -169,8 +174,7 @@ export class Workers {
     // The separate index writer drains every admitted change, including its close checkpoint.
     // Reserve one extra waiting place for the store's serialized fold.
     const writer = task.startsWith("index") && task !== "indexSearch" && task !== "indexHeld" && task !== "indexRows";
-    if (!writer && !this.#idle.length && this.#all.size + this.#ending.size >= this.#threads &&
-        this.#queue.length >= this.#backlog + (task === "fold" ? 1 : 0)) return Promise.reject(new WorkersBusy());
+    if (!writer && this.#full(task === "fold")) return Promise.reject(new WorkersBusy());
     const done = Promise.withResolvers<TaskOutput<N>>();
     const job: Job = {
       task,
@@ -351,7 +355,7 @@ export class Workers {
   }
 
   #failed(job: Job, error: unknown): void {
-    const privateRead = job.task === "loreRead" || job.task === "worldQuery";
+    const privateRead = job.task === "loreRead" || job.task === "worldQuery" || job.task === "parseJson";
     this.#log.warn("a task failed on a worker thread", { workers: this.#name, task: job.task, error: privateRead ? "unavailable" : error instanceof Error ? error.message : String(error) });
     job.reject(error);
   }
