@@ -269,13 +269,16 @@ async function bed() {
 }
 
 function fileEnrollment(session: string, file: FileEnrollment["file"], placement: FileEnrollment["placement"]): FileEnrollment {
-  const chat = session === "thread" ? "ship" : undefined;
+  const chat = session === "thread" || session === "fleet" ? "ship" : undefined;
+  const aliases = session === "fleet" ? ["second", "thread"] : chat ? ["second"] : [];
   return {
     scope: structuredClone(account), session, file, chat, placement, store: chat ? "dock" : "store-" + session,
-    earlier: false, attempt: "one", history: [], members: chat ? 2 : 1,
-    origin: session === "catalog" ? { kind: "catalog" } : { kind: "talk", opened: 30 },
-    async aliases() {
-      return { items: chat ? [{ session: "second", origin: { kind: "talk", opened: 30 } }] : [], done: true };
+    earlier: false, attempt: "one", history: [], members: aliases.length + 1,
+    origin: session === "catalog" || session === "fleet" ? { kind: "catalog" } : { kind: "talk", opened: 30 },
+    async aliases(after, rows) {
+      const remaining = aliases.filter(id => !after || id > after);
+      return { items: remaining.slice(0, rows).map(session => ({ session, origin: { kind: "talk", opened: 30 } })),
+        done: remaining.length <= rows };
     },
   };
 }
@@ -313,7 +316,13 @@ test("the installed writer guards independent runner holds on chat and chatless 
   let withdraw = false;
   const bound = spyOn(applicationAuthority, "bindAuthority");
   let binding: AuthorityMount | undefined;
+  let current: Parameters<AuthorityMount["work"]>[0];
   const first = await mounted(b, input => {
+    const work = input.work;
+    input.work = read => {
+      current = read;
+      return work(read);
+    };
     const issue = input.enroll!;
     input.enroll = async (request, signal) => {
       const issued = await issue(request, signal);
@@ -376,11 +385,22 @@ test("the installed writer guards independent runner holds on chat and chatless 
       throw error;
     }
   };
-  for (const session of ["thread", "alone"]) {
-    await authority.post(auth, session, "bay", {
-      progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
-    }, signal, () => first.placed.set(session, null));
-  }
+  const originals = new Map<string, Admission>();
+  const records: StockTraceRecord[] = [];
+  const record = first.env.trace.record!;
+  first.env.trace.record = item => {
+    const facts = current()?.facts;
+    if (facts && !originals.has(facts.scope.session)) originals.set(facts.scope.session, facts);
+    records.push(structuredClone(item));
+    record(item);
+  };
+  try {
+    for (const session of ["thread", "alone"]) {
+      await authority.post(auth, session, "bay", {
+        progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+      }, signal, () => first.placed.set(session, null));
+    }
+  } finally { first.env.trace.record = record; }
   expect(first.model.requests).toHaveLength(2);
   expect(observed).toHaveLength(2);
   withdraw = true;
@@ -430,14 +450,46 @@ test("the installed writer guards independent runner holds on chat and chatless 
   // A thread grant alone cannot identify the chat's aggregate. The same
   // physical store now has an independently issued catalog and two members.
   const catalogs = new Map(retained);
-  catalogs.set("fleet", catalogs.get("thread")!);
+  const seed = retained.get("thread")!;
+  catalogs.set("fleet", fileEnrollment("fleet", seed.file, seed.placement));
   catalogs.delete("thread");
   const restored = await mounted(b, undefined, { retained: catalogs });
-  for (const session of ["thread", "alone"]) {
-    const { run, generation } = posts.get(session)!;
-    expect(await readBoard(restored, session)).toMatchObject({
-      runs: [{ run, generation, source: "history", state: "ended", what: "talk" }], gaps: [],
-    });
+  const calls = spyOn(restored.turns.calls, "record");
+  const ledger = spyOn(restored.turns.ledger, "record");
+  try {
+    const second = { ...target, session: "second", id: "second" };
+    expect(await restored.authority.read(restored.auth, second, signal, async scope => scope.session)).toBe("second");
+    for (const session of ["thread", "alone"]) {
+      const { run, generation, partition } = posts.get(session)!;
+      const feed = records.filter(item => item.run === run && item.scope.session === session);
+      const ended = feed.find(item => item.event.kind === "call_ended")?.event;
+      if (ended?.kind !== "call_ended") throw Error("missing call");
+      const original = originals.get(session);
+      if (!original?.producer || !original.enrollment) throw Error("missing enrollment");
+      // The original writer no longer holds this file. A repeated submission
+      // cannot enter the callback while the current reader can recover history.
+      expect(original.enrollment.request).toMatchObject({ run, scope: { session, generation } });
+      restored.state.admitted = original;
+      let entered = false;
+      await expect(restored.authority.produce(original.producer, signal, async () => {
+        entered = true;
+        for (const item of feed) restored.env.trace.record!(item);
+      })).rejects.toThrow("forbidden");
+      expect(entered).toBeFalse();
+      const history = { runs: [{ run, generation, source: "history", state: "ended", what: "talk" }], gaps: [],
+        rows: feed.map(item => ({ run, generation, seq: item.seq, kind: item.event.kind })) };
+      expect(await readBoard(restored, session)).toMatchObject(history);
+      expect(await readBoard(restored, session)).toMatchObject(history);
+      expect(restored.app.db.query(`SELECT c.n, c.input, c.output, p.through FROM call c JOIN trace_projection p
+        ON p.user=c.user AND p.run=c.run AND p.trace_scope=c.trace_scope
+        WHERE c.user=? AND c.run=? AND c.trace_scope=?`).all(OWNER, run, partition))
+        .toEqual([{ n: 1, input: ended.usage.input, output: ended.usage.output, through: feed.at(-1)!.seq }]);
+    }
+    expect(calls.mock.calls).toHaveLength(0);
+    expect(ledger.mock.calls).toHaveLength(0);
+  } finally {
+    calls.mockRestore();
+    ledger.mockRestore();
   }
   expect(restored.model.requests).toHaveLength(0);
   expect(await restored.app.builds.recoveryWork()).toBe("idle");
