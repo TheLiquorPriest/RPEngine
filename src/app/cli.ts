@@ -12,7 +12,7 @@ import { downCommand } from "./commands/down";
 import { keyCommand } from "./commands/key";
 import { lumiverseCommand } from "./commands/lumiverse";
 import { migrateCommand } from "./commands/migrate";
-import { enroll, revoke, monitorCommand, type RecoveryFactory } from "./commands/recovery";
+import { enroll, revoke, withdraw, monitorCommand, type RecoveryFactory } from "./commands/recovery";
 import { exclusive } from "./recovery/operation";
 import { serveCommand } from "./commands/serve";
 import { statusCommand } from "./commands/status";
@@ -119,8 +119,16 @@ export async function runCli(argv: readonly string[], io: CliIO, options: CliOpt
             if (!flags.user || !flags.name) throw new UsageError("Recovery requires --user and --name.");
             if (!options.recovery) throw new Error("Recovery transport unavailable.");
             await enroll(paths, config, io, flags.name, flags.user);
-          } else await exclusive(paths.root, "deny", () => revoke(paths, config, io, flags.user));
-          io.out("Reload the extension in Lumiverse.");
+            io.out("Monitor started. Check the recovery connection in Lumiverse.");
+          } else {
+            if (!withdraw(paths, io, flags.user)) throw new Error("There is no recovery enrollment for this folder.");
+            try {
+              await exclusive(paths.root, "deny", () => revoke(paths, config, io, flags.user));
+            } catch {
+              throw new Error("Recovery permission withdrawn. Cleanup pending. Retry deny --recovery after maintenance or use down to remove a stalled service.");
+            }
+            io.out("Recovery permission withdrawn.");
+          }
           return 0;
         }
         if (flags.name) throw new UsageError("--name applies only to recovery.");

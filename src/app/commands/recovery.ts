@@ -1,6 +1,6 @@
 // §4.6, §16 and 5.resiliency. Local consent binds exactly one account to
 // one verified runtime. The monitor never opens the runtime or writes secrets.
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync } from "node:fs";
 import { lstat, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isRecord } from "../../shared/json";
@@ -12,13 +12,13 @@ import { loadConfig, type AppConfig, type DataPaths } from "../config";
 import { takeFolderLock } from "../data-folder";
 import { readText, writeWhole } from "../disk";
 import { RECOVERY_KEY, SecretsFile, signingKey } from "../secrets";
-import { mustRun, rpeService, rpeServiceOf, unitNameRefusal, type RpeService } from "../up";
+import { mustRun, rpeService, rpeServiceOf, unitNameRefusal, type Systemctl, type RpeService } from "../up";
 import { digest, localManager, managerPath, monitorFile, monitorUnit, runningProcess, runtimeBuild, sampleRuntime, submit } from "../recovery/manager";
 import { exclusive, operationRoot } from "../recovery/operation";
 import { control, target } from "../recovery/runtime";
 import { initializeJournal, type JournalRef } from "../recovery/enrollment-journal";
 import { LocalRecovery, type Manager } from "../recovery/service";
-import { effective, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
+import { effective, inspect, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
 import type { RecoveryTransportOptions } from "../recovery/transport-port";
 import { changePin, installation, manifest, saved } from "./recovery-host";
 import { sessionState } from "../../adapter/lumiverse/recovery-session";
@@ -52,6 +52,7 @@ interface Consent {
 
 const consentFile = (data: string) => join(operationRoot(data), "allowed.json");
 const deniedFile = (data: string) => join(operationRoot(data), "revoked.json");
+const stagingFile = (data: string) => join(operationRoot(data), "enrolling.json");
 const startedFile = (data: string) => join(operationRoot(data), "started");
 
 async function repository(source: string) {
@@ -135,14 +136,14 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
   const ctl = localManager(uid, config.commandLine.waitMs);
   const { runtime, monitor } = units(data, io, name);
   const device = await identity(data, uid);
-  requireFact(config.lumiverse.user === user && !existsSync(consentFile(data)) && !existsSync(deniedFile(data)));
+  requireFact(config.lumiverse.user === user && !existsSync(consentFile(data)) && !existsSync(deniedFile(data)) && !existsSync(stagingFile(data)));
   const source = await recordedSource(data);
   requireFact(source && (await rpeServiceOf(data, io.env, io.home))?.file === runtime.file);
   const update = await settings(paths);
   const text = unitFor({ config, bun, service: runtime, update, data });
   const { text: monitorText, command } = monitorUnit(data, bun, config, update.startTries, update.startWindowMs);
   const check = async () => {
-    requireFact(!existsSync(monitor.file) && !existsSync(consentFile(data)) && !existsSync(deniedFile(data)));
+    requireFact(!existsSync(monitor.file) && !existsSync(consentFile(data)) && !existsSync(deniedFile(data)) && !existsSync(stagingFile(data)));
     requireFact(device === await identity(data, uid) && target(await loadConfig(paths, io.env)) === target(config));
     for (const file of [runtime.file, appCopyPlaces(data).beforeStart, paths.secrets, bun, source]) safePath(file, uid);
     const sample = await sampleRuntime(ctl, runtime, text, config, data, bun, uid);
@@ -192,11 +193,11 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
       const last = await check();
       requireFact(last.ready?.boot === current.ready?.boot && last.invocation === current.invocation);
       requireFact(location === consent.repository && await recordedSource(data) === source);
-      await writeWhole(deniedFile(data), JSON.stringify(consent));
+      await writeWhole(stagingFile(data), JSON.stringify(consent));
       amended = true;
       await changePin(io.home, source, uid, binding, true, installed.text);
       await rm(startedFile(data), { force: true });
-      await rename(deniedFile(data), consentFile(data));
+      await rename(stagingFile(data), consentFile(data));
       undo = await replaceUnit(ctl, monitor, monitorText, () => effective(ctl, monitor, monitorText, [command]), true, true);
       const end = performance.now() + config.commandLine.startMs;
       while (performance.now() < end) {
@@ -204,7 +205,7 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
         if (started) {
           const loaded = await effective(ctl, monitor, monitorText, [command]);
           const proc = await runningProcess(loaded, uid, command);
-          requireFact(started === proc.invocation && loaded("ActiveState") === "active");
+          requireFact(await readText(consentFile(data)) === JSON.stringify(consent) && started === proc.invocation && loaded("ActiveState") === "active");
           return;
         }
         await Bun.sleep(config.commandLine.askEveryMs);
@@ -212,51 +213,100 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
       throw new Error("Recovery monitor failed to start.");
     } catch (error) {
       if (existsSync(consentFile(data))) await rename(consentFile(data), deniedFile(data));
+      if (existsSync(stagingFile(data))) await rename(stagingFile(data), deniedFile(data));
       await undo?.();
       if (amended && binding) await changePin(io.home, source, uid, binding, false);
       await rm(folder, { recursive: true, force: true });
-      await control(data, config.commandLine.waitMs, "erase").catch(() => {});
+      if (binding) requireFact(await control(data, config.commandLine.waitMs, "erase") === true);
       await rm(deniedFile(data), { force: true });
       throw error;
     }
   });
 }
 
-// Called with the operation lock held. Revocation survives incomplete cleanup.
+// A deny must be visible while recovery owns the operation lock. Renaming
+// also cancels an enrollment that has staged a pin but not published consent.
+export function withdraw(paths: DataPaths, io: CliIO, user?: string) {
+  const data = resolve(paths.root);
+  const files = [consentFile(data), stagingFile(data), deniedFile(data)].filter(file => existsSync(file));
+  if (!files.length) return null;
+  const file = files[0]!;
+  requireFact(files.length === 1);
+  const c = JSON.parse(readFileSync(file, "utf8")) as Consent;
+  checkOwner(data, process.getuid?.() ?? 0, c, io);
+  requireFact(user === undefined || c.binding.user === user);
+  if (file !== deniedFile(data)) {
+    renameSync(file, deniedFile(data));
+    const fd = openSync(operationRoot(data), "r");
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  }
+  return c;
+}
+
+// A crash can leave the generated fragment disabled on disk. Only unlink
+// this intermediate state after checking both the stopped unit and its bytes.
+export async function removeManaged(ctl: Systemctl, unit: RpeService, text: string, verify: () => Promise<unknown>) {
+  const before = await inspect(ctl, unit);
+  if (before("UnitFileState") !== "disabled") {
+    await verify();
+    await mustRun(ctl, ["stop", unit.unit]);
+    requireFact(await readText(unit.file) === text);
+    await mustRun(ctl, ["disable", unit.unit]);
+  }
+  const get = await inspect(ctl, unit);
+  requireFact(get("Id") === unit.unit && get("LoadState") === "loaded" && get("FragmentPath") === unit.file &&
+    get("UnitFileState") === "disabled" && get("DropInPaths") === "" && get("NeedDaemonReload") === "no" &&
+    !get("ExecStop") && !get("ExecStopPost") && ["", "0"].includes(get("Job")) &&
+    get("MainPID") === "0" && get("ActiveState") === "inactive" && get("SubState") === "dead");
+  requireFact(await readText(unit.file) === text);
+  await rm(unit.file);
+  await mustRun(ctl, ["daemon-reload"]);
+}
+
+// Called with the operation lock held. Keep revoked.json until every
+// independent cleanup step succeeds, even if the source is unavailable.
 export async function revoke(paths: DataPaths, config: AppConfig, io: CliIO, user?: string) {
   const data = resolve(paths.root);
-  const raw = await readText(consentFile(data)) ?? await readText(deniedFile(data));
-  if (raw === null) return false;
-  const c = JSON.parse(raw) as Consent;
-  requireFact(user === undefined || c.binding.user === user);
-  if (existsSync(consentFile(data))) await rename(consentFile(data), deniedFile(data));
-  checkOwner(data, process.getuid?.() ?? 0, c, io);
+  const c = withdraw(paths, io, user);
+  if (!c) return false;
   if (existsSync(c.monitor.file)) {
     const ctl = localManager(c.uid, config.service.managerStopMs + config.commandLine.waitMs);
     safePath(c.monitor.file, c.uid);
     const command = [c.bun, monitorFile(data), "serve", "--monitor", "--data", data];
-    await effective(ctl, c.monitor, c.monitorText, [command]);
-    await mustRun(ctl, ["disable", "--now", c.monitor.unit]);
-    await rm(c.monitor.file);
-    await mustRun(ctl, ["daemon-reload"]);
+    await removeManaged(ctl, c.monitor, c.monitorText, () => effective(ctl, c.monitor, c.monitorText, [command]));
   }
-  if (existsSync(c.source)) await changePin(io.home, c.source, c.uid, c.binding, false);
-  try {
-    await control(data, config.commandLine.waitMs, "erase");
-  } catch {
-    const lock = await takeFolderLock(data, "deny", { waitMs: 0 });
+  const secrets = new SecretsFile(paths.secrets);
+  if (await secrets.read(RECOVERY_KEY) !== null) {
     try {
-      await new SecretsFile(paths.secrets).write(RECOVERY_KEY, null);
-    } finally {
-      lock.release();
+      requireFact(await control(data, config.commandLine.waitMs, "erase") === true);
+    } catch {
+      const lock = await takeFolderLock(data, "deny", { waitMs: 0 });
+      try {
+        await secrets.write(RECOVERY_KEY, null);
+      } finally {
+        lock.release();
+      }
     }
+    requireFact(await secrets.read(RECOVERY_KEY) === null);
   }
-  await rm(dirname(monitorFile(data)), { force: true, recursive: true });
+  const folder = dirname(monitorFile(data));
+  if (existsSync(folder)) {
+    safePath(folder, c.uid, true);
+    requireFact(c.program === await digest(monitorFile(data), c.uid) && "statement" in await verifyBuild(folder, c.statement));
+    await rm(folder, { recursive: true });
+  }
+  await changePin(io.home, c.source, c.uid, c.binding, false);
   await rm(deniedFile(data));
   return true;
 }
 
 export async function monitorCommand(paths: DataPaths, config: AppConfig, io: CliIO, start: RecoveryFactory) {
+  const lock = await takeFolderLock(join(operationRoot(resolve(paths.root)), "instance"), "monitor", { waitMs: 0 });
+  try { return await runMonitor(paths, config, io, start); }
+  finally { lock.release(); }
+}
+
+async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start: RecoveryFactory) {
   const data = resolve(paths.root);
   const raw = await readFile(consentFile(data), "utf8");
   const c = JSON.parse(raw) as Consent;
@@ -269,7 +319,7 @@ export async function monitorCommand(paths: DataPaths, config: AppConfig, io: Cl
   const manager: Manager = {
     data, config, user: binding.user, publicKey: binding.publicKey, journal: c.journal,
     authorized() {
-      try { return readFileSync(consentFile(data), "utf8") === raw && !existsSync(deniedFile(data)); }
+      try { return readFileSync(consentFile(data), "utf8") === raw && !existsSync(deniedFile(data)) && !existsSync(stagingFile(data)); }
       catch { return false; }
     },
     async allowed() {

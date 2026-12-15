@@ -3,10 +3,11 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, readFile, symlink, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { takeFolderLock } from "../../src/app/data-folder";
 import { runCli } from "../../src/app/cli";
 import { sha256 } from "../../src/app/build-statement";
 import { SIGN_IN_PART } from "../../src/app/command-routes";
-import { revoke } from "../../src/app/commands/recovery";
+import { removeManaged, revoke } from "../../src/app/commands/recovery";
 import { sessionState } from "../../src/adapter/lumiverse/recovery-session";
 import { rpeService } from "../../src/app/up";
 import { changePin, manifest, installation } from "../../src/app/commands/recovery-host";
@@ -99,6 +100,22 @@ test("two public pins coexist, a changed key conflicts and extension replacement
   const deny = (user: string) => exclusive(data, "deny", () => revoke(bed.paths, bed.config(), io, user));
   await expect(deny("two")).rejects.toThrow();
   expect(await present(a)).toBeTrue();
+  const run = () => runCli(["deny", "--recovery", "--data", data, "--user", "one"], io, { version: "fixture" });
+  await exclusive(data, "recovery", async () => {
+    expect(await run()).toBe(1);
+    expect(await Bun.file(fileOfConsent).exists()).toBeFalse();
+    expect(await Bun.file(join(operationRoot(data), "revoked.json")).exists()).toBeTrue();
+  });
+  const wedged = await takeFolderLock(data, "serve", { waitMs: 0 });
+  try {
+    expect(await run()).toBe(1);
+    expect(await secrets.read(RECOVERY_KEY)).not.toBeNull();
+  } finally { wedged.release(); }
+  const originalPins = await readFile(file, "utf8");
+  await rm(file);
+  expect(await run()).toBe(1);
+  expect(await secrets.read(RECOVERY_KEY)).toBeNull();
+  await writeFile(file, originalPins);
   expect(await deny("one")).toBeTrue();
   expect(await deny("one")).toBeFalse();
   expect(await secrets.read(RECOVERY_KEY)).toBeNull();
@@ -507,4 +524,28 @@ test("the real admission and protocol honor cancellation through dispatch and si
     expect(state.executions).toBe(change === "lost-reply" ? 1 : 0);
     await reopened.close();
   }
+});
+
+test("removal resumes after disable only for the verified inactive unit and unchanged bytes", async () => {
+  const unit = { name: "example", unit: "rpe-example.service", file: join(bed.root, "rpe-example.service") };
+  const text = "invented managed fragment";
+  await writeFile(unit.file, text);
+  let pid = 27;
+  const called: string[] = [];
+  const remove = () => removeManaged(async args => {
+    called.push(args[0]!);
+    const out = ["Id=" + unit.unit, "LoadState=loaded", "FragmentPath=" + unit.file, "UnitFileState=disabled",
+      "DropInPaths=", "NeedDaemonReload=no", "ExecStop=", "ExecStopPost=", "Job=", "MainPID=" + pid,
+      "ActiveState=inactive", "SubState=dead"].join("\n");
+    return { code: 0, err: "", out };
+  }, unit, text, async () => { throw new Error("disabled"); });
+  await expect(remove()).rejects.toThrow();
+  pid = 0;
+  await writeFile(unit.file, "other");
+  await expect(remove()).rejects.toThrow();
+  expect(await readFile(unit.file, "utf8")).toBe("other");
+  await writeFile(unit.file, text);
+  await remove();
+  expect(await Bun.file(unit.file).exists()).toBeFalse();
+  expect(called.filter(c => c !== "show")).toEqual(["daemon-reload"]);
 });

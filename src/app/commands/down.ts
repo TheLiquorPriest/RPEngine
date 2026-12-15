@@ -2,9 +2,10 @@
 // connection the swap took, and says everything going back needs.
 
 import { readFile } from "node:fs/promises";
+import { localManager } from "../recovery/manager";
 import { exclusive } from "../recovery/operation";
-import { verifyRuntime } from "../recovery/unit";
-import { revoke } from "./recovery";
+import { generated, requireFact, safePath, verifyRuntime } from "../recovery/unit";
+import { removeManaged, revoke, withdraw } from "./recovery";
 import { resolve } from "node:path";
 import { type LumiverseCall, markConnection, TODAYS_MODEL } from "../../adapter/lumiverse/install-calls";
 import { EXTENSION_IDENTIFIER } from "../../adapter/lumiverse/pipe-wire";
@@ -12,7 +13,7 @@ import { type ChatNow, goingBack, goingBackFacts, lastSwap, previousBranch, read
 import { LumiverseDb } from "../../migrate/lumiverse-db";
 import { type AppConfig, type DataPaths, dataPaths, defaultDataFolder, loadConfig } from "../config";
 import type { CliIO } from "../cli";
-import { accountSystemctl, removeRpeService, rpeServiceOf } from "../up";
+import { accountSystemctl, rpeServiceOf } from "../up";
 import { parseArgs, UsageError } from "./args";
 import { keptSession, keptUsername } from "./sign-in";
 
@@ -52,15 +53,23 @@ export async function downCommand(argv: readonly string[], io: CliIO): Promise<n
   const paths = dataPaths(flags.data ?? defaultDataFolder(io.env, io.home));
   const config = await loadConfig(paths, io.env);
   const data = resolve(paths.root);
+  withdraw(paths, io);
   await exclusive(data, "remove", async () => {
-    await revoke(paths, config, io);
+    const consent = withdraw(paths, io);
     const service = await rpeServiceOf(data, io.env, io.home);
     if (service === null) io.out(`RPE has no service for the data folder ${data}: nothing to stop.`);
     else {
-      const ctl = accountSystemctl(io.env, process.getuid?.() ?? null);
-      await verifyRuntime(ctl, service, await readFile(service.file, "utf8"), data, process.execPath);
-      await removeRpeService(service, ctl);
+      const ctl = consent ? localManager(consent.uid, config.service.managerStopMs + config.commandLine.waitMs) : accountSystemctl(io.env, process.getuid?.() ?? null);
+      if (consent) requireFact(consent.runtime.file === service.file && consent.bun === process.execPath);
+      safePath(service.file, process.getuid?.() ?? 0);
+      const text = await readFile(service.file, "utf8");
+      generated(text, service, data, process.execPath);
+      await removeManaged(ctl, service, text, () => verifyRuntime(ctl, service, text, data, process.execPath));
       io.out(`Stopped and removed ${service.unit}. RPE's data stays where it is, in ${data}.`);
+    }
+    if (consent) {
+      try { await revoke(paths, config, io); }
+      catch { throw new Error("Recovery permission withdrawn. Cleanup pending. Retry deny --recovery."); }
     }
   });
   const user = config.lumiverse.user;
