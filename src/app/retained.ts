@@ -13,23 +13,79 @@ const records = [...sources, "effect_refusal", "evidence_retention", "evidence_p
 const triggers = ["evidence_revision", "evidence_edge", "dependency", "delivery", "evidence_cut",
   "event_inbox", "effect_intent", "effect_receipt"].map(table => "retain_" + table);
 for (const table of ["evidence_peer", "evidence_retention"]) triggers.push("lost_" + table, "changed_" + table);
-const layouts = new WeakMap<Database, { version: number; state: "absent" | "partial" | "complete" }>();
+const work = ["work_link", "work_interval", "work_claim"];
+const indexes = ["evidence_cut_high", "evidence_from", "evidence_to", "evidence_audience_to", "evidence_frontier",
+  "dependency_latest", "dependency_scene", "delivery_latest", "delivery_request", "inbox_work", "receipt_latest",
+  "effect_open", "effect_exclusive", "effect_unpin", "outbox_reader", "outbox_work", "retention_item"];
+const steps = [
+  { version: 35, tables: records, triggers, indexes },
+  { version: 36, tables: work, triggers: [...work.map(t => "retain_" + t), "reclaim_work"], indexes: ["work_by_attempt", "work_high"] },
+  { version: 37, tables: ["dependency_choice"], triggers: ["retain_dependency_choice"],
+    indexes: ["dependency_current", "dependency_beat", "dependency_required", "dependency_retention"] },
+];
 
-/** Missing tables in a restored store must never be interpreted as empty ledgers. */
-export function retainedSchema(db: Database): "absent" | "partial" | "complete" {
+type Layout = { version: number; state: "absent" | "partial" | "complete"; tables: string[] };
+const layouts = new WeakMap<Database, Layout>();
+
+// Accept a genuine prefix during upgrade. A missing table, trigger, index or
+// migration in a recorded prefix is not evidence of an empty store.
+function layout(db: Database): Layout {
   const version = db.query<{ schema_version: number }, []>("PRAGMA schema_version").get()?.schema_version;
-  if (version === undefined) return "partial";
+  if (version === undefined) throw new Error("unavailable");
   const cached = layouts.get(db);
-  if (cached?.version === version) return cached.state;
-  const n = db.query<{ n: number }, []>(
-    `SELECT count(*) AS n FROM sqlite_schema WHERE (type='table' AND name IN ('${records.join("','")}'))
-      OR (type='trigger' AND name IN ('${triggers.join("','")}')) OR (type='index' AND name='retention_item')`,
-  ).get()?.n;
-  const missing = n === 0 && db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='migration'").get()
-    && db.query("SELECT 1 FROM migration WHERE area='harness' AND version=35 LIMIT 1").get();
-  const state = n === 0 && !missing ? "absent" : n === records.length + triggers.length + 1 ? "complete" : "partial";
-  if (!db.inTransaction) layouts.set(db, { version, state });
-  return state;
+  if (cached?.version === version) return cached;
+  const recorded = db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='migration'").get()
+    ? new Set(db.query<{ version: number }, []>(
+      "SELECT version FROM migration WHERE area='harness' AND version BETWEEN 35 AND 37").all().map(r => r.version)) : undefined;
+  const result: Layout = { version, state: "absent", tables: [] };
+  let ended = false;
+  for (const step of steps) {
+    const { tables, indexes, triggers } = step;
+    const n = db.query<{ n: number }, []>(
+      `SELECT count(*) AS n FROM sqlite_schema WHERE (type='table' AND name IN ('${tables.join("','")}'))
+        OR (type='trigger' AND name IN ('${triggers.join("','")}')) OR (type='index' AND name IN ('${indexes.join("','")}'))`,
+    ).get()?.n;
+    if (n === 0 && !recorded?.has(step.version)) {
+      ended = true;
+      continue;
+    }
+    if (ended || n !== tables.length + triggers.length + indexes.length || (recorded && !recorded.has(step.version))) {
+      result.state = "partial";
+      break;
+    }
+    result.state = "complete";
+    result.tables.push(...tables);
+  }
+  if (!db.inTransaction) layouts.set(db, result);
+  return result;
+}
+
+export function retainedSchema(db: Database) {
+  return layout(db).state;
+}
+
+// Only the verified event intake or decision writer can place a derived row.
+// Its parent has just pinned the complete producer closure in this same write.
+export function placeDerived(db: Database, scope: { user: string; chat: string | undefined }, destination: string,
+  session: string, origin: { table: "work_link"; row: number | bigint; interval: number | bigint; store: string; generation: string }
+    | { table: "dependency_choice"; row: number | bigint; run: string }) {
+  const { user, chat } = scope;
+  if (!db.inTransaction || removing(db, user) || !Object.hasOwn(scope, "chat") || !session ||
+      !db.query("SELECT 1 FROM evidence_retention WHERE user=? AND origin=? AND kind='session' AND item=? AND destination=?")
+        .get(user, chat ?? "", session, destination)) throw new Error("unavailable");
+  const clear = (table: string, row: number | bigint) => {
+    if (db.run("DELETE FROM evidence_unplaced WHERE user=? AND source=? AND record=?", [user, table, row]).changes !== 1)
+      throw new Error("unavailable");
+  };
+  if (origin.table === "work_link") {
+    if (!db.query("SELECT 1 FROM evidence_peer WHERE user=? AND store=? AND generation=?")
+      .get(user, origin.store, origin.generation)) throw new Error("unavailable");
+    clear("work_interval", origin.interval);
+  } else {
+    if (!origin.run) throw new Error("unavailable");
+    db.run("INSERT OR IGNORE INTO evidence_retention VALUES(?,?,?,?,?)", [user, destination, chat ?? "", "run", origin.run]);
+  }
+  clear(origin.table, origin.row);
 }
 
 // turn, run and job name database rows. Include each physical session root
@@ -113,7 +169,7 @@ export function retainedBackup(db: Database, owner: string | null): boolean {
   if (schema === "partial") throw new Error("unavailable");
   if (schema === "absent") return false;
   let present = false;
-  for (const table of records) {
+  for (const table of layout(db).tables) {
     const row = db.query<{ mine: number; other: number }, [string]>(
       `SELECT EXISTS(SELECT 1 FROM ${table} WHERE user=?1) AS mine,
         EXISTS(SELECT 1 FROM ${table} WHERE user<?1) OR EXISTS(SELECT 1 FROM ${table} WHERE user>?1) AS other`,

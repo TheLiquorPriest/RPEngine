@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import type { Basis, Delivery, EffectIntent, EvidenceEdge, Fence, Receipt, ReleaseCut, Ref, Sequence, TrustedScope, WorkEvent } from "rp-harness/contract";
 import type { Dependency, RevisionRecord } from "../evidence";
 import { removing, unplaced, type SourceLocation } from "../../app/retained";
+import type { WorkPermit } from "../work/authority";
 import type { Approval, Request } from "./journal";
 import type { WriteQueue } from "../../app/database";
 
@@ -62,6 +63,7 @@ type Origin =
   | { table: "delivery"; value: Delivery }
   | { table: "evidence_cut"; value: ReleaseCut; saved?: Ref }
   | { table: "event_inbox"; value: WorkEvent }
+  | { table: "work_claim"; value: WorkPermit; claim: string }
   | { table: "effect_intent"; value: Request; pin: Fence; approval: Approval }
   | { table: "effect_receipt"; value: Request; receipt: Receipt };
 
@@ -177,6 +179,15 @@ export class EvidenceScope {
         requireEvidence(["scope", "notes", "suggestions", "files"].includes(source.kind), "unavailable");
         place(source.chat, source.kind);
       }
+    }
+    if (origin.table === "work_claim") {
+      const { scope, store, session, seat } = origin.value.binding;
+      requireEvidence(same(scope, this.scope) && valid(session) && valid(origin.claim) &&
+        proof.peers.some(p => p.store === store && p.generation === scope.generation && p.chat === scope.chat &&
+          p.session === session), "unavailable");
+      place(scope.chat, "session", session);
+      if (seat.kind === "job") place(scope.chat, "job", seat.job);
+      if (seat.kind === "turn") place(scope.chat, "run", seat.run);
     }
     if (origin.table === "event_inbox") {
       requireEvidence(proof.peers.some(peer => peer.store === origin.value.sourceStore && peer.generation === origin.value.generation), "unavailable");

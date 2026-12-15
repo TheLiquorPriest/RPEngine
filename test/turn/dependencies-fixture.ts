@@ -1,5 +1,4 @@
-// Disposable store, ledger and page context. The preceding unregistered
-// journal has only the decision projection used by step 37 in this branch.
+// Disposable store, ledger and page context using the registered evidence writer.
 import { afterEach } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,7 +9,7 @@ import { migrate, Migrations } from "../../src/app/migrations";
 import type { DependencyEdit } from "../../src/shared/api/dependencies";
 import { STORE_MIGRATIONS } from "../../src/store";
 import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
-import { DEPENDENCY_STEP } from "../../src/turn/dependency-tables";
+import { EvidenceService } from "../../src/turn/evidence";
 import {
   type DependencyCut, type DependencyHost, type DependencyProof, type ReceivingRequest,
   SceneDependencies, dependencyDigest, requireChoice,
@@ -37,13 +36,10 @@ export async function fixture() {
     const registry = new Migrations();
     registry.add("store", STORE_MIGRATIONS);
     const prior = HARNESS_MIGRATIONS.filter(s => s.version < 37);
-    registry.add("harness", add ? [...prior, DEPENDENCY_STEP] : prior);
+    registry.add("harness", add ? HARNESS_MIGRATIONS : prior);
     migrate(db, registry, { user: USER, version: add ? "after" : "before", backups: join(dir, "backups"), now: () => 1 });
   }
   upgrade(false);
-  db.exec(`CREATE TABLE IF NOT EXISTS dependency (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, path TEXT NOT NULL,
-    id TEXT NOT NULL, rev TEXT NOT NULL, scene TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(user,path,id,rev))`);
   const { s, store, world, revision } = testStore({ db });
   const chat = "inn";
   s.createChat({ id: chat, world: world.id, revision });
@@ -73,23 +69,20 @@ export async function fixture() {
     authorized: true, disclosed: true, clock: 20, rollback: false, hidden: new Set<string>(), stale: new Set<string>(),
     wakes: new Array<string>(), limits: { pageRows: 10, pageBytes: 32768, readBytes: 100000, readSources: 100 },
   };
+  const evidenceLimits = { ...facts.limits };
   let request: ReceivingRequest | undefined;
   let intent: EffectIntent | undefined;
   const host: DependencyHost = {
-    evidence: {
-      get db() { return db; }, get scope() { return cut.scope; }, path: "east", owner: "author",
-      host: { get writes() { return writes; }, now: () => facts.clock, recipient: "writer" },
-      visible: r => !facts.hidden.has(r.id),
-      compare: b => b.sources.some(r => facts.stale.has(r.id)) ? { status: "conflict", changed: b.sources } : { status: "current" },
-      guard: into => requireChoice(into === db && into.inTransaction, "unavailable"),
-      depend(into, decision, expected) {
-        const last = into.query<{ rev: string }, string[]>(
-          "SELECT rev FROM dependency WHERE user=? AND path=? AND id=? ORDER BY seq DESC LIMIT 1"
-        ).get(USER, this.path, decision.id);
-        requireChoice((last?.rev ?? null) === expected, "stale");
-        into.run("INSERT INTO dependency(user,path,id,rev,scene,body) VALUES(?,?,?,?,?,?)",
-          [USER, this.path, decision.id, decision.decisionRev, decision.scene, JSON.stringify({ decision, actor: cut.scope.principal })]);
-      },
+    get evidence() {
+      return new EvidenceService({
+        db, writes, scope: cut.scope, store: "executive", recipient: cut.reader, now: () => facts.clock,
+        rows: evidenceLimits.readSources, bytes: evidenceLimits.readBytes,
+        authorize: () => facts.authorized, visible: (_, __, ___, r) => !facts.hidden.has(r.id),
+        external: (_, r) => facts.stale.has(r.id) ? "changed" : "current",
+        attest: () => facts.authorized, observed: () => false, producer: () => false, intake: () => undefined,
+        provenance: () => facts.authorized ? { complete: true, sources: [],
+          peers: [{ chat, session: cut.scope.session, store: "executive", generation: cut.scope.generation }] } : undefined,
+      });
     },
     limits: () => facts.limits,
     currentCut: () => facts.authorized ? cut : undefined,

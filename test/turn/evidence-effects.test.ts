@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, rename, readFile, readdir, rm, stat, symlink, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -12,7 +12,9 @@ import type {
 import { Auth } from "../../src/app/auth";
 import { makeBackup, type StoreCopier } from "../../src/app/backup";
 import { backupOps } from "../../src/app/backups-route";
-import { dataPaths } from "../../src/app/config";
+import { Builds } from "../../src/app/update";
+import { admitBackup, backupOwner, mountRetention, type RetentionIssuer, type RetentionRoot } from "../../src/turn/retention";
+import { CONFIG_DEFAULTS, dataPaths } from "../../src/app/config";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { expiryFilter, retainedSources } from "../../src/app/retained";
@@ -89,9 +91,30 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     expect(() => migrate(db, registry(35), options)).toThrow("unavailable");
     db.run("ROLLBACK TO incomplete");
     db.run("RELEASE incomplete");
+    db.run("SAVEPOINT incomplete");
     db.run("DROP TABLE effect_refusal");
     expect(() => migrate(db, registry(35), options)).toThrow("unavailable");
-    expect(await readdir(options.backups)).toHaveLength(1);
+    db.run("ROLLBACK TO incomplete");
+    db.run("RELEASE incomplete");
+    const joined = { ...options, version: "joined" };
+    const current = migrate(db, registry(), joined);
+    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37]]);
+    expect(await readdir(options.backups)).toHaveLength(2);
+    db.close();
+    db = openDatabase(file, 2000);
+    expect(migrate(db, registry(), joined)).toEqual({ applied: [], backup: null });
+    expect(db.query("SELECT value FROM kv WHERE user=? AND key='original'").get(USER)).toEqual({ value: '{ "amount":25 }' });
+    for (const object of ["INDEX work_high", "TRIGGER reclaim_work", "TABLE work_link", "INDEX dependency_required",
+      "TRIGGER retain_dependency_choice", "TABLE dependency_choice"]) {
+      db.run("SAVEPOINT damaged");
+      db.run("DROP " + object);
+      expect(() => migrate(db, registry(), joined)).toThrow("unavailable");
+      db.run("ROLLBACK TO damaged");
+      db.run("RELEASE damaged");
+    }
+    db.run("INSERT INTO work_claim VALUES(?,'owner','op','identity','claim')", [USER]);
+    expect(retainedSources(db, USER, "unknown")).toBe(true);
+    expect(retainedSources(db, "other", "unknown")).toBe(false);
   } finally { db.close(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -110,6 +133,22 @@ test("a collision rolls back all of step 35 and leaves the prior step and the ba
     expect(await readdir(options.backups)).toHaveLength(1);
   } finally { db.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+for (const [step, collision, created] of [[36, "work_by_attempt", "work_link"], [37, "dependency_required", "dependency_choice"]] as const) {
+  test("a failed harness migration " + step + " preserves the earlier prefix and its copy", async () => {
+    const root = await mkdtemp(join(tmpdir(), "collision-"));
+    const options = { user: USER, version: "new", backups: join(root, "copies"), now: () => 1 };
+    const db = openDatabase(join(root, "story.db"), 2000);
+    try {
+      migrate(db, registry(step - 1), { ...options, version: "prior" });
+      db.run("CREATE TABLE " + collision + "(user TEXT)");
+      expect(() => migrate(db, registry(), options)).toThrow("harness migration " + step);
+      expect(db.query("SELECT max(version) AS v FROM migration WHERE area='harness'").get()).toEqual({ v: step - 1 });
+      expect(db.query("SELECT 1 FROM sqlite_schema WHERE name=?").get(created)).toBeNull();
+      expect(await readdir(options.backups)).toHaveLength(1);
+    } finally { db.close(); await rm(root, { recursive: true, force: true }); }
+  });
+}
 
 function open(file: string) {
   const db = openDatabase(file, 2000);
@@ -173,6 +212,11 @@ const result: Writer = () => ({
   original: 10, result: 9, destinationRef: ref("acct_wren"),
 });
 
+async function identity(file: string) {
+  const { dev, ino } = await lstat(file, { bigint: true });
+  return { dev, ino };
+}
+
 test("a private full archive restores revisions, pending work, refusals and committed receipts without replay", async () => {
   const root = await mkdtemp(join(tmpdir(), "archive-"));
   const paths = dataPaths(root);
@@ -204,7 +248,7 @@ test("a private full archive restores revisions, pending work, refusals and comm
       const denied = command("denied");
       b.effects.connect(peer);
       b.state.admitted = false;
-      expect((await b.effects.prepare(scope, denied.intent, denied.action)).prepared).toBe(false);
+      expect((await b.effects.prepare(scope, denied.intent, denied.action, { bindingRev: "v1" })).prepared).toBe(false);
       b.state.admitted = true;
       await b.effects.reserveIntent(command("owed", "external", payment, "other"));
       const event: WorkEvent = { id: "seen", sourceStore: "seat", generation: "boot", seq: "9007199254740993",
@@ -212,8 +256,8 @@ test("a private full archive restores revisions, pending work, refusals and comm
       expect((await b.evidence.publish(scope, event)).status).toBe("recorded");
       const ops = backupOps(paths, () => 1, {
         owns: path => path === "chats/pier/rph.sqlite",
-        admit: async () => ({ user: USER, complete: true, rows: 12, bytes: 16000, valid: () => true, release() {},
-          peers: [{ path: "chats/pier/rph.sqlite", store: "seat", generation: "boot" }] }),
+        admit: async () => ({ user: USER, complete: true, rows: 12, bytes: 16000, valid: () => true, confirm: async () => true, release() {},
+          peers: [{ file: await identity(join(folder, "rph.sqlite")), path: "chats/pier/rph.sqlite", store: "seat", generation: "boot" }] }),
         copy: async (_, to) => { sibling.run("VACUUM INTO ?", [to]); return true; },
       });
       expect((await ops.plan()).skipped).toEqual([]);
@@ -268,8 +312,8 @@ test("an archive with retained decisions rejects partial copies, crossing commit
     sibling.close();
     const held: StoreCopier = {
       owns: () => true, copy: async () => false,
-      admit: async () => ({ user: USER, complete: true, rows: 12, bytes: 16000, valid: () => true, release() {},
-        peers: [{ path: "rph.sqlite", store: "seat", generation: "boot" }] }),
+      admit: async () => ({ user: USER, complete: true, rows: 12, bytes: 16000, valid: () => true, confirm: async () => true, release() {},
+        peers: [{ file: await identity(store), path: "rph.sqlite", store: "seat", generation: "boot" }] }),
     };
     const legacy = await makeBackup(paths, 1, undefined, held);
     expect(legacy.skipped.map(s => s.cause)).toEqual(["held"]);
@@ -504,14 +548,15 @@ test("two required peers need the exact admitted inventory and a stable cut thro
   const root = await mkdtemp(join(tmpdir(), "inventory-"));
   const paths = dataPaths(root);
   const b = open(paths.database);
-  const first = { path: "one/rph.sqlite", store: "first", generation: "boot" };
-  const second = { path: "two/rph.sqlite", store: "second", generation: "boot" };
+  const first = { path: "one/rph.sqlite", store: "first", generation: "boot", file: { dev: 0n, ino: 0n } };
+  const second = { path: "two/rph.sqlite", store: "second", generation: "boot", file: { dev: 0n, ino: 0n } };
   const live: Database[] = [];
   try {
     await writeConfig(paths, { lumiverse: { user: USER } });
     for (const p of [first, second]) {
       await mkdir(join(paths.files, p.path, ".."), { recursive: true });
       const db = new Database(join(paths.files, p.path));
+      p.file = await identity(join(paths.files, p.path));
       live.push(db);
       db.run("PRAGMA journal_mode=WAL");
       db.run("CREATE TABLE marker(value INTEGER)");
@@ -538,7 +583,7 @@ test("two required peers need the exact admitted inventory and a stable cut thro
         held = true;
         await b.writes.settled();
         return { user: USER, complete: true, rows: mode === "short" ? 1 : 12, bytes: mode === "small" ? 1 : 16000,
-          peers, valid: () => held && mode !== "revoked", release: () => { held = false; } };
+          peers, valid: () => held && mode !== "revoked", confirm: async () => held, release: () => { held = false; } };
       },
       copy: async (path, to) => {
         expect(held).toBe(true);
@@ -585,6 +630,178 @@ test("two required peers need the exact admitted inventory and a stable cut thro
     await b.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("startup and backup share held chat, alias and unopened chatless ownership even while barred", async () => {
+  const root = await mkdtemp(join(tmpdir(), "held-"));
+  const paths = dataPaths(root);
+  const b = open(paths.database);
+  const { db, writes } = b;
+  const builds = new Builds({ file: null, version: "fixture", now: Date.now, log: { debug() {}, info() {}, warn() {}, error() {} } });
+  const auth = new Auth({ db, writes, owner: USER, now: Date.now, pageTokenMs: 1, sessionMs: 1, webKeyMs: null });
+  const config = { ...CONFIG_DEFAULTS, lumiverse: { ...CONFIG_DEFAULTS.lumiverse, user: USER } };
+  const app = { builds, db, writes, auth, paths, config, now: Date.now };
+  const signal = new AbortController().signal;
+  const account = { user: USER, host: "rpe", principal: scope.principal, generation: "boot", grant: ref("account") };
+  const one = { user: USER, chat: "c", session: "original" };
+  const two = { user: USER, chat: undefined, session: "errand" };
+  const alias = { ...one, session: "fork" };
+  let revision = "first", mode = "", closed = 0, samples = 0, writer = "one";
+  const enrolled: RetentionRoot[] = [];
+  const walked: string[] = [];
+  const issuer: RetentionIssuer = {
+    current: () => ({ scope: account, revision, state: "ready" }),
+    roots: async () => ({ complete: true, roots: enrolled }),
+    async *pending(root) {
+      walked.push(root.store);
+      yield { keys: [], done: false };
+      if (mode !== "partial") yield { keys: root.owner.chat ? [] : [{ store: "unopened", op: "original", index: 0 }], done: true };
+    },
+    close: async () => { closed++; },
+  };
+  let held: Awaited<ReturnType<typeof mountRetention>> | undefined;
+  try {
+    await writeConfig(paths, { lumiverse: { user: USER } });
+    await writes.run(into => {
+      into.run("INSERT INTO tree_chat(user,chat,character,folder) VALUES(?,'c','river','pier')", [USER]);
+      into.run("INSERT INTO job(user,id,started,chat) VALUES(?,'first-job',1,NULL)", [USER]);
+    });
+    const chat = "chats/river/pier/rph.sqlite", other = "jobs/sessions/errand/rph.sqlite";
+    for (const [path, owner, store] of [[chat, one, "seat"], [other, two, "unopened"]] as const) {
+      const file = join(paths.files, path);
+      await mkdir(join(file, ".."), { recursive: true });
+      const sibling = new Database(file);
+      try { sibling.run("CREATE TABLE marker(value INTEGER)"); }
+      finally { sibling.close(); }
+      enrolled.push({ owner, store, file: await identity(file), generation: "boot", history: ["prior"],
+        catalog: !!owner.chat, aliases: owner.chat ? ["fork"] : [], writer: {
+          current: () => ({ ...owner, store, generation: "boot", writer }),
+          check: () => "owned", interrupted: () => false,
+        } });
+    }
+    const start = () => mountRetention(app, issuer, signal);
+    const walk = async (mount: Awaited<ReturnType<typeof start>>) => {
+      const pending = [];
+      for await (const page of mount.pending(USER, 2, signal)) pending.push(...page);
+      return pending;
+    };
+    const incomplete = await start();
+    mode = "partial";
+    await expect(walk(incomplete)).rejects.toThrow("unavailable");
+    expect(() => incomplete.open()).toThrow("unavailable");
+    await incomplete.close();
+    await incomplete.close();
+    expect(closed).toBe(1);
+    mode = "";
+    walked.length = 0;
+    const mount = held = await start();
+    expect(mount.inventory(USER)).toEqual({ scope: account, state: "unresolved", barred: true });
+    expect(await walk(mount)).toEqual([{ store: "unopened", op: "original", index: 0 }]);
+    expect(walked).toEqual(["seat", "unopened"]);
+    expect(mount.inventory(USER)).toEqual({ scope: account, state: "ready", barred: true });
+    mount.open();
+    expect(mount.catalog(USER, "c")).toBe("original");
+    expect(mount.store(two)).toBe("unopened");
+    expect(mount.store(alias)).toBe("seat");
+    expect(mount.store({ ...alias, user: "other" })).toBeUndefined();
+    const seat = mount.seat(alias);
+    expect(seat?.current()?.session).toBe(alias.session);
+    writer = "replacement";
+    expect(seat?.current()).toBeUndefined();
+    writer = "one";
+    const current = { ...scope, host: account.host, session: "fork" };
+    const evidence = new EvidenceService({ ...b.evidence.host, scope: current,
+      provenance: mount.provenance((into, op) => {
+        if (!into.inTransaction || op !== evidence.scope) return;
+        return { complete: true, sources: [{ chat: undefined, kind: "job", item: "first-job" }], peers: [
+          { chat: "c", session: mode === "alias" ? "other" : "fork", store: "seat", generation: "boot" },
+          { chat: undefined, session: "errand", store: "unopened", generation: mode === "generation" ? "unknown" : "prior" },
+        ] };
+      }),
+    });
+    const event: WorkEvent = { id: "arrived", sourceStore: "seat", generation: "boot", seq: "1",
+      scope: scope.path, work, kind: "progress", at: 0, audience, rev: "first" };
+    for (mode of ["alias", "generation"]) await expect(evidence.publish(current, event)).rejects.toThrow("unavailable");
+    mode = "";
+    expect((await evidence.publish(current, event)).status).toBe("recorded");
+    const effects = new EffectService(evidence, b.effects.policy);
+    const op = command("trip");
+    await effects.reserveIntent(op);
+    await effects.commitEffect(op, result);
+    b.state.allowed = false;
+    await expect(evidence.publish(current, event)).rejects.toThrow("forbidden");
+    expect(() => effects.receipt("trip", 0)).toThrow("forbidden");
+    for (const session of ["original", "fork"]) expect(retainedSources(db, USER, "c", "session", session)).toBe(true);
+    expect(retainedSources(db, USER, "c", "session", "free")).toBe(false);
+    expect(retainedSources(db, USER, undefined, "job", "first-job")).toBe(true);
+    expect(retainedSources(db, USER, undefined, "session", "errand")).toBe(true);
+    expect(retainedSources(db, USER, "c", "session", "errand")).toBe(false);
+    builds.recoveryActivity(() => {
+      samples++;
+      const view = mount.inventory(USER);
+      return view.barred && view.state === "ready" && mode !== "busy" ? "idle" : "unknown";
+    });
+    const ops = backupOps(paths, Date.now, {
+      admit: () => admitBackup(app),
+      owns: path => !!backupOwner(app, path),
+      copy: async (path, to) => {
+        expect(builds.barred).toBe(true);
+        expect(backupOwner(app, path)).toEqual(path === chat ? { user: USER, chat: "c" } : { user: USER, session: "errand" });
+        const sibling = new Database(join(paths.files, path), { readonly: true });
+        try { sibling.run("VACUUM INTO ?", [to]); }
+        finally { sibling.close(); }
+        if (mode === "withdraw") account.grant = ref("changed");
+        if (mode === "topology") revision = "changed";
+        if (mode === "busy-later") mode = "busy";
+        if (mode === "arrival") builds.admitted();
+        return true;
+      },
+    }, auth);
+    expect((await ops.plan()).files).toBe(2);
+    expect(samples).toBe(2);
+    expect(builds.barred).toBe(false);
+    const file = join(paths.files, other), outside = join(root, "other");
+    await Bun.write(join(paths.files, "rph.sqlite-wal"), Bun.file(file));
+    await expect(ops.make()).rejects.toThrow("unavailable");
+    await unlink(join(paths.files, "rph.sqlite-wal"));
+    await link(file, outside);
+    await expect(ops.plan()).rejects.toThrow("unavailable");
+    await unlink(outside);
+    await rename(file, outside);
+    await symlink(outside, file);
+    await expect(ops.make()).rejects.toThrow("unavailable");
+    await unlink(file);
+    await Bun.write(file, Bun.file(outside));
+    await expect(ops.make()).rejects.toThrow("unavailable");
+    await unlink(file);
+    await rename(outside, file);
+    for (mode of ["busy", "arrival", "busy-later", "withdraw", "topology"]) {
+      await expect(ops.make()).rejects.toThrow();
+      expect(builds.barred).toBe(false);
+      expect(backupOwner(app, chat)).toBeUndefined();
+      expect(await readdir(paths.backups)).toEqual([]);
+      account.grant = ref("account");
+      revision = "first";
+    }
+    mode = "";
+    const made = await ops.make();
+    expect(made.files).toBe(2);
+    expect(builds.barred).toBe(false);
+    await mount.close();
+    expect(closed).toBe(2);
+    expect(seat?.current()).toBeUndefined();
+    await expect(ops.plan()).rejects.toThrow("unavailable");
+    const omitted = enrolled.pop();
+    if (!omitted) throw Error("unavailable");
+    await expect(start()).rejects.toThrow("unavailable");
+    expect(closed).toBe(3);
+    // Some SQLite VFS implementations invalidate the live descriptor on link.
+    enrolled.push(omitted);
+    await link(paths.database, outside);
+    await expect(start()).rejects.toThrow("unavailable");
+    await unlink(outside);
+    expect(closed).toBe(4);
+  } finally { await held?.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 // Match the opposite participant at the public boundary. Its private artifact
@@ -1170,6 +1387,9 @@ test("recovery reconstructs a previous boot and settles an observed external pos
     await Promise.all([settle(), settle()]);
     expect(current.pending(0).keys).toHaveLength(0);
     expect(() => restored.receipt("send", 0)).toThrow("forbidden");
+    expect(retainedSources(b.db, USER, "c", "session", "desk")).toBe(true);
+    expect(retainedSources(b.db, USER, "c", "session", "other")).toBe(false);
+    expect(b.db.query("SELECT 1 FROM evidence_unplaced WHERE user=?").get(USER)).toBeNull();
     b.state.allowed = true;
     const replay = await restored.reserveIntent(post);
     expect(replay.reserved).toBe(false);

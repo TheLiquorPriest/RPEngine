@@ -18,6 +18,8 @@
 // turns he asked for (`turn_revision`). A job's whole record is one row of the store area's `job`.
 
 import { EVIDENCE_STEP } from "./evidence-tables";
+import { WORK_STEP } from "./work-tables";
+import { DEPENDENCY_STEP } from "./dependency-tables";
 
 export type TableStep = { readonly version: number; readonly name: string; readonly sql: string };
 
@@ -958,4 +960,6 @@ CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
 `,
   },
   EVIDENCE_STEP,
+  WORK_STEP,
+  DEPENDENCY_STEP,
 ];

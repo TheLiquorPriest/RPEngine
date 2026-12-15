@@ -38,6 +38,8 @@ export interface BackupMade {
 export interface StoreCopier {
   /** Hold the shared admission gate over the verified account inventory until publication. */
   admit?(): Promise<BackupAdmission>;
+  /** Detect replacement by a different database before the observer opened. */
+  retained?(): boolean;
   /** Whether the database at `path` (below the tree's folder) is the store of a root session RPH may hold. */
   owns(path: string): boolean;
   /** A consistent copy of that store, written at `to` (which must not exist yet): true; false where RPH holds no store there. */
@@ -69,8 +71,9 @@ export async function observeBackup(paths: DataPaths, auth?: Auth, stores?: Stor
     const version = () => db.query<{ data_version: number }, []>("PRAGMA data_version").get()?.data_version;
     const start = version();
     const retained = retainedBackup(db, owner);
-    if (retained && stores) {
-      try { gate = await stores.admit?.(); }
+    if (stores?.retained && stores.retained() !== retained) throw new Error("unavailable");
+    if (retained) {
+      try { gate = await stores?.admit?.(); }
       catch { throw new Error("unavailable"); }
       if (!gate) throw new Error("unavailable");
     }
@@ -129,6 +132,7 @@ export async function makeBackup(paths: DataPaths, now: number, out?: string, st
       }
       const log = one.path.match(/^(.*)-(?:wal|shm)$/);
       if (log?.[1] && present.has(log[1])) continue;
+      if (observer.retained && log?.[1] && basename(log[1]) === "rph.sqlite") throw new Error("unavailable");
       if (basename(one.path) === SCHEMA_2_BACKUP) {
         await tar.addFile(name, join(paths.files, one.path));
       } else if (await isDatabase(join(paths.files, one.path))) {

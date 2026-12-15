@@ -11,7 +11,9 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { JobView, Log, SessionView } from "rp-harness/contract";
 import { KIT_SEED } from "rp-harness/testing/kit";
+import { migrate, Migrations } from "../../src/app/migrations";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
+import { TREE_MIGRATIONS } from "../../src/tree/chats";
 import { pruneChat } from "../../src/tree/retention";
 import { planPrune, type PruneDeps } from "../../src/tree/prune";
 import { TreeSuggestions } from "../../src/tree/suggestions";
@@ -76,8 +78,11 @@ test("an intervening dependency stops a planned prune and automatic cleanup with
   const at = join(tree.levelDir("chat"), "sessions", "s-past", "turns", "turn-1-abc1", "snapshot");
   await put(at, "map");
   await global("retention:\n  turnFolders: 0\n");
+  const registry = new Migrations();
+  registry.add("files", TREE_MIGRATIONS);
+  registry.add("harness", [EVIDENCE_STEP]);
   await tree.writes.run(db => {
-    db.run(EVIDENCE_STEP.sql);
+    migrate(db, registry, { user, version: "tree-test", backups: null, now: () => NOW });
     db.run("INSERT INTO effect_pin VALUES('another','space','source',1,1)");
     db.run("INSERT INTO effect_refusal VALUES(?,'scope','key',0,'identity')", [user]);
   });

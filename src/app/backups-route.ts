@@ -79,6 +79,18 @@ export type BackupMadeReply = Infer<typeof backupMade>;
 
 /** What `rpe backup` would put in an archive now: the database as its file stands, and every file of the tree but the links and the stores another process holds alone now (the app's own copies through RPH). */
 async function planBackup(paths: DataPaths, now: number, stores: StoreCopier | undefined, auth?: Auth): Promise<Infer<typeof backupPlan>> {
+  try {
+    return await exclusive(paths.root, "backup", async () => {
+      const observer = await observeBackup(paths, auth, stores);
+      try { return await scanBackup(paths, now, observer, stores); }
+      finally { observer.close(); }
+    });
+  } catch {
+    throw new RouteError(409, "unavailable");
+  }
+}
+
+async function scanBackup(paths: DataPaths, now: number, observer: Awaited<ReturnType<typeof observeBackup>>, stores?: StoreCopier) {
   const found = await walk(paths.files);
   const skipped: BackupSkip[] = found.filter((f) => f.link).map((f) => ({ path: `${FILES_FOLDER}/${f.path}`, cause: "link" }));
   const held = new Set<string>();
@@ -106,18 +118,9 @@ async function planBackup(paths: DataPaths, now: number, stores: StoreCopier | u
   // A store held open goes with its log and shared-memory file.
   const kept = found.filter((f) => !f.link && !held.has(f.path) && !held.has(f.path.replace(/-(?:wal|shm)$/, "")));
   const database = (await stat(paths.database).then((s) => s.size, () => 0)) + (await stat(`${paths.database}-wal`).then((s) => s.size, () => 0));
-  try {
-    const observer = await observeBackup(paths, auth, stores);
-    try {
-      if (observer.retained && incomplete) throw new Error("unavailable");
-      await observer.inventory?.verify();
-      observer.check(skipped, seen);
-    } finally {
-      observer.close();
-    }
-  } catch {
-    throw new RouteError(409, "unavailable");
-  }
+  if (observer.retained && incomplete) throw new Error("unavailable");
+  await observer.inventory?.verify();
+  observer.check(skipped, seen);
   return { name: backupName(now), database, files: kept.length, bytes: kept.reduce((n, f) => n + f.bytes, 0), skipped };
 }
 
