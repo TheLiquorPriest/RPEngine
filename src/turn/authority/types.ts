@@ -2,8 +2,8 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
-  AgentRef, ArtifactRevision, AssignmentLocator, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
-  JsonValue, ReplySink, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
+  AgentRef, ArtifactRevision, AssignmentChild, AssignmentLocator, AssignmentMember, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
+  JsonValue, ReplySink, RunScope, StockTraceRecord, ToolAdmission, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
 import type { CallAuth } from "../../app/routes";
 import type { EvidenceService } from "../evidence";
@@ -19,7 +19,11 @@ export type ReadTarget = Destination & {
   depth: "summary" | "detail"; field?: string; operation: string; entry?: string; parts?: Ref | [string, number, number];
 };
 export type Press = Destination & { generation: string; rev: string };
-export type Producer = { store: string; checkpoint: string; submission: string; attempt: string; run: string };
+export type Producer = {
+  store: string; checkpoint: string; submission: string; attempt: string; run: string;
+  // A take-up and its reporter can overlap on the very same checkpoint.
+  phase?: "admit" | "deliver" | "settle";
+};
 export type Recovery = { store: string; op: string; index: number };
 export type Lookup =
   | { kind: "page"; user: string; target: ReadTarget | Press; op?: string }
@@ -46,6 +50,9 @@ export type AssignmentProof = {
   original: WorkRef;
   work: WorkRef;
   reporter: TaskKey;
+  member?: AssignmentMember;
+  sponsor?: Producer;
+  steering?: Ref;
   locator: AssignmentLocator;
   placement: null | {
     executor: string;
@@ -71,11 +78,25 @@ export type Enrollment = {
   request: RunnerRequest; origin: WorkRef; submission: string; checkpoint: string; basis: AuthorityLease["basis"];
   record: NonNullable<ReturnType<ProducerPort["record"]>>;
 };
-export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan };
+export type ApprovalPlan = {
+  call: ProducerCall; plan: ProducerPlan;
+  task?: { call: string };
+};
+// The original issuer holds these records until the parent is released.
+// A rejoining runner also needs the writer's original dispatch receipt.
+export type ChildProof = {
+  parent: Enrollment; approval: ApprovalPlan; launch: AssignmentChild; enrollment: Enrollment; replay?: ToolAdmission;
+};
+export interface ChildHold extends Pick<EvidenceHost, "visible" | "external"> {
+  current(db: Database): ChildProof | undefined;
+  saved?(db: Database): void;
+}
+export type ChildCapture = (launch: AssignmentChild, physical: () => boolean, capture?: () => void, phase?: () => void) => void;
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
 export interface Destinations {
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
+  child?(db: Database, invocation: string, slot: number, ids: Pick<AssignmentChild, "parent" | "task" | "conversation">): ChildHold | undefined;
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
   unit?(db: Database, op: string, index: number): Unit | undefined;
   delivery?(db: Database): boolean;
@@ -127,7 +148,7 @@ export interface AuthorityMount {
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
   recover(scope: TrustedRunScope, key: Recovery): Promise<"settled" | "unresolved">;
   hold(locator: Background, signal: AbortSignal): Promise<Held | undefined>;
-  work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean } | undefined): WorkPort;
+  work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; child: ChildCapture; current(): boolean } | undefined): WorkPort;
   // The destination retains the independently observed press and revision.
   original?(call: { user: string; auth: CallAuth; signal: AbortSignal }, op: string): Promise<{
     current(): Original | undefined; release(): void;

@@ -2,7 +2,7 @@
 // Harness locator is only a comparison against the writer's retained packet.
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
-import type { AssignmentAuthority, Ref, TrustedScope } from "rp-harness/contract";
+import type { AssignmentAuthority, AssignmentChild, Ref, TrustedScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import type { SeatOwner } from "../authority";
 import { sameScope } from "../authority/owner";
@@ -53,14 +53,31 @@ function sameDomain(scope: TrustedScope, other: TrustedScope) {
     other.path.epoch === scope.path.epoch && other.path.branch === scope.path.branch;
 }
 
-export function assignments(app: App, source: WorkMount, open: () => Active,
+export function assignments(app: App, source: WorkMount, get: WorkCurrent, open: () => Active,
   outsidePage: <T>(run: () => Promise<T>) => Promise<T>): AssignmentAuthority {
   function active() {
     const a = open();
     check(a);
     return a;
   }
+  function bind(input: AssignmentChild, capture?: () => void) {
+    const operation = get();
+    requireWork(operation && fits(input, operation.facts.limits.inputBytes));
+    const { root, store, enrollment, scope } = operation.facts;
+    const owner = { user: scope.user, chat: scope.chat, session: root };
+    const file = structuredClone(physical(source, owner));
+    const placed = operation.facts.assignment;
+    const phase = placed && active();
+    requireWork(file && file.writer === (placed?.writer ?? enrollment?.request.writer) && file.store === store);
+    operation.child(structuredClone(input), () => {
+      const now = physical(source, owner, file.path);
+      return !!now && now.store === store && now.writer === file.writer && now.generation === file.generation &&
+        now.dev === file.dev && now.ino === file.ino;
+    }, capture, phase ? () => check(phase) : undefined);
+  }
   return {
+    async child(input, capture) { bind(input, capture); },
+    async saved(input) { bind(input); },
     async writer(owner, file) {
       const pin = nonblank(file) && physical(source, owner, file);
       const { retryMs } = source.limits();
@@ -131,6 +148,13 @@ export function assignments(app: App, source: WorkMount, open: () => Active,
         if (writing && !(assignment || phase)) return;
         if (Array.isArray(input) && (action === "read" || action === "events" || action === "check") &&
           (input[0] !== action || input[1] !== use.target.id)) return;
+        if (assignment?.steering) {
+          const { steering, locator, work } = assignment;
+          if (!writing || action !== "deliver" || !input || typeof input !== "object" || !("stage" in input) ||
+            input.stage !== "sent" && input.stage !== "undeliverable" ||
+            !same(input, { c: { op: locator.checkpoint, assignment: locator.assignment, piece: work.piece,
+              expectedRev: steering.rev }, key: steering.id, stage: input.stage }) || !a.verified(steering)) return;
+        }
         const hash = digest(input);
         const proof = source.invocation(producer, action, writing, hash);
         if (!proof || !fits(proof, a.operation.facts.limits.inputBytes) || proof.digest !== hash || !a.verified(proof)) return;

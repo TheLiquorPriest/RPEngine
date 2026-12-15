@@ -29,12 +29,25 @@ function positive(value: number | undefined) {
 function assignment(a: Admission, lookup: Lookup) {
   const { assignment: proof, use, producer, scope, origin } = a;
   if (!proof) return;
-  const { locator, issuer, reporter, work, placement, original } = proof;
+  const { locator, issuer, reporter, work, placement, original, member } = proof;
+  const sponsor = member?.supervisor ?? scope;
+  requireEvidence(!!member === !!proof.sponsor && (!proof.steering || member && locator.action === "deliver"), "forbidden");
+  if (member) {
+    requireEvidence(producer?.phase === locator.action && proof.sponsor && proof.sponsor.store === a.store && proof.sponsor.run === a.run &&
+      proof.sponsor.attempt === scope.path.attempt && nonblank(proof.sponsor.submission) && nonblank(proof.sponsor.checkpoint) &&
+      placement && member.agent && !member.peer &&
+      valid(sponsor) && same(member.agent, a.agent) && same(member.scope, scope) && Object.hasOwn(member.scope, "chat") &&
+      same(sponsor, { ...scope, principal: issuer.principal, session: original.session, grant: sponsor.grant }) &&
+      scope.principal === member.agent.id && a.recipient === a.actor && !same(scope.grant, sponsor.grant) &&
+      member.run === producer?.run && work.run === member.run && work.job === member.agent.job &&
+      member.conversation === placement.conversation && positive(member.parent) && member.parent !== member.conversation &&
+      nonblank(member.agent.parent) && reference(member.custody, scope.path.space), "forbidden");
+  }
   requireEvidence(lookup.kind === "producer" && producer && !a.catalog && !a.binding &&
     nonblank(proof.writer) && issuer.user === scope.user && issuer.host === scope.host &&
-    issuer.principal === scope.principal && issuer.generation === scope.generation &&
+    issuer.principal === sponsor.principal && issuer.generation === scope.generation &&
     nonblank(issuer.grant.space) && reference(issuer.grant, issuer.grant.space) && original.run === producer.run &&
-    original.session === scope.session && original.attempt === scope.path.attempt && nonblank(original.assignment) &&
+    original.session === sponsor.session && original.attempt === scope.path.attempt && nonblank(original.assignment) &&
     same(origin, work) && nonblank(work.attempt) && nonblank(work.assignment) && !same(work, original) &&
     locator.store === a.store && locator.checkpoint === a.checkpoint && locator.assignment === work.assignment &&
     reporter.kind === "reporter" && positive(reporter.task) && positive(reporter.conversation) &&
@@ -60,6 +73,16 @@ function assignment(a: Admission, lookup: Lookup) {
     "forbidden");
     return;
   }
+  if (locator.action === "deliver") {
+    const message = proof.steering;
+    requireEvidence(member && message && message.kind === "message" && reference(message, scope.path.space) &&
+      placement && placement.input && placement.generationTask && placement.executor === a.actor &&
+      placement.generation === scope.generation && placement.submission === producer.submission && work.session === scope.session &&
+      use.kind === "work" && use.action === "deliver" && use.target.id === a.actor && locator.reporting && !locator.event &&
+      locator.submission === undefined && locator.conversation === undefined && locator.input === undefined &&
+      locator.generationTask === undefined, "forbidden");
+    return;
+  }
   requireEvidence(placement && !locator.event && use.kind === "work" && use.action === locator.action &&
     a.agent && a.actor === placement.executor && producer.submission === placement.submission &&
     locator.submission === placement.submission && work.session === scope.session && placement.generation === scope.generation &&
@@ -80,7 +103,7 @@ export function validate(a: Admission, locator: Lookup) {
     && actor === (agent ? agent.id : principal) && (!agent || nonblank(agent.definition) && nonblank(a.run))
     && ("root" in origin ? reference(origin.root, path.space)
       : nonblank(origin.assignment) && nonblank(origin.attempt) && origin.attempt === path.attempt
-        && (!origin.run || origin.run === a.run) && (!origin.session || origin.session === scope.session))
+        && (!origin.run || origin.run === a.run) && (!origin.session || origin.session === (a.assignment?.member?.supervisor.session ?? scope.session)))
     && same(basis.scope, path) && basis.reads.every(r => same(r.scope, path))
     && sources(basis).every(r => reference(r, path.space))
     && bounds.every(k => Number.isSafeInteger(limits[k]) && limits[k] > 0)

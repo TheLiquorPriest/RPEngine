@@ -86,6 +86,7 @@ export class Operation {
   readonly evidence: EvidenceService;
   readonly effects: Effects;
   readonly scope;
+  readonly children = new Map<string, Operation>();
   #live = true;
   #admitted = false;
   #closed = false;
@@ -93,7 +94,8 @@ export class Operation {
   get open() { return !this.#closed; }
 
   constructor(app: App, clock: Clock, readonly facts: Admission, readonly held: Held, peer: ContractFences,
-    readonly check: () => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean) {
+    readonly check: () => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean,
+    readonly sponsor?: { parent: Operation; child?: Operation }) {
     const { scope, store, use, recipient, limits, binding, producer } = facts;
     this.scope = candidate?.scope ?? scope;
     const recovery = use.kind === "recover";
@@ -237,6 +239,8 @@ export class Operation {
     this.#completed = completed && this.#live;
     this.#closed = true;
     this.#live = false;
+    for (const child of this.children.values()) child.close();
+    this.children.clear();
     this.effects.disconnect();
   }
 }

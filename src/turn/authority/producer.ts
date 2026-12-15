@@ -8,13 +8,13 @@ import { digest, requireEvidence, same } from "../evidence/scope";
 import { Operation } from "./operation";
 import { sameScope } from "./owner";
 import { validate } from "./proof";
-import type { Admission, ApprovalPlan, ProducerPort } from "./types";
+import type { Admission, ApprovalPlan, ChildCapture, Held, ProducerPort } from "./types";
 
 function index(n: number) {
   return Number.isSafeInteger(n) && n >= 0;
 }
 
-export function enrolled(a: Admission, writer: string) {
+export function enrolled(a: Admission, writer: string, session = a.scope.session) {
   const { enrollment, producer, origin, use, scope, agent, run } = a;
   if (!enrollment) return;
   const { request, record, basis, submission, checkpoint } = enrollment;
@@ -28,7 +28,7 @@ export function enrolled(a: Admission, writer: string) {
     && (origin.conversation === undefined || /^[1-9][0-9]*$/.test(origin.conversation))
     && (use.target.kind === "talk" ? origin.talk === scope.session && record.role === "lead"
       : !!origin.conversation && !origin.talk && checkpoint === a.checkpoint)
-    && record.session === scope.session && nonblank(record.role)
+    && record.session === session && nonblank(record.role)
     && record.parts.length <= a.limits.scan && record.withdrawn.length <= a.limits.scan
     && record.withdrawn.every(nonblank) && (record.proofs?.length ?? 0) <= a.limits.scan, "forbidden");
   const ids = new Set<string>();
@@ -76,9 +76,57 @@ function matches(a: Admission, { call, plan }: ApprovalPlan, original: ToolAdmis
     });
 }
 
+// A kept task parks and resumes on Pi's keyed continuation. It has no
+// destination effects. Only this exact, independently approved call can do so.
+function taskPlan(a: Admission, { call, task, plan }: ApprovalPlan) {
+  const { args } = call;
+  if (!task || call.name !== "task" || call.from !== "rph" || call.tier !== "read" || call.parent !== undefined ||
+    call.requiredRight !== "start" || call.right !== "yes" || call.gateArgs !== undefined || call.switchable ||
+    call.actions || call.permission || call.permissions || !a.registry.actions.includes("start") || plan.units.length ||
+    !nonblank(task.call) || !nonblank(call.invocation) ||
+    !args || typeof args !== "object" || Array.isArray(args) || Object.hasOwn(args, "into") ||
+    !Array.isArray(args.pieces) || !args.pieces.length ||
+    args.pieces.length > Math.min(a.limits.pieces, a.limits.scan) ||
+    !args.pieces.every(piece => piece && typeof piece === "object" && !Array.isArray(piece) &&
+      piece.keep === true && !piece.fork && !Object.hasOwn(piece, "into"))) return;
+  return args.pieces;
+}
+
+// A take-up, delivery report or settlement for a member session needs the
+// original sponsor on this opening. Do not elect a parent by actor or run.
+export function sponsorOf(operations: ReadonlySet<Operation>, facts: Admission) {
+  const proof = facts.assignment;
+  if (!proof?.member) return;
+  const { member, sponsor, original, writer } = proof;
+  requireEvidence(sponsor && operations.size <= facts.limits.scan, "forbidden");
+  let parent: Operation | undefined;
+  for (const candidate of operations) {
+    const { enrollment, producer, agent, root } = candidate.facts;
+    if (!enrollment || !same(producer, sponsor)) continue;
+    requireEvidence(!parent && root === facts.root && sameScope(candidate.scope, member.supervisor) &&
+      same(enrollment.origin, original) && enrollment.request.writer === writer &&
+      agent?.id === member.agent?.parent && candidate.current(), "forbidden");
+    parent = candidate;
+  }
+  requireEvidence(parent, "forbidden");
+  let child: Operation | undefined;
+  for (const candidate of parent.children.values()) {
+    const { enrollment, agent, scope } = candidate.facts;
+    if (!same(agent, member.agent)) continue;
+    requireEvidence(!child && enrollment && enrollment.record.session === member.scope.session &&
+      enrollment.origin.conversation === String(member.conversation) && !same(scope.grant, member.scope.grant), "forbidden");
+    child = candidate;
+  }
+  // A resumed job may recover its original dispatch at runner construction.
+  // A Talk admission is single-use and must still hold the first capture.
+  requireEvidence(child || parent.facts.agent?.job && proof.locator.action === "admit", "forbidden");
+  return { parent, child };
+}
+
 export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
-  connection: () => ContractFences | undefined): ProducerPort {
+  connection: () => ContractFences | undefined) {
   const plans = new WeakMap<Operation, Map<string, ApprovalPlan>>();
+  const dispatched = new WeakMap<Operation, Map<string, ToolAdmission>>();
   function source() {
     const op = local.getStore();
     if (op?.facts.enrollment && op.facts.use.kind === "evidence" && op.facts.use.action === "record" && op.current()) return op;
@@ -118,12 +166,104 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     } finally { child.close(); }
   }
 
-  return {
+  const child: ChildCapture = (launch, physical, capture, phase) => {
+    const active = local.getStore();
+    requireEvidence(active && active.current(), "forbidden");
+    const placed = active.facts.assignment;
+    const parent = placed ? active.sponsor?.parent : source();
+    if (placed) {
+      const { member, locator } = placed;
+      requireEvidence(capture && phase && member && locator.action === "admit" && locator.input &&
+        member.conversation === launch.conversation && member.parent === launch.parent &&
+        member.scope.session === launch.session && same(member.agent, launch.agent), "forbidden");
+    }
+    const peer = connection();
+    requireEvidence(parent && peer && physical() && parent.retained(), "forbidden");
+    const { facts, held } = parent;
+    const { scope, agent, enrollment, root, store, limits, registry, run } = facts;
+    const { user, chat, session, turn } = scope;
+    const { slot, conversation } = launch;
+    requireEvidence(enrollment && agent && run && same(launch.scope, { user, chat, session, turn }) &&
+      Object.hasOwn(launch.scope, "chat") && launch.run === run && launch.agent.parent === agent.id &&
+      launch.agent.id !== agent.id && launch.agent.job === agent.job && launch.role === "task" &&
+      launch.kept && !launch.fork && nonblank(launch.session) && launch.session !== session &&
+      index(slot) && slot < limits.pieces && [launch.parent, launch.task, conversation].every(n => index(n) && n > 0) &&
+      conversation !== launch.parent &&
+      (!enrollment.origin.conversation || enrollment.origin.conversation === String(launch.parent)), "forbidden");
+    const invocation = digest([scope, launch.parent, launch.task]);
+    const key = digest([invocation, slot]);
+    const issuer = held.child?.(app.db, invocation, slot, { parent: launch.parent, task: launch.task, conversation });
+    const proof = structuredClone(issuer?.current(app.db));
+    requireEvidence(issuer && proof && same(proof.launch, launch) && same(proof.parent, enrollment), "forbidden");
+    parent.evidence.bounded(proof);
+    const { approval, enrollment: own } = proof;
+    const { call, task } = approval;
+    const piece = taskPlan(facts, approval)?.[slot];
+    const prior = plans.get(parent)?.get(call.op);
+    const dispatch = dispatched.get(parent)?.get(call.op);
+    requireEvidence(task && task.call === launch.call && call.invocation === invocation && nonblank(call.op) &&
+      piece && typeof piece === "object" && !Array.isArray(piece) && piece.keep === true && !piece.fork &&
+      (piece.agent === undefined ? agent.definition : piece.agent) === launch.agent.definition &&
+      (prior ? same(prior, approval) && dispatch && (!proof.replay || same(proof.replay, dispatch))
+        : agent.job && proof.replay && matches(facts, approval, proof.replay)), "forbidden");
+    const { request, origin, checkpoint, basis, submission, record } = own;
+    const actor = launch.agent.id;
+    const grant = request.scope.grant;
+    requireEvidence(sameScope(request.scope, { ...scope, principal: actor, grant }) && !same(grant, scope.grant) &&
+      request.writer === enrollment.request.writer && (!placed || placed.writer === request.writer &&
+        !same(grant, active.scope.grant)) && own.checkpoint !== facts.checkpoint &&
+      request.inputDigest === digest(piece) && record.role === launch.role && origin.conversation === String(conversation) &&
+      origin.attempt === scope.path.attempt && !origin.talk, "forbidden");
+    const producer = { store, checkpoint, submission, attempt: origin.attempt, run };
+    const next: Admission = { scope: request.scope, agent: launch.agent, actor, recipient: actor, root, store, run,
+      producer, origin, checkpoint, enrollment: own, basis, limits, registry, use: { kind: "evidence", action: "record",
+        target: { space: scope.path.space, kind: "task", id: actor, rev: checkpoint, digest: request.inputDigest } } };
+    validate(next, { kind: "producer", user, producer });
+    enrolled(next, request.writer, launch.session);
+    const retained = () => connection() === peer && parent.open && parent.retained() && physical();
+    const check = () => retained() && parent.current() && same(proof, issuer.current(app.db)) &&
+      same(approval, held.approved?.(app.db, structuredClone(call))) &&
+      (!approval.plan.approvals.length || parent.evidence.compare({ ...facts.basis, sources: approval.plan.approvals }).status === "current");
+    requireEvidence(check(), "forbidden");
+    const enter = (owner: Operation, valid: () => boolean) => {
+      const prior = owner.children.get(key);
+      if (prior) {
+        requireEvidence(same(prior.facts, next) && prior.current(), "forbidden");
+        return prior;
+      }
+      requireEvidence(capture && owner.children.size < limits.scan, "forbidden");
+      const childHold: Held = {
+        current: () => valid() ? next : undefined, release() {},
+        visible: (db, s, to, ref) => issuer.visible(db, s, to, ref), external: (db, ref) => issuer.external(db, ref),
+        destination: () => undefined, attest: () => false, observed: () => false,
+        intake() { requireEvidence(false, "forbidden"); },
+      };
+      const op = new Operation(app, clock, next, childHold, peer, valid, retained);
+      owner.children.set(key, op);
+      requireEvidence(op.current(), "forbidden");
+      return op;
+    };
+    // The parent's credential survives a single placement. A reconstructed
+    // runner additionally loses its authority when that placement ends.
+    if (placed && !parent.children.has(key)) requireEvidence(proof.replay, "forbidden");
+    const original = enter(parent, check);
+    const op = phase ? enter(active, () => {
+      phase();
+      return active.open && original.current() && check();
+    }) : original;
+    if (capture) local.run(op, capture);
+    else issuer.saved?.(app.db);
+    requireEvidence(op.current(), "forbidden");
+  };
+
+  const producer: ProducerPort = {
     capture() {
       const parent = source();
       if (!parent) return;
       return async run => {
-        requireEvidence(parent.open && parent.retained() && connection(), "forbidden");
+        const use = parent.facts.use;
+        requireEvidence(parent.open && parent.retained() && connection() &&
+          (use.kind !== "evidence" || use.action !== "record" || use.target.kind !== "task" || parent.current()), "forbidden");
         return local.run(parent, run);
       };
     },
@@ -142,7 +282,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       if (!approved || !same(approved.call, call) || !op.current()) return;
       op.evidence.bounded(approved);
       const { plan } = approved;
-      if (!plan.units.length && (call.tier !== "read" || call.from !== "rph" || call.actions || call.switchable
+      if (approved.task ? !taskPlan(op.facts, approved) : !plan.units.length && (call.tier !== "read" || call.from !== "rph" || call.actions || call.switchable
         || call.permission || call.permissions || call.requiredRight || call.right
         || [call.args, call.gateArgs].some(v => v && typeof v === "object" && Object.hasOwn(v, "into")))) return;
       const refs = [...plan.approvals];
@@ -161,6 +301,13 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
         requireEvidence(active.size < op.facts.limits.scan, "unavailable");
         active.set(call.op, approved);
         plans.set(op, active);
+      }
+      if (original && approved.task) {
+        const receipts = dispatched.get(op) ?? new Map<string, ToolAdmission>();
+        const stored = receipts.get(call.op);
+        if (stored && !same(stored, original)) return;
+        receipts.set(call.op, structuredClone(original));
+        dispatched.set(op, receipts);
       }
       return structuredClone(plan);
     },
@@ -199,4 +346,5 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       return answer;
     },
   };
+  return { producer, child };
 }

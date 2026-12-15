@@ -4,7 +4,7 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import type {
   AssignmentSummary, Basis, BasisCheck, Command, Delivery, EvidencePort, Harness, Receipt, Ref, ResultTarget, Selector,
-  Start, SubmissionTarget, TrustedScope, WatchSpec, WorkAction, WorkEdge, WorkEvent, WorkLimits,
+  Start, SubmissionTarget, TrustedScope, WatchSpec, WorkAction, WorkApi, WorkEdge, WorkEvent, WorkLimits,
   WorkEventSummary, WorkMessage, WorkOrigin, WorkPort, WorkPriority, WorkRef, WorkRow,
 } from "rp-harness/contract";
 import type { WriteQueue } from "../../app/database";
@@ -64,6 +64,8 @@ export interface WorkTarget {
   custody: Ref;
 }
 
+export type StartReceipt = Extract<Awaited<ReturnType<WorkApi["start"]>>, { ok: true }>;
+
 export interface WorkOutcome {
   receipt: Receipt;
   assignment?: string;
@@ -96,6 +98,8 @@ export interface WorkHost {
   writes: WriteQueue;
   lost: AbortSignal;
   harness: Required<Pick<Harness, "work">>;
+  // A sponsored executor has a separate member session on the native seat.
+  executorSession?(): string | undefined;
   // Re-resolve the original authenticated identity, grant, active audience,
   // session incarnation, path epoch, reality and close barrier on each call.
   current(db: Database, action: WorkAction | "record" | "recipient" | "basis"): WorkBinding | null;
@@ -112,6 +116,7 @@ export interface WorkHost {
   permit(db: Database, op: string): WorkPermit | null;
   target(db: Database, assignment: string, piece?: string): WorkTarget | null;
   approved(db: Database, permit: WorkPermit): boolean;
+  started?(result: StartReceipt): void;
   receipt(db: Database, claim: WorkClaim): WorkOutcome | "pending" | "uncertain";
   visible(db: Database, action: WorkAction, item: WorkDisclosure): boolean;
   result(db: Database, assignment: string, piece: string, attempt: string, revision: string): ResultTarget | null;
@@ -163,7 +168,7 @@ export function current(host: WorkHost, binding: WorkBinding, action: Parameters
   const { user, chat, path, generation, grant, principal } = scope;
   requireWork(Object.hasOwn(scope, "chat") && [user, scope.host, principal, session, incarnation, reader, store,
     generation, path.space, path.branch, path.epoch, path.attempt, grant.id, grant.rev, grant.digest].every(nonblank));
-  requireWork(!("session" in scope) || scope.session === session);
+  requireWork(!("session" in scope) || scope.session === session || nonblank(scope.session) && scope.session === host.executorSession?.());
   requireWork(!("turn" in scope) || scope.turn === path.turn);
   const resolved = host.current(db, action);
   requireWork(grant.space === path.space && resolved && Object.hasOwn(resolved.scope, "chat") &&

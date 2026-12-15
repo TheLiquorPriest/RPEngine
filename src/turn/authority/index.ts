@@ -12,7 +12,7 @@ import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
 import { Operation } from "./operation";
 import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
-import { enrolled, producerPort, requestBasis } from "./producer";
+import { enrolled, producerPort, requestBasis, sponsorOf } from "./producer";
 import { validate } from "./proof";
 import { discover, observer, unsettled } from "./recovery";
 import type { AuthoritySource, Catalog, LaneAuthority, Lookup, Press, ReadTarget, Recovery, SeatOwner } from "./types";
@@ -72,8 +72,9 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     return actual && sameScope(actual.scope, selection.scope) && same(actual, selection) && address(resolver, selection);
   }
 
+  const { producer, child } = producerPort(app, clock, local, () => peer);
   const port = {
-    producer: producerPort(app, clock, local, () => peer),
+    producer,
     async acquire() {
       const op = local.getStore();
       if (op?.current()) return op.lease(cursorKey);
@@ -185,17 +186,18 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const aggregate = facts.catalog && writer(facts.catalog);
         requireEvidence(owner && (!facts.catalog || aggregate), "unavailable");
         enrolled(facts, owner);
+        const sponsor = sponsorOf(active, facts);
         const stamp = digest(facts);
         const original = recovery ? undefined : chatStamp(store, facts.scope);
         const check = () => {
-          if (!allowed()) return false;
+          if (!allowed() || sponsor && !(sponsor.child ?? sponsor.parent).current()) return false;
           const now = held.current(app.db);
           if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)
             || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
             if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
-              || account.host !== env.id || account.user !== now.scope.user || account.principal !== now.scope.principal
+              || account.host !== env.id || account.user !== now.scope.user || account.principal !== (now.assignment?.member?.supervisor.principal ?? now.scope.principal)
               || account.generation !== now.scope.generation) return false;
             if (page?.target.kind === "talks" && !catalog(resolver, { scope: now.scope, store: now.store, root: now.root })) return false;
           }
@@ -211,7 +213,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           && same(installation, resolver.inventory(locator.user).scope);
         const deliver = () => !draining && allowed() && retained()
           && chatStamp(store, facts.scope) === original && held.delivery?.(app.db) === true;
-        op = new Operation(app, clock, facts, held, handle, check, retained, candidate, deliver);
+        op = new Operation(app, clock, facts, held, handle, check, retained, candidate, deliver, sponsor);
         requireEvidence(op.current(), "forbidden");
         active.add(op);
         const result = await local.run(op, call, op);
@@ -233,7 +235,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   env.work = source.work(() => {
     const op = local.getStore();
     if (!op?.facts.producer || op.facts.use.kind === "recover" || !op.current()) return;
-    return { facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
+    return { child, facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
   });
   const lane: LaneAuthority = {
     current() {

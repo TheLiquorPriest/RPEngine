@@ -10,7 +10,7 @@ type Request = { start: Start } | { press: WorkPress; assignment: string };
 
 function invoke(api: WorkApi, scope: TrustedScope, permit: WorkPermit) {
   const { order, observed: at, op } = permit;
-  if (order.action === "start") return { command: order.start, args: null, send: () => api.start(scope, order.start) };
+  if (order.action === "start") return { start: true as const, command: order.start, args: null, send: () => api.start(scope, order.start) };
   requireWork(at);
   const { assignment, revision: expectedRev, piece, generation, attempt, submission } = at;
   const command: Command = { op, assignment, expectedRev, generation, piece };
@@ -201,8 +201,12 @@ export class WorkCommands {
       throw e;
     }
     try {
+      if (!call.start) return this.decision(p, await call.send());
       const result = await call.send();
-      return this.decision(p, result);
+      const decision = this.decision(p, result);
+      if (result.ok && decision.state === "committed")
+        host.started?.(structuredClone(result));
+      return decision;
     } catch (e) {
       if (e instanceof WorkError) throw e;
       // Never retry a send after losing the reply. Consult its independent memo.

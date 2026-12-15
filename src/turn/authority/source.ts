@@ -264,6 +264,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           const now = current();
           if (now && (!initial || initial === digest(now))) return now;
         },
+        child: (db, invocation, slot, ids) => runner?.child?.(db, invocation, slot, ids),
         approved: (db, call) => runner?.approved?.(db, call),
         unit: (db, op, index) => runner?.unit?.(db, op, index),
         delivery: db => !!request && !!runner?.delivery?.(db) && authenticated(app, auth)

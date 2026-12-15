@@ -8,7 +8,7 @@ import type {
 } from "rp-harness/contract";
 import type { App, CallAuth } from "../../app";
 import type { WorkAddress } from "../../shared/api/work";
-import type { Admission, AuthoritySource, LaneAuthority, Producer, SeatOwner, TaskKey, Writer } from "../authority";
+import type { Admission, AuthoritySource, ChildCapture, LaneAuthority, Producer, SeatOwner, TaskKey, Writer } from "../authority";
 import { authenticated, sameScope } from "../authority/owner";
 import { observer } from "../authority/recovery";
 import type { EffectService } from "../effects";
@@ -20,11 +20,11 @@ import { workRoutes, type WorkPageRequest } from "../work-routes";
 import { source as eventSource } from "./intake";
 import { assignments, physical } from "./assignments";
 import {
-  current, digest as linkDigest, fits, requireWork, workKey, type WorkBinding, type WorkHost, type WorkInvocation, type WorkOutcome,
+  current, digest as linkDigest, fits, requireWork, workKey, type StartReceipt, type WorkBinding, type WorkHost, type WorkInvocation, type WorkOutcome,
   type WorkPermit, type WorkTarget,
 } from "./authority";
 
-type Operation = { facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean };
+type Operation = { child: ChildCapture; facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean };
 export type WorkCurrent = () => Operation | undefined;
 type Queue = { writer: string; generation: string; task: TaskKey };
 type Page = { auth: CallAuth; address: WorkAddress; request: WorkPageRequest; signal: AbortSignal;
@@ -74,6 +74,9 @@ export interface WorkMount extends Pick<AuthoritySource, "inventory"> {
   target(producer: Producer, assignment: string, piece?: string): { target: WorkTarget; queue: Queue } | undefined;
   result(producer: Producer, assignment: string, piece: string, attempt: string, revision: string): ResultTarget | undefined;
   disclosure(producer: Producer, action: WorkAction, itemDigest: string): Ref | undefined;
+  // Notify the original issuer of the bounded, authorized first page. It
+  // must independently hold every target and generation before take-up.
+  started?(producer: Producer, receipt: StartReceipt): void;
   memo(producer: Producer, op: string): "pending" | {
     producer: Producer; permitDigest: string; assignment: string; outcome: WorkOutcome; proof: Ref;
   } | undefined;
@@ -114,7 +117,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   requireWork(original.actor === actor && same(original.agent, facts.agent) && original.root === root &&
     same(original.producer, producer) && same(original.use, use) && same(binding.origin, origin) &&
     same(original.assignment, assignment) && nonblank(original.caller.node) &&
-    binding.session === scope.session && binding.reader === recipient && binding.store === store &&
+    binding.session === (assignment?.member?.supervisor.session ?? scope.session) && binding.reader === recipient && binding.store === store &&
     sameScope(binding.scope, scope) && (facts.incarnation === undefined || binding.incarnation === facts.incarnation) &&
     (!facts.agent?.job || seat.kind === "job" && seat.job === facts.agent.job));
   if (!("root" in origin)) {
@@ -214,8 +217,20 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     db: app.db, writes: app.writes, cursorKey: key, lost: signal,
     get harness() { return source.harness(); },
     settings: source.limits.bind(source),
+    executorSession: () => assignment?.member?.scope.session,
     current(db, action) {
       if (db !== app.db || !owned(queue)) return null;
+      const executor = assignment?.member;
+      if (executor) {
+        const item = source.enrollment(producer, actor);
+        const member = source.member(producer, actor);
+        if (!item || !member || !fits([item, member], limits.inputBytes) || !same(executor, item) ||
+          !sameScope(scope, item.scope) || item.node !== original.caller.node ||
+          !Number.isSafeInteger(item.expires) || item.expires <= evidence.host.now() ||
+          member.recipient !== actor || member.generation !== scope.generation ||
+          !same(member.agent, facts.agent) || !same(member.grant, scope.grant) ||
+          !verified(item.custody) || !verified(item.supervisor.grant)) return null;
+      }
       if (use.kind === "evidence" && !publication?.delivery) return action === "record" ? binding : null;
       if (facts.agent?.parent || phase?.input) {
         const work = facts.origin;
@@ -302,6 +317,13 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
       }
       if (p.authority.kind === "owner") return !!page && authenticated(app, page.auth);
       return !page && !!facts.agent && actor === facts.agent.id;
+    },
+    started(result) {
+      requireWork(permit && permit.order.action === "start" && permit.op === result.receipt.op &&
+        result.pieces.sourceStore === store && result.pieces.items.length <= Math.min(limits.rows, limits.scan) &&
+        result.pieces.items.every(piece => piece.assignment === result.assignment &&
+          (!piece.current || piece.current.piece === piece.id)) && owned(queue));
+      source.started?.(structuredClone(producer), result);
     },
     receipt(_, claim) {
       requireWork(permit && claim.op === permit.op && owned(queue));
@@ -397,7 +419,7 @@ export function mountWork(app: App, source: WorkMount): MountedWork {
       requireWork(!acquire, "conflict");
       acquire = get;
       return {
-        assignments: assignments(app, source, open, run => pages.exit(run)),
+        assignments: assignments(app, source, get, open, run => pages.exit(run)),
         async authorize(scope, edge, action, requested) {
           try { return await bridge().port.authorize(scope, edge, action, requested); }
           catch { return { allowed: false, reason: "forbidden" }; }
