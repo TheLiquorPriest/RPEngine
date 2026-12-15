@@ -647,15 +647,22 @@ async function mergeRestriction(call: Call, asked: readonly Asked[]): Promise<Un
   if (call.tool !== "world_apply" || !isItemReviewer(call) || typeof call.trial === "string") return refuse(first);
   if (!narrow && call.right !== "yes") return refuse(first);
   if (call.scope.turn === undefined || call.deps.store.id !== call.scope.user) return refuse(first);
-  if ((await call.deps.files.read("tools", "world_apply")) === undefined) return refuse(first);
   if (narrow) {
     const other = asked.find((a) => a.def.name !== "merge" || a.args.near !== undefined || (a.args.lane !== undefined && a.args.lane !== "engine"));
     if (other) return refuse(other);
-    if (call.trial !== true) {
-      const unreviewed = asked.find((a) => typeof a.args.expected !== "string" || a.args.expected === "");
-      if (unreviewed) return refuse(unreviewed, "stale");
-    }
   }
+  const gate = call.permissions?.engine;
+  const confirmed = gate?.setting === "confirm" && gate.answer?.go === true;
+  const needsProof = call.trial !== true && (narrow || confirmed);
+  for (const a of asked) {
+    if (a.def.name !== "merge") continue;
+    const { keep, drop, expected } = a.args;
+    // Only a complete hashJson fingerprint can match. Staging still verifies its value against the records.
+    if ((needsProof || expected !== undefined) && (typeof expected !== "string" || !/^[0-9a-f]{32}$/.test(expected))) return refuse(a, "stale");
+    if (typeof keep !== "string" || typeof drop !== "string" || !keep.trim() || !drop.trim()) return refuse(a, "missing_entity");
+    if (keep === drop) return refuse(a, confirmed ? "stale" : "self");
+  }
+  if ((await call.deps.files.read("tools", "world_apply")) === undefined) return refuse(first);
   if ((await call.deps.files.read("tools", "item_merge")) === undefined) return refuse(first);
 }
 

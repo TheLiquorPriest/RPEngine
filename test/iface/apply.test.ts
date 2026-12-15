@@ -333,16 +333,23 @@ describe("reviewed item merges", () => {
       expect((await t.tools.get(name)!.run({ ...merge, right: "yes", reality: "unknown" }, ctx)).error).toBe(true);
     }
     const near = { op: "spawn", name: "Knife", near: true };
-    const reviewed = { ...merge, expected: "unverified" };
+    const reviewed = { ...merge, expected: "0".repeat(32) };
     const invalid: JsonObject[] = [
       { operations: [place] }, { operations: [place], trial: true }, { operations: [near] },
       { operations: [reviewed, place] }, { operations: [near, reviewed] }, { operations: [{ ...reviewed, near: true }] },
       { operations: [reviewed], trial: "named" }, { operations: [merge] },
+      { operations: [{ ...reviewed, drop: reviewed.keep }] }, { operations: [{ ...reviewed, keep: 4 }] },
+      { operations: [reviewed, { ...reviewed, drop: "  " }] }, { operations: [{ ...reviewed, expected: "truncated" }] },
+      { operations: [{ ...reviewed, expected: "    " }] }, { operations: [{ ...merge, keep: [] }], trial: true },
       { operations: [place], reality: "unknown" }, { operations: [reviewed, place], reality: "unknown" },
     ];
     for (const args of invalid) {
       expect(await tool.lanes!(args, ctx)).toEqual([]);
       expect((await tool.run(args, ctx)).error).toBe(true);
+    }
+    const author = { ...context(t), permissions: confirmed };
+    for (const op of [merge, { ...reviewed, keep: reviewed.drop }, { ...reviewed, expected: "bad" }]) {
+      expect((await tool.run({ operations: [place, op] }, author)).error).toBe(true);
     }
     const args = { operations: [reviewed] };
     for (const agent of [{ id: "other", definition: "clerk", key: "clerk" }, { ...ctx.agent, plays: "wren" }, { id: "helper", definition: "keeper", parent: "keeper" }]) {
