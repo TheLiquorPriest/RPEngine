@@ -110,7 +110,10 @@ async function healthy(d: Driver, data: string, t: Boot, config: AppConfig, roll
         requireFact(proc.pid === s.pid && proc.invocation === s.invocation && get("ActiveState") === "active" && get("SubState") === "running" && performance.now() < end);
         return { ...proc, boot: s.ready!.boot };
       }
-      last = s;
+      // A sample can straddle a tick (old socket reply, new disk pulse).
+      // Keep the original pair until both channels have advanced.
+      if (!last || last.pid !== s.pid || last.invocation !== s.invocation || last.ready!.boot !== s.ready!.boot ||
+          s.ready!.sequence < last.ready!.sequence || s.pulse!.sequence < last.pulse!.sequence) last = s;
     } else last = undefined;
     await Bun.sleep(Math.max(0, Math.min(askEveryMs, end - performance.now())));
   }
@@ -354,7 +357,7 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
     async commit(check, beforePublish) {
       requireFact(started && !done);
       const next = started;
-      await i.verifySettings?.(next, true);
+      await i.verifySettings?.(next);
       try {
         await commitReturn(data, t, async () => {
           await check();

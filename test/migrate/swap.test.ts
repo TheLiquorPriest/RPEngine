@@ -12,7 +12,7 @@
 import { Database } from "bun:sqlite";
 import type { Server } from "bun";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type App, lineLog, openApp, rawRoute } from "../../src/app";
@@ -29,6 +29,7 @@ import type { Driver } from "../../src/app/recovery/unit-install";
 import { approvedRuntime, consentFile, initializeInstallation, repository, type Consent } from "../../src/app/recovery/enrollment";
 import { initializeJournal } from "../../src/app/recovery/enrollment-journal";
 import * as unit from "../../src/app/recovery/unit";
+import * as cutovers from "../../src/migrate/cutover";
 import { CapturingFold } from "../../src/migrate/capture";
 import { failureFile, failuresFolder, readFailure, unreadFile } from "../../src/migrate/failures";
 import { sha256 } from "../../src/migrate/files";
@@ -242,8 +243,10 @@ describe("the swap, and going back", () => {
             if (fault.beforeEffect) return result(1);
             await rm(flags.todayOn);
             disabled = true;
+            if (fault.lateConfig) independentConfig();
             if (fault.afterEffect) throw Error("Lost disable reply");
             if (fault.lostEnable) process.emit("SIGTERM", "SIGTERM");
+            if (fault.equalCap) await writeFile(dataPaths(data).globalConfig, "commandLine:\n  waitMs: 200\n  startMs: 2000\nservice:\n  heartbeatSeconds: 1\n  memory: infinity\n");
             if (fault.settings) await writeFile(dataPaths(data).globalConfig, "service:\n  memory: 768M\n");
             break;
           case "enable " + priorUnit:
@@ -757,7 +760,7 @@ describe("the swap, and going back", () => {
     } finally { db.close(); }
   };
 
-  for (const failure of ["beforeEffect", "afterEffect", "hangup", "settings", "durable", "replaced", "lostEnable"] as const) {
+  for (const failure of ["equalCap", "beforeEffect", "afterEffect", "hangup", "settings", "durable", "replaced", "lostEnable"] as const) {
     test("the final switch retains ownership and restores both services on " + failure, async () => {
       await rm(log, { force: true });
       const paths = dataPaths(data);
@@ -783,7 +786,7 @@ describe("the swap, and going back", () => {
       });
       try {
         const selection = ["--database", join(fixture.root, "selected.db")];
-        if (failure === "durable") selection.push("--memory", "infinity");
+        if (failure === "durable" || failure === "equalCap") selection.push("--memory", "infinity");
         const { code, out } = await up(fault, selection);
         expect(code).toBe(1);
         expect(observed).toContain(disable);
@@ -792,6 +795,7 @@ describe("the swap, and going back", () => {
         expect(failedWrite).toBe(failure === "durable");
         if (failure === "durable") expect((await loadConfig(paths, {})).service.memory).toBe("1G");
         if (failure === "lostEnable") expect(out).toContain("it was told to stop (SIGTERM)");
+        if (failure === "equalCap") expect((await loadConfig(paths, {})).service.memory).toBe("infinity");
         if (failure === "settings") expect(await readFile(paths.globalConfig, "utf8")).toBe("service:\n  memory: 768M\n");
         if (failure === "lostEnable" || failure === "replaced") {
           expect(out).toContain("Rollback is incomplete");
@@ -825,18 +829,91 @@ describe("the swap, and going back", () => {
         expect((await readdir(join(data, ".service"))).filter(n => n.startsWith("cutover-"))).toEqual([]);
       } finally {
         write.mockRestore();
-        if (failure === "settings" || failure === "durable") await writeFile(paths.globalConfig, settings);
+        if (failure === "settings" || failure === "equalCap" || failure === "durable") await writeFile(paths.globalConfig, settings);
         lumiverse.changes.length = 0;
       }
     });
   }
 
+  function independentConfig() {
+    const file = dataPaths(data).config;
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    raw.lumiverse.models.push("independent");
+    writeFileSync(file, JSON.stringify(raw));
+  }
+
+  for (const point of ["publication", "disable", "identical", "rows", "equalRows"] as const) {
+    test("an independent edit at " + point + " is never adopted by rollback", async () => {
+      const paths = dataPaths(data);
+      const before = await localState();
+      const verify = cutovers.written;
+      const check = spyOn(cutovers, "written").mockImplementation((...args) => {
+        if (point === "publication") independentConfig();
+        if (point === "identical") writeFileSync(paths.config, readFileSync(paths.config));
+        if (point === "rows" || point === "equalRows") {
+          const db = new Database(paths.database);
+          try { db.run("UPDATE provider_key SET last4=? WHERE user=? AND taken=1", [point === "rows" ? "edit" : "", USER]); }
+          finally { db.close(); }
+        }
+        verify(...args);
+      });
+      try {
+        const result = await up(point === "disable" ? { lateConfig: "1", afterEffect: "1" } : {});
+        expect(result.out).toContain("Rollback is incomplete");
+        expect(transition(data)?.cutover?.snapshot).toBeDefined();
+        if (point === "rows" || point === "equalRows") {
+          const db = new Database(paths.database);
+          try {
+            expect(db.query("SELECT last4 FROM provider_key WHERE user=? AND taken=1").get(USER)).toEqual({ last4: point === "rows" ? "edit" : "" });
+            // Resolve the conflict by restoring the original rows explicitly.
+            const saved = transition(data)!.cutover!.snapshot!;
+            const before = JSON.parse(readFileSync(join(data, ".service", "cutover-" + saved.id), "utf8"));
+            db.run("DELETE FROM provider_key WHERE user=?", [USER]);
+            for (const k of before.rows.keys) db.run("INSERT INTO provider_key(rowid,user,hash,last4,made,taken,models) VALUES (?,?,?,?,?,?,?)",
+              [k.rowid, USER, k.hash, k.last4, k.made, k.taken, k.models]);
+            db.run("DELETE FROM migration_swap WHERE user=? AND at=?", [USER, saved.at]);
+          } finally { db.close(); }
+        } else {
+          if (point !== "identical") expect((await rpeConfig()).lumiverse).toMatchObject({ models: ["rpe", TODAYS_MODEL, "independent"] });
+          await writeFile(paths.config, before.config);
+        }
+        expect((await up()).out).toContain("Reconciled the interrupted switch");
+        expect(await localState()).toEqual(before);
+        expect(transition(data)).toBeNull();
+      } finally {
+        check.mockRestore();
+        lumiverse.changes.length = 0;
+      }
+    });
+  }
+
+  for (const withdraw of [false, true]) test("interrupted login stays in the secrets file and respects withdrawal " + withdraw, async () => {
+    const paths = dataPaths(data);
+    const store = new SecretsFile(paths.secrets);
+    const previous = { token: "invented-previous", user: USER, username: USERNAME, savedAt: 1 };
+    await store.write("lumiverse", previous);
+    const result = await up({ lostEnable: "1" });
+    expect(result.out).toContain("Rollback is incomplete");
+    const key = "cutover-" + transition(data)!.cutover!.snapshot!.id;
+    const copy = await readFile(join(data, ".service", key), "utf8");
+    expect([copy, await readFile(journal(data), "utf8"), result.out].some(text => text.includes(previous.token))).toBe(false);
+    expect(JSON.stringify(await store.read(key)) === JSON.stringify(previous)).toBe(true);
+    if (withdraw) await store.write("lumiverse", null);
+    expect((await up()).out).toContain("Reconciled the interrupted switch");
+    expect((await store.read(key)) === null).toBe(true);
+    expect(JSON.stringify(await store.read("lumiverse")) === JSON.stringify(withdraw ? null : previous)).toBe(true);
+    expect(existsSync(join(data, ".service", key))).toBe(false);
+    lumiverse.changes.length = 0;
+  });
+
   test("once today's build is idle, `rpe up` stops today's service, migrates, has RPE take today's loopback and start in its place, and only then switches today's off", async () => {
     await rm(log, { force: true });
     answers = [{ turns: 1, requests: 0 }, { turns: 0, requests: 1 }, { turns: 0, requests: 0 }];
     const before = await todays();
+    await new SecretsFile(dataPaths(data).secrets).write("lumiverse", { token: "invented-previous", user: USER, username: USERNAME, savedAt: 1 });
     const { code, out } = await up();
     expect(code).toBe(0);
+    expect((await readFile(dataPaths(data).secrets, "utf8")).includes("invented-previous")).toBe(false);
     // Stopped only after it said it was idle; switched off only after RPE answered in its place.
     expect(await asked()).toEqual(["health busy", "health busy", "health idle", "systemctl --user stop lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user start ${UNIT}`, "systemctl --user disable lumiah-home.service"]);
     expect(out).toContain("Migration real run");
@@ -1040,7 +1117,8 @@ describe("the swap, and going back", () => {
       return saved;
     });
     try {
-      const failed = await up();
+      const failed = await up({}, ["--memory", "infinity"]);
+      expect((await loadConfig(dataPaths(data), {})).service.memory).toBe("infinity");
       expect(failed.code).toBe(1);
       expect(failed.out).not.toContain("Started " + UNIT);
       expect(transition(data)?.phase).toBe("confirmed");
@@ -1048,12 +1126,17 @@ describe("the swap, and going back", () => {
       expect(existsSync(flags.todayOn) || existsSync(flags.today)).toBe(false);
     } finally { write.mockRestore(); }
     const committed = await localState();
+    const global = dataPaths(data).globalConfig;
+    const edited = (await readFile(global, "utf8")).replace("memory: infinity", "memory: 1G");
+    await writeFile(global, edited);
     await rm(log, { force: true });
     const retry = await up();
     expect(retry.out).toContain("Reconciled the interrupted switch");
     expect(await asked()).toEqual([]);
     expect(transition(data)).toBeNull();
     expect(await localState()).toEqual(committed);
+    expect(await readFile(global, "utf8")).toBe(edited);
+    expect((await loadConfig(dataPaths(data), {})).service.memory).toBe("1G");
     expect(existsSync(flags.rpe) && enabled).toBe(true);
     expect(lumiverse.changes).toEqual([]);
   });

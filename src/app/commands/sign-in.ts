@@ -71,7 +71,11 @@ export async function provisionalSignIn(url: string, username: string, more: Rec
     taken.signIn = next;
   });
   const signedIn = await session.signIn(username, password);
-  return { session, user: signedIn.user, async save() {
+  return { session, user: signedIn.user, pending() {
+    guard(signedIn.user);
+    if (taken.signIn?.user !== signedIn.user) throw new Error("The sign-in ended before the switch.");
+    return { ...taken.signIn };
+  }, async save() {
     guard(signedIn.user);
     await withWriter(ctx, (ops) => ops.saveLumiverse({ ...(taken.signIn === undefined ? {} : { signIn: taken.signIn }), set: { url, user: signedIn.user, ...more } }));
     io.out(`Signed in to Lumiverse at ${url} as ${signedIn.username}. This RPE belongs to that Lumiverse user (${signedIn.user}).`);

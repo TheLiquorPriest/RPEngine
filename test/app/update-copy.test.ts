@@ -533,9 +533,9 @@ describe("RPE's own copy takes a new build", () => {
     await writeFile(paths.globalConfig, prior);
     await expect(exclusive(data, "update", () => install({
       ...request, memory: { before: "768M", next: "infinity" },
-      async verifySettings(_config, commit) {
-        if (commit) {
-          await writeFile(paths.globalConfig, prior.replace("768M", "infinity"));
+      async verifySettings(_config, _commit, published) {
+        if (published) {
+          expect((await loadConfig(paths, {})).service.memory).toBe("infinity");
           throw new Error("readback failed");
         }
       },
