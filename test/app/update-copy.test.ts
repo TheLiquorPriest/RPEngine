@@ -3,16 +3,28 @@
 // starts, and is swapped in once no turn or job runs, the copy it replaces kept as known-good; a
 // swapped-in build that does not come up is put back by the unit's pre-start step.
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { approvedRuntime, consentFile, initializeInstallation, repository, type Consent } from "../../src/app/recovery/enrollment";
+import { initializeJournal } from "../../src/app/recovery/enrollment-journal";
+import * as manager from "../../src/app/recovery/manager";
+import { serveCommand } from "../../src/app/commands/serve";
+import { monitorFile, monitorUnit } from "../../src/app/recovery/manager";
+import { exclusive, expectReturn, finishReturn, acquire, returning } from "../../src/app/recovery/operation";
+import { journal, transition } from "../../src/app/recovery/unit-transition";
+import { target, pulseFile } from "../../src/app/recovery/runtime";
+import { install, type Driver, reserveStarts, planSwap, repairInstallation, type PlannedSwap } from "../../src/app/recovery/unit-install";
+import { loadConfig, dataPaths } from "../../src/app/config";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { lstat, chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lineLog } from "../../src/app";
-import { appCopyPlaces, copyUpdate, installCopy } from "../../src/app/app-copy";
+import { appCopyPlaces, copyUpdate, copyBuild, installCopy, LEGACY_START } from "../../src/app/app-copy";
 import { sha256, statedHash, STATEMENT_FILE, statementOf, statementText, verifyBuild } from "../../src/app/build-statement";
+import { effective, replaceUnit, managedSwap, micros, verifyRuntime, commandMatches } from "../../src/app/recovery/unit";
+import { unitWord, removeRpeService, rpeUnitText, type Systemctl } from "../../src/app/up";
 import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
 import { type AppFile, Builds, type UpdateSettings } from "../../src/app/update";
-import { bearer, makeBed, makeKey, OWNER } from "./helpers";
+import { bearer, cliIo, makeBed, makeKey, OWNER, writeConfig } from "./helpers";
 
 const SETTINGS: UpdateSettings = { restart: true, versionWaitMs: 1000, lookEveryMs: 1, startTries: 2, startWindowMs: 60_000, checkWaitMs: 1000, keepCopies: 1 };
 
@@ -56,6 +68,788 @@ describe("RPE's own copy takes a new build", () => {
 
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
+  });
+
+  async function managed() {
+    const bun = process.execPath;
+    const p = appCopyPlaces(data);
+    await mkdir(join(root, "systemd", "user"), { recursive: true });
+    const service = { name: "reader", unit: "rpe-reader.service", file: join(root, "systemd", "user", "rpe-reader.service") };
+    const paths = dataPaths(data);
+    await mkdir(paths.files, { recursive: true });
+    await writeFile(paths.globalConfig, "service:\n  memory: infinity\n  managerStopSeconds: 45\n");
+    await writeConfig(paths, { port: 0, lumiverse: { user: OWNER, url: "https://fixture.invalid" } });
+    const config = await loadConfig(paths, {});
+    const source = join(dist, "rpe.js");
+    await build("earlier");
+    await copyBuild(source, p.knownGood);
+    await writeFile(p.fellBack, "earlier record");
+    const hash = await build("new2");
+    const copy = copyUpdate(data, source, async () => null);
+    expect(await copy.fetch(hash)).toEqual({ build: "new2" });
+    const facts = { name: service.name, bun, data, startLimit: { tries: 5, windowMs: 60_000 }, restartWait: 2 };
+    const old = rpeUnitText({ ...facts, memory: "768M" });
+    const text = rpeUnitText({ ...facts, memory: "infinity", timeout: 45 });
+    await writeFile(service.file, old);
+    const invocation = "a".repeat(32);
+    await mkdir(join(data, ".service"));
+    await writeFile(pulseFile(data), JSON.stringify({ invocation, pid: process.pid, boot: "b".repeat(32), target: target(config), sequence: 3, build: "old1" }));
+    const exec = (argv: string) => "{ path=" + bun + " ; argv[]=" + bun + " " + argv + " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }";
+    const fields = {
+      Id: "rpe-reader.service", FragmentPath: service.file, LoadState: "loaded", Type: "simple", UnitFileState: "enabled",
+      Job: "", NeedDaemonReload: "no", DropInPaths: "", Restart: "always", Result: "success", MainPID: String(process.pid),
+      ActiveEnterTimestampMonotonic: "51000", InactiveEnterTimestampMonotonic: "32000",
+      ActiveState: "active", SubState: "running", InvocationID: invocation, MemoryMax: "805306368", MemoryHigh: "643825664",
+      RestartUSec: "2s", TimeoutStopUSec: "30s", StartLimitIntervalUSec: "1min", StartLimitBurst: "6",
+      ExecStartPre: exec(data + "/app/before-start.mjs " + data + " 5"),
+      ExecStart: exec(data + "/app/current/rpe.js serve --data " + data),
+    };
+    const overrides: Record<string, string> = {};
+    const actions: string[] = [];
+    const ctl: Systemctl = async args => {
+      if (args[0] !== "show") actions.push(args.join(" "));
+      const fresh = await readFile(service.file, "utf8") === text;
+      const values = { ...fields, ...(fresh ? { MemoryMax: "infinity", MemoryHigh: "infinity", TimeoutStopUSec: "45s" } : {}), ...overrides };
+      return { code: 0, err: "", out: Object.entries(values).map(([k, v]) => k + "=" + v).join("\n") };
+    };
+    const processOf: Driver["process"] = async get => ({ pid: Number(get("MainPID")), invocation: get("InvocationID") });
+    const swap = (after?: () => Promise<void>, elapsed = 60_001) => managedSwap(ctl, service, text, data, bun, async () => {
+      await copy.swapIn("old1", "new2", 1, hash);
+      await after?.();
+    }, undefined, processOf, elapsed);
+    // Run the installed script unchanged. No real manager or service calls.
+    const preload = join(root, "manager.mjs");
+    await writeFile(preload, [
+      'import fs from "node:fs";',
+      'const fields = ' + JSON.stringify(fields) + ';',
+      'const exe = "/usr/bin/systemctl";',
+      'const real = fs.realpathSync, stat = fs.lstatSync;',
+      'fs.realpathSync = (file, ...args) => file === exe ? file : real(file, ...args);',
+      'fs.lstatSync = (file, ...args) => file === exe ? { uid: 0n, mode: 0o755n, nlink: 1n, isFile: () => true } : stat(file, ...args);',
+      'Bun.spawnSync = argv => {',
+      '  if (argv[0] !== exe || argv[1] !== "--user") throw Error("manager");',
+      '  if (argv[2] === "daemon-reload" && argv.length === 3) return { exitCode: 0, stdout: "" };',
+      '  if (argv[2] !== "show" || argv.at(-1) !== fields.Id) throw Error("action");',
+      '  const changed = fs.readFileSync(fields.FragmentPath, "utf8").includes("MemoryMax=infinity");',
+      '  const values = changed ? { ...fields, MemoryHigh: "infinity", MemoryMax: "infinity", TimeoutStopUSec: "45s" } : fields;',
+      '  return { exitCode: 0, stdout: Object.entries(values).map(([k,v]) => k+"="+v).join("\\n") };',
+      '};',
+    ].join("\n"));
+    const prestart = async (contended = false) => {
+      const run = Bun.spawn([bun, "--preload", preload, p.beforeStart, data, "5"], { stdout: "ignore", stderr: "pipe" });
+      const error = await new Response(run.stderr).text();
+      if (contended) {
+        expect(error).toContain("database is locked");
+        expect(await run.exited).not.toBe(0);
+      } else {
+        expect(error).toBe("");
+        expect(await run.exited).toBe(0);
+      }
+    };
+    return { p, old, text, hash, copy, service, bun, config, fields, overrides, ctl, actions, swap, prestart, source, processOf };
+  }
+
+  test("readback, lossless command values, time units, pending work and refused ambiguity", async () => {
+    const { ctl, service, bun, fields, overrides, old, text, actions, swap } = await managed();
+    const read = () => verifyRuntime(ctl, service, old, data, bun);
+    const good = await read();
+    expect(good("ExecCondition")).toBe("");
+    expect(micros("1d 1h 2min 3.004005s")).toBe(90123004005n);
+    expect(micros("750ms 3us")).toBe(750003n);
+    for (const bad of ["", "infinity", "1.0000001s", "10s 1s", "2ms 1s", "0.3min"]) expect(() => micros(bad)).toThrow();
+    for (const word of ["file name", "a\\b", 'a"b', "a$b", "a%b", "a;b", "a\nb"]) expect(() => unitWord(word)).toThrow();
+    expect(unitWord("/rêve/argv[]=literal")).toBe("/rêve/argv[]=literal");
+    const literal = fields.ExecStart.replaceAll(data, "/rêve/argv[]=literal");
+    commandMatches(literal, [bun, "/rêve/argv[]=literal/app/current/rpe.js", "serve", "--data", "/rêve/argv[]=literal"]);
+    expect(() => commandMatches(literal + " ; argv[]=extra", [bun])).toThrow();
+    expect(() => reserveStarts(good, text, 60_000)).toThrow();
+    await expect(swap(undefined, 1000)).rejects.toThrow("start window");
+    for (const [key, value] of Object.entries({
+      ExecCondition: fields.ExecStart, ExecStart: fields.ExecStart + "\nExecStart=" + fields.ExecStart,
+      ExecStartPre: "[unprintable]", ExecStopPost: fields.ExecStart, ExecReload: fields.ExecStart,
+      DropInPaths: "/extra.conf", RestartUSec: "2s 1ms", StartLimitIntervalUSec: "2min", StartLimitBurst: "7",
+      NeedDaemonReload: "yes", MemoryHigh: "infinity", TimeoutStopUSec: "1d", MemoryMax: "768M",
+    })) {
+      overrides[key] = value;
+      await expect(read()).rejects.toThrow();
+      delete overrides[key];
+    }
+    overrides.Job = "19";
+    await expect(swap()).rejects.toThrow();
+    overrides.Job = "";
+    overrides.Result = "start-limit-hit";
+    await expect(swap()).rejects.toThrow();
+    expect(actions).toEqual([]);
+  });
+
+  test("incompatible next runtime timing refuses the managed replacement before its first change", async () => {
+    const { config, actions, old, service, swap, p } = await managed();
+    const settings = dataPaths(data).globalConfig;
+    await writeFile(settings, (await readFile(settings, "utf8")) + "commandLine:\n  startMs: " + config.service.heartbeatMs + "\n");
+    await expect(swap()).rejects.toThrow("commandLine.startMs");
+    expect(actions).toEqual([]);
+    expect(await readFile(service.file, "utf8")).toBe(old);
+    expect(await current()).toContain("old1");
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+    expect(transition(data)).toBeNull();
+  });
+
+  test("a failed effective reload restores the previous unit, source, current, earlier fallback and marker", async () => {
+    const { service, old, actions, p, swap, overrides } = await managed();
+    await expect(swap(async () => {
+      overrides.MemoryMax = "805306368";
+    })).rejects.toThrow();
+    expect(actions).toEqual(["daemon-reload", "daemon-reload"]);
+    expect(await readFile(service.file, "utf8")).toBe(old);
+    expect(await current()).toContain("old1");
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+    expect(await readFile(p.fellBack, "utf8")).toBe("earlier record");
+    expect(transition(data)).toBeNull();
+  });
+
+  test("a replacement fragment between validation and publication is never overwritten", async () => {
+    const { service, p, swap, actions } = await managed();
+    await expect(swap(async () => { await writeFile(service.file, "user unit"); })).rejects.toThrow();
+    expect(await readFile(service.file, "utf8")).toBe("user unit");
+    expect(await current()).toContain("old1");
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+    expect(actions).toEqual([]);
+  });
+
+  test("the autonomous pre-start cannot spend a start while another owner still holds the transaction", async () => {
+    const { p, swap, prestart } = await managed();
+    await exclusive(data, "update", async () => {
+      await swap();
+      await prestart(true);
+      expect(await Bun.file(p.swapped).json()).toMatchObject({ starts: 0 });
+    });
+    await prestart();
+    expect(await Bun.file(p.swapped).json()).toMatchObject({ starts: 1 });
+  });
+
+  test("the actual pre-start restores both generations, prior limits and timeout after the last failed boot", async () => {
+    const { service, old, text, p, swap, prestart } = await managed();
+    await exclusive(data, "update", () => swap());
+    for (let attempt = 1; attempt <= 5; ++attempt) {
+      await prestart();
+      expect(await current()).toContain("new2");
+      expect(await readFile(service.file, "utf8")).toBe(text);
+      expect(await Bun.file(p.swapped).json()).toMatchObject({ starts: attempt });
+    }
+    await prestart();
+    expect(await current()).toContain("old1");
+    expect(await readFile(service.file, "utf8")).toBe(old);
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+    expect(await Bun.file(p.fellBack).json()).toMatchObject({ from: "new2", to: "old1", starts: 5 });
+    expect(transition(data)).toBeNull();
+  });
+
+  test("pre-start quarantines a damaged candidate without using the last start or deleting the earlier fallback", async () => {
+    const { p, service, old, swap, prestart } = await managed();
+    await swap();
+    await writeFile(join(p.current, "rpe.js"), "// damaged");
+    await prestart();
+    expect(await current()).toContain("old1");
+    expect(await readFile(service.file, "utf8")).toBe(old);
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+    expect(await readFile(join(p.next, "rpe.js"), "utf8")).toContain("damaged");
+    expect(transition(data)).toBeNull();
+  });
+
+  test("the actual pre-start repairs a death between the two directory renames, without claiming a failed boot", async () => {
+    const { p, service, old, swap, prestart } = await managed();
+    await swap();
+    const t = transition(data)!;
+    await rename(p.current, p.next);
+    await rm(p.swapped);
+    await writeFile(journal(data), JSON.stringify({ ...t, phase: "prepared" }));
+    await prestart();
+    expect(await current()).toContain("old1");
+    expect(await readFile(service.file, "utf8")).toBe(old);
+    expect(await readFile(p.fellBack, "utf8")).toBe("earlier record");
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+    expect(transition(data)).toBeNull();
+  });
+
+  test("cold monitor creation checks the disabled unit before enabling, with separate limits and no runtime hook", async () => {
+    const config = await loadConfig(dataPaths(data), {});
+    const bun = process.execPath;
+    const name = "monitor-" + sha256(data).slice(0, 32);
+    const unit = "rpe-" + name + ".service";
+    const service = { name, unit, file: join(root, unit) };
+    await mkdir(join(data, ".service", "monitor"), { recursive: true });
+    await writeFile(monitorFile(data), "// disposable");
+    const { text, command } = monitorUnit(data, bun, config, 5, 60000);
+    let enabled = false, extra = true;
+    const actions: string[] = [];
+    const ctl: Systemctl = async args => {
+      if (args[0] !== "show") actions.push(args.join(" "));
+      if (args[0] === "enable") enabled = true;
+      if (args[0] === "disable") enabled = false;
+      const values = [
+        "Id=" + unit, "DropInPaths=", "ActiveState=inactive", "Job=", "Result=success", "SubState=dead", "MainPID=0",
+        ...(await Bun.file(service.file).exists() ? [
+          "FragmentPath=" + service.file, "LoadState=loaded", "Type=simple", "NeedDaemonReload=no",
+          "UnitFileState=" + (enabled ? "enabled" : "disabled"), "Restart=always", "RestartUSec=2s",
+          "StartLimitIntervalUSec=1min", "StartLimitBurst=5", "TimeoutStopUSec=30s", "MemoryHigh=428867584", "MemoryMax=536870912",
+          "NoNewPrivileges=yes", "UMask=0077", "LimitCORE=0",
+          "ExecStart={ path=" + bun + " ; argv[]=" + bun + " " + data + "/.service/monitor/rpe.js serve --monitor --data " + data +
+          " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }",
+          ...(extra ? ["ExecStartPre=extra"] : []),
+        ] : ["LoadState=not-found", "FragmentPath="]),
+      ];
+      return { code: 0, out: values.join("\n"), err: "" };
+    };
+    const create = () => replaceUnit(ctl, service, text, () => effective(ctl, service, text, [command]), true, true);
+    await expect(create()).rejects.toThrow();
+    expect(actions).toEqual(["daemon-reload"]);
+    expect(enabled).toBe(false);
+    // A conflicting loaded action is left untouched. Simulate its removal.
+    await rm(service.file);
+    extra = false;
+    const undo = await create();
+    expect(actions.slice(-2)).toEqual(["enable " + unit, "start " + unit]);
+    await expect(create()).rejects.toThrow();
+    await undo();
+    expect(await Bun.file(service.file).exists()).toBe(false);
+  });
+
+  async function replacement() {
+    const m = await managed();
+    const { config, service, fields, ctl, source, bun, text, processOf } = m;
+    const starts: string[] = [];
+    const holds: number[] = [];
+    let sequence = 0;
+    let stale = false;
+    const d: Driver = {
+      async ctl(args) {
+        if (args[0] === "stop") Object.assign(fields, { ActiveState: "inactive", SubState: "dead", MainPID: "0", InvocationID: "" });
+        if (args[0] === "start") {
+          await m.prestart();
+          starts.push(await current());
+          Object.assign(fields, { ActiveState: "active", SubState: "running", MainPID: "201", InvocationID: String(starts.length).padStart(32, "f") });
+        }
+        return ctl(args);
+      },
+      process: processOf,
+      clearWindow: async ms => { expect(ms).toBe(60000); },
+      release: async () => {},
+      async sample(_ctl, _service, _text, cfg, _data, _bun, _uid, hold) {
+        if (hold) holds.push(hold.until - Date.now());
+        const build = String((await Bun.file(join(m.p.current, STATEMENT_FILE)).json()).build);
+        const pulse = { invocation: fields.InvocationID, pid: Number(fields.MainPID), boot: starts.length.toString().padStart(32, "d"),
+          target: target(cfg), sequence: stale && build === "new2" ? 1 : ++sequence, build };
+        const returning = ["testing", "returning"].includes(transition(data)?.phase ?? "");
+        return { ...pulse, pulse, ready: { ...pulse, work: returning ? "unknown" : "idle", updating: returning, returning }, state: "running", maintenance: "none" };
+      },
+    };
+    const request = { data, config: { ...config, commandLine: { ...config.commandLine, startMs: 200, askEveryMs: 2 } },
+      appFile: source, service, existing: service, bun, now: 1, version: "new2", keep: 1, text };
+    return { ...m, d, request, starts, holds, stall: () => { stale = true; } };
+  }
+
+  async function enrolled(m: Awaited<ReturnType<typeof replacement>>) {
+    await chmod(data, 0o700);
+    const stat = await lstat(data, { bigint: true });
+    const publicKey = "a".repeat(64);
+    const c: Consent = {
+      uid: process.getuid!(), data, bun: m.bun, runtime: m.service, text: await readFile(m.service.file, "utf8"), source: m.source,
+      statement: (await m.copy.installed())!, build: (await Bun.file(join(m.p.current, STATEMENT_FILE)).json()).build, repository: await repository(m.source),
+      program: sha256(await current()), device: stat.dev + "/" + stat.ino, target: target(m.config),
+      binding: { base: "https://fixture.invalid", scope: "user", user: OWNER, publicKey, installation: "fixture" },
+      journal: initializeJournal(data, publicKey), monitor: m.service, monitorText: "fixture", executable: "fixture",
+      manager: "fixture", manifest: "fixture",
+    };
+    await initializeInstallation(c);
+    await writeFile(consentFile(data), JSON.stringify(c));
+    return c;
+  }
+
+  for (const change of ["same", "replace", "failed", "withdrawn"] as const) {
+    test("enrollment follows the actual installer and its verified return for " + change, async () => {
+      const m = await replacement();
+      const c = await enrolled(m);
+      const { request, d, text, old, p } = m;
+      if (change === "same") {
+        await build("old1");
+        request.version = "old1";
+      }
+      const sample = d.sample;
+      d.sample = async (...args) => {
+        if (transition(data)?.phase === "testing") {
+          if (change === "withdrawn") await rm(consentFile(data), { force: true });
+          expect((await approvedRuntime(c)).text).toBe(text);
+        }
+        return sample(...args);
+      };
+      const run = () => exclusive(data, "update", () => install(request, d));
+      if (change === "failed") {
+        m.stall();
+        await expect(run()).rejects.toThrow("verified return");
+        expect((await approvedRuntime(c)).text).toBe(old);
+        expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+      } else {
+        await run();
+        if (change === "withdrawn") expect(await Bun.file(consentFile(data)).exists()).toBeFalse();
+        else expect(await approvedRuntime(c)).toMatchObject({ build: request.version, text });
+      }
+      expect(transition(data)).toBeNull();
+    });
+  }
+
+  test("damaged startup keeps the prior approval pending until the actual return, even with a forged notice", async () => {
+    const m = await replacement();
+    const c = await enrolled(m);
+    const { copy, swap, hash, prestart, p, service, request, d, fields } = m;
+    const prior = await Bun.file(pulseFile(data)).json();
+    await exclusive(data, "update", async () => {
+      await expectReturn(data, prior, "new2", hash, c.statement);
+      await swap();
+    });
+    expect((await approvedRuntime(c)).build).toBe("new2");
+    await writeFile(join(p.current, "rpe.js"), "// broken");
+    await prestart();
+    expect(transition(data)?.phase).toBe("returning");
+    await writeFile(p.fellBack, JSON.stringify({ from: "other", to: "old1", starts: 5 }));
+    await expect(approvedRuntime(c)).rejects.toThrow();
+    const pulse = { boot: "0".padStart(32, "d"), invocation: "c".repeat(32), pid: process.pid, sequence: 2, target: c.target, build: "old1" };
+    fields.InvocationID = pulse.invocation;
+    await finishReturn(data, pulse, c.statement, handoff =>
+      copy.cameUp({ handoff, d, service, config: request.config, pulse, hash: c.statement, signal: new AbortController().signal }));
+    expect(await approvedRuntime(c)).toMatchObject({ build: "old1", text: c.text, failed: "new2" });
+    expect(transition(data)).toBeNull();
+    // A second attempt must be based on the restored identity.
+    const now = await Bun.file(consentFile(data)).json();
+    expect(now.journal).toEqual(c.journal);
+    await exclusive(data, "update", () => install(request, d));
+    expect(await approvedRuntime(c)).toMatchObject({ build: "new2", failed: null });
+  });
+
+  test("Down resumes a disabled installation only with the same full loaded definition and data folder", async () => {
+    const { service, fields, overrides, ctl, actions } = await managed();
+    Object.assign(fields, { UnitFileState: "disabled", ActiveState: "inactive", SubState: "dead", MainPID: "0", InvocationID: "" });
+    const manager: Systemctl = async args => {
+      if (await Bun.file(service.file).exists()) return ctl(args);
+      if (args[0] === "daemon-reload") actions.push("daemon-reload");
+      return { code: 0, err: "", out: "Id=" + service.unit + "\nLoadState=not-found\nActiveState=inactive\nDropInPaths=\nFragmentPath=\nJob=" };
+    };
+    const remove = (root: string) => exclusive(data, "remove", () => removeRpeService(service, manager, root));
+    await expect(remove(data + "-other")).rejects.toThrow();
+    overrides.ExecStartPre = "not the approved pre-start";
+    await expect(remove(data)).rejects.toThrow();
+    delete overrides.ExecStartPre;
+    expect(actions).toEqual([]);
+    await remove(data);
+    expect(await Bun.file(service.file).exists()).toBeFalse();
+    expect(actions).toEqual(["daemon-reload"]);
+  });
+
+  test("an orphaned installer leaves its candidate gated until serve proves it under the abandoned lock", async () => {
+    const m = await replacement();
+    const c = await enrolled(m);
+    const { d, fields, copy, hash, request, service } = m;
+    const ctl = d.ctl;
+    let lost = false;
+    d.ctl = async args => {
+      if (lost) throw new Error("unavailable");
+      const answer = await ctl(args);
+      if (args[0] === "start") {
+        lost = true;
+        throw new Error("lost reply");
+      }
+      return answer;
+    };
+    await expect(exclusive(data, "update", () => install(request, d))).rejects.toThrow("rollback is incomplete");
+    expect(transition(data)?.phase).toBe("testing");
+    await expect(acquire(data, "recovery")).rejects.toThrow();
+    d.ctl = ctl;
+    fields.MainPID = String(process.pid);
+    const pulse = { invocation: fields.InvocationID, pid: process.pid, boot: "1".padStart(32, "d"), sequence: 2,
+      target: c.target, build: "new2" };
+    const arrive = (boot: string) => copy.cameUp({ d, service, config: request.config, hash,
+      pulse: { ...pulse, boot }, signal: new AbortController().signal });
+    await expect(arrive("f".repeat(32))).rejects.toThrow("verified return");
+    expect(transition(data)?.phase).toBe("testing");
+    await arrive(pulse.boot);
+    expect((await approvedRuntime(c)).hash).toBe(hash);
+    expect(transition(data)).toBeNull();
+    expect(m.starts).toHaveLength(1);
+  });
+
+  test("a torn return reservation requires a stopped verified unit and an explicit installer", async () => {
+    const { d, service, request, fields, actions, bun, overrides } = await replacement();
+    const repair = () => repairInstallation(data, d, service, bun, request.config);
+    await writeFile(returning(data), "{");
+    await expect(acquire(data, "recovery")).rejects.toThrow();
+    await expect(repair()).rejects.toThrow("Cannot verify");
+    expect(await Bun.file(returning(data)).exists()).toBeTrue();
+    Object.assign(fields, { ActiveState: "inactive", SubState: "dead", MainPID: "0", InvocationID: "" });
+    overrides.Id = "rpe-elsewhere.service";
+    await expect(repair()).rejects.toThrow("Cannot verify");
+    delete overrides.Id;
+    await expect(repair()).rejects.toThrow("Reconciled");
+    expect(await Bun.file(returning(data) + ".interrupted").text()).toBe("{");
+    expect(actions).toEqual([]);
+    (await acquire(data, "backup")).release();
+  });
+
+  test("the installer repairs a no-start promotion under one reservation and can resume a denied fallback", async () => {
+    const m = await replacement();
+    const c = await enrolled(m);
+    const { d, service, request, fields, actions, bun, swap, hash } = m;
+    await exclusive(data, "update", async () => {
+      await expectReturn(data, await Bun.file(pulseFile(data)).json(), "new2", hash, c.statement);
+      await swap();
+    });
+    Object.assign(fields, { ActiveState: "inactive", SubState: "dead", MainPID: "0", InvocationID: "" });
+    const ctl = d.ctl;
+    let denied = true;
+    d.ctl = async args => {
+      if (args[0] === "start") {
+        await expect(acquire(data, "recovery")).rejects.toThrow();
+        expect((await approvedRuntime(c)).build).toBe("old1");
+        expect(await Bun.file(returning(data)).exists()).toBeFalse();
+        if (denied) return { code: 1, out: "", err: "denied" };
+      }
+      return ctl(args);
+    };
+    const repair = () => repairInstallation(data, d, service, bun, request.config);
+    await expect(repair()).rejects.toThrow();
+    expect(transition(data)?.phase).toBe("returning");
+    await expect(acquire(data, "update")).rejects.toThrow();
+    denied = false;
+    await expect(repair()).rejects.toThrow("Reconciled");
+    expect(transition(data)).toBeNull();
+    expect(actions).toEqual(["daemon-reload", "daemon-reload", "start rpe-reader.service"]);
+    expect(await current()).toContain("old1");
+  });
+
+  test("a late settings failure restores the effective cap, both copies and enrollment", async () => {
+    const m = await replacement();
+    const c = await enrolled(m);
+    const { request, d, p, old } = m;
+    const paths = dataPaths(data);
+    const prior = "service:\n  memory: 768M\n  managerStopSeconds: 45\n";
+    await writeFile(paths.globalConfig, prior);
+    await expect(exclusive(data, "update", () => install({
+      ...request, memory: { before: "768M", next: "infinity" },
+      async verifySettings(_config, _commit, published) {
+        if (published) {
+          expect((await loadConfig(paths, {})).service.memory).toBe("infinity");
+          throw new Error("readback failed");
+        }
+      },
+    }, d))).rejects.toThrow("readback failed");
+    expect((await loadConfig(paths, {})).service.memory).toBe("768M");
+    expect((await approvedRuntime(c)).text).toBe(old);
+    expect(await current()).toContain("old1");
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+    expect(transition(data)).toBeNull();
+  });
+
+  test("a staged explicit Update refuses unsafe budgets or windows before giving up its process and checks the pulse again", async () => {
+    const { hash, copy, p, ctl, service, text, bun, processOf, actions } = await managed();
+    const pulse = await Bun.file(pulseFile(data)).json();
+    let elapsed = 1;
+    let stopMs = 20000;
+    let planned: PlannedSwap | undefined;
+    let after: (() => Promise<void>) | undefined;
+    const file: AppFile = {
+      path: join(p.current, "rpe.js"), settings: async () => ({ ...SETTINGS, restart: false }),
+      service: async () => true, sleep: async () => {}, buildOf: async () => ({ build: "old1" }), startsOn: async () => null,
+      restart(run) { after = run; },
+      async prepareSwap(facts) {
+        await expect(acquire(data, "backup")).rejects.toThrow();
+        planned = await planSwap(ctl, service, text, data, bun, facts, pulse, stopMs, processOf, elapsed);
+      },
+      copy: { ...copy, async swapIn(from, to, keep, hash) {
+        await managedSwap(ctl, service, text, data, bun, async () => {
+          await copy.swapIn(from, to, keep, hash);
+          await writeFile(pulseFile(data), JSON.stringify({ ...pulse, boot: "c".repeat(32) }));
+        }, { from, to, hash, keep }, processOf, elapsed, planned);
+      } },
+    };
+    const builds = new Builds({ data, version: "old1", file, log: lineLog(() => {}) });
+    builds.recoveryActivity(() => "unknown" as const);
+    await builds.start();
+    expect((await builds.arrived(hash)).taken).toBeTrue();
+    await expect(builds.now()).rejects.toThrow("start window");
+    elapsed = 60001;
+    stopMs = 30000;
+    await expect(builds.now()).rejects.toThrow();
+    expect(after).toBeUndefined();
+    expect(builds.maintenance).toBeFalse();
+    expect(actions).toEqual([]);
+    stopMs = 20000;
+    expect((await builds.now()).restart).toBe("restarting");
+    const lock = builds.takeReservation()!;
+    try {
+      await expect(after!()).rejects.toThrow();
+      expect(transition(data)).toBeNull();
+      expect(await current()).toContain("old1");
+      expect(actions).toEqual([]);
+    } finally {
+      lock.release();
+      builds.close();
+    }
+  });
+
+  for (const mode of ["installer", "migration", "Update"] as const) test(mode + " verifies serve through its socket, gate and main-loop pulse", async () => {
+    const m = await replacement();
+    const c = await enrolled(m);
+    const { fields, config, p, hash, swap, prestart, processOf } = m;
+    const original = process.env.INVOCATION_ID;
+    const invocation = "e".repeat(32);
+    const io = cliIo();
+    const calls: number[] = [];
+    const local = spyOn(manager, "localManager").mockReturnValue(async args => {
+      if (args[0] !== "show") throw new Error("Unexpected manager action");
+      if (args[1] === "--property=MainPID") return { code: 0, err: "", out: String(process.pid) };
+      if (transition(data)) {
+        await expect(acquire(data, "backup")).rejects.toThrow();
+        calls.push((await Bun.file(pulseFile(data)).json()).sequence);
+      }
+      return m.ctl(args);
+    });
+    const proc = spyOn(manager, "runningProcess").mockImplementation(processOf);
+    try {
+      const serve = async () => {
+        fields.InvocationID = process.env.INVOCATION_ID = invocation;
+        fields.MainPID = String(process.pid);
+        return serveCommand(dataPaths(data), config, {
+          ...io, env: { XDG_CONFIG_HOME: root, INVOCATION_ID: invocation },
+          out(line) {
+            io.out(line);
+            if (mode !== "migration" && line.includes("listens on")) io.stop();
+          },
+        }, { appFile: join(p.current, "rpe.js"), version: "new2", areas: [{ name: "fixture", started(app) {
+          expect(app.builds.barred).toBeTrue();
+          if (mode !== "migration") app.builds.recoveryActivity(() => "idle" as const);
+          app.builds.registered("new2");
+          expect(app.builds.status().extension).toBe("new2");
+        } }] });
+      };
+      if (mode === "Update") {
+        await exclusive(data, "update", async () => {
+          await expectReturn(data, await Bun.file(pulseFile(data)).json(), "new2", hash, c.statement);
+          await swap();
+        });
+        await prestart();
+        expect(await serve()).toBe(0);
+        expect(calls[0]).toBeGreaterThanOrEqual(2);
+        expect(calls.at(-1)).toBeGreaterThan(calls[0]!);
+      } else {
+        const { d, request } = m;
+        const ctl = d.ctl;
+        const sample = d.sample;
+        let running: Promise<number> | undefined;
+        let last = 0;
+        let launching = false;
+        d.ctl = async args => {
+          if (args[3]?.includes("NRestarts")) {
+            const pre = launching;
+            launching = false;
+            const state = { ...fields, NRestarts: 0, ...(pre ? { Job: "42", MainPID: "0", ActiveState: "activating", SubState: "start-pre" } : {}) };
+            return { code: 0, err: "", out: Object.entries(state).map(([k, v]) => k + "=" + v).join("\n") };
+          }
+          if (args[0] === "--job-mode=fail") {
+            expect(args).toEqual(["--job-mode=fail", "--show-transaction", "--no-block", "start", fields.Id]);
+            await ctl(["start", fields.Id]);
+            launching = true;
+            running = serve();
+            running.catch(() => {});
+            return { code: 0, err: "", out: "Enqueued anchor job 42 " + fields.Id + "/start." };
+          }
+          const result = await ctl(args);
+          if (args[0] === "start") {
+            running = serve();
+            running.catch(() => {});
+          }
+          return result;
+        };
+        d.sample = async (...args) => {
+          if (!running) return sample(...args);
+          const [ctl, unit, text, cfg, path, bun, uid, hold] = args;
+          const observed = await manager.sampleRuntime(ctl, unit, text, cfg, path, bun, uid, hold, processOf);
+          if (observed.ready) {
+            if (mode === "migration" && !observed.ready.returning) {
+              expect(transition(data)?.phase).toBe("confirmed");
+              expect(observed.ready.updating).toBe(false);
+              expect(observed.ready.work).toBe("unknown");
+            } else expect(observed.ready).toMatchObject({ work: "unknown", returning: true, updating: true });
+            last = observed.ready.sequence;
+          }
+          return observed;
+        };
+        try {
+          if (mode === "migration") {
+            const cutover = { owner: "fixture", marks: [] };
+            await exclusive(data, "migration", () => install({ ...request, config, cutover }, d, async lifecycle => {
+              await lifecycle.stop();
+              await lifecycle.start(config);
+              await lifecycle.commit(async () => {
+                expect(transition(data)?.cutover?.candidate).toMatchObject({ invocation, pid: process.pid });
+                await expect(acquire(data, "backup")).rejects.toThrow();
+              });
+              expect(transition(data)).toBeNull();
+              return true;
+            }));
+          } else await exclusive(data, "update", () => install({ ...request, config }, d));
+          if (mode === "migration") io.stop();
+          expect(last).toBeGreaterThanOrEqual(2);
+          expect(await running!).toBe(0);
+        } finally {
+          io.stop();
+          await running?.catch(() => {});
+        }
+      }
+      expect(transition(data)).toBeNull();
+      expect(await Bun.file(returning(data)).exists()).toBeFalse();
+      expect((await approvedRuntime(c)).hash).toBe(hash);
+      (await acquire(data, "backup")).release();
+    } finally {
+      proc.mockRestore();
+      local.mockRestore();
+      if (original === undefined) delete process.env.INVOCATION_ID;
+      else process.env.INVOCATION_ID = original;
+    }
+  });
+
+  test("one owner confirms an Update through the actual installed copy under the return reservation", async () => {
+    const { hash, copy, swap, prestart, request, d, service, config, fields, p } = await replacement();
+    const prior = await Bun.file(pulseFile(data)).json();
+    await exclusive(data, "update", async () => {
+      await expectReturn(data, prior, "new2", hash, await copy.installed());
+      await swap();
+    });
+    await prestart();
+    const pulse = { boot: "0".padStart(32, "d"), invocation: "e".repeat(32), pid: process.pid, sequence: 2, target: target(config), build: "new2" };
+    fields.InvocationID = pulse.invocation;
+    await finishReturn(data, pulse, hash, async handoff => {
+      await expect(acquire(data, "recovery")).rejects.toThrow();
+      await copy.cameUp({ handoff, d, service, config: request.config, pulse, hash, signal: new AbortController().signal });
+    });
+    expect(transition(data)).toBeNull();
+    expect(await Bun.file(p.swapped).exists()).toBeFalse();
+    (await acquire(data, "recovery")).release();
+  });
+
+  test("an earlier installation needs an explicit local stop, then bootstrap verifies a fresh boot and retires the previous script", async () => {
+    const m = await replacement();
+    const { old, p, d, request, fields, actions, starts, service, copy, text, bun, processOf } = m;
+    await writeFile(request.service.file, old.replace("TimeoutStopSec=30\n", "").replace("MemoryHigh=614M\n", ""));
+    await writeFile(p.beforeStart, LEGACY_START);
+    Object.assign(fields, { TimeoutStopUSec: "1min 30s", MemoryHigh: "infinity" });
+    await expect(install(request, d)).rejects.toThrow("Stop the earlier service");
+    expect(actions).toEqual([]);
+    Object.assign(fields, { ActiveState: "inactive", SubState: "dead", MainPID: "0", InvocationID: "" });
+    await exclusive(data, "update", () => install(request, d));
+    expect(actions).toEqual(["daemon-reload", "start rpe-reader.service"]);
+    expect(starts).toEqual(["// build new2\n"]);
+    expect(await readFile(p.beforeStart, "utf8")).not.toBe(LEGACY_START);
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("old1");
+    expect(transition(data)).toBeNull();
+
+    // The first enrolled Update must use the newly installed script and
+    // unit without inheriting the legacy timeout or borrowing its identity.
+    const c = await enrolled(m);
+    const hash = await build("new3");
+    fields.MainPID = String(process.pid);
+    const prior = { pid: process.pid, invocation: fields.InvocationID, boot: "1".padStart(32, "d"),
+      sequence: 3, build: "new2", target: c.target };
+    await writeFile(pulseFile(data), JSON.stringify(prior));
+    await exclusive(data, "update", async () => {
+      expect(await copy.fetch(hash)).toEqual({ build: "new3" });
+      const facts = { from: "new2", to: "new3", keep: 1, hash };
+      const plan = await planSwap(d.ctl, service, text, data, bun, facts, prior, 20000, processOf, 60001);
+      await expectReturn(data, prior, facts.to, hash, c.statement);
+      await managedSwap(d.ctl, service, text, data, bun, () => copy.swapIn(facts.from, facts.to, 1, hash), facts, processOf, 60001, plan);
+    });
+    await m.prestart();
+    starts.push(await current());
+    fields.InvocationID = "c".repeat(32);
+    const pulse = { ...prior, boot: "2".padStart(32, "d"), invocation: fields.InvocationID, build: "new3", sequence: 2 };
+    await finishReturn(data, pulse, hash, handoff =>
+      copy.cameUp({ handoff, d, service, config: request.config, pulse, hash, signal: new AbortController().signal }));
+    expect((await approvedRuntime(c)).hash).toBe(hash);
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("new2");
+    expect(transition(data)).toBeNull();
+  });
+
+  test("an active same-version refresh negotiates the old deadline and preserves the earlier fallback", async () => {
+    const { p, request, d, holds, actions, service, text } = await replacement();
+    await build("old1");
+    request.version = "old1";
+    await install(request, d);
+    expect(holds).toHaveLength(1);
+    expect(holds[0]).toBeLessThanOrEqual(30000);
+    expect(await readFile(service.file, "utf8")).toBe(text);
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+    expect(actions).toEqual(["stop rpe-reader.service", "daemon-reload", "start rpe-reader.service"]);
+    await install(request, d);
+    expect(actions).toHaveLength(3);
+    expect(transition(data)).toBeNull();
+  });
+
+  test("start dispatch with a frozen heartbeat restores and checks the previous running installation", async () => {
+    const { p, request, d, starts, stall, old, service } = await replacement();
+    stall();
+    await expect(exclusive(data, "update", () => install(request, d))).rejects.toThrow("verified return");
+    expect(starts).toEqual(["// build new2\n", "// build old1\n"]);
+    expect(await readFile(service.file, "utf8")).toBe(old);
+    expect(await current()).toContain("old1");
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+    expect(await readFile(p.fellBack, "utf8")).toBe("earlier record");
+    expect(transition(data)).toBeNull();
+  });
+
+  test("a retry after the installer exits verifies a returned candidate without issuing another stop or start", async () => {
+    const { request, swap, d, fields, actions, p, prestart } = await replacement();
+    await swap();
+    await prestart();
+    fields.InvocationID = "f".repeat(32);
+    fields.MainPID = "201";
+    await expect(install(request, d)).rejects.toThrow("Reconciled");
+    expect(actions).toEqual(["daemon-reload"]);
+    expect(await current()).toContain("new2");
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("old1");
+    expect(transition(data)).toBeNull();
+  });
+
+  test("retention rotates only after a verified return and never discards the newest known-good copy", async () => {
+    const { request, d, p } = await replacement();
+    await install({ ...request, keep: 2 }, d);
+    expect(await current()).toContain("new2");
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("old1");
+    expect(await readFile(join(p.knownGood + "-2", "rpe.js"), "utf8")).toContain("earlier");
+    expect(transition(data)).toBeNull();
+  });
+
+  test("migration failure after a healthy start unwinds the candidate before restoring the prior running state", async () => {
+    const { request, d, actions, starts, service, old } = await replacement();
+    const result = await install(request, d, async lifecycle => {
+      await lifecycle.stop();
+      await lifecycle.start(request.config);
+      await lifecycle.stopNew();
+      await lifecycle.undo();
+      return null;
+    });
+    expect(result).toBeNull();
+    expect(starts).toEqual(["// build new2\n", "// build old1\n"]);
+    expect(actions.filter(action => action === "stop rpe-reader.service")).toHaveLength(2);
+    expect(await readFile(service.file, "utf8")).toBe(old);
+    expect(transition(data)).toBeNull();
+  });
+
+  test("tampered source and an in-flight job are both refused before stopping the old service", async () => {
+    const { request, actions, source, d, overrides } = await replacement();
+    overrides.Job = "17";
+    await expect(install(request, d)).rejects.toThrow();
+    delete overrides.Job;
+    await writeFile(source, "// other");
+    await expect(install(request, d)).rejects.toThrow();
+    expect(actions).toEqual([]);
+    expect(await current()).toContain("old1");
   });
 
   /** RPE running as its installed copy, with a start test that answers `starts`, and a restart that runs what the app does after it has closed. */

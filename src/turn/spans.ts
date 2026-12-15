@@ -35,7 +35,7 @@ function actionsOf(tool: string, args: unknown): string[] {
 }
 
 export class RunTimes {
-  /** By RPH's id for each run. */
+  /** By the producer's scoped generation, or the historic run id. */
   readonly #followed = new Map<string, Followed>();
 
   /**
@@ -47,19 +47,24 @@ export class RunTimes {
     private readonly acted: (user: string, turn: string, actions: readonly string[]) => void = () => undefined,
   ) {}
 
+  forgetTrace(identity: string): void {
+    this.#followed.delete(identity);
+  }
+
   /** A record of RPH's trace, as it came. */
-  record(record: TraceRecord): void {
+  record(record: TraceRecord, identity = record.run): void {
     const { event } = record;
-    if (event.kind === "run_started") {
-      this.runs.started(record);
+    if (event.kind === "run_started" || (identity !== record.run && event.kind === "resumed" && "run" in event)) {
+      if (event.kind === "run_started") this.runs.started(record);
+      else if (this.#followed.has(identity)) return;
       const run = record.scope.turn === undefined ? undefined : this.runs.running(record.scope.user, record.scope.turn);
-      if (run !== undefined && run.traceRun === record.run && record.agent !== undefined) this.#followed.set(record.run, { run, lead: record.agent.id, calls: new Map(), acting: new Map() });
+      if (run !== undefined && run.traceRun === record.run && record.agent !== undefined) this.#followed.set(identity, { run, lead: record.agent.id, calls: new Map(), acting: new Map() });
       return;
     }
-    const followed = this.#followed.get(record.run);
+    const followed = this.#followed.get(identity);
     if (followed === undefined) return;
     if (event.kind === "run_ended") {
-      this.#followed.delete(record.run);
+      this.#followed.delete(identity);
       const endedUsage = event.outcome?.usage;
       if (endedUsage !== undefined) {
         const merged = bestUsage(followed.run.usage, endedUsage);
@@ -110,8 +115,8 @@ export class RunTimes {
   }
 
   /** A piece of a model call's streaming text or thinking, as it came. */
-  delta(delta: TraceDelta): void {
-    const followed = this.#followed.get(delta.run);
+  delta(delta: TraceDelta, identity = delta.run): void {
+    const followed = this.#followed.get(identity);
     if (followed === undefined || delta.agent !== followed.lead) return;
     if ((delta.thinking !== undefined && delta.thinking !== "") || (delta.text !== undefined && delta.text !== "")) followed.run.leadCall.open = { heard: true };
     const call = followed.calls.get(delta.call);

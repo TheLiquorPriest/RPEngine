@@ -56,6 +56,25 @@ describe("rpe", () => {
     return { app, server: await app.start() };
   }
 
+  test("the bundled monitor command reaches local enrollment without starting a runtime or listener", async () => {
+    const program = join(bed.root, "rpe.js");
+    const bundle = await Bun.build({ entrypoints: [join(import.meta.dir, "../../src/app/main.ts")],
+      target: "bun", external: ["supports-color"], ignoreDCEAnnotations: true, define: { "process.env.LRE_BUILD_ID": '"fixture"' } });
+    expect(bundle.success).toBeTrue();
+    expect(bundle.outputs).toHaveLength(1);
+    await Bun.write(program, bundle.outputs[0]!);
+    const child = Bun.spawn([process.execPath, "--no-env-file", program, "serve", "--monitor", "--data", bed.paths.root], {
+      cwd: bed.root, env: { HOME: bed.root, TMPDIR: bed.root }, stderr: "pipe", stdout: "ignore", timeout: 10000,
+    });
+    const [code, error] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect(code).toBe(1);
+    expect(error).toContain("allowed.json");
+    expect(error).not.toContain("transport unavailable");
+    expect(existsSync(bed.paths.database)).toBeFalse();
+    expect(existsSync(bed.paths.secrets)).toBeFalse();
+    expect(existsSync(join(bed.paths.root, "command.sock"))).toBeFalse();
+  });
+
   test("serve runs RPE in the foreground until it is told to stop", async () => {
     const io = cliIo();
     const served = runCli(["serve", "--data", bed.paths.root], io, { version: "1.0.0" });
@@ -184,6 +203,20 @@ describe("rpe", () => {
     } finally {
       held.close();
     }
+  });
+
+  test("a switch named recovery keeps its exact allow and deny commands", async () => {
+    const { app } = await serving();
+    const entry = { kind: "hook", name: "recovery", target: "fixture" } as const;
+    await app.switches.state(app.auth.owner, entry);
+    expect((await rpe(["status"])).out).toContain("rpe allow recovery");
+    const local = join(bed.paths.root, ".service");
+    await mkdir(local, { recursive: true });
+    const permission = join(local, "allowed.json");
+    await writeFile(permission, JSON.stringify({ binding: { user: OWNER } }));
+    expect((await rpe(["allow", "recovery"])).out).toContain("is on");
+    expect((await rpe(["deny", "recovery"])).out).toContain("is off");
+    expect(JSON.parse(await readFile(permission, "utf8"))).toEqual({ binding: { user: OWNER } });
   });
 
   test("status says where RPE listens, whether it answers, its keys and what waits to be switched on", async () => {

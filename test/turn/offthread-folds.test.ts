@@ -566,6 +566,7 @@ describe("WS4 (Part C): off-thread folds with 0 main-thread guardLong fallbacks"
           agent: { id: "gm-1", definition: "gm" },
           run: "run-1",
           callId: `call-${name}`,
+          right: "yes",
           signal: new AbortController().signal,
           onUpdate: () => undefined,
         };
@@ -843,6 +844,7 @@ describe("WS4 (Part C): off-thread folds with 0 main-thread guardLong fallbacks"
         agent: { id: "clerk-1", definition: "clerk", key: "clerk" },
         run: "run-apply-1",
         callId: "call-apply-1",
+        right: "yes",
         signal: new AbortController().signal,
         onUpdate: () => undefined,
       };

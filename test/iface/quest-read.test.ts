@@ -19,7 +19,7 @@ test("a quest moved over two turns reads, in the turn after, as the page reads i
   const call = (name: string, args: JsonObject, turn: string): Promise<ToolResult> => {
     const tool = t.tools.get(name);
     if (!tool) throw new Error(`no tool ${name}`);
-    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn }, agent: { id: "gm-1", definition: "gm", parent: "author-1" }, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, onUpdate: () => undefined };
+    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn }, agent: { id: "gm-1", definition: "gm", parent: "author-1" }, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
     return tool.run(args, ctx);
   };
   const move = (to: string, why: string, turn: string) => call("world_apply", { operations: [{ op: "quest", quest: "The fleet contract", stage: to, outcome: "met", why, source: { from: "gm" } }] }, turn);
