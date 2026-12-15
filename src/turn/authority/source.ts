@@ -179,6 +179,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         if (closed || signal.aborted || !auth || !authenticated(app, auth)) return;
         const original = press?.current();
         if (op !== undefined && (!original || original.control.op !== op || !same(original.target, target))) return;
+        if (witness !== undefined && (!live || !original?.live)) return;
         if (original && !!original.live !== !!live) return;
         if (original && live) {
           if (!witness || !available()) return;
@@ -206,7 +207,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           selected = catalog(user, target.chat ?? undefined);
           record = selected?.scope.grant;
         } else if (original?.live && target?.session && !target.turn && target.chat
-          && original.live.view?.what !== "talk" && !thread.get(user, target.session)) {
+          && original.variant.kind !== "stopTalk" && original.live.view?.what !== "talk" && !thread.get(user, target.session)) {
           // An off-turn chat selection has no thread. Its exact enrolled root
           // and original signed placement must still match the current writer.
           selected = resolve({ user, chat: target.chat, session: target.session });
@@ -262,7 +263,12 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         }
         if (!target) return;
         const action = original ? command(scope, original) : "operation" in target ? { use: readUse(scope, target) } : undefined;
-        if (action) return { ...common, ...action, basis: original?.live?.custody?.basis ?? common.basis, live: original?.live, checkpoint: sign([root, action]),
+        if (!action) return;
+        // Stop receipts also pin the original selection and R adapter generation.
+        const stop = original?.live && (original.variant.kind === "stopTurn" || original.variant.kind === "stopLane"
+          || original.variant.kind === "stopSession");
+        return { ...common, ...action, basis: original?.live?.custody?.basis ?? common.basis, live: original?.live,
+          checkpoint: sign(stop ? [root, action, witness] : [root, action]),
           threadRun: target.kind === "run" && !saved && !target.turn };
       }
       if (post) {

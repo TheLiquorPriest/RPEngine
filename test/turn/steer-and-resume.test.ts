@@ -60,6 +60,7 @@ function controls(b: TurnBed, turn?: string, run = "r1", session = "s1") {
         return calls.at(-1);
     },
   };
+  const cancellations = new Map<string, import("../../src/turn/authority").CancelAdapter>();
   const authority: LaneCalls = {
     steering,
     async command(auth, target, control, variant, signal, invoke) {
@@ -69,8 +70,7 @@ function controls(b: TurnBed, turn?: string, run = "r1", session = "s1") {
       if (!state.allowed) throw new EvidenceError("forbidden");
       if (variant.kind === "tell") expect(target.id).toBe(variant.to);
       if (!originals.has(control.op)) originals.set(control.op, { target, control, variant });
-      const fresh = !records.has(control.op);
-      return invoke({ ...scope, user: state.actor, intent: { ...scope.intent, id: control.op } }, () => fresh && state.allowed);
+      return invoke({ ...scope, user: state.actor, intent: { ...scope.intent, id: control.op } }, callback => { cancellations.set(control.op, callback); });
     },
   };
   Object.assign(b.turns, { authority });
@@ -89,6 +89,12 @@ function controls(b: TurnBed, turn?: string, run = "r1", session = "s1") {
   b.turns.harness.live.receipt = async (owner, op) => owner.intent.id === op ? records.get(op) : undefined;
   Object.assign(b.turns.harness.live, {
     async command(owner: OwnerScope, control: Control, variant: LiveCommand) {
+      if (variant.kind === "stopTurn" && !records.has(control.op)) {
+        const pending = cancellations.get(control.op);
+        cancellations.delete(control.op);
+        expect(pending).toBeDefined();
+        expect(await pending!(() => state.allowed)).toBe(true);
+      }
       const receipt = record(owner, control, variant);
       const value = variant.kind === "answerJob" || variant.kind === "cancelJob" ? { target: variant.target, state: "done" }
         : variant.kind === "tell" ? variant.to.startsWith("@") ? "at-work" : "window" : variant.kind === "retry" ? "now" : true;
@@ -246,7 +252,7 @@ test("an approval cannot cross question types, origin or revocation", async () =
   expect(effects).toEqual([{ kind: "approval", target: choice.approval, answer: { go: false, reason: "Wait." } }]);
 });
 
-test("a standing lead requires confirmation of this run and stops that adapter generation once", async () => {
+for (const lost of [false, true]) test("a standing lead requires confirmation and cancels once on " + (lost ? "uncertain" : "effective") + " Stop", async () => {
   const hold = gate();
   const b = await openTurnBed({ answers: [{ pieces: [{ hold }, { text: "Later." }] }] });
   beds.push(b);
@@ -261,6 +267,7 @@ test("a standing lead requires confirmation of this run and stops that adapter g
     const run = active.traceRun!;
     const { choice, press, effects, state } = controls(b, turn, run, session);
     choice.lead = { key: "author", standing: true };
+    choice.adapterGeneration = active.generation!;
     choice.leads = [{ run, turn }];
     choice.observed.sessionIncarnation = "inc1";
     const stop = (confirmTurn?: string) => b.page("POST", `/api/v1/chats/${CHAT}/sessions/author/stop`,
@@ -275,11 +282,20 @@ test("a standing lead requires confirmation of this run and stops that adapter g
     expect(effects).toHaveLength(0);
     expect(active.stop.signal.aborted).toBe(false);
     choice.leads = [{ run, turn }];
-    expect((await stop(turn)).body).toMatchObject({ done: true, receipt: { requested: "stopTurn" } });
+    const original = b.turns.lane.stopAdapter.bind(b.turns.lane);
+    let attempts = 0;
+    b.turns.lane.stopAdapter = (...args) => { attempts++; return original(...args); };
+    state.pending = lost;
+    const sent = await stop(turn);
+    const receipt = { requested: "stopTurn", state: lost ? "uncertain" : "effective" };
+    expect(sent.body).toMatchObject(lost ? { receipt } : { done: true, receipt });
+    state.pending = false;
     const ended = await generating;
     expect(ended.stopped).toBe(true);
-    expect((await stop(turn)).status).toBe(200);
-    expect(effects).toEqual([{ kind: "stopTurn", turn }]);
+    expect((await b.page("GET", "/api/v1/live/receipts/stop")).body).toMatchObject({ receipt });
+    expect((await stop(turn)).body).toEqual(sent.body);
+    expect(attempts).toBe(1);
+    expect(effects).toEqual(lost ? [] : [{ kind: "stopTurn", turn }]);
     expect(b.host.events.filter(e => e.event === "GENERATION_STOPPED").map(e => e.payload))
       .toEqual([{ generationId: ended.generationId, chatId: CHAT, content: "" }]);
   } finally {

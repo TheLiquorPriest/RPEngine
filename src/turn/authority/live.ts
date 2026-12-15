@@ -40,7 +40,7 @@ function projection(live: LiveRecord, witness?: string): SteerChoice {
   const { head, scope, view, recipient, lead } = live;
   const { generation, epoch, rev, run, turn, attempt, sessionIncarnation, job } = head;
   return {
-    user: scope.user, session: scope.session, witness, live: view, recipient, lead,
+    user: scope.user, session: scope.session, witness, adapterGeneration: live.adapterGeneration, live: view, recipient, lead,
     observed: { chat: scope.chat ?? null, generation, epoch, rev, run, turn, attempt, sessionIncarnation },
     leads: leads(live).flatMap(m => m.tag ? [{ run: m.run, turn: m.tag }] : []),
     approval: head.approval, job, jobStamp: live.jobStamp, threshold: job && "question" in job ? job : undefined,
@@ -77,12 +77,19 @@ export function observation(original: Original, scan: number, bytes: number) {
     const selected = addressed(live, variant.agent);
     requireEvidence(selected && live.view?.agents.some(agent => same(agent, selected.agent)), "stale");
   }
-  if (variant.kind === "pause" || variant.kind === "letGo" || variant.kind === "stopTalk") {
-    requireEvidence(head.members.some(m => m.run === variant.run && (variant.kind !== "stopTalk" || m.kind === "talk")), "stale");
+  if (variant.kind === "pause" || variant.kind === "letGo") {
+    requireEvidence(head.members.some(m => m.run === variant.run), "stale");
+  }
+  if (variant.kind === "stopTalk") {
+    const [actor] = head.members;
+    requireEvidence(!scope.turn && variant.session === scope.session && variant.run === head.run && head.members.length <= 1
+      && (!actor || actor.run === variant.run && actor.kind === "talk" && !actor.agent.job && !actor.job && !actor.tag)
+      && live.custody?.origin.talk === scope.session && live.custody.origin.run === variant.run, "stale");
   }
   if ("target" in variant && "job" in variant.target) requireEvidence(same(head.job, variant.target), "stale");
   if (variant.kind === "approval") requireEvidence(same(head.approval, variant.target), "stale");
-  if (variant.kind === "retry" || variant.kind === "runOn" || variant.kind === "approval" || variant.kind === "cancelJob" || variant.kind === "answerJob") {
+  if (variant.kind === "retry" || variant.kind === "runOn" || variant.kind === "approval"
+    || variant.kind === "cancelJob" || variant.kind === "answerJob" || variant.kind === "stopTalk") {
     const proof = live.custody;
     requireEvidence(proof && [proof.actor, proof.checkpoint, proof.origin.assignment, proof.origin.attempt].every(nonblank)
       && proof.origin.attempt === scope.path.attempt && proof.origin.session === scope.session
@@ -91,13 +98,14 @@ export function observation(original: Original, scan: number, bytes: number) {
       && proof.basis.sources.length + proof.basis.contracts.length + proof.basis.reads.length <= scan, "forbidden");
     const { origin, actor } = proof;
     const member = addressed(live, actor);
+    const parked = variant.kind === "stopTalk" && !head.members.length;
     requireEvidence(origin.conversation ? /^[1-9][0-9]*$/.test(origin.conversation)
-      : member?.kind === "talk" && origin.talk === scope.session, "forbidden");
-    requireEvidence(head.run ? member && origin.run === head.run && origin.job === member.agent.job
-      : variant.kind === "cancelJob" && !member && !head.members.length, "forbidden");
+      : (parked || member?.kind === "talk") && origin.talk === scope.session, "forbidden");
+    requireEvidence(parked || (head.run ? member && origin.run === head.run && origin.job === member.agent.job
+      : variant.kind === "cancelJob" && !member && !head.members.length), "forbidden");
     if (variant.kind === "approval") requireEvidence(variant.target.agent === actor, "forbidden");
     else if ("agent" in variant) requireEvidence(variant.agent === actor, "forbidden");
-    else requireEvidence(origin.run === variant.target.job && (head.run === undefined || head.run === variant.target.job), "forbidden");
+    else if (variant.kind !== "stopTalk") requireEvidence(origin.run === variant.target.job && (head.run === undefined || head.run === variant.target.job), "forbidden");
   } else requireEvidence(!live.custody, "forbidden");
   if (variant.kind === "stopTurn" || variant.kind === "stopLane" || variant.kind === "stopSession") {
     const selected = leads(live);
@@ -106,7 +114,7 @@ export function observation(original: Original, scan: number, bytes: number) {
         : variant.kind === "stopTurn" ? m.tag === variant.turn : "key" in variant && m.agent.key === variant.key
           && m.incarnation === variant.incarnation) && !selected.includes(m)), "forbidden");
     if (variant.kind === "stopTurn" || selected.length) requireEvidence(selected.length === 1 && head.turn
-      && confirmTurn === head.turn && selected[0].tag === head.turn && head.run, "forbidden");
+      && confirmTurn === head.turn && selected[0].tag === head.turn && head.run && nonblank(live.adapterGeneration), "forbidden");
   }
   if (action.kind === "tell") requireEvidence(live.recipient?.address === action.to, "stale");
   const choice = projection(live);
@@ -205,6 +213,29 @@ export function deferred(op: Operation, c: OwnerCandidate) {
   return (c.variant.kind === "retry" || c.variant.kind === "runOn") && retained(op, c);
 }
 
+// Compare the complete set pinned by the writer to the independently
+// observed roots and owned descendants. An independent job never follows.
+function selectedStop(live: LiveRecord, candidate: OwnerCandidate, selected: readonly LiveSelection[]) {
+  const { variant, control } = candidate;
+  if (variant.kind !== "stopTurn" && variant.kind !== "stopLane") return false;
+  const chosen = new Set<LiveSelection>();
+  const children = new Map<string, LiveSelection[]>();
+  for (const m of live.head.members) {
+    if (m.run === control.run && m.tag === control.turn && (variant.kind === "stopTurn"
+      || "lane" in variant && (m.kind === "lead" || m.kind === "stretch") && m.agent.agentLane === variant.lane)) chosen.add(m);
+    if (m.ownedBy && (m.kind === "helper" || m.kind === "stretch")) {
+      const list = children.get(m.ownedBy) ?? [];
+      list.push(m);
+      children.set(m.ownedBy, list);
+    }
+  }
+  for (const m of chosen) {
+    if (m.kind === "job" || m.kind === "talk") return false;
+    for (const child of children.get(m.id) ?? []) chosen.add(child);
+  }
+  return chosen.size === selected.length && same([...chosen], selected);
+}
+
 export function liveAuthority(source: AuthoritySource, current: () => Operation | undefined, key: Uint8Array,
   active: () => boolean): LiveAuthority {
   return {
@@ -212,6 +243,18 @@ export function liveAuthority(source: AuthoritySource, current: () => Operation 
       if (!active()) return;
       const pin = source.activation?.(scope, selector);
       if (pin && !pin.signal.aborted && nonblank(pin.lifetime)) return pin;
+    },
+    async cancelLead({ candidate, selected, lead, current: pinned }) {
+      const op = current();
+      const live = op?.facts.live;
+      if (!op || !live || !active() || !same(op.candidate, candidate) || !sameScope(candidate.scope, op.scope)
+        || !live.confirmTurn || live.confirmTurn !== lead.tag || lead.tag !== lead.scope.turn
+        || lead.tag !== candidate.control.turn || lead.run !== candidate.control.run
+        || !same(leads(live), [lead]) || !selectedStop(live, candidate, selected)) return;
+      const valid = () => active() && op.current() && pinned() && same(op.held.head?.(), live.head) && op.current();
+      if (!valid()) return;
+      const cancel = op.takeStop(candidate);
+      if (cancel && await cancel(valid) && valid()) return { confirmedTurn: live.confirmTurn, cancelled: true };
     },
     head() {
       const op = current();

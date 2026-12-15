@@ -9,7 +9,7 @@ import { EvidenceService } from "../evidence";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import { type press, sameScope } from "./owner";
 import { beatProof } from "./proof";
-import type { Admission, Catalog, Held, ProducerPort, TraceTarget } from "./types";
+import type { Admission, CancelAdapter, Catalog, Held, ProducerPort, TraceTarget } from "./types";
 
 function selection(a: Admission) {
   if (!a.beats) return [];
@@ -88,7 +88,8 @@ export class Operation {
   readonly scope;
   #live = true;
   #admitted = false;
-  #stop = false;
+  #stop?: CancelAdapter;
+  #effect = false;
   #closed = false;
   #completed = false;
   get open() { return !this.#closed; }
@@ -170,17 +171,26 @@ export class Operation {
     if (phase === "admission") this.#admitted = true;
     if (phase === "effect") {
       if (!this.#admitted || this.facts.live && !same(this.held.head?.(), this.facts.live.head)) return false;
-      this.#stop = candidate.variant.kind === "stopTurn" || candidate.variant.kind === "stopLane";
+      this.#effect = true;
       return this.current();
     }
     return phase === "admission";
   }
 
-  // A retained result never enters the writer's effect phase.
-  claimStop() {
-    if (!this.#stop || !this.current()) return false;
-    this.#stop = false;
-    return true;
+  bindStop(cancel: CancelAdapter) {
+    const kind = this.candidate?.variant.kind;
+    requireEvidence((kind === "stopTurn" || kind === "stopLane") && !this.#stop && !this.#effect
+      && this.facts.live?.confirmTurn && this.current(), "forbidden");
+    this.#stop = cancel;
+  }
+
+  // Only the inserting writer has an effect check and a bound adapter.
+  // Consume the callback before crossing the host boundary, even on loss.
+  takeStop(candidate: OwnerCandidate) {
+    if (!this.#effect || !this.#stop || !same(this.candidate, candidate) || !this.current()) return;
+    const cancel = this.#stop;
+    this.#stop = undefined;
+    return cancel;
   }
 
   match(scope: TrustedScope, op: string, index: number) {

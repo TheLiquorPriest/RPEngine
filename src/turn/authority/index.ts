@@ -372,7 +372,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       const page = structuredClone({ auth, target, control, variant });
       return run({ kind: "page", user: user(), target: page.target, op: page.control.op, witness }, signal, op => {
         requireEvidence(op.candidate, "forbidden");
-        return call(structuredClone(op.candidate.scope), () => op.claimStop());
+        return call(structuredClone(op.candidate.scope), cancel => op.bindStop(cancel));
       }, page);
     },
     async produce(producer, signal, call) {

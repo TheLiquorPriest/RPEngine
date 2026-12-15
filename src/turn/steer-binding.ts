@@ -41,6 +41,8 @@ export interface SteerChoice {
   observed: Omit<SteerPress, "op" | "confirmTurn">;
   /** The single live view at the selected cut for run and agent commands. */
   live?: RunView;
+  /** The original adapter generation, independent of the authority generation. */
+  adapterGeneration?: string;
   /** Exact active turn leads affected by a session or lane Stop. */
   leads?: { run: string; turn: string }[];
   /** Canonical playing key or window and the originally selected alias. */

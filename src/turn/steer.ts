@@ -122,7 +122,7 @@ export function steerPlan(action: SteerAction, choice: SteerChoice, press: Steer
         && choice.leads[0].turn === p.turn && choice.leads[0].run === p.run));
       return stopLead();
     case "stopTalk":
-      check(action.session === choice.session && live?.what === "talk");
+      check(action.session === choice.session && (!live || live.what === "talk" && live.rev === p.rev));
       return send("talk", action.session, { kind: "stopTalk", session: action.session, run: action.run, generation: p.generation, rev: p.rev });
     case "retry": case "runOn":
       check(p.attempt && live && live.agents.filter(a => a.id === action.agent).length === 1);
@@ -194,26 +194,31 @@ async function current(turns: Turns, scope: Scope, action: SteerAction, { contro
       check(same(job.target ?? choice.job, variant.target));
     else check((job.target ?? choice.job)?.generation === scope.generation && (job.target ?? choice.job)?.run === control.run);
   }
-  if (variant.kind === "stopTurn" || lead) {
-    check(scope.turn && control.run && exactLead(turns, scope, control.run));
-    if ("key" in action) check(turns.runs.running(scope.user, scope.turn)?.lead === action.key);
-  }
+  if (variant.kind === "stopTurn" || lead) return captureLead(turns, scope, action, control, choice.adapterGeneration);
 }
 
-function exactLead(turns: Turns, scope: TrustedRunScope, run: string) {
-  if (!scope.turn) return false;
-  const active = turns.runs.running(scope.user, scope.turn);
-  return active && active.chat === scope.chat && active.session === scope.session && active.traceRun === run;
-}
-
-/** Destination of a claimed turn Stop. Called by the stop writer after H
- * commits the event, once, never on receipt lookup. The lane captures this
- * very run before its first await and only cancels that adapter generation. */
-export function stopSteeredTurn(turns: Turns, scope: Scope, control: Control, current: () => boolean) {
-  check(scope.turn && scope.turn === control.turn && scope.path.turn === control.turn && scope.intent.id === control.op
-    && scope.path.epoch === control.epoch && scope.path.attempt === control.attempt
-    && control.run && current() && exactLead(turns, scope, control.run));
-  return turns.lane.stopAdapter(scope.user, scope.turn, control.run);
+// Keep the R generation and the actual adapter instance pinned. Harness
+// invokes this only after reserving the event, before any runner stop.
+export function captureLead(turns: Turns, scope: Scope, action: SteerAction, control: Control, generation?: string) {
+  const { turn, user } = scope;
+  const { run } = control;
+  check(turn && run && generation && scope.path.turn === turn && control.turn === turn && scope.intent.id === control.op
+    && scope.path.epoch === control.epoch && scope.path.attempt === control.attempt);
+  const active = turns.runs.running(user, turn);
+  check(active && active.chat === scope.chat && active.session === scope.session && active.traceRun === run
+    && active.generation === generation && active.finished === null && !active.stop.signal.aborted);
+  if ("key" in action) check(active.lead === action.key);
+  const adapter = turns.lane;
+  const stop = adapter.stopAdapter;
+  const exact = () => turns.lane === adapter && adapter.stopAdapter === stop
+    && turns.runs.running(user, turn) === active && active.traceRun === run
+    && active.generation === generation && active.session === scope.session && active.chat === scope.chat
+    && active.turn === turn && active.user === user && (!("key" in action) || active.lead === action.key);
+  return async (current: () => boolean) => {
+    if (!current() || !exact() || active.finished !== null || active.stop.signal.aborted) return false;
+    const stopped = await stop.call(adapter, user, turn, run);
+    return stopped === true && current() && exact();
+  };
 }
 
 function outcome(receipt: CommandReceipt, value: CommandResult["value"]): SteerReply {
@@ -258,7 +263,7 @@ export function steerOps(turns: Turns) {
     const planned = steerPlan(action, choice, press);
     const { target, control, variant } = planned;
     page(call);
-    return authority.command(call.auth, target, control, variant, call.signal, async (scope, claimStop) => {
+    return authority.command(call.auth, target, control, variant, call.signal, async (scope, bindStop) => {
       check(scope.user === call.user && scope.intent.id === control.op && (scope.chat ?? null) === target.chat && scope.session === target.session
         && scope.generation === target.generation && scope.turn === target.turn && scope.path.epoch === control.epoch
         && scope.path.turn === control.turn && (variant.kind === "retry" || variant.kind === "runOn" || scope.path.attempt === control.attempt), "forbidden");
@@ -277,7 +282,10 @@ export function steerOps(turns: Turns) {
         // matching command can reconcile a committed transition on replay.
         const reconcile = prior.state === "pending" && (variant.kind === "answerJob" || variant.kind === "cancelJob");
         if (prior.state !== "effective" && !reconcile) return { receipt: prior };
-      } else await current(turns, scope, action, planned, choice);
+      } else {
+        const cancel = await current(turns, scope, action, planned, choice);
+        if (cancel) bindStop(current => cancel(() => !call.signal.aborted && current()));
+      }
       page(call);
       if (variant.kind === "approval") {
         check(approvals.decide, "unavailable");
@@ -289,9 +297,6 @@ export function steerOps(turns: Turns) {
       const result = await live.command(scope, control, variant);
       verify(result.receipt);
       const reply = outcome(result.receipt, result.value);
-      if (!prior && reply.done && (variant.kind === "stopTurn" || planned.lead) && claimStop()) {
-        await stopSteeredTurn(turns, scope, control, () => !call.signal.aborted);
-      }
       if (showJob && "job" in action && reply.done && !call.signal.aborted) {
         const job = await harness.jobs.get(scope.user, action.job);
         if (job && job.id === action.job && job.scope.user === scope.user && job.scope.chat === scope.chat
