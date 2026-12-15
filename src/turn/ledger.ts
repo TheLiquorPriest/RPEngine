@@ -24,6 +24,7 @@
 
 import type { Database } from "bun:sqlite";
 import type { AgentOperation, AgentRef, FilesPort, JobView, LiveApi, Log, Release, ReleasedPart, RunView, Scope, SharedWindowView, TraceRecord, Usage, UsageCost, WaitView, WindowsApi } from "rp-harness/contract";
+import { appendScene, type SceneAdmission, type SceneMark } from "./scene-events/record";
 import { portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
 import { groupAt } from "../cast/ensemble";
@@ -906,6 +907,8 @@ export interface TurnLedgerDeps {
   readPromises?: (user: string, chat: string, turn: string) => LedgerPromise[] | Promise<LedgerPromise[]>;
   /** Optional callback whenever a chat's chip-visible state changes (first-turn understudy notice, objection ask chip, played_for). */
   changed?: (chat: string) => void;
+  /** After commit, only to an independently authorized subscriber of this feed. */
+  sceneChanged?: (chat: string, mark: SceneMark) => void;
   /** Optional callback when an objection should trigger Co-writer revision (`cast.objections === "revise"` or user pressed "Have that part written again"). */
   onObjectionRevise?: (input: { user: string; chat: string; turn: string; objection: StoredObjection }) => Promise<void> | void;
 }
@@ -1824,6 +1827,15 @@ export class TurnLedgerStore {
   }
 
   // ---------------------------------------------------------------- trace & events ingestion
+
+  /** §5.5. A Stock record needs its accepted revision and served scope. Never
+   * promote a best-effort TraceRecord or a carry hint into scene evidence. */
+  async recordScene(admission: SceneAdmission): Promise<SceneMark[]> {
+    const marks = await this.d.writes.run(db => appendScene(db, admission), "recording an accepted scene event");
+    const chat = admission.evidence.scope.chat;
+    if (chat) for (const mark of marks) this.d.sceneChanged?.(chat, mark);
+    return marks;
+  }
 
   /** Consumes every `TraceRecord` as it arrives; never blocks or throws into the trace. */
   record(record: TraceRecord): void {
@@ -3136,7 +3148,7 @@ export class TurnLedgerStore {
     const beatNameSet = new Set(outline.beats.map((b) => b.part));
 
     // Read hours & spots metadata (seams for 4.65 & 4.68) and merge with `turn.hoursWindow`.
-    const metaRows = this.d.db.query<MetaDbRow, [string, string]>("SELECT kind, key, value, extra FROM turn_ledger_meta WHERE user = ? AND turn IN (SELECT value FROM json_each(?))").all(user, underJson);
+    const metaRows = this.d.db.query<MetaDbRow, [string, string]>("SELECT kind, key, value, extra FROM turn_ledger_meta WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND kind NOT LIKE 'scene:%'").all(user, underJson);
     const hoursByBeat = new Map<string, LedgerHour>();
     for (const h of parseHoursWindow(hoursName, hoursView, beatNameSet)) hoursByBeat.set(h.beat, h);
     const spots: LedgerSpot[] = [];

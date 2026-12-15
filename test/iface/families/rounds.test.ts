@@ -3,6 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { WorldDoc } from "../../../src/shared/world";
+import { compileMaps } from "../../../src/shared/maps";
 import { fightsOf } from "../../../src/packs/combat/core/model";
 import { appliedInFull, familyRig, SRC } from "./kit";
 
@@ -27,6 +28,7 @@ describe("fight_round", () => {
     const rows = t.s.changes(t.turn.id);
     expect(rows.filter((row) => row.op === "combat.act")).toHaveLength(6);
     expect(rows.filter((row) => row.op === "combat.turn")).toHaveLength(6);
+    expect(rows.some(row => row.op === "combat.act" && JSON.stringify(row.value).includes('"reachable"'))).toBe(false);
     const fight = fightsOf(t.s.stateAt(t.turn.id).state.world)[0];
     expect(fight?.round).toBe(3);
     expect(fight?.turn).toBe(0);
@@ -34,6 +36,20 @@ describe("fight_round", () => {
     const twice = await t.call("fight_round", { actions: [{ who: "Wren", did: "swings" }, { who: "Wren", did: "swings again" }], ...SRC });
     expect(twice.error).toBeUndefined();
     expect((twice.reports ?? []).some((x) => x.includes("has acted in round"))).toBe(true);
+  });
+
+  test("an accepted act records the reach measured at that instant only when both squares are known", async () => {
+    const t = await familyRig(w => {
+      w.maps = { hall: { id: "hall", scope: "common_room", layout: ["....."], cellMeters: 1.524 } };
+      w.mapSettings = { display: "knowledge", grid: { movement: true, sightRadius: 12 } };
+      Object.assign(w, compileMaps(w));
+      Object.assign(w.entities.wren.fields, { x: 0, y: 0 });
+      Object.assign(w.entities.bram.fields, { x: 4, y: 0 });
+    });
+    await t.call("fight_start", { with: ["Wren"], foes: ["Bram"], ...SRC });
+    await t.call("fight_round", { actions: [{ who: "Wren", did: "signals", to: "Bram" }], ...SRC });
+    const act = t.s.changes(t.turn.id).find(row => row.op === "combat.act");
+    expect(act).toMatchObject({ applied: true, value: { data: { reachable: false } } });
   });
 
   test("harm comes off the gauge the ruleset names, the wolf it leaves at nothing is down, and no field of the call's naming is made", async () => {

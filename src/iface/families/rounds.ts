@@ -46,11 +46,11 @@ function turnAfter(ctx: ReadContext, enc: Encounter): LedgerEvent | null {
   return next === undefined ? null : { type: "combat.turn", data: { encounter: enc.id, round: enc.round + (enc.turn + 1 >= n ? 1 : 0), turn: (enc.turn + 1) % n, actor: next.id, reset: {} } };
 }
 
-/** Whether `a` stands on a grid with `b` and `b` is beyond `a`'s reach there; false where the map cannot say. */
-function beyondReach(ctx: ReadContext, a: string, b: string): boolean {
-  if (!mapSettingsOf(ctx.world).grid.movement) return false;
+/** Keep the measurement at action time. A missing grid cannot establish reach. */
+function gridReach(ctx: ReadContext, a: string, b: string): boolean | null {
+  if (!mapSettingsOf(ctx.world).grid.movement) return null;
   const [sa, sb] = [spotOf(ctx.world, ctx.state, a), spotOf(ctx.world, ctx.state, b)];
-  return sa !== null && sb !== null && sa.scope === sb.scope && !reach(ctx, a, b);
+  return sa !== null && sb !== null && sa.scope === sb.scope ? reach(ctx, a, b) : null;
 }
 
 /** The actions of the call, each read: who acts is in the fight, who it is aimed at is someone or something recorded. Or what could not be read. */
@@ -139,8 +139,10 @@ const round: WriteDef = {
       const whose = enc.order[enc.turn]?.id;
       if (before > 0) o.reply.report("acted_twice", { n: o.n, op: o.op, who: named(o.reading, act.who), round: enc.round, times: before + 1 });
       if (whose !== undefined && whose !== act.who) o.reply.report("out_of_turn", { n: o.n, op: o.op, who: named(o.reading, act.who), whose: named(o.reading, whose) });
-      if (act.to !== null && beyondReach(w.ctx, act.who, act.to)) o.reply.report("out_of_reach", { n: o.n, op: o.op, who: named(o.reading, act.who), target: named(o.reading, act.to) });
+      const reachable = act.to === null ? null : gridReach(w.ctx, act.who, act.to);
+      if (act.to !== null && reachable === false) o.reply.report("out_of_reach", { n: o.n, op: o.op, who: named(o.reading, act.who), target: named(o.reading, act.to) });
       const data: JsonObject = { encounter: enc.id, actor: act.who, action: act.did, label: act.did, ...(act.to !== null ? { target: act.to } : {}), ...(act.result !== null ? { outcome: act.result } : {}), ...(act.roll !== null ? { roll: act.roll } : {}), ...(act.harm !== null ? { harm: act.harm } : {}) };
+      if (reachable !== null) data.reachable = reachable;
       const done = o.draft.applyAll([{ type: "combat.act", data }]);
       if (done) return notApplicable(o, done.code);
       if (act.harm !== null && act.to !== null) {

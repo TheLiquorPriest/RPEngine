@@ -150,7 +150,7 @@ export function gridMoves(lines: Lines = Lines.none(), config: Readonly<MapConfi
       const way = moved?.walk && moved.took && from ? lines.line("way_taken", { what: whoIs(say, who), from: spotText(say, from), to: spotText(say, to), distance: moved.walk.distance, far: farText(lines, drawn, moved.walk.distance), cost: moved.walk.cost, time: timeText(say, moved.took) }) : undefined;
       const found0 = (moved ?? putAt(drawn, moving, who, to)).reports;
       const reports = [...found0, ...(crowded ? stackedOn(drawn, others, who, to, found0) : [])].flatMap((r) => found(`grid_${r.code}`, r.values));
-      return { events: [positionEvent(drawn, who, to, from)], ...(way !== undefined && way.trim() !== "" ? { said: [way] } : {}), ...(reports.length > 0 ? { reports } : {}), ...(square === undefined ? { filled: true as const } : {}) };
+      return { events: [positionEvent(drawn, who, to, from, moved?.walk?.squares)], ...(way !== undefined && way.trim() !== "" ? { said: [way] } : {}), ...(reports.length > 0 ? { reports } : {}), ...(square === undefined ? { filled: true as const } : {}) };
     },
   };
 }

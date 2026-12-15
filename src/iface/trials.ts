@@ -254,6 +254,8 @@ export async function runInTrial(
     };
     call.deps.store.trials.appendCall(cur.id, record, run.draft.inputs, draws, now);
     const done: Committed = { rows: syntheticRows(run.draft.inputs, outcomes, turn.id, call.scope.chat), state: stateAfter, whole: wholeAfter };
+    accepted(call.deps, cur, "rehearse", [], { call: callIndex, clock: clockAfter,
+      rows: done.rows.filter((_, i) => outcomes[i]?.applied === true) });
     const reply = run.reply;
     for (const a of asked) reply.line("trial_in", { n: a.n, op: a.def.name, name: trialName });
     const added = new Map<number, JsonObject>();
@@ -271,6 +273,24 @@ export async function runInTrial(
     for (const s of worked.spots) await call.deps.recordSpot(call.scope.user, turn.id, s.kind, s.key, s.spot, s.beat ?? null);
   }
   return worked.reply;
+}
+
+// §5.5. The host may capture this exact transition in the same transaction.
+export interface TrialTransition {
+  trial: Pick<TrialRow, "id" | "user" | "chat" | "turn" | "beat" | "atClock">;
+  action: "open" | "drop" | "keep" | "keepUntil" | "rehearse";
+  changes: readonly number[];
+  rehearsal?: { call: number; clock: number; rows: readonly ChangeRow[] };
+}
+
+export interface TrialProducer {
+  recordTrial?(source: TrialTransition): undefined;
+}
+
+function accepted(deps: Call["deps"] & TrialProducer, trial: TrialRow, action: TrialTransition["action"],
+  changes: readonly number[] = [], rehearsal?: TrialTransition["rehearsal"]) {
+  const { id, user, chat, turn, beat, atClock } = trial;
+  deps.recordTrial?.({ trial: { id, user, chat, turn, beat, atClock }, action, changes, rehearsal });
 }
 
 // ---------------------------------------------------------------- conflict detection & clock filtering
@@ -692,6 +712,7 @@ export const TRIAL: ToolSpec = {
           isTable,
           now: now(),
         });
+        accepted(call.deps, row, "open");
         return { ok: true, trial: row };
       }, `trial:open:${openName}`);
 
@@ -715,6 +736,7 @@ export const TRIAL: ToolSpec = {
           return { ok: false, mine: call.deps.store.trials.openOfOwner(turn.id, owner).map((t) => t.name) };
         }
         call.deps.store.trials.setStatus(cur.id, "dropped", now());
+        accepted(call.deps, cur, "drop");
         return { ok: true, trial: cur };
       }, `trial:drop:${dropName}`);
 
@@ -757,6 +779,7 @@ export const TRIAL: ToolSpec = {
           const replayed = replayCallsUntil(call, turn, cur, stagedNow, resolvedUntil.clock);
           if (!replayed.ok) {
             call.deps.store.trials.setStatus(cur.id, "dropped", now());
+            accepted(call.deps, cur, "drop");
             return { kind: "failed", why: replayed.why, trial: cur };
           }
 
@@ -782,6 +805,7 @@ export const TRIAL: ToolSpec = {
           const mergedDraws = mergeDraws(cur.draws, replayed.keptDraws);
           if (replayed.remainingCalls.length === 0) {
             call.deps.store.trials.setStatus(cur.id, "kept", now(), mergedDraws);
+            accepted(call.deps, cur, "keepUntil", keptIds);
             return { kind: "done", trial: cur, keptCount: replayed.keptChanges.length, keptIds, clockTextAfter: clockStr, hasRemainder: false, restDroppedWhy: null, keptBeats };
           }
 
@@ -789,6 +813,7 @@ export const TRIAL: ToolSpec = {
           const restCheck = dryRunCalls(call, turn, cur.seed, afterState, replayed.remainingCalls);
           if (!restCheck.ok) {
             call.deps.store.trials.setStatus(cur.id, "dropped", now(), mergedDraws);
+            accepted(call.deps, cur, "keepUntil", keptIds);
             return { kind: "done", trial: cur, keptCount: replayed.keptChanges.length, keptIds, clockTextAfter: clockStr, hasRemainder: false, restDroppedWhy: restCheck.why, keptBeats };
           }
 
@@ -803,6 +828,7 @@ export const TRIAL: ToolSpec = {
             keptUntil: resolvedUntil.clock,
             now: now(),
           });
+          accepted(call.deps, cur, "keepUntil", keptIds);
           return { kind: "done", trial: cur, keptCount: replayed.keptChanges.length, keptIds, clockTextAfter: clockStr, hasRemainder: true, restDroppedWhy: null, keptBeats };
         },
         `trial:keep_until:${keepName}`,
@@ -876,6 +902,7 @@ export const TRIAL: ToolSpec = {
           ids = recorded.changes.map((c) => c.id);
         }
         call.deps.store.trials.setStatus(cur.id, "kept", now());
+        accepted(call.deps, cur, "keep", ids);
 
         const beats: { beat: string; hour: string }[] = [];
         if (!cur.isTable) {
