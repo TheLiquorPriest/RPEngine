@@ -321,7 +321,8 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
         onEarlier={() => desk.current?.earlier()}
         onStop={() => desk.current?.stop()}
         onClose={() => desk.current?.close()}
-        onUndo={(change) => desk.current?.undo(change)}
+        onUndo={(change, page) => desk.current?.undo(change, page)}
+        onChanges={(page, back) => desk.current?.changes(page, back)}
         onAnswer={(approval, go) => desk.current?.answer(approval, go)}
       />
     </div>
