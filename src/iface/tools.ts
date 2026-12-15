@@ -6,6 +6,7 @@
 // A tool that acts on the chat's own world (`ToolSpec.ownWorld`) takes none.
 
 import type { HostTool } from "rp-harness/contract";
+import { ReadRefused } from "../app/workers/reads";
 import { JoinedTurnError } from "../store/types";
 import { readPart } from "../store/words";
 import { WORLD_APPLY } from "./apply";
@@ -49,7 +50,7 @@ export async function realityWords(deps: Pick<EngineDeps, "files">): Promise<str
  * runs with it as the call's (`Call.reality`); one not there is answered with those there are, as a name that is not there is, and
  * nothing is read or written. Left out, the tool runs as it always did, in the scene's reality.
  */
-function withReality(spec: ToolSpec): ToolSpec {
+export function withReality(spec: ToolSpec): ToolSpec {
   return {
     ...spec,
     properties: { ...spec.properties, [REALITY_ARG]: TEXT },
@@ -69,6 +70,15 @@ function withReality(spec: ToolSpec): ToolSpec {
         }
       : {}),
     async run(args, call) {
+      // Resolve reality and trial together on the worker, before any fold on this thread.
+      if (spec === WORLD_QUERY) {
+        for (const field of [REALITY_ARG, "trial"]) {
+          const value = args[field];
+          if (value !== undefined && value !== null && typeof value !== "string") return call.reply().line("needs_field", { field }).fail();
+        }
+        if (typeof args.trial === "string" && args.trial.trim()) call = { ...call, trial: args.trial.trim() };
+        if (call.deps.reads) return (await import("./world-query")).queryAway(call.deps.reads, args, call);
+      }
       const { [REALITY_ARG]: said, ...rest } = args;
       if (typeof said !== "string" || said === "") return spec.run(rest, call);
       const reply = call.reply();
@@ -131,6 +141,10 @@ export async function engineTools(deps: EngineDeps): Promise<HostTool[]> {
     call: (base) => ({ ...base, deps, settings, tree: words.tree }),
     // A scope found unreadable while the call ran (a turn joined to another in between) is told as the fact.
     told: (error, call) => {
+      if (error instanceof ReadRefused) {
+        const refusal = { reason: error.reason, retryable: error.reason !== "oversized" };
+        return call.reply().line("query_refused", refusal).data(refusal).refusedWith(refusal).fail();
+      }
       if (error instanceof ScopeError) return saysUnreadable(call.reply(), error.why);
       if (error instanceof JoinedTurnError) return saysUnreadable(call.reply(), { missing: "joined", id: error.turn, into: error.joined });
       return undefined;

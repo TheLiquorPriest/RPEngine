@@ -7,15 +7,23 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FilesPort, JsonObject, Scope, ToolCtx } from "rp-harness/contract";
+import type { FilesPort, JsonObject, Scope, ToolCtx, ToolResult } from "rp-harness/contract";
 import { openDatabase, WriteQueue } from "../../src/app/database";
+import { Workers } from "../../src/app/workers/pool";
+import { readLimits } from "../../src/app/workers/reads";
 import { loadGuidance } from "../../src/app/guidance";
 import { engineTools, shippedTexts, stateScan } from "../../src/iface/index";
+import { answerLines } from "../../src/iface/tools";
+import { CAST_MIGRATIONS } from "../../src/cast/schema";
+import { sliceOf } from "../../src/store/realities";
+import { putBindings } from "../../src/lore/bindings";
+import { LORE_MIGRATIONS } from "../../src/lore/schema";
 import { PLACE_STORE_AREA } from "../../src/places/fold";
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { hashJson } from "../../src/shared/hash";
 import { awayAgain, type FoldDone, type FoldJob, type StoreBrief } from "../../src/store/away";
 import { foldAway } from "../../src/store/away-thread";
+import { timeDue } from "../../src/store/due";
 import { migrateStore } from "../../src/store/schema";
 import { openStore } from "../../src/store/store";
 import { STORY_STORE_AREA } from "../../src/story/fold";
@@ -81,6 +89,7 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
   });
   const writes = new WriteQueue(db, 10);
   const s = store.user(USER);
+  const workers = new Workers({ threads: 1, name: "read", log: { debug() {}, info() {}, warn() {}, error() {} } });
 
   try {
     await writes.run(() => {
@@ -111,7 +120,9 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
           writes,
           files: shippedTexts(),
           search: stateScan,
-          ...PORTS,
+          ...PORTS, due: timeDue(store),
+          placeSources: { bindings: () => [], entry: async () => null },
+          spotOf: (_user, _turn, key) => key === "table" ? "place:common_room" : null,
         })
       ).map((t) => [t.name, t]),
     );
@@ -208,6 +219,64 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
     expect(away.jobs.length).toBeGreaterThan(0);
     expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
 
+    const binding = LORE_MIGRATIONS.find((m) => m.version === 10)!;
+    if ("sql" in binding) await writes.run(() => db.run(binding.sql));
+    let source = { title: "Atlas", revision: "v2" };
+    const looked: string[] = [];
+    const aliases: string[] = [];
+    const workerTool = (await engineTools({
+      spotOf: (_user, _turn, key) => { aliases.push(key); return key === "table" ? "place:common_room" : null; },
+      placeSources: {
+        bindings: () => { throw new Error("main thread"); },
+        entry: async (_scope, entry) => { looked.push(entry); return source; },
+      },
+      reads: { workers, store, files: filesPort }, store: s, env: store.env, writes,
+      files: shippedTexts(), search: stateScan, ...PORTS, due: timeDue(store) })).find((tool) => tool.name === "world_query")!;
+    const query = (args: JsonObject) => workerTool.run(args, { scope, agent: { id: "gm-1", definition: "gm" }, run: "run-1",
+      callId: "read", signal: new AbortController().signal, onUpdate() {} });
+    store.dropCaches();
+    away.jobs.length = 0;
+
+    expect((await query({ spot: "common_room" })).content).toEqual(resSpot.content);
+    expect((await query({ at: "place:common_room" })).content).toEqual(resPlace.content);
+    expect((await query({ at: "quests" })).content).toEqual(resQuests.content);
+    expect(away.jobs).toHaveLength(0);
+    expect((await query({ spot: "table" })).content).toEqual((await callWq({ spot: "table" })).content);
+    await writes.run(() => {
+      const place = [{ record: "place:common_room", linked: true, aspect: "layout" }];
+      putBindings(db, USER, "e-1", "owner", place, null, 1);
+      putBindings(db, USER, "e-2", "run", place, null, 2);
+      putBindings(db, USER, "e-2", "owner", [{ ...place[0]!, record: "place:cellar" }], null, 3);
+      putBindings(db, "other", "e-3", "owner", place, null, 4);
+    });
+    expect((await query({ at: "place:common_room" })).error).toBeFalsy();
+    expect(looked).toEqual(["e-1"]);
+    const handed: string[] = [];
+    const held: ToolCtx = {
+      scope, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: "held", signal: new AbortController().signal, onUpdate() {},
+      reader: async (_question, given) => {
+        handed.push(given[0]!.text);
+        return { content: [], park: {} } as unknown as ToolResult;
+      },
+    };
+    const asked = { at: "place:common_room", question: "?" };
+    await workerTool.run(asked, held);
+    source = { title: "Charts", revision: "v3" };
+    await workerTool.run(asked, held);
+    expect(handed[0]).toContain("Atlas");
+    expect(handed[1]).toContain("Charts");
+    expect(handed[1]).not.toContain("Atlas");
+    expect(looked).toHaveLength(3);
+    expect((await query({ spot: ["common_room", 2] })).error).toBeTruthy();
+    expect((await query({ spot: "common_room", at: "quests" })).error).toBeTruthy();
+    const refused = await query({ spot: Array(readLimits().perCall + 1).fill("common_room") });
+    expect(refused.error).toBeTruthy();
+    const refusal = (await answerLines({ files: shippedTexts() })).line("query_refused", { reason: "oversized", retryable: false });
+    expect(refusal).toBeTruthy();
+    expect(refused.content).toContainEqual({ type: "text", text: refusal! });
+    expect(JSON.stringify(refused.content)).toContain("oversized");
+    expect(aliases).toEqual(["common_room", "table"]);
+
     // 2d. `world_query({ at: "common_room", due: "six hours" })` formats multi-line pretty JSON when serialized > 200 chars.
     const resDue = await callWq({ at: "common_room", due: "six hours" });
     expect(resDue.error).toBeFalsy();
@@ -215,6 +284,7 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
     expect(dueJsonPart?.type === "text" && dueJsonPart.text.includes("\n")).toBe(true);
     expect(() => JSON.parse(dueJsonPart?.type === "text" ? dueJsonPart.text : "")).not.toThrow();
   } finally {
+    await workers.close();
     await writes.close();
     store.close();
   }
@@ -353,6 +423,79 @@ test("compiledSpot and WORLD_QUERY fold 12+ distinct historical fact turns (> st
     expect(away.jobs.length).toBeLessThanOrEqual(factTurns + 2);
     expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
   } finally {
+    await writes.close();
+    store.close();
+  }
+});
+
+test("a held question rechecks the actual trial, reality, authorization and generation before handing a source to its reader", async () => {
+  const db = openDatabase(join(folder, "trials.db"), 2000);
+  migrateStore(db);
+  const doc = world();
+  const revision = hashJson(doc);
+  const store = openStore({ db, registry: registry(), worlds: (r) => r === revision ? doc : undefined });
+  const writes = new WriteQueue(db, 10);
+  const s = store.user(USER);
+  const workers = new Workers({ threads: 1, name: "trial", log: { debug() {}, info() {}, warn() {}, error() {} } });
+  try {
+    const turn = await writes.run(() => {
+      for (const m of CAST_MIGRATIONS) {
+        if ("sql" in m) db.run(m.sql);
+        else m.up(db, USER);
+      }
+      s.putWorld(revision, doc);
+      s.createChat({ id: CHAT, world: doc.id, revision });
+      return s.beginTurn({ chat: CHAT, kind: "new" });
+    });
+    const scope = { user: USER, chat: CHAT, turn: turn.id, session: "s" };
+    const state = structuredClone(s.stateFor(turn.id, null).state);
+    const other = structuredClone(sliceOf(state));
+    other.reality = { ...other.reality, id: "r2", name: "Hidden inlet" };
+    other.world.entities.bram!.fields.mood = "trial-only";
+    state.others = { r2: other };
+    const trial = await writes.run(() => s.trials.open({
+      turn: turn.id, chat: CHAT, name: "test", owner: "gm", who: "gm", seed: "seed", baseUpto: 0, openState: state, baseState: state,
+      atClock: null, atLabel: null, beat: null, purpose: null, isTable: true, now: 1,
+    }));
+    let swap = false;
+    const tools = await engineTools({
+      store: s, env: store.env, writes, files: shippedTexts(), reads: { store, workers, scope: () => scope }, search: stateScan, ...PORTS,
+      spotOf: async () => {
+        if (swap) await writes.run(() => db.run("UPDATE turn SET generation = ? WHERE user = ? AND id = ?", ["replacement", USER, turn.id]));
+        return null;
+      },
+    });
+    const tool = tools.find((t) => t.name === "world_query")!;
+    const ctx: ToolCtx = { scope, agent: { id: "a", definition: "gm" }, signal: new AbortController().signal, run: "r", callId: "c", onUpdate() {} };
+    const named = { at: "bram", reality: "r2", depth: "full" };
+    const args = { ...named, trial: "test" };
+    const actual = await tool.run(args, ctx);
+    expect(actual.error).toBeUndefined();
+    expect(JSON.stringify(actual.content)).toContain("trial-only");
+    expect((await tool.run(named, { ...ctx, wakingWindow: "test" })).content).toEqual(actual.content);
+    expect((await tool.run(named, ctx)).error).toBe(true);
+    const sources: string[] = [];
+    const parked: ToolCtx = { ...ctx, reader: async (_q, given) => {
+      sources.push(given[0]!.text);
+      return { content: [], park: {} } as unknown as ToolResult;
+    } };
+    const ask = { ...args, question: "?" };
+    await tool.run(ask, parked);
+    expect(sources[0]).toContain("trial-only");
+    const denied = await tool.run(ask, { ...parked, agent: { ...ctx.agent, definition: "character", plays: "unknown" } });
+    expect(denied.error).toBe(true);
+    expect(JSON.stringify(denied)).not.toContain("Hidden inlet");
+    expect(JSON.stringify(denied)).not.toContain("trial-only");
+    await writes.run(() => s.trials.setStatus(trial.id, "dropped", 2));
+    expect((await tool.run(ask, parked)).error).toBe(true);
+    expect(sources).toHaveLength(1);
+    swap = true;
+    const stale = await tool.run({ spot: "common_room" }, ctx);
+    expect(stale.details).toMatchObject({ refused: { reason: "stale", retryable: true } });
+    const refusal = (await answerLines({ files: shippedTexts() })).line("query_refused", { reason: "stale", retryable: true });
+    expect(stale.content).toContainEqual({ type: "text", text: refusal! });
+  } finally {
+    await workers.close();
     await writes.close();
     store.close();
   }
