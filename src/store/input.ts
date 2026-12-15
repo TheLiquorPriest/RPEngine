@@ -5,7 +5,7 @@ import { isRecord } from "../shared/json";
 import { normalizeSourceKind } from "../shared/moves";
 import { validMarkerBody } from "../engine/events";
 import { FACT_ABOUT } from "./facts";
-import { LANES, PRECISIONS, SOURCES, STANDINGS, STORE_OPS, StoreInputError, type ChangeInput } from "./types";
+import { LANES, PRECISIONS, SOURCES, STANDINGS, STORE_OPS, StoreInputError, type ChangeInput, type ChangeRow } from "./types";
 import type { Areas } from "./areas";
 
 const oneOf = (list: readonly string[], v: unknown): boolean => v === undefined || v === null || (typeof v === "string" && list.includes(v));
@@ -85,5 +85,22 @@ export function checkChange(c: ChangeInput, index: number, areas?: Areas): void 
     }
     default:
       throw new StoreInputError(`${at}: the store has no operation ${c.op}`);
+  }
+}
+
+/** Reuse admission checks after reading the normalized stored representation.
+ * The store assigns opening IDs after validation. A caller cannot supply one. */
+export function validStoredChange(row: ChangeRow, areas?: Areas): boolean {
+  try {
+    let value = row.value;
+    if (row.op === STORE_OPS.realityOpen && isRecord(value) && "id" in value) {
+      const { id, ...input } = value;
+      if (typeof id !== "string" || !/^r[1-9]\d*$/.test(id)) return false;
+      value = input;
+    }
+    checkChange({ ...row, value }, row.id, areas);
+    return true;
+  } catch {
+    return false;
   }
 }

@@ -10,7 +10,9 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SnapshotRows } from "./snapshot";
-import type { Folded } from "./types";
+import type { ChangeLimits } from "./change-units";
+import type { Outcome } from "./fold";
+import type { ChangeInput, Folded, Report } from "./types";
 
 /** What a thread needs to fold as the store that sent it does: the database file, and every number the fold reads. */
 export interface StoreBrief {
@@ -26,6 +28,18 @@ export interface StoreBrief {
   visitDepth: number | undefined;
 }
 
+export type ChangeRead = { kind: "words"; ids: readonly number[]; bytes?: number } | { kind: "undo"; chat: string; members: readonly number[]; limits: ChangeLimits };
+
+export interface PreparedUndo {
+  chat: string;
+  stamp: string;
+  inputs: ChangeInput[];
+  outcomes: Outcome[];
+  left: Report[];
+}
+
+export type ChangeResult = { kind: "words"; lines: [number, string][]; oversized: number[] } | { kind: "undo"; plan: PreparedUndo };
+
 /**
  * A fold to run on a worker thread:
  * - `node`: the state at one stored path node
@@ -35,6 +49,7 @@ export interface StoreBrief {
  * - `end`/`nodes`: the state at the end of an unstored path (a question's, a swipe flipped, or inside an uncommitted write)
  */
 export type FoldJob =
+  | { user: string; changes: ChangeRead }
   | { user: string; node: string }
   | { user: string; revision: string }
   | { user: string; startOf: string }
@@ -43,6 +58,7 @@ export type FoldJob =
 
 /** Canonical key naming one `FoldJob` for coalescing and per-job refusal budgets. */
 export function foldJobKey(job: FoldJob): string {
+  if ("changes" in job) return JSON.stringify(job);
   if ("node" in job && !("head" in job)) return `node:${job.node}`;
   if ("revision" in job) return `rev:${job.revision}`;
   if ("startOf" in job) return `start:${job.startOf}`;
@@ -80,6 +96,7 @@ export type AwayStoreError =
 
 /** What a thread answers for one job. */
 export interface FoldDone {
+  projection?: ChangeResult;
   folds: AwayFold[];
   held: AwayHeld[];
   failures: AwayFailure[];
