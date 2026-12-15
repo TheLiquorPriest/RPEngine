@@ -1,6 +1,10 @@
 // The swap by `rpe up`, once the extension runs the new build: with today's build there for this user,
 // plain `rpe up` is the swap (§15.3 step 10; R-83).
 
+import { resolve } from "node:path";
+import { lstatSync } from "node:fs";
+import { inspect, installTransaction, requireFact, verifyRuntime } from "../recovery/unit";
+import { control, newId } from "../recovery/runtime";
 import { rm } from "node:fs/promises";
 import { connectionsWhere, installedExtension, type LumiverseCall, markConnection } from "../../adapter/lumiverse/install-calls";
 import { EXTENSION_IDENTIFIER } from "../../adapter/lumiverse/pipe-wire";
@@ -16,7 +20,7 @@ import type { CliIO } from "../cli";
 import type { AppConfig, DataPaths } from "../config";
 import { CONNECTIONS_PATH } from "../connections";
 import { readText, writeWhole } from "../disk";
-import { accountSystemctl, localUrl, type RpeService } from "../up";
+import { accountSystemctl, localUrl, mustRun, type RpeService, type Systemctl } from "../up";
 import type { Flags } from "./args";
 import { extensionLeft, sayLeft } from "./left";
 import { readyToMigrate } from "./migrate";
@@ -68,6 +72,8 @@ export interface SwapLine {
   service: RpeService;
   existing: RpeService | null;
   unitText: string;
+  bun: string;
+  replace: boolean;
   /** Lumiverse's data folder: the one the extension sits in, or the one `--lumiverse` names. */
   lumiverse: string;
   /** Makes RPE's own copy, which the unit runs: called once the swap's checks have passed, before anything of today's is stopped. */
@@ -187,8 +193,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
   for (const id of earlier) io.out(`The connection ${id} in Lumiverse, RPE's own until now, is played no longer once RPE answers in the previous runtime's place: the chats on it belong on ${taken.length === 1 ? `"${taken[0]?.name}"` : "one of the connections above"}.`);
 
   const ctx = { paths, config: current, io, version, what: "rpe up" };
-  await line.prepare();
-  const ran = await swapRun(
+  const ran = await managedSwitch(line, swapIo.systemctl, async systemctl => swapRun(
     plan,
     {
       service,
@@ -204,8 +209,8 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
       earlier,
       notCarried: { again: migrateLine, one: (chat) => runLine(io, paths, "migrate", "--lumiverse", lumiverse, "--user", user, ...runtimeFlags, "--chat", chat), back: runLine(io, paths, "down") },
     },
-    swapIo,
-  );
+    { ...swapIo, systemctl },
+  ));
   if (ran === null) return 1;
   // RPE answers where the previous runtime did from here on, so what is said next names that address, not the one the config held before the switch.
   const after = { ...current, address: plan.at.address, port: plan.at.port, lumiverse: { ...current.lumiverse, connections: ids } };
@@ -220,4 +225,62 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
   if (missing.length === 0) return 0;
   io.out(notCarriedEnd(missing, true));
   return 1;
+}
+
+// The migration's own undo starts a previously running service. Restore the
+// old tree and unit before handing that start back to the user manager.
+export async function managedSwitch<T>(line: Pick<SwapLine, "service" | "current" | "bun" | "unitText" | "paths" | "existing" | "replace" | "prepare">, ctl: Systemctl, run: (ctl: Systemctl) => Promise<T | null>) {
+  const { service, current, bun, unitText } = line;
+  const data = resolve(line.paths.root);
+  const old = await readText(service.file);
+  const id = newId();
+  const failed = new Error("Migration rolled back.");
+  let held = false;
+  try {
+    if (old !== null) {
+      requireFact(line.existing && lstatSync(service.file).isFile());
+      const loaded = await verifyRuntime(ctl, service, old, data, bun);
+      if (loaded("ActiveState") === "active") {
+        held = true;
+        const ready = await control(data, current.commandLine.waitMs, "hold", id, Date.now() + current.service.managerStopMs);
+        requireFact(isRecord(ready) && ready.id === id && ready.work === "idle" && ready.updating === false &&
+          ready.pid === Number(loaded("MainPID")) && ready.invocation === loaded("InvocationID"));
+      } else requireFact(loaded("ActiveState") === "inactive" || loaded("ActiveState") === "failed");
+    } else {
+      requireFact(!line.existing && !lstatSync(service.file, { throwIfNoEntry: false }));
+      const loaded = await inspect(ctl, service, true);
+      requireFact(loaded("LoadState") === "not-found" && !loaded("DropInPaths"));
+    }
+    return await installTransaction(data, line.replace, async restore => {
+      const rollback = async () => {
+        await restore();
+        if (old !== null && await readText(service.file) !== old) {
+          requireFact(await readText(service.file) === unitText);
+          await writeWhole(service.file, old, 0o644);
+          await mustRun(ctl, ["daemon-reload"]);
+          await verifyRuntime(ctl, service, old, data, bun);
+        }
+      };
+      await line.prepare();
+      try {
+        const ran = await run(async args => {
+          if (args[1] === service.unit) {
+            if (args[0] === "restart") await verifyRuntime(ctl, service, unitText, data, bun);
+            if (args[0] === "start" && old !== null) await rollback();
+          }
+          return ctl(args);
+        });
+        if (ran === null) throw failed;
+        return ran;
+      } catch (error) {
+        await rollback();
+        throw error;
+      }
+    });
+  } catch (error) {
+    if (error === failed) return null;
+    throw error;
+  } finally {
+    if (held) await control(data, current.commandLine.waitMs, "release", id).catch(() => {});
+  }
 }

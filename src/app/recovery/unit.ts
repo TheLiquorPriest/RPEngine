@@ -130,17 +130,15 @@ export async function replaceUnit(ctl: Systemctl, service: RpeService, text: str
 }
 
 // On re-install retain the original tree by rename until readback succeeds.
-export async function installTransaction<T>(data: string, replace: boolean, work: () => Promise<T>): Promise<T> {
+export async function installTransaction<T>(data: string, replace: boolean, work: (restore: () => Promise<void>) => Promise<T>): Promise<T> {
   const p = appCopyPlaces(data);
   const old = join(p.root, "install-previous");
   requireFact(!existsSync(old));
   const saved = await Promise.all([p.source, p.beforeStart, p.swapped, p.fellBack].map(async path => [path, await readText(path)] as const));
   const hadCopy = existsSync(p.current);
   if (replace && hadCopy) await rename(p.current, old);
-  let result: T;
-  try {
-    result = await work();
-  } catch (error) {
+  let restoring: Promise<void> | undefined;
+  const restore = () => restoring ??= (async () => {
     if (replace) {
       await rm(p.current, { recursive: true, force: true });
       if (hadCopy) await rename(old, p.current);
@@ -149,9 +147,15 @@ export async function installTransaction<T>(data: string, replace: boolean, work
       if (value === null) await rm(path, { force: true });
       else await writeWhole(path, value);
     }
+  })();
+  let result: T;
+  try {
+    result = await work(restore);
+  } catch (error) {
+    await restore();
     throw error;
   }
-  if (replace && hadCopy) await rm(old, { recursive: true });
+  if (!restoring && replace && hadCopy) await rm(old, { recursive: true });
   return result;
 }
 

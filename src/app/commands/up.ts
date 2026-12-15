@@ -12,7 +12,7 @@ import { rpeService, rpeServiceOf, serviceNameOf, unitNameRefusal } from "../up"
 import { parseArgs, UsageError } from "./args";
 import { writeGlobalSetting } from "./global-setting";
 import { extensionLeft, sayLeft } from "./left";
-import { installCopy } from "../app-copy";
+import { installCopy, isInstalledCopy } from "../app-copy";
 import { LUMIVERSE_DATABASE, lumiverseFolderOf } from "./lumiverse-folder";
 import { ownConnection } from "./own-connection";
 import { firstFreePort, portFree } from "./ports";
@@ -187,7 +187,7 @@ export async function upCommand(argv: readonly string[], io: CliIO, options: Cli
   };
   if (swapping) {
     if (lumiverse === null) throw new UsageError("rpe up needs Lumiverse's data folder for the switch: --lumiverse <folder>.");
-    return await exclusive(data, "migration", () => swapUp({ flags, switches, paths, current, call, service, existing, unitText, lumiverse, prepare }, io, version));
+    return await exclusive(data, "migration", () => swapUp({ flags, switches, paths, current, call, service, existing, unitText, lumiverse, prepare, bun, replace: !options.appFile || !isInstalledCopy(options.appFile, data) }, io, version));
   }
   if (portNote !== null) io.out(portNote);
 

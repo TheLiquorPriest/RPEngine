@@ -3,6 +3,8 @@
 // starts, and is swapped in once no turn or job runs, the copy it replaces kept as known-good; a
 // swapped-in build that does not come up is put back by the unit's pre-start step.
 
+import { managedSwitch } from "../../src/app/commands/swap-up";
+import { configOf, dataPaths } from "../../src/app/config";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -57,11 +59,26 @@ describe("RPE's own copy takes a new build", () => {
       const exec = (name: string) => `{ path=${bun} ; argv[]=${field(text, name)} ; ignore_errors=no ; }`;
       const props = { Id: service.unit, FragmentPath: service.file, LoadState: "loaded", NeedDaemonReload: "no", DropInPaths: drift ? "other.conf" : "",
         ExecStart: exec("ExecStart"), ExecStartPre: exec("ExecStartPre"), ExecStartPost: "", ExecStop: "", ExecStopPost: "",
-        MainPID: process.pid, MemoryMax: "infinity", MemoryHigh: "infinity", TimeoutStopUSec: "30s", Restart: "always", UnitFileState: "enabled", StartLimitBurst: 3 };
+        ActiveState: "inactive", MainPID: process.pid, MemoryMax: "infinity", MemoryHigh: "infinity", TimeoutStopUSec: "30s", Restart: "always", UnitFileState: "enabled", StartLimitBurst: 3 };
       return { code: 0, out: Object.entries(props).map(([k,v]) => k + "=" + v).join("\n"), err: "" };
     };
     const hash = await build("new2");
     const copy = copyUpdate(data, join(dist, "rpe.js"), async () => null);
+    const switched = await managedSwitch({
+      service, current: configOf({}, {}, "fixture"), paths: dataPaths(data), bun, unitText: text,
+      existing: service, replace: true, prepare: () => installCopy(data, join(dist, "rpe.js"), 1),
+    }, ctl, async run => {
+      await writeFile(service.file, text);
+      expect(await current()).toContain("new2");
+      drift = true;
+      await expect(run(["restart", service.unit])).rejects.toThrow();
+      drift = false;
+      await run(["start", service.unit]);
+      expect(await current()).toContain("old1");
+      return null;
+    });
+    expect(switched).toBeNull();
+    expect(await readFile(service.file, "utf8")).toBe(old);
     await copy.fetch(hash);
     await expect(managedSwap(ctl, service, text, data, bun, async () => {
       await copy.swapIn("old1", "new2", 1, hash);
