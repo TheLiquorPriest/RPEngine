@@ -1,6 +1,8 @@
 // `rpe status`: what this RPE is, and whether it answers.
 
 import { Database } from "bun:sqlite";
+import { readFile } from "node:fs/promises";
+import { verifyRuntime } from "../recovery/unit";
 import { existsSync, statSync } from "node:fs";
 import { appCopyPlaces, fellBackWords, recordedSource } from "../app-copy";
 import { currentKeys } from "../auth";
@@ -16,7 +18,7 @@ import { runningServer } from "./writer";
 import { runtimeFoldersOf } from "../../migrate/runtime-folders";
 
 /** Whether RPE's service is installed, and if so whether it runs, stopped at its start limit, or stopped otherwise; and whether it fell back to the known-good copy. */
-async function serviceLines(paths: DataPaths, io: CliIO): Promise<string[]> {
+async function serviceLines(paths: DataPaths, io: CliIO, config: AppConfig): Promise<string[]> {
   const service = await rpeServiceOf(paths.root, io.env, io.home);
   if (service === null) return [`Service: not installed: RPE runs where ${runLine(io, paths, "serve")} starts it, or ${runLine(io, paths, "up")} installs it as a service.`];
   const ran = await accountSystemctl(io.env, process.getuid?.() ?? null)(["show", "--property=ActiveState,SubState,Result", service.unit]);
@@ -27,6 +29,16 @@ async function serviceLines(paths: DataPaths, io: CliIO): Promise<string[]> {
   else if (state === "active") lines.push(`Service: ${service.unit} is running.`);
   else if (fields.get("Result") === "start-limit-hit") lines.push(`Service: ${service.unit} is stopped at its start limit: its manager gave up starting it. Find why in its journal, then start it again with ${runLine(io, paths, "up")}.`);
   else lines.push(`Service: ${service.unit} is installed and not running (${state}${fields.get("SubState") === undefined ? "" : `, ${fields.get("SubState")}`}).`);
+  const budget = config.service.stopWaitMs / 1000;
+  try {
+    const text = await readFile(service.file, "utf8");
+    const loaded = await verifyRuntime(accountSystemctl(io.env, process.getuid?.() ?? null), service, text, paths.root, process.execPath);
+    const stale = !text.includes("\nTimeoutStopSec=" + config.service.managerStopMs / 1000 + "\n") ||
+      !text.includes("\nMemoryMax=" + config.service.memory + "\n") || config.service.stopWaitMs >= config.service.managerStopMs;
+    lines.push(`Service stop budget ${budget}s, manager timeout ${loaded("TimeoutStopUSec")}, MemoryHigh ${loaded("MemoryHigh")}, MemoryMax ${loaded("MemoryMax")}${stale ? " (settings changed, refresh required)" : ""}.`);
+  } catch {
+    lines.push(`Service stop budget ${budget}s, manager limits unverified.`);
+  }
   const fell = await fellBackWords(appCopyPlaces(paths.root));
   if (fell !== null) lines.push(`Service: ${fell}`);
   return lines;
@@ -40,7 +52,7 @@ export async function statusCommand(paths: DataPaths, config: AppConfig, io: Cli
   // Where RPE runs, it says its own keys, switches and builds; stopped, they are read from its database, which this process only reads.
   const running = await runningServer(paths, config, io);
   const said = running === null ? null : await running.ops.status();
-  for (const line of await serviceLines(paths, io)) io.out(line);
+  for (const line of await serviceLines(paths, io, config)) io.out(line);
   if (said !== null && said.builds !== null) io.out(`Builds: ${said.builds}`);
   // The one file an update of RPE's installed copy comes from: where `rpe up` ran from.
   const source = await recordedSource(paths.root);

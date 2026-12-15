@@ -1,5 +1,6 @@
 // §5.delivery. EvidenceService owns event bodies and acknowledgements. Its
 // synchronous intake callback updates only links and the source's disjoint runs.
+import { placeDerived } from "../../app/retained";
 import type { Database } from "bun:sqlite";
 import type { PieceState, Sequence, WorkEvent, WorkRef } from "rp-harness/contract";
 import { current, digest, fits, requireWork, workKey, type WorkBinding, type WorkEvidence, type WorkHost } from "./authority";
@@ -23,10 +24,10 @@ export function watermark(db: Database, binding: WorkBinding) {
   return { through, high };
 }
 
-function link(db: Database, binding: WorkBinding, event: WorkEvent) {
+function link(db: Database, binding: WorkBinding, event: WorkEvent, destination: string) {
   const key = source(binding);
   const { seq, work, generation, id, rev } = event;
-  db.run("INSERT INTO work_link VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+  const link = db.run("INSERT INTO work_link VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
     [...key, seq, id, generation, binding.reader, digest(event.scope), binding.session, workKey(work), rev, Number(transition(event.kind))]);
   const before = (BigInt(seq) - 1n).toString();
   const after = (BigInt(seq) + 1n).toString();
@@ -36,7 +37,9 @@ function link(db: Database, binding: WorkBinding, event: WorkEvent) {
     "SELECT last FROM work_interval WHERE user=? AND seat=? AND store=? AND first=?").get(...key, after);
   if (left) db.run("DELETE FROM work_interval WHERE user=? AND seat=? AND store=? AND last=?", [...key, before]);
   if (right) db.run("DELETE FROM work_interval WHERE user=? AND seat=? AND store=? AND first=?", [...key, after]);
-  db.run("INSERT INTO work_interval VALUES(?,?,?,?,?)", [...key, left?.first ?? seq, right?.last ?? seq]);
+  const interval = db.run("INSERT INTO work_interval VALUES(?,?,?,?,?)", [...key, left?.first ?? seq, right?.last ?? seq]);
+  placeDerived(db, binding.scope, destination, binding.session, { table: "work_link", row: link.lastInsertRowid,
+    interval: interval.lastInsertRowid, store: binding.store, generation });
 }
 
 export function workEvidence(host: WorkHost, binding: WorkBinding) {
@@ -81,8 +84,13 @@ export function workEvidence(host: WorkHost, binding: WorkBinding) {
     },
     intake(db, event) {
       const { delivery } = verify(db, event);
-      link(db, binding, event);
-      if (delivery) evidence.delivery(db, delivery);
+      link(db, binding, event, evidence.path);
+      if (delivery) {
+        // A coverage recipient can differ from the supervisor observing the
+        // event. EvidenceService verifies that recipient's own request proof.
+        requireWork(delivery.request && delivery.recipient && delivery.conversation);
+        evidence.delivery(db, delivery);
+      }
       requireWork(host.changed(db, event, watermark(db, binding).through) === undefined);
     },
   });

@@ -10,6 +10,7 @@ import { Badge, Banner, Button, Row, Section } from "../../../frontend/component
 import { bytesWords, counted, duration, when } from "../../words";
 import type { RpeClient } from "../../client";
 import type { Timers } from "../../roads";
+import { recoveryWords } from "../../recovery-words";
 import { SettingName } from "../settings/names";
 
 export interface RestartShown {
@@ -39,7 +40,7 @@ export const NOT_FREED: FreedShown = { busy: false, answer: null, problem: null 
  * process that answers started after `since` (the one the press was made against) says which build it runs and how long it took from the press.
  * The returned function stops the waiting.
  */
-export function watchRestart(client: Pick<RpeClient, "call">, since: number, pressed: number, poll: { every: number; timers: Timers }, onBack: (back: { build: string; tookMs: number }) => void): () => void {
+export function watchRestart(client: Pick<RpeClient, "call">, since: number, pressed: number, poll: { every: number; timers: Timers; unit?: string | null; stopped?: () => void }, onBack: (back: { build: string; tookMs: number }) => void): () => void {
   let alive = true;
   let timer: unknown = null;
   const later = (): void => {
@@ -51,7 +52,12 @@ export function watchRestart(client: Pick<RpeClient, "call">, since: number, pre
       (how) => {
         if (!alive) return;
         // The process pressed against answers for as long as it waits for the turns and jobs running: only one that started later is the restarted one.
-        if (how.since > since + 1000) onBack({ build: how.build, tookMs: poll.timers.now() - pressed });
+        if ((poll.unit !== undefined && how.unit !== poll.unit) || how.runs !== "service") {
+          poll.stopped?.();
+          return;
+        }
+        if (how.since > since) onBack({ build: how.build, tookMs: poll.timers.now() - pressed });
+        else if (poll.stopped && how.restart !== "waiting" && how.restart !== "restarting") poll.stopped();
         else later();
       },
       later,
@@ -94,6 +100,8 @@ export interface ServiceViewProps {
   problem: string | null;
   restart: RestartShown;
   onRestart(): void;
+  onRecovery?(): void;
+  standalone?: boolean;
   /** "Free what can be freed now": where it stands, and the press. */
   freed?: FreedShown;
   onFree?(): void;
@@ -102,14 +110,15 @@ export interface ServiceViewProps {
 export function ServiceView(props: ServiceViewProps) {
   const { how, restart } = props;
   return (
-    <Section id="service" title="How RPE runs" aside={how !== null && canRestart(how) ? <Button size="sm" busy={restart.busy} onClick={props.onRestart}>Restart</Button> : undefined}>
+    <Section id="service" title="How RPE runs" aside={props.onRecovery ? <Button size="sm" onClick={props.onRecovery}>{recoveryWords.open}</Button> : how !== null && canRestart(how) ? <Button size="sm" busy={restart.busy} onClick={props.onRestart}>Restart</Button> : undefined}>
+      {props.standalone && <p class="rpe-meta">{recoveryWords.web}</p>}
       {props.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="How RPE runs could not be read">
           <span>{props.problem}</span>
         </Banner>
       )}
       {restart.problem === null ? null : (
-        <Banner tone="neg" icon="alert" title="Not restarted">
+        <Banner tone="neg" icon="alert" title="Restart unconfirmed">
           <span>{restart.problem}</span>
         </Banner>
       )}
@@ -122,7 +131,7 @@ export function ServiceView(props: ServiceViewProps) {
       {restart.back === undefined ? null : (
         <Banner tone="info" icon="check" title="RPE is back">
           <span data-restart-back>
-            RPE is back on build {restart.back.build}; the restart took {duration(restart.back.tookMs)}.
+            RPE answered on build {restart.back.build} {duration(restart.back.tookMs)} after the request.
           </span>
         </Banner>
       )}

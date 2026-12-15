@@ -10,6 +10,7 @@ import { digest, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
 import { boardLifecycle } from "./active";
 import type { BoardBinding, BoardProjection, BoardSelection } from "./binding";
+import { exact } from "./inventory";
 
 function selection(db: Database, user: string, q: BoardSelection) {
   if (q.chat === null) return { turn: undefined, head: null };
@@ -98,7 +99,8 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace">
       const root = { user, chat: account.scope.chat, session: account.root };
       const held = writer(root);
       const selected = selection(db, user, q);
-      const active = q.generation ? undefined : index.snapshot(account.scope);
+      const active = q.generation && q.generation !== owner.generation ? undefined
+        : index.snapshot(account.scope, q.run ? exact(user, q) : undefined);
       const latest = () => q.run ? null : db.query<{ id: string; started: number }, [string]>(`
         SELECT id,started FROM job INDEXED BY job_by_start WHERE user=? AND started IS NOT NULL
         ORDER BY started DESC,id DESC LIMIT 1`).get(user);

@@ -1,0 +1,240 @@
+// Engine owns the lifetime writer and the placement cut. The creator owns
+// the original enrollment. Harness observes that writer's tasks and journal.
+import { randomUUID } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
+import type { HostUserScope, TrustedScope } from "rp-harness/contract";
+import type { App } from "../app/app";
+import { sessionDatabases } from "../tree/session-database";
+import { requireEvidence, same } from "./evidence/scope";
+import { placedMember, type Membership, type PhysicalWriter, type RetentionOwner } from "./retention-issuer";
+import { openingRetention } from "./retention";
+import { placementStamp } from "./retention-placement";
+
+type FileId = PhysicalWriter["file"];
+export type AccountReader = (auth: App["auth"]) => HostUserScope | undefined;
+
+export interface WriterHold {
+  current(): {
+    scope: HostUserScope; chat: string | undefined; session: string; store: string; writer: string;
+    attempt?: string; earlier?: boolean; history: readonly string[]; file: FileId; barred: boolean;
+  } | undefined;
+  original(op: string, index: number): TrustedScope | undefined;
+}
+export interface ObservedWriter extends Pick<PhysicalWriter, "writer" | "pending"> {
+  close(): void;
+}
+
+export interface FileEnrollment {
+  scope: HostUserScope;
+  file: FileId;
+  chat: string | undefined;
+  session: string;
+  store: string;
+  history: readonly string[];
+  earlier: boolean;
+  origin: Membership;
+  placement: { character: string; folder: string; created: number; seed: string | null } | null;
+  attempt?: string;
+  members: number;
+  aliases: PhysicalWriter["aliases"];
+}
+
+export interface HeldInventory {
+  // The creator withdraws the whole stamp before a physical lease changes.
+  // A missing or unverifiable original cannot be replaced by a file lookup.
+  current(): { scope: HostUserScope; stamp: string; stores: number } | undefined;
+  enrolled(file: FileId): FileEnrollment | undefined;
+  original(store: string, op: string, index: number): TrustedScope | undefined;
+  observe(hold: WriterHold, signal: AbortSignal): Promise<ObservedWriter>;
+  close(): Promise<void>;
+}
+
+function named(value: string) {
+  return typeof value === "string" && !!value.trim() && !value.includes("\0") && value.isWellFormed();
+}
+
+function withdraw(held: Set<() => void>) {
+  const errors: unknown[] = [];
+  for (const release of held) {
+    try { release(); }
+    catch (error) { errors.push(error); }
+  }
+  held.clear();
+  if (errors.length) throw new AggregateError(errors);
+}
+
+export async function physicalOwner(app: App, account: AccountReader, inventory: HeldInventory,
+  signal: AbortSignal): Promise<RetentionOwner> {
+  const { auth, builds, db, writes, config, paths } = app;
+  const stopped = AbortSignal.any([builds.stopping, signal]);
+  let active = new Set<() => void>(), previous = new Set<() => void>();
+  let closed = false, opened = false, lost = false;
+  async function close() {
+    if (closed) return;
+    closed = true;
+    try {
+      try { withdraw(previous); }
+      finally { withdraw(active); }
+    } finally { await inventory.close(); }
+  }
+
+  try {
+    stopped.throwIfAborted();
+    const authenticated = account(auth);
+    requireEvidence(authenticated, "forbidden");
+    const scope = structuredClone(authenticated);
+    requireEvidence(scope.host === "rpe" && named(scope.user) && scope.user === auth.owner &&
+      scope.user === config.lumiverse.user && named(scope.principal) && named(scope.generation) &&
+      [scope.grant.space, scope.grant.kind, scope.grant.id, scope.grant.rev, scope.grant.digest].every(named), "forbidden");
+    const user = scope.user;
+    const placement = await placementStamp(app, stopped);
+    const writer = randomUUID();
+    const disk = sessionDatabases({ files: paths.files, folders(owner, chat) {
+      const row = db.query<{ character: string; folder: string }, [string, string]>(
+        "SELECT character,folder FROM tree_chat WHERE user=? AND chat=?").get(owner, chat);
+      return row ? { character: row.character, chat: row.folder } : null;
+    } });
+
+    function cut() {
+      if (closed || lost || stopped.aborted || auth !== app.auth || db !== app.db || writes !== app.writes ||
+          builds !== app.builds || user !== auth.owner || user !== app.config.lumiverse.user) return;
+      const current = inventory.current();
+      const additions = placement();
+      if (current && named(current.stamp) && Number.isSafeInteger(current.stores) && current.stores >= 0 &&
+          additions !== undefined && same(current.scope, scope) && same(account(auth), scope)) {
+        return { stamp: current.stamp, stores: current.stores, additions };
+      }
+    }
+    let pinned = cut(), revision = randomUUID();
+    requireEvidence(pinned, "unavailable");
+    function current() {
+      const now = cut();
+      if (now && same(now, pinned)) return { scope: structuredClone(scope), revision, stores: now.stores };
+      lost = true;
+    }
+    return {
+      current,
+      opened() {
+        requireEvidence(!opened && current() && !db.inTransaction && !writes.waiting && openingRetention(db), "unresolved");
+        opened = true;
+      },
+      refresh() {
+        const next = cut();
+        requireEvidence(opened && builds.barred && next && pinned && next.stamp !== pinned.stamp &&
+          next.stores >= pinned.stores && !db.inTransaction && !writes.waiting, "unresolved");
+        pinned = next;
+        revision = randomUUID();
+        previous = active;
+        active = new Set();
+      },
+      refreshed() {
+        requireEvidence(builds.barred && current(), "unresolved");
+        withdraw(previous);
+      },
+      async resolve(location, stop, file) {
+        const cancel = AbortSignal.any([stopped, stop]);
+        const barred = () => !opened || builds.barred;
+        requireEvidence(barred() && current() && !cancel.aborted, "unavailable");
+        const enrollment = inventory.enrolled({ ...file });
+        requireEvidence(enrollment && Object.hasOwn(enrollment, "chat") && same(enrollment.scope, scope) &&
+          enrollment.file.dev === file.dev && enrollment.file.ino === file.ino, "unavailable");
+        const { chat, session, store, earlier, attempt, members } = enrollment;
+        const origin = structuredClone(enrollment.origin);
+        const catalog = origin.kind === "catalog";
+        const bytes = config.workers.readBytes;
+        const placement = chat === undefined ? null : db.query(`SELECT t.character,t.folder,c.created,c.seed
+          FROM tree_chat t JOIN chat c ON c.user=t.user AND c.id=t.chat
+          WHERE t.user=? AND t.chat=? AND c.deleted IS NULL
+            AND octet_length(t.character)+octet_length(t.folder)+coalesce(octet_length(c.seed),0)<=?`).get(user, chat, bytes);
+        requireEvidence((chat === undefined || placement) && same(placement, enrollment.placement), "unavailable");
+        const owner = { user, chat, session };
+        requireEvidence(chat === location.chat && (!location.session || session === location.session) &&
+          earlier === (chat !== undefined && location.session !== undefined) &&
+          !(earlier && catalog) && named(store) && named(session) &&
+          (attempt === undefined || named(attempt)) && Number.isSafeInteger(members) && members >= 1 &&
+          members <= bytes && Array.isArray(enrollment.history) && enrollment.history.length <= bytes &&
+          placedMember(app, user, chat, { session, origin }, catalog), "unavailable");
+        const generations = new Set([scope.generation]);
+        let left = bytes;
+        for (const id of enrollment.history) {
+          requireEvidence(named(id) && !generations.has(id) && (left -= Buffer.byteLength(id) + 16) >= 0, "unavailable");
+          generations.add(id);
+        }
+        const history = Object.freeze([...enrollment.history]);
+        const epoch = revision;
+        let released = false;
+        const path = earlier ? await disk.earlier(owner)
+          : await disk.file(chat === undefined ? { user, session } : { user, chat });
+        const canonical = realpathSync(path);
+        // The platform may canonicalize a parent of the app root. No
+        // symlink below the tree or alternate hard link is a placement.
+        const base = realpathSync(paths.files);
+        requireEvidence(path.startsWith(paths.files + "/") && canonical === base + path.slice(paths.files.length), "unavailable");
+        function held() {
+          if (released || !current()) return;
+          const grant = inventory.enrolled({ ...file });
+          const now = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+          if (grant && grant.file.dev === file.dev && grant.file.ino === file.ino &&
+              same(grant.scope, scope) && Object.hasOwn(grant, "chat") && grant.chat === chat &&
+              grant.session === session && grant.store === store && grant.earlier === earlier &&
+              same(grant.origin, origin) && same(grant.placement, placement) && grant.attempt === attempt &&
+              (grant.members === members || epoch !== revision && grant.members > members) &&
+              same(grant.history, history) && now?.isFile() && now.nlink === 1n &&
+              now.dev === file.dev && now.ino === file.ino && realpathSync(path) === canonical) return true;
+          lost = true;
+        }
+        const hold: WriterHold = {
+          current() {
+            if (!held()) return;
+            return { scope: structuredClone(scope), chat, session, store, writer, attempt, earlier, history,
+              file: { ...file }, barred: barred() };
+          },
+          original(op, index) {
+            if (!named(op) || !Number.isSafeInteger(index) || index < 0 || !held() || !barred()) return;
+            const original = inventory.original(store, op, index);
+            if (original && original.user === user && original.host === scope.host && original.principal === scope.principal &&
+                Object.hasOwn(original, "chat") && original.chat === chat && generations.has(original.generation) &&
+                held() && barred()) return structuredClone(original);
+          },
+        };
+        requireEvidence(!cancel.aborted && held() && barred(), "unavailable");
+        const observed = await inventory.observe(hold, cancel).catch(error => {
+          released = true;
+          throw error;
+        });
+        try {
+          const identity = observed.writer.current();
+          requireEvidence(!cancel.aborted && held() && barred() && identity && Object.hasOwn(identity, "chat") &&
+            same(identity, { ...owner, store, writer, generation: scope.generation, attempt }), "unavailable");
+          active.add(() => { released = true; observed.close(); });
+          let count = 1;
+          return {
+            writer: observed.writer, file, catalog, history, origin,
+            async aliases(after, rows, bytes, signal) {
+              requireEvidence(held() && barred(), "unresolved");
+              const page = await enrollment.aliases(after, rows, bytes, signal);
+              count += page.items.length;
+              requireEvidence(!signal.aborted && held() && barred() && count <= members &&
+                (!page.done || count === members), "unresolved");
+              return page;
+            },
+            async pending(generation, after, rows, bytes, signal) {
+              requireEvidence(generations.has(generation) && held() && barred(), "unresolved");
+              const page = await observed.pending(generation, after, rows, bytes, signal);
+              requireEvidence(!signal.aborted && held() && barred() && (!page.done || page.items.length === 0), "unresolved");
+              return page;
+            },
+          };
+        } catch (error) {
+          released = true;
+          observed.close();
+          throw error;
+        }
+      },
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

@@ -5,7 +5,12 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { type Area, route, shape, WritesClosed } from "../../src/app";
 import { FoldAway } from "../../src/store/away";
-import { type Bed, makeBed } from "./helpers";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { control, newId, pulseFile } from "../../src/app/recovery/runtime";
+import { acquire, operationRoot } from "../../src/app/recovery/operation";
+import { serveCommand } from "../../src/app/commands/serve";
+import { cliIo, type Bed, makeBed } from "./helpers";
 
 describe("app.close() bounded stopping hook timeout", () => {
   let bed: Bed;
@@ -50,6 +55,86 @@ describe("app.close() bounded stopping hook timeout", () => {
     expect(app.listening()).toBeNull();
     await expect(fetch(`${url}/api/v1/status`)).rejects.toThrow();
     expect(() => app.db.query("SELECT 1").get()).toThrow();
+  });
+
+  test("a stop reaches startup before the started hook settles", async () => {
+    const io = cliIo();
+    const entered = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const serving = serveCommand(bed.paths, bed.config(), io, { version: "fixture", areas: [{
+      name: "startup",
+      async started(app) {
+        app.builds.stopping.addEventListener("abort", () => stopped.resolve(), { once: true });
+        entered.resolve();
+        await stopped.promise;
+      },
+    }] });
+    await entered.promise;
+    io.stop();
+    expect(await serving).toBe(0);
+    expect(io.outs.some(line => line.includes("listens on"))).toBeFalse();
+  });
+
+  test("the foreground deadline ends a stuck startup with live handles and the next writer can open", async () => {
+    const file = join(bed.root, "foreground.ts");
+    const source = (path: string) => JSON.stringify(new URL("../../src/app/" + path, import.meta.url).pathname);
+    await writeFile(file, [
+      `import { serveCommand } from ${source("commands/serve.ts")};`,
+      `import { configOf, dataPaths } from ${source("config.ts")};`,
+      'const stop = Promise.withResolvers<void>();',
+      'const io = { now: Date.now, env: process.env, home: process.cwd(), stopped: () => stop.promise, err() {}, out() {} };',
+      'const config = configOf({ port: 0, lumiverse: { user: "reader" } }, {}, "fixture");',
+      'config.service.stopWaitMs = 100;',
+      'const area = { name: "fixture", started() { console.log("started"); stop.resolve(); return new Promise(() => {}); } };',
+      'await serveCommand(dataPaths(process.argv[2]), config, io, { version: "fixture", appFile: Bun.main, areas: [area] });',
+    ].join("\n"));
+    const child = Bun.spawn([process.execPath, file, bed.paths.root], {
+      cwd: bed.root, env: { TMPDIR: bed.root }, stdout: "pipe", stderr: "pipe", timeout: bed.config().commandLine.startMs, killSignal: "SIGKILL",
+    });
+    const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    expect(out.trim()).toBe("started");
+    expect(err).toBe("");
+    expect(code).toBe(1);
+    expect(child.signalCode).toBeNull();
+    const next = await bed.open();
+    await next.close();
+    expect(next.settled).toBeTrue();
+  });
+
+  test("a failed pulse is retried and the returning runtime proves its boot on the owner socket", async () => {
+    const prior = process.env.INVOCATION_ID;
+    process.env.INVOCATION_ID = newId();
+    const data = bed.paths.root;
+    try {
+      const app = await bed.open();
+      await mkdir(pulseFile(data), { recursive: true });
+      await app.start();
+      await expect(control(data, app.config.commandLine.waitMs, "ready")).rejects.toThrow();
+      await rm(pulseFile(data), { recursive: true });
+      const pulse = await app.runtime!.returned(app.builds.stopping);
+      expect(pulse.sequence).toBeGreaterThanOrEqual(2);
+      expect(pulse.invocation).toBe(process.env.INVOCATION_ID);
+      app.builds.recoveryActivity(async () => "idle");
+      const id = newId();
+      const until = Date.now() + app.config.service.managerStopMs;
+      const lock = await acquire(data, "recovery");
+      try {
+        expect(await control(data, app.config.commandLine.waitMs, "hold", id, until)).toMatchObject({ work: "idle" });
+        expect(await app.runtime!.outsideStop()).toBeTrue();
+        app.builds.admitted();
+        expect(await control(data, app.config.commandLine.waitMs, "hold", id, until)).toMatchObject({ work: "unknown" });
+        expect(await app.runtime!.outsideStop()).toBeFalse();
+      } finally {
+        lock.release();
+      }
+      await writeFile(join(operationRoot(data), "lock.holder"), JSON.stringify({ pid: 1, what: "recovery", since: 1 }));
+      await expect(control(data, app.config.commandLine.waitMs, "hold", newId(), until)).rejects.toThrow();
+      await app.close();
+      expect(app.settled).toBeTrue();
+    } finally {
+      if (prior === undefined) delete process.env.INVOCATION_ID;
+      else process.env.INVOCATION_ID = prior;
+    }
   });
 
   test("all hooks share the budget, even if none settle", async () => {
@@ -152,6 +237,7 @@ describe("app.close() bounded stopping hook timeout", () => {
     const failed = write.catch((error: unknown) => error);
     await began.promise;
     await app.close({ stopTimeoutMs: 20 });
+    expect(app.settled).toBeFalse();
     expect(await failed).toMatchObject({ message: expect.stringContaining("deadline") });
     expect(bed.logs.some((line) => line.includes("deadline") && line.includes("database"))).toBe(true);
     await expect(app.writes.run(() => undefined)).rejects.toBeInstanceOf(WritesClosed);
@@ -171,7 +257,8 @@ describe("app.close() bounded stopping hook timeout", () => {
       await app.close({ stopTimeoutMs: 30 });
       expect(bed.logs.some((line) => line.includes("deadline") && line.includes("index"))).toBe(true);
       lock.run("COMMIT");
-      expect(await failed).toMatchObject({ message: expect.stringContaining("deadline") });
+      expect(app.settled).toBeFalse();
+    expect(await failed).toMatchObject({ message: expect.stringContaining("deadline") });
       await app.index.close();
       expect(lock.query("SELECT count(*) AS n FROM messages_key").get()).toEqual({ n: 0 });
     } finally {

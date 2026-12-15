@@ -120,17 +120,21 @@ async function selected(reader: BoardReader, candidate: Candidate, filter: Filte
   const pinned = { position, candidate: identity };
   let head = cursor.head;
   let heads = cursor.heads;
-  if (!candidate.generation && !head) {
-    const generation = await pin.callerGeneration(scope, run);
-    requireEvidence(generation, "forbidden");
-    const part = await reader.read({ ...candidate, generation }, { depth: "summary", operation: "run-heads" }, async trusted => {
-      requireEvidence(generation === trusted.generation, "stale");
+  // An exact board for the current generation needs the same committed
+  // head as discovery. Whole-event lookups only need the immutable trace.
+  const requested = activeGeneration ?? candidate.generation;
+  const caller = !head && !filter.seqs ? await pin.callerGeneration(scope, run) : undefined;
+  if (!head && (!candidate.generation || caller === candidate.generation)) {
+    requireEvidence(caller, "forbidden");
+    const part = await reader.read({ ...candidate, generation: caller }, { depth: "summary", operation: "run-heads" }, async trusted => {
+      requireEvidence(caller === trusted.generation, "stale");
       const info = await pin.project(trusted, run);
       reader.check();
       if (!activeGeneration && info?.legacy) return { legacy: info.legacy };
       return { list: await reader.heads(trusted, run, heads) };
     });
     if (part.legacy) {
+      requireEvidence(!requested || requested === part.legacy.generation, "stale");
       candidate.generation = part.legacy.generation;
     } else if (part.list) {
       const list = part.list;
@@ -143,7 +147,7 @@ async function selected(reader: BoardReader, candidate: Candidate, filter: Filte
       head = list.items[0];
       if (list.more) requireEvidence(list.next && list.next !== heads, "stale");
       heads = list.next;
-      if (activeGeneration && head?.generation !== activeGeneration) {
+      if (requested && head?.generation !== requested) {
         if (!heads && !page.gaps.length) page.gaps.push({ reason: "unknown" });
         return { page, next: heads ? { ...pinned, heads } : following, fetched: true };
       }
@@ -151,7 +155,7 @@ async function selected(reader: BoardReader, candidate: Candidate, filter: Filte
         page.gaps.push({ reason: "unavailable" });
         return { page, next: following, fetched: true };
       }
-      if (activeGeneration) heads = undefined;
+      if (requested) heads = undefined;
       // Discovery consumed one slot. A one-row request can resume directly
       // at the verified head, without repeating the discovery read.
       if (head && --scan === 0) return { page, next: { ...pinned, heads, head }, fetched: true };

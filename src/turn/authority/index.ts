@@ -12,7 +12,7 @@ import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
 import { Operation } from "./operation";
 import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
-import { enrolled, producerPort, requestBasis, sponsorOf } from "./producer";
+import { correction, enrolled, producerPort, requestBasis, sponsorOf } from "./producer";
 import { validate } from "./proof";
 import { discover, observer, unsettled } from "./recovery";
 import type { AuthoritySource, Catalog, LaneAuthority, Lookup, Press, ReadTarget, Recovery, SeatOwner } from "./types";
@@ -157,12 +157,20 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     const handle = peer;
     const recovery = locator.kind === "recover";
     requireEvidence(!draining && handle && (recovery ? starting : ready && !app.builds.barred), "unavailable");
-    const allowed = () => {
+    const allowed = (placing?: string) => {
       if (!(recovery ? starting : ready) || handle !== peer || recovery && app.builds.stopping.aborted
         || locator.user !== user() || signal.aborted || stop.signal.aborted || auth && !authenticated(app, auth)
         || Buffer.compare(cursorKey, resolver.cursorKey) !== 0) return false;
       const inventory = resolver.inventory(locator.user);
-      return same(installation, inventory.scope) && inventory.barred === recovery && (recovery || inventory.state === "ready")
+      // The insert trigger marks the new row before retain() removes it.
+      // Only that proof can run while its own single marker is outstanding.
+      if (!recovery && inventory.state !== "ready") {
+        if (!placing || inventory.state !== "unresolved" || !app.db.inTransaction) return false;
+        const rows = app.db.query<{ source: string }, [string]>(
+          "SELECT source FROM evidence_unplaced WHERE user=? LIMIT 2").all(locator.user);
+        if (rows.length !== 1 || rows[0]?.source !== placing) return false;
+      }
+      return same(installation, inventory.scope) && inventory.barred === recovery
         && inventory.scope.user === locator.user && inventory.scope.host === env.id;
     };
     requireEvidence(allowed(), "forbidden");
@@ -179,6 +187,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         requireEvidence(!draining && (recovery || !app.builds.barred) && allowed(), "forbidden");
         const facts = structuredClone(held.current(app.db));
         requireEvidence(facts, "forbidden");
+        requireEvidence(typeof held.provenance === "function", "unavailable");
         validate(facts, locator);
         const writer = ({ scope, root }: Catalog) =>
           resolver.writer({ user: scope.user, chat: scope.chat, session: root });
@@ -189,8 +198,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const sponsor = sponsorOf(active, facts);
         const stamp = digest(facts);
         const original = recovery ? undefined : chatStamp(store, facts.scope);
-        const check = () => {
-          if (!allowed() || sponsor && !(sponsor.child ?? sponsor.parent).current()) return false;
+        const check = (placing?: string) => {
+          if (!allowed(placing) || sponsor && !(sponsor.child ?? sponsor.parent).current()) return false;
           const now = held.current(app.db);
           if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)
             || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
@@ -250,11 +259,14 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       const resolver = source;
       const owner = user();
       const scan = app.config.workers.readSources;
+      const gate = app.builds.inventoryStartup;
+      const current = () => gate !== "blocked" && app.builds.inventoryStartup === gate &&
+        !stop.signal.aborted && !draining && user() === owner;
       const barrier = () => {
         const state = resolver.inventory(owner);
         const { principal, generation, grant } = state.scope;
-        requireEvidence(!stop.signal.aborted && !app.builds.stopping.aborted && !draining && state.barred && state.scope.user === owner
-          && state.scope.host === env.id && user() === owner && [principal, generation, grant?.space,
+        requireEvidence(current() && state.barred && state.scope.user === owner
+          && state.scope.host === env.id && [principal, generation, grant?.space,
             grant?.id, grant?.kind, grant?.rev, grant?.digest].every(nonblank), "unresolved");
         return state;
       };
@@ -282,11 +294,13 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           for (const key of batch) await recover(key);
         }
         const end = barrier();
-        requireEvidence(!unresolved && end.state === "ready" && same(identity, end.scope) && !unsettled(app, owner)
-          && !app.db.inTransaction && !app.writes.waiting && !opening, "unresolved");
-        resolver.open();
+        const verified = (view: typeof end) => view.state === "ready" && same(identity, view.scope)
+          && !unsettled(app, owner) && !app.db.inTransaction && !app.writes.waiting && !opening && current();
+        requireEvidence(!unresolved && verified(end), "unresolved");
+        if (gate === "return") requireEvidence(app.builds.openReturningInventory(() => resolver.open()), "unresolved");
+        else resolver.open();
         const opened = resolver.inventory(owner);
-        requireEvidence(!opened.barred && opened.state === "ready" && same(identity, opened.scope), "unresolved");
+        requireEvidence(opened.barred === (gate === "return") && verified(opened), "unresolved");
         ready = true;
       } catch (error) {
         throw error instanceof EvidenceError ? error : new EvidenceError("unresolved");
@@ -359,6 +373,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       return run({ kind: "producer", user: user(), producer: structuredClone(producer) }, signal,
         op => call(structuredClone(op.scope), { evidence: op.evidence, effects: op.effects }));
     },
+    correction: admission => correction(local.getStore(), admission),
     trace: target => local.getStore()?.trace(target) === true,
     beatCount: (scope, work) => local.getStore()?.beatCount(scope, work),
   };
@@ -367,7 +382,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   // Keep the original publisher's predicate through that final delivery.
   const receiver: import("../trace").TraceReceiver = legacy;
   requireEvidence(receiver.bindTrace, "unavailable");
-  const ingest = receiver.bindTrace(app.config.live);
+  const ingest = receiver.bindTrace(app.config.live, app);
   const traces = new WeakMap<Operation, Required<Environment["trace"]>>();
   function trace() {
     const op = local.getStore();
@@ -380,7 +395,12 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     return port;
   }
   env.trace = {
-    event: record => legacy.event(record), delta: delta => legacy.delta(delta), flush: () => legacy.flush(),
+    event: record => legacy.event(record), delta: delta => legacy.delta(delta),
+    async flush() {
+      const op = local.getStore();
+      if (op) await ingest.flush(op);
+      await legacy.flush();
+    },
     record: item => trace()?.record(item), stream: item => trace()?.stream(item),
   };
   return { lane, drain() { draining = true; }, close };

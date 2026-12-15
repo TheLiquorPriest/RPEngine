@@ -4,13 +4,24 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import type {
   AuthorityLease, Control, OwnerCommand, Ref, StockTraceRecord, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
+import { dirname, join } from "node:path";
+import { lstat, mkdir } from "node:fs/promises";
+import * as applicationAuthority from "../../src/turn/authority";
+import type { RetentionConnect } from "../../src/turn/retention-install";
+import { takeFolderLock } from "../../src/app/data-folder";
+import { physicalOwner, type FileEnrollment } from "../../src/turn/retention-physical";
+import type { PhysicalWriter, RetentionOwner } from "../../src/turn/retention-issuer";
+import { admitBackup, mountRetention, type RetentionRoot } from "../../src/turn/retention";
+import type { AppFile } from "../../src/app/update";
+import { recoveryActivity } from "../../src/turn/area";
+import type { Turns } from "../../src/turn/lane";
 import { compose } from "../../src/app/compose";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
-import { LIVE_JOBS, type App, type LiveBatch } from "../../src/app";
-import { bindAuthority, type Admission, type AuthorityMount, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
+import { LIVE_JOBS, type App, type Area, type LiveBatch } from "../../src/app";
+import { bindAuthority, type Admission, type ApprovalPlan, type AuthorityMount, type Held, type Original, type Producer, type ProducerCall, type ReadTarget, type RunnerHold } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
-import { digest } from "../../src/turn/evidence/scope";
+import { traceScope } from "../../src/turn/trace-projection";
+import { digest, same } from "../../src/turn/evidence/scope";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
 
 const beds: Bed[] = [];
@@ -39,16 +50,37 @@ function facts(principal = account.principal): Admission {
   };
 }
 
-async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, generation = account.generation, tool = false) {
+function placement(a: Admission): Held["provenance"] {
+  const { scope, store, binding, eventDigest } = structuredClone(a);
+  const { generation, chat, session } = scope;
+  return (db, who, origin) => {
+    if (!db.inTransaction || !same(scope, who) || store !== "dock" || session !== "thread" || chat !== "ship") return;
+    if (origin.table === "effect_intent" || origin.table === "effect_receipt") {
+      if (!binding || !same(binding.request, origin.value)) return;
+    } else if (origin.table !== "event_inbox" || digest(origin.value) !== eventDigest) return;
+    return { complete: true, sources: [{ chat, kind: "scope" }], peers: [{ store, generation, chat, session }] };
+  };
+}
+
+type WriterState = { generation: string; grant: typeof account.grant; unavailable?: boolean };
+
+async function mounted(
+  bed: Bed,
+  configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
+  options: {
+    generation?: string; appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, FileEnrollment>;
+    pending?(app: App, state: WriterState, owner: RetentionOwner,
+      after: Parameters<PhysicalWriter["pending"]>[1]): ReturnType<PhysicalWriter["pending"]>;
+  } = {},
+  tool = false,
+) {
   const model = scriptedModel(tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
   ] : [{ pieces: [{ text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }],
     { contextWindow: 128_000, maxTokens: 4000 });
-  const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
-    harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
-  const state: { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
-    hidden?: boolean; closed: number; generation: string; writer: string } = { barred: true, revoked: false, batches: 0,
-    closed: 0, generation, writer: "first" };
+  const state: WriterState & { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
+    hidden?: boolean; closed: number; writer: string } = { barred: true, revoked: false, batches: 0,
+    closed: 0, generation: options.generation ?? account.generation, grant: account.grant, writer: "first" };
   const roots = new Map([["thread", "ship"], ["second", "ship"], ["fleet", "ship"],
     ["alone", undefined], ["catalog", undefined], ["journey", "ship"], ["solo", undefined]]);
   // A fresh disposable writer places one talk per empty seat. The storage
@@ -82,7 +114,7 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, ge
         interrupted: () => false,
       };
     },
-    inventory: () => ({ scope: { ...account, generation: state.generation }, barred: state.barred, state: "ready" }),
+    inventory: () => ({ scope: { ...account, generation: state.generation }, barred: state.barred, state: state.unavailable ? "unavailable" : "ready" }),
     async *pending() { yield []; state.batches++; },
     async recover() { throw Error("unexpected"); },
     open() { state.barred = false; },
@@ -103,6 +135,7 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, ge
           basis: { scope: scope.path, reads: [], contracts: [], sources: [] },
           record: { role: "lead", session, withdrawn: [], parts: [] },
         },
+        provenance: () => undefined,
         visible: () => false, external: () => "unknown",
         delivery: () => !state.revoked,
         release() {},
@@ -117,6 +150,7 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, ge
     async hold(locator) {
       return {
         current: () => state.revoked && locator.kind !== "recover" ? undefined : state.admitted,
+        provenance: state.admitted ? placement(state.admitted) : () => undefined,
         visible: (_, s, recipient, r) => s.user === OWNER && recipient === s.principal && r.space === path.space,
         external: (_, r) => r.id === "lost" ? "unknown" : "current",
         destination(db) {
@@ -130,29 +164,102 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, ge
       };
     },
   };
-  configure?.(input);
-  const areas = composition.areas.map(area => area.name !== "turn" ? area : { ...area, async mount(at: App) {
-    await at.writes.run(db => {
-      if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
-    });
+  const retained = options.retained;
+  const connect: RetentionConnect = async (at, stop) => {
+    if (!retained) throw Error("missing inventory");
+    configure?.(input, at, composition.turns);
+    const owner = await physicalOwner(at, auth => auth === at.auth && auth.owner === OWNER && !state.unavailable
+      ? { ...account, generation: state.generation, grant: state.grant } : undefined, {
+      current: () => ({ scope: account, stamp: state.writer, stores: retained.size }),
+      enrolled: file => [...retained.values()].find(item => item.file.dev === file.dev && item.file.ino === file.ino),
+      original: () => undefined,
+      async observe(hold) {
+        const first = hold.current();
+        if (!first?.barred) throw Error("missing held writer");
+        const seat = input.seat({ user: OWNER, chat: first.chat, session: first.session });
+        const initial = seat?.current();
+        if (!seat || !initial || initial.store !== first.store || initial.generation !== first.scope.generation ||
+          initial.attempt !== first.attempt) throw Error("missing seat");
+        let closed = false;
+        return {
+          writer: {
+            ...seat,
+            current() {
+              const held = hold.current();
+              if (!closed && held && same(initial, seat.current())) return { ...initial, writer: held.writer };
+            },
+          },
+          async pending(_, after) {
+            if (closed || !hold.current()?.barred) throw Error("lost writer");
+            state.batches++;
+            return options.pending?.(at, state, owner, after) ?? { items: [], done: true };
+          },
+          close() { closed = true; },
+        };
+      },
+      close: input.close,
+    }, stop);
+    return { owner, authority: input };
+  };
+  const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
+    ...(retained && { retention: connect }),
+    harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+  const areas = composition.areas.map(area => area.name !== "turn" || retained ? area : { ...area, async mount(at: App) {
+    configure?.(input, at, composition.turns);
+    const file = options.file;
+    if (file) {
+      const owner = { user: OWNER, chat: "ship", session: "thread" };
+      const writer = input.seat(owner)!;
+      const { hold, enroll, close } = input;
+      const retained = await mountRetention(at, {
+        current: () => ({ scope: account, revision: "first", state: "ready" }),
+        async *roots() {
+          yield { owner, store: "dock", generation: account.generation, aliases: [], file, writer };
+        },
+        async *pending() { yield { keys: [], done: true }; },
+        close,
+      }, signal);
+      Object.assign(input, retained);
+      input.hold = async (...args) => {
+        const held = await hold(...args);
+        if (held) held.provenance = retained.provenance(held.provenance);
+        return held;
+      };
+      input.enroll = async (...args) => {
+        const held = await enroll?.(...args);
+        if (held) held.provenance = retained.provenance(held.provenance);
+        return held;
+      };
+    }
+    const inventory = input.inventory;
+    input.inventory = user => {
+      const view = inventory(user);
+      return { ...view, barred: view.barred || at.builds.barred };
+    };
     bindAuthority(at, input);
     await area.mount!(at);
   } });
-  const app = await bed.open({ areas, config: { lumiverse: { url: null, user: OWNER } } });
+  if (options.after) areas.push(options.after);
+  const lock = retained && await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  if (lock) areas.unshift({ name: "folder", stopping: () => lock.release() });
+  const app = await bed.open({ areas, appFile: options.appFile, config: { lumiverse: { url: null, user: OWNER } } })
+    .catch(error => { lock?.release(); throw error; });
   const turns = composition.turns()!;
-  await app.writes.run(db => {
+  if (!retained) await app.writes.run(db => {
     const store = turns.store.user(OWNER);
     if (!store.chat("ship")) store.createChat({ id: "ship" });
     for (const id of ["thread", "second", "alone"]) db.run(
       "INSERT OR IGNORE INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [OWNER, id, roots.get(id) ?? null, 30]);
   });
-  await turns.chats.place(OWNER, "ship", { character: null, chat: { name: "Ship" } });
+  const folders = await turns.chats.place(OWNER, "ship", { character: null, chat: { name: "Ship" } });
+  const { created, seed } = turns.store.user(OWNER).chat("ship")!;
+  const chatPlacement = { character: folders.character, folder: folders.chat, created, seed };
   const token = await app.auth.mintSession("web shell");
   const auth = app.auth.answer("page", token.token, "tcp")!;
   const authority = turns.authority!;
   const scope = await authority.read(auth, target, signal, async s => s);
-  return { app, authority, env: turns.env, harness: turns.harness, auth, state, store: turns.store,
-    port: turns.env.authority!, scope, placed, turns, model, continuation };
+  return { app, authority, lane: turns.lane, env: turns.env, harness: turns.harness, auth, state, store: turns.store,
+    port: turns.env.authority!, scope, placed, turns, model, continuation, placement: chatPlacement };
 }
 
 async function bed() {
@@ -160,6 +267,839 @@ async function bed() {
   beds.push(b);
   return b;
 }
+
+function fileEnrollment(session: string, file: FileEnrollment["file"], placement: FileEnrollment["placement"]): FileEnrollment {
+  const chat = session === "thread" || session === "fleet" ? "ship" : undefined;
+  const aliases = session === "fleet" ? ["second", "thread"] : chat ? ["second"] : [];
+  return {
+    scope: structuredClone(account), session, file, chat, placement, store: chat ? "dock" : "store-" + session,
+    earlier: false, attempt: "one", history: [], members: aliases.length + 1,
+    origin: session === "catalog" || session === "fleet" ? { kind: "catalog" } : { kind: "talk", opened: 30 },
+    async aliases(after, rows) {
+      const remaining = aliases.filter(id => !after || id > after);
+      return { items: remaining.slice(0, rows).map(session => ({ session, origin: { kind: "talk", opened: 30 } })),
+        done: remaining.length <= rows };
+    },
+  };
+}
+
+async function retainedFiles(b: Bed) {
+  const seed = await mounted(b);
+  const locations = new Map<string, string>();
+  try {
+    for (const session of ["thread", "alone", "catalog"]) {
+      const chat = { user: OWNER, chat: "ship" };
+      const file = await seed.env.durable!.file(session === "thread" ? chat : { user: OWNER, session });
+      if (session === "thread") await seed.harness.sessions.opensWith({ ...chat, session }, session);
+      else {
+        await mkdir(dirname(file), { recursive: true });
+        expect((await seed.harness.sessions.copyStore(chat, file)).copied).toBeTrue();
+      }
+      locations.set(session, file);
+    }
+  } finally {
+    await seed.app.close();
+  }
+  const files = new Map<string, FileEnrollment>();
+  for (const [session, path] of locations) {
+    const { dev, ino } = await lstat(path, { bigint: true });
+    files.set(session, fileEnrollment(session, { dev, ino }, session === "thread" ? seed.placement : null));
+  }
+  return files;
+}
+
+test("the installed writer guards independent runner holds on chat and chatless Talk through reopen", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let releases = 0;
+  let foreign = false;
+  let withdraw = false;
+  const bound = spyOn(applicationAuthority, "bindAuthority");
+  let binding: AuthorityMount | undefined;
+  let current: Parameters<AuthorityMount["work"]>[0];
+  const first = await mounted(b, input => {
+    const work = input.work;
+    input.work = read => {
+      current = read;
+      return work(read);
+    };
+    const issue = input.enroll!;
+    input.enroll = async (request, signal) => {
+      const issued = await issue(request, signal);
+      if (!issued) return;
+      const { scope, store } = structuredClone(request);
+      const { generation, session, chat } = scope;
+      return {
+        ...issued,
+        provenance: (db, who, origin) => {
+          if (!db.inTransaction || !same(who, scope) || origin.table !== "event_inbox"
+            || origin.value.work.run !== request.run || origin.value.sourceStore !== store) return;
+          if (withdraw) state.revoked = true;
+          return { complete: true, sources: [], peers: [{ store: foreign ? "absent" : store, generation, session, chat }] };
+        },
+        release() { releases++; issued.release(); },
+      };
+    };
+  }, { retained }).finally(() => {
+    binding = bound.mock.calls[0]?.[1];
+    bound.mockRestore();
+  });
+  const { app, authority, auth, state } = first;
+  expect(state.batches).toBe(3);
+  expect(await app.builds.recoveryWork()).toBe("idle");
+  const hold = { id: "activity", until: app.now() + app.config.service.managerStopMs };
+  const observed: RunnerHold[] = [];
+  const posts = new Map<string, { run: string; generation: string; partition: string }>();
+  if (!binding?.enroll) throw Error("missing installed enrollment");
+  const enroll = binding.enroll;
+  binding.enroll = async (request, signal) => {
+    const runner = await enroll(request, signal);
+    if (!runner) return;
+    observed.push(runner);
+    try {
+      expect(await app.builds.busy()).toBe(1);
+      expect(await app.builds.recoveryWork(hold)).toBe("busy");
+      const { scope, store, run } = request;
+      const { generation, chat, session } = scope;
+      const event: WorkEvent = { id: "entry", sourceStore: store, generation, seq: "1", scope: scope.path,
+        work: { ...work, run }, kind: "progress", at: 50, audience: [scope.principal], rev: "1" };
+      await app.writes.run(db => {
+        const origin = { table: "event_inbox", value: event } as const;
+        if (withdraw) {
+          expect(runner.provenance(db, scope, origin)).toBeUndefined();
+          expect(state.revoked).toBeTrue();
+          state.revoked = false;
+          expect(runner.current(db)).toBeUndefined();
+          return;
+        }
+        posts.set(session, { run, generation, partition: traceScope(request, { scope, path: scope.path, generation }) });
+        expect(runner.provenance(db, scope, origin)?.sources).toEqual([{ chat, kind: "session", item: session }]);
+        expect(runner.provenance(db, { ...scope, principal: "other" }, origin)).toBeUndefined();
+        foreign = true;
+        expect(runner.provenance(db, scope, origin)).toBeUndefined();
+        foreign = false;
+      });
+      return runner;
+    } catch (error) {
+      runner.release();
+      throw error;
+    }
+  };
+  const originals = new Map<string, Admission>();
+  const records: StockTraceRecord[] = [];
+  const record = first.env.trace.record!;
+  first.env.trace.record = item => {
+    const facts = current()?.facts;
+    if (facts && !originals.has(facts.scope.session)) originals.set(facts.scope.session, facts);
+    records.push(structuredClone(item));
+    record(item);
+  };
+  try {
+    for (const session of ["thread", "alone"]) {
+      await authority.post(auth, session, "bay", {
+        progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+      }, signal, () => first.placed.set(session, null));
+    }
+  } finally { first.env.trace.record = record; }
+  expect(first.model.requests).toHaveLength(2);
+  expect(observed).toHaveLength(2);
+  withdraw = true;
+  await expect(authority.post(auth, "thread", "bay", {
+    progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+  }, signal)).rejects.toThrow("forbidden");
+  expect(first.model.requests).toHaveLength(2);
+  expect(observed).toHaveLength(3);
+  for (const runner of observed) {
+    expect(runner.current(app.db)).toBeUndefined();
+    runner.release();
+  }
+  expect(releases).toBe(3);
+  expect(await app.builds.recoveryWork(hold)).toBe("idle");
+  expect(app.builds.held(hold.id)).toBeTrue();
+  state.writer = "withdrawn";
+  expect(app.builds.held(hold.id)).toBeFalse();
+  app.builds.release(hold.id);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+  expect(await app.builds.busy()).toBe(1);
+  await app.close();
+  expect(state.closed).toBe(1);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+  const next = await mounted(b, undefined, { retained });
+  const readBoard = async ({ app, auth }: typeof first, session: string) => {
+    const board = app.routes.fix().get("/api/v1/runs/:run/board")?.get("GET")?.route;
+    if (!board || "raw" in board) throw Error("missing route");
+    const { run, generation } = posts.get(session)!;
+    const query = { session, generation, chat: session === "thread" ? "ship" : undefined };
+    return board.handle({ auth, user: OWNER, signal, body: undefined, params: { run }, query });
+  };
+  for (const session of ["thread", "alone"]) {
+    const thread = { ...target, chat: session === "thread" ? "ship" : null, session, id: session };
+    const page = await next.authority.read(next.auth, thread, signal, scope => next.harness.talks!.page!(scope, {}));
+    expect(page.items.some(item => item.role === "user")).toBeTrue();
+    const { run, partition } = posts.get(session)!;
+    expect(next.app.db.query(`SELECT c.n FROM call c JOIN trace_projection p
+      ON p.user=c.user AND p.run=c.run AND p.trace_scope=c.trace_scope
+      WHERE c.user=? AND c.run=? AND c.trace_scope=? AND p.through>0`).all(OWNER, run, partition)).toEqual([{ n: 1 }]);
+  }
+  expect(next.app.db.query("SELECT 1 FROM evidence_unplaced WHERE user=?").get(OWNER)).toBeNull();
+  expect(next.model.requests).toHaveLength(0);
+  expect(await next.app.builds.recoveryWork()).toBe("idle");
+  await expect(readBoard(next, "thread")).rejects.toMatchObject({ status: 503 });
+  await next.app.close();
+
+  // A thread grant alone cannot identify the chat's aggregate. The same
+  // physical store now has an independently issued catalog and two members.
+  const catalogs = new Map(retained);
+  const seed = retained.get("thread")!;
+  catalogs.set("fleet", fileEnrollment("fleet", seed.file, seed.placement));
+  catalogs.delete("thread");
+  const restored = await mounted(b, undefined, { retained: catalogs });
+  const calls = spyOn(restored.turns.calls, "record");
+  const ledger = spyOn(restored.turns.ledger, "record");
+  try {
+    const second = { ...target, session: "second", id: "second" };
+    expect(await restored.authority.read(restored.auth, second, signal, async scope => scope.session)).toBe("second");
+    for (const session of ["thread", "alone"]) {
+      const { run, generation, partition } = posts.get(session)!;
+      const feed = records.filter(item => item.run === run && item.scope.session === session);
+      const ended = feed.find(item => item.event.kind === "call_ended")?.event;
+      if (ended?.kind !== "call_ended") throw Error("missing call");
+      const original = originals.get(session);
+      if (!original?.producer || !original.enrollment) throw Error("missing enrollment");
+      // The original writer no longer holds this file. A repeated submission
+      // cannot enter the callback while the current reader can recover history.
+      expect(original.enrollment.request).toMatchObject({ run, scope: { session, generation } });
+      restored.state.admitted = original;
+      let entered = false;
+      await expect(restored.authority.produce(original.producer, signal, async () => {
+        entered = true;
+        for (const item of feed) restored.env.trace.record!(item);
+      })).rejects.toThrow("forbidden");
+      expect(entered).toBeFalse();
+      const history = { runs: [{ run, generation, source: "history", state: "ended", what: "talk" }], gaps: [],
+        rows: feed.map(item => ({ run, generation, seq: item.seq, kind: item.event.kind })) };
+      expect(await readBoard(restored, session)).toMatchObject(history);
+      expect(await readBoard(restored, session)).toMatchObject(history);
+      expect(restored.app.db.query(`SELECT c.n, c.input, c.output, p.through FROM call c JOIN trace_projection p
+        ON p.user=c.user AND p.run=c.run AND p.trace_scope=c.trace_scope
+        WHERE c.user=? AND c.run=? AND c.trace_scope=?`).all(OWNER, run, partition))
+        .toEqual([{ n: 1, input: ended.usage.input, output: ended.usage.output, through: feed.at(-1)!.seq }]);
+    }
+    expect(calls.mock.calls).toHaveLength(0);
+    expect(ledger.mock.calls).toHaveLength(0);
+  } finally {
+    calls.mockRestore();
+    ledger.mockRestore();
+  }
+  expect(restored.model.requests).toHaveLength(0);
+  expect(await restored.app.builds.recoveryWork()).toBe("idle");
+});
+
+test("the installed writer releases revoked, replaced and cancelled enrollments once before dispatch", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let released = 0;
+  let mode = "";
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let missing = false;
+  const first = await mounted(b, input => {
+    const seat = input.seat;
+    input.seat = owner => {
+      const writer = seat(owner);
+      if (writer) return { ...writer, current: () => missing ? undefined : writer.current() };
+    };
+    const issue = input.enroll!;
+    input.enroll = async (request, signal) => {
+      const held = await issue(request, signal);
+      if (!held) return;
+      const read = held.current;
+      if (mode === "missing") missing = true;
+      if (mode === "pending") {
+        entered.resolve();
+        await resume.promise;
+      }
+      if (mode === "replaced") request.writer = "replacement";
+      if (mode === "cancelled") abort.abort();
+      return {
+        ...held,
+        current(db) {
+          if (mode === "failed") throw Error("lost reader");
+          return read(db);
+        },
+        release() { released++; held.release(); },
+      };
+    };
+  }, { retained });
+  let abort = new AbortController();
+  const send = () => first.authority.post(first.auth, "thread", "bay", {
+    progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+  }, abort.signal);
+  mode = "pending";
+  const sending = send();
+  try {
+    await Promise.race([sending, entered.promise]);
+    expect(await first.app.builds.recoveryWork()).toBe("busy");
+    first.state.revoked = true;
+  } finally {
+    resume.resolve();
+  }
+  await expect(sending).rejects.toThrow();
+  expect(released).toBe(1);
+  first.state.revoked = false;
+  for (mode of ["failed", "replaced", "cancelled"]) await expect(send()).rejects.toThrow();
+  expect(released).toBe(4);
+  expect(await first.app.builds.recoveryWork()).toBe("idle");
+  mode = "missing";
+  abort = new AbortController();
+  await expect(send()).rejects.toThrow();
+  expect(released).toBe(5);
+  expect(first.model.requests).toHaveLength(0);
+  expect(await first.app.builds.recoveryWork()).toBe("unknown");
+});
+
+test("the installed writer keeps recovery closed through service return", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let returning = true;
+  const appFile: AppFile = {
+    path: join(b.root, "app.js"), service: async () => true, returning: () => returning,
+    restart() { throw Error("unexpected"); }, async buildOf() { throw Error("unexpected"); },
+    async startsOn() { throw Error("unexpected"); }, async settings() { throw Error("unexpected"); },
+    async sleep() { throw Error("unexpected"); },
+  };
+  const after: Area = { name: "return", async mount({ builds }) {
+    expect(builds.barred).toBeTrue();
+    expect(await builds.busy()).toBe(1);
+    expect(await builds.recoveryWork()).toBe("unknown");
+    returning = false;
+  } };
+  const { app, authority } = await mounted(b, undefined, { retained, appFile, after });
+  expect(authority.current()).toEqual(account);
+  expect(await app.builds.busy()).toBe(0);
+  expect(await app.builds.recoveryWork()).toBe("idle");
+  await app.close();
+  expect(await app.builds.busy()).toBe(1);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+});
+
+function returningFile(b: Bed, returning: () => boolean): AppFile {
+  return {
+    path: join(b.root, "app.js"), service: async () => true, returning,
+    restart() { throw Error("unexpected"); }, async buildOf() { throw Error("unexpected"); },
+    async startsOn() { throw Error("unexpected"); }, async settings() { throw Error("unexpected"); },
+    async sleep() { throw Error("unexpected"); },
+  };
+}
+
+test("the installed return walks every writer behind the gate and admits only after release", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let returning = true;
+  let lane!: () => Turns | null;
+  let walked = 0;
+  let physical!: RetentionOwner;
+  let admitted = 0;
+  const after: Area = { name: "return", async mount(app) {
+    const { builds } = app;
+    const turns = lane()!;
+    const authority = turns.authority!;
+    expect(walked).toBe(retained.size);
+    expect(() => physical.opened()).toThrow("unresolved");
+    expect(authority.current()).toEqual(account);
+    expect(turns.env.authority!.inventory(account)).toBe("ready");
+    expect(builds.barred).toBeTrue();
+    expect(builds.maintenance).toBeTrue();
+    const token = await app.auth.mintSession("web shell");
+    const auth = app.auth.answer("page", token.token, "tcp")!;
+    await expect(authority.read(auth, target, signal, async () => ++admitted)).rejects.toThrow("unavailable");
+    await expect(authority.post(auth, "thread", "bay", {
+      progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+    }, signal, () => { admitted++; })).rejects.toThrow("unavailable");
+    const hold = { id: "competing", until: app.now() + app.config.service.managerStopMs };
+    expect(await builds.recoveryWork(hold)).toBe("unknown");
+    expect(builds.held(hold.id)).toBeFalse();
+    expect((await builds.restartHere()).restart).toBe("none");
+    expect((await builds.arrived("other", true)).taken).toBeFalse();
+    await expect(admitBackup(app)).rejects.toThrow();
+    expect(builds.barred).toBeTrue();
+    returning = false;
+  } };
+  const ready = await mounted(b, (_, __, turns) => { lane = turns; }, {
+    retained, after, appFile: returningFile(b, () => returning),
+    async pending(app, _, owner) {
+      physical = owner;
+      expect(() => owner.opened()).toThrow("unresolved");
+      walked++;
+      expect(app.builds.barred).toBeTrue();
+      expect(lane()!.authority!.current()).toBeUndefined();
+      expect(await app.builds.recoveryWork()).toBe("unknown");
+      return { items: [], done: true };
+    },
+  });
+  const { app, authority, auth } = ready;
+  expect(admitted).toBe(0);
+  expect(ready.model.requests).toHaveLength(0);
+  expect(() => physical.opened()).toThrow("unresolved");
+  expect(app.builds.barred).toBeFalse();
+  expect(await authority.read(auth, target, signal, async () => ++admitted)).toBe(1);
+  const hold = { id: "new", until: app.now() + app.config.service.managerStopMs };
+  expect(await app.builds.recoveryWork(hold)).toBe("idle");
+  expect(app.builds.held(hold.id)).toBeTrue();
+  expect(app.builds.inventoryStartup).toBe("blocked");
+  await expect(authority.read(auth, target, signal, async () => ++admitted)).rejects.toThrow();
+  app.builds.release(hold.id);
+  await app.close();
+  expect(ready.state.closed).toBe(1);
+  expect(admitted).toBe(1);
+});
+
+test.each(["replacement", "cleared", "interrupted", "shutdown", "admission", "grant", "generation", "missing", "pending", "partial"])(
+  "the installed return refuses lost startup proof (%s)", async failure => {
+    const b = await bed();
+    const retained = await retainedFiles(b);
+    let returning = true;
+    const appFile = returningFile(b, () => returning);
+    let walked = false;
+    let continued = false;
+    let closed = 0;
+    let reached = false;
+    let stopped!: AbortSignal;
+    const after: Area = { name: "return", mount() { reached = true; } };
+    await expect(mounted(b, (input, app) => {
+      stopped = app.builds.stopping;
+      input.close = async () => { closed++; };
+    }, { retained, appFile, after, async pending(app, state, _, cursor) {
+      walked = true;
+      if (failure === "replacement") appFile.returning = () => true;
+      if (failure === "cleared") returning = false;
+      if (failure === "interrupted") {
+        returning = false;
+        void app.builds.barred;
+        returning = true;
+      }
+      if (failure === "shutdown") app.builds.close();
+      if (failure === "admission") app.builds.admitted();
+      if (failure === "grant") state.grant = ref("another");
+      if (failure === "generation") state.generation = "another";
+      if (failure === "missing") state.unavailable = true;
+      if (failure === "pending" || failure === "partial") {
+        if (!cursor) return { items: [{ op: "unknown", index: 1 }], done: false };
+        continued = cursor.op === "unknown" && cursor.index === 1;
+        if (failure === "partial") return { items: [], done: false };
+      }
+      return { items: [], done: true };
+    } })).rejects.toThrow();
+    expect(walked).toBeTrue();
+    if (failure === "pending" || failure === "partial") expect(continued).toBeTrue();
+    expect(reached).toBeFalse();
+    expect(stopped.aborted).toBeTrue();
+    expect(closed).toBe(1);
+  },
+);
+
+test.each(["grant", "activity", "transaction"])("the installed return rechecks the physical owner at open (%s)", async change => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let pages = 0;
+  let attempted = false;
+  let accepted = false;
+  let reached = false;
+  await expect(mounted(b, undefined, {
+    retained, appFile: returningFile(b, () => true),
+    after: { name: "return", mount() { reached = true; } },
+    async pending(app, state, owner) {
+      if (++pages === retained.size) {
+        const open = owner.opened;
+        owner.opened = () => {
+          attempted = true;
+          if (change === "grant") state.grant = ref("withdrawn");
+          if (change === "activity") app.builds.admitted();
+          if (change === "transaction") app.db.transaction(open)();
+          else open();
+          accepted = true;
+        };
+      }
+      return { items: [], done: true };
+    },
+  })).rejects.toThrow("unresolved");
+  expect(attempted).toBeTrue();
+  expect(accepted).toBeFalse();
+  expect(reached).toBeFalse();
+});
+
+test("the installed return cannot borrow a recovery hold, Update or a late return flag", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  const seen: string[] = [];
+  let returning = false;
+  let reached = false;
+  await expect(mounted(b, undefined, {
+    retained, appFile: returningFile(b, () => returning),
+    after: { name: "return", mount() { reached = true; } },
+    async pending({ builds, now, config }) {
+      seen.push(builds.inventoryStartup);
+      const hold = builds.recoveryWork({ id: "other", until: now() + config.service.managerStopMs });
+      if (builds.barred) seen.push(builds.inventoryStartup);
+      await hold;
+      seen.push(builds.inventoryStartup);
+      const update = builds.arrived(null);
+      if (builds.maintenance) seen.push(builds.inventoryStartup);
+      await update;
+      seen.push(builds.inventoryStartup);
+      returning = true;
+      if (builds.barred) seen.push(builds.inventoryStartup);
+      return { items: [], done: true };
+    },
+  })).rejects.toThrow("unresolved");
+  expect(seen).toEqual(["open", "blocked", "open", "blocked", "open", "blocked"]);
+  expect(reached).toBeFalse();
+});
+
+test("the installed return checks the original grant again after inventory open", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  const bound = spyOn(applicationAuthority, "bindAuthority");
+  let wrapped = false;
+  let opened = false;
+  let reached = false;
+  try {
+    await expect(mounted(b, undefined, {
+      retained, appFile: returningFile(b, () => true),
+      after: { name: "return", mount() { reached = true; } },
+      async pending(_, state) {
+        if (wrapped) return { items: [], done: true };
+        wrapped = true;
+        const binding = bound.mock.calls[0]![1];
+        const open = binding.open;
+        binding.open = () => {
+          open();
+          opened = true;
+          state.grant = ref("withdrawn");
+        };
+        return { items: [], done: true };
+      },
+    })).rejects.toThrow();
+  } finally {
+    bound.mockRestore();
+  }
+  expect(opened).toBeTrue();
+  expect(reached).toBeFalse();
+});
+
+test("the installed return cannot use a barred view as proof that an unrelated inventory opened", async () => {
+  const b = await bed();
+  let reached = false;
+  await expect(mounted(b, undefined, {
+    appFile: returningFile(b, () => true),
+    after: { name: "return", mount() { reached = true; } },
+  })).rejects.toThrow("unresolved");
+  expect(reached).toBeFalse();
+});
+
+test("the installed writer keeps recovery closed under the service return gate after activation", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let returning = false;
+  const appFile: AppFile = {
+    path: join(b.root, "app.js"), service: async () => true, returning: () => returning,
+    restart() { throw Error("unexpected"); }, async buildOf() { throw Error("unexpected"); },
+    async startsOn() { throw Error("unexpected"); }, async settings() { throw Error("unexpected"); },
+    async sleep() { throw Error("unexpected"); },
+  };
+  const { app, authority, auth } = await mounted(b, undefined, {
+    retained, appFile, async pending(_, __, owner) {
+      expect(() => owner.opened()).toThrow("unresolved");
+      return { items: [], done: true };
+    },
+  });
+  returning = true;
+  expect(app.builds.barred).toBeTrue();
+  expect(await app.builds.busy()).toBe(1);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+  await expect(authority.read(auth, target, signal, async () => true)).rejects.toThrow();
+  returning = false;
+  expect(authority.current()).toEqual(account);
+  expect(await app.builds.busy()).toBe(0);
+  expect(await app.builds.recoveryWork()).toBe("idle");
+  await app.close();
+  expect(await app.builds.busy()).toBe(1);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+});
+
+test("the installed inventory gates observations, holds and ordinary restarts until close", async () => {
+  const b = await bed();
+  let restarts = 0;
+  const { app, state, authority, auth, harness } = await mounted(b, (input, at) => {
+    const walk = input.pending;
+    input.pending = async function* (...args) {
+      expect(await at.builds.recoveryWork()).toBe("busy");
+      yield* walk(...args);
+    };
+  }, { appFile: {
+    path: join(b.root, "app.js"), service: async () => true, restart: () => { restarts++; },
+    async buildOf() { throw Error("unexpected"); }, async startsOn() { throw Error("unexpected"); },
+    async settings() { throw Error("unexpected"); }, async sleep() { throw Error("unexpected"); },
+  } });
+  const { builds } = app;
+  const hold = { id: "held", until: app.now() + app.config.service.managerStopMs };
+  expect(authority.current()).toEqual(account);
+  expect(harness.activity?.(account)).toMatchObject({ state: "unknown", reason: "unresolved" });
+  expect(await builds.recoveryWork()).toBe("idle");
+  expect(builds.barred).toBeFalse();
+  await authority.read(auth, target, signal, async () => {
+    expect(await builds.recoveryWork()).toBe("busy");
+    expect(await builds.recoveryWork(hold)).toBe("busy");
+    expect(builds.barred).toBeFalse();
+  });
+  expect(await builds.recoveryWork(hold)).toBe("idle");
+  expect(builds.held(hold.id)).toBeTrue();
+  expect(harness.activity?.(account)).toMatchObject({ state: "idle" });
+  await expect(authority.read(auth, target, signal, async () => true)).rejects.toThrow();
+  expect((await builds.restartHere()).restart).toBe("none");
+  state.unavailable = true;
+  expect(builds.held(hold.id)).toBeFalse();
+  builds.release(hold.id);
+  expect(await builds.recoveryWork()).toBe("unknown");
+  expect(await builds.recoveryWork(hold)).toBe("unknown");
+  expect(builds.barred).toBeFalse();
+  await builds.restartHere();
+  await builds.drained();
+  expect(restarts).toBe(0);
+  state.unavailable = false;
+  expect(await builds.recoveryWork()).toBe("idle");
+  await builds.restartHere();
+  await builds.drained();
+  expect(restarts).toBe(1);
+  expect(builds.barred).toBeTrue();
+  await app.close();
+  expect(state.closed).toBe(1);
+  expect(authority.current()).toBeUndefined();
+  expect(harness.activity?.(account)).toMatchObject({ state: "unknown", reason: "closed" });
+  expect(await builds.recoveryWork()).toBe("unknown");
+});
+
+test("losing the inventory at the final live count cannot certify idle", async () => {
+  let sampled = false;
+  const { app } = await mounted(await bed(), (input, at) => {
+    const inventory = input.inventory;
+    input.inventory = user => {
+      const view = inventory(user);
+      if (at.builds.barred) sampled = true;
+      else if (sampled) return { ...view, state: "unavailable" };
+      return view;
+    };
+  });
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+  expect(sampled).toBeTrue();
+});
+
+test("a paired job probe uses only the installed owner's index, including on reopen", async () => {
+  const b = await bed();
+  const { app, harness } = await mounted(b);
+  const jobs = spyOn(harness.jobs, "list");
+  const live = spyOn(harness.live, "running");
+  try {
+    await app.writes.run(db => {
+      db.run("INSERT INTO job(user,id,state) VALUES(?,?,?)", ["other", "waiting", "queued"]);
+      db.run("INSERT INTO job(user,id,state) VALUES(?,?,?)", [OWNER, "past", "done"]);
+    });
+    expect(await app.builds.busy()).toBe(0);
+    const hold = { id: "job", until: app.now() + app.config.service.managerStopMs };
+    expect(await app.builds.recoveryWork(hold)).toBe("idle");
+    await app.writes.run(db => db.run("INSERT INTO job(user,id,state) VALUES(?,?,?)", [OWNER, "waiting", "queued"]));
+    expect(app.builds.held(hold.id)).toBeFalse();
+    app.builds.release(hold.id);
+    expect(await app.builds.recoveryWork()).toBe("busy");
+    expect(await app.builds.busy()).toBe(1);
+    expect(await app.builds.recoveryWork(hold)).toBe("busy");
+    expect(app.builds.barred).toBeFalse();
+    expect(jobs).not.toHaveBeenCalled();
+    expect(live).not.toHaveBeenCalled();
+  } finally {
+    jobs.mockRestore();
+    live.mockRestore();
+  }
+  await app.close();
+  const reopened = await mounted(b);
+  expect(await reopened.app.builds.recoveryWork()).toBe("busy");
+  await reopened.app.writes.run(db => db.run("UPDATE job SET state='running' WHERE user=? AND id='waiting'", [OWNER]));
+  expect(await reopened.app.builds.recoveryWork()).toBe("busy");
+  await reopened.app.writes.run(db => db.run("DELETE FROM job WHERE user=? AND id='waiting'", [OWNER]));
+  expect(await reopened.app.builds.recoveryWork()).toBe("idle");
+});
+
+test("a paired job probe refuses a missing index without recovering or scanning job history", async () => {
+  const { app, harness } = await mounted(await bed());
+  const jobs = spyOn(harness.jobs, "list");
+  const live = spyOn(harness.live, "running");
+  try {
+    const hold = { id: "index", until: app.now() + app.config.service.managerStopMs };
+    expect(await app.builds.recoveryWork(hold)).toBe("idle");
+    await app.writes.run(db => db.exec("DROP INDEX job_by_state"));
+    expect(app.builds.held(hold.id)).toBeFalse();
+    app.builds.release(hold.id);
+    expect(await app.builds.recoveryWork()).toBe("unknown");
+    expect(await app.builds.recoveryWork(hold)).toBe("unknown");
+    expect(await app.builds.busy()).toBe(1);
+    expect(jobs).not.toHaveBeenCalled();
+    expect(live).not.toHaveBeenCalled();
+  } finally {
+    jobs.mockRestore();
+    live.mockRestore();
+  }
+});
+
+test("a paired job read loses its result when the writer disappears at the indexed lookup", async () => {
+  let lost = () => false;
+  const { app, authority } = await mounted(await bed(), input => {
+    const inventory = input.inventory;
+    const seat = input.seat;
+    input.seat = owner => lost() ? undefined : seat(owner);
+    input.inventory = user => {
+      const view = inventory(user);
+      return input.seat({ user, chat: "ship", session: "thread" }) ? view : { ...view, state: "unavailable" };
+    };
+  });
+  await app.writes.run(db => db.run("INSERT INTO job(user,id,state) VALUES(?,?,?)", [OWNER, "waiting", "queued"]));
+  expect(await app.builds.recoveryWork()).toBe("busy");
+  const queries = spyOn(app.db, "query");
+  let barred = false;
+  const probe = () => queries.mock.calls.find(([sql]) => sql.includes("INDEXED BY job_by_state"))?.[0];
+  try {
+    lost = () => {
+      if (!probe()) return false;
+      if (app.builds.barred) barred = true;
+      return true;
+    };
+    expect(await app.builds.recoveryWork()).toBe("unknown");
+    expect(barred).toBeTrue();
+    expect(authority.current()).toBeUndefined();
+    expect(await app.builds.busy()).toBe(1);
+    expect(await app.builds.recoveryWork({ id: "lost", until: app.now() + app.config.service.managerStopMs })).toBe("unknown");
+    const sql = probe();
+    if (!sql) throw Error("Missing job probe");
+    const plan = app.db.query<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + sql).all(OWNER);
+    expect(plan.map(row => row.detail)).toEqual([expect.stringContaining("SEARCH job USING COVERING INDEX job_by_state")]);
+  } finally {
+    queries.mockRestore();
+  }
+});
+
+test("a paired pending turn and fresh generation invalidate an idle decision", async () => {
+  const { app, lane } = await mounted(await bed());
+  const hold = { id: "lane", until: app.now() + app.config.service.managerStopMs };
+  const event = { chat: "ship", generation: "fresh" };
+  expect(await app.builds.recoveryWork(hold)).toBe("idle");
+  lane.changed({ ...event, kind: "feedback-told", feedback: null, message: null });
+  expect(lane.pending).toBeGreaterThan(0);
+  expect(app.builds.held(hold.id)).toBeFalse();
+  await lane.settled();
+  expect(app.builds.held(hold.id)).toBeFalse();
+  app.builds.release(hold.id);
+  const checking = app.builds.recoveryWork();
+  lane.changed({ ...event, kind: "generation-started", model: null });
+  expect(await checking).toBe("busy");
+  expect(await app.builds.busy()).toBe(1);
+  expect(await app.builds.recoveryWork(hold)).toBe("busy");
+  lane.changed({ ...event, kind: "generation-ended", message: null });
+  await lane.settled();
+  expect(await app.builds.recoveryWork()).toBe("idle");
+});
+
+test("an owner change cannot redirect activity probes to another account", async () => {
+  const { app, harness } = await mounted(await bed());
+  const jobs = spyOn(harness.jobs, "list");
+  const runs = spyOn(harness.live, "running");
+  const queries = spyOn(app.db, "query");
+  try {
+    app.config.lumiverse.user = "other";
+    expect(await app.builds.recoveryWork()).toBe("unknown");
+    expect(await app.builds.busy()).toBe(1);
+    expect(jobs).not.toHaveBeenCalled();
+    expect(runs).not.toHaveBeenCalled();
+    expect(queries.mock.calls.some(([sql]) => sql.includes("job_by_state"))).toBeFalse();
+  } finally {
+    queries.mockRestore();
+    app.config.lumiverse.user = OWNER;
+    jobs.mockRestore();
+    runs.mockRestore();
+  }
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+});
+
+test("a real uncheckpointed seat blocks observations, holds and an earlier idle decision", async () => {
+  const { app, harness, env } = await mounted(await bed());
+  const root = { user: OWNER, chat: "ship", session: "thread" };
+  await harness.sessions.opensWith(root, root.session);
+  const hold = { id: "held", until: app.now() + app.config.service.managerStopMs };
+  expect(await app.builds.recoveryWork(hold)).toBe("idle");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const read = env.files.read.bind(env.files);
+  const files = spyOn(env.files, "read").mockImplementation(async (...args) => {
+    if ("session" in args[0] && args[0].session === root.session) {
+      entered.resolve();
+      await release.promise;
+    }
+    return read(...args);
+  });
+  const reading = harness.sessions.get(root);
+  try {
+    await Promise.race([entered.promise, reading]);
+    expect(harness.activity?.(account)).toMatchObject({ state: "busy", uncheckpointed: 1 });
+    expect(app.builds.held(hold.id)).toBeFalse();
+    app.builds.release(hold.id);
+    expect(await app.builds.recoveryWork()).toBe("busy");
+    expect(await app.builds.busy()).toBe(1);
+    expect(await app.builds.recoveryWork(hold)).toBe("busy");
+    expect(app.builds.barred).toBeFalse();
+  } finally {
+    release.resolve();
+    files.mockRestore();
+    await reading;
+  }
+  expect(await app.builds.recoveryWork()).toBe("idle");
+});
+
+test("a changed installed generation invalidates a live recovery hold", async () => {
+  const { app, authority, state } = await mounted(await bed());
+  const hold = { id: "held", until: app.now() + app.config.service.managerStopMs };
+  expect(await app.builds.recoveryWork(hold)).toBe("idle");
+  state.generation = "another";
+  expect(authority.current()).toBeUndefined();
+  expect(app.builds.held(hold.id)).toBeFalse();
+  app.builds.release(hold.id);
+  expect(await app.builds.recoveryWork(hold)).toBe("unknown");
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+});
+
+test.each(["turn", "later"])("a failed mount closes the installed reader before the Harness (%s)", async failure => {
+  let reads = 0;
+  let disconnected = false;
+  let closed = 0;
+  const after: Area = { name: "later", mount() { throw Error("later area"); } };
+  await expect(mounted(await bed(), (input, at, turns) => {
+    const inventory = input.inventory;
+    input.inventory = user => { reads++; return inventory(user); };
+    const open = input.open;
+    input.open = () => {
+      open();
+      const lane = turns()!;
+      const read = recoveryActivity(lane, () => OWNER, () => 0);
+      const close = lane.harness.close;
+      lane.harness.close = () => {
+        const before = reads;
+        disconnected = read() === "unknown" && reads === before;
+        return close();
+      };
+      if (failure === "turn") at.routes.fix();
+    };
+    input.close = async () => { closed++; };
+  }, { after })).rejects.toThrow(failure === "turn" ? "routes came after" : "later area");
+  expect(closed).toBe(1);
+  expect(disconnected).toBeTrue();
+});
 
 test("the mounted lane isolates concurrent presses, rejects cross-chat scopes and expires escaped operations", async () => {
   const { authority, port, auth, env, state, app, harness } = await mounted(await bed());
@@ -213,6 +1153,7 @@ test("a composed lane with no seat installs no partial ports", async () => {
   const { env, authority } = composition.turns()!;
   expect([authority, env.authority, env.owner, env.work, env.contracts, env.evidence, env.trace.record, env.trace.stream]
     .every(port => port === undefined)).toBe(true);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
   await app.close();
 });
 
@@ -343,6 +1284,8 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
       revoked.ready();
       expect(denied).toEqual([{ chat, events: [], missed: { from: events[0]!.seq, to: events.at(-1)!.seq } }]);
       await first.turns.calls.settled();
+      expect(first.app.db.query("SELECT through FROM trace_projection WHERE user = ? AND run = ?")
+        .get(OWNER, records[0]!.run)).toBeNull();
     } finally {
       first.state.revoked = false;
       fast.stop();
@@ -444,6 +1387,7 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
   first.state.admitted = { ...original, producer: admission, run, agent, actor: agent.id, traceAttempt: 1,
     scope: { ...original.scope, ...runScope, path: selected }, basis: { ...original.basis, scope: selected },
     origin: { ...work, run, session: scope.session }, use: { kind: "evidence", action: "publish", target: ref("entry") } };
+  const marks = (app: App) => app.db.query("SELECT through FROM trace_projection WHERE user = ? AND run = ? ORDER BY through").all(OWNER, run);
   const rows = (app: App) => app.db.query("SELECT run, agent, n FROM call WHERE user = ? AND run = ?").all(OWNER, run);
   await first.authority.produce(admission, signal, async trusted => {
     const trace = first.env.trace;
@@ -466,7 +1410,9 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
         textAt += piece.text.length;
       }
     }
+    expect(marks(first.app)).toEqual([]);
     await trace.flush();
+    expect(marks(first.app)).toEqual([{ through: records.length }]);
     blocked = false;
     slow.ready();
     expect(held).toHaveLength(1);
@@ -495,7 +1441,7 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
   calls.mockRestore();
   ledger.mockRestore();
   await first.app.close();
-  const second = await mounted(b, undefined, "next");
+  const second = await mounted(b, undefined, { generation: "next" });
   expect(callsKept(second.app)).toEqual([{ run, agent: agent.id, call: 1 }]);
   expect(rows(second.app)).toEqual([{ run, agent: agent.id, n: 1 }]);
   const fresh: LiveBatch[] = [];
@@ -529,6 +1475,146 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
     await trace.flush();
   });
   after.stop();
+  const prior = [{ through: records.length }];
+  expect(marks(second.app)).toEqual(prior);
+  await second.app.close();
+
+  // Re-admit the same producer after each interruption. The first generation
+  // has a terminal marker, the second has the same raw ids but missed seq 2.
+  const old = first.state.admitted;
+  const next = second.state.admitted;
+  const keyOf = (facts: Admission) => traceScope(facts, { scope: runScope, generation: facts.scope.generation, path: selected });
+  const one = keyOf(old);
+  const two = keyOf(next);
+  expect(one).not.toBe(two);
+
+  async function replay(owner: Awaited<ReturnType<typeof mounted>>, approved: Admission, beforeFlush?: () => void) {
+    owner.state.admitted = approved;
+    await owner.authority.produce(admission, signal, async trusted => {
+      const trace = owner.env.trace;
+      let seq = 0;
+      for (const row of records) {
+        const stamp = { ...row, scope: runScope, generation: trusted.generation, path: trusted.path, attempt: 1 };
+        const { event } = row;
+        if (event.kind === "tool_started" || event.kind === "tool_update" || event.kind === "tool_ended") throw Error("tool");
+        if (approved === next && event.kind === "agent_started") {
+          trace.record!({ ...stamp, seq: ++seq, event: { ...event, sent: [{ name: "chart", tokens: 5, from: "caller" }] } });
+          // Two identical utterances at distinct source positions must both survive replay.
+          const speech = { kind: "spoke", from: "owner", to: "crew", text: "wave", wait: false, wake: false, urgent: false } satisfies StockTraceRecord["event"];
+          trace.record!({ ...stamp, seq: ++seq, event: speech });
+          trace.record!({ ...stamp, seq: ++seq, event: speech });
+        } else if (approved === next && event.kind === "call_ended") {
+          trace.record!({ ...stamp, seq: ++seq, event: { ...event, usage: { ...event.usage, input: 91 } } });
+        } else {
+          trace.record!({ ...stamp, seq: ++seq, event });
+        }
+      }
+      beforeFlush?.();
+      await trace.flush();
+    });
+  }
+
+  const failed = await mounted(b, undefined, { generation: "next" });
+  await failed.app.writes.run(db => db.exec(`
+    CREATE TEMP TRIGGER stop_call BEFORE INSERT ON call BEGIN SELECT RAISE(ABORT,'interrupted'); END;
+  `));
+  await replay(failed, next);
+  expect(rows(failed.app)).toHaveLength(1);
+  expect(callsKept(failed.app)).toHaveLength(2);
+  expect(marks(failed.app)).toEqual(prior);
+  await failed.app.close();
+
+  const interrupted = await mounted(b, undefined, { generation: "next" });
+  await interrupted.app.writes.run(db => db.exec(`
+    CREATE TEMP TRIGGER stop_piece BEFORE UPDATE ON turn_ledger_piece BEGIN SELECT RAISE(ABORT,'interrupted'); END;
+  `));
+  await replay(interrupted, next);
+  await Promise.all([interrupted.turns.calls.settled(), interrupted.turns.ledger.settled()]);
+  expect(rows(interrupted.app)).toHaveLength(2);
+  expect(callsKept(interrupted.app)).toHaveLength(2);
+  expect(marks(interrupted.app)).toEqual(prior);
+  await interrupted.app.close();
+
+  const revokedAtFlush = await mounted(b, undefined, { generation: "next" });
+  await replay(revokedAtFlush, next, () => { revokedAtFlush.state.revoked = true; });
+  expect(marks(revokedAtFlush.app)).toEqual(prior);
+  await revokedAtFlush.app.close();
+
+  const unmarked = await mounted(b, undefined, { generation: "next" });
+  await unmarked.app.writes.run(db => db.exec(`
+    CREATE TEMP TRIGGER stop_mark BEFORE INSERT ON trace_projection BEGIN SELECT RAISE(ABORT,'interrupted'); END;
+  `));
+  await expect(replay(unmarked, next)).rejects.toThrow("interrupted");
+  expect(rows(unmarked.app)).toHaveLength(2);
+  expect(callsKept(unmarked.app)).toHaveLength(2);
+  expect(marks(unmarked.app)).toEqual(prior);
+  await unmarked.app.close();
+
+  const repaired = await mounted(b, undefined, { generation: "next" });
+  const intake = spyOn(repaired.turns.calls, "record");
+  await Promise.all([replay(repaired, next), replay(repaired, next)]);
+  const pairedRows = records.map(row => ({ ...row, scope: runScope, generation: "next", path: selected }));
+  await expect(repaired.turns.calls.readIn(pairedRows)).rejects.toThrow("forbidden");
+  expect(intake.mock.calls.length).toBe(records.length + 2);
+  intake.mockRestore();
+  const both = [...prior, { through: records.length + 2 }];
+  expect(marks(repaired.app)).toEqual(both);
+  expect(rows(repaired.app)).toHaveLength(2);
+  expect(callsKept(repaired.app)).toHaveLength(2);
+  const { calls: usage, ledger: kept } = repaired.turns;
+  const queries = spyOn(repaired.app.db, "query");
+  expect(() => usage.ofTurns(OWNER, [turn])).toThrow("ambiguous");
+  expect(() => usage.sentOfTurns(OWNER, [turn])).toThrow("ambiguous");
+  await expect(kept.read(OWNER, scope.chat, turn)).rejects.toThrow("ambiguous");
+  const earlier = await kept.read(OWNER, scope.chat, turn, one);
+  const later = await kept.read(OWNER, scope.chat, turn, two);
+  expect(earlier.pieces).toHaveLength(1);
+  expect(later.pieces).toHaveLength(1);
+  expect(earlier.pieces[0]!.id).not.toBe(later.pieces[0]!.id);
+  expect(earlier.pieces[0]!.usage.input).toBe(usage.ofTurns(OWNER, [turn], one)[0]!.input);
+  expect(earlier.usage.input).not.toBe(91);
+  expect(later.pieces[0]!.usage.input).toBe(91);
+  expect(later.usage.input).toBe(91);
+  expect(usage.ofTurns(OWNER, [turn], two)).toMatchObject([{ input: 91 }]);
+  expect(usage.sentOfTurns(OWNER, [turn], two)).toMatchObject([{ name: "chart" }]);
+  expect(earlier.said).toEqual([]);
+  expect(later.said.map(s => s.text)).toEqual(["wave", "wave"]);
+  expect(repaired.app.db.query("SELECT source_seq FROM turn_ledger_speech WHERE trace_scope = ? ORDER BY seq").all(two))
+    .toEqual([{ source_seq: 3 }, { source_seq: 4 }]);
+  expect(() => kept.pieceOf(OWNER, turn, earlier.pieces[0]!.id)).toThrow("ambiguous");
+  expect(kept.pieceOf(OWNER, turn, earlier.pieces[0]!.id, two)).toBeNull();
+  expect(kept.pieceOf(OWNER, turn, later.pieces[0]!.id, two)).toMatchObject({ run, agent: agent.id });
+  const statements = new Set(queries.mock.calls.map(([sql]) => sql).filter(sql =>
+    sql.includes("AND trace_scope = ?") && sql.includes("turn IN (SELECT value FROM json_each(?))")));
+  queries.mockRestore();
+  // A time-ordered index on user alone would walk all the user's history.
+  const plans = [...statements].flatMap(sql => repaired.app.db.query<{ detail: string }, null[]>("EXPLAIN QUERY PLAN " + sql)
+    .all(...Array.from(sql.matchAll(/\?/g), () => null)).map(row => row.detail));
+  for (const table of ["call", "agent_sent", "turn_ledger_piece", "turn_ledger_call", "turn_ledger_speech"]) {
+    expect(plans).toContain(`SEARCH ${table} USING INDEX ${table}_turn (user=? AND turn=?)`);
+  }
+  expect(plans).toContain("SEARCH turn_ledger_piece USING INDEX turn_ledger_piece_id (user=? AND turn=? AND id=?)");
+  expect(await usage.prune(OWNER, Number.MAX_SAFE_INTEGER, two)).toBe(2);
+  expect(usage.keptOfTurn(OWNER, turn, one)).toBe(1);
+  expect(usage.keptOfTurn(OWNER, turn, two)).toBe(0);
+  await repaired.app.close();
+
+  for (const approved of [next, old]) {
+    const reopened = await mounted(b, undefined, { generation: approved.scope.generation });
+    const observed = spyOn(reopened.turns.calls, "record");
+    const batches: LiveBatch[] = [];
+    const stop = reopened.app.live.follow(scope.chat, { take(batch) { batches.push(batch); return true; } });
+    await replay(reopened, approved);
+    expect(observed.mock.calls.length).toBe(0);
+    expect(batches).toEqual([]);
+    expect(marks(reopened.app)).toEqual(both);
+    expect(rows(reopened.app)).toHaveLength(1);
+    expect(callsKept(reopened.app)).toHaveLength(2);
+    expect(reopened.turns.calls.sentOfTurns(OWNER, [turn], two)).toEqual([]);
+    observed.mockRestore();
+    stop.stop();
+    await reopened.app.close();
+  }
 });
 
 test("the page cannot substitute an input, runner or seat for the held enrollment", async () => {
@@ -576,23 +1662,46 @@ test("the actual runner checks the approved effective call again before dispatch
     input.enroll = async (request, signal) => {
       const hold = await issue(request, signal);
       if (!hold) return;
+      const policy = { ...ref("reader"), space: request.scope.path.space };
+      hold.visible = (_, scope, to, value) => same(scope, request.scope) && to === request.agent.id && same(value, policy);
+      hold.external = (_, value) => same(value, policy) ? "current" : "unknown";
       hold.approved = (_, call) => {
         if (call.name !== "todo" || call.from !== "rph" || call.tier !== "read" || call.parent
           || digest(call.args) !== digest({ items: [] }) || call.gateArgs !== undefined) return;
         seen.push(digest(call));
         if (seen.length === 2 && seen[1] === seen[0]) first.continuation.add(request.scope.session);
-        return { call, plan: { approvals: [], units: [] } };
+        return { call, plan: { approvals: [], units: [] }, read: { policy } };
       };
       return hold;
     };
-  }, undefined, true);
+  }, {}, true);
   await first.authority.post(first.auth, "thread", "bay", {
     progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
   }, signal, () => first.placed.set("thread", null));
   expect(first.model.requests).toHaveLength(2);
+  const completed = first.app.db.query<{ run: string; through: number }, [string]>(
+    "SELECT run, through FROM trace_projection WHERE user = ?").all(OWNER);
+  expect(completed).toHaveLength(1);
+  expect(completed[0]!.through).toBeGreaterThan(2);
+  expect(first.app.db.query("SELECT n FROM call WHERE user = ? AND run = ? ORDER BY n").all(OWNER, completed[0]!.run))
+    .toEqual([{ n: 1 }, { n: 2 }]);
   expect(seen.length).toBeGreaterThanOrEqual(2);
   expect(new Set(seen).size).toBe(1);
 });
+
+function enrollment() {
+  const a = facts();
+  const { scope, root, store, basis } = a;
+  const { run, checkpoint, submission } = producer;
+  const agent = { id: "worker", definition: "keeper" };
+  const origin = { ...work, session: scope.session, conversation: "2" };
+  const inputDigest = digest([submission]);
+  const use: Admission["use"] = { kind: "evidence", action: "record", target: { ...ref("input"), digest: inputDigest } };
+  const request = { scope, root, store, writer: "first", run, agent, inputDigest };
+  const admitted: Admission = { ...a, agent, actor: agent.id, recipient: agent.id, origin, use, producer,
+    enrollment: { request, origin, submission, checkpoint, basis, record: { session: scope.session, role: "lead", parts: [], withdrawn: [] } } };
+  return { admitted, scope, origin, basis };
+}
 
 test("only the captured submission can reuse its approved arguments and reconcile its own key", async () => {
   const call: ProducerCall = { name: "todo", args: { items: [] }, tier: "read", from: "rph",
@@ -603,25 +1712,21 @@ test("only the captured submission can reuse its approved arguments and reconcil
     input.hold = async (locator, signal) => {
       const held = await resolve(locator, signal);
       if (held) {
-        held.approved = () => ({ call, plan });
-        held.visible = (_, scope, recipient, ref) => recipient === "worker" && digest(scope.grant) === digest(ref);
+        const policy = ref("reader");
+        held.approved = () => ({ call, plan, read: { policy } });
+        held.visible = (_, scope, recipient, value) => recipient === "worker" && (same(scope.grant, value) || same(policy, value));
       }
       return held;
     };
   });
   const service = port.producer!;
-  const a = facts();
-  const { scope, root, store, basis } = a;
-  const { run, checkpoint, submission } = producer;
-  const agent = { id: "worker", definition: "keeper" };
-  const origin = { ...work, session: scope.session, conversation: "2" };
-  const inputDigest = digest([submission]);
-  const use: Admission["use"] = { kind: "evidence", action: "record", target: { ...ref("input"), digest: inputDigest } };
-  const request = { scope, root, store, writer: "first", run, agent, inputDigest };
-  state.admitted = { ...a, agent, actor: agent.id, recipient: agent.id, origin, use, producer, enrollment: { request, origin, submission,
-    checkpoint, basis, record: { session: scope.session, role: "lead", parts: [], withdrawn: [] } } };
+  const { admitted, scope, origin, basis } = enrollment();
+  state.admitted = admitted;
   const capture = await authority.produce(producer, signal, async () => {
     const restore = service.capture()!;
+    const lease = (await port.acquire())!;
+    lease.release();
+    expect(lease.current()).toBe(false);
     const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation,
       approvals: [], intents: [], fences: [] };
     expect(await service.authorize(call, admission)).toBeUndefined();
@@ -647,6 +1752,116 @@ test("only the captured submission can reuse its approved arguments and reconcil
   });
   state.revoked = false;
   await expect(capture(async () => true)).rejects.toThrow("forbidden");
+});
+
+test("registered reads require the exact policy and effective right through dispatch", async () => {
+  const { admitted, scope, origin, basis } = enrollment();
+  let approved: ApprovalPlan | undefined;
+  let policyCurrent = true;
+  const policy = ref("reader");
+  const { authority, port, state } = await mounted(await bed(), input => {
+    const issue = input.hold;
+    input.hold = async (...args) => {
+      const held = (await issue(...args))!;
+      held.approved = () => approved;
+      held.visible = (_, s, to, r) => same(s, scope) && to === admitted.recipient && (same(r, policy) || same(r, scope.grant));
+      held.external = (_, r) => same(r, policy) && !policyCurrent ? "changed" : "current";
+      return held;
+    };
+  });
+  const service = port.producer!;
+  state.admitted = admitted;
+  await authority.produce(producer, signal, async () => {
+    for (const name of ["contract_check", "artifact_list", "work_list"]) {
+      const call: ProducerCall = { name, requiredRight: "start", right: "yes", tier: "read", from: "rph",
+        op: name, invocation: "check", args: name === "contract_check" ? { mode: "bindings" } : {} };
+      const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation, approvals: [], intents: [], fences: [] };
+      const read = { policy, requiredRight: "start", right: "yes" };
+      const plan = { approvals: [], units: [] };
+      approved = { call, plan };
+      expect(await service.authorize(call)).toBeUndefined();
+      const before = (await port.acquire())!;
+      approved = { call, plan, read };
+      expect(await service.authorize(call)).toEqual(plan);
+      expect(before.current()).toBe(true);
+      expect(await service.authorize(call, admission)).toEqual(plan);
+      expect(await service.authorize({ ...call, args: { limit: 9 } }, admission)).toBeUndefined();
+      expect(await service.authorize({ ...call, right: "other" }, admission)).toBeUndefined();
+      approved = { call, plan, read: { ...read, requiredRight: "other" } };
+      expect(await service.authorize(call, admission)).toBeUndefined();
+      approved = { call, plan, read };
+      await Promise.resolve();
+      policyCurrent = false;
+      expect(before.current()).toBe(false);
+      expect(await service.authorize(call, admission)).toBeUndefined();
+      policyCurrent = true;
+      expect(before.current()).toBe(false);
+      before.release();
+      const bad: Partial<ProducerCall>[] = [{ tier: "write" }, { actions: ["post"] }, { args: { into: "copy" } },
+        { gateArgs: { into: "copy" } }, { switchable: { kind: "command-tool", name: "move", target: "move" } },
+        { right: undefined }, { permissions: {} }];
+      for (const [i, change] of bad.entries()) {
+        const other = { ...call, ...change, op: name + i };
+        approved = { call: other, plan, read };
+        expect(await service.authorize(other)).toBeUndefined();
+      }
+    }
+  });
+});
+
+test("each bound unit needs its own fence and a live independent approval", async () => {
+  const { admitted, scope, origin, basis } = enrollment();
+  const call: ProducerCall = { name: "post", tier: "write", from: "rph", args: {}, op: "post", invocation: "task" };
+  const units = ["first", "second"].map(id => ({ kind: "post", action: "post", target: ref(id),
+    bindingRev: "original", local: true, resolved: {} }));
+  const plan = { approvals: [], units };
+  const intents = units.map(({ kind, target }, index) => ({ kind, target: target.id, index, actor: scope.principal,
+    op: call.op, origin, basis, argsDigest: digest([index]) }));
+  const fences = intents.map((intent, index) => ({ index, action: "post", bindingRev: "original", op: call.op,
+    id: digest([scope, intent, "post", "original"]), scope: scope.path, basis, grant: scope.grant, pinned: [] }));
+  const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation, approvals: [], intents, fences };
+  let allowed = true;
+  const { authority, port, state } = await mounted(await bed(), input => {
+    const issue = input.hold;
+    input.hold = async (...args) => {
+      const held = (await issue(...args))!;
+      held.approved = () => allowed ? { call, plan } : undefined;
+      held.visible = (_, s, to, r) => same(s, scope) && to === admitted.recipient && r.space === path.space;
+      const binding = effect(true, scope.principal).admission.binding!;
+      const unit = { ...binding, beats: null, request: { ...binding.request, intent: intents[0]! } };
+      held.provenance = placement({ ...admitted, binding: unit });
+      held.unit = (_, op, i) => op === call.op && i === 0 ? unit : undefined;
+      return held;
+    };
+  });
+  state.admitted = admitted;
+  const service = port.producer!;
+  await authority.produce(producer, signal, async () => {
+    expect(await service.authorize(call)).toEqual(plan);
+    const dispatch = (await port.acquire())!;
+    expect(await service.authorize(call, admission)).toEqual(plan);
+    expect(dispatch.current()).toBe(true);
+    for (const wrong of [[fences[0]!, { ...fences[1]!, index: 7 }], [fences[0]!, fences[0]!],
+      [...fences].reverse(), [fences[0]!, { ...fences[1]!, id: "other" }]]) {
+      expect(await service.authorize(call, { ...admission, fences: wrong })).toBeUndefined();
+    }
+    const use = { kind: "effect", intent: intents[0]!, action: "post", bindingRev: "original", local: true } satisfies Extract<Admission["use"], { kind: "effect" }>;
+    await expect(service.effect!(use, async () => {
+      const lease = (await port.acquire())!;
+      expect(lease.current()).toBe(true);
+      const answer = await service.prepare!();
+      if (!answer.prepared) throw Error("missing reservation");
+      expect(answer.fence).toEqual(fences[0]!);
+      expect(lease.held(answer.fence)).toBe(true);
+      await Promise.resolve();
+      allowed = false;
+      expect(dispatch.current()).toBe(false);
+      dispatch.release();
+      expect(lease.current()).toBe(false);
+      return true;
+    })).rejects.toThrow("unresolved");
+    expect(await service.authorize(call, admission)).toBeUndefined();
+  });
 });
 
 test("run heads use the stored job session and recheck the original owner after awaits", async () => {
@@ -709,6 +1924,47 @@ function effect(local: boolean, principal: string) {
   return { admission, intent, action };
 }
 
+test.each(["direct", "installed"])("missing, ambiguous, moved or revoked evidence rolls back the reservation (%s)", async mode => {
+  const b = await bed();
+  const retained = mode === "installed" ? await retainedFiles(b) : undefined;
+  let released = 0;
+  const { admission, intent, action } = effect(true, account.principal);
+  let problem = "";
+  const owner = await mounted(b, input => {
+    const issue = input.hold;
+    input.hold = async (...args) => {
+      const held = (await issue(...args))!;
+      const release = held.release;
+      held.release = () => { released++; release(); };
+      const prove = held.provenance;
+      held.provenance = (db, scope, origin) => {
+        const proof = prove(db, scope, origin);
+        if (!proof || origin.table !== "effect_receipt") return proof;
+        const peer = proof.peers[0]!;
+        if (problem === "missing") return;
+        if (problem === "incomplete") return { ...proof, peers: [] };
+        if (problem === "ambiguous") return { ...proof, peers: [peer, { ...peer, store: "other" }] };
+        if (problem === "moved") return { ...proof, peers: [{ ...peer, session: "another" }] };
+        if (problem === "foreign") return { ...proof, peers: [{ ...peer, generation: "old" }] };
+        if (problem === "extra") return { ...proof, peers: [peer, { ...peer, store: "lost", session: "lost" }] };
+        if (problem === "revoked") owner.state.revoked = true;
+        return proof;
+      };
+      return held;
+    };
+  }, { retained });
+  owner.state.admitted = admission;
+  const cases = ["missing", "incomplete", "ambiguous", "moved", "foreign", ...(retained ? ["extra"] : []), "revoked"];
+  for (problem of cases) {
+    await expect(owner.authority.produce(producer, signal,
+      scope => owner.env.contracts!.prepare(scope, intent, action, { bindingRev: "original" }))).rejects.toThrow("unavailable");
+    for (const table of ["effect_intent", "effect_receipt", "evidence_peer", "evidence_retention", "evidence_unplaced"]) {
+      expect(owner.app.db.query("SELECT 1 FROM " + table + " LIMIT 1").get()).toBeNull();
+    }
+  }
+  expect(released).toBe(cases.length);
+});
+
 test("reopen discovers the Engine pin and refuses admission without its missing Harness decision", async () => {
   const b = await bed();
   const first = await mounted(b);
@@ -763,9 +2019,18 @@ test("the actual private participant binds artifact reads and rejects a changed 
   });
 });
 
-test("an Engine write commits once through the factory's private participant", async () => {
+test.each(["direct", "installed"])("an Engine write commits once through the factory's private participant (%s)", async mode => {
   const b = await bed();
-  const { authority, scope: { principal }, state, port, harness, env, app } = await mounted(b);
+  const seed = await mounted(b);
+  seed.state.admitted = { ...facts(), producer, use: { kind: "artifact", action: "list", target: {
+    space: path.space, kind: "artifact-call", id: "list", rev: account.generation, digest: digest(["list", {}]),
+  } } };
+  await seed.authority.produce(producer, signal, scope => seed.harness.artifacts!.list(scope, {}));
+  const filePath = await seed.env.durable!.file({ user: OWNER, chat: "ship" });
+  await seed.app.close();
+  const { dev, ino } = await lstat(filePath, { bigint: true });
+  const options = mode === "direct" ? { file: { dev, ino } } : { retained: new Map([["thread", fileEnrollment("thread", { dev, ino }, seed.placement)]]) };
+  const { authority, scope: { principal }, state, port, harness, env, app } = await mounted(b, undefined, options);
   const a = facts(principal);
   const owner = { user: OWNER, chat: "ship", session: "thread" };
   const declared = (await harness.definitions.workflows(owner)).find(row => row.name === "request" && !row.header.contracts)!;
@@ -805,6 +2070,11 @@ test("an Engine write commits once through the factory's private participant", a
       return { state: "committed", changes: [ref("port")], prior: [], resultRefs: [], original: null, result: true };
     });
     expect(lease.confirmed(intent, outcome.receipt)).toBe(true);
+    expect(app.db.query("SELECT store,generation FROM evidence_peer WHERE user=?").all(OWNER))
+      .toEqual([{ store: producer.store, generation: account.generation }]);
+    expect(app.db.query("SELECT item FROM evidence_retention WHERE user=? AND origin=? AND kind='session'").all(OWNER, "ship"))
+      .toEqual([{ item: "thread" }]);
+    expect(app.db.query("SELECT 1 FROM evidence_unplaced").get()).toBeNull();
     expect(lease.confirmed(intent, { ...outcome.receipt, seq: "123" })).toBe(false);
     expect((await effects.reserveIntent(command)).reserved).toBe(false);
     expect(app.db.query("SELECT 1 FROM effect_fence WHERE settled=0").get()).toBeNull();
@@ -827,19 +2097,39 @@ test("an Engine write commits once through the factory's private participant", a
   });
   await app.close();
   let recovered = 0;
-  const reopened = await mounted(b, input => {
+  let missing = true;
+  let interrupted = false;
+  const recover = (input: AuthorityMount) => {
     const hold = input.hold;
     input.hold = async (locator, signal) => {
       if (locator.kind !== "recover" || locator.key.op !== later.op) return;
-      recovered++;
       const held = (await hold(locator, signal))!;
+      const prove = placement(next);
+      held.provenance = (db, scope, source) => {
+        if (missing || interrupted && recovered > 0) return;
+        const proof = prove(db, scope, source);
+        if (source.table === "effect_receipt" && source.receipt.attempt === work.attempt && source.receipt.state === "committed"
+          && source.value.intent.op === later.op && proof) recovered++;
+        return proof;
+      };
       held.current = db => db.query("SELECT 1 FROM kv WHERE user=? AND key='visits' AND value='1'").get(OWNER)
         ? { ...next, use: { kind: "recover", op: later.op, index: later.index } } : undefined;
       return held;
     };
-  });
+  };
+  await expect(mounted(b, recover, options)).rejects.toThrow("unresolved");
+  // The original receipt is proven at lookup but the hold disappears
+  // during peer acknowledgement. The local fence must remain for restart.
+  missing = false;
+  interrupted = true;
+  await expect(mounted(b, recover, options)).rejects.toThrow("unresolved");
   expect(recovered).toBe(1);
+  interrupted = false;
+  const reopened = await mounted(b, recover, options);
+  expect(recovered).toBeGreaterThanOrEqual(3);
   expect(reopened.app.db.query("SELECT 1 FROM effect_fence WHERE settled=0").get()).toBeNull();
+  expect(reopened.app.db.query("SELECT item FROM evidence_retention WHERE user=? AND origin=? AND kind='session'").all(OWNER, "ship"))
+    .toEqual([{ item: "thread" }]);
   expect(reopened.app.db.query("SELECT value FROM kv WHERE user=? AND key='visits'").get(OWNER)).toEqual({ value: "1" });
 });
 

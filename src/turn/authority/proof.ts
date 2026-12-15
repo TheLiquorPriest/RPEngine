@@ -159,11 +159,11 @@ export function validate(a: Admission, locator: Lookup) {
     && Number.isSafeInteger(intent.index) && intent.index >= 0, "forbidden");
   if (use.kind === "recover") {
     requireEvidence(intent.op === use.op && intent.index === use.index && (mode === "paired" || mode === "peer"), "unresolved");
-    return;
+  } else {
+    requireEvidence(use.kind === "effect" && same(use.intent, intent) && use.action === action && registry.actions.includes(action)
+      && use.bindingRev === approval.bindingRev && typeof use.local === "boolean" && mode === (use.local ? "peer" : "paired"), "unresolved");
   }
-  requireEvidence(use.kind === "effect" && same(use.intent, intent) && use.action === action && registry.actions.includes(action)
-    && use.bindingRev === approval.bindingRev && typeof use.local === "boolean" && mode === (use.local ? "peer" : "paired")
-    && reference(b.policy, path.space) && approval.resources.every(nonblank)
+  requireEvidence(reference(b.policy, path.space) && approval.resources.every(nonblank)
     && approval.pinned.some(p => same(p, b.policy))
     && (b.empty ? !approval.checks.length && reference(b.empty, path.space) && approval.pinned.some(p => same(p, b.empty))
       : approval.checks.length > 0), "unresolved");

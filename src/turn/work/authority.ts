@@ -7,6 +7,8 @@ import type {
   Start, SubmissionTarget, TrustedScope, WatchSpec, WorkAction, WorkApi, WorkEdge, WorkEvent, WorkLimits,
   WorkEventSummary, WorkMessage, WorkOrigin, WorkPort, WorkPriority, WorkRef, WorkRow,
 } from "rp-harness/contract";
+import { unplaced } from "../../app/retained";
+import type { EvidenceScope } from "../evidence/scope";
 import type { WriteQueue } from "../../app/database";
 import type { WorkPress } from "../../shared/api/work";
 import { nonblank } from "../evidence/journal";
@@ -88,7 +90,7 @@ export interface WorkProjection {
   intake(db: Database, event: WorkEvent): undefined;
 }
 
-export interface WorkEvidence extends Pick<EvidencePort, "publish"> {
+export interface WorkEvidence extends Pick<EvidencePort, "publish">, Pick<EvidenceScope, "retain" | "path"> {
   compare(basis: Basis): BasisCheck;
   delivery(db: Database, observation: Delivery): void;
 }
@@ -170,6 +172,7 @@ export function current(host: WorkHost, binding: WorkBinding, action: Parameters
     generation, path.space, path.branch, path.epoch, path.attempt, grant.id, grant.rev, grant.digest].every(nonblank));
   requireWork(!("session" in scope) || scope.session === session || nonblank(scope.session) && scope.session === host.executorSession?.());
   requireWork(!("turn" in scope) || scope.turn === path.turn);
+  requireWork(!unplaced(db, user), "unavailable");
   const resolved = host.current(db, action);
   requireWork(grant.space === path.space && resolved && Object.hasOwn(resolved.scope, "chat") &&
     digest(resolved) === digest(binding));

@@ -183,6 +183,13 @@ export class WorkCommands {
         WHERE work_claim.identity=excluded.identity AND work_claim.claim=''`,
         [binding.scope.user, this.owner, op, identity, reserved]);
       requireWork(result.changes === 1, "conflict");
+      // An unused reservation can be reclaimed by UPDATE. last_insert_rowid
+      // would name the previous insertion in that case.
+      const claim = db.query<{ rowid: number }, string[]>(
+        "SELECT rowid FROM work_claim WHERE user=? AND owner=? AND op=? AND claim=?"
+      ).get(binding.scope.user, this.owner, op, reserved);
+      requireWork(claim, "unavailable");
+      this.evidence.retain(db, { table: "work_claim", value: p, claim: reserved }, claim.rowid);
       return null;
     }, "work", signal);
     if (other) return this.decision(p, host.receipt(host.db, other));
