@@ -7,9 +7,10 @@
 // migration carried of a chat. The views an agent is given by name come from every area's `fills`,
 // through the app's hook (`App.hooks.views`), not from one area's alone.
 
+import { isDeepStrictEqual } from "node:util";
 import type { Clock, CreateHarnessOptions } from "rp-harness";
 import { HarnessClosed } from "rp-harness/helpers";
-import type { PromptMessage, RunScope } from "rp-harness/contract";
+import type { Environment, Harness, HostUserScope, PromptMessage, RunScope } from "rp-harness/contract";
 import type { WindowStep } from "../adapter/lumiverse/answer";
 import { type Fields, loadGuidance } from "../app/guidance";
 import { loreBooks } from "../adapter/lumiverse/books";
@@ -43,29 +44,61 @@ import { WHOLE_FILES_KIND } from "./whole-files";
 import { type UsageOps, usageOps, usageRoutes } from "./usage-routes";
 import { CONNECTIONS_ANSWERS, WEB_SETTING_DEFS, webRoutes } from "./web";
 
-/** The paired harness supplies this binding from its authenticated host session.
- * Resolve the current grant on every read, including after a reconnect. */
-export interface HostUserScope {
-  readonly user: string;
-  readonly host: string;
-  readonly principal: string;
-  readonly generation: string;
-  readonly grant: { space: string; kind: string; id: string; rev: string; part?: string; digest: string };
+type ActivityHost = { env: Environment; harness: Harness };
+type Activity = "idle" | "busy" | "unknown";
+const bindings = new WeakMap<Harness, ((host: ActivityHost, owner: () => string) => Activity) | null>();
+
+/** One authenticated inventory per installation. Only the installed Harness can supply activity. */
+export function bindHostActivity(turns: ActivityHost, current: () => HostUserScope | undefined): () => void {
+  const { env, harness } = turns;
+  if (bindings.has(harness)) throw new Error("Host activity already bound.");
+  const unbind = () => { bindings.set(harness, null); };
+  // Reserve the slot before consulting the host, including on unsuccessful installation.
+  bindings.set(harness, null);
+  const { id, authority } = env;
+  const inventory = authority?.inventory;
+  const activity = harness.activity;
+  const scope = structuredClone(current());
+  if (!scope || scope.host !== id || !authority || !inventory || !activity ||
+      ![scope.host, scope.user, scope.principal, scope.generation, scope.grant?.space, scope.grant?.kind,
+        scope.grant?.id, scope.grant?.rev, scope.grant?.digest].every(value => value?.trim())) {
+    return unbind;
+  }
+  const installed = (host: ActivityHost, owner: () => string) => {
+    const now = current();
+    if (!now) return;
+    if (host === turns && owner() === scope.user && bindings.get(harness) === read &&
+        turns.env === env && turns.harness === harness && env.id === id && env.authority === authority &&
+        authority.inventory === inventory && harness.activity === activity && isDeepStrictEqual(scope, now)) return now;
+    unbind();
+  };
+  const read = (host: ActivityHost, owner: () => string): Activity => {
+    const now = installed(host, owner);
+    if (!now) return "unknown";
+    const result = activity.call(harness, now);
+    if (!installed(host, owner)) return "unknown";
+    if (result.state === "busy") return "busy";
+    return result.state === "idle" && result.uncheckpointed === 0 && result.pendingWrites === 0 && result.unresolved === 0 ? "idle" : "unknown";
+  };
+  bindings.set(harness, read);
+  return unbind;
 }
 
-export interface HostActivity {
-  scope(): HostUserScope | undefined;
-  activity(scope: HostUserScope):
-    | { state: "idle"; uncheckpointed: 0; pendingWrites: 0; unresolved: 0 }
-    | { state: "busy"; uncheckpointed: number; pendingWrites: number; unresolved: number }
-    | { state: "unknown"; reason: "unavailable" | "unresolved" | "stale" | "closed" | "forbidden" };
-}
-
-const bindings = new WeakMap<Turns, HostActivity>();
-export function bindHostActivity(turns: Turns, provider: HostActivity): () => void {
-  bindings.set(turns, provider);
+/** Keep the owner and installation mounted with the lane's live counts. */
+export function recoveryActivity(turns: ActivityHost, owner: () => string, pending: () => number): () => Activity {
+  const { env, harness } = turns;
+  const user = owner();
   return () => {
-    if (bindings.get(turns) === provider) bindings.delete(turns);
+    if (pending()) return "busy";
+    if (owner() !== user || turns.env !== env || turns.harness !== harness) {
+      bindings.set(harness, null);
+      return "unknown";
+    }
+    try {
+      return bindings.get(harness)?.(turns, owner) ?? "unknown";
+    } catch {
+      return "unknown";
+    }
   };
 }
 
@@ -422,16 +455,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         return known || harness.live.running(owner()).length;
       };
       at.builds.pending(pending);
-      at.builds.recoveryActivity(() => {
-        if (pending()) return "busy";
-        const provider = bindings.get(made());
-        const scope = provider?.scope();
-        if (!provider || !scope || !scope.user || scope.user !== owner() || !scope.host || !scope.principal || !scope.generation ||
-            !scope.grant?.space || !scope.grant.kind || !scope.grant.id || !scope.grant.rev || !scope.grant.digest) return "unknown";
-        const snapshot = provider.activity(scope);
-        if (snapshot.state === "busy") return "busy";
-        return snapshot.state === "idle" && snapshot.uncheckpointed === 0 && snapshot.pendingWrites === 0 && snapshot.unresolved === 0 ? "idle" : "unknown";
-      });
+      at.builds.recoveryActivity(recoveryActivity(turns, owner, pending));
       const shared = () => globalConfig(at.paths.files, at.log);
       // The weights of the weighted figure, read as a page asks. The connections are listed only where one is given weights of its own, to find by its id the name its calls carry; where they cannot be listed, the weights set under a name still hold.
       const weights = async (user: string) => {
