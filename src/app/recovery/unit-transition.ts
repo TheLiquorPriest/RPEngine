@@ -6,12 +6,14 @@ import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, rmS
 import { dirname, join } from "node:path";
 import { appCopyPlaces, BEFORE_START, checkedTree, LEGACY_START } from "../app-copy";
 import { dataPaths, loadConfig } from "../config";
-import { writeGlobalSetting } from "../commands/global-setting";
+import { mkdirSync } from "node:fs";
+import { oneFileAtATime } from "../disk";
+import { withKeyAt } from "../yaml";
 import { memoryRefusal } from "../service-memory";
 import { recoverySnapshot, restoreRecoverySwap, type Approval } from "./enrollment";
 import type { RpeService, Systemctl } from "../up";
 import { mustRun } from "../up";
-import { fragment, generated, publish, requireFact, safePath, unchanged, verifyRuntime, type Fragment } from "./unit";
+import { fragment, generated, owns, publish, publishOwned, type Receipt, requireFact, safePath, unchanged, verifyRuntime, type Fragment } from "./unit";
 
 export interface Tree { hash: string; build: string }
 export interface Transition {
@@ -38,7 +40,7 @@ export interface Transition {
   candidate: Tree;
   replace: boolean;
   keep: number;
-  memory?: { before: string; next: string };
+  memory?: { before: string; next: string; source?: string | null; effect?: Receipt };
   approval?: Approval;
   failedStarts?: number;
   damaged?: boolean;
@@ -74,6 +76,10 @@ export function checkpoint(data: string, t: Transition, cutover: Cutover) {
   const pending = transition(data);
   requireFact(t.kind === "migration" && pending?.kind === "migration" && pending.phase === t.phase &&
     pending.candidateStamp === t.candidateStamp && pending.service.file === t.service.file);
+  // A completed import can itself carry global settings. Freeze the source
+  // for the separate, reversible switch only after that import.
+  if (t.memory && t.memory.source === undefined && cutover.snapshot)
+    t.memory.source = fragment(dataPaths(data).globalConfig)?.stamp ?? null;
   t.cutover = cutover;
   save(data, t);
 }
@@ -117,6 +123,7 @@ export async function prepare(data: string, facts: Omit<Transition, "phase" | "c
   requireFact(!t.previous || t.pre);
   requireFact(!t.source || JSON.parse(t.source).file === JSON.parse(t.nextSource).file);
   unchanged(t.service.file, t.previous);
+  if (t.memory && !t.cutover) t.memory.source = fragment(dataPaths(data).globalConfig)?.stamp ?? null;
   save(data, t, true);
   return t;
 }
@@ -198,15 +205,34 @@ export async function testing(data: string, candidateLimits: Record<string, stri
 // The only global setting the installer publishes is the requested memory
 // cap. Preserve all unrelated lines and refuse to undo a subsequent edit.
 export async function settleMemory(data: string, t: Transition, commit: boolean) {
-  if (!t.memory) return;
+  const cap = t.memory;
+  if (!cap || !commit && !cap.effect) return;
   const paths = dataPaths(data);
-  const expected = commit ? t.memory.before : t.memory.next;
-  const wanted = commit ? t.memory.next : t.memory.before;
-  const current = (await loadConfig(paths, process.env)).service.memory;
-  if (current === wanted) return;
-  requireFact(current === expected);
-  await writeGlobalSetting(paths, "service.memory", wanted);
-  requireFact((await loadConfig(paths, process.env)).service.memory === wanted);
+  const file = paths.globalConfig;
+  await oneFileAtATime(file, async () => {
+    const prior = fragment(file);
+    const current = (await loadConfig(paths, process.env)).service.memory;
+    if (!commit && !owns(prior, cap.effect)) {
+      // Either the rename never happened or a later writer owns the file.
+      requireFact(current === cap.before);
+      return;
+    }
+    if (commit && cap.effect) {
+      requireFact(owns(prior, cap.effect) && current === cap.next);
+      return;
+    }
+    if (commit) requireFact((prior?.stamp ?? null) === cap.source);
+    requireFact(current === (commit ? cap.before : cap.next));
+    const wanted = commit ? cap.next : cap.before;
+    const text = withKeyAt(prior?.text ?? "", ["service", "memory"], wanted, file);
+    mkdirSync(paths.files, { recursive: true });
+    if (commit) publishOwned(file, prior, text, effect => {
+      cap.effect = effect;
+      save(data, t);
+    });
+    else publish(file, prior, text, 0o600);
+    requireFact((await loadConfig(paths, process.env)).service.memory === wanted);
+  });
 }
 
 export async function restore(data: string, ctl: Systemctl, t: Transition) {
@@ -293,7 +319,7 @@ export function finish(data: string) {
   sync(appCopyPlaces(data).root);
 }
 
-export async function commitReturn(data: string, t: Transition, verify?: () => Promise<void>) {
+export async function commitReturn(data: string, t: Transition, verify?: () => Promise<void>, admission?: () => Promise<void>) {
   const p = appCopyPlaces(data);
   requireFact(t.phase === "testing" || t.phase === "confirmed");
   requireFact(stamp(p.current) === t.candidateStamp);
@@ -309,13 +335,18 @@ export async function commitReturn(data: string, t: Transition, verify?: () => P
     const state = await recoverySnapshot(data, t.service, t.text, t.candidate, t.target);
     requireFact(!state || state.generation === t.approval.generation);
   }
-  await settleMemory(data, t, true);
   if (t.phase !== "confirmed") {
+    await settleMemory(data, t, true);
     await verify?.();
+    if (t.memory) requireFact(owns(fragment(dataPaths(data).globalConfig), t.memory.effect));
     unchanged(t.service.file, t.written ?? t.previous);
     if (t.cutover) requireFact(JSON.stringify(transition(data)) === JSON.stringify(t));
     save(data, { ...t, phase: "confirmed" });
     t.phase = "confirmed";
+  }
+  if (t.cutover) {
+    requireFact(admission);
+    await admission();
   }
   if (t.replace && t.original) {
     // Descending and idempotent. A later attempt sees each moved inode at

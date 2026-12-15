@@ -10,17 +10,19 @@ import { withWriter, type WriterContext } from "./writer";
  * `lumiverse.connections`, what was done said. Its key is in force only once Lumiverse holds it, so a
  * refusal leaves the key before it working.
  */
-export async function ownConnection(call: LumiverseCall, apiUrl: string, line: WriterContext, current: AppConfig): Promise<SettledConnection & { moved: boolean }> {
+export async function ownConnection(call: LumiverseCall, apiUrl: string, line: WriterContext, current: AppConfig,
+  staged?: { hadKey: boolean; key: string | null }): Promise<SettledConnection & { moved: boolean }> {
   // The config as the sign-in left it: it names the user the keys are made for.
   const ctx = { ...line, config: current };
   const { io } = ctx;
-  const hadKey = (await withWriter(ctx, (ops) => ops.status())).keys.some((k) => k.kind === "provider");
+  const hadKey = staged?.hadKey ?? (await withWriter(ctx, (ops) => ops.status())).keys.some((k) => k.kind === "provider");
   const fresh: { key: string | null } = { key: null };
   const known = current.lumiverse.connections[0] ?? null;
   const settled = await settleConnection(call, known, { apiUrl, models: current.lumiverse.models, hasKey: hadKey, makeKey: () => (fresh.key = newKeyText("provider")) });
   const key = fresh.key;
   const moved = settled.id !== known;
-  if (key !== null || moved) {
+  if (staged) staged.key = key;
+  else if (key !== null || moved) {
     await withWriter(ctx, async (ops) => {
       if (key !== null) await ops.makeKey({ kind: "provider", key });
       if (moved) await ops.saveLumiverse({ set: { connections: [settled.id, ...current.lumiverse.connections.slice(1)] } });

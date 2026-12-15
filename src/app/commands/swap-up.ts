@@ -3,14 +3,15 @@
 
 import { join, resolve } from "node:path";
 import { verifySettings, type ServiceInstall } from "./up-service";
-import { driver, install, repairMigration, type Driver } from "../recovery/unit-install";
-import { loadConfig } from "../config";
-import { type Cutover, type PriorState, connectionState, putBack, snapshot, verifyMark, written } from "../../migrate/cutover";
+import { driver, install, repairMigration, rescueMigration, type Driver } from "../recovery/unit-install";
+import { insertKey, takeKeyHash } from "../auth";
+import { configOf, loadConfig } from "../config";
+import { type Cutover, type PriorState, connectionState, putBack, serialized, snapshot, verifyMark, written } from "../../migrate/cutover";
 import { keepSwap } from "../../migrate/going-back";
 import { hashJson } from "../../shared/hash";
 import { commandLineDatabase } from "./database";
 import { exclusive, pendingOperation } from "../recovery/operation";
-import { transition } from "../recovery/unit-transition";
+import { checkpoint, transition } from "../recovery/unit-transition";
 import { target } from "../recovery/runtime";
 import { consentFile } from "../recovery/enrollment";
 import { connectionsWhere, installedExtension, type LumiverseCall } from "../../adapter/lumiverse/install-calls";
@@ -19,9 +20,9 @@ import { grantedPermissions } from "../../adapter/lumiverse/swap-reads";
 import { stopAfterSwitch, swapSteps } from "../../migrate/going-back";
 import { notCarriedEnd, notCarriedOf } from "../../migrate/not-carried";
 import { runtimeConfig, runtimeFoldersOf, type SavedRuntime } from "../../migrate/runtime-folders";
-import { type Loopback, otherBuildInstalled, verifyPriorHealth, swapCheck, swapRun, swapStands, type TakenConnection, todaysBuildInstalled } from "../../migrate/swap";
+import { otherBuildInstalled, verifyPriorHealth, swapCheck, swapRun, swapStands, todaysBuildInstalled } from "../../migrate/swap";
 import { carryJob, HARNESS_MIGRATIONS, keepCarriedRun } from "../../turn";
-import { isRecord } from "../../shared/json";
+import { isRecord, type JsonValue } from "../../shared/json";
 import { BUILDS_PATH } from "../app";
 import type { CliIO } from "../cli";
 import type { AppConfig, DataPaths } from "../config";
@@ -33,35 +34,18 @@ import type { Flags } from "./args";
 import { extensionLeft, sayLeft } from "./left";
 import { readyToMigrate } from "./migrate";
 import { ownConnection } from "./own-connection";
+import { portFree } from "./ports";
 import { runLine } from "./run-line";
 import { serverAnswer, serverUrl } from "./running";
 import { treeLayout } from "./tree-layout";
 import { webToken } from "./web-token";
-import { runningServer, takeLock, withWriter, type WriterContext } from "./writer";
-
-/**
- * What RPE takes of today's at the swap (plan §15.2; R-109), written into its own config and keys:
- * where today's runtime listened, every connection in Lumiverse that reached it (`connections`, which
- * are all RPE's now, each answered under the model name it names, so each is added to
- * `lumiverse.models`), the model name today's loopback names where there is one, and the hash of the
- * key those connections hold, paired with their model names and the loopback's (the key opens those).
- * The model names are what tell that RPE answers on today's connections rather than on one of its own
- * (`rpe down`). The cutover checkpoint owns compensation, including provider keys.
- */
-export async function takeOver(ctx: WriterContext, current: AppConfig, loopback: Loopback | null, ids: readonly string[], taken: readonly TakenConnection[]): Promise<void> {
-  const named = [...taken.map((c) => c.model), ...(loopback !== null && taken.length > 0 ? [loopback.model] : [])];
-  const models = [...new Set([...current.lumiverse.models, ...named])];
-  const hash = loopback?.keyHash ?? null;
-  await withWriter(ctx, async (ops) => {
-    await ops.saveLumiverse({ set: { connections: [...ids], ...(models.length === current.lumiverse.models.length ? {} : { models }) }, ...(loopback === null ? {} : { listens: { address: loopback.at.address, port: loopback.at.port } }) });
-    if (hash !== null && loopback !== null) await ops.takeKey(hash, [...new Set([...taken.map((c) => c.model), loopback.model])]);
-  });
-}
+import { runningServer, takeLock } from "./writer";
 
 /** Where `rpe up` finds today's build, and RPE's service, as `upCommand` read them. */
 export interface SwapLine {
   before: AppConfig;
   publish(): Promise<void>;
+  login?: () => JsonValue;
   flags: Flags;
   switches: ReadonlySet<string>;
   paths: DataPaths;
@@ -167,7 +151,8 @@ export async function priorRuntime(d: Driver, runtime: Pick<SavedRuntime, "servi
       requireFact(get("SubState") === "running");
       const proc = await d.process(get, uid, command);
       requireFact(proc.pid === Number(get("MainPID")) && proc.invocation === get("InvocationID"));
-    } else requireFact(get("MainPID") === "0" && get("ActiveState") === "inactive" && get("SubState") === "dead");
+    } else requireFact(get("MainPID") === "0" && (get("ActiveState") === "inactive" && get("SubState") === "dead" ||
+      get("ActiveState") === "failed" && get("SubState") === "failed"));
     unchanged(file, before);
     unchanged(script, program);
     unchanged(config, settings);
@@ -200,14 +185,16 @@ export async function priorRuntime(d: Driver, runtime: Pick<SavedRuntime, "servi
       }
       if (state.active) requireFact(initial.active);
     },
-    async resume() {
+    async resume(resumed?: PriorState) {
       const state = await check();
       requireFact(initial.active && state.enabled === initial.enabled);
+      if (resumed || state.active) requireFact(hashJson(state) === hashJson(resumed ?? initial));
       if (!state.active) await d.ctl(["start", unit]).catch(() => {});
       const after = await check();
+      if (!state.active && !after.active && after.enabled === initial.enabled) return null;
       requireFact(after.active && after.enabled === initial.enabled &&
         (state.active ? after.invocation === state.invocation && after.pid === state.pid : after.invocation !== initial.invocation));
-      return async () => requireFact(hashJson(await check()) === hashJson(after));
+      return { after, verify: async () => requireFact(hashJson(await check()) === hashJson(after)) };
     },
     async disable(dispatch?: () => void) {
       const state = await check();
@@ -266,21 +253,62 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
   const ctx = { paths, config: current, io, version, what: "rpe up" };
   const owner = hashJson([data, user, current.lumiverse.url, identifier, lumiverse, runtime, flags.runtime ?? null, service, line.bun]);
   type Bound = Awaited<ReturnType<typeof prior>>;
-  const restore = async (cut: Cutover, selected: Bound | undefined, config: SavedRuntime | undefined, stop: () => Promise<void>) => {
+  const restore = async (cut: Cutover, selected: Bound | undefined, config: SavedRuntime | undefined,
+    stop: () => Promise<void>, record: () => void) => {
     requireFact(cut.owner === owner && Boolean(selected) === Boolean(cut.prior));
+    if (cut.launch && !cut.launch.process) throw new Error("The launch outcome is unknown. Neither service was changed by repair.");
+    const phase = (next: Cutover["returning"]) => {
+      cut.returning = next;
+      record();
+    };
+    phase("preparing");
     if (selected) await selected.prepare(cut.disabling === true);
     await stop();
     if (cut.stopping && selected?.active && config) {
-      const verify = await selected.resume();
+      phase("prior");
+      const resumed = await selected.resume(cut.resumed);
+      if (!resumed) {
+        // No response is never evidence of death. Only a quiet stopped unit
+        // and a free listener permit this last attributed start.
+        const free = () => portFree(config.listen, config.port);
+        requireFact(cut.qualified && cut.candidate && cut.launch?.stopped && cut.snapshot && free());
+        phase("responder");
+        await rescueMigration(d, data, cut, free, async (next, running) => {
+          requireFact(next.address === config.listen && next.port === config.port && cut.snapshot);
+          written(data, user, cut.snapshot);
+          for (const mark of cut.marks) {
+            const state = await connectionState(call, mark.id);
+            requireFact(state.identity === mark.identity && state.marked);
+          }
+          if (!running) {
+            if (selected.enabled) {
+              cut.disabling = true;
+              record();
+              await selected.disable().catch(() => {});
+            }
+          } else {
+            requireFact(await registeredBuild(paths, next, io) === version);
+            const answer = await serverAnswer(next, io);
+            requireFact(answer && "rpe" in answer);
+          }
+          await selected.retired();
+        });
+        io.err("The previous runtime could not start. RPE resumed with the migrated data and is accepting work.");
+        return true;
+      }
+      cut.resumed = resumed.after;
+      record();
       await verifyPriorHealth(config, swapIo);
-      await verify();
+      await resumed.verify();
+      phase("verified");
     }
     for (const mark of [...cut.marks].reverse()) await verifyMark(call, mark.id, mark.identity, false);
     if (cut.snapshot) {
       const lock = await takeLock(ctx);
-      try { await putBack(data, user, cut.snapshot); }
+      try { await serialized(paths, current.commandLine.waitMs, async () => putBack(data, user, cut.snapshot!)); }
       finally { lock.release(); }
     }
+    return false;
   };
   if (pendingOperation(data)) {
     // A new invocation may compensate, never replay, a previous switch.
@@ -294,7 +322,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
     requireFact(!cut.prior || config);
     const selected = config ? await prior(config, cut.prior) : undefined;
     await exclusive(data, "repair", () => repairMigration(d, data, t, async stop => {
-      await restore(cut, selected, config ?? undefined, stop);
+      if (await restore(cut, selected, config ?? undefined, stop, () => checkpoint(data, t, cut))) return null;
       return loadConfig(paths, io.env);
     }));
     io.err("Reconciled the interrupted switch. Check service status before trying again.");
@@ -357,9 +385,8 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
         },
         async verify() {
           const saved = cutover.snapshot;
-          requireFact(saved?.written);
-          const state = await written(data, user, saved.at);
-          requireFact(state.rows === saved.written.rows && state.login === saved.written.login);
+          requireFact(saved);
+          written(data, user, saved);
           const published = await loadConfig(paths, io.env);
           requireFact(target(published) === target(destination) && hashJson(published.lumiverse.connections) === hashJson(ids));
           for (const mark of cutover.marks) {
@@ -367,34 +394,48 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
             requireFact(current.identity === mark.identity && current.marked);
           }
         },
-        restore: stop => restore(cutover, selected, plan.took?.config, stop),
+        restore: stop => restore(cutover, selected, plan.took?.config, stop, () => steps.checkpoint(cutover)),
         async takeOver(record) {
           const lock = await takeLock(ctx);
           try {
-            const db = commandLineDatabase(paths, current, version, io.now);
-            try {
-              cutover.snapshot = await snapshot(data, user, record.at);
-              steps.checkpoint(cutover);
-              const hash = plan.took?.loopback.keyHash;
-              if (hash) requireFact(!db.query("SELECT 1 FROM provider_key WHERE hash=? AND user<>?").get(hash, user));
-              keepSwap(db, user, record);
-              cutover.snapshot.written = await written(data, user, record.at);
-              steps.checkpoint(cutover);
-            } finally { db.close(); }
+            await serialized(paths, current.commandLine.waitMs, async () => {
+              const db = commandLineDatabase(paths, current, version, io.now);
+              try {
+                const apply = snapshot(paths, db, user, record.at, cutover, () => steps.checkpoint(cutover));
+                const before = await loadConfig(paths, io.env);
+                requireFact(target(before) === target(line.before) && hashJson(before.lumiverse) === hashJson(line.before.lumiverse));
+                const raw = JSON.parse(fragment(paths.config)?.text ?? "{}");
+                requireFact(isRecord(raw));
+                const staged = { hadKey: !!db.query("SELECT 1 FROM provider_key WHERE user=?").get(user), key: null };
+                if (!taken.length) {
+                  const made = await ownConnection(call, `${localUrl(plan.at.address, plan.at.port)}/v1`, ctx, current, staged);
+                  own.name = made.name;
+                  ids.push(made.id);
+                }
+                const loop = plan.took?.loopback;
+                const paired = [...new Set([...taken.map(c => c.model), ...(loop ? [loop.model] : [])])];
+                const models = [...new Set([...current.lumiverse.models, ...(taken.length ? paired : [])])];
+                const block: Record<string, unknown> = { ...(isRecord(raw.lumiverse) ? raw.lumiverse : {}), connections: ids };
+                delete block.connection;
+                if (line.login) Object.assign(block, { user, url: current.lumiverse.url });
+                if (current.lumiverse.database !== before.lumiverse.database) block.database = current.lumiverse.database;
+                if (models.length !== current.lumiverse.models.length) block.models = models;
+                raw.lumiverse = block;
+                if (loop) Object.assign(raw, { address: loop.at.address, port: loop.at.port });
+                configOf(raw, {}, paths.config);
+                apply(JSON.stringify(raw, null, 2) + "\n", line.login?.(), () => {
+                  if (staged.key) insertKey(db, user, "provider", io.now(), staged.key);
+                  if (loop?.keyHash) {
+                    requireFact(!db.query("SELECT 1 FROM provider_key WHERE hash=? AND user<>?").get(loop.keyHash, user));
+                    takeKeyHash(db, user, loop.keyHash, paired, io.now());
+                  }
+                  keepSwap(db, user, record);
+                });
+                written(data, user, cutover.snapshot!);
+                requireFact(target(await loadConfig(paths, io.env)) === target(destination));
+              } finally { db.close(); }
+            });
           } finally { lock.release(); }
-          try {
-            await line.publish();
-            if (!taken.length) {
-              const made = await ownConnection(call, `${localUrl(plan.at.address, plan.at.port)}/v1`, ctx, current);
-              own.name = made.name;
-              ids.push(made.id);
-            }
-            await takeOver(ctx, current, plan.took?.loopback ?? null, ids, taken);
-            requireFact(target(await loadConfig(paths, io.env)) === target(destination));
-          } finally {
-            cutover.snapshot.written = await written(data, user, record.at);
-            steps.checkpoint(cutover);
-          }
         },
         todays: taken.length > 0,
         async mark(id) {

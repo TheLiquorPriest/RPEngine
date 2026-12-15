@@ -209,6 +209,27 @@ export function publish(file: string, previous: Fragment | null, text: string, m
   return result;
 }
 
+// Journal the intended bytes and staged inode before rename. Record ctime
+// after publication too, so even an identical rewrite invalidates ownership.
+export interface Receipt { digest: string; inode: string; stamp?: string }
+
+export function owns(current: Fragment | null, receipt?: Receipt) {
+  return !!current && !!receipt && current.stamp.startsWith(receipt.inode + "/") &&
+    (!receipt.stamp || current.stamp === receipt.stamp) && sha256(current.text) === receipt.digest;
+}
+
+export function publishOwned(file: string, previous: Fragment | null, text: string, record: (r: Receipt) => void) {
+  let staged: Receipt | undefined;
+  const result = publish(file, previous, text, 0o600, inode => {
+    staged = { inode, digest: sha256(text) };
+    record(staged);
+  });
+  requireFact(staged && owns(result, staged));
+  const fd = openSync(dirname(file), "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+  record({ ...staged, stamp: result.stamp });
+}
+
 // Only the monitor still uses this creation path. Its caller checks the
 // actual invocation and registration before completing enrollment.
 export async function replaceUnit(ctl: Systemctl, service: RpeService, text: string, verify: () => Promise<unknown>, install: boolean, createOnly = false) {

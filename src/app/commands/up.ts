@@ -211,7 +211,7 @@ export async function upCommand(argv: readonly string[], io: CliIO, options: Cli
     const appFile = options.appFile;
     const unitText = unitFor({ config: current, bun, service, update, data });
     if (lumiverse === null) throw new UsageError("rpe up needs Lumiverse's data folder for the switch: --lumiverse <folder>.");
-    return await swapUp({ publish, before: config, flags, switches, paths, current, call, service, existing, unitText, lumiverse, appFile, bun, keep: update.keepCopies, memory, driver: host.driver }, io, version);
+    return await swapUp({ publish, login: login?.pending, before: config, flags, switches, paths, current, call, service, existing, unitText, lumiverse, appFile, bun, keep: update.keepCopies, memory, driver: host.driver }, io, version);
   }
   if (portNote !== null) io.out(portNote);
 
