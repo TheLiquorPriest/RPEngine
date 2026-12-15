@@ -2,7 +2,8 @@
 // entries as RPE read them, what its agent writes as it comes (its words, a progress line, an error), told on the live socket and
 // laid after the entries until they are read again; and a tool call's reported effects, separate from the store's Undo rows.
 
-import type { LiveEvent, TalkEntryShown, TalkShown, TraceRecord } from "../../../shared/api";
+import type { LiveEvent, TraceRecord } from "../../../shared/api";
+import type { Saved as TalkEntryShown, Head as TalkShown, Worker, Work } from "./wire";
 import { num } from "../../words";
 
 /** The agent's words so far, its newest progress line and a failure. Thinking pieces are not summaries. */
@@ -14,10 +15,12 @@ export interface Tail {
   error: string | null;
 }
 
+export const LIVE_CHARS = 65536;
+
 export const NO_TAIL: Tail = { content: "", progress: null, error: null };
 
 /** A live event's piece of a thread's agent's work, for the thread `talk`; null for any other event, or another thread's. */
-export function talkPiece(event: LiveEvent, talk: string): { say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: unknown } | null {
+export function talkPiece(event: LiveEvent, talk: string): { say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: unknown; generation?: string; epoch?: string; run?: string } | null {
   if (event.kind !== "talk" || event.data.talk !== talk) return null;
   return event.data;
 }
@@ -26,13 +29,16 @@ export function talkPiece(event: LiveEvent, talk: string): { say: "progress" | "
 export function applyPiece(tail: Tail, piece: { say: string; text?: string; agent?: string; error?: unknown }): Tail {
   switch (piece.say) {
     case "progress":
-      return { ...tail, progress: piece.text ?? null };
+      return { ...tail, progress: piece.text?.slice(0, LIVE_CHARS) ?? null };
     case "thinking":
       return tail;
-    case "content":
-      return { ...tail, content: tail.content + (piece.text ?? ""), progress: null };
+    case "content": {
+      const text = tail.content + (piece.text ?? "");
+      return text.length <= LIVE_CHARS ? { ...tail, content: text, progress: null }
+        : { ...tail, content: text.slice(-LIVE_CHARS), incomplete: true, progress: null };
+    }
     case "error":
-      return { ...tail, error: errorText(piece.error), progress: null };
+      return { ...tail, error: errorText(piece.error).slice(0, LIVE_CHARS), progress: null };
     default:
       return { ...tail, progress: null };
   }
@@ -161,7 +167,7 @@ export function threadRows(entries: readonly TalkEntryShown[]): ThreadRow[] {
     run = [];
   };
   for (const entry of entries) {
-    if (entry.kind === "agent" && !entry.text && !entry.error) continue;
+    if (entry.kind === "agent" && !entry.text && !entry.error && !entry.partial && !entry.state) continue;
     if (quiet(entry)) run.push(entry);
     else {
       end();
@@ -246,4 +252,35 @@ export function changeRows(entry: Tool): ChangeRow[] {
     rows.push({ change: id, ids: item.with, size: item.unitSize!, words: said.length > 0 ? said.join("; ") : `${kinds.join(", ")}, by its call of ${tool}`, own: said.length > 0, undone: page.undone.includes(id) });
   }
   return rows;
+}
+
+// A kept agent may have several stints. Indent only beneath a unique parent
+// in this run. Broken or cyclic links remain readable at the root.
+export function taskTree(work: Work) {
+  const byId = new Map<string, Worker | null>();
+  const below = new Map<Worker, Worker[]>();
+  const roots: Worker[] = [];
+  for (const a of work.agents) byId.set(a.id, byId.has(a.id) ? null : a);
+  for (const a of work.agents) {
+    const parent = a.parent?.run === work.run ? byId.get(a.parent.agent) : null;
+    if (!parent || parent === a) roots.push(a);
+    else {
+      const list = below.get(parent) ?? [];
+      list.push(a);
+      below.set(parent, list);
+    }
+  }
+  const seen = new Set<Worker>();
+  const result: { agent: Worker; depth: number }[] = [];
+  for (const root of [...roots, ...work.agents]) {
+    const stack = [{ agent: root, depth: 0 }];
+    while (stack.length) {
+      const row = stack.pop()!;
+      if (seen.has(row.agent)) continue;
+      seen.add(row.agent);
+      result.push(row);
+      for (const agent of (below.get(row.agent) ?? []).reverse()) stack.push({ agent, depth: row.depth + 1 });
+    }
+  }
+  return result;
 }

@@ -102,6 +102,9 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   const shownKey = useRef(key);
   shownKey.current = key;
   const offline = useSelect(app.client.state, (s) => (s.phase === "failed" ? s.error : s.phase === "signed-out" ? "You are signed out of RPE." : null));
+  const connection = useSelect(app.client.state, s => s.phase);
+  const column = useSelect(settings.values, s => s.boardColumnPx);
+  const [wide, setWide] = useState(false);
   const [touch] = useState(() => touchFirst());
   const [enterMode, setEnterMode] = useState<EnterMode>("device");
   const [enterProblem, setEnterProblem] = useState<string | null>(null);
@@ -114,9 +117,24 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   const following = useRef(true);
   const landed = useRef<string | null>(null);
   const seen = useRef("");
+  const anchor = useRef<{ talk: string; id: string; top: number } | null>(null);
+  const entries = useRef(shown.thread?.entries);
+  const capture = () => {
+    const el = holder.current, s = scroller.current;
+    if (!el || !s || anchor.current) return;
+    const top = s === document.scrollingElement ? 0 : s.getBoundingClientRect().top;
+    const row = Array.from(el.querySelectorAll<HTMLElement>("[data-talk-entries] [data-entry]"))
+      .find(item => item.getBoundingClientRect().bottom > top);
+    if (row?.dataset.entry && landed.current)
+      anchor.current = { talk: landed.current, id: row.dataset.entry, top: row.getBoundingClientRect().top };
+  };
 
   useLayoutEffect(() => {
-    const made = openDesk(app.client, chat, setShown, { timers: app.timers, redrawMs: () => settings.values.get().redrawMs });
+    const made = openDesk(app.client, chat, next => {
+      if (!following.current && next.thread?.entries !== entries.current) capture();
+      entries.current = next.thread?.entries;
+      setShown(next);
+    }, { timers: app.timers, redrawMs: () => settings.values.get().redrawMs, rows: () => settings.values.get().boardRows });
     desk.current = made;
     setInChat(chat !== null);
     return () => {
@@ -124,13 +142,25 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
       desk.current = null;
     };
   }, [chat]);
-  useLayoutEffect(() => desk.current?.open(open), [open, chat, starting]);
+  useLayoutEffect(() => {
+    anchor.current = null;
+    landed.current = null;
+    desk.current?.open(open);
+  }, [open, chat, starting]);
+  // The drawer and the web layout can have different room at the same viewport width.
+  useLayoutEffect(() => {
+    const pane = holder.current?.querySelector<HTMLElement>(".rpe-open-session");
+    if (!pane || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setWide(pane.clientWidth >= 2 * column));
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [open, shown.open, drafting, column]);
   // The draft of the thread now shown: taken up where it was left.
   useEffect(() => setDraft(DRAFTS.get(key)), [key]);
   // A list read to its end lets go the drafts of its threads that are gone from it.
   useEffect(() => {
     for (const [of, list] of [[chat, shown.lists.chat], ["none", shown.lists.none]] as const) {
-      if (shown.chat === chat && of !== null && !list.loading && list.next === null && list.problem === null) DRAFTS.sweep(of, new Set(list.items.map((t) => t.id)));
+      if (shown.chat === chat && of !== null && !list.loading && !list.displaced && list.next === null && list.problem === null) DRAFTS.sweep(of, new Set(list.items.map((t) => t.id)));
     }
   }, [shown.lists]);
   // What waits to be written to storage is written when the page goes or the browser leaves it.
@@ -214,7 +244,16 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
     const s = track();
     const thread = shown.thread;
     if (s === null || thread === null || drafting) return;
-    const mark = `${thread.entries.length}:${thread.tail.content.length}:${thread.work.run}:${thread.work.seq}:${thread.said ?? ""}`;
+    const keep = anchor.current;
+    anchor.current = null;
+    if (keep && keep.talk === thread.talk.id) {
+      const row = Array.from(holder.current?.querySelectorAll<HTMLElement>("[data-talk-entries] [data-entry]") ?? [])
+        .find(el => el.dataset.entry === keep.id);
+      if (row) s.scrollTop += row.getBoundingClientRect().top - keep.top;
+      setBehind(true);
+      return;
+    }
+    const mark = `${thread.entries.at(-1)?.id}:${thread.entries.length}:${thread.tail.content.length}:${thread.work.run}:${thread.work.seq}:${thread.said ?? ""}`;
     const grew = mark !== seen.current;
     seen.current = mark;
     if (landed.current !== thread.talk.id) {
@@ -259,6 +298,14 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
     <div ref={holder} class="rpe-talk-holder">
       <AssistantView
         shown={shown}
+        connection={connection}
+        wide={wide}
+        onNewest={list => desk.current?.newest(list)}
+        onRefresh={() => desk.current?.refresh()}
+        onCheck={op => desk.current?.check(op)}
+        onRespond={(q, text) => desk.current?.respond(q, text)}
+        onRange={(entry, field, next) => desk.current?.range(entry, field, next)}
+        onDismiss={() => desk.current?.dismiss()}
         now={app.timers.now()}
         starting={starting}
         draft={draft}
@@ -288,6 +335,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
         onLatest={() => {
           const s = scroller.current;
           if (s === null) return;
+          if (shown.thread?.displaced) desk.current?.refresh();
           following.current = true;
           setBehind(false);
           toLatest(s);
@@ -318,12 +366,15 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
           else desk.current?.say(text, taken);
         }}
         onMore={(list) => desk.current?.more(list)}
-        onEarlier={() => desk.current?.earlier()}
-        onStop={() => desk.current?.stop()}
+        onEarlier={() => {
+          following.current = false;
+          desk.current?.earlier();
+        }}
+        onStop={() => desk.current?.stop(shown.thread?.talk.stoppable)}
         onClose={() => desk.current?.close()}
         onUndo={(change, page) => desk.current?.undo(change, page)}
         onChanges={(page, back) => desk.current?.changes(page, back)}
-        onAnswer={(approval, go) => desk.current?.answer(approval, go)}
+        onAnswer={(approval, go, observed) => desk.current?.answer(approval, go, observed)}
       />
     </div>
   );

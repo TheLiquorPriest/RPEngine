@@ -6,8 +6,9 @@
 
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
-import type { LiveEvent, TalkEntryShown, TalkRead, TalkShown, TalkWork } from "../../src/shared/api";
-import { advanceWork, emptyWork } from "../../src/shared/talk-work";
+import type { LiveEvent } from "../../src/shared/api";
+import type { Saved as TalkEntryShown, Page as TalkRead, Head as TalkShown, Work as TalkWork } from "../../src/ui/pages/assistant/wire";
+import { advanceWork, emptyWork as blankWork } from "../../src/shared/talk-work";
 import { type LiveListener, RpeError } from "../../src/ui/client";
 import { PAGES } from "../../src/ui/page-list";
 import { type AssistantShown, type Desk, openDesk } from "../../src/ui/pages/assistant/desk";
@@ -19,18 +20,21 @@ import { banners, elements, expand, press, textOf } from "./vnodes";
 const CHAT = "chat-harbour";
 const AGENT = { id: "assistant", definition: "assistant" };
 
+const cut = { pageGeneration: "reader", asOf: "cut", before: null };
+const pin = { generation: "generation", rev: "head", epoch: "epoch" };
+const emptyWork = (run: string | null): TalkWork => ({ ...blankWork(run), generation: pin.generation });
 function talk(over: Partial<TalkShown> = {}): TalkShown {
-  return { id: "talk-1", chat: CHAT, agent: "assistant", opened: 1_000, last: 2_000, state: "open", run: null, first: "Build me a harbour town", ...over };
+  return { ...pin, ...(over.run ? { stoppable: { ...pin, run: over.run } } : {}), id: "talk-1", chat: CHAT, agent: "assistant", opened: 1_000, last: 2_000, state: "open", run: null, first: "Build me a harbour town", ...over };
 }
 
 const ENTRIES: TalkEntryShown[] = [
-  { kind: "user", id: "e1", at: 1_000, text: "Build me a harbour town" },
-  { kind: "agent", id: "e2", at: 1_100, agent: AGENT, text: "I will start with **the docks**.", thinking: "He wants a town by the sea." },
-  { kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8], undone: [], worded: [{ change: 7, op: "world.create", words: null, unitSize: 1, with: [7] }, { change: 8, op: "world.lore", words: null, unitSize: 1, with: [8] }] },
-  { kind: "tool", id: "e3s", at: 1_210, agent: AGENT, call: "c2", tool: "tool_search", arguments: { words: "list the worlds" }, answer: "worlds_list (worlds): Your worlds.", changes: [], undone: [], worded: [] },
-  { kind: "tool", id: "e3u", at: 1_220, agent: AGENT, call: "c3", tool: "tool_use", arguments: { name: "worlds_list", args: {} }, answer: "Saltmere.", changes: [], undone: [], worded: [] },
-  { kind: "user", id: "e4", at: 1_300, text: "Add a lighthouse too", steer: true },
-  { kind: "user", id: "e4b", at: 1_350, text: "And a breakwater", unanswered: true },
+  { revision: "entry", kind: "user", id: "e1", at: 1_000, text: "Build me a harbour town" },
+  { revision: "entry", kind: "agent", id: "e2", at: 1_100, agent: AGENT, text: "I will start with **the docks**.", thinking: "He wants a town by the sea." },
+  { revision: "entry", kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8], undone: [], worded: [{ change: 7, op: "world.create", words: null, unitSize: 1, with: [7] }, { change: 8, op: "world.lore", words: null, unitSize: 1, with: [8] }] },
+  { revision: "entry", kind: "tool", id: "e3s", at: 1_210, agent: AGENT, call: "c2", tool: "tool_search", arguments: { words: "list the worlds" }, answer: "worlds_list (worlds): Your worlds.", changes: [], undone: [], worded: [] },
+  { revision: "entry", kind: "tool", id: "e3u", at: 1_220, agent: AGENT, call: "c3", tool: "tool_use", arguments: { name: "worlds_list", args: {} }, answer: "Saltmere.", changes: [], undone: [], worded: [] },
+  { revision: "entry", kind: "user", id: "e4", at: 1_300, text: "Add a lighthouse too", steer: true },
+  { revision: "entry", kind: "user", id: "e4b", at: 1_350, text: "And a breakwater", unanswered: true },
 ];
 
 function view(shown: AssistantShown, over: Partial<AssistantViewProps> = {}) {
@@ -105,7 +109,7 @@ type Trace = Extract<LiveEvent, { kind: "trace" }>;
 const record = (seq: number, event: object, helper?: string, session = "talk-1", run = "run-1"): Trace => ({
   chat: CHAT, seq, kind: "trace", at: seq * 1000,
   data: {
-    seq, run, scope: { user: "u", chat: CHAT, session }, at: seq * 1000, event,
+    seq, run, generation: pin.generation, scope: { user: "u", chat: CHAT, session }, at: seq * 1000, event,
     ...(helper ? { agent: { id: helper, definition: "reader" }, parent: { agent: AGENT.id, run, call: "pieces" } } : { agent: AGENT }),
   },
 }) as Trace;
@@ -122,7 +126,7 @@ async function opened(running: boolean, work = emptyWork(running ? "run-1" : nul
   const t = desk();
   t.ask("GET /api/v1/talks").answer({ items: [], next: null });
   t.d.open("talk-1");
-  const read: TalkRead = { talk: talk(running ? { run: "run-1" } : {}), entries, before: null };
+  const read: TalkRead = { talk: talk(running ? { run: "run-1" } : {}), entries, ...cut };
   t.ask("GET /api/v1/talks/:talk").answer(read);
   t.ask(WORK).answer(work);
   await settle();
@@ -139,10 +143,307 @@ function toolOf(t: TestDesk, id = "e3"): Tool {
 const detail = "GET /api/v1/talks/:talk";
 const reverse = "POST /api/v1/talks/:talk/changes/:change/undo";
 
+function operation(value: unknown): string {
+  if (!value || typeof value !== "object") throw Error("missing command");
+  if ("press" in value) return operation(value.press);
+  if (!("op" in value) || typeof value.op !== "string" || !value.op) throw Error("missing operation");
+  return value.op;
+}
+function approved(request: Asked, target: string) {
+  return { answered: true, state: "answered", receipt: { op: operation(request.body), target,
+    state: "effective", requested: "approval", observed: "approved", generation: pin.generation,
+    argsDigest: "synthetic", affected: [], survivors: [] } };
+}
+
 function changed(n: number, over: Partial<Tool> = {}): Tool {
-  return { kind: "tool", id: "e3", at: 1200, agent: AGENT, call: "c1", tool: "world_create", arguments: {}, answer: "Done.",
+  return { revision: "entry", kind: "tool", id: "e3", at: 1200, agent: AGENT, call: "c1", tool: "world_create", arguments: {}, answer: "Done.",
     changes: [n], worded: [{ change: n, op: "set", words: null, unitSize: 1, with: [n] }], undone: [], ...over };
 }
+
+describe("bounded Assistant observations", () => {
+  const board = "GET /api/v1/runs/:run/board";
+  const range = "GET /api/v1/talks/:talk/entries/:entry/range";
+  const stop = "POST /api/v1/talks/:talk/stop";
+  const receipt = "GET /api/v1/live/receipts/:op";
+  const player = "POST /api/v1/runs/:run/agents/:agent/answer";
+  const ask = { question: "q", approval: "q", rev: "approved", agent: "east", callId: "c", tool: "edit",
+    lane: "work", since: 3000, answer: null };
+  const head = talk({ run: "run-1" });
+  const page = { ...cut, talk: head, entries: ENTRIES };
+  const worker = { name: "reader", id: "east", stint: "east-1", status: null, model: null,
+    parent: { run: "run-1", agent: AGENT.id, call: "c1" }, parentInvocation: "invoked",
+    tools: [], result: null, summary: null, partial: null, failure: null };
+  const work = { ...writing("run-1"), agents: [...writing("run-1").agents, worker], asks: [ask] };
+
+  test("a redraw interval coalesces streaming, bounds lists and releases reads on disposal", async () => {
+    const { client, asked } = askingClient();
+    const signals: AbortSignal[] = [];
+    const timers = new Set<() => void>();
+    let shown!: AssistantShown, draws = 0;
+    const d = openDesk({
+      call(key, params, options) {
+        if (options?.signal) signals.push(options.signal);
+        return client.call(key, params, options);
+      },
+    }, CHAT, next => { shown = next; draws++; }, {
+      rows: () => 3, redrawMs: () => 100,
+      timers: { now: () => 3000, setTimeout: fn => { timers.add(fn); return fn; },
+        clearTimeout: handle => { for (const fn of timers) if (fn === handle) timers.delete(fn); } },
+    });
+    d.open("talk-1");
+    const request = asked.find(a => a.key === detail)!;
+    expect(request.query).toEqual({ limit: 3 });
+    request.answer({ ...page, entries: [] });
+    asked[0]!.answer({ items: [head, talk({ id: "talk-2" }), talk({ id: "talk-3" })], next: "opaque" });
+    await settle();
+    d.more("chat");
+    asked.at(-1)?.answer({ items: [talk({ id: "talk-4" })], next: null });
+    await settle();
+    expect(shown.lists.chat.items).toHaveLength(3);
+    expect(shown.lists.chat.displaced).toBe(true);
+    const before = draws;
+    for (let i = 0; i < 50; i++) d.heard([piece("content", "a")], false);
+    expect(draws).toBe(before);
+    expect(timers.size).toBe(1);
+    for (const fn of timers) { timers.delete(fn); fn(); }
+    expect(shown.thread?.tail.content).toBe("a".repeat(50));
+    expect(draws).toBe(before + 1);
+    d.heard([piece("content", "b")], false);
+    d.dispose();
+    expect(timers.size).toBe(0);
+    expect(signals.length).toBeGreaterThan(3);
+    expect(signals.filter(signal => signal.aborted).length).toBeGreaterThanOrEqual(3);
+  });
+
+  test("opaque pages stay bounded over a thousand messages and reject a displaced cut", async () => {
+    const t = desk();
+    t.d.open("talk-1");
+    const entries = (n: number) => Array.from({ length: 100 }, (_, i) => ({
+      revision: "revision", id: `row-${n}-${i}`, kind: "user", text: `page ${n} · ${i}`, at: 1200 - n * 100 + i,
+    }));
+    for (let n = 0; n < 11; n++) {
+      if (n) t.d.earlier();
+      const request = t.ask(detail);
+      expect(request.query).toEqual({ limit: 100, ...(n ? { after: `opaque/${n}` } : {}) });
+      request.answer({ ...page, entries: entries(n), next: `opaque/${n + 1}` });
+      await settle();
+      expect(t.now().thread?.entries.length).toBeLessThanOrEqual(300);
+      expect(t.now().thread?.entries[0]?.id).toBe(`row-${n}-0`);
+      expect(t.now().thread?.entries[99]?.id).toBe(`row-${n}-99`);
+    }
+    expect(t.now().thread?.displaced).toBe(true);
+    const small = view(t.now());
+    expect(elements(small.tree).filter(e => e.props["data-entry"])).toHaveLength(300);
+    expect(small.text).toContain("Latest messages");
+    t.d.earlier();
+    t.ask(detail).answer({ ...page, entries: entries(11), asOf: "different" });
+    await settle();
+    expect(t.now().thread?.stale).toBe(true);
+    expect(t.now().thread?.entries[0]?.id).toBe("row-10-0");
+    t.d.refresh();
+    t.ask(detail).answer(page);
+    await settle();
+    expect(t.now().thread?.displaced).toBe(false);
+    expect(t.now().thread?.entries).toEqual(ENTRIES);
+    t.d.dispose();
+  });
+
+  test("ranges use the reader cut, one segment and a UTF-16 boundary, never a new revision or an old opening", async () => {
+    const e: TalkEntryShown = { id: "long", revision: "immutable", kind: "agent", agent: AGENT, text: "A",
+      at: 10, partial: true, sizes: { text: 5 } };
+    const t = await opened(true, work, [e]);
+    t.d.range(e, "text");
+    const query = { field: "text", revision: e.revision, generation: cut.pageGeneration, epoch: pin.epoch, from: 0, to: 5 };
+    expect(t.ask(range).query).toEqual(query);
+    t.ask(range).answer({ ...query, text: "A🌊", to: 3, next: 3, cursor: "part", total: 5, missing: [] });
+    await settle();
+    expect(view(t.now()).text).toContain("A🌊");
+    t.d.range(e, "text", true);
+    expect(t.ask(range).query).toEqual({ ...query, from: 3, after: "part" });
+    t.ask(range).answer({ ...query, from: 3, revision: "new", text: "NO", total: 5, missing: [] });
+    await settle();
+    expect(t.now().thread?.part?.value).toBeUndefined();
+    expect(view(t.now()).text).toContain("Part unavailable");
+    t.d.range(e, "text");
+    t.ask(range).answer({ ...query, text: "A\ud83c", to: 2, next: 2, cursor: "bad", total: 5, missing: [] });
+    await settle();
+    expect(t.now().thread?.part?.value).toBeUndefined();
+    t.d.range(e, "text");
+    const old = t.ask(range);
+    t.d.open(null);
+    t.d.open("talk-1");
+    t.ask(detail).answer(page);
+    old.answer({ ...query, text: "stale", total: 5, missing: [] });
+    await settle();
+    expect(t.now().thread?.part).toBeUndefined();
+    t.d.dispose();
+  });
+
+  test("an exact parked Stop survives a lost acknowledgement and reads its own receipt once", async () => {
+    const t = desk();
+    t.d.open("talk-1");
+    t.ask(detail).answer({ ...page, talk: { ...head, run: null } });
+    await settle();
+    t.d.stop();
+    t.d.stop();
+    const request = t.ask(stop);
+    const op = operation(request.query);
+    expect(request.query).toEqual({ ...pin, run: "run-1", op });
+    request.fail(new Error("interrupted"));
+    await settle();
+    expect(t.ask(receipt).params).toEqual({ op });
+    const reply = { op, requested: "stopTalk", observed: "head", generation: pin.generation, state: "effective",
+      argsDigest: "digest", target: head.id, survivors: [], affected: ["run-1"] };
+    t.ask(receipt).answer({ receipt: { ...reply, target: "other" } });
+    await settle();
+    expect(t.now().thread?.receipts?.[0]?.state).toBe("uncertain");
+    t.d.stop();
+    t.d.check(op);
+    t.d.check(op);
+    t.ask(receipt).answer({ receipt: reply });
+    await settle();
+    expect(t.now().thread?.receipts?.[0]?.state).toBe("effective");
+    expect(t.asked.filter(r => r.key === receipt)).toHaveLength(2);
+    expect(t.asked.filter(r => r.key === stop)).toHaveLength(1);
+    t.d.dispose();
+  });
+
+  test("a reset recovers an interrupted approval without replaying the write or answering a reused question", async () => {
+    const t = await opened(true, work);
+    t.d.answer("q", true, ask);
+    const action = t.ask("POST /api/v1/chats/:chat/approvals/:approval/answer");
+    t.reset();
+    const generation = "replacement";
+    t.ask(detail).answer({ ...page, talk: { ...head, generation, stoppable: { ...pin, run: "run-1", generation } } });
+    t.ask(WORK).answer({ ...work, generation, asks: [{ ...ask, rev: "new" }] });
+    await settle();
+    t.ask(WORK).answer({ ...work, generation, asks: [{ ...ask, rev: "new" }] });
+    expect(t.ask(receipt).params).toEqual({ op: operation(action.body) });
+    action.answer(approved(action, "q"));
+    t.ask(receipt).answer(approved(action, "q"));
+    await settle();
+    t.d.answer("q", true, ask);
+    t.d.stop(head.stoppable);
+    expect(t.asked.filter(a => a.key.startsWith("POST"))).toHaveLength(1);
+    expect(t.now().thread?.work.asks[0]?.answer).toBeNull();
+    t.d.dispose();
+  });
+
+  test("projections without target proof cannot stop, approve or offer a stale change", async () => {
+    const t = desk();
+    t.d.open("talk-1");
+    t.ask(WORK).answer({ ...work, asks: [{ ...ask, rev: undefined }] });
+    t.ask(detail).answer({ ...page, talk: { ...head, stoppable: undefined }, entries: [changed(7, { changeNext: 8 })] });
+    await settle();
+    t.d.stop();
+    t.d.answer("q", true);
+    expect(view(t.now()).text).not.toContain("Go ahead");
+    t.d.changes(toolOf(t));
+    t.ask(detail).answer({ ...page, entries: [changed(9, { revision: "replacement" })] });
+    await settle();
+    expect(t.now().thread?.drill?.problem).toBeTruthy();
+    t.d.undo(9, toolOf(t));
+    t.d.refresh();
+    t.ask(WORK).answer({ ...work, high: 22, gaps: [{ from: 4, to: 22, reason: "expired" }] });
+    t.ask(detail).answer({ ...page, gaps: [{ from: "a", to: "b", reason: "absent" }] });
+    await settle();
+    t.d.stop();
+    t.d.answer("q", true);
+    t.d.undo(7, toolOf(t));
+    expect(t.asked.some(a => a.key.startsWith("POST"))).toBe(false);
+    expect(t.now().thread?.stale).toBe(true);
+    t.d.dispose();
+  });
+
+  test("a player decision needs this talk, generation, current question and whole preview, including chatless", async () => {
+    const t = desk();
+    const q = { id: "q", agent: { id: "east", definition: "reader" }, at: 5, call: "c", rev: "answer",
+      size: 4, preview: "Go?" };
+    const path = { ...pin, branch: "branch", space: "space" };
+    const run = { run: "run-1", generation: pin.generation, what: "talk", state: "active", source: "live",
+      scope: { session: "talk-1", user: "u" }, path, asking: [q] };
+    const read = { ...pin, scope: path, gaps: [], waitingRev: "wait", runs: [run] };
+    t.d.open("talk-1");
+    const none = { ...page, talk: { ...head, chat: null } };
+    t.ask(detail).answer(none);
+    t.ask(WORK).answer(work);
+    await settle();
+    expect(t.ask(board).query).toEqual({ generation: pin.generation, session: "talk-1", from: 4 });
+    t.ask(board).answer({ ...read, runs: [{ ...run, scope: { session: "talk-2" } }] });
+    await settle();
+    expect(t.now().thread?.board).toBeUndefined();
+    for (const size of [4, 3]) {
+      t.d.refresh();
+      t.ask(detail).answer(none);
+      t.ask(WORK).answer(work);
+      await settle();
+      t.ask(board).answer({ ...read, runs: [{ ...run, asking: [{ ...q, size }] }] });
+      await settle();
+      const observed = t.now().thread!.board!.asking![0]!;
+      t.d.respond(observed, "");
+      t.d.respond(observed, "again");
+      t.d.answer("q", true);
+      expect(t.asked.filter(a => a.key.startsWith("POST"))).toHaveLength(size === 3 ? 1 : 0);
+    }
+    const sent = t.ask(player);
+    expect(sent.params).toEqual({ run: "run-1", agent: "east" });
+    expect(sent.body).toEqual({ question: "q", call: "c", text: "",
+      press: { ...pin, chat: null, run: "run-1", rev: "answer", op: operation(sent.body) } });
+    t.d.dispose();
+  });
+
+  test("reopens a five-helper tree on small and wide pages with only exact saved invocation links", async () => {
+    const helpers: TalkWork["agents"] = Array.from({ length: 5 }, (_, i) => ({
+      ...worker, id: `helper-${i}`, stint: `stint-${i}`, status: i ? "done" : null, result: i ? `result-${i}` : null,
+      parent: i === 4 ? { ...worker.parent, agent: "helper-3" } : worker.parent,
+    }));
+    const call = changed(7, { work: { run: "run-1", generation: pin.generation, invocation: "invoked" } });
+    const saved = changed(8, { ...call, id: "old", work: { run: "run-1", generation: "prior", invocation: "invoked" } });
+    const t = await opened(true, { ...work, agents: [...writing("run-1").agents, ...helpers] }, [
+      ...ENTRIES.slice(0, 2), call, saved,
+      { kind: "agent", id: "helper", at: 3, revision: "helper", agent: { id: "helper-3", definition: "reader" }, text: "Separate." },
+    ]);
+    t.d.heard([{ chat: CHAT, kind: "talk", seq: 1, at: 5,
+      data: { talk: "talk-1", agent: "helper-3", say: "content", text: "Foreign stream" } },
+      piece("content", "Lead stream"), piece("thinking", "secret")], false);
+    for (const wide of [false, true]) {
+      const v = view(t.now(), { wide });
+      const all = elements(v.tree);
+      expect(all.some(e => e.props["data-layout"] === (wide ? "wide" : "small"))).toBe(true);
+      const main = textOf(all.find(e => e.props["data-talk-entries"]));
+      expect(main).toContain("Lead stream");
+      expect(main).not.toContain("Separate.");
+      expect(main).not.toContain("result-");
+      expect(v.text).not.toContain("Foreign stream");
+      expect(v.text).not.toContain("secret");
+      expect(v.text).toContain("result-4");
+      expect(all.find(e => e.props["data-worker"] === "helper-4")?.props["data-depth"]).toBe(2);
+      expect(textOf(all.find(e => e.props["data-entry"] === "old"))).not.toContain("Related work");
+      expect(textOf(all.find(e => e.props["data-entry"] === "e3"))).toContain("Related work");
+    }
+    t.d.dispose();
+  });
+
+  test("a replaced generation discards the stream and late snapshots, a refusal clears private material", async () => {
+    const t = await opened(true, work);
+    t.d.heard([piece("content", "A".repeat(90000))], false);
+    expect(t.now().thread?.tail.content.length).toBe(65536);
+    t.d.refresh();
+    t.ask(detail).answer({ ...page, talk: { ...head, generation: "other", stoppable: undefined }, entries: [] });
+    await settle();
+    t.ask(WORK).answer(work);
+    await settle();
+    expect(t.now().thread?.work.asks).toEqual([]);
+    expect(t.now().thread?.tail.content).toBe("");
+    t.d.heard([record(4, { kind: "call_ended", text: "prior", toolCalls: [] }, "east")], false);
+    expect(view(t.now()).text).not.toContain("prior");
+    t.ask(detail).fail(new RpeError(403, "refused"));
+    await settle();
+    expect(t.now().thread).toBeNull();
+    expect(t.now().lists.chat.items).toEqual([]);
+    t.d.dispose();
+  });
+});
 
 describe("the Assistant page", () => {
   test("slow detail and work drain one trailing refresh across a burst, without growing the page", async () => {
@@ -155,7 +456,7 @@ describe("the Assistant page", () => {
     await settle();
     const initial = size();
     expect(counts()).toEqual([1, 1, 2]);
-    const page = { talk: talk({ run: "run-1" }), entries: ENTRIES, before: null };
+    const page = { talk: talk({ run: "run-1" }), entries: ENTRIES, ...cut };
     const burst = () => {
       for (let i = 0; i < 200; i++) t.d.heard([], true);
     };
@@ -191,7 +492,7 @@ describe("the Assistant page", () => {
     t.d.heard([piece("progress", "Checking")], false);
     expect(t.now().thread?.tail.progress).toBe("Checking");
     expect(counts()).toEqual([2, 2]);
-    const page = { talk: talk({ run: "run-1" }), entries: ENTRIES, before: null };
+    const page = { talk: talk({ run: "run-1" }), entries: ENTRIES, ...cut };
     t.ask(read).answer(page);
     t.ask(WORK).answer(work);
     await settle();
@@ -207,7 +508,7 @@ describe("the Assistant page", () => {
   test("earlier pages and send acknowledgements cannot cross a reopen at the same cursor", async () => {
     const t = desk();
     const read = "GET /api/v1/talks/:talk";
-    const page = { talk: talk(), entries: ENTRIES.slice(2), before: "e3" };
+    const page = { talk: talk(), entries: ENTRIES.slice(2), ...cut, next: "e3" };
     const open = async () => {
       t.d.open("talk-1");
       t.ask(read).answer(page);
@@ -224,22 +525,23 @@ describe("the Assistant page", () => {
     const sent = t.ask("POST /api/v1/talks/:talk/messages");
     t.d.open("talk-2");
     await open();
-    old.answer({ talk: talk(), entries: ENTRIES.slice(0, 2), before: null });
+    old.answer({ talk: talk(), entries: ENTRIES.slice(0, 2), ...cut });
     sent.answer({ talk: talk({ run: "old" }) });
     await settle();
     expect(cleared).toBe(false);
-    expect(t.now().thread).toMatchObject(page);
+    expect(t.now().thread).toMatchObject({ talk: page.talk, entries: page.entries, before: page.next });
     t.d.earlier();
     const stale = t.ask(read);
     t.reset();
-    t.ask(read).answer({ ...page, before: "changed" });
+    t.ask(read).answer({ ...page, next: "changed" });
     stale.fail(new Error("stale"));
     await settle();
     expect(t.now().thread).toMatchObject({ before: "changed", said: null });
     t.d.earlier();
-    t.ask(read).answer({ ...page, talk: talk({ run: "old" }), before: null });
+    t.ask(read).answer({ ...page, talk: talk({ run: "old" }), ...cut });
     await settle();
-    expect(t.now().thread?.before).toBe("changed");
+    expect(t.now().thread?.before).toBeNull();
+    expect(t.now().thread?.stale).toBe(true);
     t.d.dispose();
   });
 
@@ -256,7 +558,7 @@ describe("the Assistant page", () => {
     }, CHAT, (next) => { shown = next; });
     live.attached!();
     d.open("talk-1");
-    asked.find((a) => a.key === "GET /api/v1/talks/:talk")!.answer({ talk: talk({ run: "run-1" }), entries: [], before: null });
+    asked.find((a) => a.key === "GET /api/v1/talks/:talk")!.answer({ talk: talk({ run: "run-1" }), entries: [], ...cut });
     await settle();
     live.events([{ ...piece("progress", "first"), seq: 30 }], null);
     expect(shown.thread?.tail.progress).toBe("first");
@@ -314,7 +616,7 @@ describe("the Assistant page", () => {
     const t = await opened(true);
     t.d.heard([record(1, { kind: "approval_asked", question: "stop", callId: "c9", tool: "world_apply", lane: "engine" })], false);
     const work = t.now().thread!.work;
-    t.ask(WORK).answer({ ...work, asks: [{ ...work.asks[0]!, approval: "stop" }] });
+    t.ask(WORK).answer({ ...work, asks: [{ ...work.asks[0]!, rev: "approved", approval: "stop" }] });
     await settle();
     const disabled = (label: string) => elements(view(t.now()).tree)
       .filter((e) => e.type === "button" && textOf(e.props.children).startsWith(label))
@@ -335,14 +637,14 @@ describe("the Assistant page", () => {
     t.d.close();
     expect(writes()).toHaveLength(4);
     writes()[2]!.fail(new Error("still open"));
-    writes()[1]!.answer({ state: "answered" });
+    writes()[1]!.answer(approved(writes()[1]!, "stop"));
     await settle();
     expect(disabled("Close thread")).toEqual([false]);
     expect(disabled("Stop")).toEqual([true]);
     t.d.stop();
     t.d.undo(7, toolOf(t));
     expect(writes()).toHaveLength(4);
-    writes()[3]!.answer({ stopped: true, talk: talk() });
+    writes()[3]!.answer({ stopped: true, talk: talk(), state: "effective", op: operation(writes()[3]!.query) });
     await settle();
     expect(disabled("Undo")).toEqual([true, false]);
     t.d.undo(7, toolOf(t));
@@ -363,12 +665,12 @@ describe("the Assistant page", () => {
   test("a reset invalidates an uncertain write and an earlier page never overwrites current rows", async () => {
     const t = desk();
     const read = "GET /api/v1/talks/:talk";
-    const page = { talk: talk(), entries: ENTRIES.slice(1), before: "e2" };
+    const page = { talk: talk(), entries: ENTRIES.slice(1), ...cut, next: "e2" };
     t.d.open("talk-1");
     t.ask(read).answer(page);
     await settle();
     t.d.earlier();
-    t.ask(read).answer({ ...page, before: null, entries: [ENTRIES[0], { ...ENTRIES[1], text: "stale" }] });
+    t.ask(read).answer({ ...page, next: undefined, entries: [ENTRIES[0], { ...ENTRIES[1], text: "stale" }] });
     await settle();
     expect(t.now().thread?.entries).toEqual(ENTRIES);
     let cleared = false;
@@ -403,17 +705,17 @@ describe("the Assistant page", () => {
       page.dispatchEvent(new Event("visibilitychange"));
     };
     toggle();
-    expect(asked).toHaveLength(4);
+    expect(asked).toHaveLength(5);
     const old = live.get(CHAT)!;
     toggle();
     old.reset();
     expect(live.size).toBe(0);
-    expect(asked).toHaveLength(4);
+    expect(asked).toHaveLength(5);
     toggle();
-    expect(asked).toHaveLength(8);
+    expect(asked).toHaveLength(10);
     const read = asked.filter((a) => a.key === "GET /api/v1/talks/:talk");
-    read[1]!.answer({ talk: talk({ run: "run-1" }), entries: ENTRIES, before: null });
-    read[0]!.answer({ talk: talk(), entries: [], before: null });
+    read[1]!.answer({ talk: talk({ run: "run-1" }), entries: ENTRIES, ...cut });
+    read[0]!.answer({ talk: talk(), entries: [], ...cut });
     await settle();
     const wrong = [...live.values()].find((l) => l !== live.get(CHAT))!;
     old.events([piece("content", "old")], null);
@@ -433,7 +735,7 @@ describe("the Assistant page", () => {
   test("lists the chat's threads and those of no chat, each with whether it is at work; with none, says what it is for", async () => {
     const t = desk();
     const lists = t.asked.filter((a) => a.key === "GET /api/v1/talks");
-    expect(lists.map((a) => a.query)).toEqual([{ chat: CHAT }, { chat: "none" }]);
+    expect(lists.map((a) => a.query)).toEqual([{ chat: CHAT, limit: 100 }, { chat: "none", limit: 100 }]);
     lists[0]?.answer({ items: [talk({ run: "run-1" })], next: null });
     lists[1]?.answer({ items: [talk({ id: "talk-2", chat: null, first: "A world before any chat", state: "closed" })], next: null });
     await settle();
@@ -484,7 +786,7 @@ describe("the Assistant page", () => {
     t.d.heard([piece("finish")], false);
     const reads = t.asked.filter((a) => a.key === "GET /api/v1/talks/:talk");
     expect(reads.length).toBe(before + 1);
-    reads.at(-1)?.answer({ talk: talk(), entries: [...ENTRIES, { kind: "agent", id: "e5", at: 1_400, agent: AGENT, text: "A lighthouse on the point." }], before: null });
+    reads.at(-1)?.answer({ talk: talk(), entries: [...ENTRIES, { revision: "entry", kind: "agent", id: "e5", at: 1_400, agent: AGENT, text: "A lighthouse on the point." }], ...cut });
     await settle();
     shown = view(t.now()).text;
     expect(shown.split("A lighthouse on the point.").length - 1).toBe(1);
@@ -496,9 +798,9 @@ describe("the Assistant page", () => {
       for (const reset of [false, true]) {
         test(`a delayed read of “${prior}” (${visible ? "already shown" : "new to the page"}) keeps the next call's prefix ${reset ? "across a reset" : "while live"}`, async () => {
           const read = "GET /api/v1/talks/:talk";
-          const first: TalkEntryShown = { kind: "agent", id: "first", at: 4000, agent: AGENT, text: prior };
-          const tool: TalkEntryShown = { kind: "tool", id: "survey", at: 4000, agent: AGENT, call: "pieces", tool: "task", arguments: {}, answer: "", changes: [], undone: [], worded: [] };
-          const saved = { talk: talk({ run: "run-1" }), entries: [first, tool], before: null };
+          const first: TalkEntryShown = { revision: "entry", kind: "agent", id: "first", at: 4000, agent: AGENT, text: prior };
+          const tool: TalkEntryShown = { revision: "entry", kind: "tool", id: "survey", at: 4000, agent: AGENT, call: "pieces", tool: "task", arguments: {}, answer: "", changes: [], undone: [], worded: [] };
+          const saved = { talk: talk({ run: "run-1" }), entries: [first, tool], ...cut };
           let t = await opened(true, emptyWork("run-1"), []);
           const start = record(1, { kind: "call_started", model: "kite" });
           const handoff = record(3, { kind: "tool_started", tool: "task", callId: "pieces", args: {} });
@@ -539,7 +841,7 @@ describe("the Assistant page", () => {
           expect(tail().includes("Live answer incomplete")).toBe(reset);
           const text = reset ? "North and east again." : "North again.";
           t.d.heard([record(8, { kind: "call_ended", text, toolCalls: [] }), piece("finish")], false);
-          t.ask(read).answer({ talk: talk(), entries: [...saved.entries, { ...first, id: "second", text }], before: null });
+          t.ask(read).answer({ talk: talk(), entries: [...saved.entries, { ...first, id: "second", text }], ...cut });
           await settle();
           const final = view(t.now());
           expect(final.text.split(text)).toHaveLength(2);
@@ -553,9 +855,9 @@ describe("the Assistant page", () => {
 
   describe("a new run on the same thread while a read is out", () => {
     const read = "GET /api/v1/talks/:talk";
-    const first: TalkEntryShown = { kind: "agent", id: "north", at: 4000, agent: AGENT, text: "North again." };
-    const entries: TalkEntryShown[] = [first, { kind: "user", id: "next", at: 5000, text: "Next." }];
-    const active = { talk: talk({ run: "run-2" }), entries, before: null };
+    const first: TalkEntryShown = { revision: "entry", kind: "agent", id: "north", at: 4000, agent: AGENT, text: "North again." };
+    const entries: TalkEntryShown[] = [first, { revision: "entry", kind: "user", id: "next", at: 5000, text: "Next." }];
+    const active = { talk: talk({ run: "run-2" }), entries, ...cut };
     const start = (run: string) => [
       record(1, { kind: "run_started", run: "talk" }, undefined, "talk-1", run),
       record(2, { kind: "agent_started" }, undefined, "talk-1", run),
@@ -564,7 +866,7 @@ describe("the Assistant page", () => {
     const tail = (t: TestDesk) => textOf(elements(view(t.now()).tree).find((e) => e.props["data-talk-tail"] !== undefined));
     const save = async (t: TestDesk) => {
       t.d.heard([piece("finish")], false);
-      t.ask(read).answer({ talk: talk(), entries: [...entries, { ...first, id: "last", text: "Cobalt beacon." }], before: null });
+      t.ask(read).answer({ talk: talk(), entries: [...entries, { ...first, id: "last", text: "Cobalt beacon." }], ...cut });
       await settle();
       const final = view(t.now());
       expect(final.text.split("Cobalt beacon.")).toHaveLength(2);
@@ -588,16 +890,18 @@ describe("the Assistant page", () => {
           t.d.heard([piece("content", "Cobalt")], false);
           expect(tail(t)).toContain("Cobalt");
           expect(tail(t)).not.toContain("North");
+          const delayedWork = t.ask(WORK);
           if (reset) t.reset();
-          t.ask(WORK).answer(oldWork);
-          delayed.answer({ talk: talk({ run: running ? "run-1" : null }), entries: prior, before: null });
+          delayedWork.answer(oldWork);
+          delayed.answer({ talk: talk({ run: running ? "run-1" : null }), entries: prior, ...cut });
           await settle();
           expect(tail(t)).toContain("Cobalt");
           expect(tail(t).includes("Live answer incomplete")).toBe(reset);
-          expect(view(t.now()).text).toContain("Waiting for kite");
+          expect(view(t.now()).text).toContain("Waiting targets unknown.");
           t.ask(read).answer(active);
           t.ask(WORK).answer(t.now().thread!.work);
           await settle();
+          expect(view(t.now()).text).toContain("Waiting for kite");
           t.d.heard([...start("run-1"), record(4, { kind: "run_ended" }), ...start("run-2")], false);
           t.ask(read).answer(active);
           await settle();
@@ -621,7 +925,7 @@ describe("the Assistant page", () => {
       expect(t.now().thread!.tail.content).toBe("Cobalt");
       t.ask(WORK).answer(writing("run-2"));
       await settle();
-      delayed.answer({ talk: talk({ run: "run-1" }), entries: [], before: null });
+      delayed.answer({ talk: talk({ run: "run-1" }), entries: [], ...cut });
       await settle();
       t.ask(read).answer(active);
       await settle();
@@ -640,7 +944,7 @@ describe("the Assistant page", () => {
       const work = t.ask(WORK);
       t.d.heard([piece("content", " beacon.")], true);
       expect(t.now().thread!.tail.content).toBe(" beacon.");
-      earlier.answer({ talk: talk(), entries: [first], before: null });
+      earlier.answer({ talk: talk(), entries: [first], ...cut });
       work.answer(old);
       await settle();
       expect(t.now().thread!.tail.content).toBe(" beacon.");
@@ -685,7 +989,7 @@ describe("the Assistant page", () => {
         test(`a missed task handoff separates “${prior}” from the next call with reads ${held ? "held" : "settled"}`, async () => {
           const t = await opened(true, writing("run-1"), []);
           t.d.heard([piece("content", prior)], false);
-          const saved = { talk: talk({ run: "run-1" }), entries: [{ ...first, text: prior }], before: null };
+          const saved = { talk: talk({ run: "run-1" }), entries: [{ ...first, text: prior }], ...cut };
           const settleReads = async () => {
             t.ask(read).answer(saved);
             t.ask(WORK).answer(writing("run-1", 11));
@@ -698,7 +1002,7 @@ describe("the Assistant page", () => {
           expect(t.now().thread!.tail.content).toBe("North again.");
           expect(tail(t)).toContain("Live answer incomplete");
           t.d.heard([piece("finish")], false);
-          t.ask(read).answer({ talk: talk(), entries: [...saved.entries, { ...first, id: "second" }], before: null });
+          t.ask(read).answer({ talk: talk(), entries: [...saved.entries, { ...first, id: "second" }], ...cut });
           await settle();
           expect(view(t.now()).text.split("North again.")).toHaveLength(2);
           expect(t.now().thread!.tail).toEqual(NO_TAIL);
@@ -777,7 +1081,7 @@ describe("the Assistant page", () => {
       await settle();
       expect(tail(t)).toContain("Cobalt");
       expect(view(t.now()).text).toContain("Its answer failed");
-      t.ask(read).answer({ talk: talk(), entries, before: null });
+      t.ask(read).answer({ talk: talk(), entries, ...cut });
       await settle();
       expect(view(t.now()).text).toContain("Its answer failed");
       expect(view(t.now()).text).not.toContain("Cobalt");
@@ -794,24 +1098,24 @@ describe("the Assistant page", () => {
       record(2, { kind: "call_ended", text: "West clear.", toolCalls: [{ id: "pieces", tool: "task", args: {} }] }),
       record(3, { kind: "tool_started", tool: "task", callId: "pieces", args: {} }),
     ], false);
-    before.answer({ talk: talk({ run: "run-1" }), entries: ENTRIES, before: null });
+    before.answer({ talk: talk({ run: "run-1" }), entries: ENTRIES, ...cut });
     await settle();
     expect(view(t.now()).text).toContain("West clear.");
-    const entries = [...ENTRIES, { kind: "agent", id: "west", at: 2100, agent: AGENT, text: "West clear." }];
-    t.ask(read).answer({ talk: talk({ run: "run-1" }), entries, before: null });
+    const entries = [...ENTRIES, { revision: "entry", kind: "agent", id: "west", at: 2100, agent: AGENT, text: "West clear." }];
+    t.ask(read).answer({ talk: talk({ run: "run-1" }), entries, ...cut });
     await settle();
     expect(view(t.now()).text.split("West clear.")).toHaveLength(2);
     expect(t.now().thread!.tail).toEqual(NO_TAIL);
     t.d.heard([record(4, { kind: "call_started", model: "kite" }), piece("content", "West"), piece("error")], false);
-    t.ask(read).answer({ talk: talk(), entries, before: null });
+    t.ask(read).answer({ talk: talk(), entries, ...cut });
     await settle();
     expect(view(t.now()).text).toContain("Its answer failed");
     expect(t.now().thread!.tail.content).toBe("");
     t.reset();
     const old = t.ask(read);
     t.d.open("talk-2");
-    t.ask(read).answer({ talk: talk({ id: "talk-2" }), entries: [], before: null });
-    old.answer({ talk: talk(), entries, before: null });
+    t.ask(read).answer({ talk: talk({ id: "talk-2" }), entries: [], ...cut });
+    old.answer({ talk: talk(), entries, ...cut });
     await settle();
     expect(view(t.now()).text).not.toContain("Its answer failed");
     expect(view(t.now()).text).not.toContain("West");
@@ -822,10 +1126,10 @@ describe("the Assistant page", () => {
     const first = changed(1, { changeNext: 1 });
     const last = changed(90, { id: "last" });
     t.d.open("talk-1");
-    t.ask(detail).answer({ talk: talk(), entries: [last], before: "last" });
+    t.ask(detail).answer({ talk: talk(), entries: [last], ...cut, next: "last" });
     await settle();
     t.d.earlier();
-    t.ask(detail).answer({ talk: talk(), entries: [ENTRIES[0], first], before: null });
+    t.ask(detail).answer({ talk: talk(), entries: [ENTRIES[0], first], ...cut });
     await settle();
     const show = (touch: boolean) => view(t.now(), { draft: "still here", touch, onChanges: t.d.changes, onUndo: t.d.undo });
     const reads = () => t.asked.filter((a) => a.key === detail).length;
@@ -841,9 +1145,9 @@ describe("the Assistant page", () => {
       press(tree, "Next changes");
       expect(reads()).toBe(i + 2);
       const request = t.ask(detail);
-      expect(request.query).toEqual({ before: "last", changeEntry: "e3", changeAfter: i });
+      expect(request.query).toEqual({ limit: 100, after: "last", changeEntry: "e3", changeAfter: i });
       const next = changed(i + 1, { changeNext: i === 24 ? undefined : i + 1, answer: "ignored".repeat(100000) });
-      request.answer({ talk: talk(), entries: [changed(99, { id: "other" }), next], before: null });
+      request.answer({ talk: talk(), entries: [changed(99, { id: "other" }), next], ...cut });
       await settle();
       expect(toolOf(t).changes).toEqual([i + 1]);
       expect(t.now().thread!.entries).toBe(retained);
@@ -870,7 +1174,7 @@ describe("the Assistant page", () => {
     for (let n = 0; n < 3; n++) {
       if (n) t.d.earlier();
       const entries = Array.from({ length: 50 }, (_, i) => changed(1 + i + n * 50, { id: `e${n}-${i}` }));
-      t.ask(detail).answer({ talk: talk(), entries, before: entries[0]!.id });
+      t.ask(detail).answer({ talk: talk(), entries, ...cut, next: entries[0]!.id });
       await settle();
     }
     expect(t.now().thread!.entries).toHaveLength(150);
@@ -878,8 +1182,8 @@ describe("the Assistant page", () => {
     const oldest = toolOf(t, "e2-0");
     expect(oldest.changes).toEqual([]);
     t.d.changes(oldest);
-    expect(t.ask(detail).query).toEqual({ before: "e1-0", changeEntry: "e2-0" });
-    t.ask(detail).answer({ talk: talk(), entries: [changed(101, { id: oldest.id })], before: oldest.id });
+    expect(t.ask(detail).query).toEqual({ limit: 100, after: "e1-0", changeEntry: "e2-0" });
+    t.ask(detail).answer({ talk: talk(), entries: [changed(101, { id: oldest.id })], ...cut, next: oldest.id });
     await settle();
     expect(toolOf(t, oldest.id).changes).toEqual([101]);
     t.d.dispose();
@@ -894,16 +1198,16 @@ describe("the Assistant page", () => {
     const old = t.ask(detail);
     t.d.heard([record(1, { kind: "tool_ended", tool: "lookup", callId: "c", result: { content: [] } })], false);
     expect(t.ask(detail)).not.toBe(old);
-    old.answer({ talk: chat, entries: [changed(8)], before: null });
+    old.answer({ talk: chat, entries: [changed(8)], ...cut });
     await settle();
     expect(toolOf(t)).toBe(source);
     t.d.undo(7, source);
     t.ask(reverse).answer({ recorded: ["10"], left: [], leftWords: [] });
     await settle();
-    t.ask(detail).answer({ talk: chat, entries: [tool], before: null });
+    t.ask(detail).answer({ talk: chat, entries: [tool], ...cut });
     await settle();
     t.d.undo(7, toolOf(t));
-    t.ask(detail).answer({ talk: chat, entries: [{ ...tool, undone: [7] }], before: null });
+    t.ask(detail).answer({ talk: chat, entries: [{ ...tool, undone: [7] }], ...cut });
     await settle();
     expect(view(t.now()).text).toContain("Undone already.");
     t.d.undo(7, source);
@@ -939,16 +1243,16 @@ describe("the Assistant page", () => {
     const doc = Object.assign(new EventTarget(), { hidden: false });
     const t = desk(doc);
     const pending = changed(1, { changeState: "pending", changes: [], worded: [] });
-    const read = { talk: talk(), entries: [pending], before: null };
+    const read = { talk: talk(), entries: [pending], ...cut };
     t.d.open("talk-1");
     t.ask(detail).answer(read);
     await settle();
     press(view(t.now(), { onChanges: t.d.changes }).tree, "Load changes");
-    expect(t.ask(detail).query).toEqual({ changeEntry: "e3" });
+    expect(t.ask(detail).query).toEqual({ limit: 100, changeEntry: "e3" });
     t.ask(detail).answer({ ...read, entries: [{ ...pending, changeState: "oversize", changeNext: 5 }] });
     await settle();
     t.d.changes(toolOf(t));
-    expect(t.ask(detail).query).toEqual({ changeEntry: "e3", changeAfter: 5 });
+    expect(t.ask(detail).query).toEqual({ limit: 100, changeEntry: "e3", changeAfter: 5 });
     t.ask(detail).answer({ ...read, talk: talk({ chat: null }), entries: [changed(6)] });
     await settle();
     expect(toolOf(t).changes).toEqual([]);
@@ -984,7 +1288,7 @@ describe("the Assistant page", () => {
     const t = await opened(false, emptyWork(null), [first]);
     const select = async () => {
       t.d.changes(toolOf(t));
-      t.ask(detail).answer({ talk: talk(), entries: [changed(8)], before: null });
+      t.ask(detail).answer({ talk: talk(), entries: [changed(8)], ...cut });
       await settle();
     };
     await select();
@@ -1008,7 +1312,7 @@ describe("the Assistant page", () => {
     const t = await opened(false, emptyWork(null), [entry]);
     press(view(t.now(), { onUndo: t.d.undo }).tree, "Undo");
     t.d.changes(toolOf(t));
-    t.ask(detail).answer({ talk: talk(), entries: [changed(9)], before: null });
+    t.ask(detail).answer({ talk: talk(), entries: [changed(9)], ...cut });
     await settle();
     t.d.changes(toolOf(t), true);
     t.d.undo(7, toolOf(t));
@@ -1017,12 +1321,12 @@ describe("the Assistant page", () => {
     await settle();
     expect(view(t.now()).text).toContain("Undo not confirmed");
     expect(view(t.now()).text).not.toContain("Undone:");
-    t.ask(detail).answer({ talk: talk(), entries: [entry], before: null });
+    t.ask(detail).answer({ talk: talk(), entries: [entry], ...cut });
     await settle();
     t.d.undo(7, toolOf(t));
     expect(t.asked.filter((a) => a.key === reverse)).toHaveLength(2);
     t.d.open("talk-2");
-    t.ask(detail).answer({ talk: talk({ id: "talk-2", state: "closed" }), entries: [entry], before: null });
+    t.ask(detail).answer({ talk: talk({ id: "talk-2", state: "closed" }), entries: [entry], ...cut });
     t.ask(reverse).fail(new Error("previous refusal"));
     await settle();
     expect(view(t.now()).text).not.toContain("previous refusal");
@@ -1081,7 +1385,7 @@ describe("the Assistant page", () => {
     beforeCommit.answer(work);
     await settle();
     expect(view(t.now()).text).not.toContain("Go ahead");
-    t.ask(WORK).answer({ ...work, asks: [{ ...work.asks[0]!, approval: "ap-1" }] } satisfies TalkWork);
+    t.ask(WORK).answer({ ...work, asks: [{ ...work.asks[0]!, rev: "approved", approval: "ap-1" }] } satisfies TalkWork);
     await settle();
     const { text, pressed, tree } = view(t.now());
     expect(text).toContain("It waits for your word before world_apply");
@@ -1089,8 +1393,8 @@ describe("the Assistant page", () => {
     expect(pressed).toEqual([["answer", "ap-1", true]]);
     t.d.answer("ap-1", true);
     const answer = t.ask("POST /api/v1/chats/:chat/approvals/:approval/answer");
-    expect([answer.params, answer.body]).toEqual([{ chat: CHAT, approval: "ap-1" }, { go: true }]);
-    answer.answer({ answered: true, state: "answered" });
+    expect([answer.params, answer.body]).toEqual([{ chat: CHAT, approval: "ap-1" }, { go: true, press: { ...pin, chat: CHAT, run: "run-1", rev: "approved", op: operation(answer.body) } }]);
+    answer.answer(approved(answer, "ap-1"));
     await settle();
     expect(view(t.now()).text).toContain("Your word on world_apply: go ahead.");
   });
@@ -1128,7 +1432,7 @@ describe("the Assistant page", () => {
     late.d.heard([], true);
     late.d.heard([first, failed, record(8, { kind: "run_ended" })], false);
     late.ask(WORK).answer(snapshot);
-    late.ask("GET /api/v1/talks/:talk").answer({ talk: talk(), entries: [{ kind: "agent", id: "last", at: 8800, agent: AGENT, text: "Parent replied." }], before: null });
+    late.ask("GET /api/v1/talks/:talk").answer({ talk: talk(), entries: [{ revision: "entry", kind: "agent", id: "last", at: 8800, agent: AGENT, text: "Parent replied." }], ...cut });
     await settle();
     const final = view(late.now());
     expect(final.text.split("Two boats found.")).toHaveLength(2);
@@ -1158,7 +1462,7 @@ describe("the Assistant page", () => {
         record(8, { kind: "tool_ended", tool: "task", callId: "pieces", result: { content: [] } }),
         record(9, { kind: "agent_ended", status: "done" }),
       ].reduce((work, event) => advanceWork(work, event.data), active);
-      const idle = () => thread.answer({ talk: talk(), entries: [], before: null });
+      const idle = () => thread.answer({ talk: talk(), entries: [], ...cut });
       const complete = () => work.answer({ ...finished, ended: true });
       if (idleFirst) idle();
       else complete();
@@ -1189,7 +1493,7 @@ describe("the Assistant page", () => {
     t.d.open("talk-1");
     const old = t.ask(WORK);
     t.d.open("talk-2");
-    t.ask("GET /api/v1/talks/:talk").answer({ talk: talk({ id: "talk-2", run: "run-2" }), entries: [], before: null });
+    t.ask("GET /api/v1/talks/:talk").answer({ talk: talk({ id: "talk-2", run: "run-2" }), entries: [], ...cut });
     t.ask(WORK).fail(new Error("offline"));
     old.answer(emptyWork("run-1"));
     await settle();
@@ -1226,13 +1530,13 @@ describe("the Assistant page's model", () => {
     late.d.heard([], true);
     late.d.heard([piece("content", " Last buoy.")], false);
     expect(late.now().thread!.tail.content).toBe(" Last buoy.");
-    late.ask(read).answer({ talk: talk({ run: "run-1" }), entries: ENTRIES.slice(2), before: "e3" });
+    late.ask(read).answer({ talk: talk({ run: "run-1" }), entries: ENTRIES.slice(2), ...cut, next: "e3" });
     late.ask(WORK).answer(work);
     await settle();
     expect(view(late.now()).text).toContain("First buoy. Last buoy.");
     expect(late.now().thread!.entries[0]?.id).toBe("e1");
     late.d.heard([piece("finish")], false);
-    late.ask(read).answer({ talk: talk(), entries: [...ENTRIES, { kind: "agent", agent: AGENT, id: "e5", at: 3_000, text: "Harbour. First buoy. Last buoy." }], before: null });
+    late.ask(read).answer({ talk: talk(), entries: [...ENTRIES, { revision: "entry", kind: "agent", agent: AGENT, id: "e5", at: 3_000, text: "Harbour. First buoy. Last buoy." }], ...cut });
     await settle();
     const text = view(late.now()).text;
     expect(text).toContain("Harbour. First buoy. Last buoy.");
