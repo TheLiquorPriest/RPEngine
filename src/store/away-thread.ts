@@ -86,6 +86,10 @@ export function foldAway(input: { brief: StoreBrief; job: FoldJob }, areas: read
   logs.length = 0;
   db.run("BEGIN");
   try {
+    if ("changes" in input.job) {
+      const projection = store.user(input.job.user).projectChanges(input.job.changes);
+      return { projection, folds: [], held: [], failures: [...failures], logs: [...logs] };
+    }
     const taken = store.user(input.job.user).foldJob(input.job);
     return { folds: store.takeFolds(input.job.user, taken), held: store.takeHeld(input.job.user), failures: [...failures], logs: [...logs] };
   } catch (error) {

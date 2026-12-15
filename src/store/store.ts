@@ -38,6 +38,8 @@ import { baseOf, draft } from "./working";
 import { Areas, type Away, type StoreArea } from "./areas";
 import { readSnapshot, snapshotRows, type SnapshotDoc, type SnapshotRows } from "./snapshot";
 import { firstMeta, inReality, sceneOf, sliceOf } from "./realities";
+import { changeLines } from "./change-words";
+import type { ChangeRead, ChangeResult, PreparedUndo } from "./away";
 import { reversal, type UndoPlan } from "./undo";
 import { checkChange } from "./input";
 import { chainOf, comparePaths, keptOf, matchTurn, mergeKept, nodeKey, toldWith, turnByHash, turnsShown, type ShowingTurn } from "./path";
@@ -701,6 +703,14 @@ export class Store {
     return new UserStore(this, id);
   }
 
+  /** The fold pool owns the cold state and history. Never retry these projections in place. */
+  async readChanges(user: string, changes: ChangeRead): Promise<ChangeResult> {
+    if (this.away === null) return this.db.transaction(() => this.user(user).projectChanges(changes))();
+    const done = await this.away.run({ path: this.away.path, ...this.forThreads }, { user, changes });
+    if (!done.projection || done.failures.length) throw new StoreInputError("change projection");
+    return done.projection;
+  }
+
   private readonly writeListeners = new Set<(user: string, chats: readonly string[] | null) => void>();
 
   /**
@@ -992,6 +1002,7 @@ export class Store {
 
   /** Runs `job` on a thread and holds what it gave (`foldAway`), returning accepted entries for the caller's bounded overlay. */
   private async foldAwayNow(away: StoreAway, job: FoldJob): Promise<KeptAwayFold[]> {
+    if ("changes" in job) throw new StoreInputError("change projection");
     let isStoredNodeJob = false;
     let storedBefore: Set<string>;
     if ("node" in job && !("head" in job)) {
@@ -2602,7 +2613,7 @@ export class UserStore {
     // Pending job writes do not change `turn.node`'s non-job state, so re-keep `inside.folded` under its new node mark.
     if (jobs.length === 0) this.store.keep(this.cacheKey(turn.node), { ...inside.folded, state }, Math.max(inside.upto, ...ids), this.id, turn.chat, this.store.nodeMark(this.id, turn.chat, turn.node));
     else if (allJob) this.store.keep(this.cacheKey(turn.node), inside.folded, inside.upto, this.id, turn.chat, this.store.nodeMark(this.id, turn.chat, turn.node));
-    const rows = this.db.query<ChangeDb, [string, string]>("SELECT * FROM change WHERE user = ?1 AND id IN (SELECT value FROM json_each(?2)) ORDER BY ord").all(this.id, JSON.stringify(ids)).map(changeOf);
+    const rows = this.db.query<ChangeDb, [string, string]>("SELECT * FROM change NOT INDEXED WHERE user = ?1 AND id IN (SELECT value FROM json_each(?2)) ORDER BY ord").all(this.id, JSON.stringify(ids)).map(changeOf);
     return { changes: rows, state };
   }
 
@@ -2684,6 +2695,14 @@ export class UserStore {
    * a turn's is; the state returned is that one.
    */
   addOwnerChanges(chat: string, given: readonly ChangeInput[], job: string | null = null): { changes: ChangeRow[]; state: StoreState } {
+    const { inputs, items, outcomes, slices, state } = this.checkOwner(chat, given, job);
+    const ids = this.appendOwner(chat, inputs, outcomes, job, slices);
+    items.forEach((item, i) => bindHoldingChange(item, ids[i]!));
+    const rows = this.db.query<ChangeDb, [string, string]>("SELECT * FROM change NOT INDEXED WHERE user = ?1 AND id IN (SELECT value FROM json_each(?2)) ORDER BY ord").all(this.id, JSON.stringify(ids)).map(changeOf);
+    return { changes: rows, state };
+  }
+
+  private checkOwner(chat: string, given: readonly ChangeInput[], job: string | null) {
     const row = this.chatOrThrow(chat);
     given.forEach((c, i) => checkChange(c, i, this.store.env.areas));
     if (job !== null && this.db.query<{ id: string }, [string, string]>("SELECT id FROM job WHERE user = ? AND id = ? AND ended IS NOT NULL").get(this.id, job) !== null) {
@@ -2700,13 +2719,17 @@ export class UserStore {
     const { inputs, slices } = this.inRealities(given, state, row.head);
     const items: Item[] = inputs.map((c, i) => ({ op: c.op, value: structuredClone(c.value), turn: "", n, by: c.by ?? null, cite: c.cite ?? null, precision: c.precision ?? null, standing: c.standing ?? null, source: normSource(c.source), reality: c.reality ?? null, ...(slices.has(i) ? { slice: slices.get(i) ?? null } : {}) }));
     const outcomes = applyChecked(env, state, items, new Set());
+    return { inputs, items, outcomes, slices, state };
+  }
+
+  private appendOwner(chat: string, inputs: readonly ChangeInput[], outcomes: readonly Outcome[], job: string | null, slices: Map<number, RealityState | null>): number[] {
     const now = this.store.now();
     // His change stands before the first turn on a path begun after it, and in a branch made after it (`placeOwner`): made now, with
     // neither begun or made since, it stands in no node's fold, only in the chat's own reading of its head, which the chat's mark names;
     // so the write names no node. Otherwise (a clock set back, the same moment) every node is renewed, as for any write, and the chat's
     // branches are named too, since one made at its moment or after reads it at its head, under its own mark.
     const later = this.begunOrMadeFrom(now);
-    const ids = this.write(later ? this.withBranches(chat) : [chat], () => {
+    return this.write(later ? this.withBranches(chat) : [chat], () => {
       let ord = (this.db.query<{ ord: number | null }, [string, string]>("SELECT max(ord) AS ord FROM change WHERE user = ? AND chat = ?").get(this.id, chat)?.ord ?? -1) + 1;
       const put = this.db.query("INSERT INTO change (user, turn, chat, ord, lane, op, value, by, handle, standing, precision, source, cite, job, applied, reports, told, created, reality) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
       const made = inputs.map((c, i) => {
@@ -2719,9 +2742,6 @@ export class UserStore {
       if (later) this.dropKept(this.nodesDown("SELECT id FROM turn WHERE user = ?1 AND created >= ?2", now), "cache");
       return made;
     }, later ? undefined : new Set<string>());
-    items.forEach((item, i) => bindHoldingChange(item, ids[i]!));
-    const rows = this.db.query<ChangeDb, [string, string]>("SELECT * FROM change WHERE user = ?1 AND id IN (SELECT value FROM json_each(?2)) ORDER BY ord").all(this.id, JSON.stringify(ids)).map(changeOf);
-    return { changes: rows, state };
   }
 
   /**
@@ -3434,7 +3454,9 @@ export class UserStore {
         }
         if (skipFirst && i === 0) continue;
         const key = run[i]?.key ?? "";
-        before.set(key, [...(before.get(key) ?? []), c]);
+        const group = before.get(key) ?? [];
+        group.push(c);
+        before.set(key, group);
       }
       return { before, after };
     };
@@ -3938,6 +3960,7 @@ export class UserStore {
    * folds that one turn from the state held before it.
    */
   foldJob(job: FoldJob): { key: string; node: string | null }[] {
+    if ("changes" in job) throw new StoreInputError("change projection");
     if ("node" in job && !("head" in job)) {
       this.foldNode(job.node);
       return [{ key: job.node, node: job.node }];
@@ -4304,6 +4327,61 @@ export class UserStore {
 
   // ------------------------------------------------------------ undo and the review card
 
+  /** The head, including swipes, and all writes that could affect a prepared reversal.
+   * Read only the stamp columns, never the serialized path or the list of owner changes. */
+  undoStamp(chat: string): string {
+    const row = this.db.query<{ head: string | null; revision: string | null; last: number | null }, [string, string]>(
+      "SELECT head, revision, (SELECT max(id) FROM change INDEXED BY change_owner WHERE user = ?1 AND chat = ?2) AS last FROM chat WHERE user = ?1 AND id = ?2 AND deleted IS NULL",
+    ).get(this.id, chat);
+    return row ? JSON.stringify([row.head, row.revision, row.last, this.store.markOf(this.id, chat)]) : "";
+  }
+
+  /** @internal Worker snapshot. An edit is one reversal, including members not shown
+   * on the page. A refusal for any part leaves the entire edit in place. */
+  projectChanges(read: ChangeRead): ChangeResult {
+    if (read.kind === "words") return { kind: "words", ...changeLines(this.store, this.id, read.ids, read.bytes) };
+    const { chat, members } = read;
+    const stamp = this.undoStamp(chat);
+    const refuse = (left: Report[]): ChangeResult => ({ kind: "undo", plan: { chat, stamp, left, inputs: [], outcomes: [] } });
+    const unit = members.map((id) => this.changeOrThrow(id)).sort((a, b) => a.ord - b.ord);
+    const first = unit[0]!;
+    const problem = (code: string) => refuse([{ code, values: { change: first.id, op: first.op } }]);
+    if (!stamp || unit.some((c) => !c.applied || c.reality !== first.reality || c.chat !== first.chat || c.turn !== first.turn || c.job !== null)) return problem("not_on_path");
+    const head = this.headState(chat);
+    const missed = new Set(head.notApplied.map((m) => m.change));
+    if (unit.some((c) => missed.has(c.id))) return problem("not_on_path");
+    let plan: UndoPlan;
+    if (first.chat === null) {
+      const turn = this.turnOrThrow(first.turn);
+      if (turn.chat !== chat || turn.status === "open" || turn.status === "joined") return problem("not_on_path");
+      plan = this.undoPlan(first, turn, this.changes(turn.id)).plan;
+    } else {
+      if (chat !== first.chat) return problem("not_on_path");
+      const later: OwnerChange[] = [];
+      const before = this.ownerBefore(chat, first.id, { unit, later });
+      if (!before) return problem("not_on_path");
+      const was = inReality(before, first.reality);
+      const now = inReality(head.state, first.reality);
+      if (!was || !now) return problem("unknown_reality");
+      plan = reversal(unit, was, now, this.store.env, later);
+    }
+    if (plan.left.length) return refuse(plan.left);
+    if (!plan.inputs.length) return problem("not_reversible");
+    const given: ChangeInput[] = plan.inputs.map((i) => ({ ...i, by: "player", source: "player", reality: first.reality,
+      cite: { ...(isRecord(i.cite) ? i.cite : {}), undoes: first.id } }));
+    const { inputs, outcomes, slices } = this.checkOwner(chat, given, null);
+    if (slices.size || outcomes.length !== inputs.length || outcomes.some((o) => !o.applied)) return problem("not_reversible");
+    return { kind: "undo", plan: { chat, stamp, inputs, outcomes, left: [] } };
+  }
+
+  /** @internal Called only by the writer after rechecking authority and exact membership. */
+  commitUndo(plan: PreparedUndo): { changes: { id: number }[]; left: Report[] } {
+    if (!this.db.inTransaction || !plan.stamp || this.undoStamp(plan.chat) !== plan.stamp) return { changes: [], left: [{ code: "changed_since" }] };
+    if (plan.left.length || !plan.inputs.length) return { changes: [], left: plan.left };
+    const ids = this.appendOwner(plan.chat, plan.inputs, plan.outcomes, null, new Map());
+    return { changes: ids.map((id) => ({ id })), left: [] };
+  }
+
   /** A change by its id, his own or a turn's; null where he has none of that id. */
   change(id: number): ChangeRow | null {
     const r = this.db.query<ChangeDb, [string, number]>("SELECT * FROM change WHERE user = ? AND id = ?").get(this.id, id);
@@ -4350,10 +4428,27 @@ export class UserStore {
   }
 
   /** The state just before his own change `first` where it stands on its chat's path (before a turn, or after the path's end); null: on none. */
-  private ownerBefore(chat: string, first: number): StoreState | null {
+  private ownerBefore(chat: string, first: number, check?: { unit: ChangeRow[]; later: OwnerChange[] }): StoreState | null {
     const row = this.chatOrThrow(chat);
     const run = row.head === null ? [] : this.chainRows(row.head);
     const { before, after } = this.placeOwner(run, false, chat);
+    if (check) {
+      // Inspect the very placement that supplies the fold. An edit split by a turn,
+      // a branch boundary or an unrelated write cannot be reversed as one operation.
+      let found = false;
+      for (const list of [...run.map((step) => before.get(step.key) ?? []), after]) {
+        if (found) {
+          for (const c of list) check.later.push(c);
+          continue;
+        }
+        const start = list.findIndex((c) => c.id === first);
+        if (start < 0) continue;
+        if (check.unit.some((c, i) => list[start + i]?.id !== c.id)) return null;
+        found = true;
+        for (let i = start + check.unit.length; i < list.length; i++) check.later.push(list[i]!);
+      }
+      if (!found) return null;
+    }
     const env = this.store.envOf(this.id);
     for (const [i, s] of run.entries()) {
       const list = before.get(s.key) ?? [];

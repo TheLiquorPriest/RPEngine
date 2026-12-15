@@ -36,6 +36,12 @@ test("Assistant work keeps a failed helper beside an available result, live and 
     expect(late.body.ended).toBe(true);
     expect(late.body.agents.filter((a) => a.parent !== null)).toEqual(helpers);
     expect((await bed.page("GET", "/api/v1/talks/talk-elsewhere/work")).status).toBe(404);
+    await bed.restart();
+    let reads = 0;
+    bed.turns.trace.records = async () => { reads++; return []; };
+    const missing = await bed.page<TalkWork>("GET", path);
+    expect(missing.body).toMatchObject({ run: null, ended: false, unavailable: true, agents: [], asks: [] });
+    expect(reads).toBe(0);
   } finally {
     held.open();
     await bed.close();

@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Answer, Reply } from "rp-harness/testing/rig";
 import type { ApiRoutes } from "../../src/shared/api";
+import { STORE_OPS, type ChangeInput } from "../../src/store/types";
 import { replyProblems } from "../app/call";
 import { inventedWorld } from "../store/fixtures";
 import { CHAT, openTurnBed, playsWorld, type TurnBed, USER } from "./bed";
@@ -351,4 +352,81 @@ describe("the Assistant's threads", () => {
     const second = await b.page<ApiRoutes["POST /api/v1/talks/:talk/changes/:change/undo"]["reply"]>("POST", `/api/v1/talks/${id}/changes/${changes[1]}/undo`);
     expect(second.body.recorded).toEqual([]);
   }, 60_000);
+});
+
+test("Assistant edit pages seek a single invocation, preserving the whole unit across calls, branches and repeated Undo", async () => {
+  const b = await bed();
+  const { talks, store } = b.turns;
+  const scope = { user: USER, chat: CHAT, session: "talk-docks" };
+  const s = store.user(USER);
+  const edit = (key: string, tap: string): ChangeInput => ({ lane: "engine", op: STORE_OPS.value, value: { at: "world", key, value: "east" }, cite: { tap } });
+  const call = { id: "shown", call: "same", tool: "write", invocation: "one" };
+  const ids = await b.app.writes.run((db) => {
+    db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, 0)", [USER, scope.session, CHAT]);
+    s.branchChat({ id: "bay", from: CHAT, map: {} });
+    s.addOwnerChanges("bay", [edit("dock", "pier")]);
+    const made = s.addOwnerChanges(CHAT, Array.from({ length: 52 }, (_, i) => edit("place" + i, "pier"))).changes.map((c) => c.id);
+    talks.keepChanges(db, scope, call.tool, call.call, "one", made.slice(0, 51));
+    talks.keepChanges(db, scope, call.tool, call.call, "two", made.slice(51));
+    return made;
+  });
+  const page = talks.changePage(scope, [call], 50);
+  expect(page.pages.get(call.id)).toEqual({ ids: ids.slice(0, 50), changeNext: ids[49] });
+  expect(page.units.get(ids[0]!)?.members).toEqual(ids);
+  expect(talks.changePage(scope, [call], 50, ids[49]).pages.get(call.id)).toEqual({ ids: [ids[50]] });
+  expect(talks.changePage(scope, [call], 50, ids[51]).pages.get(call.id)?.changeState).toBe("uncertain");
+  expect(talks.changePage(scope, [{ ...call, invocation: undefined, unique: true }], 50).pages.get(call.id)?.changeState).toBe("uncertain");
+  expect(talks.changePage(scope, [{ ...call, invocation: undefined, anchor: ids[51] }], 50).pages.get(call.id)?.ids).toEqual([ids[51]!]);
+  for (const other of [{ ...scope, session: "talk-fields" }, { ...scope, user: "reader" }, { ...scope, chat: "bay" }]) {
+    expect((await talks.undoThread(other, ids[0]!)).changes).toEqual([]);
+  }
+  await expect(b.app.writes.run((db) => talks.keepChanges(db, scope, call.tool, call.call, "two", [ids[0]!]))).rejects.toThrow();
+  // Commit a real write after the worker snapshot, before the writer receives its plan.
+  const read = store.readChanges.bind(store);
+  store.readChanges = async (user, request) => {
+    const plan = await read(user, request);
+    await b.app.writes.run(() => s.addOwnerChanges(CHAT, [edit("boat", "race")]));
+    return plan;
+  };
+  try {
+    expect(await talks.undoThread(scope, ids[51]!)).toMatchObject({ changes: [], left: [{ code: "changed_since" }] });
+    expect(talks.undone(USER, ids).size).toBe(0);
+  } finally {
+    store.readChanges = read;
+  }
+  const taken = await talks.undoThread(scope, ids[51]!);
+  expect(taken.left).toEqual([]);
+  expect(taken.changes).toHaveLength(ids.length);
+  expect(s.change(taken.changes[0]!.id)?.value).toMatchObject({ key: "place51" });
+  expect((await talks.undoThread(scope, ids[0]!)).changes).toEqual([]);
+  expect(talks.changePage(scope, [call], 50).units.get(ids[0]!)?.undone).toBe(true);
+  expect(s.ownerChanges("bay")).toHaveLength(1);
+
+  const conflicting = await b.app.writes.run((db) => {
+    const made = s.addOwnerChanges(CHAT, [edit("quay", "shore"), edit("inlet", "shore")]).changes.map((c) => c.id);
+    talks.keepChanges(db, scope, call.tool, call.call, "three", made);
+    s.addOwnerChanges(CHAT, [edit("quay", "later")]);
+    return made;
+  });
+  expect(await talks.undoThread(scope, conflicting[1]!)).toMatchObject({ changes: [], left: [{ code: "changed_since" }] });
+  const before = s.ownerChanges(CHAT).length;
+  let rolled = 0;
+  await expect(b.app.writes.run((db) => {
+    rolled = s.addOwnerChanges(CHAT, [edit("jetty", "lost")]).changes[0]!.id;
+    talks.keepChanges(db, scope, call.tool, call.call, "four", [rolled], () => { throw new Error("rollback"); });
+  })).rejects.toThrow();
+  expect(s.ownerChanges(CHAT)).toHaveLength(before);
+  expect(talks.madeIn(USER, scope.session, rolled)).toBe(false);
+  const large = await b.app.writes.run((db) => {
+    const made = s.addOwnerChanges(CHAT, Array.from({ length: 501 }, (_, i) => edit("dock" + i, "large"))).changes;
+    talks.keepChanges(db, scope, call.tool, call.call, "large", [made[0]!.id]);
+    return made[0]!.id;
+  });
+  expect(talks.changePage(scope, [{ ...call, invocation: "large" }], 50).pages.get(call.id)).toEqual({ ids: [], changeState: "oversize" });
+  expect((await talks.undoThread(scope, large)).changes).toEqual([]);
+  await b.app.writes.run((db) => db.run("UPDATE talk_change SET invocation = NULL WHERE change = ?", [ids[0]!]));
+  expect(talks.changePage(scope, [{ ...call, invocation: undefined, anchor: ids[0] }], 50).pages.get(call.id)?.changeState).toBe("uncertain");
+  await b.app.writes.run((db) => db.run("UPDATE change SET cite = '{' WHERE id = ?", [conflicting[0]!]));
+  expect(talks.changePage(scope, [{ ...call, invocation: "three" }], 50).pages.get(call.id)?.changeState).toBe("malformed");
+  expect((await talks.undoThread(scope, conflicting[0]!)).changes).toEqual([]);
 });

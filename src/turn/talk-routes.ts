@@ -11,8 +11,10 @@ import { isRecord } from "../shared/json";
 import { advanceWork, emptyWork } from "../shared/talk-work";
 import type { Turns } from "./lane";
 import { undoAnswer, undoReply } from "./review";
-import { changeWords } from "../play/gm-read";
-import { talkShown } from "./talk";
+import { CHANGE_BYTES } from "../store/change-units";
+import { changeDescriptions } from "../play/gm-read";
+import { TURN_DEFAULTS } from "./settings";
+import { talkShown, type DisplayedCall } from "./talk";
 
 const T = shape.text();
 const N = shape.number();
@@ -37,7 +39,7 @@ const entryShape = shape.named(
   shape.union(
     shape.object({ kind: shape.literal("user"), id: T, at: N, text: T, steer: opt(shape.literal(true)), followUp: opt(shape.literal(true)), unanswered: opt(shape.literal(true)), tooLarge: opt(shape.object({ size: N, room: N })) }),
     shape.object({ kind: shape.literal("agent"), id: T, at: N, agent: agentRef, text: T, thinking: opt(T), error: opt(shape.literal(true)) }),
-    shape.object({ kind: shape.literal("tool"), id: T, at: N, agent: agentRef, call: T, tool: T, arguments: shape.json(), answer: T, error: opt(shape.literal(true)), changes: shape.list(N), undone: shape.list(N), worded: shape.list(wordedShape) }),
+    shape.object({ kind: shape.literal("tool"), id: T, at: N, agent: agentRef, call: T, tool: T, arguments: shape.json(), answer: T, error: opt(shape.literal(true)), changes: shape.list(N), undone: shape.list(N), worded: shape.list(wordedShape), changeState: opt(shape.oneOf("uncertain", "malformed", "oversize", "pending")), changeNext: opt(N) }),
   ),
 );
 type UserTalkEntryMirrored = Holds<Mutually<Extract<Infer<typeof entryShape>, { kind: "user" }>, Extract<TalkEntry, { kind: "user" }>>>;
@@ -64,26 +66,27 @@ const workAsk = shape.named(
 const workShape = shape.named(
   "TalkWork",
   "The current or latest recorded Assistant run, through seq inclusive. Null run means no record was found. Read again on reconnect.",
-  shape.object({ run: nullable(T), seq: N, now: opt(N, "Server time in milliseconds when read, for elapsed waits."), ended: shape.yesNo(), agents: shape.list(workAgent), asks: shape.list(workAsk) }),
+  shape.object({ run: nullable(T), seq: N, now: opt(N, "Server time in milliseconds when read, for elapsed waits."), ended: shape.yesNo(), unavailable: opt(shape.literal(true)), agents: shape.list(workAgent), asks: shape.list(workAsk) }),
 );
 const opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat) and his first message.", shape.object({ chat: nullable(T), message: shape.text({ blank: false }) }));
 const message = shape.named("TalkMessage", "A message to a thread.", shape.object({ message: shape.text({ blank: false }) }));
 const stopped = shape.named("TalkStopped", "Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.", shape.object({ stopped: shape.yesNo(), talk: talkShape }));
 
-/** What the page is given of the thread's changes: those taken back already, each change's kind and words, and what goes with each. */
-interface ChangesKnown {
-  undone: ReadonlySet<number>;
-  ops: ReadonlyMap<number, string>;
-  words: ReadonlyMap<number, string>;
-  together: ReadonlyMap<number, readonly number[]>;
-}
-
-/** An entry as the page is given it, a tool call's with the changes it made, those taken back already, and each in its words. */
-function entryShown(entry: TalkEntry, changes: ReadonlyMap<string, readonly number[]>, known: ChangesKnown): Infer<typeof entryShape> {
-  if (entry.kind !== "tool") return { ...entry };
-  const made = [...(changes.get(entry.call) ?? [])];
-  const worded = made.map((id) => ({ change: id, op: known.ops.get(id) ?? "", words: known.words.get(id) ?? null, with: [id, ...(known.together.get(id) ?? []).filter((m) => m !== id && made.includes(m))] }));
-  return { ...entry, changes: made, undone: made.filter((id) => known.undone.has(id)), worded };
+/** .21's serialized receipt is a hint only. It cannot grant access to a change.
+ * Read a bounded tail and verify the id against the stored origin in changePage. */
+function displayed(entry: Extract<TalkEntry, { kind: "tool" }>, unique: boolean): DisplayedCall {
+  const args = entry.arguments;
+  const tool = entry.tool === "tool_use" && isRecord(args) && typeof args.name === "string" ? args.name : entry.tool;
+  const tail = entry.answer.slice(-CHANGE_BYTES);
+  const start = tail.lastIndexOf('{"receipt":');
+  let anchor: number | undefined;
+  if (start >= 0) {
+    try {
+      const parsed: unknown = JSON.parse(tail.slice(start));
+      if (isRecord(parsed) && isRecord(parsed.receipt) && Array.isArray(parsed.receipt.changes) && Number.isSafeInteger(parsed.receipt.changes[0])) anchor = parsed.receipt.changes[0];
+    } catch { /* A partial or non-receipt answer is not a link. */ }
+  }
+  return { id: entry.id, call: entry.call, tool, anchor, unique };
 }
 
 export function talkRoutes(turns: Turns) {
@@ -133,6 +136,8 @@ export function talkRoutes(turns: Turns) {
       group: "talks",
       does: "One of his threads and a page of its entries, oldest first: the newest `talk.entriesPage` of them, or `limit`, ending before the entry `before` names. Each tool call comes with the ids of the store's changes it made.",
       query: {
+        changeEntry: opt(T),
+        changeAfter: opt(shape.whole({ least: 1 })),
         before: opt(T, "An entry's id: the page ends before it; the newest entries when left out."),
         limit: opt(shape.whole({ least: 1 }), "How many entries; `talk.entriesPage` when left out."),
       },
@@ -140,10 +145,38 @@ export function talkRoutes(turns: Turns) {
       handle: async ({ user, params, query }) => {
         const { scope, view } = await thread(user, params.talk);
         const page = await api().read(scope, { ...(query.before !== undefined ? { before: query.before } : {}), ...(query.limit !== undefined ? { limit: query.limit } : {}) });
-        const changes = turns.talks.changes(user, params.talk);
-        const ids = [...changes.values()].flat();
-        const known: ChangesKnown = { undone: turns.talks.undone(user, ids), ops: turns.talks.ops(user, ids), words: await changeWords(turns.store, user, ids), together: turns.talks.together(user, ids) };
-        return { talk: talkShown(view), entries: page.entries.map((e) => entryShown(e, changes, known)), before: page.before ?? null };
+        const counts = new Map<string, number>();
+        for (const e of page.entries) if (e.kind === "tool") counts.set(e.call, (counts.get(e.call) ?? 0) + 1);
+        const complete = !query.before && !page.before;
+        const calls = page.entries.flatMap((e) => e.kind === "tool" && (query.changeEntry === undefined || e.id === query.changeEntry)
+          ? [displayed(e, complete && counts.get(e.call) === 1)] : []);
+        if (query.changeAfter !== undefined && (query.changeEntry === undefined || calls.length !== 1)) throw new RouteError(400, "changeEntry");
+        const { pages, rows, units, targets } = turns.talks.changePage(scope, calls, TURN_DEFAULTS.turnsPage.size, query.changeAfter);
+        const ids = [...pages.values()].flatMap((p) => p.ids);
+        const stamps = new Map<string, string>();
+        const current = turns.store.user(user);
+        for (const id of ids) {
+          const chat = targets.get(id);
+          if (chat && !stamps.has(chat)) stamps.set(chat, current.undoStamp(chat));
+        }
+        const descriptions = await changeDescriptions(turns.store, user, ids, CHANGE_BYTES).catch(() => null);
+        const stale = new Set([...stamps].filter(([chat, stamp]) => !stamp || current.undoStamp(chat) !== stamp).map(([chat]) => chat));
+        const entries = page.entries.map((e): Infer<typeof entryShape> => {
+          if (e.kind !== "tool") return e;
+          const part = pages.get(e.id);
+          const changed = part?.ids.some((id) => stale.has(targets.get(id) ?? ""));
+          const made = changed ? [] : part?.ids ?? [];
+          const visible = new Set(made);
+          const worded = made.map((id) => ({
+            change: id, op: rows.get(id)!.op, words: descriptions?.words.get(id) ?? null,
+            with: [id, ...units.get(id)!.members.filter((m) => m !== id && visible.has(m))],
+          }));
+          const issue = made.some((id) => descriptions?.oversized.has(id)) ? "oversize" : undefined;
+          const changeState = part?.changeState ?? issue ?? (!part || changed || (descriptions === null && made.length) ? "pending" : undefined);
+          return { ...e, changes: made, undone: made.filter((id) => units.get(id)!.undone), worded,
+            ...(changeState ? { changeState } : {}), ...(!changed && part?.changeNext ? { changeNext: part.changeNext } : {}) };
+        });
+        return { talk: talkShown(view), entries, before: page.before ?? null };
       },
     }),
     route({
@@ -155,28 +188,33 @@ export function talkRoutes(turns: Turns) {
       reply: workShape,
       handle: async ({ user, params }) => {
         const { scope, view } = await thread(user, params.talk);
-        const records = await turns.trace.records(scope, view.run);
+        const run = view.run ?? turns.talks.lastRun(scope);
+        if (!run) return { ...emptyWork(null), unavailable: true as const, now: Date.now() };
+        const records = await turns.trace.records(scope, run);
         const belongs = (r: (typeof records)[number]) => r.scope.user === user && r.scope.chat === scope.chat && r.scope.session === scope.session && r.scope.turn === undefined;
-        const run = view.run ?? records.findLast((r) => belongs(r) && r.event.kind === "run_started" && r.event.run === "talk")?.run;
         // Only a claim of parked work joins runs. A new message in the same session can reuse every agent and call id.
         const chain = new Map<string, typeof records>();
         let source = records;
-        let id = run;
+        let id: string | undefined = run;
         while (id !== undefined && !chain.has(id)) {
           const part = source.filter((r) => r.run === id && belongs(r)).sort((a, b) => a.seq - b.seq);
           if (!part.some((r) => r.event.kind === "run_started" && r.event.run === "talk")) break;
           chain.set(id, part);
           const link = part.find((r) => r.event.kind === "resumed" && "run" in r.event && r.event.run === "talk" && r.event.after === "restart" && r.event.previousRun !== undefined);
           id = link?.event.kind === "resumed" && "run" in link.event ? link.event.previousRun : undefined;
-          if (id !== undefined && !chain.has(id) && view.run !== undefined) source = await turns.trace.records(scope, id);
+          if (id !== undefined && (!id || chain.has(id) || chain.size >= TURN_DEFAULTS.turnsPage.size)) {
+            return { ...emptyWork(run), unavailable: true as const, now: Date.now() };
+          }
+          if (id) source = await turns.trace.records(scope, id);
         }
-        let work = emptyWork(run ?? null);
+        if (!chain.size || id !== undefined) return { ...emptyWork(run), unavailable: true as const, now: Date.now() };
+        let work = emptyWork(run);
         for (const [part, rows] of [...chain].reverse()) {
           work = { ...work, run: part, seq: 0, ended: false };
           for (const record of rows) work = advanceWork(work, record);
         }
         // Ordinary talks close through the reply sink, not run_ended. Idle ends waits, not individual helper outcomes.
-        if (view.run === undefined && run !== undefined) work.ended = true;
+        if (view.run === undefined) work.ended = true;
         if (scope.chat !== undefined && !work.ended && work.asks.some((a) => a.answer === null && a.question !== null)) {
           const rows = turns.approvals.waitingIn(user, scope.chat);
           for (const ask of work.asks) {
@@ -238,10 +276,10 @@ export function talkRoutes(turns: Turns) {
       does: "Undoes one change a tool call of his thread made, as his own: the changes reversing it are recorded at the chat's head, citing it. Says what was recorded and what is left, as report codes and in the play answers' words.",
       reply: undoReply,
       handle: async ({ user, params }) => {
-        await thread(user, params.talk);
+        const { scope } = await thread(user, params.talk);
         const id = Number(params.change);
-        if (!Number.isInteger(id) || !turns.talks.madeIn(user, params.talk, id)) throw new RouteError(404, `No tool call of thread ${params.talk} made change ${params.change}.`);
-        return await undoAnswer(await turns.talks.undo(user, id));
+        if (!Number.isSafeInteger(id) || !turns.talks.madeIn(user, params.talk, id)) throw new RouteError(404, `No tool call of thread ${params.talk} made change ${params.change}.`);
+        return await undoAnswer(await turns.talks.undoThread(scope, id));
       },
     }),
   ] as const;

@@ -423,9 +423,10 @@ function partsOf(c: Pick<ChangeRow, "op" | "value">, env: Pick<FoldEnv, "registr
  * change's own is one, by the marks; a later change of his own (`later`, those of his that came after its unit) is one too, which the marks
  * cannot tell, since his changes have no turn.
  */
-function writtenSince(c: ChangeRow, parts: Parts, now: StoreState, later: readonly ChangeRow[], env: Pick<FoldEnv, "registry" | "areas">): boolean {
-  if (parts.some(({ ref, part }) => (now.marks[ref]?.[part]?.turn ?? c.turn) !== c.turn)) return true;
-  return later.some((l) => l.applied && partsOf(l, env).some((p) => parts.some((q) => q.ref === p.ref && q.part === p.part)));
+type Later = Pick<ChangeRow, "op" | "value" | "applied">;
+
+function writtenSince(c: ChangeRow, parts: Parts, now: StoreState, later: Map<string, Set<string>>): boolean {
+  return parts.some(({ ref, part }) => (now.marks[ref]?.[part]?.turn ?? c.turn) !== c.turn || later.get(ref)?.has(part));
 }
 
 /** Undoing an area's change: the reverse its area gives, read against its slice just before it and now. */
@@ -443,15 +444,24 @@ function reverseArea(c: ChangeRow, area: { id: string; name: string; def: AreaOp
  * where it is one of his. A field or relation an event wrote, or an area's part, that a later turn or
  * a later change of his wrote since is changed since (a sum such as a balance is not).
  */
-export function reversal(unit: readonly ChangeRow[], before: StoreState, now: StoreState, env: Pick<FoldEnv, "registry" | "areas"> & Partial<Pick<FoldEnv, "worlds">>, later: readonly ChangeRow[] = []): UndoPlan {
+export function reversal(unit: readonly ChangeRow[], before: StoreState, now: StoreState, env: Pick<FoldEnv, "registry" | "areas"> & Partial<Pick<FoldEnv, "worlds">>, later: readonly Later[] = []): UndoPlan {
   const group = `undo:${unit[0]?.id ?? 0}`;
   const out: UndoPlan = { inputs: [], left: [] };
   const unlinked = new Set<string>();
   const sim = simulate(unit, before, env);
+  const written = new Map<string, Set<string>>();
+  for (const row of later) {
+    if (!row.applied) continue;
+    for (const { ref, part } of partsOf(row, env)) {
+      const fields = written.get(ref) ?? new Set<string>();
+      fields.add(part);
+      written.set(ref, fields);
+    }
+  }
   for (const c of [...unit].reverse()) {
     if (!c.applied) continue;
     const found = env.areas?.of(c.op) ?? null;
-    const r = writtenSince(c, partsOf(c, env), now, later, env)
+    const r = writtenSince(c, partsOf(c, env), now, written)
       ? leftOf("changed_since", c)
       : found !== null
         ? reverseArea(c, { id: found.area.id, name: found.name, def: found.def, initial: found.area.initial?.() ?? {} }, before, now)
