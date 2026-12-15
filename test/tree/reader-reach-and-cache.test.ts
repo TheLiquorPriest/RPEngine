@@ -6,7 +6,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentRef, FileRead, FilesPort, FileWatcher, Layer, Scope } from "rp-harness/contract";
-import { hostDisk, type HostDisk, machineEnv } from "rp-harness/helpers";
+import { hostDisk, type HostDisk, machineEnv, type NodeWatchOptions } from "rp-harness/helpers";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { loadGuidance } from "../../src/app/guidance";
 import { migrate, Migrations } from "../../src/app/migrations";
@@ -34,7 +34,7 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
     for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
   });
 
-  async function setup(opts: { castGroup?: (scope: Scope, plays: string) => Promise<string | null>; unreachedTurns?: (scope: Scope) => Promise<readonly string[]> | readonly string[]; wrapDisk?: (disk: HostDisk) => HostDisk; readCacheMaxBytes?: number; readCacheMaxEntryBytes?: number } = {}) {
+  async function setup(opts: { castGroup?: (scope: Scope, plays: string) => Promise<string | null>; unreachedTurns?: (scope: Scope) => Promise<readonly string[]> | readonly string[]; wrapDisk?: (disk: HostDisk) => HostDisk; watch?: NodeWatchOptions; readCacheMaxBytes?: number; readCacheMaxEntryBytes?: number } = {}) {
     const root = await mkdtemp(join(tmpdir(), "rpe-ws2-tree-"));
     dirs.push(root);
     const files = join(root, "files");
@@ -57,7 +57,7 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
     const chats = new TreeChats(db, writes, files);
     const folders = await chats.place(USER, CHAT, { character: { id: "char-ada", name: "Ada" }, chat: { name: "Lantern" } });
     const calls = new CharacterCalls();
-    const baseDisk = hostDisk(machineEnv({ cwd: files }), { flushFolders: false });
+    const baseDisk = hostDisk(machineEnv({ cwd: files, watch: opts.watch }), { flushFolders: false });
     const disk = opts.wrapDisk !== undefined ? opts.wrapDisk(baseDisk) : baseDisk;
     const port = treeFiles({
       files,
@@ -292,7 +292,7 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
   });
 
   test("partial @shipped watches do not suppress stat validation for @shipped/moves or unwatched @shipped subfolders", async () => {
-    const s = await setup();
+    const s = await setup({ watch: { mode: "native" } });
     const bgCtx = { abortSignal: undefined, telemetry: undefined as never, value: () => undefined, toString: () => "[Context BACKGROUND]" } as Parameters<FileWatcher["stop"]>[0];
     let watcher: FileWatcher | null = null;
     try {
