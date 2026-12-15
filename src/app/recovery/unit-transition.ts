@@ -80,6 +80,8 @@ export function checkpoint(data: string, t: Transition, cutover: Cutover) {
   // for the separate, reversible switch only after that import.
   if (t.memory && t.memory.source === undefined && cutover.snapshot)
     t.memory.source = fragment(dataPaths(data).globalConfig)?.stamp ?? null;
+  if (t.memory && cutover.snapshot?.settings?.stamp && !t.memory.effect)
+    t.memory.source = cutover.snapshot.settings.stamp;
   t.cutover = cutover;
   save(data, t);
 }
@@ -228,6 +230,7 @@ export async function settleMemory(data: string, t: Transition, commit: boolean)
     mkdirSync(paths.files, { recursive: true });
     if (commit) publishOwned(file, prior, text, effect => {
       cap.effect = effect;
+      if (t.cutover?.snapshot?.converted) t.cutover.snapshot.cap = effect;
       save(data, t);
     });
     else publish(file, prior, text, 0o600);

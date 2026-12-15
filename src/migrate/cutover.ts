@@ -11,6 +11,7 @@ import { CONFIG_LOCK_FOLDER, dataPaths, type DataPaths } from "../app/config";
 import { operationRoot } from "../app/recovery/operation";
 import { fragment, owns, publish, publishOwned, requireFact, unchanged, type Receipt } from "../app/recovery/unit";
 import { takeFolderLock, type LockHolder } from "../app/data-folder";
+import { oneFileAtATime } from "../app/disk";
 import { sha256 } from "../app/build-statement";
 import { hashJson } from "../shared/hash";
 import { isRecord, type JsonValue } from "../shared/json";
@@ -50,6 +51,9 @@ interface Snapshot {
   at: string;
   digest: string;
   config?: Receipt;
+  converted?: boolean;
+  settings?: Receipt;
+  cap?: Receipt;
   login?: Receipt;
   rows?: string;
   guard?: string;
@@ -73,6 +77,7 @@ function rows(db: Database, user: string, at: string) {
 
 interface Local {
   config: string | null;
+  settings?: string | null;
   login: string;
   database: string;
   rows: ReturnType<typeof rows>;
@@ -154,20 +159,24 @@ function database(paths: DataPaths) {
 
 export async function serialized<T>(paths: DataPaths, waitMs: number, run: () => Promise<T>) {
   const lock = await takeFolderLock(join(paths.root, CONFIG_LOCK_FOLDER), "migration", { waitMs });
-  try { return await run(); }
+  try { return await oneFileAtATime(paths.globalConfig, run); }
   finally { lock.release(); }
 }
 
 // The caller holds both writer locks. Seal each intent before its effect.
 // Read back rows inside the same IMMEDIATE transaction, never after unlocking.
-export function snapshot(paths: DataPaths, db: Database, user: string, at: string, cut: Cutover, checkpoint: () => void) {
+export function snapshot(paths: DataPaths, db: Database, user: string, at: string, cut: Cutover, checkpoint: () => void,
+  convert: (text: string) => string) {
   const id = crypto.randomUUID().replaceAll("-", "");
   const config = fragment(paths.config);
+  const global = fragment(paths.globalConfig);
+  const next = convert(global?.text ?? "");
   const { file, parts } = secrets(paths);
   const prior = parts[SIGN_IN_PART] ?? null;
   requireFact((prior === null || isRecord(prior) && prior.user === user) && !Object.hasOwn(parts, part(id)));
   const before: Local = { config: config?.text ?? null, login: digest(prior), database: database(paths), rows: rows(db, user, at) };
-  const saved: Snapshot = { id, at, digest: digest(before) };
+  if (next !== (global?.text ?? "")) before.settings = global?.text ?? null;
+  const saved: Snapshot = { id, at, digest: digest(before), converted: before.settings !== undefined };
   cut.snapshot = saved;
   checkpoint();
   publish(backup(paths.root, id), null, JSON.stringify(before), 0o600);
@@ -175,6 +184,7 @@ export function snapshot(paths: DataPaths, db: Database, user: string, at: strin
   try { fsyncSync(fd); } finally { closeSync(fd); }
   return (text: string, login: JsonValue | undefined, change: () => void) => {
     unchanged(paths.config, config);
+    unchanged(paths.globalConfig, global);
     unchanged(paths.secrets, file);
     db.transaction(() => {
       requireFact(database(paths) === before.database && digest(rows(db, user, at)) === digest(before.rows));
@@ -192,6 +202,10 @@ export function snapshot(paths: DataPaths, db: Database, user: string, at: strin
         checkpoint();
       });
     }
+    if (saved.converted) publishOwned(paths.globalConfig, global, next, receipt => {
+      saved.settings = receipt;
+      checkpoint();
+    });
     if (text !== before.config) publishOwned(paths.config, config, text, receipt => {
       saved.config = receipt;
       checkpoint();
@@ -237,6 +251,7 @@ export function written(data: string, user: string, saved: Snapshot) {
   const before = original(paths, saved);
   requireFact(before);
   const config = fragment(paths.config);
+  if (saved.converted) requireFact(owns(fragment(paths.globalConfig), saved.cap ?? saved.settings));
   requireFact(saved.config ? owns(config, saved.config) : (config?.text ?? null) === before.config);
   const { file, parts } = secrets(paths);
   requireFact(saved.login ? owns(file, saved.login) : digest(parts[SIGN_IN_PART] ?? null) === before.login);
@@ -256,11 +271,14 @@ export function putBack(data: string, user: string, saved: Snapshot) {
   const login = parts[SIGN_IN_PART] ?? null;
   const db = new Database(paths.database, { readwrite: true });
   try {
+    const global = fragment(paths.globalConfig);
     if (!before) {
       requireFact(!Object.hasOwn(parts, key) && digest({ config: config?.text ?? null, login: digest(login),
-        database: database(paths), rows: rows(db, user, saved.at) }) === saved.digest);
+        database: database(paths), rows: rows(db, user, saved.at), ...(saved.converted ? { settings: global?.text ?? null } : {}) }) === saved.digest);
       return;
     }
+    const restoreSettings = before.settings !== undefined && (global?.text ?? null) !== before.settings;
+    requireFact(!restoreSettings || owns(global, saved.settings) || owns(global, saved.cap));
     const restoreConfig = (config?.text ?? null) !== before.config;
     const restoreLogin = digest(login) !== before.login && login !== null;
     requireFact(!restoreConfig || owns(config, saved.config));
@@ -286,6 +304,11 @@ export function putBack(data: string, user: string, saved: Snapshot) {
       }
       delete parts[key];
       publish(paths.secrets, file, encode(parts), 0o600);
+    }
+    if (restoreSettings) {
+      unchanged(paths.globalConfig, global);
+      if (before.settings === null) unlinkSync(paths.globalConfig);
+      else publish(paths.globalConfig, global, before.settings!, 0o600);
     }
     if (restoreConfig) {
       unchanged(paths.config, config);

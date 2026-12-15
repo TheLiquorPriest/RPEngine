@@ -21,7 +21,7 @@
 // then the file's own are in force. Every write of config.json takes the config's lock, so the command
 // line's write and that move never lose each other's change.
 
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { JsonValue, Log } from "rp-harness/contract";
@@ -668,6 +668,29 @@ function isLoopback(address: string): boolean {
   return ["127.0.0.1", "localhost", "::1", "[::1]"].includes(address.toLowerCase());
 }
 
+// Prepare the same installation facts for startup and a managed switch.
+// The switch explicitly selects a listener, even when it replaces a saved
+// non-loopback setting with loopback or selects a different loopback name.
+export function installationFacts(paths: DataPaths, raw: Record<string, unknown>, listener?: { selected: string; saved: string }) {
+  const held = OLD_KEYS.flatMap(([old, def]) => {
+    const value = rawAt(raw, old);
+    return value === undefined ? [] : [{ old, def, value: value as JsonValue }];
+  });
+  if (held.length || listener) configOf(raw, {}, paths.config);
+  const moving = held.filter(h => h.def !== SERVER_SETTING_DEFS.address ||
+    !listener && typeof h.value === "string" && !isLoopback(h.value));
+  if (listener && listener.selected !== listener.saved)
+    moving.push({ old: "address", def: SERVER_SETTING_DEFS.address, value: listener.selected });
+  const facts = Object.fromEntries(FACT_KEYS.flatMap(key => raw[key] === undefined ? [] : [[key, raw[key]]]));
+  return {
+    facts, moved: held.map(h => h.old), to: moving.map(h => h.def.key),
+    settings(text: string) {
+      for (const h of moving) text = withKeyAt(text, h.def.key.split("."), h.value, paths.globalConfig);
+      return text;
+    },
+  };
+}
+
 /**
  * Moves the limits an earlier build's config.json holds into the user's `RPE-global.yml`, each value
  * kept as its setting, and leaves config.json the install's facts alone; holding the config's lock.
@@ -680,26 +703,17 @@ export async function moveLimits(paths: DataPaths, log: Log): Promise<string[]> 
   return await underConfigLock(paths, "moving config.json's limits to RPE-global.yml", async () => {
     const raw = await configFile(paths);
     if (!isRecord(raw)) return [];
-    const held = OLD_KEYS.flatMap(([old, def]) => {
-      const value = rawAt(raw, old);
-      return value === undefined ? [] : [{ old, def, value: value as JsonValue }];
-    });
-    if (held.length === 0) return [];
-    // Each value as the file held it, checked as it always was before it is moved.
-    configOf(raw, {}, paths.config);
-    const moving = held.filter((h) => !(h.def === SERVER_SETTING_DEFS.address && typeof h.value === "string" && isLoopback(h.value)));
-    if (moving.length > 0) {
+    const { facts, moved, to, settings } = installationFacts(paths, raw);
+    if (!moved.length) return [];
+    if (to.length) {
       await oneFileAtATime(paths.globalConfig, async () => {
-        let text = (await readText(paths.globalConfig)) ?? "";
-        for (const h of moving) text = withKeyAt(text, h.def.key.split("."), h.value, paths.globalConfig);
+        const text = settings((await readText(paths.globalConfig)) ?? "");
         await mkdir(paths.files, { recursive: true });
         await writeWhole(paths.globalConfig, text);
       });
     }
-    const facts = Object.fromEntries(FACT_KEYS.flatMap((key) => (raw[key] === undefined ? [] : [[key, raw[key]]])));
     await writeWhole(paths.config, `${JSON.stringify(facts, null, 2)}\n`);
-    const moved = held.map((h) => h.old);
-    log.info("config.json's limits are settings in RPE-global.yml now, each value kept", { moved, to: moving.map((h) => h.def.key) });
+    log.info("config.json's limits are settings in RPE-global.yml now, each value kept", { moved, to });
     return moved;
   });
 }
@@ -743,7 +757,7 @@ export async function prepareDataFolder(paths: DataPaths): Promise<void> {
   }
   // A secrets file someone made readable to others is made private again before RPE reads it.
   try {
-    await chmod(paths.secrets, OWNER_ONLY_FILE);
+    if (((await stat(paths.secrets)).mode & 0o7777) !== OWNER_ONLY_FILE) await chmod(paths.secrets, OWNER_ONLY_FILE);
   } catch (error) {
     if (!isMissing(error)) throw error;
   }

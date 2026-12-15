@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { verifySettings, type ServiceInstall } from "./up-service";
 import { driver, install, repairMigration, rescueMigration, type Driver } from "../recovery/unit-install";
 import { insertKey, takeKeyHash } from "../auth";
-import { configOf, loadConfig } from "../config";
+import { installationFacts, loadConfig, settingsLimits } from "../config";
 import { type Cutover, type PriorState, connectionState, putBack, serialized, snapshot, verifyMark, written } from "../../migrate/cutover";
 import { keepSwap } from "../../migrate/going-back";
 import { hashJson } from "../../shared/hash";
@@ -401,11 +401,17 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
             await serialized(paths, current.commandLine.waitMs, async () => {
               const db = commandLineDatabase(paths, current, version, io.now);
               try {
-                const apply = snapshot(paths, db, user, record.at, cutover, () => steps.checkpoint(cutover));
+                const settings = fragment(paths.globalConfig);
+                const source = fragment(paths.config);
                 const before = await loadConfig(paths, io.env);
                 requireFact(target(before) === target(line.before) && hashJson(before.lumiverse) === hashJson(line.before.lumiverse));
-                const raw = JSON.parse(fragment(paths.config)?.text ?? "{}");
-                requireFact(isRecord(raw));
+                const input = JSON.parse(source?.text ?? "{}");
+                requireFact(isRecord(input));
+                const saved = await settingsLimits(paths);
+                const { facts: raw, settings: convert } = installationFacts(paths, input, { selected: destination.address, saved: saved.address });
+                unchanged(paths.globalConfig, settings);
+                unchanged(paths.config, source);
+                const apply = snapshot(paths, db, user, record.at, cutover, () => steps.checkpoint(cutover), convert);
                 const staged = { hadKey: !!db.query("SELECT 1 FROM provider_key WHERE user=?").get(user), key: null };
                 if (!taken.length) {
                   const made = await ownConnection(call, `${localUrl(plan.at.address, plan.at.port)}/v1`, ctx, current, staged);
@@ -421,8 +427,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
                 if (current.lumiverse.database !== before.lumiverse.database) block.database = current.lumiverse.database;
                 if (models.length !== current.lumiverse.models.length) block.models = models;
                 raw.lumiverse = block;
-                if (loop) Object.assign(raw, { address: loop.at.address, port: loop.at.port });
-                configOf(raw, {}, paths.config);
+                if (loop) raw.port = loop.at.port;
                 apply(JSON.stringify(raw, null, 2) + "\n", line.login?.(), () => {
                   if (staged.key) insertKey(db, user, "provider", io.now(), staged.key);
                   if (loop?.keyHash) {

@@ -157,10 +157,11 @@ describe("the swap, and going back", () => {
   let enabled = false;
   let starts = 0;
   let resumes = 0;
-  let live: { builds: Builds; runtime: RuntimeControl; admit?: () => Promise<boolean>; returned?: Promise<boolean> } | undefined;
+  let live: { app: App; builds: Builds; runtime: RuntimeControl; admit?: () => Promise<boolean>; returned?: Promise<boolean> } | undefined;
   const closeRuntime = async () => {
     live?.builds.close();
     await live?.runtime.drained();
+    await live?.app.close();
     live = undefined;
   };
   async function startRuntime() {
@@ -169,29 +170,29 @@ describe("the swap, and going back", () => {
     const config = await loadConfig(paths, {});
     const pending = transition(data);
     let returning = true;
-    const builds = new Builds({ version: BUILD, log: lineLog(() => {}), file: {
-      path: program()[1]!, returning: () => pending?.cutover ? returning : returning &&= existsSync(journal(data)),
-      service: async () => true, buildOf: async () => { throw Error(); }, startsOn: async () => null,
-      settings: async () => { throw Error(); }, restart: () => { throw Error(); }, sleep: Bun.sleep,
-    } });
-    builds.recoveryActivity(() => "idle" as const);
+    const copy = copyUpdate(data, join(fixture.root, "build", "rpe.js"), async () => null);
     const previous = process.env.INVOCATION_ID;
     try {
       process.env.INVOCATION_ID = invocation(false);
-      live = { builds, runtime: new RuntimeControl(data, config, BUILD, builds, new SecretsFile(paths.secrets)) };
+      const app = await openApp({ paths, config, version: BUILD, areas: [], ui: null, log: lineLog(() => {}), appFile: {
+        path: program()[1]!, copy, returning: () => pending?.cutover ? returning : returning &&= existsSync(journal(data)),
+        service: async () => true, buildOf: async () => { throw Error(); }, startsOn: async () => null,
+        settings: async () => { throw Error(); }, restart: () => { throw Error(); }, sleep: Bun.sleep,
+      } });
+      app.builds.recoveryActivity(() => "idle" as const);
+      live = { app, builds: app.builds, runtime: app.runtime! };
     } finally {
       if (previous === undefined) delete process.env.INVOCATION_ID;
       else process.env.INVOCATION_ID = previous;
     }
     await live.runtime.start();
     if (pending?.cutover) {
-      const { runtime } = live;
-      const copy = copyUpdate(data, join(fixture.root, "build", "rpe.js"), async () => null);
+      const { runtime, builds } = live;
       live.admit = async () => {
         const pulse = runtime.identity();
         const hash = await copy.installed();
         expect(hash).toBe(pending.candidate.hash);
-        await finishReturn(data, pulse, hash, handoff => copy.cameUp({
+        await finishReturn(data, pulse, hash, handoff => builds.cameUp({
           d: userManager({}), service: pending.service, config, pulse, hash: hash!, signal: builds.stopping, handoff,
         }));
         returning = false;
@@ -425,6 +426,7 @@ describe("the swap, and going back", () => {
             return Promise.reject(error);
           }
         }
+        url = url.replace(`http://localhost:${place.port}/`, `http://127.0.0.1:${place.port}/`);
         if (more.unhealthy && url.endsWith("/healthz") && transition(data)?.cutover?.returning === "prior")
           return Promise.resolve(new Response(null, { status: 503 }));
         return url.startsWith(`http://127.0.0.1:${place.port}/`) && !existsSync(flags.today) && (!existsSync(flags.rpe) || more.RPE_SWAP_RPE_FAILS) ? Promise.reject(new TypeError(`Unable to connect to ${url}`)) : fetch(url, init);
@@ -436,7 +438,7 @@ describe("the swap, and going back", () => {
     let code: number;
     observed.length = 0;
     const driver = userManager(more);
-    const listener = more.startFailure ? spyOn(ports, "portFree").mockImplementation((address, port) => address === "127.0.0.1" && port === place.port &&
+    const listener = more.startFailure ? spyOn(ports, "portFree").mockImplementation((address, port) => ["127.0.0.1", "localhost"].includes(address) && port === place.port &&
       !more.occupied && !existsSync(flags.today) && !existsSync(flags.rpe)) : null;
     const host: Host = { platform: "linux", uid: process.getuid!(), bun, driver };
     // down has no CLI host hook. Stub only its local manager and process
@@ -1059,7 +1061,9 @@ describe("the swap, and going back", () => {
     expect(text).toContain(`# RPE's data folder: ${data}`);
     expect(text).toContain(`serve --data ${data}`);
     // RPE listens where today's runtime did, answers to its model name, and its connection in Lumiverse is today's.
-    expect(await rpeConfig()).toMatchObject({ address: "127.0.0.1", port: place.port, lumiverse: { connections: [TODAYS_CONNECTION], models: ["rpe", TODAYS_MODEL] } });
+    expect(live!.app.config.address).toBe("127.0.0.1");
+    expect(await rpeConfig()).not.toHaveProperty("address");
+    expect(await rpeConfig()).toMatchObject({ port: place.port, lumiverse: { connections: [TODAYS_CONNECTION], models: ["rpe", TODAYS_MODEL] } });
     expect(providerKeys()).toContain(sha256(LOOPBACK_KEY));
     // Today's storage and today's runtime's folders as they were; in Lumiverse only the one key of the connection's metadata, RPE's mark, was written, and nothing else of it.
     expect(await todays()).toEqual(before);
@@ -1333,6 +1337,10 @@ describe("the swap, and going back", () => {
   test("`rpe down` stops and removes RPE's service, leaves its data where it is, and gives the four steps of going back with the permissions by name", async () => {
     await rm(log, { force: true });
     const keep = async (): Promise<Map<string, string>> => new Map([...(await treeSums(data))].filter(([path]) => !path.endsWith(".db-shm")));
+    // Put the actual app's outstanding WAL writes in the same physical
+    // layout that closing the last writer will leave for the comparison.
+    const db = new Database(dataPaths(data).database, { readwrite: true });
+    try { db.run("PRAGMA wal_checkpoint(TRUNCATE)"); } finally { db.close(); }
     const [dataBefore, before] = [await keep(), await todays()];
     const { code, out } = await rpe(["down", "--data", data]);
     expect(code).toBe(0);
@@ -1409,6 +1417,41 @@ describe("the swap, and going back", () => {
       for (const [id, profile] of saved) lumiverse.connections.set(id, profile);
     }
   });
+  for (const outcome of ["normal", "undo", "rescue"] as const) {
+    test("a nondefault listener and legacy limits survive actual app startup and " + outcome, async () => {
+      await dispose();
+      await initialize();
+      const paths = dataPaths(data);
+      const prior = priorCommand.at(-1)!;
+      const runtime = await Bun.file(prior).json();
+      runtime.runtime.listen = "localhost";
+      await writeFile(prior, JSON.stringify(runtime));
+      const original = JSON.stringify({ port: ownPort, address: "127.0.0.1", commandLine: { waitMs: 217, startMs: 2000 },
+        server: { bodyBytes: 16384 }, lumiverse: { connection: TODAYS_CONNECTION, user: USER } });
+      await writeFile(paths.config, original);
+      await writeFile(paths.globalConfig, "commandLine:\n  startMs: 2000\nservice:\n  heartbeatSeconds: 1\n");
+      const result = await up(outcome === "normal" ? {} : { afterEffect: "1", ...(outcome === "rescue" ? { startFailure: "1" } : {}) }, ["--memory", "infinity"]);
+      expect(result.code).toBe(outcome === "normal" ? 0 : 1);
+      expect(transition(data)).toBeNull();
+      const actual = await loadConfig(paths, {});
+      if (outcome === "undo") {
+        expect(await readFile(paths.config, "utf8")).toBe(original);
+        expect(actual.address).toBe("127.0.0.1");
+        expect(actual.service.memory).toBe("1G");
+        expect(existsSync(flags.today) && !existsSync(flags.rpe)).toBe(true);
+      } else {
+        expect(await live!.returned).toBe(true);
+        expect(live!.app.config.address).toBe("localhost");
+        expect(actual.address).toBe("localhost");
+        expect(actual.commandLine.waitMs).toBe(217);
+        expect(actual.server.bodyBytes).toBe(16384);
+        expect(actual.service.memory).toBe("infinity");
+        expect(Object.keys(await rpeConfig()).sort()).toEqual(["lumiverse", "port"]);
+        expect(starts).toBe(outcome === "rescue" ? 2 : 1);
+      }
+    });
+  }
+
   for (const failure of ["unhealthy", "occupied", "startFailure", "substitution", "queued", "lostStart"] as const) {
     test("a fresh switch verifies admission and launch ownership on " + failure, async () => {
       await dispose();
