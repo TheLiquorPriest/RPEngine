@@ -78,7 +78,7 @@ export const family: AssistantFamily = {
       at: "chat",
       properties: { ref: TEXT, rev: TEXT, cursor: TEXT },
       required: ["ref", "rev"],
-      example: {},
+      example: { ref: "hint-7", rev: "2" },
       async run(args, call) {
         const fail = (code: string) => call.reply().line(code).refusedWith({ code }).fail();
         const { ref, rev, cursor } = args;
