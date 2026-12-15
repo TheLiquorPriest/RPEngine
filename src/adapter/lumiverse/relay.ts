@@ -9,13 +9,10 @@
 // `:142-145`); a frame over 1 MiB, or 4 MiB for an extension's message, is dropped unseen
 // (`ws/handler.ts:262-281`). A busy turn makes hundreds of updates a second, which would close any
 // socket that sent each as a frame of its own: on the event socket that would cut RPE off from the
-// user's chats. So the relay sends at most one frame per page every `flushMs`, each carrying every
-// batch the hub gave for that page since, in order; a list too long for one frame goes in parts, one
-// part per flush. When a page has `holdChars` waiting, the relay tells the hub it is full, and the hub
-// holds the chat's events, puts newer state pushes in place of older ones and, past its own cap,
-// drops the oldest and says which (`src/app/live.ts`, `LiveReader`); the relay takes them again when
-// the page's queue has drained.
+// user's chats. §5.3 pulls one list per page per flush from the bounded
+// hub. A split list is charged to the same budget until its final part.
 
+import { LIVE_JOBS, LIVE_USER, LiveBudget, type Following } from "../../app/live";
 import type { Clock } from "rp-harness/contract";
 import { isRecord } from "../../shared/json";
 import { readToRpe, type LiveAsk, type LiveFrame, type MissingPermission, type Registration } from "./pipe-wire";
@@ -24,25 +21,21 @@ import type { LumiverseSocket } from "./socket";
 export interface RelaySettings {
   /** How often queued batches go out: at most one frame per page each time. */
   flushMs: number;
-  /** The longest a frame's data may be, in characters; a longer list goes in parts. */
+  /** The longest a frame's data may be, in bytes; a longer list goes in parts. */
   frameChars: number;
   /** How long a page's follow lasts unless the page asks again. */
   leaseMs: number;
-  /** How much a page may have waiting, in characters, before the hub is asked to hold its chats' events. */
+  /** How much a page may have waiting, in bytes, before the hub is asked to hold its chats' events. */
   holdChars: number;
   /** How long after the extension refused RPE's registration, or RPE could not send it, RPE registers again. */
   retryMs: number;
 }
 
-/** Fixed defaults: four frames a second per page; frames far under Lumiverse's 1 MiB; a follow the page renews every 20 s outlives two missed renewals; a second's worth of frames waiting; a refused registration tried again twice a minute. */
-export const RELAY_DEFAULTS: RelaySettings = { flushMs: 250, frameChars: 256 * 1024, leaseMs: 60_000, holdChars: 1024 * 1024, retryMs: 30_000 };
+/** Fixed defaults: ten frames a second per page; frames far under Lumiverse's 1 MiB; a follow the page renews every 20 s outlives two missed renewals; a second's worth of frames waiting; a refused registration tried again twice a minute. */
+export const RELAY_DEFAULTS: RelaySettings = { flushMs: 100, frameChars: 256 * 1024, leaseMs: 60_000, holdChars: 1024 * 1024, retryMs: 30_000 };
 
 /** A chat followed in RPE's live hub for a page. */
-export interface LiveFollowing {
-  /** The page has room again: what the hub held comes now. */
-  ready(): void;
-  stop(): void;
-}
+export type LiveFollowing = Pick<Following, "buffer" | "pull" | "stop">;
 
 export interface RelayDeps {
   /** The relay socket: a `LumiverseSocket` opened with a frontend session of its own. */
@@ -64,21 +57,59 @@ export interface RelayDeps {
   settings?: () => RelaySettings;
 }
 
-interface Page {
-  chats: Map<string, LiveFollowing>;
-  /** Chats whose following was told the page is full. */
-  held: Set<string>;
-  /** Batches not framed yet, as their JSON text, and their length in all. */
-  queue: string[];
-  queued: number;
-  /** Frames made and not sent yet: the parts of one list. */
-  outbox: Omit<LiveFrame, "page">[];
-  seq: number;
+interface Subscription {
+  follow: LiveFollowing;
   until: number;
+}
+
+interface Pending {
+  chat: string;
+  seq: number;
+  pieces: string[];
+  index: number;
+  bytes: number;
+  valid(): boolean;
+  missed: string;
+}
+
+interface Page {
+  chats: Map<string, Subscription>;
+  ready: Set<string>;
+  budget: LiveBudget;
+  pending?: Pending;
+  seq: number;
+}
+
+/** Account for the outer JSON string too. A non-BMP code point always
+ * travels intact. The part index and count fit in the reserved digits. */
+function parts(data: string, capacity: number): string[] {
+  if (capacity < 4) return [];
+  const pieces: string[] = [];
+  let start = 0;
+  let bytes = 0;
+  for (let i = 0; i < data.length; i++) {
+    const code = data.charCodeAt(i);
+    const size = code === 34 || code === 92 ? 2 : code < 128 ? 1 : code < 2048 ? 2 : code >= 0xd800 && code < 0xdc00 ? 4 : 3;
+    if (bytes + size > capacity) {
+      pieces.push(data.slice(start, i));
+      bytes = 0;
+      start = i;
+    }
+    bytes += size;
+    if (size === 4) i++;
+  }
+  pieces.push(data.slice(start));
+  return pieces;
 }
 
 export class Relay {
   private readonly pages = new Map<string, Page>();
+  private expiry: unknown = null;
+  private registered?: string;
+  private registering?: string;
+  private allowed = false;
+  private epoch = 0;
+  private high = 0;
   private timer: unknown = null;
   /** The next registration, armed while the extension does not hold RPE's. */
   private retry: unknown = null;
@@ -101,17 +132,29 @@ export class Relay {
    */
   start(): void {
     this.offs.push(
+      this.deps.socket.onState((state) => {
+        if (state.state !== "open") this.invalidate();
+      }),
       this.deps.socket.onOpen(() => void this.register()),
       this.deps.socket.onEvent((event, payload) => {
         if (!isRecord(payload) || payload.extensionId !== this.extensionId) return;
+        if (event === "SPINDLE_EXTENSION_UNLOADED") {
+          this.invalidate();
+          return;
+        }
         if (event === "SPINDLE_EXTENSION_LOADED") {
           void this.register();
           return;
         }
-        if (event !== "SPINDLE_FRONTEND_MSG") return;
+        if (event !== "SPINDLE_FRONTEND_MSG" || !this.deps.socket.open) return;
         const said = readToRpe(payload.data);
         if (said === null) return;
+        const allowed = !said.missing.some((m) => m.permission === "cors_proxy" || m.permission === "ui_panels");
+        if (!allowed) this.clear();
+        this.allowed = allowed;
         if (said.rpe === "registered") {
+          if (!this.registering || this.deps.registration()?.key !== this.registering) return;
+          this.registered = this.registering;
           this.held(null);
           this.deps.extensionBuild(said.build ?? null);
         } else if (said.rpe === "refused") this.held(`RPE's extension in Lumiverse refused RPE's registration: ${said.why}`);
@@ -120,10 +163,17 @@ export class Relay {
     );
   }
 
+  private invalidate(): void {
+    this.epoch++;
+    this.registered = this.registering = undefined;
+    this.allowed = false;
+    this.clear();
+  }
+
   stop(): void {
     for (const off of this.offs) off();
     this.offs = [];
-    for (const page of [...this.pages.keys()]) this.drop(page);
+    this.invalidate();
     if (this.timer !== null) this.deps.clock.clearTimeout(this.timer);
     this.timer = null;
     if (this.retry !== null) this.deps.clock.clearTimeout(this.retry);
@@ -131,17 +181,23 @@ export class Relay {
   }
 
   private async register(): Promise<void> {
+    this.invalidate();
+    const epoch = this.epoch;
     try {
-      this.extensionId ??= await this.deps.extension();
+      const id = this.extensionId ?? await this.deps.extension();
+      if (this.epoch !== epoch || !this.deps.socket.open) return;
+      this.extensionId = id;
       const registration = this.deps.registration();
       if (registration === null) {
         this.held("RPE did not register with its extension in Lumiverse yet: its server is not listening.");
         return;
       }
-      this.deps.socket.send({ type: "SPINDLE_BACKEND_MSG", extensionId: this.extensionId, payload: { rpe: "register", registration } });
-      // What was queued while the socket was closed goes now.
-      if ([...this.pages.values()].some((p) => p.queue.length > 0 || p.outbox.length > 0)) this.arm();
+      this.registering = registration.key;
+      if (!this.deps.socket.send({ type: "SPINDLE_BACKEND_MSG", extensionId: id, payload: { rpe: "register", registration } })) {
+        this.invalidate();
+      }
     } catch (error) {
+      if (this.epoch !== epoch) return;
       this.held(`RPE could not register with its extension in Lumiverse: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -150,6 +206,7 @@ export class Relay {
   private held(why: string | null): void {
     // A word that comes after the relay stopped is no one's to hear.
     if (this.offs.length === 0) return;
+    if (why !== null) this.invalidate();
     this.deps.held(why);
     if (why === null) {
       if (this.retry !== null) this.deps.clock.clearTimeout(this.retry);
@@ -163,7 +220,7 @@ export class Relay {
     }
   }
 
-  /** What a page asked through the extension: follow a chat, stop following it, or it is gone. */
+  /** A renewal extends only the exact page and chat. */
   ask(ask: LiveAsk): void {
     const now = this.deps.clock.now();
     this.sweep(now);
@@ -172,50 +229,79 @@ export class Relay {
       return;
     }
     let page = this.pages.get(ask.page);
+    const { chat } = ask;
     if (!ask.follow) {
-      page?.chats.get(ask.chat)?.stop();
-      page?.chats.delete(ask.chat);
-      page?.held.delete(ask.chat);
-      if (page !== undefined && page.chats.size === 0) this.drop(ask.page);
+      if (page) this.remove(ask.page, page, chat);
       return;
     }
-    if (page === undefined) {
-      page = { chats: new Map(), held: new Set(), queue: [], queued: 0, outbox: [], seq: 0, until: 0 };
-      this.pages.set(ask.page, page);
+    if (!this.registered || this.deps.registration()?.key !== this.registered || !this.allowed || !this.deps.socket.open ||
+        (chat.startsWith("~") && chat !== LIVE_JOBS && chat !== LIVE_USER)) return;
+    if (!page) {
+      const target: Page = {
+        chats: new Map(), ready: new Set(), seq: this.high,
+        budget: new LiveBudget(() => this.settings.holdChars - (target.pending?.bytes ?? 0)),
+      };
+      this.pages.set(ask.page, page = target);
     }
-    page.until = now + this.settings.leaseMs;
-    if (!page.chats.has(ask.chat)) {
+    const until = now + this.settings.leaseMs;
+    const slot = page.chats.get(chat);
+    if (slot) slot.until = until;
+    else {
       const target = page;
-      const chat = ask.chat;
-      page.chats.set(chat, this.deps.follow(chat, (text) => this.take(ask.page, target, chat, text)));
+      const follow = this.deps.follow(chat, () => false);
+      follow.buffer(page.budget, () => {
+        target.ready.add(chat);
+        this.arm();
+      });
+      page.chats.set(chat, { follow, until });
     }
+    this.expire();
   }
 
-  /** The pages followed now, and the chats each follows. */
   following(): Map<string, string[]> {
+    this.sweep(this.deps.clock.now());
     return new Map([...this.pages].map(([id, p]) => [id, [...p.chats.keys()]]));
+  }
+
+  private remove(id: string, page: Page, chat: string): void {
+    page.chats.get(chat)?.follow.stop();
+    page.chats.delete(chat);
+    page.ready.delete(chat);
+    if (page.pending?.chat === chat) page.pending = undefined;
+    if (!page.chats.size) this.drop(id);
   }
 
   private drop(id: string): void {
     const page = this.pages.get(id);
-    if (page === undefined) return;
-    for (const following of page.chats.values()) following.stop();
+    if (!page) return;
+    for (const slot of page.chats.values()) slot.follow.stop();
     this.pages.delete(id);
+    if (!this.pages.size) {
+      if (this.timer !== null) this.deps.clock.clearTimeout(this.timer);
+      if (this.expiry !== null) this.deps.clock.clearTimeout(this.expiry);
+      this.timer = this.expiry = null;
+    }
+  }
+
+  private clear(): void {
+    for (const id of this.pages.keys()) this.drop(id);
   }
 
   private sweep(now: number): void {
-    for (const [id, page] of this.pages) if (page.until <= now) this.drop(id);
+    for (const [id, page] of this.pages) {
+      for (const [chat, slot] of page.chats) if (slot.until <= now) this.remove(id, page, chat);
+    }
   }
 
-  /** A batch for a page; false tells the hub the page is full. */
-  private take(id: string, page: Page, chat: string, text: string): boolean {
-    if (this.pages.get(id) !== page) return true;
-    page.queue.push(text);
-    page.queued += text.length;
-    this.arm();
-    if (page.queued < this.settings.holdChars) return true;
-    page.held.add(chat);
-    return false;
+  private expire(): void {
+    if (this.expiry !== null || !this.pages.size) return;
+    let next = Infinity;
+    for (const page of this.pages.values()) for (const slot of page.chats.values()) next = Math.min(next, slot.until);
+    this.expiry = this.deps.clock.setTimeout(() => {
+      this.expiry = null;
+      this.sweep(this.deps.clock.now());
+      this.expire();
+    }, Math.max(0, next - this.deps.clock.now()));
   }
 
   private arm(): void {
@@ -226,38 +312,59 @@ export class Relay {
     }, this.settings.flushMs);
   }
 
-  /** Every batch queued for the page, as one list of frames: one, or the list's parts. */
-  private frame(page: Page): void {
-    const data = `[${page.queue.join(",")}]`;
-    page.queue = [];
-    page.queued = 0;
-    const seq = ++page.seq;
-    const parts = Math.max(1, Math.ceil(data.length / this.settings.frameChars));
-    for (let index = 0; index < parts; index++) {
-      page.outbox.push({ seq, data: data.slice(index * this.settings.frameChars, (index + 1) * this.settings.frameChars), ...(parts > 1 ? { part: { index, count: parts } } : {}) });
-    }
-    // The page has room again: what the hub held for it comes now, into the next frame.
-    for (const chat of [...page.held]) {
-      page.held.delete(chat);
-      page.chats.get(chat)?.ready();
-    }
-  }
-
-  /** One frame for each page that has something to send. */
+  /** One pending list per page. A busy chat rejoins at the back of the
+   * ready set, so other slots can advance even under sustained pressure. */
   private flush(): void {
     this.sweep(this.deps.clock.now());
-    const id = this.extensionId;
+    const extensionId = this.extensionId;
     const registration = this.deps.registration();
-    // Kept while the socket is closed: the next open registers and sends it.
-    if (id === null || registration === null || !this.deps.socket.open) return;
-    let more = false;
-    for (const [pageId, page] of this.pages) {
-      if (page.outbox.length === 0 && page.queue.length > 0) this.frame(page);
-      const next = page.outbox.shift();
-      if (next === undefined) continue;
-      this.deps.socket.send({ type: "SPINDLE_BACKEND_MSG", extensionId: id, payload: { rpe: "live", key: registration.key, page: pageId, ...next } });
-      if (page.outbox.length > 0 || page.queue.length > 0) more = true;
+    if (!extensionId || !this.deps.socket.open || !this.allowed || !registration || registration.key !== this.registered) {
+      this.clear();
+      return;
     }
-    if (more) this.arm();
+    const { frameChars, holdChars } = this.settings;
+    for (const [id, page] of this.pages) {
+      page.budget.trim();
+      const envelope = (seq: number, data: string, part?: LiveFrame["part"]) => ({
+        type: "SPINDLE_BACKEND_MSG", extensionId,
+        payload: { rpe: "live", key: registration.key, page: id, seq, data, part },
+      });
+      const capacity = Math.min(frameChars, 1024 * 1024) -
+        Buffer.byteLength(JSON.stringify(envelope(page.seq + 1, "", { index: Number.MAX_SAFE_INTEGER, count: Number.MAX_SAFE_INTEGER })));
+      if (capacity < 4) {
+        this.drop(id);
+        continue;
+      }
+      if (!page.pending) {
+        const chat = page.ready.values().next().value;
+        if (chat === undefined) continue;
+        page.ready.delete(chat);
+        const batch = page.chats.get(chat)?.follow.pull();
+        if (!batch) continue;
+        const text = `[${batch.text}]`;
+        page.pending = { chat, seq: ++page.seq, valid: batch.valid, missed: batch.missed,
+          pieces: parts(text, capacity), bytes: Buffer.byteLength(text), index: 0 };
+      }
+      const next = page.pending;
+      const piece = next.pieces[next.index]!;
+      // A changed grant or reduced setting fences the entire list. A
+      // partial list cannot be continued under another scope or budget.
+      if (!next.valid() || next.bytes > holdChars || Buffer.byteLength(JSON.stringify(piece)) - 2 > capacity) {
+        const text = `[${next.missed}]`;
+        next.seq = ++page.seq;
+        next.pieces = parts(text, capacity);
+        next.index = 0;
+        next.valid = () => true;
+        next.bytes = Buffer.byteLength(text);
+      }
+      page.budget.trim();
+      this.high = Math.max(this.high, next.seq);
+      const count = next.pieces.length;
+      const frame = envelope(next.seq, next.pieces[next.index]!, count > 1 ? { index: next.index, count } : undefined);
+      if (this.deps.socket.send(frame)) {
+        if (++next.index === count) page.pending = undefined;
+      }
+      if (page.pending || page.ready.size) this.arm();
+    }
   }
 }

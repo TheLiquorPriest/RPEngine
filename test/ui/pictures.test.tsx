@@ -4,8 +4,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import type { DrawFailure, ListedDefinition, TraceRecord } from "rp-harness/contract";
-import type { ConnectionShown, ProviderOffer, TurnReply } from "../../src/shared/api";
+import type { DrawFailure, ListedDefinition } from "rp-harness/contract";
+import type { ConnectionShown, ProviderOffer, TraceRecord, TurnReply } from "../../src/shared/api";
 import { drawFailureCodeWords, drawFailureWords, drawRightOf } from "../../src/shared/picture-failures";
 import { AppContext, type UiApp } from "../../src/ui/app";
 import type { RpeClient } from "../../src/ui/client";
