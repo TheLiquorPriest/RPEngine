@@ -1,13 +1,12 @@
-// RPE's trace port (`TracePort` in `rp-harness/contract`): every record RPH emits goes synchronously to RPE's stores
-// (`spans.ts`, `usage.ts`, `ledger.ts`, `characters`), while live trace and delta delivery to `LiveHub` (on the chat
-// the run plays in, or `LIVE_JOBS` for a no-chat job) and reading stored trace records and agent traffic come from
-// `harness.watches` (`WatchesApi`). Durable runs (`durable !== false`) no longer write `trace.jsonl`; an earlier build's
-// `trace.jsonl` on disk is still read when `watches` has no records for a run, and non-durable runs (`seat: false`) keep
-// `trace.jsonl` so pre-restart runs stay readable across a harness restart.
+// The protected port admits paired records once, synchronously, at the original
+// operation. H owns durable recovery. Only historic callers use watchTrace,
+// runRecords or turnRecords and the non-durable trace.jsonl fallback.
 
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentRef, JsonValue, Log, RunScope, TraceDelta, TracePort, TraceRecord, WatchesApi, WatchSubscription } from "rp-harness/contract";
+import type { AgentRef, AuthorityLease, JsonValue, Log, RunScope, StockTraceRecord, StreamPiece, TraceDelta, TracePort, TraceRecord, WatchesApi, WatchSubscription } from "rp-harness/contract";
+import type { TraceIntake } from "../app/live";
+import { digest } from "./evidence/scope";
 import { LIVE_JOBS, type LiveHub } from "../app";
 import { isRecord } from "../shared/json";
 import { type CharacterCalls, type TreeFiles, TURN_TRACE } from "../tree";
@@ -111,17 +110,27 @@ export interface TraceDeps {
   /** The tool calls of the agents that play a character, given every record as it comes, before the call runs: each such agent reads its own calls' kept answers (`CharacterCalls`). Absent: none is followed. */
   characters?: Pick<CharacterCalls, "heard">;
   /** The turn's runs, given every record and piece as it comes: they take RPH's own id for each of theirs, and the times of its lead's writing (`spans.ts`). */
-  runs: Pick<RunTimes, "record" | "delta">;
+  runs: Pick<RunTimes, "record" | "delta"> & Partial<Pick<RunTimes, "forgetTrace">>;
   /** The rows of the model calls, given every record as it comes: each call's row is queued as its end passes, and the trace never waits for it (`usage.ts`). */
-  calls: Pick<CallRows, "record">;
+  calls: Pick<CallRows, "record"> & Partial<Pick<CallRows, "forgetTrace">>;
   /** The turn ledger, given every record as it comes (`ledger.ts`). Absent in unit tests of the trace alone. */
-  ledger?: Pick<TurnLedgerStore, "record">;
+  ledger?: Pick<TurnLedgerStore, "record"> & Partial<Pick<TurnLedgerStore, "forgetTrace">>;
   /** Whether runs are backed by durable seats (`true` by default). When `false`, writes `trace.jsonl` so pre-restart runs stay readable. */
   durable?: boolean;
   log: Log;
 }
 
-export interface TurnTrace extends TracePort {
+interface TraceOwner {
+  readonly facts: Pick<AuthorityLease, "store" | "scope">;
+  current(): boolean;
+}
+
+/** Only the durable turn port opts into paired ingestion. */
+export interface TraceReceiver extends TracePort {
+  bindTrace?(options: { queueEvents: number; follows: number }): (owner: TraceOwner, item: StockTraceRecord | StreamPiece) => ReturnType<TraceIntake>;
+}
+
+export interface TurnTrace extends TraceReceiver {
   /** Attaches the harness's `WatchesApi` so live trace/delta events flow through `watchTrace` and reads query durable seat storage. */
   attachWatches(watches: WatchesApi, owner?: string | null, findRuns?: (scope: RunScope) => Promise<string[]>): void;
   /** Stops all active `watchTrace` subscriptions. */
@@ -178,6 +187,91 @@ export function resumedLogWords(event: Resumed, resumes: RunResumes | undefined)
   return `A ${event.run} was gone on with by hand (Resume), after it had ${AFTER_WORDS[after] ?? `stopped (${after})`}${from !== undefined ? `, from its call ${from}` : ""}.`;
 }
 
+interface OpenStream {
+  agent: string;
+  attempt: number;
+  seq: number;
+  text: number;
+  thinking: number;
+}
+
+interface TraceCursor {
+  high: number;
+  last?: string;
+  owner: WeakRef<TraceOwner>;
+  phase: "new" | "active" | "ended";
+  calls: Map<string, OpenStream>;
+  pieces: Set<string>;
+}
+
+/** A piece's source sequence may repeat throughout a request. Only its
+ * independent UTF-16 offsets prove progress. Keep a digest, never the words. */
+function advance(cursor: TraceCursor, piece: StreamPiece, limit: number): ReturnType<TraceIntake> {
+  const call = cursor.calls.get(JSON.stringify([piece.agent, piece.call]));
+  if (!call || call.attempt !== piece.attempt) return "reset";
+  const hash = digest([piece.agent, piece.call, piece.attempt, piece.fromSeq, piece.toSeq, piece.textAt ?? null, piece.text ?? null,
+    piece.thinkingAt ?? null, piece.thinking ?? null]);
+  if (cursor.pieces.has(hash)) return "duplicate";
+  if (piece.textAt !== undefined && piece.textAt !== call.text ||
+      piece.thinkingAt !== undefined && piece.thinkingAt !== call.thinking ||
+      piece.fromSeq < call.seq || piece.fromSeq > call.seq + 1) return "reset";
+  call.seq = piece.toSeq;
+  if (cursor.pieces.size >= limit) {
+    const oldest = cursor.pieces.values().next().value;
+    if (oldest !== undefined) cursor.pieces.delete(oldest);
+  }
+  cursor.pieces.add(hash);
+  call.text += piece.text?.length ?? 0;
+  call.thinking += piece.thinking?.length ?? 0;
+  return "accept";
+}
+
+/** Only these events establish a run. A resumed call never reopens one.
+ * The authenticated page reader recovers missing detail from H. */
+function observe(cursor: TraceCursor, item: StockTraceRecord, limit: number): ReturnType<TraceIntake> {
+  const { seq, event, agent } = item;
+  if (seq < cursor.high) return "duplicate";
+  const hash = digest(item);
+  if (seq === cursor.high) return cursor.last === hash ? "duplicate" : "reset";
+  const gap = seq !== cursor.high + 1;
+  cursor.high = seq;
+  cursor.last = hash;
+  if (event.kind === "run_started" || (event.kind === "resumed" && "run" in event)) {
+    cursor.phase = "active";
+    cursor.calls.clear();
+    cursor.pieces.clear();
+  }
+  // A host session transition can also be a whole one-record run.
+  if (cursor.phase === "new" && event.kind === "session" && !agent) {
+    cursor.phase = "ended";
+    return gap ? "gap" : "accept";
+  }
+  if (cursor.phase === "ended") return gap ? "gap" : "accept";
+  if (cursor.phase !== "active") return "reset";
+  if (gap) cursor.calls.clear();
+  if (event.kind === "run_ended" || (event.kind === "job" && event.job.id === item.run && event.job.ended !== undefined)) {
+    cursor.phase = "ended";
+    cursor.calls.clear();
+    cursor.pieces.clear();
+  } else if (agent) {
+    if (event.kind === "agent_ended") {
+      for (const [id, call] of cursor.calls) if (call.agent === agent.id) cursor.calls.delete(id);
+    } else if (event.kind === "call_started" || event.kind === "call_failed" || event.kind === "call_ended") {
+      const id = JSON.stringify([agent.id, event.call]);
+      const previous = cursor.calls.get(id);
+      if (event.kind === "call_started") {
+        if (!item.attempt || !Number.isSafeInteger(item.attempt) || item.attempt < 1 || (previous && item.attempt <= previous.attempt)) return "reset";
+        if (!previous && cursor.calls.size >= limit) return "gap";
+        cursor.calls.set(id, { agent: agent.id, attempt: item.attempt, seq, text: 0, thinking: 0 });
+      } else {
+        if (previous && item.attempt !== previous.attempt) return "reset";
+        cursor.calls.delete(id);
+      }
+    }
+  }
+  return gap ? "gap" : "accept";
+}
+
 export function turnTrace(deps: TraceDeps): TurnTrace {
   /**
    * Each folder records are being written to, by its scope: kept while a run's records go there or an append to it is not settled, then
@@ -192,6 +286,8 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
   let activeWatches: WatchesApi | null = null;
   let resolveRuns: ((scope: RunScope) => Promise<string[]>) | null = null;
   let closed = false;
+  let paired = false;
+  const cursors = new Map<string, TraceCursor>();
   const userWatches = new Map<string, { sub: WatchSubscription | null; seenSeq: Map<string, number>; active: boolean }>();
   const attaching = new Set<Promise<unknown>>();
   const startedWhileAttaching = new Set<string>();
@@ -341,6 +437,9 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
 
   const readTrace = async (scope: RunScope, traffic: boolean, run?: string): Promise<TraceRecord[]> => {
     if (run !== undefined && !run) return [];
+    // Protected storage needs an authenticated target, generation and
+    // bounded tracePage/streamRange. This legacy signature has none.
+    if (paired) throw new Error("forbidden");
     const watches = activeWatches;
     let fromWatches: TraceRecord[] = [];
     let selected: Set<string> | undefined;
@@ -386,8 +485,80 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
     return [...fromWatches, ...fromDisk].sort((a, b) => a.at - b.at || a.seq - b.seq);
   };
 
+  function account(record: TraceRecord, identity: string, partition?: string) {
+    deps.runs.record(record, identity);
+    deps.calls.record(record, identity);
+    deps.ledger?.record(record, partition);
+    deps.characters?.heard(record);
+    const { scope, event } = record;
+    // A run that went on, by a Resume pressed by hand or taken up by RPH after a restart: told once in RPE's log, as which, with whose it is.
+    const resumes = resumesOf(event);
+    if (resumes !== undefined) resuming.set(identity, resumes);
+    if (event.kind === "resumed" && "run" in event) {
+      deps.log.info(resumedLogWords(event, resuming.get(identity)), { [event.run]: record.run, chat: scope.chat ?? null, turn: scope.turn ?? null, agent: record.agent?.definition ?? null, agents: event.agents });
+      resuming.delete(identity);
+    }
+    if (event.kind === "run_ended") resuming.delete(identity);
+  }
+
+  function forget(identity: string) {
+    cursors.delete(identity);
+    resuming.delete(identity);
+    deps.runs.forgetTrace?.(identity);
+    deps.calls.forgetTrace?.(identity);
+    deps.ledger?.forgetTrace?.(identity);
+  }
+
   return {
+    bindTrace({ queueEvents, follows }) {
+      if (closed || paired || activeWatches || deps.durable === false) throw new Error("live.trace");
+      paired = true;
+      return (owner, item) => {
+        if (closed) return "duplicate";
+        const { scope, path, generation, run } = item;
+        const { store, scope: trusted } = owner.facts;
+        const partition = digest([store, trusted.host, trusted.principal, keyOf(scope), path, generation]);
+        const id = JSON.stringify([partition, run]);
+        let cursor = cursors.get(id);
+        if (!cursor) {
+          if (!("event" in item)) return "reset";
+          // Protect active producers from unrelated traffic. Keep only a
+          // bounded history of high watermarks, never a lease or transcript.
+          if (cursors.size >= queueEvents + follows) {
+            for (const [key, entry] of cursors) {
+              if (!entry.owner.deref()?.current()) {
+                forget(key);
+                break;
+              }
+            }
+            if (cursors.size >= queueEvents + follows) return "reset";
+          }
+          cursor = { high: 0, owner: new WeakRef(owner), phase: "new", calls: new Map(), pieces: new Set() };
+        } else if (cursor.owner.deref() !== owner) cursor.owner = new WeakRef(owner);
+        cursors.delete(id);
+        cursors.set(id, cursor);
+        if (!("event" in item)) {
+          const result = advance(cursor, item, queueEvents);
+          if (result === "accept") deps.runs.delta(item, id);
+          return result;
+        }
+        const ended = cursor.phase === "ended";
+        const result = observe(cursor, item, queueEvents);
+        if (result === "duplicate" || result === "reset") return result;
+        // Retain late durable events for readers without restarting activity.
+        if (ended && cursor.phase === "ended") return result;
+        const { event } = item;
+        // Effective control events are visible on the paired wire. They
+        // carry no new usage or activity for the historic consumers.
+        if (event.kind !== "player_answered" && event.kind !== "tried_again" && event.kind !== "runs_on") {
+          const { agent, at, parent, seq } = item;
+          account({ agent, at, parent, run, scope, seq, event }, id, partition);
+        }
+        return result;
+      };
+    },
     attachWatches(watches, owner, findRuns) {
+      if (paired) return;
       activeWatches = watches;
       resolveRuns = findRuns ?? null;
       if (typeof owner === "string" && owner.length > 0 && !userWatches.has(owner)) {
@@ -396,6 +567,8 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
     },
     async close() {
       closed = true;
+      for (const id of cursors.keys()) forget(id);
+      resuming.clear();
       for (const entry of userWatches.values()) {
         entry.active = false;
         const sub = entry.sub;
@@ -405,19 +578,9 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
       userWatches.clear();
     },
     event(record) {
-      deps.runs.record(record);
-      deps.calls.record(record);
-      deps.ledger?.record(record);
-      deps.characters?.heard(record);
-      const { scope, event } = record;
-      // A run that went on, by a Resume pressed by hand or taken up by RPH after a restart: told once in RPE's log, as which, with whose it is.
-      const resumes = resumesOf(event);
-      if (resumes !== undefined) resuming.set(record.run, resumes);
-      if (event.kind === "resumed" && "run" in event) {
-        deps.log.info(resumedLogWords(event, resuming.get(record.run)), { [event.run]: record.run, chat: scope.chat ?? null, turn: scope.turn ?? null, agent: record.agent?.definition ?? null, agents: event.agents });
-        resuming.delete(record.run);
-      }
-      if (event.kind === "run_ended") resuming.delete(record.run);
+      if (closed || paired || "generation" in record || "path" in record) return;
+      account(record, record.run);
+      const { scope } = record;
 
       if (activeWatches !== null && !closed && !userWatches.has(scope.user)) {
         startedWhileAttaching.add(record.run);
@@ -446,6 +609,7 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
       }
     },
     delta(delta: TraceDelta) {
+      if (closed || paired || "generation" in delta || "path" in delta) return;
       deps.runs.delta(delta);
       if (activeWatches === null) {
         const to = going.get(delta.run)?.to;
@@ -474,7 +638,9 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
       }
     },
     held() {
-      return { folders: open.size, runs: going.size, writes: pending.size };
+      let runs = going.size;
+      for (const cursor of cursors.values()) if (cursor.phase === "active") runs++;
+      return { folders: open.size, runs, writes: pending.size };
     },
     async records(scope, run) {
       return await readTrace(scope, true, run);
