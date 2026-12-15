@@ -40,6 +40,7 @@ lines:
   edit_at: "{{at}} names nothing you can change here"
   fact_remove: "A fact is replaced by a newer one and cannot be removed; to change {{key}}, set it anew"
   edit_ops_count: "1 to {{most}} operations in one edit (the setting engine.maxEditOps)"
+  edit_op_unread: "Operation {{n}} of this edit cannot be read. A value is missing or invalid. Nothing was changed."
   no_place: "no such place"
   no_undo: "There is no such change to undo in this chat."
   off_path: "Nothing was undone: the turn this change was kept with is no longer part of this chat's story."

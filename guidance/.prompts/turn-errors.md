@@ -5,6 +5,7 @@ format: lines
 no_lumiverse: RPE is not set up for a Lumiverse, so it cannot play this chat.
 no_chat: Lumiverse has no chat {{chat}} for this RPE's user.
 stopped_mid_run: RPE stopped while this run was going on.
+rpe_stopping: RPE is stopping. This request did not start. Try again when RPE is running.
 player_stopped: The player stopped the turn.
 left_path: The turn left the chat's path.
 previous_run_limit: The next turn began, and this run had used the time it was given.
