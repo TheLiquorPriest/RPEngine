@@ -105,12 +105,14 @@ export class SceneDependencies {
 
   private allowed(cut: DependencyCut, d: DependencyDecision): boolean {
     const { evidence: e } = this.host;
-    return this.host.disclose(e.db, cut, d) === true && e.visible(d.reasonRef) && e.visible(d.minimum)
+    return d.cut.reader === cut.reader && d.cut.incarnation === cut.incarnation
+      && d.cut.scope.principal === cut.scope.principal && d.cut.scope.user === cut.scope.user
+      && this.host.disclose(e.db, cut, d) === true && e.visible(d.reasonRef) && e.visible(d.minimum)
       && e.visible(d.versionRef) && d.sourceRefs.every(r => e.visible(r)) && e.visible(d.cut.input) && (!d.result || e.visible(d.result));
   }
 
   private proof(cut: DependencyCut, s: DependencySelection, b: Budget): DependencyProof | undefined {
-    const p = this.host.proof(this.host.evidence.db, cut, s);
+    const p = this.host.proof(this.host.evidence.db, cut, s, b);
     if (p) charge(b, p, 1 + p.basis.sources.length + p.basis.contracts.length + p.basis.reads.length * 3);
     return p;
   }
@@ -135,8 +137,8 @@ export class SceneDependencies {
 
   private inspect(cut: DependencyCut, d: DependencyDecision, b: Budget) {
     const p = d.state !== "removed" && same(d.cut.input, cut.input) ? this.proof(cut, d.selection, b) : undefined;
-    const state = observe(this.host, cut, d, p, value => charge(b, value));
-    return { item: view(d, state, this.summary(d, state, p)), proof: p, receipt: state.receipt };
+    const state = observe(this.host, cut, d, p, b, value => charge(b, value));
+    return { item: view(d, state, this.summary(d, state, p)), proof: p, receipt: state.receipt, observation: state.observation };
   }
 
   list(query: DependencyQuery, signal: AbortSignal): DependencyPage {
@@ -145,6 +147,7 @@ export class SceneDependencies {
     charge(b, query, 0);
     const cut = current(this.host, "list", targetOf(query));
     const { db, path, scope: { user } } = this.host.evidence;
+    requireChoice(this.host.approved(db, query), "forbidden");
     const args = [user, path, query.scene, query.beat];
     const high = db.query<{ high: number | null }, string[]>(`SELECT MAX(seq) high FROM dependency_choice
       WHERE user=? AND path=? AND scene=? AND beat=? AND current=1`).get(...args)?.high;
@@ -203,7 +206,7 @@ export class SceneDependencies {
     requireChoice(intent && intent.op && intent.op === op && intent.kind === "scene_dependency"
       && intent.target === edit.id && intent.actor === cut.scope.principal && same(intent.origin, cut.work)
       && Number.isSafeInteger(intent.index) && intent.index >= 0 && same(intent.basis.scope, cut.scope.path)
-      && intent.argsDigest === dependencyDigest(edit), "forbidden");
+      && intent.argsDigest && this.host.approved(e.db, edit), "forbidden");
     charge(b, intent, 1 + intent.basis.sources.length + intent.basis.contracts.length + intent.basis.reads.length * 3);
     const digest = dependencyDigest([intent, cut.scope, cut.reader, cut.incarnation, cut.input, edit]);
     const replay = e.db.query<Row, (string | number)[]>(SELECT + " AND c.owner=? AND c.op=? AND c.part=?")
@@ -240,12 +243,14 @@ export class SceneDependencies {
     requireChoice(e.compare({ ...basis, sources: [...basis.sources, cut.input, minimum, reasonRef, ...sourceRefs, ...(p ? [p.versionRef] : [])] }).status === "current", "stale");
     const body: DecisionBody = {
       ...targetOf(edit), id: edit.id, selection, producer: p?.attempt ?? old!.producer,
+      store: p?.store ?? old!.store, versionEvent: p?.versionEvent ?? old!.versionEvent,
+      anchor: p?.anchor ?? old!.anchor, submission: p?.submission ?? old!.submission,
       versionRef: p?.versionRef ?? old!.versionRef, stage: selection.stage,
       mode: selection.mode === "required" ? "required" : "reference", minimum, reasonRef, sourceRefs,
       decisionRev: dependencyDigest([digest, expected]), state: drop ? "removed" : "pending",
       choice: edit, cut, basis, at: e.host.now(), result: null, request: null, receipt: null,
     };
-    const observed = observe(this.host, cut, body, p, value => charge(b, value));
+    const observed = observe(this.host, cut, body, p, b, value => charge(b, value));
     requireChoice(observed.state !== "stale" && observed.state !== "superseded", "stale");
     const d: DependencyDecision = { ...body, state: observed.state, request: observed.request,
       receipt: observed.receipt, saved: this.summary(body, observed, p) };
@@ -310,15 +315,15 @@ export class SceneDependencies {
         if (!row) break;
         const d = this.read(row, b);
         requireChoice(this.allowed(cut, d), "forbidden");
-        const { item, proof, receipt } = this.inspect(cut, d, b);
+        const { item, proof, receipt, observation } = this.inspect(cut, d, b);
         if (item.state !== "satisfied") blocked.push(item);
         else {
           pins.push(d.versionRef, d.reasonRef, d.minimum, ...d.sourceRefs, ...d.basis.sources, ...d.basis.contracts);
           for (const read of d.basis.reads) pins.push(read.query, read.collection, read.visibility);
           if (receipt) pins.push(receipt);
-          if (proof?.head.result) pins.push(proof.head.result.result);
+          if (proof?.head.result) pins.push(proof.head.detail, proof.head.result.result);
         }
-        stamps.push(dependencyDigest([d.decisionRev, proof ?? null, item.state, item.request, receipt]));
+        stamps.push(dependencyDigest([d.decisionRev, proof ?? null, item.state, item.request, receipt, observation]));
         resources.push(dependencyDigest(["dependency", d.id]));
         after = row.seq;
       }

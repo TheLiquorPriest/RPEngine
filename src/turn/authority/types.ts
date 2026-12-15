@@ -2,8 +2,8 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
-  AgentRef, ArtifactRevision, AssignmentLocator, AuthorityLease, AuthorityLimits, ContractsPort, Control, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
-  ReplySink, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
+  AgentRef, ArtifactRevision, AssignmentLocator, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
+  JsonValue, ReplySink, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
 import type { CallAuth } from "../../app/routes";
 import type { EvidenceService } from "../evidence";
@@ -27,7 +27,7 @@ export type Lookup =
   | { kind: "producer"; user: string; producer: Producer }
   | { kind: "recover"; user: string; key: Recovery };
 
-export type TraceTarget = Pick<StockTraceRecord, "scope" | "path" | "generation" | "run" | "attempt"> & { agent?: string };
+export type TraceTarget = Pick<StockTraceRecord, "scope" | "path" | "generation" | "run" | "attempt"> & { agent?: string; kind?: StockTraceRecord["event"]["kind"] };
 export type BeatPlan = { work: WorkRef; bindingRev: string; use: string; artifact: Ref; parts: Ref[] };
 export type BeatProof = {
   chosen: BeatPlan;
@@ -57,12 +57,34 @@ export type AssignmentProof = {
   };
 };
 export interface Writer {
-  current(): (SeatOwner & { generation: string; store: string; writer: string }) | undefined;
+  current(): (SeatOwner & { generation: string; store: string; writer: string; attempt?: string }) | undefined;
   check(key: TaskKey): "unknown" | "held" | "owned";
   until?(key: TaskKey): Promise<void> | undefined;
   interrupted(run: string): boolean;
 }
 export type Binding = { request: Request; approval: Approval; policy: Ref; empty?: Ref };
+export type ProducerPort = NonNullable<AuthorityPort["producer"]>;
+export type ProducerCall = Parameters<ProducerPort["authorize"]>[0];
+export type ProducerPlan = NonNullable<Awaited<ReturnType<ProducerPort["authorize"]>>>;
+export type RunnerRequest = Catalog & { writer: string; run: string; agent: AgentRef; inputDigest: string };
+export type Enrollment = {
+  request: RunnerRequest; origin: WorkRef; submission: string; checkpoint: string; basis: AuthorityLease["basis"];
+  record: NonNullable<ReturnType<ProducerPort["record"]>>;
+};
+export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan };
+export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
+export interface Destinations {
+  // The writer resolves the effective invocation against the original approval.
+  // The request is a selector only. Re-read the result before dispatch.
+  approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
+  unit?(db: Database, op: string, index: number): Unit | undefined;
+  delivery?(db: Database): boolean;
+}
+export interface RunnerHold extends Destinations, Pick<EvidenceHost, "visible" | "external"> {
+  current(db: Database): Enrollment | undefined;
+  destination?(db: Database, intent: EffectIntent): Ref | undefined;
+  release(): void;
+}
 export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor" | "agent" |
   "run" | "origin" | "checkpoint" | "basis" | "limits" | "use"> & {
   recipient: string;
@@ -72,9 +94,12 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   commandDigest?: string;
   producer?: Producer;
   assignment?: AssignmentProof;
+  enrollment?: Enrollment;
   traceAttempt?: number;
+  field?: string;
+  threadRun?: boolean;
   eventDigest?: string;
-  binding?: Binding;
+  binding?: Unit;
   // null records independently verified absence of a beat predicate.
   beats?: BeatProof | null;
 };
@@ -82,9 +107,9 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
 // Held by the authenticated destination until release, including across awaits.
 // Read the original immutable operation and current grant/path/dependencies under
 // the writer. A recovery hold can attest only the original journal identity.
-export interface Held extends Pick<EvidenceHost, "visible" | "external" | "attest" | "observed" | "intake"> {
+export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "external" | "attest" | "observed" | "intake"> {
   current(db: Database): Admission | undefined;
-  destination(db: Database): Ref | undefined;
+  destination(db: Database, intent: EffectIntent): Ref | undefined;
   release(): void;
 }
 
@@ -107,6 +132,7 @@ export interface AuthorityMount {
   original?(call: { user: string; auth: CallAuth; signal: AbortSignal }, op: string): Promise<{
     current(): Original | undefined; release(): void;
   } | undefined>;
+  enroll?(request: RunnerRequest, signal: AbortSignal): Promise<RunnerHold | undefined>;
   lead?(scope: TrustedRunScope, definition: string): AgentRef | undefined;
   open(): void;
   close(): Promise<void>;

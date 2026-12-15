@@ -162,6 +162,32 @@ describe("paired live delivery", () => {
     expect(hub.heldNow()).toEqual({ follows: 0, held: 0 });
   });
 
+  test("completion permits guarded delivery only for admitted events", () => {
+    const hub = new LiveHub({ queueEvents: 2, now: () => 0 });
+    const accepted = reader();
+    const denied = reader();
+    let complete = false;
+    let revoked = false;
+    const a = hub.follow("chat-a", { ...accepted, writable: () => complete });
+    const b = hub.follow("chat-a", { ...denied, writable: () => complete });
+    const port = liveTrace(hub, legacy, {
+      trace: target => !complete && target.kind === "run_started",
+      delivery: target => !revoked && target.generation === source.generation,
+    });
+    const start = { ...source, seq: 1, at: 1, event: { kind: "run_started", run: "talk", lead: "pilot" } } satisfies StockTraceRecord;
+    port.record(start);
+    complete = true;
+    port.record({ ...start, seq: 2 });
+    a.ready();
+    expect(accepted.batches).toMatchObject([{ events: [{ seq: 1, data: start }] }]);
+    revoked = true;
+    b.ready();
+    expect(denied.batches).toEqual([{ chat: "chat-a", events: [], missed: { from: 1, to: 1 } }]);
+    a.stop();
+    b.stop();
+    expect(hub.heldNow()).toEqual({ follows: 0, held: 0 });
+  });
+
   test("replayed bytes, holes, conflicting bytes and revoked producer grants", () => {
     const hub = new LiveHub({ queueEvents: 8, now: () => 0 });
     const page = reader();

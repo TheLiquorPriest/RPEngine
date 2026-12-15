@@ -9,7 +9,7 @@ import { EvidenceService } from "../evidence";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import { type press, sameScope } from "./owner";
 import { beatProof } from "./proof";
-import type { Admission, Catalog, Held, TraceTarget } from "./types";
+import type { Admission, Catalog, Held, ProducerPort, TraceTarget } from "./types";
 
 function selection(a: Admission) {
   if (!a.beats) return [];
@@ -26,8 +26,42 @@ class Effects extends EffectService {
     const binding = this.grant;
     requireEvidence(binding && key.op === binding.request.intent.op && key.index === binding.request.intent.index, "forbidden");
     const entry = super.original(key);
-    requireEvidence(!entry || same(entry.request, binding.request) && entry.pin.bindingRev === binding.approval.bindingRev, "conflict");
+    const { approval } = binding;
+    requireEvidence(!entry || same(entry.request, binding.request) && entry.pin.bindingRev === approval.bindingRev
+      && same(entry.release, approval.release)
+      && same(entry.resources, [...new Set([...approval.resources, digest(["target", entry.request.intent.target])])].sort())
+      && approval.pinned.every(ref => entry.pin.pinned.some(pin => same(pin, ref))), "conflict");
     return entry;
+  }
+
+  async reserve(): ReturnType<NonNullable<ProducerPort["prepare"]>> {
+    const binding = this.grant;
+    requireEvidence(binding && binding.request.mode === "paired" && binding.args !== undefined
+      && binding.approval.checks.length, "unresolved");
+    const { reserved } = await this.reserveIntent({ ...binding.request, mode: "paired", args: binding.args });
+    const entry = this.original(binding.request.intent);
+    requireEvidence(entry, "unresolved");
+    if (this.denied(entry.pin.id)) return { prepared: false, checks: [] };
+    requireEvidence(reserved && this.owns(entry.pin), "unresolved");
+    return { prepared: true, fence: structuredClone(entry.pin), checks: structuredClone(binding.approval.checks) };
+  }
+
+  owns(fence: Fence) {
+    this.evidence.check("write");
+    const entry = this.original(fence);
+    if (!entry?.peer || entry.decision || entry.settled || !same(fence, entry.pin)) return false;
+    const approval = this.approval(entry.request);
+    return approval.checks.every(c => c.status === "satisfied") && approval.bindingRev === entry.pin.bindingRev
+      && same(approval.pinned, entry.pin.pinned) && same(approval.resources, entry.resources);
+  }
+
+  denied(id: string) {
+    const binding = this.grant;
+    if (!binding || id !== this.fence(binding.request, binding.approval.bindingRev).id) return false;
+    if (binding.request.mode === "peer") return !!this.refusal(binding.request, id);
+    const entry = this.original(binding.request.intent);
+    return !!entry?.settled && entry.decision?.state === "aborted" && entry.decision.fence === id
+      && entry.outcome.receipt.state === "refused";
   }
 
   confirmed(a: Admission, intent: EffectIntent, receipt: Receipt) {
@@ -54,9 +88,12 @@ export class Operation {
   readonly scope;
   #live = true;
   #admitted = false;
+  #closed = false;
+  #completed = false;
+  get open() { return !this.#closed; }
 
-  constructor(app: App, clock: Clock, readonly facts: Admission, held: Held, peer: ContractFences,
-    readonly check: () => boolean, readonly candidate?: ReturnType<typeof press>) {
+  constructor(app: App, clock: Clock, readonly facts: Admission, readonly held: Held, peer: ContractFences,
+    readonly check: () => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean) {
     const { scope, store, use, recipient, limits, binding, producer } = facts;
     this.scope = candidate?.scope ?? scope;
     const recovery = use.kind === "recover";
@@ -86,7 +123,7 @@ export class Operation {
         return approval;
       },
       disclose: (_, request) => !recovery && same(request, binding?.request) && this.valid(),
-      confirmed: (db, request) => this.valid() && same(request, binding?.request) ? held.destination(db) : undefined,
+      confirmed: (db, request) => this.valid() && same(request, binding?.request) ? held.destination(db, structuredClone(request.intent)) : undefined,
     }, binding);
     this.effects.connect(peer);
     if (!recovery && facts.beats) {
@@ -102,11 +139,22 @@ export class Operation {
   }
 
   current(): boolean {
-    if (!this.valid()) return false;
+    if (!this.#live) return false;
     const { scope, basis, use, origin, binding } = this.facts;
-    if (use.kind === "recover") return true;
+    // compare() calls the same synchronous authority check before walking refs.
+    if (use.kind === "recover") return this.valid();
     const refs = [scope.grant, ...basis.sources];
     if ("root" in origin) refs.push(origin.root);
+    const record = this.facts.enrollment?.record;
+    if (record) {
+      refs.push(...record.proofs ?? []);
+      for (const { material, position } of record.parts) {
+        refs.push(material.source);
+        if (material.requiredBy) refs.push(material.requiredBy);
+        if (material.recoveryRef) refs.push(material.recoveryRef);
+        if (position.alternative) refs.push(position.alternative);
+      }
+    }
     if (binding) refs.push(...binding.approval.pinned);
     refs.push(...selection(this.facts));
     try {
@@ -145,8 +193,8 @@ export class Operation {
       ...data, cursorKey, current,
       held: (fence: Fence) => {
         try {
-          return current() && use.kind === "effect" && use.local && fence.op === use.intent.op
-            && fence.index === use.intent.index && fence.bindingRev === use.bindingRev && this.effects.held(fence);
+          return current() && use.kind === "effect" && fence.op === use.intent.op
+            && fence.index === use.intent.index && fence.bindingRev === use.bindingRev && (use.local ? this.effects.held(fence) : this.effects.owns(fence));
         } catch { return false; }
       },
       confirmed: (intent: EffectIntent, receipt: Receipt) => {
@@ -158,21 +206,36 @@ export class Operation {
     });
   }
 
-  trace(t: TraceTarget) {
+  private matches(t: TraceTarget) {
     const { scope, producer, traceAttempt, agent, run } = this.facts;
-    const post = "root" in this.facts.origin && this.facts.use.kind === "evidence" && this.facts.use.target.kind === "talk";
-    const attempt = post ? t.attempt === undefined || Number.isSafeInteger(t.attempt) && t.attempt > 0
-      : !!producer && t.attempt === traceAttempt;
-    return attempt && t.run === run && t.agent === agent?.id
+    const lifecycle = t.agent === undefined && t.attempt === undefined
+      && (t.kind === "run_started" || t.kind === "run_ended" || t.kind === "resumed");
+    const attempt = this.facts.enrollment && traceAttempt === undefined ? t.attempt === undefined || Number.isSafeInteger(t.attempt) && t.attempt > 0
+      : t.attempt === traceAttempt;
+    return !!producer && this.facts.use.kind !== "recover" && t.run === run
+      && (lifecycle || !!agent && t.agent === agent.id && attempt)
       && t.generation === scope.generation && same(t.path, scope.path) && t.scope.user === scope.user
-      && t.scope.chat === scope.chat && t.scope.turn === scope.turn && t.scope.session === scope.session && this.current();
+      && t.scope.chat === scope.chat && t.scope.turn === scope.turn && t.scope.session === scope.session;
+  }
+
+  trace(t: TraceTarget) {
+    return this.open && this.matches(t) && this.current();
+  }
+
+  delivery(t: TraceTarget) {
+    try {
+      return this.open ? this.trace(t) : this.#completed && this.matches(t) && this.deliver?.() === true;
+    } catch { return false; }
   }
 
   beatCount(scope: TrustedScope, work: WorkRef) {
     if (this.facts.use.kind !== "recover" && sameScope(scope, this.scope) && this.current()) return beatProof(this.facts, work);
   }
 
-  close() {
+  close(completed = false) {
+    if (this.#closed) return;
+    this.#completed = completed && this.#live;
+    this.#closed = true;
     this.#live = false;
     this.effects.disconnect();
   }

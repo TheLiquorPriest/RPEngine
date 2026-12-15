@@ -254,23 +254,26 @@ class Followed {
     return true;
   }
 
-  take(record: TraceRecord): Rows | null {
+  forgetTrace(identity: string): void {
+    this.runs.delete(identity);
+    this.seenByRun.delete(identity);
+  }
+
+  take(record: TraceRecord, identity = record.run): Rows | null {
     const { event, agent } = record;
     if (event.kind === "run_ended") {
-      this.runs.delete(record.run);
-      this.seenByRun.delete(record.run);
+      this.forgetTrace(identity);
       return null;
     }
     if (event.kind === "job") {
-      if (event.job.ended !== undefined) {
-        this.runs.delete(event.job.id);
-        this.seenByRun.delete(event.job.id);
+      if (event.job.ended !== undefined && (identity === record.run || event.job.id === record.run)) {
+        this.forgetTrace(identity === record.run ? event.job.id : identity);
       }
       return null;
     }
     if (agent === undefined) return null;
     const of = { ...record, agent };
-    const starts = this.runs.get(record.run)?.get(agent.id);
+    const starts = this.runs.get(identity)?.get(agent.id);
     const start = starts?.at(-1);
     switch (event.kind) {
       case "agent_started": {
@@ -286,8 +289,8 @@ class Followed {
           seenCalls: new Set(),
           open: null,
         };
-        let agents = this.runs.get(record.run);
-        if (agents === undefined) this.runs.set(record.run, (agents = new Map()));
+        let agents = this.runs.get(identity);
+        if (agents === undefined) this.runs.set(identity, (agents = new Map()));
         if (starts === undefined) agents.set(agent.id, [started]);
         else starts.push(started);
         const sent = (event.sent ?? []).map((item, ord): SentRow => ({ ...whose(of), started: record.at, ord, name: item.name, tokens: item.tokens, from: item.from }));
@@ -298,7 +301,7 @@ class Followed {
         return null;
       case "call_ended": {
         const isSave = start?.isSave ?? false;
-        if (start?.seenCalls.has(event.call) || !this.markSeen(record.run, agent.id, event.call, isSave)) {
+        if (start?.seenCalls.has(event.call) || !this.markSeen(identity, agent.id, event.call, isSave)) {
           if (start?.open?.n === event.call) start.open = null;
           return null;
         }
@@ -349,12 +352,9 @@ class Followed {
         if (starts === undefined || start === undefined) return null;
         starts.pop();
         if (starts.length === 0) {
-          const agents = this.runs.get(record.run);
+          const agents = this.runs.get(identity);
           agents?.delete(agent.id);
-          if (agents?.size === 0) {
-            this.runs.delete(record.run);
-            this.seenByRun.delete(record.run);
-          }
+          if (agents?.size === 0) this.forgetTrace(identity);
         }
         const { open, ended } = start;
         if (open === null) return null;
@@ -362,7 +362,7 @@ class Followed {
         // request went out), so it has its row even where the provider reported no token of it.
         const rest = (count: "calls" | "input" | "cacheRead" | "cacheWrite" | "output"): number => Math.max(0, event.usage[count] - ended[count]);
         if (rest("calls") === 0 && rest("input") === 0 && rest("output") === 0) return null;
-        if (start.seenCalls.has(open.n) || !this.markSeen(record.run, agent.id, open.n, start.isSave)) return null;
+        if (start.seenCalls.has(open.n) || !this.markSeen(identity, agent.id, open.n, start.isSave)) return null;
         start.seenCalls.add(open.n);
         const endCost = event.usage.cost;
         const doneCost = ended.cost;
@@ -733,10 +733,10 @@ export class CallRows {
    * A record of RPH's trace, as it came. Never waits, and never fails the trace: the rows it completes are queued, and a row that
    * cannot be made or written is logged, its record going on to the live view and the turn's folder as every other does.
    */
-  record(record: TraceRecord): void {
+  record(record: TraceRecord, identity = record.run): void {
     const lost = (error: unknown): void => this.log.error("A model call's row could not be kept. Its run's kept trace still holds the call; Read them in adds it only where its turn or job has no row at all.", { run: record.run, error: error instanceof Error ? error.message : String(error) });
     try {
-      const rows = this.#live.take(record);
+      const rows = this.#live.take(record, identity);
       if (rows === null) return;
       const done = this.writes.run((into) => put(into, rows, "REPLACE"), "keeping a model call's row").catch(lost);
       this.#pending.add(done);
@@ -749,6 +749,10 @@ export class CallRows {
   /** Resolves once every row queued so far is written, or logged as not kept. */
   async settled(): Promise<void> {
     while (this.#pending.size > 0) await Promise.allSettled([...this.#pending]);
+  }
+
+  forgetTrace(identity: string): void {
+    this.#live.forgetTrace(identity);
   }
 
   /** What is held now: the runs followed, and the rows not yet written. */

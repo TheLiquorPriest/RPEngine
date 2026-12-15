@@ -1826,9 +1826,9 @@ export class TurnLedgerStore {
   // ---------------------------------------------------------------- trace & events ingestion
 
   /** Consumes every `TraceRecord` as it arrives; never blocks or throws into the trace. */
-  record(record: TraceRecord): void {
+  record(record: TraceRecord, partition?: string): void {
     try {
-      this.#handleTrace(record);
+      this.#handleTrace(record, partition);
     } catch (error) {
       this.d.log.warn("Turn ledger could not process a trace record.", { run: record.run, kind: record.event.kind, error: error instanceof Error ? error.message : String(error) });
     }
@@ -1901,28 +1901,56 @@ export class TurnLedgerStore {
     }, "updating piece waiting state");
   }
 
-  #handleTrace(record: TraceRecord): void {
+  forgetTrace(identity: string): void {
+    this.#dropTrace(identity);
+    this.#jobMeta.delete(identity);
+  }
+
+  #dropTrace(identity: string): LiveAgentState[] {
+    const ended: LiveAgentState[] = [];
+    for (const [key, state] of this.#agents) {
+      if (key === this.#agentKey(identity, state.agent)) {
+        ended.push(state);
+        this.#agents.delete(key);
+      }
+    }
+    this.#runRoot.delete(identity);
+    this.#pendingStretch.delete(identity);
+    for (const key of this.#workflowCalls.keys()) {
+      if (key.startsWith(identity + "\0")) this.#workflowCalls.delete(key);
+    }
+    return ended;
+  }
+
+  #handleTrace(record: TraceRecord, partition?: string): void {
+    // Isolate transient parents, waits and open pieces across generations.
+    // Persistent keys and links continue to use the actual run and agent.
+    const scoped = (run: string) => partition === undefined ? run : JSON.stringify([partition, run]);
+    const identity = scoped(record.run);
     const { event, scope, agent } = record;
     const user = scope.user;
     const turn = scope.turn;
 
     if (event.kind === "job") {
-      this.onJob(scope, event.job);
+      this.onJob(scope, event.job, scoped(event.job.id));
       return;
     }
+    // A paired Talk with no turn has no ledger pieces. Its terminal record
+    // must never close pieces belonging to another producer with this run id.
+    if (partition !== undefined && turn === undefined) return;
 
     if (event.kind === "run_started") {
-      if (agent !== undefined) this.#runRoot.set(record.run, agent.key ?? agent.definition ?? agent.id);
+      if (agent !== undefined) this.#runRoot.set(identity, agent.key ?? agent.definition ?? agent.id);
       return;
     }
 
     if (event.kind === "stretch_began") {
       const cause = event.stretch.cause;
-      if (!("owner" in cause) && agent?.tier === "top" && !this.#runRoot.has(cause.run)) {
-        this.#runRoot.set(cause.run, agent.key ?? agent.definition ?? agent.id);
+      if (!("owner" in cause) && agent?.tier === "top" && !this.#runRoot.has(scoped(cause.run))) {
+        this.#runRoot.set(scoped(cause.run), agent.key ?? agent.definition ?? agent.id);
       }
-      const wokenBy = "owner" in cause ? "owner" : (agent?.tier === "top" ? "user" : (this.#runRoot.get(cause.run) ?? cause.run));
-      this.#pendingStretch.set(record.run, { wokenBy, key: event.stretch.key, turn: event.stretch.turn });
+      const wokenBy = "owner" in cause ? "owner" : (agent?.tier === "top" ? "user" : (this.#runRoot.get(scoped(cause.run)) ?? cause.run));
+      this.#pendingStretch.set(identity, { wokenBy, key: event.stretch.key, turn: event.stretch.turn });
       if (agent !== undefined) {
         void this.#queue((db) => {
           db.run("UPDATE turn_ledger_piece SET woken_by = COALESCE(woken_by, ?), key = COALESCE(key, ?) WHERE user = ? AND run = ? AND agent = ?", [wokenBy, event.stretch.key, user, record.run, agent.id]);
@@ -1934,15 +1962,7 @@ export class TurnLedgerStore {
     if (event.kind === "run_ended") {
       const finalState: LedgerPieceState = event.outcome.status === "failed" ? "failed" : event.outcome.status === "stopped" || event.outcome.status === "limit" ? "stopped" : "done";
       const errDetail = event.outcome.error?.detail ?? (event.outcome.error !== undefined ? event.outcome.error.code : null);
-      const endedAgents: LiveAgentState[] = [];
-      for (const [k, st] of this.#agents) {
-        if (st.run === record.run) {
-          endedAgents.push(st);
-          this.#agents.delete(k);
-        }
-      }
-      this.#runRoot.delete(record.run);
-      this.#pendingStretch.delete(record.run);
+      const endedAgents = this.#dropTrace(identity);
       const endedWrite = this.#queue((db) => {
         db.run(
           "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = COALESCE(ended, ?), error = COALESCE(error, ?) WHERE user = ? AND run = ? AND ended IS NULL",
@@ -1971,13 +1991,13 @@ export class TurnLedgerStore {
     switch (event.kind) {
       case "agent_started": {
         if (agent === undefined) return;
-        const jobMeta = agent.job !== undefined ? this.#jobMeta.get(agent.job) : undefined;
-        const pending = this.#pendingStretch.get(record.run);
-        const parentKey = record.parent !== undefined ? this.#agentKey(record.parent.run, record.parent.agent) : null;
+        const jobMeta = agent.job !== undefined ? this.#jobMeta.get(scoped(agent.job)) : undefined;
+        const pending = this.#pendingStretch.get(identity);
+        const parentKey = record.parent !== undefined ? this.#agentKey(scoped(record.parent.run), record.parent.agent) : null;
         const parentLive = parentKey !== null ? this.#agents.get(parentKey) : undefined;
         let wokenBy: string | null = null;
         if (record.parent !== undefined) {
-          wokenBy = parentLive?.key ?? parentLive?.definition ?? this.#runRoot.get(record.parent.run) ?? record.parent.agent;
+          wokenBy = parentLive?.key ?? parentLive?.definition ?? this.#runRoot.get(scoped(record.parent.run)) ?? record.parent.agent;
         } else if (pending !== undefined) {
           wokenBy = pending.wokenBy;
         } else if (jobMeta?.wokenBy !== undefined && jobMeta.wokenBy !== null) {
@@ -1985,7 +2005,7 @@ export class TurnLedgerStore {
         } else if (event.operation === "lead") {
           wokenBy = "user";
         } else {
-          wokenBy = this.#runRoot.get(record.run) ?? null;
+          wokenBy = this.#runRoot.get(identity) ?? null;
         }
         const key = agent.key ?? pending?.key ?? null;
         const purpose = event.for ?? jobMeta?.purpose ?? null;
@@ -2012,8 +2032,8 @@ export class TurnLedgerStore {
           perceiveCalls: new Map(),
           error: null,
         };
-        this.#agents.set(this.#agentKey(record.run, agent.id), state);
-        if (!this.#runRoot.has(record.run)) this.#runRoot.set(record.run, key ?? event.definition);
+        this.#agents.set(this.#agentKey(identity, agent.id), state);
+        if (!this.#runRoot.has(identity)) this.#runRoot.set(identity, key ?? event.definition);
         if (owed) {
           const pieceLane = laneOfPiece({ definition: event.definition, key, operation: event.operation ?? null });
           if (pieceLane === "keeper" || pieceLane === "clerk" || pieceLane === "director") {
@@ -2056,7 +2076,7 @@ export class TurnLedgerStore {
 
       case "heard": {
         if (agent === undefined || event.taken !== "start") return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         const extraTurns = live?.owed ? this.#turnsMentioned(user, scope.chat, event.text, turn) : null;
         void this.#queue((db) => {
           const existing = db.query<{ woken_by: string | null; listed_turns: string | null }, [string, string, string]>("SELECT woken_by, listed_turns FROM turn_ledger_piece WHERE user = ? AND run = ? AND agent = ?").get(user, record.run, agent.id);
@@ -2139,7 +2159,7 @@ export class TurnLedgerStore {
           void classify.finally(() => this.#pending.delete(classify));
         }
         if (event.wait && event.callId !== undefined && agent !== undefined) {
-          const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+          const live = this.#agents.get(this.#agentKey(identity, agent.id));
           if (live !== undefined) {
             live.waits.set(`call:${event.callId}`, [event.to]);
             this.#syncWaits(user, live);
@@ -2150,7 +2170,7 @@ export class TurnLedgerStore {
 
       case "waiting": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         const key = `wait:${event.callId}`;
         if (event.ms === undefined) live.waits.set(key, [event.tool]);
@@ -2161,7 +2181,7 @@ export class TurnLedgerStore {
 
       case "approval_asked": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         live.waits.set(`approval:${event.callId}`, ["user"]);
         this.#syncWaits(user, live);
@@ -2170,7 +2190,7 @@ export class TurnLedgerStore {
 
       case "approval_answered": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         live.waits.delete(`approval:${event.callId}`);
         this.#syncWaits(user, live);
@@ -2179,7 +2199,7 @@ export class TurnLedgerStore {
 
       case "paused": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         live.waits.set("pause", ["paused"]);
         this.#syncWaits(user, live);
@@ -2188,7 +2208,7 @@ export class TurnLedgerStore {
 
       case "resumed": {
         if (agent === undefined || "run" in event) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         live.waits.delete("pause");
         this.#syncWaits(user, live);
@@ -2214,10 +2234,10 @@ export class TurnLedgerStore {
         if (event.tool === "workflow" && isRecord(event.args)) {
           const raw = typeof event.args.name === "string" ? event.args.name : typeof event.args.workflow === "string" ? event.args.workflow : null;
           const wf = raw?.trim() ?? "";
-          if (wf !== "") this.#workflowCalls.set(`${record.run}\0${event.callId}`, wf);
+          if (wf !== "") this.#workflowCalls.set(`${identity}\0${event.callId}`, wf);
         }
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         if (event.tool === "write_reply" && isRecord(event.args)) {
           const part = typeof event.args.part === "string" && event.args.part.trim() !== "" ? event.args.part.trim() : "whole";
@@ -2237,7 +2257,7 @@ export class TurnLedgerStore {
       }
 
       case "tool_ended": {
-        const wfKey = `${record.run}\0${event.callId}`;
+        const wfKey = `${identity}\0${event.callId}`;
         const chosenWf = this.#workflowCalls.get(wfKey);
         this.#workflowCalls.delete(wfKey);
         if (event.clean && chosenWf !== undefined) {
@@ -2251,7 +2271,7 @@ export class TurnLedgerStore {
           }, "recording workflow tool choice on ledger");
         }
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live !== undefined) {
           if (live.waits.delete(`call:${event.callId}`)) this.#syncWaits(user, live);
           const perc = live.perceiveCalls.get(event.callId);
@@ -2281,7 +2301,7 @@ export class TurnLedgerStore {
 
       case "call_ended": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (event.text.trim() !== "") {
           const trimmed = trimCompact(event.text, MAX_WRITER_WORDS_CHARS);
           if (live !== undefined) live.lastText = trimmed;
@@ -2302,13 +2322,13 @@ export class TurnLedgerStore {
 
       case "call_failed": {
         if (agent === undefined || event.retried) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live !== undefined) live.error = event.words;
         return;
       }
 
       case "reply_part": {
-        const callerKey = record.parent !== undefined ? this.#agentKey(record.parent.run, record.parent.agent) : null;
+        const callerKey = record.parent !== undefined ? this.#agentKey(scoped(record.parent.run), record.parent.agent) : null;
         const callerBeats = callerKey !== null ? this.#agents.get(callerKey)?.writeReplyCalls.get(event.callId)?.beats : undefined;
         const notedBeats = this.#partBeats.get(`${user}\0${turn}\0${event.part}`);
         const beats = callerBeats && callerBeats.length > 0 ? callerBeats : (notedBeats ?? []);
@@ -2345,14 +2365,14 @@ export class TurnLedgerStore {
 
       case "agent_ended": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         const state: LedgerPieceState = event.status === "failed" ? "failed" : event.status === "stopped" || event.status === "limit" ? "stopped" : "done";
         const err = state === "failed" ? (live?.error ?? "failed") : null;
         const endAt = record.at;
         const finalText = live?.lastText ?? null;
         const wasOwed = live?.owed === true;
         const isSave = live?.operation === "save";
-        this.#agents.delete(this.#agentKey(record.run, agent.id));
+        this.#agents.delete(this.#agentKey(identity, agent.id));
         const endedWrite = this.#queue((db) => {
           // Never let a `save-before-compaction` (`operation: "save"`) piece event clobber a stretch piece already recorded as `done`.
           db.run(
@@ -2439,10 +2459,10 @@ export class TurnLedgerStore {
   }
 
   /** Records job metadata (owed status, starter, brief) and handles job end. */
-  onJob(scope: { user: string; chat?: string; turn?: string }, job: JobView): void {
+  onJob(scope: { user: string; chat?: string; turn?: string }, job: JobView, identity = job.id): void {
     const wokenBy = job.startedBy === "user" ? "user" : (job.startedBy.key ?? job.startedBy.definition ?? job.startedBy.id);
     const owed = job.owed === true || job.for === "owed";
-    this.#jobMeta.set(job.id, { owed, purpose: job.for ?? null, wokenBy, brief: job.brief, turn: job.scope.turn, chat: job.scope.chat });
+    this.#jobMeta.set(identity, { owed, purpose: job.for ?? null, wokenBy, brief: job.brief, turn: job.scope.turn, chat: job.scope.chat });
     const turn = job.scope.turn ?? scope.turn;
     const chat = job.scope.chat ?? scope.chat;
     if (owed && turn !== undefined) {
@@ -2456,7 +2476,7 @@ export class TurnLedgerStore {
       void this.#queue((db) => {
         db.run("UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = COALESCE(ended, ?) WHERE user = ? AND job = ? AND ended IS NULL", [state, endedAt, scope.user, job.id]);
       }, "ending unfinished job piece on ledger");
-      this.#jobMeta.delete(job.id);
+      this.#jobMeta.delete(identity);
       return;
     }
     if ((owed || job.for === "take-in") && turn !== undefined && chat !== undefined) {
@@ -2468,11 +2488,11 @@ export class TurnLedgerStore {
           );
           for (const r of rows) await this.#closeOnCleanEnd(scope.user, chat, turn, r.run, r.agent, endedAt);
         } finally {
-          this.#jobMeta.delete(job.id);
+          this.#jobMeta.delete(identity);
         }
       });
     } else {
-      this.#jobMeta.delete(job.id);
+      this.#jobMeta.delete(identity);
     }
   }
 

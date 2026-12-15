@@ -174,22 +174,26 @@ test("mounted boards seek tied runs and jobs, keeping active and historic genera
     queries.mockRestore();
     const plans = [...sql].flatMap(stmt => m.db.query<{ detail: string }, null[]>("EXPLAIN QUERY PLAN " + stmt)
       .all(...Array.from(stmt.matchAll(/\?/g), () => null)).map(row => row.detail));
-    expect(m.reads.filter(t => t.operation === "run-heads")).toHaveLength(5);
+    expect(m.reads.filter(t => t.operation === "run-heads")).toHaveLength(7);
     expect(plans.some(p => p.includes("turn_run_turn"))).toBeTrue();
     expect(plans.some(p => p.includes("job_by_start"))).toBeTrue();
     expect(plans.some(p => /SCAN |TEMP B-TREE/.test(p))).toBeFalse();
-    expect(chat[0]?.runs[0]).toMatchObject({ source: "live", held: true, holds: ["lane", "turn"], asking: [{ preview: "a", size: 3 }] });
-    expect(chat[0]?.streamHeads[0]).toMatchObject({ attempt: 2, textAt: 9, thinkingAt: 3 });
+    // The producer names the second generation. Discovery must pass the
+    // first head without publishing its identity as current.
+    expect(chat[0]).toMatchObject({ runs: [], rows: [], gaps: [], more: true });
+    expect(chat[1]?.runs[0]).toMatchObject({ source: "live", held: true, holds: ["lane", "turn"], asking: [{ preview: "a", size: 3 }] });
+    expect(chat[1]?.streamHeads[0]).toMatchObject({ attempt: 2, textAt: 9, thinkingAt: 3 });
     expect(chat[0]?.waitingRev).toBe("w3");
     expect(chat.flatMap(p => p.rows.map(r => [r.run, r.generation, r.seq]))).toEqual(
       [[RUN, "second"], [RUN, "first"], [other, "first"], [JOB, "first"]].flatMap(([run, generation]) => [[run, generation, 1], [run, generation, 3]]));
     expect(chat.flatMap(p => p.gaps)).toHaveLength(4);
-    expect(chat[0]?.watermarks[0]).toMatchObject({ high: 3, through: 2, generation: "second" });
+    expect(chat[1]?.watermarks[0]).toMatchObject({ high: 3, through: 1, generation: "second" });
     expect(chat.flatMap(p => p.runs).find(r => r.source === "history")).toMatchObject({ usage: LEAD_1, sessions: [], previousRun: old });
     expect(jobs.flatMap(p => p.rows.map(r => r.run))).toEqual(["solo", "solo"]);
     expect(JSON.stringify([chat, jobs])).not.toContain("hidden");
     expect(m.state.details).toBe(0);
-    expect(m.state.calls).toBe(10);
+    // A generation discovery leaves one slot for the first trace scan.
+    expect(m.state.calls).toBe(13);
   } finally { await m.close(); }
 });
 
@@ -288,5 +292,94 @@ test("pre-index logs reopen one bounded slab at a time and report missing, chang
     expect(huge.gaps[0]?.reason).toBe("oversize");
     expect(huge.more).toBeFalse();
     expect(m.state.calls).toBe(0);
+  } finally { await m.close(); }
+});
+
+test("range coverage rejects inconsistent material, malformed holes and stale or revoked reads", async () => {
+  const m = await mounted();
+  try {
+    const query = { ...exact, agent: AUTHOR.id, call: 1, attempt: 2, field: "text", from: 1, to: 5 };
+    const get = () => callRoute(m.stream, { user: USER, params, query });
+    const original = m.sources.watches.streamRange!;
+    for (const fragment of [
+      { text: "", missing: [] }, { missing: [] }, { text: "word", missing: [{ from: 1, to: 5 }] },
+      { missing: [{ from: 0, to: 5 }] }, { missing: [{ from: 1, to: 6 }] },
+      { missing: [{ from: 1, to: 3 }, { from: 2, to: 5 }] },
+      { missing: [{ from: 1, to: 2 }, { from: 3, to: 5 }] },
+      { missing: [{ from: 1, to: 1 }, { from: 1, to: 5 }] },
+      { missing: [{ from: 1, to: 4.5 }] }, { text: "word", missing: [], total: 3 },
+      { text: "wo", missing: [], to: 3 }, { text: "w\uD800rd", missing: [] },
+    ]) {
+      m.sources.watches.streamRange = async (...args) => ({ ...await original(...args), ...fragment });
+      expect((await get()).unavailable).toBe("unreadable");
+    }
+    for (const bound of ["from", "to"]) {
+      m.sources.watches.streamRange = async (...args) => {
+        const result = await original(...args);
+        Reflect.deleteProperty(result.missing[0]!, bound);
+        return result;
+      };
+      expect((await get()).unavailable).toBe("unreadable");
+    }
+    m.sources.watches.streamRange = async (...args) => {
+      const result = await original(...args);
+      m.state.current = false;
+      return result;
+    };
+    await expect(get()).rejects.toMatchObject({ status: 409 });
+    m.state.current = true;
+    m.scanning(() => { m.state.current = false; });
+    await expect(callRoute(m.range, { user: USER, params, query: { ...exact, seq: 1, rev: ref.rev,
+      field: "text", from: 0, to: 3 } })).rejects.toMatchObject({ status: 409 });
+    expect(m.state.details).toBe(0);
+  } finally { await m.close(); }
+});
+
+test("a one-slot scan separates head discovery and refuses unbounded omissions and continuation", async () => {
+  const m = await mounted();
+  try {
+    m.limits.boardReadRows = 1;
+    const { generation, ...query } = exact;
+    const small = await callRoute(m.range, { user: USER, params, query: { ...exact, seq: 1, rev: ref.rev,
+      field: "text", from: 0, to: 3 } });
+    expect(small.unavailable).toBe("overloaded");
+    expect(m.state.details).toBe(0);
+    const first = await callRoute(m.run, { user: USER, params, query });
+    expect(m.state.calls).toBe(0);
+    expect(first.more).toBeTrue();
+    const second = await callRoute(m.run, { user: USER, params, query: { ...query, cursor: first.next! } });
+    expect(second.rows.map(row => row.seq)).toEqual([1]);
+    expect(m.state.calls).toBe(1);
+    const read = m.sources.watches.tracePage!;
+    m.sources.watches.tracePage = async (...args) => ({
+      ...await read(...args), gaps: Array.from({ length: 10 }, () => ({ from: 1, to: 2, reason: "unknown" as const })),
+    });
+    const overflow = await callRoute(m.run, { user: USER, params, query: exact });
+    expect(overflow.rows).toEqual([]);
+    expect(overflow.gaps.map(gap => gap.reason)).toEqual(["overloaded"]);
+    const stream = m.sources.watches.streamRange!;
+    m.sources.watches.streamRange = async (...args) => ({ ...await stream(...args), to: 2, missing: [{ from: 1, to: 2 }],
+      next: 2, cursor: "c".repeat(m.limits.boardReadBytes) });
+    const part = await callRoute(m.stream, { user: USER, params, query: { ...exact, agent: AUTHOR.id, call: 1, attempt: 2,
+      field: "text", from: 1, to: 4 } });
+    expect(part.unavailable).toBe("oversize");
+    expect(part.cursor).toBeUndefined();
+  } finally { await m.close(); }
+});
+
+test("active discovery reveals no labels when the selected generation loses trace access", async () => {
+  const m = await mounted();
+  try {
+    const read = m.sources.watches.tracePage!;
+    m.sources.watches.tracePage = async (...args) => ({ ...await read(...args), items: [], gaps: [],
+      more: false, next: undefined, unavailable: "forbidden" });
+    const get = (cursor?: string) => callRoute(m.chat, { user: USER, params: { chat: CHAT }, query: cursor ? { cursor } : {} });
+    const first = await get();
+    expect(first.more).toBeTrue();
+    const denied = await get(first.next);
+    expect(denied.gaps).toEqual([{ reason: "forbidden" }]);
+    expect(denied).toMatchObject({ runs: [], rows: [], streamHeads: [], watermarks: [] });
+    expect(JSON.stringify(denied)).not.toContain(RUN);
+    expect(JSON.stringify(denied)).not.toContain(SESSION);
   } finally { await m.close(); }
 });
