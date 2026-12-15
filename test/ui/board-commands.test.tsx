@@ -1,0 +1,434 @@
+// Live §5.6. Exercise both layouts in the kept page with invented work,
+// manual clocks and an in-memory road. No socket, account or model is used.
+import { expect, test } from "bun:test";
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import type { BoardRun } from "../../src/shared/board";
+import type { SteerReply } from "../../src/shared/steer";
+import { AppContext, type Route, type UiApp } from "../../src/ui/app";
+import { createClient, RpeError } from "../../src/ui/client";
+import { createStore } from "../../src/ui/store";
+import { createUiSettings } from "../../src/ui/ui-settings";
+import { CommandLine, QuickSteer } from "../../src/ui/board/line";
+import { Controls, CommandStatus } from "../../src/ui/board/controls";
+import { Waiting } from "../../src/ui/board/waiting";
+import { useSteering, type CommandSource, type Steering, type SteerCall } from "../../src/ui/board/steer";
+import { handTimers } from "./kept/bed";
+import { openPage, PageElement, PageEvent } from "./kept/dom";
+
+const focus = { run: "r1", generation: "g1", key: "alder", agent: "speaker", lane: "stage" };
+const press = { chat: "room", run: focus.run, generation: focus.generation, epoch: "e", rev: "v", turn: "turn", attempt: "first" };
+const agent = { id: focus.agent, key: focus.key, agentLane: focus.lane, definition: "author" };
+const head: BoardRun = {
+  run: focus.run, generation: focus.generation, scope: { user: "reader", session: "root", chat: "room", turn: "turn" },
+  path: { branch: "main", space: "room", epoch: "e", turn: "turn", attempt: "first" },
+  liveRev: "v", agents: [agent], holds: [], source: "live", state: "active", what: "turn",
+  asking: [{ id: "ask", call: "call", rev: "q", agent, at: 10, size: 4, preview: "Now?", attach: ["part"] }],
+};
+const stop = { lead: { run: "r1", turn: "turn" }, affected: ["alder", "helper"], survivors: ["worker"] };
+const source: CommandSource = {
+  heads: [head], chat: "room", access: "grant", waitingRev: "w", stale: false, refresh() {},
+  choices: [
+    { kind: "session", key: "alder", idle: false, held: false, press: { ...press, sessionIncarnation: "inc" }, stop },
+    { kind: "lane", lane: "stage", press, held: true, stop },
+    { kind: "turn", press, stop },
+    { kind: "window", name: "room/two", press },
+    { kind: "agent", agent: "speaker", press, retry: "now", change: true,
+      current: { connection: "port", model: "small" }, pending: { model: "large" }, applied: { effort: "high" } },
+  ],
+};
+type Request = Parameters<SteerCall>;
+function receipt(op: string, requested: SteerReply["receipt"]["requested"], state: SteerReply["receipt"]["state"], rev = "v"): SteerReply {
+  return { receipt: { op, requested, state, generation: "g1", observed: rev,
+    affected: ["speaker"], survivors: [], argsDigest: "digest", target: "r1" } };
+}
+async function mount(compact = false, initial = source, answer?: SteerCall) {
+  const page = openPage();
+  const timers = handTimers();
+  const calls: Request[] = [];
+  const reads: string[] = [];
+  const client = createClient({
+    canSwitch: false, timers, settings: createUiSettings(null), missing: createStore(null), close() {},
+    connect: async () => ({
+      state: { phase: "relay", why: "fixture" }, credential: { token: () => "", renew: async () => false },
+      road: {
+        kind: "relay", close() {}, onLive: () => () => {}, follow: async () => {}, unfollow: async () => {},
+        async request(_, path) {
+          reads.push(path);
+          const data = path.endsWith("/connections") ? { connections: [{ id: "port", name: "Port", model: "small" }] }
+            : { connection: "port", models: [{ id: "small", name: "Small", efforts: ["high"], maxReply: 410, maxReplySource: "override" }] };
+          return { status: 200, text: JSON.stringify(data) };
+        },
+      },
+    }),
+  });
+  let exits = 0;
+  const onExit = () => { exits++; };
+  const app: UiApp = { shell: "web", timers, client, route: createStore<Route>({ page: "live" }), go() {},
+    keptHost() { throw Error(); }, kept() { throw Error(); } };
+  let steer!: Steering;
+  const call: SteerCall = (...request) => {
+    calls.push(request);
+    if (answer) return answer(...request);
+    return Promise.reject(new Error("Connection lost"));
+  };
+  function Live({ view }: { view: CommandSource }) {
+    steer = useSteering(view, call);
+    const props = { steer, focus: view.chat === null ? { run: focus.run, generation: focus.generation } : focus, onExit };
+    return <>
+      {compact ? <QuickSteer {...props} onWaiting={() => steer.shortcut("a", focus)} /> : <>
+        <CommandLine {...props} />
+        <Controls {...props} kind="session" />
+      </>}
+      <Waiting steer={steer} compact={compact} onExit={onExit} />
+      <CommandStatus steer={steer} />
+    </>;
+  }
+  const root = document.createElement("div");
+  if (!(root instanceof PageElement)) throw Error("Missing page");
+  page.document.body.append(root);
+  const draw = (view: CommandSource) => act(() => {
+    render(<AppContext.Provider value={app}><Live view={view} /></AppContext.Provider>, root);
+  });
+  await draw(initial);
+  function element(selector: string) {
+    const el = root.querySelector(selector);
+    if (!(el instanceof PageElement)) throw new Error("Missing " + selector);
+    return el;
+  }
+  function button(label: string) {
+    for (const el of Array.from(root.querySelectorAll("button"))) {
+      if (el instanceof PageElement && (el.getAttribute("aria-label") === label || el.textContent === label)) return el;
+    }
+    throw Error("Missing button " + label);
+  }
+  const type = (value: string, selector = "textarea") => act(() => {
+    const el = element(selector);
+    el.value = value;
+    el.dispatchEvent(new PageEvent("input"));
+  });
+  const key = (key: string, props = {}) => act(async () => {
+    element("textarea").dispatchEvent(Object.assign(new PageEvent("keydown", { key }), props));
+  });
+  return { calls, reads, draw, page, timers, button, element, type, key, root, exits: () => exits, get steer() { return steer; },
+    async close() {
+      await act(() => { render(null, root); });
+      client.close();
+      page.close();
+      expect(timers.waiting()).toBe(0);
+    } };
+}
+
+test("desktop shortcuts, a direct phone press and slash commands bind the same session and reject double presses", async () => {
+  for (const mode of ["keys", "direct", "line"]) {
+    const ui = await mount(mode === "direct");
+    try {
+      if (mode === "line") {
+        await ui.type("/pause @alder");
+        await ui.key("Enter", { isComposing: true });
+        await ui.key("Enter", { shiftKey: true });
+        expect(ui.calls).toHaveLength(0);
+        await ui.key("Enter");
+      } else await act(() => {
+        if (mode === "direct") ui.button("Pause @alder").click();
+        else ui.steer.shortcut("p", focus);
+        ui.steer.shortcut("p", focus);
+      });
+      expect(ui.calls).toHaveLength(1);
+      expect(ui.calls[0]).toMatchObject(["POST /api/v1/chats/:chat/sessions/:session/pause", { chat: "room", session: "alder" },
+        { singleAttempt: true, body: { press: { ...press, sessionIncarnation: "inc" } } }]);
+    } finally { await ui.close(); }
+  }
+});
+
+test("lead confirmation names the whole turn, survives no replacement and returns focus", async () => {
+  const ui = await mount();
+  try {
+    const stopButton = ui.button("Stop @alder");
+    stopButton.focus();
+    await act(() => stopButton.click());
+    expect(ui.root.textContent).toContain("entire turn turn");
+    expect(ui.root.textContent).toContain("worker");
+    await act(() => ui.button("Cancel").click());
+    expect(ui.page.document.activeElement).toBe(stopButton);
+    await act(() => { ui.steer.shortcut("s", focus); });
+    const old = ui.button("Confirm Stop (y)");
+    await ui.draw({ ...source, heads: [{ ...head, generation: "replacement" }] });
+    await act(() => old.click());
+    expect(ui.calls).toHaveLength(0);
+    await ui.draw(source);
+    await act(() => { ui.steer.shortcut("S", focus); });
+    await act(() => { ui.element('[role="dialog"]').dispatchEvent(new PageEvent("keydown", { key: "y" })); });
+    expect(ui.calls[0]).toMatchObject(["POST /api/v1/chats/:chat/lanes/:lane/stop", { chat: "room", lane: "stage" },
+      { body: { press: { ...press, confirmTurn: "turn" } } }]);
+  } finally { await ui.close(); }
+});
+
+test("pending to effective checks one scoped receipt, an uncertain response never retries a mutation", async () => {
+  const ui = await mount(false, source, async (...req) => {
+    if (req[0] === "GET /api/v1/live/receipts/:op") return receipt(req[1].op, "runOn", "effective");
+    return receipt(req[2].body.press.op, "runOn", "pending");
+  });
+  try {
+    await ui.type("/model @alder port large high");
+    await ui.key("Enter");
+    expect(ui.calls[0][2]).toMatchObject({ body: { connection: "port", model: "large", effort: "high", press } });
+    expect(ui.steer.entries.size).toBe(1);
+    await ui.draw({ ...source, stale: true });
+    await ui.draw(source);
+    await act(async () => {});
+    expect(ui.calls).toHaveLength(2);
+    expect(ui.calls[1][0]).toBe("GET /api/v1/live/receipts/:op");
+    expect(ui.steer.lastResult?.result.receipt.state).toBe("effective");
+    expect(ui.element("textarea").value).toBe("");
+    await ui.type("/retry @alder");
+    await ui.key("Enter");
+    expect(ui.root.textContent).toContain("Uncertain");
+    expect(ui.calls).toHaveLength(3);
+  } finally { await ui.close(); }
+});
+
+test("an empty Go on answers only the observed player call and numbered text cannot change addressee", async () => {
+  const opened: string[] = [];
+  const ui = await mount(false, { ...source, attachment: (_, ref) => opened.push(ref) });
+  try {
+    await act(() => ui.button("part").click());
+    expect(opened).toEqual(["part"]);
+    await ui.type("/answer 1 Later");
+    await ui.draw({ ...source, heads: [{ ...head, asking: head.asking?.map(q => ({ ...q, id: "other" })) }] });
+    await ui.key("Enter");
+    expect(ui.calls).toHaveLength(0);
+    await ui.draw(source);
+    await act(() => ui.button("Go on").click());
+    expect(ui.calls[0][2]).toMatchObject({ body: { question: "ask", call: "call", text: "", press: { ...press, rev: "q" } } });
+  } finally { await ui.close(); }
+});
+
+test("address completion, manual timing, encoded windows and safe recall", async () => {
+  const ui = await mount(false, source, async (...req) => {
+    if ("body" in req[2]) return { ...receipt(req[2].body.press.op, "tell", "effective"), became: "window" };
+  });
+  try {
+    await ui.type("#room");
+    Object.assign(ui.element("textarea"), { selectionStart: 5 });
+    await ui.key("Tab");
+    expect(ui.element("textarea").value).toBe("#room%2Ftwo ");
+    await ui.type("#room%2Ftwo Hello");
+    await ui.key("Enter");
+    expect(ui.calls[0][2]).toMatchObject({ body: { press, text: "Hello", to: "#room%2Ftwo", urgent: true, wake: false } });
+    await ui.key("ArrowUp");
+    expect(ui.element("textarea").value).toBe("#room%2Ftwo Hello");
+    await ui.type("@player Nope");
+    await ui.key("Enter");
+    expect(ui.calls).toHaveLength(1);
+  } finally { await ui.close(); }
+});
+
+test("the model editor uses actual connection limits and cancels on close", async () => {
+  const ui = await mount(true);
+  try {
+    expect(ui.reads).toHaveLength(0);
+    await act(async () => { ui.steer.shortcut("m", focus); });
+    await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+    await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+    expect(ui.reads).toHaveLength(2);
+    expect(ui.root.textContent).toContain("410 tokens · override");
+    expect(ui.root.textContent).toContain("Supported by model");
+    await ui.type("custom", 'input[aria-label="Model"]');
+    await act(() => ui.button("Apply from next request").click());
+    expect(ui.calls[0][2]).toMatchObject({ body: { press, model: "custom" } });
+  } finally { await ui.close(); }
+});
+
+test("access loss, timeout, no reissue on reconnect and navigation abort", async () => {
+  const ui = await mount(false, source, async (...req) => {
+    if (req[0] === "GET /api/v1/live/receipts/:op") throw new RpeError(403, "forbidden");
+    return new Promise(() => {});
+  });
+  try {
+    await act(() => { ui.steer.shortcut("p", focus); ui.timers.advance(ui.steer.timeout); });
+    expect(ui.calls[0][2].signal.aborted).toBe(true);
+    expect(ui.root.textContent).toContain("Timed out");
+    await act(async () => { ui.steer.reconnect(); });
+    expect(ui.steer.stale).toBe(true);
+    expect(ui.calls).toHaveLength(2);
+  } finally { await ui.close(); }
+});
+
+test("chatless job words, spending and helper permissions have disjoint targets", async () => {
+  const job = { chat: null, run: "r1", generation: "g1", epoch: "e", rev: "job-rev", attempt: "first" };
+  const view: CommandSource = {
+    ...source, chat: null, heads: [{ ...head, scope: { user: "reader", session: "job-space" },
+      path: { ...head.path, turn: undefined }, what: "job", asking: [] }],
+    choices: [{ kind: "job", job: "job-1", press: job, stop: { ...stop, lead: null } }],
+    waiting: { rev: "w", items: [
+      { kind: "threshold", press: job, at: 1, id: "budget", job: "job-1", questionRev: "again",
+        spent: 12, threshold: 10, text: "Continue?" },
+      { kind: "approval", press: { ...job, rev: "a" }, at: 2, id: "permission", job: "job-1",
+        tool: "read", args: "piece", lane: "stage", call: "call", agent: "helper", text: "Allow?" },
+    ] },
+  };
+  const ui = await mount(false, view, async (...req) => {
+    if (req[0] === "POST /api/v1/jobs/:job/answer") return receipt(req[2].body.press.op, "answerJob", "effective", "job-rev");
+  });
+  try {
+    await ui.type("/go");
+    await ui.key("Enter");
+    expect(ui.calls).toHaveLength(0);
+    await ui.type("18", "input");
+    await act(async () => { ui.button("Continue").click(); });
+    expect(ui.calls[0]).toMatchObject(["POST /api/v1/jobs/:job/answer", { job: "job-1" },
+      { body: { go: "on", question: "budget", questionRev: "again", askAt: 18, press: job } }]);
+    expect(ui.calls[0][2]).not.toHaveProperty("body.press.turn");
+    await ui.type("Later", "section textarea");
+    await act(() => ui.button("Refuse").click());
+    expect(ui.calls[1]).toMatchObject(["POST /api/v1/jobs/:job/questions/:question/answer", { job: "job-1", question: "permission" },
+      { body: { go: false, reason: "Later" } }]);
+    await ui.type("Ready");
+    await ui.key("Enter");
+    expect(ui.calls[2]).toMatchObject(["POST /api/v1/jobs/:job/word", { job: "job-1" }, { body: { text: "Ready", press: job } }]);
+  } finally { await ui.close(); }
+});
+
+test("explicit run, expired and absent controls, keyboard effort and unmount", async () => {
+  const ui = await mount(false, { ...source, choices: source.choices?.map(t => t.kind === "session" ? { ...t, expires: 5 } : t) },
+    () => new Promise(() => {}));
+  try {
+    ui.timers.advance(6);
+    await act(() => { ui.steer.shortcut("p", focus); });
+    await ui.type("/pause @missing");
+    await ui.key("Enter");
+    expect(ui.calls).toHaveLength(0);
+    await ui.type("/pause");
+    await ui.key("Enter");
+    expect(ui.calls[0]).toMatchObject(["POST /api/v1/runs/:run/pause", { run: "r1" }, { body: { press } }]);
+    await ui.type("/effort @alder high");
+    await ui.key("Enter");
+    expect(ui.calls[1][2]).toMatchObject({ body: { press, effort: "high" } });
+  } finally { await ui.close(); }
+  expect(ui.calls.every(c => c[2].signal.aborted)).toBe(true);
+});
+
+test("explicit idle delivery requires a matching incarnation and wake never moves to another target", async () => {
+  const idle = { chat: "room", generation: "g1", epoch: "e", rev: "v", sessionIncarnation: "idle" };
+  const ui = await mount(true, { ...source, choices: [...source.choices ?? [],
+    { kind: "session", key: "birch", press: idle, idle: true }] });
+  try {
+    await ui.type("@birch Next");
+    await act(() => {
+      const timing = ui.element('[aria-label="Timing"]');
+      timing.value = "after";
+      timing.dispatchEvent(new PageEvent("change"));
+      const wake = ui.element("input");
+      wake.checked = true;
+      wake.dispatchEvent(new PageEvent("change"));
+    });
+    await ui.key("Enter");
+    expect(ui.calls[0][2]).toMatchObject({ body: { to: "@birch", urgent: false, wake: true, press: idle } });
+    expect(ui.calls[0][2]).not.toHaveProperty("body.press.run");
+    expect(ui.calls[0][2]).not.toHaveProperty("body.press.turn");
+    expect(ui.calls[0][2]).not.toHaveProperty("body.press.attempt");
+    await ui.type("@alder Next");
+    await ui.key("Enter");
+    expect(ui.calls[1][2]).toMatchObject({ body: { to: "@alder", urgent: false, wake: false } });
+  } finally { await ui.close(); }
+});
+
+test("a numbered decision stays frozen before typing words and while its receipt is missing", async () => {
+  const ui = await mount(false, source, async (...req) => {
+    if (req[0] === "GET /api/v1/live/receipts/:op") return receipt(req[1].op, "answer", "effective", "q");
+    return receipt(req[2].body.press.op, "answer", "pending", "q");
+  });
+  try {
+    await ui.type("/answer 1");
+    const replacement = { ...source, heads: [{ ...head, asking: head.asking?.map(q => ({ ...q, call: "new" })) }] };
+    await ui.draw(replacement);
+    await ui.type("/answer 1 Later");
+    await ui.key("Enter");
+    expect(ui.calls).toHaveLength(0);
+    await ui.draw(source);
+    await act(async () => { ui.button("Go on").click(); });
+    await ui.draw(replacement);
+    expect(ui.root.textContent).toContain("Checking receipt");
+    await act(async () => { ui.button("Check receipt").click(); });
+    expect(ui.root.textContent).toContain("new");
+    expect(ui.calls).toHaveLength(2);
+  } finally { await ui.close(); }
+});
+
+test("an effective approval cannot be answered twice before refresh", async () => {
+  const ui = await mount(true, { ...source, waiting: { rev: "w", items: [
+    { kind: "approval", id: "grant", agent: "speaker", call: "a", tool: "read", lane: "stage", args: "part", at: 1, text: "Allow?", press },
+  ] } }, async (...req) => {
+    if ("body" in req[2]) return { ...receipt(req[2].body.press.op, "approval", "effective"), answered: true };
+  });
+  try {
+    const allow = ui.button("Allow");
+    await act(async () => { allow.click(); });
+    await act(() => allow.click());
+    expect(ui.calls).toHaveLength(1);
+    expect(ui.calls[0]).toMatchObject(["POST /api/v1/chats/:chat/approvals/:approval/answer", { chat: "room", approval: "grant" },
+      { body: { go: true, press } }]);
+    expect(ui.exits()).toBe(1);
+  } finally { await ui.close(); }
+});
+
+test("a job tied to a turn still cancels only the job, and a missing lead impact cannot stop a turn", async () => {
+  const ui = await mount(false, { ...source, heads: [{ ...head, what: "job" }], choices: [
+    { kind: "job", job: "job-1", press, stop: { ...stop, lead: null } },
+    { kind: "session", idle: false, key: "alder", lead: true, press: { ...press, sessionIncarnation: "one" },
+      stop: { ...stop, lead: null } },
+  ] });
+  try {
+    await act(() => { ui.steer.shortcut("s", focus); });
+    expect(ui.steer.panel).toBeUndefined();
+    await ui.type("/stop");
+    await ui.key("Enter");
+    expect(ui.calls).toHaveLength(0);
+    await act(() => ui.button("Confirm Stop (y)").click());
+    expect(ui.calls[0]).toMatchObject(["POST /api/v1/runs/:run/stop", { run: "r1" },
+      { body: { press, kind: "job", job: "job-1" } }]);
+    expect(ui.calls[0][2]).not.toHaveProperty("body.press.confirmTurn");
+  } finally { await ui.close(); }
+});
+
+test("talk and stretch Stop repeat their own observed session instead of using a turn control", async () => {
+  for (const what of ["talk", "stretch"] as const) {
+    const target = { ...press, turn: undefined, ...(what === "stretch" && { sessionIncarnation: "stretch-one" }) };
+    const view: CommandSource = { ...source,
+      heads: [{ ...head, what, scope: { ...head.scope, turn: undefined }, path: { ...head.path, turn: undefined },
+        sessions: [{ key: "alder", stretch: "one", agent: "speaker", state: "working", since: 1 }], asking: [] }],
+      choices: [what === "talk" ? { kind: what, press: target, stop: { ...stop, lead: null } }
+        : { kind: what, key: "alder", press: target, stop: { ...stop, lead: null } }],
+    };
+    const ui = await mount(false, view);
+    try {
+      await ui.type("/stop");
+      await ui.key("Enter");
+      await act(() => ui.button("Confirm Stop (y)").click());
+      expect(ui.calls[0]).toMatchObject(["POST /api/v1/runs/:run/stop", { run: "r1" },
+        { body: { kind: what, ...(what === "talk" ? { session: "root" } : { key: "alder" }) } }]);
+      expect(ui.calls[0][2]).not.toHaveProperty("body.press.confirmTurn");
+    } finally { await ui.close(); }
+  }
+});
+
+test("agent-only completion, lane resume and missing active proof", async () => {
+  const ui = await mount(false, { ...source, choices: source.choices?.filter(t => t.kind !== "session") });
+  try {
+    await ui.type("/retry @al");
+    Object.assign(ui.element("textarea"), { selectionStart: 10 });
+    await ui.key("Tab");
+    await ui.key("Enter");
+    expect(ui.calls[0]).toMatchObject(["POST /api/v1/runs/:run/agents/:agent/retry", { run: "r1", agent: "speaker" },
+      { body: { press } }]);
+    await act(() => { ui.steer.shortcut("P", focus); });
+    expect(ui.calls[1][0]).toBe("POST /api/v1/chats/:chat/lanes/:lane/resume");
+    const inactive = { ...head, active: false };
+    await ui.draw({ ...source, heads: [inactive] });
+    await ui.type("/pause");
+    await ui.key("Enter");
+    expect(ui.calls).toHaveLength(2);
+    expect(ui.steer.menu.decisions).toHaveLength(0);
+  } finally { await ui.close(); }
+});
