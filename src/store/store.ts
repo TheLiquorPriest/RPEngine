@@ -4350,21 +4350,12 @@ export class UserStore {
     const head = this.headState(chat);
     const missed = new Set(head.notApplied.map((m) => m.change));
     if (unit.some((c) => missed.has(c.id))) return problem("not_on_path");
-    let plan: UndoPlan;
-    if (first.chat === null) {
-      const turn = this.turnOrThrow(first.turn);
-      if (turn.chat !== chat || turn.status === "open" || turn.status === "joined") return problem("not_on_path");
-      plan = this.undoPlan(first, turn, this.changes(turn.id)).plan;
-    } else {
-      if (chat !== first.chat) return problem("not_on_path");
-      const later: OwnerChange[] = [];
-      const before = this.ownerBefore(chat, first.id, { unit, later });
-      if (!before) return problem("not_on_path");
-      const was = inReality(before, first.reality);
-      const now = inReality(head.state, first.reality);
-      if (!was || !now) return problem("unknown_reality");
-      plan = reversal(unit, was, now, this.store.env, later);
-    }
+    const placement = this.undoPlacement(chat, unit, missed);
+    if (!placement) return problem("not_on_path");
+    const was = inReality(placement.before, first.reality);
+    const now = inReality(head.state, first.reality);
+    if (!was || !now) return problem("unknown_reality");
+    const plan = reversal(unit, was, now, this.store.env, placement.later);
     if (plan.left.length) return refuse(plan.left);
     if (!plan.inputs.length) return problem("not_reversible");
     const given: ChangeInput[] = plan.inputs.map((i) => ({ ...i, by: "player", source: "player", reality: first.reality,
@@ -4372,6 +4363,67 @@ export class UserStore {
     const { inputs, outcomes, slices } = this.checkOwner(chat, given, null);
     if (slices.size || outcomes.length !== inputs.length || outcomes.some((o) => !o.applied)) return problem("not_reversible");
     return { kind: "undo", plan: { chat, stamp, inputs, outcomes, left: [] } };
+  }
+
+  /** Worker only. Walk the displayed placements in fold order. An unverified
+   * prefix, including a selected turn rebased onto a different swipe, is unsafe. */
+  private undoPlacement(chat: string, unit: ChangeRow[], missed: ReadonlySet<number>) {
+    const first = unit[0]!;
+    const row = this.chatOrThrow(chat);
+    const path = row.head === null ? [] : this.chainRows(row.head);
+    const owners = this.placeOwner(path, false, chat);
+    const jobs = this.jobsAlong(path).placed;
+    const source = first.chat === null ? this.turnOrThrow(first.turn) : null;
+    if (source && (source.chat !== chat || source.status === "open" || source.status === "joined" ||
+        !pathOf(row.path).some((e) => e.turn === source.id && e.own && e.node === source.node))) return null;
+    if (!source && first.chat !== chat) return null;
+
+    let before: StoreState | undefined;
+    const later: StoredChange[] = [];
+    const after = (list: readonly StoredChange[], start = 0) => {
+      for (let i = start; i < list.length; i++) {
+        const change = list[i]!;
+        if (!change.applied || missed.has(change.id)) continue;
+        // Area records are shared. World data, notes, facts and keys are private.
+        if ((change.reality ?? FIRST_REALITY) === first.reality || this.store.env.areas?.of(change.op)) later.push(change);
+      }
+    };
+    for (let i = 0; i <= path.length; i++) {
+      const step = path[i];
+      const placed = step ? owners.before.get(step.key) ?? [] : owners.after;
+      const work = step ? jobs.get(step.key) ?? [] : [];
+      if (before) {
+        after(work);
+        after(placed);
+        if (step) after(this.changesOf([step.turn]).get(step.turn) ?? []);
+        continue;
+      }
+      if (source && step?.key !== source.node) continue;
+      const list = source ? this.changesOf([source.id]).get(source.id) ?? [] : placed;
+      const at = list.findIndex((c) => c.id === first.id);
+      if (at < 0) continue;
+      if (unit.some((c, j) => list[at + j]?.id !== c.id)) return null;
+      const prev = path[i - 1];
+      const base = prev ? this.foldNode(prev.key) : null;
+      before = draft((base?.folded ?? this.initial(row.revision)).state);
+      const env = this.store.envOf(this.id);
+      if (step) {
+        const changes = this.changesOf([step.turn]).get(step.turn) ?? [];
+        const prefix = source ? changes.slice(0, at) : [];
+        if (prefix.some((c) => missed.has(c.id))) return null;
+        const folded = foldSteps(env, { state: before, upto: base?.upto ?? 0 }, [{
+          node: step.key, turn: step.turn, n: step.depth + 1, own: true,
+          changes: prefix, jobs: work, owner: source ? placed : placed.slice(0, at),
+        }]);
+        if (folded.notApplied.length) return null;
+        after(list, at + unit.length);
+        if (!source) after(changes);
+      } else {
+        if (applyOwner(env, before, placed.slice(0, at), (prev?.depth ?? -1) + 2).length) return null;
+        after(list, at + unit.length);
+      }
+    }
+    return before ? { before, later } : null;
   }
 
   /** @internal Called only by the writer after rechecking authority and exact membership. */
@@ -4419,7 +4471,7 @@ export class UserStore {
       return before === null ? offPath : { plan: reverse(before, this.headState(chat).state, own.filter((x) => x.id > last && !unit.includes(x))), chat };
     }
     const chat = this.chatOrThrow(turn.chat);
-    if (!pathOf(chat.path).some((e) => e.turn === turn.id)) return offPath;
+    if (!pathOf(chat.path).some((e) => e.turn === turn.id && e.own && e.node === turn.node)) return offPath;
     // The state just before the unit: the turn's start, and what the turn recorded before it.
     const before = draft(this.startOf(turn.id).state);
     const earlier = own.filter((x) => x.applied && x.job === null && x.ord < first.ord);
@@ -4427,32 +4479,15 @@ export class UserStore {
     // Marks name a turn, so they cannot distinguish a later write in this same
     // turn, including one that wrote the same value. Check nonmembers explicitly.
     const members = new Set(unit.map((x) => x.id));
-    const later = own.filter((x) => x.ord > first.ord && x.job === null && x.reality === first.reality && !members.has(x.id));
+    const later = own.filter((x) => x.ord > first.ord && x.job === null && (x.reality === first.reality || this.store.env.areas?.of(x.op)) && !members.has(x.id));
     return { plan: reverse(before, this.headState(chat.id).state, later), chat: chat.id };
   }
 
   /** The state just before his own change `first` where it stands on its chat's path (before a turn, or after the path's end); null: on none. */
-  private ownerBefore(chat: string, first: number, check?: { unit: ChangeRow[]; later: OwnerChange[] }): StoreState | null {
+  private ownerBefore(chat: string, first: number): StoreState | null {
     const row = this.chatOrThrow(chat);
     const run = row.head === null ? [] : this.chainRows(row.head);
     const { before, after } = this.placeOwner(run, false, chat);
-    if (check) {
-      // Inspect the very placement that supplies the fold. An edit split by a turn,
-      // a branch boundary or an unrelated write cannot be reversed as one operation.
-      let found = false;
-      for (const list of [...run.map((step) => before.get(step.key) ?? []), after]) {
-        if (found) {
-          for (const c of list) check.later.push(c);
-          continue;
-        }
-        const start = list.findIndex((c) => c.id === first);
-        if (start < 0) continue;
-        if (check.unit.some((c, i) => list[start + i]?.id !== c.id)) return null;
-        found = true;
-        for (let i = start + check.unit.length; i < list.length; i++) check.later.push(list[i]!);
-      }
-      if (!found) return null;
-    }
     const env = this.store.envOf(this.id);
     for (const [i, s] of run.entries()) {
       const list = before.get(s.key) ?? [];

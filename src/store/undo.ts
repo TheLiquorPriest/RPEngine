@@ -418,6 +418,14 @@ type Parts = readonly { ref: string; part: string }[];
 function partsOf(c: Pick<ChangeRow, "op" | "value">, env: Pick<FoldEnv, "registry" | "areas">): Parts {
   const found = env.areas?.of(c.op) ?? null;
   if (found !== null) return found.def.touches?.(c.value) ?? [];
+  if (c.op === STORE_OPS.note && isRecord(c.value) && typeof c.value.at === "string") return [{ ref: "store.note", part: c.value.at }];
+  if (c.op === STORE_OPS.marker) {
+    const body = validMarkerBody(c.value);
+    if (!body) return [];
+    const part = body.kind === "time" ? [body.kind, body.control, body.scope]
+      : body.kind === "resolve" ? [body.kind, body.domain, body.scope] : [body.kind];
+    return [{ ref: "store.marker", part: JSON.stringify(part) }];
+  }
   if (c.op === STORE_OPS.value) return isRecord(c.value) && typeof c.value.key === "string" ? [{ ref: "world", part: c.value.key }] : [];
   const ev = eventOf(c.op, c.value);
   return (ev ? (env.registry.get(ev.type)?.touches?.(ev) ?? []) : []).flatMap((t) => ("field" in t ? [{ ref: `entity:${t.entity}`, part: t.field }] : "rel" in t ? [{ ref: `entity:${t.entity}`, part: t.rel }] : []));

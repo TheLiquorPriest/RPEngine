@@ -556,3 +556,48 @@ test("storage review journal follows each posting inside a deliberate tap", asyn
   const journal = done.changes.map(({ id }) => s.change(id)!).filter((c) => c.op === "economy.txn");
   expect(journal.map((c) => c.value)).toMatchObject([{ data: { lines: [{ amount: 20 }] } }, { data: { lines: [{ amount: 10 }] } }]);
 });
+
+test("storage review never restores a hidden swipe", async () => {
+  const { b, talks, s, scope } = await reviewBed();
+  const id = await b.app.writes.run((db) => {
+    play(s, CHAT, "m1", "First", 1, [field("A")]);
+    const end = play(s, CHAT, "m2", "Second", 2, [field("C")]);
+    const id = s.changes(end.id)[0]!.id;
+    talks.keepChanges(db, scope, "write", "call", "one", [id]);
+    play(s, CHAT, "m1", "Other", 3, [field("B")], { target: "m1" });
+    s.sync(CHAT, shown(["m1", "Other", 3], ["m2", "Second", 2]));
+    return id;
+  });
+  expect(s.headState(CHAT).state.values?.dock).toBe("C");
+  const undo = await talks.undoThread(scope, id);
+  expect(undo.changes).toHaveLength(0);
+  expect(s.headState(CHAT).state.values?.dock).toBe("C");
+});
+
+for (const placement of ["same", "later", "owner", "marker"]) test("storage review later equal writes " + placement, async () => {
+  const { b, talks, s, scope } = await reviewBed();
+  const note = (text: string): ChangeInput => ({ lane: "story", op: STORE_OPS.note, value: { at: "world", text } });
+  const marker = (to: boolean): ChangeInput => ({ lane: "engine", op: STORE_OPS.marker, value: { kind: "time", control: "pause", scope: { all: true }, to } });
+  const first = placement === "marker" ? marker(true) : note("B");
+  const later = placement === "marker" ? [marker(false), marker(true)] : [note("C"), note("B")];
+  const id = await b.app.writes.run((db) => {
+    const original = play(s, CHAT, "m1", "First", 1, [first, ...(placement === "same" ? later : [])]);
+    const id = s.changes(original.id)[0]!.id;
+    talks.keepChanges(db, scope, "write", "call", "one", [id]);
+    if (placement === "owner") s.addOwnerChanges(CHAT, later);
+    else if (placement !== "same") play(s, CHAT, "m2", "Next", 2, later);
+    return id;
+  });
+  expect(await talks.undoThread(scope, id)).toMatchObject({ changes: [], left: [{ code: "changed_since" }] });
+});
+
+test("storage review private writes in another reality do not conflict", async () => {
+  const { b, talks, s, scope, write } = await reviewBed();
+  await b.app.writes.run(() => {
+    const root = play(s, CHAT, "m1", "First", 1, []);
+    play(s, CHAT, "m2", "Fork", 2, [{ lane: "engine", op: STORE_OPS.realityOpen, value: { name: "Other", from: { reality: FIRST_REALITY, turn: root.id } } }]);
+  });
+  const ids = await write([field("A")]);
+  await write([{ ...field("B"), reality: "r2" }], "two");
+  expect((await talks.undoThread(scope, ids[0]!)).changes).toHaveLength(1);
+});
