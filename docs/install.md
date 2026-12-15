@@ -109,12 +109,12 @@ For a finite memory cap the unit also sets `MemoryHigh` to 80% of the cap, round
 This optional monitor runs as a separate Linux user service with its own finite memory cap (`service.monitorMemory`, initially 512M). It needs a running managed RPE installed from the local extension, the same Bun executable, a saved sign-in, and an enabled extension with its permissions granted. Use the same origin as the browser, with HTTPS or loopback HTTP. A foreground process, a container without a user manager, launchd and Task Scheduler use the instructions below.
 
 1. Run `rpe status` as the service account. Check the data folder, update source, Lumiverse origin, account ID and service name. For `rpe-<name>.service`, use just `<name>`.
-2. On the server, run `rpe allow recovery --name <name> --user <account-id>`. Give the exact ID from status. Add `--data <folder>` to each command for a separate data folder. Only this explicit command enrolls an account. A build without the recovery transport refuses enrollment.
+2. On the server, run `rpe allow --recovery --name <name> --user <account-id>`. Give the exact ID from status. Add `--data <folder>` to each command for a separate data folder. Only this explicit command enrolls an account. A build without the recovery transport refuses enrollment.
 3. Reload the extension in Lumiverse so it reads its new public key. Check the runtime status there. Repeat separately for another installation and its own account.
 
 Confirm a start only for a stopped service. A graceful restart requires verified idle work and both health checks. Wait if work is busy or unknown. Only sustained loss of both checks after startup can offer a separate interruption. Interrupted work may be lost. A recovered service still needs its connection and any interrupted work checked separately. If a reply was lost, reopen the operation to check its result. An unknown result blocks further actions. Inspect the service locally before re-enrolling.
 
-Run `rpe deny recovery` on the server to revoke, then reload the extension. `rpe down` also revokes recovery. If cleanup fails, finish any ongoing operation, check the managed files and run deny again. After a change of installation, build, executable, account, unit or key, deny the old binding, verify the new installation locally and repeat setup. An extension update can replace the public key list. See [Recovery permissions](security.md#recovery-permissions).
+Run `rpe deny --recovery` on the server to revoke, then reload the extension. `rpe down` also revokes recovery. If cleanup fails, finish any ongoing operation, check the managed files and run deny again. After a change of installation, build, executable, account, unit or key, deny the old binding, verify the new installation locally and repeat setup. An extension update can replace the public key list. See [Recovery permissions](security.md#recovery-permissions).
 
 ### Keep it running on macOS, Windows and in a container
 

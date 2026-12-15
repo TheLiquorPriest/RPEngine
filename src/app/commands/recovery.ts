@@ -20,7 +20,7 @@ import { LocalRecovery, type Manager } from "../recovery/service";
 import { effective, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
 import type { RecoveryTransportOptions } from "../recovery/transport-port";
 import { changePin, installation, manifest, saved } from "./recovery-host";
-import { sessionState } from "./recovery-session";
+import { sessionState } from "../../adapter/lumiverse/recovery-session";
 import { updateSettingsOf } from "./update-settings";
 import { unitFor } from "./up-service";
 

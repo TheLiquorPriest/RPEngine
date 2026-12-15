@@ -113,9 +113,8 @@ export async function runCli(argv: readonly string[], io: CliIO, options: CliOpt
         return await connectionCommand(words, flags, paths, config, io);
       default: {
         const name = words[0];
-        if (command === "allow" && words.length === 0) return await listSwitchesCommand(flags.user, paths, config, io, options.version);
-        if (words.length !== 1 || name === undefined) throw new UsageError(`rpe ${command} takes one name.`);
-        if (name === "recovery") {
+        if (switches.has("recovery")) {
+          if (words.length) throw new UsageError("--recovery takes no switch name.");
           if (command === "allow") {
             if (!flags.user || !flags.name) throw new UsageError("Recovery requires --user and --name.");
             if (!options.recovery) throw new Error("Recovery transport unavailable.");
@@ -125,6 +124,8 @@ export async function runCli(argv: readonly string[], io: CliIO, options: CliOpt
           return 0;
         }
         if (flags.name) throw new UsageError("--name applies only to recovery.");
+        if (command === "allow" && words.length === 0) return await listSwitchesCommand(flags.user, paths, config, io, options.version);
+        if (words.length !== 1 || name === undefined) throw new UsageError(`rpe ${command} takes one name.`);
         return await switchCommand(name, command === "allow" ? "on" : "off", flags.user, paths, config, io, options.version);
       }
     }

@@ -110,16 +110,16 @@ export const COMMANDS: readonly CommandSpec[] = [
   },
   {
     name: "allow",
-    words: "[<name> | recovery]",
-    summary: "use recovery with --name and --user to enroll the running service, or switch on something that runs a command or calls out, or a connection's key at the place its connection now goes to; with no name, list each user's own things and where each stands",
-    options: [{ name: "name", takes: "<name>", about: "the installed service name for recovery" }, { name: "user", takes: "<id>", about: "the Lumiverse user whose own it is", default: "the user this RPE belongs to" }, DATA],
+    words: "[<name>]",
+    summary: "use --recovery with --name and --user to enroll the running service, or switch on something that runs a command or calls out, or a connection's key at the place its connection now goes to; with no name, list each user's own things and where each stands",
+    options: [{ name: "recovery", about: "enroll the installed service" }, { name: "name", takes: "<name>", about: "the installed service name for recovery" }, { name: "user", takes: "<id>", about: "the Lumiverse user whose own it is", default: "the user this RPE belongs to" }, DATA],
     example: "rpe allow <name>",
   },
   {
     name: "deny",
-    words: "<name> | recovery",
+    words: "[<name>]",
     summary: "switch it off or revoke recovery for this data folder",
-    options: [{ name: "user", takes: "<id>", about: "the Lumiverse user whose own it is", default: "the user this RPE belongs to" }, DATA],
+    options: [{ name: "recovery", about: "revoke the local recovery enrollment" }, { name: "user", takes: "<id>", about: "the Lumiverse user whose own it is", default: "the user this RPE belongs to" }, DATA],
     example: "rpe deny <name>",
   },
   {

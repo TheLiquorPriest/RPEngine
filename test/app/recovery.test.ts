@@ -7,7 +7,7 @@ import { runCli } from "../../src/app/cli";
 import { sha256 } from "../../src/app/build-statement";
 import { SIGN_IN_PART } from "../../src/app/command-routes";
 import { revoke } from "../../src/app/commands/recovery";
-import { sessionState } from "../../src/app/commands/recovery-session";
+import { sessionState } from "../../src/adapter/lumiverse/recovery-session";
 import { rpeService } from "../../src/app/up";
 import { changePin, manifest, installation } from "../../src/app/commands/recovery-host";
 import { lineLog } from "../../src/app/app";
@@ -31,8 +31,8 @@ afterEach(async () => { await bed.remove(); });
 test("no implicit consent, no enrollment or monitor without the transport", async () => {
   const io = cliIo();
   const run = (...args: string[]) => runCli([...args, "--data", bed.paths.root], io, { version: "fixture" });
-  expect(await run("allow", "recovery")).toBe(2);
-  expect(await run("allow", "recovery", "--user", "one", "--name", "example")).toBe(1);
+  expect(await run("allow", "--recovery")).toBe(2);
+  expect(await run("allow", "--recovery", "--user", "one", "--name", "example")).toBe(1);
   expect(await run("serve", "--monitor")).toBe(1);
   expect(await new SecretsFile(bed.paths.secrets).read(RECOVERY_KEY)).toBeNull();
 });
@@ -54,9 +54,10 @@ test("exact active account only, including a second login, UTC text in INTEGER a
       db.run("INSERT INTO session VALUES ('one', ?)", [expiry]);
       expect(lookup()).toBe("inactive");
     }
+    for (let i = 0; i < 130; i++) db.run("INSERT INTO session VALUES ('one', ?)", [new Date(now - i).toISOString()]);
     db.run("INSERT INTO session VALUES ('one', ?)", [expires]);
     expect(lookup()).toBe("active");
-    expect(sessionState(file, "one", "one", now, 1)).toBe("inactive");
+    expect(sessionState(file, "one", "one", now, 1)).toBe("active");
     expect(sessionState(null, "one", "one", now, bed.config().service.sessionRows)).toBe("unavailable");
     expect(sessionState(file + ".absent", "one", "one", now, bed.config().service.sessionRows)).toBe("unavailable");
   } finally { db.close(); }

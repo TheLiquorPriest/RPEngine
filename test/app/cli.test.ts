@@ -186,6 +186,15 @@ describe("rpe", () => {
     }
   });
 
+  test("a switch named recovery keeps its exact allow and deny commands", async () => {
+    const { app } = await serving();
+    const entry = { kind: "hook", name: "recovery", target: "fixture" } as const;
+    await app.switches.state(app.auth.owner, entry);
+    expect((await rpe(["status"])).out).toContain("rpe allow recovery");
+    expect((await rpe(["allow", "recovery"])).out).toContain("is on");
+    expect((await rpe(["deny", "recovery"])).out).toContain("is off");
+  });
+
   test("status says where RPE listens, whether it answers, its keys and what waits to be switched on", async () => {
     expect((await rpe(["status"])).out).toContain("not answering");
     const { app } = await serving();

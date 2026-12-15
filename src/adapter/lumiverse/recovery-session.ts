@@ -11,14 +11,20 @@ export function sessionState(file: string | null, enrolled: string, user: string
     db = new Database(file, { readonly: true });
     db.run("PRAGMA busy_timeout = 0");
     db.run("PRAGMA trusted_schema = OFF");
-    const rows = db.query<{ storage: string; expiry: unknown }, [string, number]>(
-      "SELECT typeof(expiresAt) AS storage, substr(expiresAt,1,25) AS expiry FROM session WHERE userId = ? COLLATE BINARY LIMIT ?"
-    ).all(user, limit);
-    return rows.some(({ storage, expiry }) => {
-      if (storage !== "text" || typeof expiry !== "string" || expiry.length !== 24) return false;
+    // Filter before LIMIT. SQLite normalizes invalid dates with +0 seconds.
+    // Never truncate the account's history and mistake the prefix for absence.
+    const rows = db.query<{ expiry: string }, [string, string, number]>(`
+      SELECT expiresAt AS expiry FROM session WHERE userId = ? COLLATE BINARY
+        AND typeof(expiresAt) = 'text' AND length(CAST(expiresAt AS BLOB)) = 24
+        AND expiresAt COLLATE BINARY > ?
+        AND strftime('%Y-%m-%dT%H:%M:%fZ', expiresAt, '+0 seconds') = expiresAt COLLATE BINARY
+      LIMIT ?`).all(user, new Date(now).toISOString(), limit);
+    for (const { expiry } of rows) {
       const time = Date.parse(expiry);
-      return time > now && new Date(time).toISOString() === expiry;
-    }) ? "active" : "inactive";
+      if (time > now && new Date(time).toISOString() === expiry) return "active";
+    }
+    if (rows.length === limit) throw new Error("Inconclusive session check.");
+    return "inactive";
   } catch (error) {
     // A readable but incompatible schema or programming error cannot authorize recovery.
     if (error instanceof Error && "code" in error && ["SQLITE_CANTOPEN", "SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_IOERR", "SQLITE_READONLY"].includes(String(error.code))) return "unavailable";
