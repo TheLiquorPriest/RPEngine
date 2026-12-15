@@ -594,6 +594,12 @@ export class Builds {
 
   /** The extension registered, as `build`; null where it did not say. A file that is its own source reads the file again where it is another build; an installed copy takes nothing on a registration, which states no hash. */
   registered(build: string | null): void {
+    // The migration owner needs the actual registration while it still
+    // owns the gate. Reporting the version must not start an update.
+    if (this.returning && !this.stopping.aborted) {
+      this.#extension = build;
+      return;
+    }
     if (this.barred) return;
     this.#extension = build;
     if (this.deps.file?.copy !== undefined) return;

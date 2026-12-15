@@ -83,7 +83,7 @@ export async function runningProcess(get: Loaded, uid: number, command: string[]
 }
 
 export async function sampleRuntime(ctl: Systemctl, service: RpeService, text: string, config: AppConfig,
-  data: string, bun: string, uid: number, hold?: { id: string; until: number }): Promise<Sample> {
+  data: string, bun: string, uid: number, hold?: { id: string; until: number }, processOf = runningProcess): Promise<Sample> {
   const get = await verifyRuntime(ctl, service, text, data, bun);
   const { build } = await runtimeBuild(data, uid);
   const sample: Sample = { build, target: target(config), state: "unknown", maintenance: "none", pid: 0, invocation: "" };
@@ -94,7 +94,7 @@ export async function sampleRuntime(ctl: Systemctl, service: RpeService, text: s
   if (state === "failed") return { ...sample, state: "failed" };
   if (state === "activating") return { ...sample, state: "starting", issue: "startup" };
   if (state !== "active" || get("SubState") !== "running") return sample;
-  const proc = await runningProcess(get, uid, [bun, copiedFile(data), "serve", "--data", data]);
+  const proc = await processOf(get, uid, [bun, copiedFile(data), "serve", "--data", data]);
   Object.assign(sample, proc, { state: "running" });
   const id = hold?.id ?? newId();
   let answer: unknown;

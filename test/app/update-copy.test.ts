@@ -5,13 +5,15 @@
 
 import { approvedRuntime, consentFile, initializeInstallation, repository, type Consent } from "../../src/app/recovery/enrollment";
 import { initializeJournal } from "../../src/app/recovery/enrollment-journal";
+import * as manager from "../../src/app/recovery/manager";
+import { serveCommand } from "../../src/app/commands/serve";
 import { monitorFile, monitorUnit } from "../../src/app/recovery/manager";
 import { exclusive, expectReturn, finishReturn, acquire, returning } from "../../src/app/recovery/operation";
 import { journal, transition } from "../../src/app/recovery/unit-transition";
 import { target, pulseFile } from "../../src/app/recovery/runtime";
 import { install, type Driver, reserveStarts, planSwap, repairInstallation, type PlannedSwap } from "../../src/app/recovery/unit-install";
 import { loadConfig, dataPaths } from "../../src/app/config";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { lstat, chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +24,7 @@ import { effective, replaceUnit, managedSwap, micros, verifyRuntime, commandMatc
 import { unitWord, removeRpeService, rpeUnitText, type Systemctl } from "../../src/app/up";
 import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
 import { type AppFile, Builds, type UpdateSettings } from "../../src/app/update";
-import { bearer, makeBed, makeKey, OWNER } from "./helpers";
+import { bearer, cliIo, makeBed, makeKey, OWNER, writeConfig } from "./helpers";
 
 const SETTINGS: UpdateSettings = { restart: true, versionWaitMs: 1000, lookEveryMs: 1, startTries: 2, startWindowMs: 60_000, checkWaitMs: 1000, keepCopies: 1 };
 
@@ -71,10 +73,12 @@ describe("RPE's own copy takes a new build", () => {
   async function managed() {
     const bun = process.execPath;
     const p = appCopyPlaces(data);
-    const service = { name: "reader", unit: "rpe-reader.service", file: join(root, "rpe-reader.service") };
+    await mkdir(join(root, "systemd", "user"), { recursive: true });
+    const service = { name: "reader", unit: "rpe-reader.service", file: join(root, "systemd", "user", "rpe-reader.service") };
     const paths = dataPaths(data);
     await mkdir(paths.files, { recursive: true });
     await writeFile(paths.globalConfig, "service:\n  memory: infinity\n  managerStopSeconds: 45\n");
+    await writeConfig(paths, { port: 0, lumiverse: { user: OWNER, url: "https://fixture.invalid" } });
     const config = await loadConfig(paths, {});
     const source = join(dist, "rpe.js");
     await build("earlier");
@@ -526,6 +530,94 @@ describe("RPE's own copy takes a new build", () => {
     } finally {
       lock.release();
       builds.close();
+    }
+  });
+
+  for (const mode of ["installer", "Update"] as const) test(mode + " verifies serve through its socket, gate and main-loop pulse", async () => {
+    const m = await replacement();
+    const c = await enrolled(m);
+    const { fields, config, p, hash, swap, prestart, processOf } = m;
+    const original = process.env.INVOCATION_ID;
+    const invocation = "e".repeat(32);
+    const io = cliIo();
+    const calls: number[] = [];
+    const local = spyOn(manager, "localManager").mockReturnValue(async args => {
+      if (args[0] !== "show") throw new Error("Unexpected manager action");
+      if (args[1] === "--property=MainPID") return { code: 0, err: "", out: String(process.pid) };
+      if (transition(data)) {
+        await expect(acquire(data, "backup")).rejects.toThrow();
+        calls.push((await Bun.file(pulseFile(data)).json()).sequence);
+      }
+      return m.ctl(args);
+    });
+    const proc = spyOn(manager, "runningProcess").mockImplementation(processOf);
+    try {
+      const serve = async () => {
+        fields.InvocationID = process.env.INVOCATION_ID = invocation;
+        fields.MainPID = String(process.pid);
+        return serveCommand(dataPaths(data), config, {
+          ...io, env: { XDG_CONFIG_HOME: root, INVOCATION_ID: invocation },
+          out(line) {
+            io.out(line);
+            if (line.includes("listens on")) io.stop();
+          },
+        }, { appFile: join(p.current, "rpe.js"), version: "new2", areas: [{ name: "fixture", started(app) {
+          expect(app.builds.barred).toBeTrue();
+          app.builds.registered("new2");
+          expect(app.builds.status().extension).toBe("new2");
+        } }] });
+      };
+      if (mode === "Update") {
+        await exclusive(data, "update", async () => {
+          await expectReturn(data, await Bun.file(pulseFile(data)).json(), "new2", hash, c.statement);
+          await swap();
+        });
+        await prestart();
+        expect(await serve()).toBe(0);
+        expect(calls[0]).toBeGreaterThanOrEqual(2);
+        expect(calls.at(-1)).toBeGreaterThan(calls[0]!);
+      } else {
+        const { d, request } = m;
+        const ctl = d.ctl;
+        const sample = d.sample;
+        let running: Promise<number> | undefined;
+        let last = 0;
+        d.ctl = async args => {
+          const result = await ctl(args);
+          if (args[0] === "start") {
+            running = serve();
+            running.catch(() => {});
+          }
+          return result;
+        };
+        d.sample = async (...args) => {
+          if (!running) return sample(...args);
+          const [ctl, unit, text, cfg, path, bun, uid, hold] = args;
+          const observed = await manager.sampleRuntime(ctl, unit, text, cfg, path, bun, uid, hold, processOf);
+          if (observed.ready) {
+            expect(observed.ready).toMatchObject({ work: "unknown", returning: true, updating: true });
+            last = observed.ready.sequence;
+          }
+          return observed;
+        };
+        try {
+          await exclusive(data, "update", () => install({ ...request, config }, d));
+          expect(last).toBeGreaterThanOrEqual(2);
+          expect(await running!).toBe(0);
+        } finally {
+          io.stop();
+          await running?.catch(() => {});
+        }
+      }
+      expect(transition(data)).toBeNull();
+      expect(await Bun.file(returning(data)).exists()).toBeFalse();
+      expect((await approvedRuntime(c)).hash).toBe(hash);
+      (await acquire(data, "backup")).release();
+    } finally {
+      proc.mockRestore();
+      local.mockRestore();
+      if (original === undefined) delete process.env.INVOCATION_ID;
+      else process.env.INVOCATION_ID = original;
     }
   });
 

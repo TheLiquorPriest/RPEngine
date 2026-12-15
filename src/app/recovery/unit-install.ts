@@ -26,7 +26,9 @@ export function driver(ctl: Systemctl): Driver {
   return { ctl, clearWindow: async ms => {
     const since = performance.now();
     while (performance.now() - since <= ms) await Bun.sleep(Math.max(1, ms - (performance.now() - since)));
-  }, sample: sampleRuntime, process: runningProcess, release: (data, wait, id) => control(data, wait, "release", id) };
+  }, sample: (ctl, service, text, config, data, bun, uid, hold) =>
+    sampleRuntime(ctl, service, text, config, data, bun, uid, hold, runningProcess),
+    process: runningProcess, release: (data, wait, id) => control(data, wait, "release", id) };
 }
 
 export interface Install {
@@ -75,7 +77,7 @@ function ready(sample: Sample, config: AppConfig, build: string, startup = false
   return /^[0-9a-f]{32}$/.test(sample.invocation) && sample.pid > 1 && sample.state === "running" && sample.maintenance === "none" && sample.target === target(config) &&
     sample.build === build && matches(sample, sample.ready) && !sample.issue &&
     (startup && sample.ready.returning === true && sample.ready.updating && sample.ready.work === "unknown" ||
-      !sample.ready.returning && !sample.ready.updating && ["idle", "busy"].includes(sample.ready.work)) &&
+      (!startup || sample.ready.returning === undefined) && !sample.ready.returning && !sample.ready.updating && ["idle", "busy"].includes(sample.ready.work)) &&
     matches(sample, sample.pulse) && sample.ready.boot === sample.pulse.boot;
 }
 
