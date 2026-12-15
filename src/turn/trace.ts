@@ -7,7 +7,8 @@ import { join } from "node:path";
 import type { AgentRef, AuthorityLease, JsonValue, Log, RunScope, StockTraceRecord, StreamPiece, TraceDelta, TracePort, TraceRecord, WatchesApi, WatchSubscription } from "rp-harness/contract";
 import type { TraceIntake } from "../app/live";
 import { digest } from "./evidence/scope";
-import { LIVE_JOBS, type LiveHub } from "../app";
+import { Projection, scopedTraces, traceScope } from "./trace-projection";
+import { type App, LIVE_JOBS, type LiveHub } from "../app";
 import { isRecord } from "../shared/json";
 import { type CharacterCalls, type TreeFiles, TURN_TRACE } from "../tree";
 import type { RunTimes } from "./spans";
@@ -127,7 +128,10 @@ interface TraceOwner {
 
 /** Only the durable turn port opts into paired ingestion. */
 export interface TraceReceiver extends TracePort {
-  bindTrace?(options: { queueEvents: number; follows: number }): (owner: TraceOwner, item: StockTraceRecord | StreamPiece) => ReturnType<TraceIntake>;
+  bindTrace?(options: { queueEvents: number; follows: number }, app: Pick<App, "db" | "writes">): {
+    (owner: TraceOwner, item: StockTraceRecord | StreamPiece): ReturnType<TraceIntake>;
+    flush(owner: TraceOwner): Promise<void>;
+  };
 }
 
 export interface TurnTrace extends TraceReceiver {
@@ -196,6 +200,11 @@ interface OpenStream {
 }
 
 interface TraceCursor {
+  user: string;
+  partition: string;
+  run: string;
+  projection: Projection;
+  through: number;
   high: number;
   last?: string;
   owner: WeakRef<TraceOwner>;
@@ -487,7 +496,7 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
 
   function account(record: TraceRecord, identity: string, partition?: string) {
     deps.runs.record(record, identity);
-    deps.calls.record(record, identity);
+    deps.calls.record(record, identity, partition);
     deps.ledger?.record(record, partition);
     deps.characters?.heard(record);
     const { scope, event } = record;
@@ -510,18 +519,45 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
   }
 
   return {
-    bindTrace({ queueEvents, follows }) {
+    bindTrace({ queueEvents, follows }, { db, writes }) {
       if (closed || paired || activeWatches || deps.durable === false) throw new Error("live.trace");
+      if (!scopedTraces(db)) throw new Error("trace_projection");
       paired = true;
-      return (owner, item) => {
+      const watermark = db.query<{ through: number }, string[]>(
+        "SELECT through FROM trace_projection WHERE user = ? AND trace_scope = ? AND run = ?");
+      // H flushes the producing seat before this operation's flush callback.
+      // Interrupted runs replay against idempotent rows, never a speculative cursor.
+      // An operation admits one pinned run. Do not scan or await other runs.
+      const terminal = new WeakMap<TraceOwner, { id: string; high: number }>();
+      async function flush(owner: TraceOwner) {
+        const pending = terminal.get(owner);
+        if (!pending) return;
+        const { id, high } = pending;
+        const cursor = cursors.get(id);
+        if (!cursor || cursor.through >= high) return;
+        const { projection, user, partition, run } = cursor;
+        await projection.settled();
+        if (projection.failed) return;
+        const committed = await writes.run(into => {
+          if (closed || !owner.current() || cursors.get(id) !== cursor || cursor.phase !== "ended" ||
+              cursor.owner.deref() !== owner || projection.failed || cursor.through >= high) return;
+          into.run(`INSERT INTO trace_projection (user, trace_scope, run, through) VALUES (?, ?, ?, ?)
+            ON CONFLICT (user, trace_scope, run) DO UPDATE SET through = MAX(through, excluded.through)`,
+            [user, partition, run, high]);
+          return true;
+        }, "trace_projection");
+        if (committed) cursor.through = Math.max(cursor.through, high);
+      }
+      function ingest(owner: TraceOwner, item: StockTraceRecord | StreamPiece): ReturnType<TraceIntake> {
         if (closed) return "duplicate";
-        const { scope, path, generation, run } = item;
-        const { store, scope: trusted } = owner.facts;
-        const partition = digest([store, trusted.host, trusted.principal, keyOf(scope), path, generation]);
+        const { scope, run } = item;
+        const partition = traceScope(owner.facts, item);
         const id = JSON.stringify([partition, run]);
         let cursor = cursors.get(id);
         if (!cursor) {
-          if (!("event" in item)) return "reset";
+          const through = watermark.get(scope.user, partition, run)?.through ?? 0;
+          if (!("event" in item)) return item.toSeq <= through ? "duplicate" : "reset";
+          if (item.seq <= through) return "duplicate";
           // Protect active producers from unrelated traffic. Keep only a
           // bounded history of high watermarks, never a lease or transcript.
           if (cursors.size >= queueEvents + follows) {
@@ -533,29 +569,37 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
             }
             if (cursors.size >= queueEvents + follows) return "reset";
           }
-          cursor = { high: 0, owner: new WeakRef(owner), phase: "new", calls: new Map(), pieces: new Set() };
-        } else if (cursor.owner.deref() !== owner) cursor.owner = new WeakRef(owner);
+          cursor = { user: scope.user, partition, run, projection: new Projection(), through, high: through,
+            owner: new WeakRef(owner), phase: through ? "ended" : "new", calls: new Map(), pieces: new Set() };
+        }
+        if (("event" in item ? item.seq : item.toSeq) <= cursor.through) return "duplicate";
         cursors.delete(id);
         cursors.set(id, cursor);
         if (!("event" in item)) {
           const result = advance(cursor, item, queueEvents);
+          if (result === "reset") cursor.projection.failed = true;
           if (result === "accept") deps.runs.delta(item, id);
           return result;
         }
         const ended = cursor.phase === "ended";
         const result = observe(cursor, item, queueEvents);
-        if (result === "duplicate" || result === "reset") return result;
+        if (result === "duplicate") return result;
+        if (result !== "accept") cursor.projection.failed = true;
+        if (result === "reset") return result;
+        if (cursor.owner.deref() !== owner) cursor.owner = new WeakRef(owner);
         // Retain late durable events for readers without restarting activity.
         if (ended && cursor.phase === "ended") return result;
+        if (cursor.phase === "ended") terminal.set(owner, { id, high: cursor.high });
         const { event } = item;
         // Effective control events are visible on the paired wire. They
         // carry no new usage or activity for the historic consumers.
         if (event.kind !== "player_answered" && event.kind !== "tried_again" && event.kind !== "runs_on") {
           const { agent, at, parent, seq } = item;
-          account({ agent, at, parent, run, scope, seq, event }, id, partition);
+          cursor.projection.account(() => account({ agent, at, parent, run, scope, seq, event }, id, partition));
         }
         return result;
-      };
+      }
+      return Object.assign(ingest, { flush });
     },
     attachWatches(watches, owner, findRuns) {
       if (paired) return;
