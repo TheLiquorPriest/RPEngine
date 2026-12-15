@@ -1,12 +1,12 @@
 // §5.revisions and §5.recovery. The existing app fixture mounts the actual
 // lane without listening. The inventory holds the test writers through startup and drain.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import type {
-  AuthorityLease, Control, OwnerCommand, Ref, TrustedRunScope, WorkEvent,
+  AuthorityLease, Control, OwnerCommand, Ref, StockTraceRecord, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { compose } from "../../src/app/compose";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
-import type { App } from "../../src/app";
+import type { App, LiveBatch } from "../../src/app";
 import { bindAuthority, type Admission, type AuthorityMount, type Original, type Producer, type ReadTarget } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
@@ -39,14 +39,14 @@ function facts(principal = account.principal): Admission {
   };
 }
 
-async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void) {
+async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, generation = account.generation) {
   const model = scriptedModel([{ pieces: [{ text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }],
     { contextWindow: 128_000, maxTokens: 4000 });
   const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
     harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
   const state: { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
     hidden?: boolean; closed: number; generation: string; writer: string } = { barred: true, revoked: false, batches: 0,
-    closed: 0, generation: account.generation, writer: "first" };
+    closed: 0, generation, writer: "first" };
   const roots = new Map([["thread", "ship"], ["second", "ship"], ["fleet", "ship"],
     ["alone", undefined], ["catalog", undefined]]);
   // A fresh disposable writer places one talk per empty seat. The storage
@@ -126,7 +126,7 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void) {
   const authority = turns.authority!;
   const scope = await authority.read(auth, target, signal, async s => s);
   return { app, authority, env: turns.env, harness: turns.harness, auth, state, store: turns.store,
-    port: turns.env.authority!, scope, placed };
+    port: turns.env.authority!, scope, placed, turns };
 }
 
 async function bed() {
@@ -273,6 +273,142 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
   const second = await mounted(b);
   expect((await read(second, "ship", "thread")).rev).toBe(a.rev);
   expect((await read(second, null, "alone")).rev).toBe(c.rev);
+});
+
+test("authenticated trace callbacks account once and preserve repeated call sequences across reopen", async () => {
+  // The ordinary mounted harness supplies real trace rows and text pieces.
+  // Use their paired envelopes on the authenticated producer entry point.
+  const model = scriptedModel([{ pieces: [{ text: "🌊" }, { text: "b" }] }], { contextWindow: 128_000, maxTokens: 4000 });
+  const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
+    harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+  const source = await (await bed()).open({ areas: composition.areas, config: { lumiverse: { url: null, user: OWNER } } });
+  const lane = composition.turns()!;
+  const scope = { user: OWNER, chat: "ship", session: "thread" };
+  await source.writes.run(() => lane.store.user(OWNER).createChat({ id: scope.chat }));
+  await lane.chats.place(OWNER, scope.chat, { character: null, chat: { name: "Ship" } });
+  const events = spyOn(lane.env.trace, "event");
+  const pieces = spyOn(lane.env.trace, "delta");
+  await lane.harness.talk!(scope, "assistant", "bay", {
+    progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+  }, signal);
+  const records = events.mock.calls.map(([record]) => record);
+  const slices = pieces.mock.calls.map(([piece]) => piece);
+  events.mockRestore();
+  pieces.mockRestore();
+  await source.close();
+  const { run, agent } = records.find(r => r.event.kind === "run_started")!;
+  if (!agent) throw Error("agent");
+  expect(slices.map(d => d.text).join("")).toBe("🌊b");
+  const b = await bed();
+  const first = await mounted(b);
+  const live: LiveBatch[] = [];
+  const watch = first.app.live.follow("ship", { take(batch) { live.push(batch); return true; } });
+  let blocked = true;
+  function delayed(batches: LiveBatch[]) {
+    return first.app.live.follow("ship", {
+      writable: () => !blocked,
+      take(batch) { batches.push(batch); return true; },
+    });
+  }
+  const held: LiveBatch[] = [];
+  const denied: LiveBatch[] = [];
+  const slow = delayed(held);
+  const revoked = delayed(denied);
+  const calls = spyOn(first.turns.calls, "record");
+  const ledger = spyOn(first.turns.ledger, "record");
+  const admission = { ...producer, run };
+  const original = facts(first.scope.principal);
+  const turn = await first.app.writes.run(() => first.store.user(OWNER).beginTurn({ chat: scope.chat, kind: "normal" }).id);
+  const runScope = { ...scope, turn };
+  const selected = { ...path, turn };
+  first.state.admitted = { ...original, producer: admission, run, agent, actor: agent.id, traceAttempt: 1,
+    scope: { ...original.scope, ...runScope, path: selected }, basis: { ...original.basis, scope: selected },
+    origin: { ...work, run, session: scope.session }, use: { kind: "evidence", action: "publish", target: ref("entry") } };
+  const rows = (app: App) => app.db.query("SELECT run, agent, n FROM call WHERE user = ? AND run = ?").all(OWNER, run);
+  await first.authority.produce(admission, signal, async trusted => {
+    const trace = first.env.trace;
+    for (const record of records) {
+      const { event } = record;
+      if (event.kind === "tool_started" || event.kind === "tool_update" || event.kind === "tool_ended") throw Error("tool");
+      const item = { ...record, scope: runScope, event, generation: trusted.generation, path: trusted.path, attempt: 1 };
+      trace.record!(item);
+      trace.record!(structuredClone(item));
+      trace.event(record);
+      if (event.kind !== "call_started") continue;
+      let textAt = 0;
+      for (const delta of [...slices, slices[0]!]) {
+        if (delta === slices[0]) textAt = 0;
+        const piece = { run, agent: agent.id, call: event.call, at: delta.at, text: delta.text!, textAt, scope: runScope,
+          path: trusted.path, generation: trusted.generation, attempt: 1, fromSeq: record.seq, toSeq: record.seq };
+        trace.stream!(piece);
+        trace.stream!(structuredClone(piece));
+        trace.delta(delta);
+        textAt += piece.text.length;
+      }
+    }
+    await trace.flush();
+    blocked = false;
+    slow.ready();
+    expect(held).toHaveLength(1);
+    expect(held[0]?.missed).toBeUndefined();
+    expect(held[0]?.events.filter(e => e.kind === "delta")).toMatchObject([{ data: { textAt: 0, text: "🌊b" } }]);
+    first.state.revoked = true;
+    revoked.ready();
+    expect(denied).toEqual([{ chat: scope.chat, events: [], missed: { from: 1, to: records.length + slices.length } }]);
+  });
+  await Promise.all([first.turns.calls.settled(), first.turns.ledger.settled()]);
+  const callsKept = (app: App) => app.db.query("SELECT run, agent, call FROM turn_ledger_call WHERE user = ? AND turn = ?").all(OWNER, turn);
+  expect(callsKept(first.app)).toEqual([{ run, agent: agent.id, call: 1 }]);
+  const traces = live.flatMap(batch => batch.events.filter(e => e.kind === "trace"));
+  const deltas = live.flatMap(batch => batch.events.filter(e => e.kind === "delta"));
+  expect(rows(first.app)).toEqual([{ run, agent: agent.id, n: 1 }]);
+  expect(traces).toHaveLength(records.length);
+  expect(ledger.mock.calls.length).toBe(records.length);
+  expect(calls.mock.calls.length).toBe(records.length);
+  expect(deltas).toHaveLength(slices.length);
+  expect(live.some(batch => batch.missed)).toBe(false);
+  expect(first.turns.calls.held()).toEqual({ runs: 0, writes: 0 });
+  expect(first.turns.trace.held()).toEqual({ runs: 0, folders: 0, writes: 0 });
+  slow.stop();
+  revoked.stop();
+  watch.stop();
+  calls.mockRestore();
+  ledger.mockRestore();
+  await first.app.close();
+  const second = await mounted(b, undefined, "next");
+  expect(callsKept(second.app)).toEqual([{ run, agent: agent.id, call: 1 }]);
+  expect(rows(second.app)).toEqual([{ run, agent: agent.id, n: 1 }]);
+  const fresh: LiveBatch[] = [];
+  const after = second.app.live.follow(scope.chat, { take(batch) { fresh.push(batch); return true; } });
+  second.state.admitted = { ...first.state.admitted, scope: { ...first.state.admitted.scope, generation: "next" } };
+  await second.authority.produce(admission, signal, async trusted => {
+    const trace = second.env.trace;
+    const base = { scope: runScope, agent, run, path: trusted.path, generation: trusted.generation, attempt: 1, at: 4 };
+    const start = { kind: "run_started", run: "talk", lead: agent.definition } satisfies StockTraceRecord["event"];
+    trace.record!({ ...base, event: start, seq: 1, generation: account.generation });
+    expect(fresh).toHaveLength(0);
+    trace.record!({ ...base, event: start, seq: 1 });
+    trace.record!({ ...base, event: { kind: "paused", call: 1 }, seq: 3 });
+    trace.record!({ ...base, event: { kind: "resumed", call: 1, ms: 1 }, seq: 4 });
+    trace.stream!({ ...base, agent: agent.id, fromSeq: 4, toSeq: 4, call: 1, text: "late", textAt: 0 });
+    expect(fresh.flatMap(batch => batch.events.map(e => e.seq))).toEqual([1, 3, 4]);
+    expect(fresh.flatMap(batch => batch.missed ?? [])).toEqual([2, 5].map(n =>
+      ({ from: n, to: n, run, agent: agent.id, generation: "next" })));
+    expect(JSON.stringify(fresh)).not.toContain("late");
+    const ended = records.find(r => r.event.kind === "run_ended")?.event;
+    if (ended?.kind !== "run_ended") throw Error("end");
+    trace.record!({ ...base, event: ended, seq: 5 });
+    trace.record!({ ...base, event: { kind: "resumed", call: 1, ms: 1 }, seq: 6 });
+    trace.stream!({ ...base, agent: agent.id, fromSeq: 6, toSeq: 6, call: 1, thinking: "late", thinkingAt: 0 });
+    expect(fresh.slice(-3)).toMatchObject([
+      { events: [{ seq: 6, data: { event: { kind: "run_ended" } } }] },
+      { events: [{ seq: 7, data: { event: { kind: "resumed", call: 1 } } }] },
+      { events: [], missed: { from: 8, to: 8 } },
+    ]);
+    expect(second.turns.trace.held().runs).toBe(0);
+    await trace.flush();
+  });
+  after.stop();
 });
 
 test("a writer replacement cannot retain a task or interrupt an unrelated run", () => {
