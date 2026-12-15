@@ -257,11 +257,14 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       const resolver = source;
       const owner = user();
       const scan = app.config.workers.readSources;
+      const gate = app.builds.inventoryStartup;
+      const current = () => gate !== "blocked" && app.builds.inventoryStartup === gate &&
+        !stop.signal.aborted && !draining && user() === owner;
       const barrier = () => {
         const state = resolver.inventory(owner);
         const { principal, generation, grant } = state.scope;
-        requireEvidence(!stop.signal.aborted && !app.builds.stopping.aborted && !draining && state.barred && state.scope.user === owner
-          && state.scope.host === env.id && user() === owner && [principal, generation, grant?.space,
+        requireEvidence(current() && state.barred && state.scope.user === owner
+          && state.scope.host === env.id && [principal, generation, grant?.space,
             grant?.id, grant?.kind, grant?.rev, grant?.digest].every(nonblank), "unresolved");
         return state;
       };
@@ -289,11 +292,13 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           for (const key of batch) await recover(key);
         }
         const end = barrier();
-        requireEvidence(!unresolved && end.state === "ready" && same(identity, end.scope) && !unsettled(app, owner)
-          && !app.db.inTransaction && !app.writes.waiting && !opening, "unresolved");
-        resolver.open();
+        const verified = (view: typeof end) => view.state === "ready" && same(identity, view.scope)
+          && !unsettled(app, owner) && !app.db.inTransaction && !app.writes.waiting && !opening && current();
+        requireEvidence(!unresolved && verified(end), "unresolved");
+        if (gate === "return") requireEvidence(app.builds.openReturningInventory(() => resolver.open()), "unresolved");
+        else resolver.open();
         const opened = resolver.inventory(owner);
-        requireEvidence(!opened.barred && opened.state === "ready" && same(identity, opened.scope), "unresolved");
+        requireEvidence(opened.barred === (gate === "return") && verified(opened), "unresolved");
         ready = true;
       } catch (error) {
         throw error instanceof EvidenceError ? error : new EvidenceError("unresolved");
@@ -373,19 +378,27 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   app.builds.pending(() => opening + Number(starting));
   // A receiver can drain a buffered event on a different async stack.
   // Keep the original publisher's predicate through that final delivery.
+  const receiver: import("../trace").TraceReceiver = legacy;
+  requireEvidence(receiver.bindTrace, "unavailable");
+  const ingest = receiver.bindTrace(app.config.live, app);
   const traces = new WeakMap<Operation, Required<Environment["trace"]>>();
   function trace() {
     const op = local.getStore();
     if (!op) return;
     let port = traces.get(op);
     if (!port) {
-      port = liveTrace(app.live, legacy, target => op.trace(target));
+      port = liveTrace(app.live, legacy, op, item => ingest(op, item));
       traces.set(op, port);
     }
     return port;
   }
   env.trace = {
-    event: record => legacy.event(record), delta: delta => legacy.delta(delta), flush: () => legacy.flush(),
+    event: record => legacy.event(record), delta: delta => legacy.delta(delta),
+    async flush() {
+      const op = local.getStore();
+      if (op) await ingest.flush(op);
+      await legacy.flush();
+    },
     record: item => trace()?.record(item), stream: item => trace()?.stream(item),
   };
   return { lane, drain() { draining = true; }, close };

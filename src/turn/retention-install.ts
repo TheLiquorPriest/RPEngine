@@ -1,15 +1,12 @@
 // Opt in only under the app's existing exclusive writer. The area precedes
 // turn so that setup failures before takeAuthority also release the owner.
 import type { App, Area } from "../app/app";
-import { bindAuthority, type AuthorityMount, type Held } from "./authority";
+import { bindAuthority, type Admission, type AuthorityMount, type Enrollment, type Held, type RunnerRequest } from "./authority";
 import { requireEvidence, same, type EvidenceHost } from "./evidence/scope";
 import { mountRetention } from "./retention";
 import { retentionIssuer, type RetentionOwner } from "./retention-issuer";
 
-type Input = Omit<AuthorityMount, "inventory" | "seat" | "store" | "catalog" | "pending" | "open" | "close" | "hold">;
-export interface RetentionAuthority extends Input {
-  hold(...args: Parameters<AuthorityMount["hold"]>): Promise<(Held & Pick<EvidenceHost, "provenance">) | undefined>;
-}
+export type RetentionAuthority = Omit<AuthorityMount, "inventory" | "seat" | "store" | "catalog" | "pending" | "open" | "close">;
 export type RetentionControl = Pick<Awaited<ReturnType<typeof mountRetention>>, "refresh" | "provenance">;
 export type RetentionConnect = (app: App, signal: AbortSignal) => Promise<{
   owner: RetentionOwner;
@@ -27,37 +24,65 @@ export async function installRetention(app: App, connect: RetentionConnect) {
     try {
       const { authority } = input;
       const { refresh, provenance, ...inventory } = mounted;
-      const binding = {
-        ...authority, ...inventory,
-        async hold(...args: Parameters<AuthorityMount["hold"]>) {
-          const held = await authority.hold(...args);
-          if (!held) return;
-          try {
-            const original = structuredClone(held.current(app.db));
-            requireEvidence(original && typeof held.provenance === "function", "unavailable");
-            let released = false;
-            const active = () => {
-              if (released || args[1].aborted || signal.aborted) return false;
-              const now = held.current(app.db);
-              return !!now && same(now, original);
-            };
-            return {
-              ...held,
-              provenance: provenance((db, scope, origin) => {
-                if (!active() || !same(scope, original.scope)) return;
-                const proof = held.provenance(db, scope, origin);
-                if (active()) return proof;
-              }),
-              release() {
-                if (released) return;
-                released = true;
-                held.release();
-              },
-            };
-          } catch (error) {
-            held.release();
-            throw error;
+      // A runner has its own enrollment. Neither its selector nor a stored
+      // receipt can replace the facts held by the original issuer.
+      function guard<T extends Admission | Enrollment>(
+        held: Pick<Held, "provenance" | "release"> & { current(db: App["db"]): T | undefined },
+        stop: AbortSignal, request?: RunnerRequest,
+      ) {
+        let released = false;
+        function release() {
+          if (released) return;
+          released = true;
+          held.release();
+        }
+        try {
+          requireEvidence(!stop.aborted && !signal.aborted, "forbidden");
+          const read = held.current;
+          const prove = held.provenance;
+          const original = structuredClone<Admission | Enrollment | undefined>(read.call(held, app.db));
+          requireEvidence(original && typeof prove === "function", "unavailable");
+          const { scope, store, root } = "request" in original ? original.request : original;
+          const owner = { user: scope.user, chat: scope.chat, session: root };
+          const writer = inventory.seat(owner)?.current();
+          requireEvidence(writer && writer.store === store && (!request ||
+            "request" in original && same(request, original.request) && writer.writer === request.writer &&
+            writer.generation === scope.generation && writer.attempt === scope.path.attempt), "forbidden");
+          let withdrawn = false;
+          const active = () => !withdrawn && !released && !stop.aborted && !signal.aborted && held.current === read && held.provenance === prove;
+          function current(db: App["db"]) {
+            if (db !== app.db || !active()) return;
+            const now = read.call(held, db);
+            if (now && same(now, original) && same(inventory.seat(owner)?.current(), writer) && active()) return now;
+            withdrawn = true;
           }
+          requireEvidence(current(app.db), "forbidden");
+          const retained = provenance((db, who, origin) => {
+            if (!same(who, scope) || !current(db)) return;
+            return prove.call(held, db, who, origin);
+          });
+          const checked: EvidenceHost["provenance"] = (db, who, origin) => {
+            const proof = retained(db, who, origin);
+            if (proof && current(db)) return proof;
+          };
+          return { current, provenance: checked, release };
+        } catch (error) {
+          release();
+          throw error;
+        }
+      }
+      const enroll = authority.enroll;
+      const binding: AuthorityMount = {
+        ...authority, ...inventory,
+        async hold(locator, stop) {
+          const held = await authority.hold(locator, stop);
+          if (held) return { ...held, ...guard(held, stop) };
+        },
+        async enroll(request, stop) {
+          if (!enroll) return;
+          const original = structuredClone(request);
+          const held = await enroll.call(authority, request, stop);
+          if (held) return { ...held, ...guard(held, stop, original) };
         },
       };
       bindAuthority(app, binding);

@@ -52,11 +52,34 @@ export function workEvidence(host: WorkHost, binding: WorkBinding) {
       event.audience.length > 0 && event.audience.length <= b.scan);
     const proof = host.producer(db, event.id);
     requireWork(proof && fits(proof, b.inputBytes) && digest(proof.event) === digest(event));
+    // Work messages can also have kind "delivery" without request coverage.
+    // Only the producer's exact outbox event may carry an observation.
+    const { delivery } = proof;
+    if (delivery !== null) {
+      requireWork(event.kind === "delivery" && delivery && delivery.id === event.causeId
+        && delivery.source.rev === event.rev && digest(delivery.source) === digest(event.payloadRef)
+        && event.audience.length === 1 && delivery.recipient === event.audience[0]
+        && delivery.request && delivery.recipient && delivery.conversation);
+      const last = delivery.acknowledgedSeq ?? delivery.responseSeq ?? delivery.sentSeq ?? delivery.visibleSeq
+        ?? delivery.placedSeq ?? delivery.offeredSeq;
+      requireWork(typeof last === "string" && /^[1-9][0-9]*$/.test(last) && BigInt(last) < BigInt(event.seq));
+    }
     return proof;
   }
   const evidence: WorkEvidence = host.evidence({
     producer(db, event) {
-      verify(db, event);
+      const { delivery } = verify(db, event);
+      // Inbox duplicates skip intake. Recheck the original coverage under
+      // today's grant as well. A different, otherwise valid next stage cannot
+      // be published under this event. Roll back if verification wrote a row.
+      if (delivery && db.query("SELECT 1 FROM work_link WHERE user=? AND seat=? AND store=? AND event=?")
+        .get(...source(binding), event.id)) {
+        const changes = db.query<{ n: string }, []>("SELECT CAST(total_changes() AS TEXT) AS n");
+        const before = changes.get();
+        requireWork(before, "unavailable");
+        evidence.delivery(db, delivery);
+        requireWork(changes.get()?.n === before.n, "conflict");
+      }
       return true;
     },
     intake(db, event) {

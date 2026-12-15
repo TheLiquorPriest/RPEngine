@@ -26,6 +26,7 @@ import { Preparer, type Store } from "../store";
 import { storyCoverage } from "../story";
 import { firstHeld, historyWindowWithTokens, type WindowCut, type WindowSettings } from "../story/window";
 import { takeAuthority } from "./authority";
+import { boardBinding } from "./board/mount";
 import { buildTurns, MACHINE_CLOCK, openAppStore, type Turns, type TurnsOptions } from "./lane";
 import { promptOf } from "./request";
 import { FOLDER_KIND } from "./live-routes";
@@ -510,7 +511,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
           });
           return usageWeights(read, listed.connections);
         };
-        const turnDeps = { turns, chatName: async (chat: string) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
+        const turnDeps = { turns, board: boardBinding(at, turns, authority), chatName: async (chat: string) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
         // What the models were used for, from the rows kept of each call: one turn's use, a span of his calls, and the reading in of what was played before the rows were kept.
         const usageDeps = { calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope, run?: string) => made().trace.kept(scope, run), shared, weights, embeddings: (user: string) => harness.usage.day(user, "embeddings"), log: at.log };
         reads = { turns: turnOps(turnDeps), usage: usageOps(usageDeps) };
