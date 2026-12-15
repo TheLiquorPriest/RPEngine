@@ -4,14 +4,15 @@
 // no error, no log line and no reply; and the press answering in the lines of `connections-answers.md`
 // (`web_works`, `web_fails`) and changing nothing. The provider here is a local server of invented answers.
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import type { Server } from "bun";
-import type { RunScope } from "rp-harness/contract";
+import type { RunScope, WebQuery } from "rp-harness/contract";
 import { type App, connectionRoutes, type RunningServer } from "../../src/app";
 import { readConfig } from "../../src/app/config-read";
 import { Lines, shippedTexts } from "../../src/iface/texts";
 import { WEB_PART, webRoutes, webSearcher } from "../../src/turn/web";
+import { callRoute } from "../app/call";
 import { bearer, type Bed, makeBed, makeKey, NO_TAG_CHECKS, OWNER, testModelLayer } from "../app/helpers";
 
 const KEY = "sk-invented-search-key-0123456789";
@@ -28,8 +29,8 @@ const RESULTS = [
 
 /** A provider of invented answers: a SearXNG instance's JSON at `/searx/search`, the old shapes, and each way of not answering. */
 let provider: Server<undefined>;
-beforeAll(() => {
-  provider = Bun.serve({
+function localProvider() {
+  return provider ??= Bun.serve({
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
@@ -61,15 +62,15 @@ beforeAll(() => {
       }
     },
   });
-});
+}
 afterAll(async () => {
-  await provider.stop(true);
+  await provider?.stop(true);
 });
 beforeEach(() => {
   seen.length = 0;
 });
 
-const BASE = (): string => `http://localhost:${provider.port}`;
+const BASE = (): string => `http://localhost:${localProvider().port}`;
 /** The levels every chat shares, as the owner's own file sets the wait: the shortest the setting takes. */
 const CONFIG = () => readConfig([{ level: "global", file: "RPE-global.yml", text: "web:\n  timeoutSeconds: 1\n" }], null);
 
@@ -137,7 +138,7 @@ describe("the searcher", () => {
       [`${BASE()}/down`, { kind: "status", status: 503 }],
       [`${BASE()}/page`, { kind: "page" }],
       [`${BASE()}/moved`, { kind: "moved" }],
-      // The wait is the platform's own `AbortSignal.timeout`, which no fake clock drives: a real second, the least the setting takes.
+      // A real second, the least the setting takes.
       [`${BASE()}/slow`, { kind: "late", seconds: 1 }],
       [away, { kind: "unreachable" }],
       ["a provider, not an address", { kind: "other", words: "the provider's address is not a web address" }],
@@ -267,5 +268,165 @@ describe("the Test press", () => {
     expect([await readFile(app.paths.secrets, "utf8"), await readFile(app.paths.globalConfig, "utf8").catch(() => null)]).toEqual(before);
     expect(await (await fetch(`${server.url}/api/v1/connections/web`, { headers: page })).text()).toBe(shown);
     expect(shown).not.toContain(KEY);
+  });
+});
+
+describe("simulated web provider", () => {
+  let bed: Bed;
+  let app: App;
+  const address = "https://search.example/find?format=json&lang=en";
+  const text = "invented query";
+  const privateReason = "invented private instruction";
+  const bytes = new TextEncoder().encode(JSON.stringify([{ url: "a", content: "🌊" }, { url: "b" }]));
+  const query = (signal: AbortSignal, maxBytes = bytes.length): WebQuery =>
+    Object.defineProperties({ text, limit: 1 }, { signal: { value: signal }, maxBytes: { value: maxBytes } });
+  const config = (cap: number) => () => readConfig([{ level: "global", file: "RPE-global.yml",
+    text: `tools:\n  maxAnswerBytes: ${cap}\nweb:\n  hits: 2\n  timeoutSeconds: 1\n` }], null);
+  const port = (cap = bytes.length) => webSearcher({ secrets: app.secrets, config: config(cap) });
+  let respond: (request: Request) => Promise<Response>;
+  const requests: Request[] = [];
+  const simulate = () => spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (...[input, init]: Parameters<typeof fetch>) => {
+    const request = new Request(input, init);
+    requests.push(request);
+    return respond(request);
+  }, { preconnect: fetch.preconnect }));
+  let stub: ReturnType<typeof simulate>;
+
+  beforeEach(async () => {
+    bed = await makeBed();
+    app = await bed.open();
+    await app.secrets.write(WEB_PART, { address, key: KEY });
+    requests.length = 0;
+    respond = async () => Response.json({ results: RESULTS });
+    stub = simulate();
+  });
+  afterEach(async () => {
+    stub.mockRestore();
+    await bed.remove();
+  });
+
+  async function failed(result: Promise<unknown>, cause: unknown) {
+    const error = await result.then(() => null, (reason: unknown) => reason);
+    if (!(error instanceof Error)) throw new Error("Expected a failed search");
+    expect(error.cause).toEqual(cause);
+    for (const value of [KEY, address, text, privateReason]) {
+      expect([error.message, JSON.stringify(error.cause), ...bed.logs].join("\n")).not.toContain(value);
+    }
+  }
+
+  test("a disabled provider, pre-abort, abort during lookup and invalid operation caps never dispatch", async () => {
+    const caller = new AbortController();
+    for (const cap of [0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await failed(port().search(SCOPE, query(caller.signal, cap)), { kind: "page" });
+    }
+    const pending = port().search(SCOPE, query(caller.signal));
+    caller.abort(privateReason);
+    await failed(pending, { kind: "unreachable" });
+    await failed(port().search(SCOPE, query(caller.signal)), { kind: "unreachable" });
+    await app.secrets.write(WEB_PART, null);
+    expect(await port().enabled(SCOPE)).toBe(false);
+    expect(await port().search(SCOPE, { text })).toEqual([]);
+    expect(requests).toHaveLength(0);
+  });
+
+  test("hidden controls bound bytes across split UTF-8 and never reach the provider", async () => {
+    const signal = new AbortController().signal;
+    const cancelled: unknown[] = [];
+    respond = async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+        if (requests.length === 1) controller.close();
+      },
+      cancel(reason) { cancelled.push(reason); },
+    }));
+    expect(await port().search(SCOPE, query(signal))).toEqual([{ ref: "a", title: "a", snippet: "🌊", how: "words" }]);
+    expect(requests[0].url).toBe(address + "&q=invented+query&limit=1");
+    expect(requests[0].redirect).toBe("error");
+    expect(requests[0].headers.get("authorization")).toBe(`Bearer ${KEY}`);
+    expect(requests[0].body).toBeNull();
+    await failed(port().search(SCOPE, query(signal, bytes.length - 1)), { kind: "page" });
+    await failed(port(bytes.length - 1).search(SCOPE, query(signal)), { kind: "page" });
+    await failed(port(bytes.length - 1).search(SCOPE, { text }), { kind: "page" });
+    expect(cancelled).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("a transport ignoring stop cannot keep headers pending or leak a late body", async () => {
+    const caller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<Response>();
+    const cancelled = Promise.withResolvers<unknown>();
+    respond = () => { started.resolve(); return late.promise; };
+    const pending = port().search(SCOPE, query(caller.signal));
+    await started.promise;
+    caller.abort(privateReason);
+    await failed(pending, { kind: "unreachable" });
+    expect(requests[0].signal.aborted).toBe(true);
+    expect(requests[0].signal.reason).not.toBe(privateReason);
+    late.resolve(new Response(new ReadableStream({ cancel: cancelled.resolve })));
+    expect(await cancelled.promise).toBeUndefined();
+  });
+
+  test("caller cancellation and the shorter provider deadline stop hanging body reads and release locks", async () => {
+    for (const abort of [true, false]) {
+      const caller = new AbortController();
+      const reading = Promise.withResolvers<void>();
+      const cancelled: unknown[] = [];
+      const stream = new ReadableStream({
+        start(controller) { controller.enqueue(bytes.slice(0, 1)); },
+        pull() { reading.resolve(); },
+        cancel(reason) { cancelled.push(reason); return new Promise<void>(() => {}); },
+      });
+      respond = async () => new Response(stream);
+      const pending = port().search(SCOPE, query(caller.signal));
+      await reading.promise;
+      if (abort) caller.abort(privateReason);
+      await failed(pending, abort ? { kind: "unreachable" } : { kind: "late", seconds: 1 });
+      expect(cancelled).toEqual([undefined]);
+      expect(stream.locked).toBe(false);
+    }
+    respond = () => new Promise<never>(() => {});
+    await failed(port().search(SCOPE, { text }), { kind: "late", seconds: 1 });
+  });
+
+  test("refused, malformed, empty and non-progressing responses expose only the named cause", async () => {
+    const cancelled: unknown[] = [];
+    for (const status of [302, 503, 200]) {
+      respond = async () => new Response(new ReadableStream({
+        pull(controller) { controller.enqueue(new Uint8Array()); },
+        cancel(reason) { cancelled.push(reason); },
+      }), { status });
+      await failed(port(2).search(SCOPE, { text }), status === 302 ? { kind: "moved" } : status === 503 ? { kind: "status", status } : { kind: "page" });
+    }
+    expect(cancelled).toEqual([undefined, undefined, undefined]);
+    for (const body of [null, "", "<html>"]) {
+      respond = async () => new Response(body);
+      await failed(port().search(SCOPE, { text }), { kind: "page" });
+    }
+    respond = async () => { throw Object.assign(new Error(privateReason), { code: "UnexpectedRedirect" }); };
+    await failed(port().search(SCOPE, { text }), { kind: "moved" });
+    const error = new Error([KEY, text, address, privateReason].join(" "), { cause: { kind: "other", words: privateReason } });
+    respond = async () => { throw error; };
+    await failed(port().search(SCOPE, { text }), { kind: "unreachable" });
+    respond = async () => new Response(new ReadableStream({ start(controller) { controller.error(error); } }));
+    await failed(port().search(SCOPE, { text }), { kind: "unreachable" });
+  });
+
+  test("legacy and Connections searches use global hits and the configured answer cap", async () => {
+    const calls: string[] = [];
+    const press = (cap: number) => callRoute(webRoutes({ secrets: app.secrets, config: config(cap),
+      words: async (line) => { calls.push(line); return undefined; } })[2], { user: OWNER });
+    expect(await port(2048).search(SCOPE, { text })).toMatchObject([{ snippet: RESULTS[0].content }, { snippet: RESULTS[1].description }]);
+    expect(await press(2048)).toMatchObject({ ok: true });
+    expect(await press(2)).toMatchObject({ ok: false });
+    expect(requests[1].url).toBe(address + "&q=test&limit=2");
+    expect(requests).toHaveLength(3);
+    await app.secrets.write(WEB_PART, null);
+    expect(await press(2)).toMatchObject({ ok: false });
+    expect(requests).toHaveLength(3);
+    expect(calls).toEqual(["web_works", "web_fails", "web_none"]);
+    await app.secrets.write(WEB_PART, { address, key: null });
+    respond = async () => Response.json([{ url: "a", snippet: "first", content: "second" }]);
+    expect(await port(2048).search(SCOPE, { text })).toEqual([{ ref: "a", title: "a", snippet: "first", how: "words" }]);
+    expect(requests[3].headers.has("authorization")).toBe(false);
   });
 });
