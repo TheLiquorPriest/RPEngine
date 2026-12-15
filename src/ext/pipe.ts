@@ -99,6 +99,7 @@ export function startPipe(deps: PipeDeps): Pipe {
     try {
       const answer = await call(road, START_PATH, {});
       const facts = answer.status === 200 ? readStartFacts(answer.body) : null;
+      if (facts && deferred.delete(user)) announce(user);
       const error = facts !== null ? undefined : isRecord(answer.body) && typeof answer.body.error === "string" ? answer.body.error : `RPE answered ${answer.status}.`;
       toPage(user, page, { rpe: "start", facts, ...(error !== undefined ? { error } : {}), missing: deps.missing() });
     } catch (error) {
@@ -190,10 +191,7 @@ export function startPipe(deps: PipeDeps): Pipe {
           for (const page of pages.get(user) ?? []) toPage(user, page, { rpe: "restarted" });
           const record = untold.get(user);
           if (record !== undefined) tell(user, record);
-          if (deps.statedHash !== null && !arrivedTold.has(user)) {
-            arrivedTold.add(user);
-            arrived(user, deps.statedHash);
-          }
+          announce(user);
           return;
         }
         // A live frame is RPE's when it carries the registration's key, and goes to the one page it names.
@@ -223,16 +221,30 @@ export function startPipe(deps: PipeDeps): Pipe {
 
   /** The users RPE was told, in this worker's life, which app file the extension carries. */
   const arrivedTold = new Set<string>();
+  const deferred = new Set<string>();
+  function announce(user: string) {
+    if (deps.statedHash === null || arrivedTold.has(user)) return;
+    arrivedTold.add(user);
+    deferred.delete(user);
+    arrived(user, deps.statedHash);
+  }
   /** The update's word on the extension's road (§4.3 l.288): the app file in its folder, by the hash the build stated for it; RPE answers at once and checks the build after, its stages on its Runtime page. */
   const arrived = (user: string, hash: string): void => {
     void (async () => {
       const road = await deps.registrations.road(user);
-      if (road === null) return;
+      if (road === null) {
+        arrivedTold.delete(user);
+        return;
+      }
       const answer = await call(road, ARRIVED_PATH, { hash });
+      if (answer.status === 409 && isRecord(answer.body) && answer.body.taken === false) {
+        arrivedTold.delete(user);
+        deferred.add(user);
+      }
       const said = isRecord(answer.body) && typeof answer.body.words === "string" ? answer.body.words : `RPE answered ${answer.status}.`;
       deps.log(`RPE was told the app file this extension carries${isRecord(answer.body) && answer.body.taken === true ? ", and checks it" : ""}: ${said}`);
     })().catch((error: unknown) => {
-      arrivedTold.delete(user);
+      // A lost reply is ambiguous. Only a definitive refusal permits another delivery.
       deps.log(`RPE was not told the app file this extension carries: ${words(error)}`);
     });
   };
