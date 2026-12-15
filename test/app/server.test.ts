@@ -4,7 +4,7 @@
 // when it is added and when it is asked. Each test starts the server in-process on a free loopback port.
 
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { App, QueryFields, Route, RunningServer } from "../../src/app";
 import { appRoutes, connectionRoutes, lineLog, RouteTable, rawRoute, route, shape, WritesClosed } from "../../src/app";
 import { Answers } from "../../src/app/answers";
@@ -12,9 +12,10 @@ import { secretHash } from "../../src/app/auth";
 import { closedErrorsOf, WriteRefused } from "../../src/app/database";
 import { TaskTimedOut, Workers, WorkersClosed } from "../../src/app/workers/pool";
 import { startServer } from "../../src/app/server";
+import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
 import { Builds } from "../../src/app/update";
 import { JoinedTurnError } from "../../src/store/types";
-import { bearer, type Bed, LUMIVERSE, makeBed, makeKey, NO_TAG_CHECKS, testModelLayer } from "./helpers";
+import { bearer, type Bed, LUMIVERSE, makeBed, makeKey, NO_TAG_CHECKS, OWNER, testModelLayer } from "./helpers";
 
 /** A page route that says how much it was sent, held to 1 KiB. */
 const echo = route({
@@ -497,13 +498,15 @@ describe("the server", () => {
     const answers = new Answers(60_000);
     const workers = new Workers({ threads: 1, backlog: 1, log, name: "parse" });
     const table = new RouteTable();
-    const admitted = Promise.withResolvers<void>();
+    let admitted = Promise.withResolvers<void>();
+    let returning = false;
     const release = Promise.withResolvers<void>();
     const shutdown = new AbortController();
     let generated = 0;
     let writes = 0;
     let gets = 0;
     table.add("app", appRoutes("1.0.0", 0, null, new Builds({ version: "1.0.0", file: null, log }), answers));
+    table.add("service", serviceRoutes(app));
     table.add("probe", [
       ...notes,
       rawRoute({
@@ -526,7 +529,7 @@ describe("the server", () => {
     const own = startServer({
       config: { ...app.config, port: 0, server: { ...app.config.server, workerParseBytes: 1, answerLateSeconds: 0 } },
       routes: table, auth: app.auth, live: app.live, log, now: Date.now, workers, answers,
-      deadline: shutdown.signal, admitted: () => admitted.resolve(),
+      deadline: shutdown.signal, admitted: () => admitted.resolve(), restarting: () => returning,
     });
     const busy = new AbortController();
     const held = workers.run("grepLines", { text: "a".repeat(60), source: "(a+)+b", flags: "", lineChars: 1000, most: 10 },
@@ -534,6 +537,10 @@ describe("the server", () => {
     const controller = new AbortController();
     const endpoint = own.loopback + "/api/v1/probe/";
     const put = { method: "PUT", headers: page, body: JSON.stringify({ text: "harbor" }) };
+    const receive = spyOn(app.builds, "receive");
+    const hash = "aB".repeat(32);
+    const arrival = own.loopback + ARRIVED_PATH;
+    const post = { method: "POST", headers: { ...bearer(await makeKey(app, "extension")), "x-rpe-user": OWNER }, body: JSON.stringify({ hash }) };
     try {
       const waiting = fetch(endpoint + "notes", { ...put, signal: controller.signal }).catch(() => null);
       await admitted.promise;
@@ -542,6 +549,11 @@ describe("the server", () => {
       expect(full.headers.has("retry-after")).toBe(true);
       expect(await full.json()).toMatchObject({ reason: "overload", retryable: true });
       expect(workers.pending).toBe(2);
+      returning = true;
+      const overloaded = await fetch(arrival, post);
+      expect(overloaded.status).toBe(503);
+      expect(await overloaded.json()).not.toHaveProperty("taken");
+      returning = false;
       const provider = { method: "POST", headers: bearer(await makeKey(app, "provider")), body: "{}" };
       const raw = await fetch(own.loopback + "/v1/chat/completions", provider);
       expect(raw.status).toBe(503);
@@ -556,8 +568,35 @@ describe("the server", () => {
       await own.drained();
       expect(workers.pending).toBe(1);
       expect(ran).toBe(0);
+      admitted = Promise.withResolvers<void>();
+      const cancel = new AbortController();
+      const interrupted = fetch(arrival, { ...post, signal: cancel.signal }).catch(() => null);
+      await admitted.promise;
+      expect((await fetch(own.loopback + "/api/v1/status")).status).toBe(200);
+      expect(workers.pending).toBe(2);
+      returning = true;
+      cancel.abort();
+      expect(await interrupted).toBeNull();
+      await own.drained();
+      expect(workers.pending).toBe(1);
       busy.abort();
       await held;
+      for (const body of [post.body.slice(0, -1), JSON.stringify({ hash, extra: true })]) {
+        const malformed = await fetch(arrival, { ...post, body });
+        expect(malformed.status).toBe(400);
+        expect(await malformed.json()).not.toHaveProperty("taken");
+      }
+      const other = await fetch(arrival, { ...post, headers: { ...post.headers, "x-rpe-user": "another" } });
+      expect(other.status).toBe(403);
+      expect(await other.json()).not.toHaveProperty("taken");
+      const refused = await fetch(arrival, post);
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({ taken: false, hash, user: OWNER, retryAfterMs: app.config.service.heartbeatMs });
+      expect(receive).not.toHaveBeenCalled();
+      returning = false;
+      expect((await fetch(arrival, post)).status).toBe(200);
+      expect(receive).toHaveBeenCalledTimes(1);
+      expect(receive).toHaveBeenCalledWith(hash);
       const later = await fetch(endpoint + "late", { headers: page });
       expect(later.status).toBe(202);
       const { answer } = await later.json() as { answer: string };
@@ -575,6 +614,7 @@ describe("the server", () => {
       expect((await fetch(own.loopback + "/v1/chat/completions", provider)).status).toBe(200);
       expect(generated).toBe(1);
     } finally {
+      receive.mockRestore();
       release.resolve();
       controller.abort();
       shutdown.abort();

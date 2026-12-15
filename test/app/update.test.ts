@@ -6,7 +6,7 @@
 // is invented, in a folder of the test's own; the service is a stand-in, and nothing is started or
 // stopped on this machine.
 
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,9 +14,16 @@ import { join } from "node:path";
 import { type App, type Area, BUILDS_PATH, lineLog, openApp } from "../../src/app";
 import { runCli } from "../../src/app/cli";
 import { readConfig } from "../../src/app/config-read";
-import { type AppFile, type BuildsStatus, startCheck, UPDATE_SETTINGS, updateSettings, type UpdateSettings, versionOf } from "../../src/app/update";
+import { type AppFile, Builds, type BuildsStatus, startCheck, UPDATE_SETTINGS, updateSettings, type UpdateSettings, versionOf } from "../../src/app/update";
 import { treeSums } from "../migrate/fixture";
-import { openTurnBed, type TurnBed } from "../turn/bed";
+import { control, newId } from "../../src/app/recovery/runtime";
+import { acquire, operationRoot, expectReturn, finishReturn } from "../../src/app/recovery/operation";
+import { createHarness, type ActivitySnapshot } from "rp-harness";
+import { createFolderHost, type FolderController } from "rp-harness/hosts/folder";
+import { bindHostActivity, recoveryActivity } from "../../src/turn/area";
+import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
+import { USER_HEADER } from "../../src/adapter/lumiverse/pipe-wire";
+import { CHAT, USER, openTurnBed, type TurnBed } from "../turn/bed";
 import { bearer, type Bed, cliIo, freePort, LUMIVERSE, makeBed, makeKey, OWNER, writeConfig } from "./helpers";
 
 const RUNNING = "a1b2c3d4";
@@ -61,9 +68,11 @@ afterEach(async () => {
 });
 
 /** RPE on the bed's data folder, run from the invented app file, its service and settings the stand-in's. */
-async function rpe(): Promise<App> {
+async function rpe(copy?: AppFile["copy"], hooks?: Partial<AppFile>): Promise<App> {
   const appFile: AppFile = {
     path: file,
+    ...(copy && { copy }),
+    ...hooks,
     buildOf: (path, waitMs) => versionOf(process.execPath, path, waitMs),
     startsOn: (path, waitMs) => startCheck(process.execPath, path, bed.paths.root, waitMs),
     settings: async () => stand.settings,
@@ -72,9 +81,9 @@ async function rpe(): Promise<App> {
       stand.restarts++;
     },
     // A look at the turns and jobs again comes at once: the stand-in says what each look finds.
-    sleep: () => Promise.resolve(),
+    sleep: () => new Promise(resolve => setImmediate(resolve)),
   };
-  const opened = await openApp({ paths: bed.paths, config: bed.config({ port }), version: RUNNING, ui: null, log: lineLog((line) => bed.logs.push(line)), appFile });
+  const opened = await openApp({ paths: bed.paths, config: bed.config({ port }), version: RUNNING, ui: null, areas: [{ name: "service", mount(at) { at.routes.add("service", serviceRoutes(at)); } }], log: lineLog((line) => bed.logs.push(line)), appFile });
   app = opened;
   opened.builds.counts(() => {
     stand.looked.push(stand.running);
@@ -323,4 +332,392 @@ test('"Update now" restarts onto the new build whatever update.restart says, onc
   expect(stand.restarts).toBe(0);
   stand.running = 0;
   await until("the restart", () => stand.restarts === 1);
+});
+
+test("ordinary Restart and automatic Update refuse unknown hidden work", async () => {
+  const { builds } = await rpe();
+  builds.recoveryActivity(async () => "unknown");
+  await builds.restartHere();
+  await builds.drained();
+  expect(stand.restarts).toBe(0);
+  expect(builds.barred).toBeFalse();
+  await writeFile(file, fileOf(NEW));
+  await builds.check();
+  await builds.drained();
+  expect(stand.restarts).toBe(0);
+  expect(builds.maintenance).toBeFalse();
+});
+
+test("the mounted aggregate keeps ordered host settlement under a hold and stays unknown without an owner grant", async () => {
+  const b = await openTurnBed({ answers: [] });
+  beds.push(b);
+  const { builds } = b.app;
+  await b.until("startup settlement", async () => await builds.busy() === 0);
+  expect(await builds.recoveryWork()).toBe("unknown");
+  const event = { chatId: CHAT, generationId: "fixture-generation" };
+  b.server.emit("GENERATION_STARTED", event, USER);
+  await b.until("observed generation", () => b.turns.lane.generating);
+  expect(await builds.recoveryWork()).toBe("busy");
+  const delayed = Promise.withResolvers<number>();
+  builds.counts(() => delayed.promise);
+  const hold = { id: "held", until: Date.now() + 10000 };
+  const reading = builds.recoveryWork(hold);
+  expect(builds.barred).toBeTrue();
+  b.server.emit("GENERATION_ENDED", event, USER);
+  await b.until("end during hold", () => !b.turns.lane.generating);
+  delayed.resolve(0);
+  expect(await reading).not.toBe("idle");
+  expect(builds.barred).toBeFalse();
+  await b.until("settled host event", async () => await builds.busy() === 0);
+  expect(await builds.recoveryWork()).toBe("unknown");
+});
+
+test.each(["owner", "generation", "grant", "withdrawal", "closure"])("recovery holds require the installed owner and a current Harness inventory up to exit (%s)", async cause => {
+  let controller!: FolderController;
+  let current = true;
+  const dir = await mkdtemp(join(bed.root, "owner-"));
+  const records = join(dir, "host", "chats", CHAT);
+  await mkdir(records, { recursive: true });
+  await writeFile(join(records, "chat.json"), JSON.stringify({ user: USER, character: "fixture" }));
+  const env = await createFolderHost({
+    dir, user: USER, durable: true,
+    authority: {
+      key: crypto.getRandomValues(new Uint8Array(32)),
+      connect(value) { controller = value; },
+      registry: () => ({ rev: "one", actions: [], roles: [], predicates: [] }),
+      limits: () => ({
+        rows: 5, bytes: 4096, scan: 32, preview: 128, chunk: 256, nodes: 1000, depth: 30, documentBytes: 8192,
+        pieces: 8, observers: 4, graph: 20, inputBytes: 1024, minCheckMs: 100, maxCheckMs: 500, retryMs: 500,
+      }),
+      async hold() { return { current: () => current, release() {} }; },
+      async inventory(user) {
+        expect(user).toBe(USER);
+        return { current: () => current, release() {} };
+      },
+    },
+  });
+  const harness = createHarness(env);
+  const turns = { env, harness };
+  const builds = new Builds({ version: RUNNING, file: null, log: lineLog(() => {}) });
+  let owner = USER;
+  let pending = 0;
+  builds.recoveryActivity(recoveryActivity(turns, () => owner, () => pending));
+  try {
+    const root = { user: USER, chat: CHAT, session: "root" };
+    await harness.sessions.opensWith(root, root.session);
+    const target = { space: "space", id: "item", rev: "one", kind: "request", digest: "digest" };
+    const grant = await controller.enroll({
+      user: USER, chat: undefined, session: "root", root: "root", space: target.space, principal: "reader",
+      generation: "first", grant: "reader", revision: "one", expires: Date.now() + 60000, checkpoint: "check",
+      origin: { root: target }, files: [], workflows: [], access: { kind: "summary", target },
+    });
+    const hold = { id: "held", until: Date.now() + 10000 };
+    const scope = await grant.barrier(async issued => {
+      let inventory = structuredClone(issued);
+      let mounted = false;
+      let changeAfterRead = false;
+      const unbind = bindHostActivity(turns, () => {
+        if (mounted && !builds.barred) throw new Error("Unbarred inventory");
+        const now = inventory;
+        if (changeAfterRead) inventory = { ...inventory, grant: { ...inventory.grant, digest: "changed" } };
+        return now;
+      });
+      mounted = true;
+      expect(() => bindHostActivity(turns, () => issued)).toThrow();
+      expect(await builds.recoveryWork()).toBe("idle");
+      expect(builds.barred).toBeFalse();
+      pending++;
+      expect(await builds.recoveryWork()).toBe("busy");
+      pending--;
+      expect(await builds.recoveryWork(hold)).toBe("idle");
+      // Observe the actual durable seat during its session read. The summary
+      // grant cannot authorize a talk, so that refusal never admits work.
+      const read = env.files.read.bind(env.files);
+      let observed: ActivitySnapshot | undefined;
+      let valid: boolean | undefined;
+      const files = spyOn(env.files, "read").mockImplementation((...args) => {
+        if ("session" in args[0] && args[0].session === root.session) {
+          observed = harness.activity?.(issued);
+          valid = builds.held(hold.id);
+        }
+        return read(...args);
+      });
+      try {
+        await harness.sessions.get(root);
+        expect(observed).toMatchObject({ state: "busy", uncheckpointed: 1 });
+        expect(valid).toBeFalse();
+        expect(builds.held(hold.id)).toBeFalse();
+      } finally {
+        files.mockRestore();
+      }
+      await expect(harness.talk?.({ user: USER, session: "root" }, "fixture", "", {
+        progress() {}, content() {}, finish() {}, error() {},
+      })).rejects.toThrow("forbidden");
+      builds.release(hold.id);
+      expect(await builds.recoveryWork(hold)).toBe("idle");
+      expect(builds.held(hold.id)).toBeTrue();
+      current = false;
+      expect(harness.activity?.(issued)).toMatchObject({ state: "unknown", reason: "stale" });
+      expect(builds.held(hold.id)).toBeFalse();
+      current = true;
+      expect(builds.held(hold.id)).toBeFalse();
+      builds.release(hold.id);
+      expect(await builds.recoveryWork()).toBe("idle");
+      expect(await builds.recoveryWork(hold)).toBe("idle");
+      if (cause === "owner") owner = "another";
+      if (cause === "generation") inventory = { ...inventory, generation: "second" };
+      if (cause === "grant") changeAfterRead = true;
+      if (cause === "withdrawal") unbind();
+      if (cause === "closure") {
+        await harness.close();
+        expect(harness.activity?.(issued)).toMatchObject({ state: "unknown", reason: "closed" });
+      }
+      expect(builds.held(hold.id)).toBeFalse();
+      builds.release(hold.id);
+      owner = USER;
+      changeAfterRead = false;
+      inventory = structuredClone(issued);
+      expect(await builds.recoveryWork()).toBe("unknown");
+      expect(() => bindHostActivity({ env, harness }, () => issued)).toThrow();
+      return issued;
+    });
+    expect(harness.activity?.(scope)).toMatchObject({ state: "unknown" });
+  } finally {
+    builds.close();
+    try { await harness.close(); } finally { await env.close(); }
+  }
+});
+
+test("Restart from HTTP waits for other admissions, refuses competing operations and holds through handoff", async () => {
+  const running = await rpe();
+  const web = bearer(await makeKey(running, "web"));
+  const drawer = bearer((await running.auth.mintPageToken(OWNER, "extension")).token);
+  const restart = (headers: Record<string, string>) => fetch(`http://127.0.0.1:${port}/api/v1/service/restart`, { method: "POST", headers });
+  const lock = await acquire(bed.paths.root, "recovery");
+  try {
+    expect((await restart(web)).status).toBe(409);
+    expect((await restart(drawer)).status).toBe(409);
+  } finally {
+    lock.release();
+  }
+  await writeFile(join(operationRoot(bed.paths.root), "allowed.json"), "{}");
+  expect((await restart(drawer)).status).toBe(409);
+  const { builds } = running;
+  let pending = 1;
+  builds.pending(() => pending);
+  let hidden = true;
+  builds.recoveryActivity(() => hidden ? "busy" : "idle");
+  expect((await restart(web)).status).toBe(200);
+  expect(stand.restarts).toBe(0);
+  pending = 0;
+  await until("hidden activity checked", () => stand.looked.length);
+  expect(stand.restarts).toBe(0);
+  await expect(acquire(bed.paths.root, "backup")).rejects.toThrow();
+  hidden = false;
+  await until("restart", () => stand.restarts);
+  const handed = builds.takeReservation();
+  expect(handed).toBeDefined();
+  try {
+    await expect(acquire(bed.paths.root, "recovery")).rejects.toThrow();
+    expect(stand.restarts).toBe(1);
+  } finally {
+    handed?.release();
+  }
+});
+
+test("only an authenticated extension digest gets an untaken receipt at the return gate", async () => {
+  let returning = true;
+  let afterRead: boolean | undefined;
+  const running = await rpe(undefined, { returning() {
+    const held = returning;
+    if (afterRead !== undefined) returning = afterRead;
+    return held;
+  } });
+  const hash = "a".repeat(64);
+  const extension = bearer(await makeKey(running, "extension"));
+  const ask = async (headers: Record<string, string>, body = { hash }, path = ARRIVED_PATH) => {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  };
+  expect(await ask(extension)).toMatchObject({ status: 503, body: { taken: false, hash, user: OWNER, retryAfterMs: running.config.service.heartbeatMs } });
+  for (const answer of [
+    await ask({}), await ask(bearer(await makeKey(running, "web"))),
+    await ask({ ...extension, [USER_HEADER]: "another" }),
+    await ask(extension, { hash: "invalid" }),
+    await ask(extension, { hash }, "/api/v1/update"),
+  ]) {
+    expect(answer.status).toBeGreaterThanOrEqual(400);
+    expect(answer.body).not.toHaveProperty("taken");
+  }
+  // The decision holds if the gate closes or opens between authentication and dispatch.
+  afterRead = false;
+  expect(await ask(extension)).toMatchObject({ status: 503, body: { taken: false, hash } });
+  afterRead = true;
+  expect(await ask(extension)).toMatchObject({ status: 503, body: { taken: false, hash } });
+  afterRead = undefined;
+  returning = false;
+  expect((await ask({ ...extension, [USER_HEADER]: "another" })).status).toBe(403);
+  expect((await ask({})).status).toBe(401);
+});
+
+test("an arrival refused during backup is durable before acknowledgement and Update now shares the reservation", async () => {
+  const hash = "a".repeat(64);
+  const checking = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<null>();
+  const running = await rpe({
+    source: file, installed: async () => null,
+    fetch: async () => ({ build: NEW }), drop: async () => {},
+    tryStart: () => { checking.resolve(); return finish.promise; },
+    cameUp: async () => {}, fellBack: async () => null, swapIn: async () => {},
+  });
+  const announce = async (value: string) => running.builds.receive(value);
+  expect((await announce("../fixture")).taken).toBeFalse();
+  const backup = await acquire(bed.paths.root, "backup");
+  try {
+    await expect(announce(hash)).rejects.toThrow();
+  } finally {
+    backup.release();
+  }
+  expect((await announce(hash)).taken).toBeTrue();
+  expect(await readFile(join(operationRoot(bed.paths.root), "arrival"), "utf8")).toBe(hash);
+  await checking.promise;
+  await expect(acquire(bed.paths.root, "recovery")).rejects.toThrow();
+  expect((await running.builds.now()).restart).toBe("waiting");
+  finish.resolve(null);
+  await until("one explicit update", () => stand.restarts);
+  expect(stand.restarts).toBe(1);
+  await expect(acquire(bed.paths.root, "backup")).rejects.toThrow();
+});
+
+test("an inbox write error never invites another dispatch", async () => {
+  const running = await rpe({
+    source: file, installed: async () => null, fetch: async () => { throw new Error("unexpected fetch"); },
+    tryStart: async () => null, drop: async () => {}, cameUp: async () => {}, fellBack: async () => null, swapIn: async () => {},
+  });
+  await mkdir(join(operationRoot(bed.paths.root), "arrival"), { recursive: true });
+  const response = await fetch(`http://127.0.0.1:${port}${ARRIVED_PATH}`, {
+    method: "POST", headers: { ...bearer(await makeKey(running, "extension")), "content-type": "application/json" },
+    body: JSON.stringify({ hash: "a".repeat(64) }),
+  });
+  expect(response.status).toBe(500);
+  expect(await response.json()).not.toHaveProperty("taken");
+  await running.builds.drained();
+  (await acquire(bed.paths.root, "backup")).release();
+});
+
+test("only a different advancing boot with the expected identity can finish the local handoff", async () => {
+  const root = bed.paths.root;
+  const before = { boot: "a".repeat(32), invocation: "b".repeat(32), pid: 1, build: RUNNING, target: "fixture", sequence: 4 };
+  const after = { ...before, pid: 2, boot: "c".repeat(32), invocation: "d".repeat(32), build: NEW, sequence: 2 };
+  const lock = await acquire(root, "update");
+  try {
+    await expectReturn(root, before, NEW, "new", "previous");
+  } finally {
+    lock.release();
+  }
+  let successful = 0;
+  const settled = async () => { successful++; };
+  for (const bad of [before, { ...after, sequence: 1 }, { ...after, target: "other" }, { ...after, invocation: before.invocation }, { ...after, boot: before.boot }]) {
+    await expect(finishReturn(root, bad, "new", settled)).rejects.toThrow();
+    await expect(acquire(root, "recovery")).rejects.toThrow();
+  }
+  expect(successful).toBe(0);
+  await finishReturn(root, after, "new", settled);
+  expect(successful).toBe(1);
+  (await acquire(root, "backup")).release();
+});
+
+test("a released or expired decision cannot acquire the gate with a late result", async () => {
+  const { builds } = await rpe();
+  const stalled = Promise.withResolvers<"idle">();
+  builds.recoveryActivity(() => stalled.promise);
+  const hold = { id: "fixture", until: Date.now() + 10000 };
+  const check = builds.recoveryWork(hold);
+  builds.release(hold.id);
+  stalled.resolve("idle");
+  expect(await check).toBe("unknown");
+  expect(await builds.recoveryWork({ ...hold, until: Date.now() })).toBe("unknown");
+  expect(builds.barred).toBeFalse();
+});
+
+test("late local idle cannot restart or keep the reservation after the decision expires", async () => {
+  const stalled = Promise.withResolvers<"idle">();
+  const builds = new Builds({
+    version: RUNNING, log: lineLog(line => bed.logs.push(line)), data: bed.paths.root, decisionMs: 10,
+    file: {
+      path: file, service: async () => true, settings: async () => stand.settings,
+      buildOf: async () => ({ build: RUNNING }), startsOn: async () => null,
+      restart: () => { stand.restarts++; }, sleep: async () => {},
+    },
+  });
+  builds.recoveryActivity(() => stalled.promise);
+  await builds.restartHere();
+  await until("release of the expired decision", () => !builds.maintenance && !builds.barred);
+  const backup = await acquire(bed.paths.root, "backup");
+  try {
+    stalled.resolve("idle");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(stand.restarts).toBe(0);
+    expect(builds.status().restart).toBe("none");
+  } finally {
+    backup.release();
+    builds.close();
+    await builds.drained();
+  }
+});
+
+test("a retained arrival is rechecked after reopening and an explicit Update waits for exclusive access", async () => {
+  stand.settings.restart = false;
+  const hash = "b".repeat(64);
+  const staged: string[] = [];
+  const copy = {
+    source: file, installed: async () => null,
+    fetch: async (stated: string) => { staged.push(stated); return { build: NEW }; },
+    tryStart: async () => null, drop: async () => {}, cameUp: async () => {},
+    fellBack: async () => null, swapIn: async () => {},
+  };
+  const first = await rpe(copy);
+  expect((await first.builds.receive(hash)).taken).toBeTrue();
+  await first.builds.drained();
+  await first.close();
+  const second = await rpe(copy);
+  await second.builds.resumeArrival();
+  await second.builds.drained();
+  expect(staged).toEqual([hash, hash]);
+  const backup = await acquire(bed.paths.root, "backup");
+  try {
+    await expect(second.builds.now()).rejects.toThrow();
+    expect(stand.restarts).toBe(0);
+  } finally {
+    backup.release();
+  }
+  await second.builds.now();
+  expect(stand.restarts).toBe(1);
+});
+
+test("the returning process answers private readiness while admission stays closed and work stays unknown", async () => {
+  const before = process.env.INVOCATION_ID;
+  process.env.INVOCATION_ID = newId();
+  let returning = true;
+  try {
+    const running = await rpe(undefined, { returning: () => returning });
+    const { builds, runtime, config } = running;
+    builds.recoveryActivity(() => "idle" as const);
+    const pulse = await runtime!.returned(builds.stopping);
+    expect(pulse.sequence).toBeGreaterThanOrEqual(2);
+    const read = () => control(bed.paths.root, config.commandLine.waitMs, "ready");
+    expect(await read()).toMatchObject({ boot: pulse.boot, updating: true, returning: true, work: "unknown" });
+    expect(builds.barred).toBeTrue();
+    const result = await fetch("http://127.0.0.1:" + port + "/api/v1/service/restart", {
+      method: "POST", headers: bearer(await makeKey(running, "web")),
+    });
+    expect(result.ok).toBeFalse();
+    expect((await builds.restartHere()).restart).toBe("none");
+    expect(stand.restarts).toBe(0);
+    returning = false;
+    expect(await read()).toMatchObject({ boot: pulse.boot, updating: false, returning: false, work: "idle" });
+  } finally {
+    if (before === undefined) delete process.env.INVOCATION_ID;
+    else process.env.INVOCATION_ID = before;
+  }
 });

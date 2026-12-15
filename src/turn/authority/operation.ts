@@ -5,11 +5,12 @@ import type {
 } from "rp-harness/contract";
 import type { App } from "../../app";
 import { EffectService, type EffectPolicy } from "../effects";
+import type { Entry } from "../evidence/journal";
 import { EvidenceService } from "../evidence";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import { type press, sameScope } from "./owner";
 import { beatProof } from "./proof";
-import type { Admission, Catalog, Held, ProducerPort, TraceTarget } from "./types";
+import type { Admission, ApprovalPlan, Catalog, Held, ProducerPort, TraceTarget } from "./types";
 
 function selection(a: Admission) {
   if (!a.beats) return [];
@@ -71,6 +72,39 @@ class Effects extends EffectService {
       && same(entry.request.intent, intent) && same(entry.decision.receipt, receipt) && this.attributed(entry, receipt);
   }
 
+  // A paired acknowledgement may settle without inserting another receipt.
+  // Verify the original writer's closure before contacting the peer and again
+  // inside the transaction which releases the durable pins.
+  private placed(entry: Entry) {
+    const e = this.evidence;
+    const proof = e.host.provenance(this.db, entry.scope,
+      { table: "effect_receipt", value: entry.request, receipt: entry.outcome.receipt });
+    requireEvidence(proof, "unresolved");
+    const pinned = this.db.query("SELECT 1 FROM evidence_retention WHERE user=? AND destination=? AND origin=? AND kind=? AND item=?");
+    const peer = this.db.query("SELECT 1 FROM evidence_peer WHERE user=? AND store=? AND generation=?");
+    for (const p of proof.peers) {
+      requireEvidence(peer.get(e.user, p.store, p.generation)
+        && pinned.get(e.user, e.path, p.chat ?? "", "session", p.session), "unresolved");
+    }
+    for (const s of proof.sources) {
+      requireEvidence(pinned.get(e.user, e.path, s.chat ?? "", s.kind, "item" in s ? s.item : ""), "unresolved");
+    }
+  }
+
+  protected override settle(entry: Entry) {
+    this.placed(entry);
+    super.settle(entry);
+  }
+
+  override async recover(op: string, index: number) {
+    await this.evidence.host.writes.run(() => {
+      this.evidence.check("recover");
+      const entry = this.original({ op, index });
+      if (entry && !entry.settled) this.placed(entry);
+    });
+    return super.recover(op, index);
+  }
+
   async settleOriginal(a: Admission, id: number) {
     const { use, binding } = a;
     requireEvidence(use.kind === "recover" && binding, "unresolved");
@@ -86,6 +120,10 @@ export class Operation {
   readonly evidence: EvidenceService;
   readonly effects: Effects;
   readonly scope;
+  // The public port re-enters the writer after awaiting its seat. Recheck
+  // every approval made during this lease, including concurrent dispatches.
+  readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean }>();
+  #step = 0;
   #live = true;
   #admitted = false;
   #closed = false;
@@ -93,15 +131,41 @@ export class Operation {
   get open() { return !this.#closed; }
 
   constructor(app: App, clock: Clock, readonly facts: Admission, readonly held: Held, peer: ContractFences,
-    readonly check: () => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean) {
+    private readonly check: (placing?: string) => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean) {
     const { scope, store, use, recipient, limits, binding, producer } = facts;
     this.scope = candidate?.scope ?? scope;
     const recovery = use.kind === "recover";
+    const provenance = held.provenance;
     const evidence = this.evidence = new EvidenceService({
       db: app.db, writes: app.writes, now: () => clock.now(), rows: limits.rows, bytes: limits.bytes,
       scope: this.scope, store, recipient,
       authorize: (db, s, action) => db === app.db && sameScope(s, this.scope) && this.valid()
         && (action === "recover" ? !!binding : !recovery && (action === "read" || !!producer && this.current())),
+      provenance: (db, s, origin) => {
+        if (db !== app.db || !db.inTransaction || !sameScope(s, this.scope) || !(producer || recovery)) return;
+        if (origin.table === "effect_intent" || origin.table === "effect_receipt") {
+          if (!binding || !same(binding.request, origin.value)) return;
+          const { intent } = binding.request;
+          if (origin.table === "effect_receipt" && (origin.receipt.op !== intent.op || origin.receipt.index !== intent.index
+            || origin.receipt.attempt !== intent.origin.attempt)) return;
+        } else if (recovery) return;
+        if (!this.valid(origin.table) || held.provenance !== provenance) return;
+        const proof = structuredClone(provenance.call(held, db, structuredClone(s), structuredClone(origin)));
+        if (proof?.complete !== true || !Array.isArray(proof.sources) || !Array.isArray(proof.peers)) return;
+        this.evidence.bounded(proof, proof.sources.length + proof.peers.length);
+        const peers = new Set<string>();
+        let matched = false;
+        for (const p of proof.peers) {
+          const key = digest([p.chat ?? null, p.session, p.generation]);
+          if (!Object.hasOwn(p, "chat") || peers.has(key)) return;
+          peers.add(key);
+          if (p.chat === scope.chat && p.session === facts.root && p.generation === scope.generation) {
+            if (p.store !== store) return;
+            matched = true;
+          }
+        }
+        if (matched && db.inTransaction && this.valid(origin.table) && held.provenance === provenance) return proof;
+      },
       visible: (db, s, to, ref) => to === recipient && held.visible(db, s, to, ref),
       external: (db, ref) => held.external(db, ref),
       attest: (db, r) => !!producer && held.attest(db, r),
@@ -131,9 +195,9 @@ export class Operation {
     }
   }
 
-  private valid(): boolean {
+  valid(placing?: string): boolean {
     try {
-      if (this.#live && this.check()) return true;
+      if (this.#live && this.check(placing) && !this.#closed) return true;
     } catch { /* Lost or unreadable authority is terminal for this operation. */ }
     return this.#live = false;
   }
@@ -158,7 +222,7 @@ export class Operation {
     if (binding) refs.push(...binding.approval.pinned);
     refs.push(...selection(this.facts));
     try {
-      if (this.evidence.compare({ ...basis, sources: refs }).status === "current") return true;
+      if (this.evidence.compare({ ...basis, sources: refs }).status === "current") return this.#live;
     } catch { /* A failed proof must not become current on a later call. */ }
     return this.#live = false;
   }
@@ -176,16 +240,44 @@ export class Operation {
     return this.effects;
   }
 
+  approval(op: string) {
+    return this.#plans.get(op)?.approved;
+  }
+
+  dispatched(id: string) {
+    const entry = this.#plans.get(id);
+    if (entry?.dispatched && this.approvalsSince(entry.step - 1)) return entry.approved;
+  }
+
+  pin(approved: ApprovalPlan, dispatched: boolean) {
+    const id = approved.call.op;
+    requireEvidence(this.open && (this.#plans.has(id) || this.#plans.size < this.facts.limits.scan), "unavailable");
+    this.#plans.set(id, { approved, step: ++this.#step, dispatched });
+  }
+
+  private approvalsSince(start: number) {
+    if (start === this.#step) return true;
+    for (const { approved, step } of this.#plans.values()) {
+      if (step <= start) continue;
+      if (!same(approved, this.held.approved?.(this.evidence.db, structuredClone(approved.call)))) return false;
+      if (approved.read && this.evidence.compare({ ...this.facts.basis,
+        sources: [approved.read.policy, ...approved.plan.approvals] }).status !== "current") return false;
+    }
+    return this.valid();
+  }
+
   lease(key: Uint8Array): AuthorityLease & { catalog?: Catalog } {
     const { root, store, actor, run, agent, origin, checkpoint, basis, use, limits, catalog, binding } = this.facts;
+    const start = this.#step;
     const snapshot = { scope: this.scope, root, store, actor, run, agent, origin, checkpoint, basis, use, limits, catalog };
     const data = structuredClone(snapshot);
     const cursorKey = Uint8Array.from(key);
     let live = true;
     const current = () => {
       try {
-        if (live && this.current() && sameScope(data.scope, snapshot.scope) && same(data, snapshot)
-          && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat")) && Buffer.compare(key, cursorKey) === 0) return true;
+        if (live && this.current() && this.approvalsSince(start) && sameScope(data.scope, snapshot.scope)
+          && same(data, snapshot) && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
+          && Buffer.compare(key, cursorKey) === 0) return live;
       } catch { /* Invalidated below. */ }
       return live = false;
     };
@@ -237,6 +329,7 @@ export class Operation {
     this.#completed = completed && this.#live;
     this.#closed = true;
     this.#live = false;
+    this.#plans.clear();
     this.effects.disconnect();
   }
 }

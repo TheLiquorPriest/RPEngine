@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Delivery, WorkEvent } from "rp-harness/contract";
+import { retainedSources, retainedBackup, unplaced } from "../../src/app/retained";
 import { problemsOf } from "../../src/app/routes";
 import type { DependencyEdit } from "../../src/shared/api/dependencies";
 import { DependencyWaits, type DependencyCheckpoint, type DependencySignal } from "../../src/turn/dependencies/wait";
@@ -22,6 +23,15 @@ test("page press, recorded reason, CAS and receipt survive migration and restart
   expect(problemsOf(set.reply, item)).toEqual([]);
   expect(item.state).toBe("pending");
   await f.restart();
+  const { db } = f;
+  expect(unplaced(db, USER)).toBe(false);
+  expect(retainedBackup(db, USER)).toBe(true);
+  const plan = db.query<{ detail: string }, [string]>(
+    "EXPLAIN QUERY PLAN SELECT 1 FROM dependency_choice WHERE user=? LIMIT 1").all(USER);
+  expect(plan.some(row => row.detail.startsWith("SEARCH dependency_choice"))).toBe(true);
+  expect(retainedSources(db, USER, f.chat, "session", f.cut.scope.session)).toBe(true);
+  expect(retainedSources(db, USER, f.chat, "run", f.cut.run)).toBe(true);
+  expect(retainedSources(db, USER, f.chat, "session", "other")).toBe(false);
   expect(await set.handle({ ...call, body })).toEqual(item);
   expect(f.facts.wakes).toEqual([item.decisionRev]);
   const page = await list.handle({ ...call, query: target, body: undefined });
@@ -179,6 +189,9 @@ test("a committed receiving observation survives reopen, rechecks rights and ref
   expect(f.db.query("SELECT count(*) n FROM delivery").get()).toEqual({ n: 5 });
   expect(f.db.query("SELECT count(*) n FROM work_link").get()).toEqual({ n: 7 });
   expect(f.db.query("SELECT count(*) n FROM event_inbox").get()).toEqual({ n: 7 });
+  expect(unplaced(f.db, USER)).toBe(false);
+  expect(f.db.query("SELECT store, generation FROM evidence_peer WHERE user=? ORDER BY store").all(USER))
+    .toEqual(["coverage", "events", "local"].map(store => ({ store, generation: f.cut.scope.generation })));
   const service = f.service;
   const gate = service.gate(target, "reply.release");
   expect(gate.ready).toBeTrue();

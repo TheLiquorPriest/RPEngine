@@ -1,5 +1,6 @@
 // `rpe up`: the one command a new install runs, and the swap.
 
+import { pendingOperation } from "../recovery/operation";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { memoryRefusal } from "../service-memory";
@@ -17,13 +18,13 @@ import { ownConnection } from "./own-connection";
 import { firstFreePort, portFree } from "./ports";
 import { runLine } from "./run-line";
 import { answerAt, loopbackUrl } from "./running";
-import { keptSession, keptUsername, oneUser, signInTo } from "./sign-in";
+import { keptSession, keptUsername, oneUser, provisionalSignIn } from "./sign-in";
 import { runtimeFoldersOf } from "../../migrate/runtime-folders";
 import { installedExtension } from "../../adapter/lumiverse/install-calls";
 import { EXTENSION_IDENTIFIER } from "../../adapter/lumiverse/pipe-wire";
 import { todaysRuntimeFound } from "./swap-find";
 import { swapUp } from "./swap-up";
-import { installService, managerOf, unitFor, withoutSystemd, type Manager } from "./up-service";
+import { installService, managerOf, preflightService, unitFor, withoutSystemd, type Manager, type Host } from "./up-service";
 import { updateSettingsOf } from "./update-settings";
 import { webToken } from "./web-token";
 import { withWriter } from "./writer";
@@ -62,7 +63,7 @@ export type ServeHere = (paths: DataPaths, config: AppConfig) => Promise<number>
 
 export async function upCommand(argv: readonly string[], io: CliIO, options: CliOptions, serveHere: ServeHere): Promise<number> {
   const version = options.version;
-  const host = options.host ?? { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath };
+  const host: Host = options.host ?? { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath };
   const { words, flags, switches } = parseArgs(argv, "up");
   if (words.length > 0) throw new UsageError("rpe up takes no words.");
   if (flags.user !== undefined && flags.username !== undefined && flags.user !== flags.username) throw new UsageError("--user and --username are the same flag: give one of them.");
@@ -130,13 +131,21 @@ export async function upCommand(argv: readonly string[], io: CliIO, options: Cli
   const database = flags.database === undefined ? undefined : resolve(flags.database);
   if (database !== undefined && !(existsSync(database) && statSync(database).isFile())) throw new Error(`There is no file at ${database}: give --database the path of Lumiverse's database file. Nothing was changed.`);
 
+  const runs = manager?.systemd === true || existing !== null;
+  const update = await updateSettingsOf(paths, lineLog(io.err, io.now));
+  if (runs || flags.lumiverse !== undefined) {
+    if (!manager?.systemd && !(await managerOf(io, host, options.appFile, bun, paths)).systemd) throw new Error("This installation needs its local user manager.");
+    unitFor({ config: flags.memory ? { ...config, service: { ...config.service, memory: flags.memory } } : config, bun, service, update, data });
+    await preflightService(io, host, paths, config, service, existing, options.appFile, version, bun);
+  }
   // Whose RPE this is is asked once Lumiverse has taken the password, before anything is written; a kept sign-in is the owner's own, and is asked of the data a migration carried.
   const guard = oneUser(paths, config);
   const ctx = { paths, config, io, version, what: "rpe up" };
   const kept = await keptSession(url, username, paths, config, io);
   if (kept !== null && config.lumiverse.user !== null) guard(config.lumiverse.user);
-  const session = kept ?? (await signInTo(url, username, {}, ctx, guard));
-  let current = await loadConfig(paths, io.env);
+  const login = kept ? null : await provisionalSignIn(url, username, {}, ctx, guard);
+  const session = kept ?? login!.session;
+  let current = login ? { ...config, lumiverse: { ...config.lumiverse, user: login.user, url } } : config;
   const call: LumiverseCall = (method, path, body) => session.request(method, path, body);
 
   // Where Lumiverse's data folder is: the one `--lumiverse` names, else the one the extension sits in (where this runs from its own folder), else the database file's, else asked.
@@ -167,35 +176,50 @@ export async function upCommand(argv: readonly string[], io: CliIO, options: Cli
     io.err(`${blocked} Nothing else was changed.`);
     return 1;
   }
-  if (Object.keys(saved).length > 0) {
-    await withWriter({ ...ctx, config: current }, (ops) => ops.saveLumiverse(saved));
-    if (saved.set !== undefined) io.out(`RPE reads Lumiverse's database at ${found}.`);
-    current = await loadConfig(paths, io.env);
+  if (swapping && !runs && flags.lumiverse === undefined) {
+    if (!(await managerOf(io, host, options.appFile, bun, paths)).systemd) throw new Error("The switch needs the local user manager.");
+    unitFor({ config: current, bun, service, update, data });
+    await preflightService(io, host, paths, current, service, existing, options.appFile, version, bun);
   }
-  if (flags.memory !== undefined && flags.memory !== current.service.memory) {
-    await writeGlobalSetting(paths, "service.memory", flags.memory);
+  const publish = async () => {
+    await login?.save();
+    if (Object.keys(saved).length > 0) {
+      await withWriter({ ...ctx, config: current }, (ops) => ops.saveLumiverse(saved));
+      if (saved.set !== undefined) io.out(`RPE reads Lumiverse's database at ${found}.`);
+    }
+  };
+  if (!swapping) {
+    if (pendingOperation(data)) {
+      if (!runs || !switches.has("systemd")) throw new Error("An interrupted installation needs explicit service repair.");
+      await preflightService(io, host, paths, config, service, existing, options.appFile, version, bun, true);
+    }
+    await publish();
     current = await loadConfig(paths, io.env);
+  } else if (found) current = { ...current, lumiverse: { ...current.lumiverse, database: found } };
+  const memory = flags.memory !== undefined && flags.memory !== current.service.memory
+    ? { before: current.service.memory, next: flags.memory } : undefined;
+  if (memory) {
+    if (runs || swapping) current = { ...current, service: { ...current.service, memory: memory.next } };
+    else {
+      await writeGlobalSetting(paths, "service.memory", memory.next);
+      current = await loadConfig(paths, io.env);
+    }
   }
 
-  const update = await updateSettingsOf(paths, lineLog(io.err, io.now));
-  const unitText = unitFor({ config: current, bun, service, update, data });
-  // The swap starts RPE's service on its own copy, made once the swap's checks have passed.
-  const prepare = async (): Promise<void> => {
-    if (options.appFile === undefined) throw new Error("This process runs from no single app file, so RPE's own copy cannot be made.");
-    await installCopy(data, options.appFile, io.now());
-  };
   if (swapping) {
+    if (!options.appFile) throw new Error("A switch requires a complete built application.");
+    const appFile = options.appFile;
+    const unitText = unitFor({ config: current, bun, service, update, data });
     if (lumiverse === null) throw new UsageError("rpe up needs Lumiverse's data folder for the switch: --lumiverse <folder>.");
-    return await swapUp({ flags, switches, paths, current, call, service, existing, unitText, lumiverse, prepare }, io, version);
+    return await swapUp({ publish, login: login?.pending, before: config, flags, switches, paths, current, call, service, existing, unitText, lumiverse, appFile, bun, keep: update.keepCopies, memory, driver: host.driver }, io, version);
   }
   if (portNote !== null) io.out(portNote);
 
   const settled = await ownConnection(call, `${loopbackUrl(current.port)}/v1`, ctx, current);
   await webToken(ctx, current);
-  const runs = manager?.systemd === true || existing !== null;
   if (runs) {
     if (options.appFile === undefined) throw new Error("This process runs from no single app file, so RPE's own copy cannot be made.");
-    await installService({ ctx, config: current, host, bun, appFile: options.appFile, service, existing, update });
+    await installService({ ctx, config: current, host, bun, appFile: options.appFile, service, existing, update, memory });
   } else if (manager !== null && options.appFile !== undefined) await installCopy(data, options.appFile, io.now());
   const left = await extensionLeft(call);
   if (runs) left.push(`See that RPE answers: ${runLine(io, paths, "status")} (its service's own log: journalctl --user -u ${service.unit}).`);
