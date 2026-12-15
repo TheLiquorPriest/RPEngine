@@ -8,6 +8,8 @@ import { type Infer, route, RouteError, shape } from "../app";
 import { leftLines, playAnswers } from "../play/service";
 import { JoinedTurnError, LANES, type Report, type UserStore } from "../store";
 import { RPE_GUIDANCE } from "../tree";
+import { relaySteer, type SteerContext } from "./steer";
+import { pressShape, receiptShape } from "./steer-routes";
 import { answerOf, type ApprovalRow } from "./approvals";
 import type { Turns } from "./lane";
 import { changeWords, engineAnswers, reportWords, undoWords } from "./card-words";
@@ -80,9 +82,9 @@ export async function undoAnswer(undone: { changes: readonly { id: number }[]; l
   return { recorded: undone.changes.map((c) => String(c.id)), left: [...undone.left], leftWords: leftLines(await playAnswers(RPE_GUIDANCE), undone.left) };
 }
 
-const answerBody = shape.named("ApprovalAnswerBody", "His word on a question: go ahead, or not, with a reason the agent is given.", shape.object({ go: shape.yesNo(), reason: opt(T) }));
+const answerBody = shape.named("ApprovalAnswerBody", "His word on a question: go ahead, or not, with a reason the agent is given.", shape.object({ go: shape.yesNo(), reason: opt(T), press: opt(pressShape) }));
 
-const answerReply = shape.named("ApprovalAnswerReply", "Whether his word reached a question that was waiting.", shape.object({ answered: shape.yesNo(), state: shape.oneOf("answered", "settled", "unknown") }));
+const answerReply = shape.named("ApprovalAnswerReply", "Whether his word reached a question that was waiting.", shape.object({ receipt: opt(receiptShape), answered: shape.yesNo(), state: shape.oneOf("answered", "settled", "unknown") }));
 
 /** A question as the card shows it. */
 function questionOf(row: ApprovalRow): {
@@ -163,13 +165,20 @@ export function reviewOps(turns: Turns) {
       return await undoAnswer(undone);
     },
     /** The user's word on a question a lane set to Confirm is waiting on: go ahead (`go` true), or not, with a reason the agent is given. Says whether it reached a question that was waiting. */
-    async answer(user: string, approval: string, body: unknown) {
+    async answer(user: string, approval: string, body: unknown, origin?: { chat: string } | { job: string }, context?: SteerContext) {
       const word = answerOf(body);
       if (word === null) throw new RouteError(400, "Your word is go, true or false, and with false a reason.");
-      const done = await turns.approvals.answer(user, approval, word);
-      if (done.ok) return { answered: true, state: "answered" as const };
-      if (done.why === "closed") throw new RouteError(503, "RPE is stopping in order, so the question stays waiting until it starts again.");
-      return { answered: false, state: done.why };
+      if (!origin) throw new RouteError(403, "forbidden");
+      if (context && "call" in context && !context.press && context.call.user === user) {
+        const row = turns.store.db.query<{ chat: string; job: string | null; state: string }, [string, string]>(
+          "SELECT chat,job,state FROM approval WHERE user=? AND id=?",
+        ).get(user, approval);
+        if (!row || ("job" in origin ? row.job !== origin.job : row.chat !== origin.chat || row.job !== null))
+          return { answered: false, state: "unknown" as const };
+        if (row.state !== "waiting") return { answered: false, state: "settled" as const };
+      }
+      const { answered, receipt, settled } = await relaySteer(turns, user, { kind: "approval", ...origin, id: approval, answer: word }, context);
+      return { answered: answered === true, receipt, state: answered ? "answered" as const : settled ? "settled" as const : "unknown" as const };
     },
     /** The questions that wait for the user's word now, in whichever chat or talk they were asked, each with the chat and the turn it was asked in (none for work tied to no turn). */
     waiting(user: string) {
@@ -214,7 +223,7 @@ export function reviewRoutes(turns: Turns) {
       does: "His word on a question a lane set to Confirm is waiting on: go ahead, or not with a reason the agent is given. Says whether it reached a question that was waiting.",
       body: answerBody,
       reply: answerReply,
-      handle: ({ user, params, body }) => ops.answer(user, params.approval, body),
+      handle: call => ops.answer(call.user, call.params.approval, call.body, { chat: call.params.chat }, { call, press: call.body.press }),
     }),
     route({
       method: "GET",
@@ -233,7 +242,7 @@ export function reviewRoutes(turns: Turns) {
       does: "His word on a question a job of his waits on: go ahead, or not with a reason the agent is given. Says whether it reached a question that was waiting.",
       body: answerBody,
       reply: answerReply,
-      handle: ({ user, params, body }) => ops.answer(user, params.question, body),
+      handle: call => ops.answer(call.user, call.params.question, call.body, { job: call.params.job }, { call, press: call.body.press }),
     }),
   ] as const;
 }
