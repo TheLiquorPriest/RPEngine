@@ -113,8 +113,8 @@ export async function fixture() {
     const sid = session ?? s.openSession({ chat, scene: target.scene, turn }).id;
     const run = "run-" + turn;
     db.run("INSERT INTO turn_ledger(user,turn,chat,session,message,created) VALUES(?,?,?,?, '{}',0)", [USER, turn, chat, sid]);
-    db.run("INSERT INTO turn_run(user,id,turn,chat,session,kind,status,received) VALUES(?,?,?,?,?,'new','running',0)",
-      [USER, run, turn, chat, sid]);
+    db.run("INSERT INTO turn_run(user,id,trace_run,turn,chat,session,kind,status,received) VALUES(?,?,?,?,?,?,'new','running',0)",
+      [USER, run, run, turn, chat, sid]);
     const scope: TrustedChatScope = { user: USER, chat, session: sid, turn, host: "story", principal: "author",
       grant: ref("executive"), generation: "boot", path: { space: "fiction", branch: "east", epoch: "first",
         scene: target.scene, input, turn, attempt: "exec" } };
@@ -153,7 +153,7 @@ export async function fixture() {
     const binding: WorkBinding = { scope: cut.scope, session: cut.scope.session, reader: cut.reader, store: "events",
       incarnation: cut.incarnation, origin: cut.work, seat: { kind: "turn", run: cut.run } };
     host = {
-      db, writes, cursorKey: new Uint8Array(32), current: () => facts.authorized ? binding : null,
+      db, writes, lost: signal, cursorKey: new Uint8Array(32), current: () => facts.authorized ? binding : null,
       settings: () => ({ scan: 100, rows: 20, inputBytes: 8192, bytes: 8192, minCheckMs: 1, maxCheckMs: 50 }),
       harness: { work: {
         list: forbidden, read: forbidden, details: forbidden, events: forbidden, result: forbidden, check: forbidden,
@@ -183,7 +183,11 @@ export async function fixture() {
     const original = locator.kind === "page" && locator.op === null
       ? { ...target, action: "list" as const } : command;
     return {
-      evidence, bridge, work: host, limits: () => facts.limits,
+      evidence, bridge, work: { ...host, producer(db, store, position, event) {
+        const source = host.producer(db, event.id);
+        return source && source.event.sourceStore === store && source.event.seq === position &&
+          Bun.deepEquals(source.event, event) ? source : null;
+      } }, limits: () => facts.limits,
       current: () => facts.authorized ? { locator, cut, command: original, intent: operation, workStore: "events", deliveryStore: "coverage",
         target: { ...target, consumingInput: cut.input.id, beat },
         actions: ["set", "list", "reconsider", "draft.accept", "draft.edit", "reply.release", "retry"] } : undefined,

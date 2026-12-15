@@ -14,13 +14,13 @@ import { observer } from "../authority/recovery";
 import type { EffectService } from "../effects";
 import { EvidenceService } from "../evidence";
 import { nonblank } from "../evidence/journal";
-import { digest, same, validSequence } from "../evidence/scope";
+import { digest, encode, same, validSequence } from "../evidence/scope";
 import { WorkBridge } from "../work";
 import { workRoutes, type WorkPageRequest } from "../work-routes";
 import { source as eventSource } from "./intake";
 import { assignments, physical } from "./assignments";
 import {
-  current, fits, requireWork, type WorkBinding, type WorkHost, type WorkInvocation, type WorkOutcome,
+  current, digest as linkDigest, fits, requireWork, workKey, type WorkBinding, type WorkHost, type WorkInvocation, type WorkOutcome,
   type WorkPermit, type WorkTarget,
 } from "./authority";
 
@@ -35,6 +35,8 @@ type Page = { auth: CallAuth; address: WorkAddress; request: WorkPageRequest; si
 export interface WorkRecord {
   producer: Producer;
   binding: WorkBinding;
+  // Independently enrolled request clock, when this producer may use one.
+  deliveryStore: string | null;
   root: string;
   actor: string;
   agent?: AgentRef;
@@ -62,7 +64,8 @@ export interface WorkMount extends Pick<AuthoritySource, "inventory"> {
   enrollment(producer: Producer, id: string, by?: "node"): AssignmentMember | undefined;
   material(producer: Producer, recipient: string, refs: readonly Ref[], bytes: number):
     { name: string; text: string }[] | undefined;
-  observation(producer: Producer, event: string): Delivery | undefined;
+  observation(producer: Producer, store: string, position: string, id: string):
+    { event: WorkEvent; delivery: Delivery } | undefined;
   // Loss includes credential, membership and inventory replacement. A new
   // lookup must still match even if notification has not yet been delivered.
   page(auth: CallAuth, address: WorkAddress, request: WorkPageRequest): Producer | undefined;
@@ -77,11 +80,15 @@ export interface WorkMount extends Pick<AuthoritySource, "inventory"> {
   changed(db: Database, event: WorkEvent, through: string): undefined;
 }
 
+export interface DependencyWork extends Pick<WorkHost, "current" | "target" | "result" | "visible"> {
+  producer(db: Database, store: string, position: string, event: WorkEvent): ReturnType<WorkHost["producer"]>;
+}
+
 export interface MountedWork {
   work(current: WorkCurrent): WorkPort;
   routes: ReturnType<typeof workRoutes>;
   bridge(): WorkBridge;
-  dependencies(): { bridge: WorkBridge; work: Pick<WorkHost, "current" | "producer" | "target" | "result" | "visible"> };
+  dependencies(): { bridge: WorkBridge; work: DependencyWork };
   atEffect(scope: TrustedScope, action: WorkAction, input: WorkInvocation): {
     control: boolean; session: string; parent: WorkOrigin;
   };
@@ -99,7 +106,10 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   const held = source.record(producer);
   requireWork(held && fits(held.record, limits.documentBytes));
   const original = structuredClone(held.record);
-  const { binding, queue, publication, permit } = original;
+  const { binding: admittedBinding, queue, publication, permit, deliveryStore } = original;
+  // The physical seat stays pinned to the work writer. Only an independently
+  // attested coverage packet can advance the separate request clock.
+  const binding = { ...admittedBinding };
   const { seat, session } = binding;
   requireWork(original.actor === actor && same(original.agent, facts.agent) && original.root === root &&
     same(original.producer, producer) && same(original.use, use) && same(binding.origin, origin) &&
@@ -123,9 +133,14 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   }
   if (use.kind === "evidence") {
     requireWork(publication && !permit && (use.target.kind !== "event" || assignment));
-    const { event } = publication;
+    const { event, delivery } = publication;
+    if (delivery) {
+      requireWork(!assignment && nonblank(deliveryStore) && event.sourceStore === deliveryStore &&
+        delivery.recipient === recipient && event.kind === "delivery" && event.audience.length === 1);
+      binding.store = deliveryStore;
+    }
     requireWork(same(event.work, facts.origin) && event.id === use.target.id && event.rev === use.target.rev &&
-      event.sourceStore === store && event.generation === scope.generation && same(scope.path, event.scope) &&
+      event.sourceStore === binding.store && event.generation === scope.generation && same(scope.path, event.scope) &&
       event.audience.includes(scope.principal) && event.audience.includes(recipient) &&
       digest(event) === use.target.digest && use.target.digest === facts.eventDigest);
   } else {
@@ -181,6 +196,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   const verified = (ref: Ref) => fits(ref, limits.inputBytes) && ref.space === scope.path.space &&
     [ref.kind, ref.id, ref.rev, ref.digest].every(nonblank) &&
     evidence.compare({ ...facts.basis, sources: [ref] }).status === "current";
+  const observe = (event: WorkEvent) => source.observation(producer, event.sourceStore, event.seq, event.id);
   const host: WorkHost = {
     db: app.db, writes: app.writes, cursorKey: key, lost: signal,
     get harness() { return source.harness(); },
@@ -215,7 +231,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     producer(db, id) {
       if (db !== app.db || !owned(queue) || !fits(id, limits.inputBytes)) return null;
       if (publication) return publication.event.id === id ? publication : null;
-      return retained(db, evidence, binding, id, limits.inputBytes, () => source.observation(producer, id));
+      return retained(db, evidence, binding, id, limits, observe);
     },
     changed: source.changed.bind(source),
     recipient(_, id) {
@@ -285,32 +301,50 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
         evidence.visible(target.result) && owned(queue) ? target : null;
     },
   };
-  return { host, binding, signal, original, verified };
+  const lookup: DependencyWork["producer"] = (db, clock, position, event) => {
+    if (db !== app.db || !owned(queue) || use.kind !== "work" || use.action !== "read" ||
+      !fits(event, limits.inputBytes) || event.sourceStore !== clock || event.seq !== position ||
+      (event.kind === "delivery" ? clock !== deliveryStore || !same(event.work, origin) : clock !== store)) return null;
+    const row = retained(db, evidence, { ...binding, store: clock }, event.id, limits, observe);
+    return row && same(row.event, event) && host.visible(db, "read", row.event) ? row : null;
+  };
+  return { host, binding, signal, original, verified, lookup };
 }
 
-function retained(db: Database, evidence: EvidenceService, binding: WorkBinding, id: string, bytes: number,
-  observation: () => Delivery | undefined) {
+function retained(db: Database, evidence: EvidenceService, binding: WorkBinding, id: string, limits: AuthorityLimits,
+  observation: (event: WorkEvent) => ReturnType<WorkMount["observation"]>) {
   const { scope, store, session, reader } = binding;
-  const row = db.query<{ body: string | null; position: string; work: string }, (string | number)[]>(`
-    SELECT CASE WHEN octet_length(i.body)<=? THEN i.body END AS body,i.position,i.work
+  const bytes = Math.min(limits.inputBytes, limits.bytes);
+  type Row = { body: string | null; position: string; work: string; attempt: string; revision: string };
+  const row = db.query<Row, (string | number)[]>(`
+    SELECT CASE WHEN octet_length(i.body)<=? THEN i.body END AS body,i.position,i.work,l.work AS attempt,l.revision
     FROM event_inbox i JOIN work_link l ON l.user=i.user AND l.store=i.store AND l.event=i.id AND l.position=i.position
     WHERE i.user=? AND i.owner=? AND i.store=? AND i.id=? AND i.generation=? AND l.generation=i.generation
-      AND l.seat=? AND l.session=? AND l.reader=?`).get(bytes, scope.user, evidence.owner, store, id, scope.generation,
-        eventSource(binding)[1], session, reader);
+      AND l.seat=? AND l.session=? AND l.reader=? AND l.path=?`).get(bytes, scope.user, evidence.owner, store, id, scope.generation,
+        eventSource(binding)[1], session, reader, linkDigest(scope.path));
   if (!row?.body) return null;
   const event: WorkEvent = JSON.parse(row.body);
   if (event.id !== id || event.sourceStore !== store || event.generation !== scope.generation ||
     !validSequence(row.position) || event.seq !== row.position || digest(event.work) !== row.work ||
+    workKey(event.work) !== row.attempt || event.rev !== row.revision ||
     !same(event.scope, scope.path) || !event.audience.includes(reader)) return null;
   if (event.kind !== "delivery") return { event, delivery: null };
-  const delivery = observation();
-  if (!delivery || !fits(delivery, bytes) || delivery.recipient !== reader || delivery.id !== event.causeId ||
+  const packet = observation(event);
+  if (!packet?.delivery || !fits(packet, bytes) || !same(packet.event, event) || event.audience.length !== 1) return null;
+  const { delivery } = packet;
+  const mark = delivery.acknowledgedSeq ?? delivery.responseSeq ?? delivery.sentSeq ?? delivery.visibleSeq
+    ?? delivery.placedSeq ?? delivery.offeredSeq;
+  if (!validSequence(mark) || mark === "0" || BigInt(mark) >= BigInt(event.seq) ||
+    delivery.recipient !== reader || delivery.id !== event.causeId ||
     !same(delivery.source, event.payloadRef) || event.rev !== delivery.source.rev ||
     !evidence.readable(delivery.source, reader) || !evidence.host.observed(db, delivery)) return null;
-  const latest = db.query<{ body: string | null }, (string | number)[]>(`
+  // A request has at most six immutable stages. Compare the authenticated
+  // observation byte for byte, even when later stages moved on the wire.
+  const found = db.query(`SELECT 1 FROM (
     SELECT CASE WHEN octet_length(body)<=? THEN body END AS body FROM delivery
-    WHERE user=? AND path=? AND id=? ORDER BY seq DESC LIMIT 1`).get(bytes, scope.user, evidence.path, delivery.id);
-  return latest?.body && same(JSON.parse(latest.body), delivery) ? { event, delivery } : null;
+    WHERE user=? AND path=? AND id=? ORDER BY seq LIMIT ?
+  ) WHERE body=?`).get(bytes, scope.user, evidence.path, delivery.id, Math.min(6, limits.rows, limits.scan), encode(delivery));
+  return found ? { event, delivery } : null;
 }
 
 // Capture each operation, never the ambient request of a later writer. The
@@ -359,10 +393,10 @@ export function mountWork(app: App, source: WorkMount): MountedWork {
     },
     bridge,
     dependencies() {
-      const { bridge, host, binding } = open();
+      const { bridge, host, binding, lookup } = open();
       current(host, binding, "read");
-      const { producer, target, result, visible } = host;
-      return { bridge, work: { current: host.current, producer, target, result, visible } };
+      const { target, result, visible } = host;
+      return { bridge, work: { current: host.current, producer: lookup, target, result, visible } };
     },
     atEffect(scope, action, input) {
       const page = pages.getStore();

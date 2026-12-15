@@ -5,17 +5,23 @@ import { createHash } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
+import { scriptedModel, rigModels, type ScriptedModel } from "rp-harness/testing/rig";
 import { createHarness } from "rp-harness";
 import { createFolderHost } from "rp-harness/hosts/folder";
 import type {
   AssignmentLocator, AssignmentMember, Delivery, Environment, Ref, Start, TrustedRunScope, WorkApi, WorkEvent, WorkLimits, WorkRef,
 } from "rp-harness/contract";
 import { RouteTable } from "../../src/app";
+import { TreeChats, treeFiles } from "../../src/tree";
+import { turnTrace } from "../../src/turn/trace";
 import { sessionDatabases } from "../../src/tree/session-database";
 import { STORE_MIGRATIONS } from "../../src/store/schema";
 import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
 import { mountAuthority } from "../../src/turn/authority";
 import type { Admission, AuthoritySource, Producer, TaskKey, Writer } from "../../src/turn/authority";
+import { DEPENDENCY_STEP } from "../../src/turn/dependency-tables";
+import { mountDependencies, type DependencyLease, type ProducerPiece } from "../../src/turn/dependencies/mount";
+import type { DependencyCut } from "../../src/turn/dependencies";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { digest, same } from "../../src/turn/evidence/scope";
 import { kvStore } from "../../src/turn/kv";
@@ -23,6 +29,7 @@ import { WORK_STEP } from "../../src/turn/work-tables";
 import { mountWork, type WorkBinding, type WorkMount, type WorkOutcome,
   type WorkPermit, type WorkRecord, type WorkTarget } from "../../src/turn/work";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
+import { CHAT, openSet, shippedTexts } from "../guidance/set";
 import { testStore } from "../store/fixtures";
 
 const beds: Bed[] = [];
@@ -47,15 +54,20 @@ const assignment = "shipment";
 const denied = async (): Promise<never> => { throw Error("unexpected"); };
 const signal = new AbortController().signal;
 
-async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = false) {
+async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = false, model?: ScriptedModel) {
   const app = await b.open({ config: { lumiverse: { user: OWNER, url: null } }, areas: [{ name: "work", tables: [
     { area: "store", migrations: STORE_MIGRATIONS },
-    { area: "harness", migrations: [...HARNESS_MIGRATIONS.filter(m => m.version < 35), EVIDENCE_STEP, WORK_STEP] },
+    { area: "harness", migrations: [...HARNESS_MIGRATIONS.filter(m => m.version < 35), EVIDENCE_STEP, WORK_STEP, DEPENDENCY_STEP] },
   ] }] });
-  const folder = await createFolderHost({ dir: join(b.root, "ports"), user: OWNER });
+  const texts = model && await openSet(shippedTexts());
+  if (texts) await texts.harness.close();
+  const folder = await createFolderHost({ dir: texts?.host.dir ?? join(b.root, "ports"), user: OWNER });
+  const files = treeFiles({ files: app.paths.files, user: OWNER, writes: app.writes,
+    chats: new TreeChats(app.db, app.writes, app.paths.files), turnFolder: async () => null, now: Date.now });
+  const trace = turnTrace({ live: app.live, files, log: app.log, runs: { record() {}, delta() {} }, calls: { record() {} } });
   const env: Environment = { ...folder, id: "rpe", store: kvStore(app.db, app.writes),
     durable: sessionDatabases({ files: app.paths.files, folders: () => null }),
-    trace: { ...folder.trace, record() {}, stream() {} } };
+    trace };
   const { store, revision } = testStore({ db: app.db });
   const owner = store.user(OWNER);
   const base = { space: "bay", branch: "south", reality: "shore", epoch: "high", attempt: producer.attempt };
@@ -68,10 +80,16 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
       db.run("INSERT INTO turn_ledger(user,turn,chat,session,message,created) VALUES(?,?,?,?, '{}',1)", [OWNER, turn, chat, session]);
       db.run("INSERT INTO turn_run(user,id,trace_run,turn,chat,session,kind,status,received) VALUES(?,?,?,?,?,?,'new','running',1)",
         [OWNER, "local-run", producer.run, turn, chat, session]);
-      owner.tieTurn(turn, { message: "arrival", hash: "first" });
-      return { ...account, session, chat, turn, path: { ...base, turn } };
+      if (!joined) owner.tieTurn(turn, { message: "arrival", hash: "first" });
+      return { ...account, session, chat, turn, path: { ...base, turn, scene: "day", input: "entry" } };
     }
     const session = kind === "job" ? "job-thread" : "talk-thread";
+    if (model) {
+      const chat = CHAT;
+      if (!owner.chat(chat)) owner.createChat({ id: chat, revision });
+      db.run("INSERT OR IGNORE INTO talk VALUES(?,?,?,1)", [OWNER, session, chat]);
+      return { ...account, session, chat, path: base };
+    }
     if (kind === "talk") db.run("INSERT OR IGNORE INTO talk VALUES(?,?,NULL,1)", [OWNER, session]);
     return { ...account, session, chat: undefined, path: base };
   });
@@ -98,8 +116,8 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     registry: { rev: "one", actions: [], predicates: [], roles: [] },
     use: { kind: "work", action: "read", target: ref(assignment, digest(read)) },
   };
-  const original: WorkRecord = structuredClone({ caller: { node: "route" }, producer, queue, binding, root: facts.root, actor: facts.actor,
-    use: facts.use, grant: null, permit: null, publication: null });
+  const original: WorkRecord = structuredClone({ caller: { node: "route" }, producer, queue, binding, deliveryStore: "coverage",
+    root: facts.root, actor: facts.actor, use: facts.use, grant: null, permit: null, publication: null });
   const target: WorkTarget = { assignment, revision: "v1", current: null, parent: work,
     executor: null, custodian: account.principal, custody: ref("holder") };
   const memo: { memo: ReturnType<WorkMount["memo"]> } = { memo: undefined };
@@ -114,13 +132,26 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
   const observed = Promise.withResolvers<AssignmentLocator>();
   const cancellation = Promise.withResolvers<AssignmentLocator>();
   const recorded = Promise.withResolvers<WorkEvent>();
-  const deliveries = new Map<string, Delivery>();
+  const deliveries = new Map<string, { event: WorkEvent; delivery: Delivery }>();
   const observations = new Map<string, Delivery>();
   const owned: TaskKey[] = [task];
+  // The scripted Talk owns the first generation on an empty seat and one
+  // continuation on the same conversation after the exact tool approval.
+  const lead: { current?: TaskKey; continuation: boolean } = { continuation: false };
   const writer: Writer = {
     current: () => ({ user: OWNER, session: scope.session, chat: scope.chat,
       writer: state.writer, generation: queue.generation, store: producer.store }),
-    check: key => !owned.some(t => same(t, key)) ? "unknown" : state.held ? "held" : "owned",
+    check(key) {
+      if (model && key.kind === "generation" && key.conversation > 0 && key.task > 0) {
+        if (!lead.current) lead.current = { ...key };
+        else if (lead.continuation && key.conversation === lead.current.conversation && key.task !== lead.current.task) {
+          lead.current = { ...key };
+          lead.continuation = false;
+        }
+        return same(key, lead.current) ? "owned" : "unknown";
+      }
+      return !owned.some(t => same(t, key)) ? "unknown" : state.held ? "held" : "owned";
+    },
     interrupted: () => state.interrupted,
   };
   const issuer: Omit<AuthoritySource, "work"> = {
@@ -136,11 +167,12 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
       if (!same(locator.producer, ticket?.facts.producer ?? producer)) return;
       return {
         current: () => state.revoked ? undefined : ticket?.facts ?? facts,
-        visible: (_, s, recipient, r) => s.user === OWNER && r.space === base.space && recipient === account.principal,
+        visible: (_, s, recipient, r) => s.user === OWNER && r.space === base.space && recipient === (ticket?.facts.recipient ?? account.principal),
         external: (_, r) => r.id === "expired" ? "changed" : "current", destination: () => undefined,
-        attest: (_, input) => "origin" in input && input.origin === "parcel",
+        attest: (_, input) => "origin" in input && input.origin === "parcel" ||
+          "decisionRev" in input && input.scene === "day" && input.consumingInput === "entry",
         observed: (_, observation) => same(observation, (ticket?.record ?? original).publication?.delivery) ||
-          "id" in observation && same(observation, observations.get(observation.id)), intake: () => undefined,
+          "id" in observation && same(observation, observations.get(digest(observation))), intake: () => undefined,
         release() {},
       };
     },
@@ -183,7 +215,7 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     },
     secondary: () => undefined, enrollment: () => undefined, material: () => undefined,
     invocation: (_, __, writing, hash) => writing || state.hidden ? undefined : ref("view", hash),
-    observation: (_, id) => deliveries.get(id),
+    observation: (_, store, position, id) => deliveries.get(digest([store, position, id])),
     seat: () => writer, page: a => a.credential?.hash === auth.credential?.hash ? producer : undefined,
     record: p => ({ record: tickets.get(p.checkpoint)?.record ?? original, lost: state.lost.signal }),
     target: () => ({ target, queue }), result: () => undefined,
@@ -198,9 +230,11 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     },
   };
   const mounted = mountWork(app, inputs);
-  const installed = mountAuthority(app, store, env.clock, env, { ...issuer, work: mounted.work }, () => harness, denied);
+  const installed = mountAuthority(app, store, env.clock, env, { ...issuer, hold: (...args) => issuer.hold(...args), work: mounted.work }, () => harness, denied);
   const lane = installed.lane;
-  const harness = createHarness(env);
+  const harness = createHarness(env, model ? { models: {
+    models: () => rigModels([model]), agentModel: async () => model.agentModel("off"),
+  } } : {});
   const port = env.work!;
   if (!port.assignments || !harness.work) throw Error("unmounted");
   const assignments = port.assignments;
@@ -209,6 +243,7 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     await harness.close();
     await installed.close();
     await folder.close();
+    await texts?.close();
     await app.close();
   }
   closes.add(close);
@@ -226,12 +261,13 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     original.use = structuredClone(facts.use);
     original.permit = structuredClone(permit);
   }
-  function record(observation = false) {
+  function record(delivery?: Delivery, position: WorkEvent["seq"] = "1") {
     const event: WorkEvent = { id: "arrived", rev: "v1", at: 5, seq: "1", generation: scope.generation, sourceStore: producer.store,
       kind: "interrupted", work, scope: scope.path, audience: [account.principal] };
-    const delivery: Delivery = { source: ref("parcel"), size: 1, unit: "utf16", mode: "required", id: "placed", form: "whole",
-      recipient: account.principal, conversation: scope.session, request: producer.submission, status: "admitted", offeredSeq: "1", placedSeq: "2" };
-    if (observation) {
+    if (delivery) {
+      event.sourceStore = "coverage";
+      event.id = "packet-" + position;
+      event.seq = position;
       event.kind = "delivery";
       event.causeId = delivery.id;
       event.payloadRef = delivery.source;
@@ -240,8 +276,8 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     facts.eventDigest = digest(event);
     facts = { ...facts, use: { kind: "evidence", action: "record", target: { ...ref(event.id, facts.eventDigest), rev: event.rev } } };
     original.use = structuredClone(facts.use);
-    original.publication = structuredClone({ event, delivery });
-    return { event, delivery };
+    original.publication = structuredClone({ event, delivery: delivery ?? null });
+    return event;
   }
   async function reserve() {
     const previous = facts;
@@ -299,6 +335,7 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     original.binding.origin = structuredClone(work);
     original.use = structuredClone(facts.use);
     original.permit = null;
+    original.publication = null;
     target.assignment = id;
   }
   function start() {
@@ -321,9 +358,9 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     original.use = structuredClone(facts.use);
     return lane.produce(producer, signal, async () => mounted.bridge().start(start, signal));
   }
-  function enroll(locator: AssignmentLocator, event: WorkEvent) {
+  function enroll(locator: AssignmentLocator, event: WorkEvent, placement: NonNullable<Admission["assignment"]>["placement"] = null) {
     const reporter: TaskKey = { ...task, task: locator.task };
-    const proof = { locator, work: event.work, original: work, issuer: account, writer: queue.writer, reporter, placement: null };
+    const proof = { locator, work: event.work, original: work, issuer: account, writer: queue.writer, reporter, placement };
     const scheduled = { ...producer, checkpoint: locator.checkpoint };
     const use: Admission["use"] = { kind: "evidence", action: "record",
       target: { ...ref(event.id, digest(event)), kind: "event", rev: event.rev } };
@@ -337,7 +374,7 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     tickets.set(locator.checkpoint, ticket);
     return ticket;
   }
-  return { app, close, state, start, prepare, enroll, file, tickets, owned, inputs, observed, cancellation, recorded, deliveries, observations, assignments, harness,
+  return { app, close, issuer, lead, state, start, prepare, enroll, file, tickets, owned, inputs, observed, cancellation, recorded, deliveries, observations, assignments, harness,
     get facts() { return facts; }, original, call, target, binding, mounted, lane, scope, entered, release, port,
     inspect, cancel, command, record, work, reserve, edge, child };
 }
@@ -439,18 +476,13 @@ test("the identity of a real turn follows its ledger and a pending reader observ
   await expect(f.inspect()).rejects.toThrow("stale");
 });
 
-test("an authenticated event, its delivery and its work link commit once and survive an interrupted writer", async () => {
+test("an authenticated event and its work link commit once and survive an interrupted writer", async () => {
   const b = await bed();
   const f = await fixture(b);
-  const { event, delivery } = f.record();
+  const event = f.record();
   await expect(f.port.record(f.scope, event)).rejects.toThrow();
   await f.lane.produce(producer, signal, async (scope, { evidence, effects }) => {
     expect(effects.receipt("absent", 0)).toBeUndefined();
-    const { size, mode, unit, source } = delivery;
-    await f.app.writes.run(db => evidence.append(db, {
-      type: "input", origin: "parcel", author: "carrier", fields: [], basis: f.facts.basis,
-      producer: f.work, audience: event.audience, material: { size, mode, unit, source },
-    }, null));
     await expect(f.port.record(scope, { ...event, seq: "2" })).rejects.toThrow();
     await expect(f.port.record(scope, { ...event, work: { ...event.work, piece: "other" } })).rejects.toThrow();
     f.state.fail = true;
@@ -469,7 +501,7 @@ test("an authenticated event, its delivery and its work link commit once and sur
     next.state.hidden = true;
     expect(next.mounted.bridge().status(next.work)).toBeNull();
     next.state.hidden = false;
-    expect(next.app.db.query("SELECT count(*) AS n FROM delivery").get()).toEqual({ n: 1 });
+    expect(next.app.db.query("SELECT 1 FROM delivery").get()).toBeNull();
     await next.app.writes.run(db => db.run("DELETE FROM event_inbox WHERE user=? AND id=?", [OWNER, event.id]));
     expect(next.mounted.bridge().status(next.work)).toBeNull();
   });
@@ -705,7 +737,8 @@ test("the secondary grant reenters a distinct hold and cannot outlive the origin
 });
 
 test("placed take-up requires the original reporter and a distinct owned generation throughout", async () => {
-  const f = await fixture(await bed());
+  const b = await bed();
+  const f = await fixture(b, "talk", true);
   const agent = { id: "carrier", definition: "porter", parent: "lead" };
   const work: WorkRef = { assignment, piece: "parcel", attempt: "placed", conversation: "9", session: f.scope.session };
   const placement = { executor: agent.id, generation: account.generation, conversation: 9,
@@ -749,36 +782,272 @@ test("placed take-up requires the original reporter and a distinct owned generat
   await expect(take()).rejects.toThrow();
   f.target.executor = agent.id;
   await expect(f.assignments.producer(locator, async () => { f.owned.pop(); })).rejects.toThrow();
+  const generation: TaskKey = { kind: "generation", task: placement.generationTask, conversation: placement.conversation };
+  f.owned.push(generation);
+  const event: WorkEvent = { id: "placed-event", seq: "1", at: 7, rev: "placed-revision", kind: "running",
+    sourceStore: producer.store, work, generation: account.generation, scope: f.scope.path, audience: [account.principal] };
+  // Publication has its own outbox task. The dispatch reporter and the
+  // placed generation must still be re-acquired separately on reopen.
+  const outbox: AssignmentLocator = { store: producer.store, assignment, task: 30, action: "record",
+    reporting: false, event, checkpoint: "placed-publication" };
+  const publication = f.enroll(outbox, event, placement);
+  const publish = (g: typeof f) => g.assignments.producer(outbox, s => g.port.record(s, event));
+  expect((await publish(f)).status).toBe("recorded");
+  await f.close();
+  const next = await fixture(b, "talk", true);
+  const resume = () => next.assignments.producer(locator, async () => next.assignments.request());
+  await expect(resume()).rejects.toThrow();
+  next.tickets.set(locator.checkpoint, structuredClone(ticket));
+  Object.assign(next.target, structuredClone(f.target));
+  await expect(resume()).rejects.toThrow();
+  next.owned.push({ ...generation, conversation: 10 });
+  await expect(resume()).rejects.toThrow();
+  next.owned.pop();
+  next.owned.push(generation);
+  next.owned.shift();
+  await expect(resume()).rejects.toThrow();
+  next.owned.push(task);
+  expect(await resume()).toEqual(use);
+  next.tickets.set(outbox.checkpoint, structuredClone(publication));
+  await expect(publish(next)).rejects.toThrow();
+  next.owned.push(publication.record.queue.task);
+  expect((await publish(next)).status).toBe("duplicate");
+  expect(next.state.changed).toBe(0);
+  await next.lane.produce(producer, signal, async () => {
+    const { bridge, work: source } = next.mounted.dependencies();
+    expect(bridge.status(work)).toEqual({ state: "running", event: event.id, revision: event.rev });
+    expect(source.producer(next.app.db, producer.store, event.seq, event)).toEqual({ event, delivery: null });
+    expect(source.producer(next.app.db, producer.store, event.seq, { ...event, rev: "later" })).toBeNull();
+    expect(bridge.status({ ...work, attempt: "sibling" })).toBeNull();
+  });
 });
+
+async function coverage(f: Awaited<ReturnType<typeof fixture>>, attempt = f.work) {
+  const source = ref("parcel");
+  const material = { source, size: 1, mode: "required" as const, unit: "utf16" as const };
+  const offered: Delivery = { ...material, id: "placed", form: "unknown", recipient: account.principal,
+    conversation: f.scope.session, request: producer.submission, status: "offered", offeredSeq: "1" };
+  const admitted: Delivery = { ...offered, form: "whole", entry: "42", status: "admitted", placedSeq: "3" };
+  const span = (from: number) => ({ from, to: from + 1, part: "body", digest: source.digest });
+  const visible: Delivery = { ...admitted, status: "request-visible", visibleSeq: "5", span: span(5) };
+  const transport: Delivery = { ...visible, status: "transport", sentSeq: "7", span: span(2) };
+  const response: Delivery = { ...transport, status: "response", responseSeq: "9" };
+  const packets: { event: WorkEvent; delivery: Delivery }[] = [];
+  for (const [index, delivery] of [offered, admitted, visible, transport, response].entries()) {
+    const event = f.record(delivery, `${BigInt(2 * index + 2)}`);
+    await f.lane.produce(producer, signal, async (scope, { evidence }) => {
+      if (!index) await f.app.writes.run(db => evidence.append(db, {
+        type: "input", origin: "parcel", author: "carrier", fields: [], basis: f.facts.basis,
+        producer: attempt, audience: event.audience, material,
+      }, null));
+      if (delivery.status === "request-visible") {
+        f.state.fail = true;
+        await expect(f.port.record(scope, event)).rejects.toThrow("interrupted");
+        f.state.fail = false;
+        expect(f.app.db.query("SELECT count(*) AS n FROM delivery").get()).toEqual({ n: index });
+        expect(f.app.db.query("SELECT 1 FROM work_link WHERE store=? AND event=?").get(event.sourceStore, event.id)).toBeNull();
+      }
+      expect((await f.port.record(scope, event)).status).toBe("recorded");
+    });
+    packets.push({ event, delivery });
+  }
+  return packets;
+}
 
 test("the dependency reader rejoins an observed delivery only while the exact evidence is retained", async () => {
   const b = await bed();
   const f = await fixture(b);
-  const { event, delivery } = f.record(true);
-  await f.lane.produce(producer, signal, async (scope, { evidence }) => {
-    const { size, mode, unit, source } = delivery;
-    await f.app.writes.run(db => evidence.append(db, {
-      type: "input", origin: "parcel", author: "carrier", fields: [], basis: f.facts.basis,
-      producer: f.work, audience: event.audience, material: { size, mode, unit, source },
-    }, null));
-    expect((await f.port.record(scope, event)).status).toBe("recorded");
-  });
+  const packets = await coverage(f);
+  const prior = packets[2];
+  f.record(prior.delivery, prior.event.seq);
+  f.original.deliveryStore = null;
+  const replay = () => f.lane.produce(producer, signal, scope => f.port.record(scope, prior.event));
+  await expect(replay()).rejects.toThrow();
+  f.original.deliveryStore = "coverage";
+  expect((await replay()).status).toBe("duplicate");
+  expect(f.state.changed).toBe(5);
   await f.close();
   const next = await fixture(b);
+  const key = digest([prior.event.sourceStore, prior.event.seq, prior.event.id]);
+  next.deliveries.set(key, prior);
+  next.observations.set(digest(prior.delivery), prior.delivery);
+  const { limits } = next.facts;
+  const { scan, inputBytes } = limits;
+  const retained = () => next.lane.produce(producer, signal, async () =>
+    next.mounted.dependencies().work.producer(next.app.db, prior.event.sourceStore, prior.event.seq, prior.event));
+  limits.scan = 2;
+  expect(await retained()).toBeNull();
+  limits.scan = scan;
+  limits.inputBytes = 64;
+  expect(await retained()).toBeNull();
+  limits.inputBytes = inputBytes;
+  expect(await retained()).toEqual(prior);
+  next.deliveries.clear();
+  next.observations.clear();
   await next.lane.produce(producer, signal, async () => {
     const { work } = next.mounted.dependencies();
-    const read = () => work.producer(next.app.db, event.id);
-    expect(read()).toBeNull();
-    next.deliveries.set(event.id, delivery);
-    expect(read()).toBeNull();
-    next.observations.set(delivery.id, delivery);
-    expect(read()).toEqual({ event, delivery });
-    for (const wrong of [{ request: "other" }, { recipient: "other" }, { source: ref("other") }]) {
-      next.deliveries.set(event.id, { ...delivery, ...wrong });
+    for (const { event, delivery } of packets.slice(2)) {
+      const key = digest([event.sourceStore, event.seq, event.id]);
+      const read = () => work.producer(next.app.db, event.sourceStore, event.seq, event);
+      expect(read()).toBeNull();
+      next.deliveries.set(key, { event, delivery });
+      expect(read()).toBeNull();
+      next.observations.set(digest(delivery), delivery);
+      expect(read()).toEqual({ event, delivery });
+      for (const wrong of [{ request: "other" }, { recipient: "other" }, { source: ref("other") }]) {
+        next.deliveries.set(key, { event, delivery: { ...delivery, ...wrong } });
+        expect(read()).toBeNull();
+      }
+      next.deliveries.set(key, { event, delivery });
+      await next.app.writes.run(db => db.run("DELETE FROM delivery WHERE user=? AND id=? AND json_extract(body,'$.status')=?",
+        [OWNER, delivery.id, delivery.status]));
       expect(read()).toBeNull();
     }
-    next.deliveries.set(event.id, delivery);
-    await next.app.writes.run(db => db.run("DELETE FROM delivery WHERE user=? AND id=?", [OWNER, delivery.id]));
-    expect(read()).toBeNull();
   });
+});
+
+test("the mounted scene gate keeps identical event ids on independent work and coverage clocks", async () => {
+  const f = await fixture(await bed(), "turn", true);
+  const { scope, app, work, binding, target } = f;
+  const { chat, turn } = scope;
+  if (!turn || !chat) throw Error("missing turn");
+  const attempt = { assignment, piece: "piece", attempt: "child", conversation: "8", session: scope.session };
+  const result = { work: attempt, result: ref("parcel"), provisional: false };
+  const placement = { executor: "carrier", conversation: 8, generation: scope.generation, submission: "child-input" };
+  const event: WorkEvent = { id: "packet-6", rev: "assignment-rev", at: 4, seq: "1", generation: scope.generation,
+    sourceStore: producer.store, work: attempt, scope: scope.path, audience: [binding.reader], kind: "completed",
+    payloadRef: result.result };
+  const locator: AssignmentLocator = { store: producer.store, assignment, task: 9, reporting: false,
+    action: "record", event, checkpoint: "complete" };
+  f.enroll(locator, event, placement);
+  const publish = () => f.assignments.producer(locator, s => f.port.record(s, event));
+  expect((await publish()).status).toBe("recorded");
+  expect((await publish()).status).toBe("duplicate");
+  const packets = await coverage(f, attempt);
+  const visible = packets[2];
+  expect(visible.event.id).toBe(event.id);
+  for (const packet of packets) {
+    const { sourceStore, seq, id } = packet.event;
+    f.deliveries.set(digest([sourceStore, seq, id]), packet);
+    f.observations.set(digest(packet.delivery), packet.delivery);
+  }
+  f.prepare(assignment, "read");
+  f.inputs.result = () => result;
+  target.piece = attempt.piece;
+  target.executor = placement.executor;
+  target.current = { piece: attempt.piece, attempt: attempt.attempt, generation: placement.generation, submission: placement.submission };
+  const version: ProducerPiece["version"] = { id: attempt.piece, assignment, slot: 0, lastSeq: event.seq, changed: event.at,
+    rev: target.revision, detail: { ...ref(attempt.piece), kind: "piece", rev: target.revision },
+    current: target.current, state: "completed", freshness: "current", result };
+  const scene = { scene: "day", beat: "pier", consumingInput: "entry" };
+  const row = app.db.query<{ node: string; head: string | null }, string[]>(`SELECT t.node,c.head FROM turn t
+    JOIN chat c ON c.user=t.user AND c.id=t.chat WHERE t.user=? AND t.id=?`).get(OWNER, turn)!;
+  const cut: DependencyCut = { ...row, scope: { ...scope, chat, turn }, reader: binding.reader, incarnation: binding.incarnation,
+    run: "local-run", work, holdRev: "hold", input: ref(scene.consumingInput), stamp: "one", paused: false };
+  const { basis } = f.facts;
+  const dependencies = mountDependencies({ acquire: denied });
+  await f.lane.produce(producer, signal, async (_, { evidence }) => {
+    const links = f.mounted.dependencies();
+    const read = links.work.producer;
+    expect(read(app.db, producer.store, event.seq, event)).toEqual({ event, delivery: null });
+    expect(read(app.db, "coverage", "6", visible.event)).toEqual(visible);
+    expect(read(app.db, producer.store, "6", visible.event)).toBeNull();
+    expect(read(app.db, "coverage", event.seq, visible.event)).toBeNull();
+    expect(read(app.db, "coverage", "6", { ...visible.event, rev: "foreign" })).toBeNull();
+    expect(read(app.db, "coverage", "6", { ...visible.event, sourceStore: "foreign" })).toBeNull();
+    expect(read(app.db, "coverage", "6", { ...visible.event, generation: "foreign" })).toBeNull();
+    expect(read(app.db, "coverage", "6", { ...visible.event, scope: { ...scope.path, branch: "other" } })).toBeNull();
+    f.state.hidden = true;
+    expect(read(app.db, "coverage", "6", visible.event)).toBeNull();
+    f.state.hidden = false;
+    const service = (minimum: "request-visible" | "transport" | "response") => {
+      const edit = { ...scene, action: "set" as const, id: minimum, minimum, assignment, piece: attempt.piece,
+        version: version.rev, attempt: attempt.attempt, mode: "required" as const, stage: "release" as const,
+        reasonRef: "reason", sourceRefs: ["hint"] };
+      const lease: DependencyLease = {
+        ...links, evidence, current: () => ({ cut, target: scene, locator: { kind: "gate" }, command: edit,
+          workStore: producer.store, deliveryStore: "coverage", actions: ["set", "list", "reply.release"],
+          intent: { op: minimum, kind: "scene_dependency", actor: scope.principal, target: edit.id,
+            index: 0, basis, origin: work, argsDigest: digest(edit) } }),
+        limits: () => ({ pageRows: 10, pageBytes: 16384, readSources: 100, readBytes: 100000 }),
+        piece: () => ({ attempt, version, head: version, basis, minimum: ref("minimum"), started: 1, resultHandle: "parcel" }),
+        request(_, __, stage) {
+          const packet = packets.find(p => p.delivery.status === stage);
+          if (!packet) return;
+          const { delivery, event } = packet;
+          return { delivery, reader: cut.reader, incarnation: cut.incarnation, work: attempt,
+            input: cut.input, request: delivery.request, conversation: delivery.conversation, event: event.id,
+            receipt: ref("receipt"), at: event.at };
+        },
+        resolve: (_, __, id) => ref(id), disclose: () => true, decision: () => undefined, wake() {}, release() {},
+      };
+      return { edit, api: dependencies.service(lease) };
+    };
+    for (const stage of ["request-visible", "transport", "response"] as const) {
+      const { api, edit } = service(stage);
+      expect((await api.decide(edit, stage, signal)).state).toBe("satisfied");
+    }
+    const { api } = service("response");
+    const gate = () => api.gate(scene, "reply.release");
+    const ready = gate();
+    expect(ready.ready).toBeTrue();
+    await app.writes.run(db => api.atWriter(db, scene, "reply.release", ready.stamp));
+    const key = digest(["coverage", "6", event.id]);
+    f.deliveries.set(key, packets[4]);
+    expect(gate().blocked.map(i => i.minimum)).toEqual(["request-visible"]);
+    await expect(app.writes.run(db => api.atWriter(db, scene, "reply.release", ready.stamp))).rejects.toThrow("stale");
+    f.deliveries.set(key, visible);
+    target.revision = "other";
+    expect(gate().ready).toBeFalse();
+    target.revision = version.rev;
+    expect(gate().ready).toBeTrue();
+    f.state.revoked = true;
+    expect(read(app.db, "coverage", "6", visible.event)).toBeNull();
+    expect(() => gate()).toThrow();
+  });
+});
+
+test("an authenticated Talk approval does not enroll the kept child as a producer", async () => {
+  const argsForTask = { pieces: [{ brief: "7", keep: true }] };
+  const model = scriptedModel([{ pieces: [{ call: "task", id: "test", args: argsForTask }] },
+    { pieces: [{ text: "2" }] }, { pieces: [{ text: "3" }] }], { contextWindow: 128_000, maxTokens: 4000 });
+  const f = await fixture(await bed(), "talk", true, model);
+  const { scope, tickets, issuer } = f;
+  const agent = { id: "assistant-1", definition: "assistant" };
+  const input = "1";
+  const p = { ...producer, checkpoint: "talk" };
+  const inputDigest = digest([scope.session, p.run, agent.definition, input, null]);
+  const use: Admission["use"] = { kind: "evidence", action: "record", target: {
+    ...ref(scope.session, inputDigest), kind: "talk", rev: p.run } };
+  f.facts.registry.actions.push("start");
+  const facts: Admission = { ...f.facts, producer: p, checkpoint: p.checkpoint, agent, actor: agent.id, recipient: agent.id, use,
+    enrollment: { request: { scope, root: scope.session, store: p.store, writer: queue.writer, agent, run: p.run, inputDigest },
+      submission: p.submission, checkpoint: p.checkpoint, origin: f.work, basis: f.facts.basis,
+      record: { session: scope.session, role: "lead", parts: [], withdrawn: [] } } };
+  tickets.set(p.checkpoint, { facts, record: f.original });
+  const approvals: string[] = [];
+  const hold = issuer.hold;
+  issuer.hold = async (...args) => {
+    const held = await hold(...args);
+    if (!held || args[0].kind !== "producer" || !same(args[0].producer, p)) return held;
+    held.approved = (_, call) => {
+      if (call.name !== "task" || call.requiredRight !== "start" || call.from !== "rph" || call.parent ||
+        call.tier !== "read" || call.gateArgs !== undefined || !same(call.args, argsForTask)) return;
+      approvals.push(digest(call));
+      if (approvals.length === 2 && approvals[0] === approvals[1]) f.lead.continuation = true;
+      return { call, plan: { approvals: [], units: [
+        { action: "start", kind: "task", target: scope.grant, resolved: "7" }
+      ] } };
+    };
+    return held;
+  };
+  await f.lane.produce(p, signal, async () => f.harness.talk!({ user: OWNER, chat: scope.chat, session: scope.session }, agent.definition, input, {
+    progress() {}, content() {}, finish() {}, error(e) { throw Error(e.code); },
+  }));
+  expect(approvals.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(approvals).size).toBe(1);
+  expect(model.requests).toHaveLength(2);
+  expect(model.requests[1].messages.at(-1)).toMatchObject({ role: "toolResult", toolName: "task", isError: true });
+  expect(f.app.db.query("SELECT 1 FROM work_claim").get()).toBeNull();
+  expect(f.app.db.query("SELECT 1 FROM work_link").get()).toBeNull();
 });
