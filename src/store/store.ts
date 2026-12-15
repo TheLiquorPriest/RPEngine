@@ -40,8 +40,8 @@ import { readSnapshot, snapshotRows, type SnapshotDoc, type SnapshotRows } from 
 import { firstMeta, inReality, sceneOf, sliceOf } from "./realities";
 import { changeLines } from "./change-words";
 import type { ChangeRead, ChangeResult, PreparedUndo } from "./away";
-import { reversal, type UndoPlan } from "./undo";
-import type { ChangeLimits, ChangeUnit } from "./change-units";
+import { reversal, type ItemProof, type UndoPlan } from "./undo";
+import { changeUnits, type ChangeLimits, type ChangeUnit } from "./change-units";
 import { checkChange, validStoredChange } from "./input";
 import { chainOf, comparePaths, keptOf, matchTurn, mergeKept, nodeKey, toldWith, turnByHash, turnsShown, type ShowingTurn } from "./path";
 import { BLANK_REVISION, blankWorld } from "./blank";
@@ -4483,22 +4483,28 @@ export class UserStore {
    * none for a change no longer on its chat's path. `turn` is the change's turn, null for one of his own; `own` the changes of the
    * same turn, or his own of the same chat, among which its unit (the changes sharing its group) is.
    */
-  private undoPlan(c: ChangeRow, turn: TurnRow | null, own: readonly ChangeRow[], limits?: ChangeLimits): { plan: UndoPlan; chat: string | null } {
+  private undoPlan(c: ChangeRow, turn: TurnRow | null, own: readonly ChangeRow[], limits?: ChangeLimits, items?: ItemProof): { plan: UndoPlan; chat: string | null } {
     const offPath = { plan: { inputs: [], left: [{ code: "not_on_path", values: { change: c.id, op: c.op } }] }, chat: null };
     // The change with the rest of its unit: the changes of its turn, or his own, that share its group.
     const group = isRecord(c.value) && typeof c.value.group === "string" ? c.value.group : null;
     const refused = { plan: { inputs: [], left: [{ code: "not_reversible", values: { change: c.id, op: c.op } }] }, chat: null };
-    const proof = turn === null ? this.store.ownerUnit?.(this.id, c.id, limits) : undefined;
-    if (turn === null && this.store.ownerUnit && (!proof || proof.issue)) return refused;
-    if (proof?.undone) return { plan: { inputs: [], left: [] }, chat: null };
+    // A tap includes the openings and bookkeeping beside the requested edit.
+    // Even without the invocation provider, check every member for an earlier
+    // reversal, including one recorded by a previous id in this same write.
+    const tapped = turn === null && isRecord(c.cite) && typeof c.cite.tap === "string";
+    let proof: ChangeUnit | undefined;
+    if (turn === null && (this.store.ownerUnit || tapped)) {
+      proof = this.store.ownerUnit
+        ? this.store.ownerUnit(this.id, c.id, limits)
+        : changeUnits(this.db, this.id, [c.id], limits).units.get(c.id);
+      if (!proof || proof.issue) return refused;
+      if (proof.undone) return { plan: { inputs: [], left: [] }, chat: null };
+    }
     const selected = proof ? new Set(proof.members) : null;
-    const tap = turn === null && isRecord(c.cite) && typeof c.cite.tap === "string" ? c.cite.tap : null;
-    // A standalone store has no invocation provider. An explicit edit still
-    // proves a unit. A content hash alone cannot prove a multi-row owner write.
+    // A content hash alone cannot prove a multi-row owner write.
     const unit = selected ? own.filter((x) => selected.has(x.id)) :
-      tap ? own.filter((x) => isRecord(x.cite) && x.cite.tap === tap) :
       group === null ? [c] : own.filter((x) => isRecord(x.value) && x.value.group === group);
-    if ((!selected && turn === null && !tap && unit.length > 1) ||
+    if ((!selected && turn === null && unit.length > 1) ||
         (selected && (!selected.has(c.id) || unit.length !== selected.size)) ||
         unit.some((x) => x.reality !== c.reality || x.job !== c.job || !validStoredChange(x, this.store.env.areas))) return refused;
     const first = unit[0] ?? c;
@@ -4506,7 +4512,11 @@ export class UserStore {
     const reverse = (before: StoreState, now: StoreState, later: readonly ChangeRow[] = []): UndoPlan => {
       const was = inReality(before, first.reality);
       const is = inReality(now, first.reality);
-      return was === undefined || is === undefined ? { inputs: [], left: [{ code: "unknown_reality", values: { change: c.id, op: c.op, reality: first.reality } }] } : reversal(unit, was, is, this.store.env, later);
+      if (was === undefined || is === undefined) return { inputs: [], left: [{ code: "unknown_reality", values: { change: c.id, op: c.op, reality: first.reality } }] };
+      if (!items) return reversal(unit, was, is, this.store.env, later);
+      const owners = tapped && selected ? items(unit, was.world) : null;
+      if (!owners || unit.some((x) => !owners.has(x.id))) return refused.plan;
+      return reversal(unit, was, is, this.store.env, later, false, owners);
     };
     if (turn === null) {
       const chat = c.chat ?? "";
@@ -4557,7 +4567,7 @@ export class UserStore {
    * away. What would be left is listed; when a later change has written the same part since, nothing is recorded for it. A change
    * still staged in an open turn is taken back with `dropStaged` instead.
    */
-  undo(changeIds: number | readonly number[], by: string | null = "player", limits?: ChangeLimits): { changes: ChangeRow[]; left: Report[] } {
+  undo(changeIds: number | readonly number[], by: string | null = "player", limits?: ChangeLimits, items?: ItemProof): { changes: ChangeRow[]; left: Report[] } {
     const changes: ChangeRow[] = [];
     const left: Report[] = [];
     for (const id of typeof changeIds === "number" ? [changeIds] : changeIds) {
@@ -4565,10 +4575,10 @@ export class UserStore {
       const turn = c.chat === null ? this.turnOrThrow(c.turn) : null;
       if (turn?.status === "open") throw new StoreInputError(`change ${id} is staged in an open turn: dropStaged takes it back`);
       const own = turn === null ? this.ownerChanges(c.chat ?? "") : this.changes(turn.id);
-      const { plan, chat } = this.undoPlan(c, turn, own, limits);
+      const { plan, chat } = this.undoPlan(c, turn, own, limits, items);
       left.push(...plan.left);
       if (chat === null || plan.inputs.length === 0) continue;
-      changes.push(...this.addOwnerChanges(chat, plan.inputs.map((i): ChangeInput => ({ ...i, by, source: "player", cite: { ...(isRecord(i.cite) ? i.cite : {}), undoes: id }, reality: c.reality }))).changes);
+      changes.push(...this.addOwnerChanges(chat, plan.inputs.map((i, index): ChangeInput => ({ ...i, by, source: "player", cite: { ...(isRecord(i.cite) ? i.cite : {}), undoes: plan.origins?.[index] ?? id }, reality: c.reality }))).changes);
     }
     return { changes: changes.map(shownChange), left };
   }
