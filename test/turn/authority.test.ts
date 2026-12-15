@@ -8,7 +8,8 @@ import { dirname, join } from "node:path";
 import { lstat, mkdir } from "node:fs/promises";
 import * as applicationAuthority from "../../src/turn/authority";
 import type { RetentionConnect } from "../../src/turn/retention-install";
-import { mountRetention, type RetentionRoot } from "../../src/turn/retention";
+import type { PhysicalWriter } from "../../src/turn/retention-issuer";
+import { admitBackup, mountRetention, type RetentionRoot } from "../../src/turn/retention";
 import type { AppFile } from "../../src/app/update";
 import { recoveryActivity } from "../../src/turn/area";
 import type { Turns } from "../../src/turn/lane";
@@ -59,19 +60,24 @@ function placement(a: Admission): Held["provenance"] {
   };
 }
 
+type WriterState = { generation: string; grant: typeof account.grant; unavailable?: boolean };
+
 async function mounted(
   bed: Bed,
   configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
-  options: { appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, RetentionRoot["file"]> } = {},
+  options: {
+    appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, RetentionRoot["file"]>;
+    pending?(app: App, state: WriterState): ReturnType<PhysicalWriter["pending"]>;
+  } = {},
   tool = false,
 ) {
   const model = scriptedModel(tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
   ] : [{ pieces: [{ text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }],
     { contextWindow: 128_000, maxTokens: 4000 });
-  const state: { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
-    hidden?: boolean; unavailable?: boolean; closed: number; generation: string; writer: string } = { barred: true, revoked: false, batches: 0,
-    closed: 0, generation: account.generation, writer: "first" };
+  const state: WriterState & { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
+    hidden?: boolean; closed: number; writer: string } = { barred: true, revoked: false, batches: 0,
+    closed: 0, generation: account.generation, grant: account.grant, writer: "first" };
   const roots = new Map([["thread", "ship"], ["second", "ship"], ["fleet", "ship"],
     ["alone", undefined], ["catalog", undefined], ["journey", "ship"], ["solo", undefined]]);
   // A fresh disposable writer places one talk per empty seat. The storage
@@ -161,7 +167,7 @@ async function mounted(
     configure?.(input, at, composition.turns);
     return {
       owner: {
-        current: () => state.unavailable ? undefined : { scope: { ...account, generation: state.generation }, revision: state.writer, stores: retained.size },
+        current: () => state.unavailable ? undefined : { scope: { ...account, generation: state.generation, grant: state.grant }, revision: state.writer, stores: retained.size },
         async resolve(location) {
           const session = location.chat === "ship" && !location.session ? "thread" : location.session;
           if (!session || roots.get(session) !== location.chat) return;
@@ -171,7 +177,10 @@ async function mounted(
           return {
             file, writer, history: [], catalog: session === "catalog",
             async aliases() { return { items: session === "thread" ? [{ session: "second" }] : [], done: true }; },
-            async pending() { state.batches++; return { items: [], done: true }; },
+            async pending() {
+              state.batches++;
+              return options.pending?.(at, state) ?? { items: [], done: true };
+            },
           };
         },
         close: input.close,
@@ -437,6 +446,204 @@ test("the installed writer releases revoked, replaced and cancelled enrollments 
   expect(released).toBe(5);
   expect(first.model.requests).toHaveLength(0);
   expect(await first.app.builds.recoveryWork()).toBe("unknown");
+});
+
+test("the installed writer keeps recovery closed through service return", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let returning = true;
+  const appFile: AppFile = {
+    path: join(b.root, "app.js"), service: async () => true, returning: () => returning,
+    restart() { throw Error("unexpected"); }, async buildOf() { throw Error("unexpected"); },
+    async startsOn() { throw Error("unexpected"); }, async settings() { throw Error("unexpected"); },
+    async sleep() { throw Error("unexpected"); },
+  };
+  const after: Area = { name: "return", async mount({ builds }) {
+    expect(builds.barred).toBeTrue();
+    expect(await builds.busy()).toBe(1);
+    expect(await builds.recoveryWork()).toBe("unknown");
+    returning = false;
+  } };
+  const { app, authority } = await mounted(b, undefined, { retained, appFile, after });
+  expect(authority.current()).toEqual(account);
+  expect(await app.builds.busy()).toBe(0);
+  expect(await app.builds.recoveryWork()).toBe("idle");
+  await app.close();
+  expect(await app.builds.busy()).toBe(1);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+});
+
+function returningFile(b: Bed, returning: () => boolean): AppFile {
+  return {
+    path: join(b.root, "app.js"), service: async () => true, returning,
+    restart() { throw Error("unexpected"); }, async buildOf() { throw Error("unexpected"); },
+    async startsOn() { throw Error("unexpected"); }, async settings() { throw Error("unexpected"); },
+    async sleep() { throw Error("unexpected"); },
+  };
+}
+
+test("the installed return walks every writer behind the gate and admits only after release", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let returning = true;
+  let lane!: () => Turns | null;
+  let walked = 0;
+  let admitted = 0;
+  const after: Area = { name: "return", async mount(app) {
+    const { builds } = app;
+    const turns = lane()!;
+    const authority = turns.authority!;
+    expect(walked).toBe(retained.size);
+    expect(authority.current()).toEqual(account);
+    expect(turns.env.authority!.inventory(account)).toBe("ready");
+    expect(builds.barred).toBeTrue();
+    expect(builds.maintenance).toBeTrue();
+    const token = await app.auth.mintSession("web shell");
+    const auth = app.auth.answer("page", token.token, "tcp")!;
+    await expect(authority.read(auth, target, signal, async () => ++admitted)).rejects.toThrow("unavailable");
+    await expect(authority.post(auth, "thread", "bay", {
+      progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+    }, signal, () => { admitted++; })).rejects.toThrow("unavailable");
+    const hold = { id: "competing", until: app.now() + app.config.service.managerStopMs };
+    expect(await builds.recoveryWork(hold)).toBe("unknown");
+    expect(builds.held(hold.id)).toBeFalse();
+    expect((await builds.restartHere()).restart).toBe("none");
+    expect((await builds.arrived("other", true)).taken).toBeFalse();
+    await expect(admitBackup(app)).rejects.toThrow();
+    expect(builds.barred).toBeTrue();
+    returning = false;
+  } };
+  const ready = await mounted(b, (_, __, turns) => { lane = turns; }, {
+    retained, after, appFile: returningFile(b, () => returning),
+    async pending(app) {
+      walked++;
+      expect(app.builds.barred).toBeTrue();
+      expect(lane()!.authority!.current()).toBeUndefined();
+      expect(await app.builds.recoveryWork()).toBe("unknown");
+      return { items: [], done: true };
+    },
+  });
+  const { app, authority, auth } = ready;
+  expect(admitted).toBe(0);
+  expect(ready.model.requests).toHaveLength(0);
+  expect(app.builds.barred).toBeFalse();
+  expect(await authority.read(auth, target, signal, async () => ++admitted)).toBe(1);
+  const hold = { id: "new", until: app.now() + app.config.service.managerStopMs };
+  expect(await app.builds.recoveryWork(hold)).toBe("idle");
+  expect(app.builds.held(hold.id)).toBeTrue();
+  expect(app.builds.inventoryStartup).toBe("blocked");
+  await expect(authority.read(auth, target, signal, async () => ++admitted)).rejects.toThrow();
+  app.builds.release(hold.id);
+  await app.close();
+  expect(ready.state.closed).toBe(1);
+  expect(admitted).toBe(1);
+});
+
+test.each(["replacement", "cleared", "interrupted", "shutdown", "admission", "grant", "generation", "missing", "pending", "partial"])(
+  "the installed return refuses lost startup proof (%s)", async failure => {
+    const b = await bed();
+    const retained = await retainedFiles(b);
+    let returning = true;
+    const appFile = returningFile(b, () => returning);
+    let walked = false;
+    let closed = 0;
+    let reached = false;
+    let stopped!: AbortSignal;
+    const after: Area = { name: "return", mount() { reached = true; } };
+    await expect(mounted(b, (input, app) => {
+      stopped = app.builds.stopping;
+      input.close = async () => { closed++; };
+    }, { retained, appFile, after, async pending(app, state) {
+      walked = true;
+      if (failure === "replacement") appFile.returning = () => true;
+      if (failure === "cleared") returning = false;
+      if (failure === "interrupted") {
+        returning = false;
+        void app.builds.barred;
+        returning = true;
+      }
+      if (failure === "shutdown") app.builds.close();
+      if (failure === "admission") app.builds.admitted();
+      if (failure === "grant") state.grant = ref("another");
+      if (failure === "generation") state.generation = "another";
+      if (failure === "missing") state.unavailable = true;
+      const items = failure === "pending" ? [{ op: "unknown", index: 1 }] : [];
+      return { items, done: failure !== "partial" };
+    } })).rejects.toThrow();
+    expect(walked).toBeTrue();
+    expect(reached).toBeFalse();
+    expect(stopped.aborted).toBeTrue();
+    expect(closed).toBe(1);
+  },
+);
+
+test("the installed return cannot borrow a recovery hold, Update or a late return flag", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  const seen: string[] = [];
+  let returning = false;
+  let reached = false;
+  await expect(mounted(b, undefined, {
+    retained, appFile: returningFile(b, () => returning),
+    after: { name: "return", mount() { reached = true; } },
+    async pending({ builds, now, config }) {
+      seen.push(builds.inventoryStartup);
+      const hold = builds.recoveryWork({ id: "other", until: now() + config.service.managerStopMs });
+      if (builds.barred) seen.push(builds.inventoryStartup);
+      await hold;
+      seen.push(builds.inventoryStartup);
+      const update = builds.arrived(null);
+      if (builds.maintenance) seen.push(builds.inventoryStartup);
+      await update;
+      seen.push(builds.inventoryStartup);
+      returning = true;
+      if (builds.barred) seen.push(builds.inventoryStartup);
+      return { items: [], done: true };
+    },
+  })).rejects.toThrow("unresolved");
+  expect(seen).toEqual(["open", "blocked", "open", "blocked", "open", "blocked"]);
+  expect(reached).toBeFalse();
+});
+
+test("the installed return checks the original grant again after inventory open", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  const bound = spyOn(applicationAuthority, "bindAuthority");
+  let wrapped = false;
+  let opened = false;
+  let reached = false;
+  try {
+    await expect(mounted(b, undefined, {
+      retained, appFile: returningFile(b, () => true),
+      after: { name: "return", mount() { reached = true; } },
+      async pending(_, state) {
+        if (wrapped) return { items: [], done: true };
+        wrapped = true;
+        const binding = bound.mock.calls[0]![1];
+        const open = binding.open;
+        binding.open = () => {
+          open();
+          opened = true;
+          state.grant = ref("withdrawn");
+        };
+        return { items: [], done: true };
+      },
+    })).rejects.toThrow();
+  } finally {
+    bound.mockRestore();
+  }
+  expect(opened).toBeTrue();
+  expect(reached).toBeFalse();
+});
+
+test("the installed return cannot use a barred view as proof that an unrelated inventory opened", async () => {
+  const b = await bed();
+  let reached = false;
+  await expect(mounted(b, undefined, {
+    appFile: returningFile(b, () => true),
+    after: { name: "return", mount() { reached = true; } },
+  })).rejects.toThrow("unresolved");
+  expect(reached).toBeFalse();
 });
 
 test("the installed writer keeps recovery closed under the service return gate after activation", async () => {

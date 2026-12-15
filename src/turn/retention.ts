@@ -409,8 +409,9 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         if (session && lookup({ user: account, chat, session })) return session;
       },
       open() {
-        complete(scanned && !opened && !builds.barred);
+        complete(scanned && !opened);
         complete(live() && inventory(user).state === "ready");
+        complete(builds.inventoryStartup === "open" || builds.confirmReturningInventory());
         opened = true;
       },
     };

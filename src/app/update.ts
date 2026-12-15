@@ -370,12 +370,56 @@ export class Builds {
     this.#recovery = read;
   }
 
+  // Undefined for ordinary startup. Once the original return is lost it
+  // cannot be re-established by observing a later true value.
+  #initialReturn?: { file: AppFile; read: NonNullable<AppFile["returning"]>; epoch: number } | null;
+  #openingInventory?: { confirmed: boolean };
+
   get returning() {
-    return !!this.deps.file?.returning?.();
+    const file = this.deps.file;
+    const returning = !!file?.returning?.();
+    const initial = this.#initialReturn;
+    if (initial && (!returning || file !== initial.file || file.returning !== initial.read)) this.#initialReturn = null;
+    return returning;
+  }
+
+  /** The original service gate may outlast the inventory walk. No other
+   * maintenance or hold can stand in for it, even if admission stays barred. */
+  get inventoryStartup() {
+    const returning = this.returning;
+    if (this.#initialReturn === null || this.stopping.aborted || this.#deciding || this.#barrier || this.#maintaining ||
+      this.#checking || this.#waiting || this.#preparing || this.deps.admitting?.()) return "blocked";
+    if (!returning) return "open";
+    return this.#initialReturn?.epoch === this.#epoch ? "return" : "blocked";
+  }
+
+  /** A barred result alone cannot prove that the installed inventory opened.
+   * Its own open must confirm synchronously, inside this exact call. */
+  openReturningInventory(open: () => void): boolean {
+    if (this.#openingInventory || this.inventoryStartup !== "return") return false;
+    const receipt = { confirmed: false };
+    this.#openingInventory = receipt;
+    try {
+      open();
+      return receipt.confirmed && this.inventoryStartup === "return";
+    } finally {
+      this.#openingInventory = undefined;
+    }
+  }
+
+  confirmReturningInventory(): boolean {
+    const receipt = this.#openingInventory;
+    if (!receipt || receipt.confirmed || this.inventoryStartup !== "return") return false;
+    receipt.confirmed = true;
+    return true;
   }
 
   get maintenance() {
-    return this.returning || this.#reserving || !!this.#reservation || this.#arrivals > 0 || this.#restart === "waiting" || this.#restart === "restarting";
+    return this.returning || this.#maintaining;
+  }
+
+  get #maintaining() {
+    return this.#reserving || !!this.#reservation || this.#arrivals > 0 || this.#restart === "waiting" || this.#restart === "restarting";
   }
 
   held(id: string): boolean {
@@ -596,7 +640,11 @@ export class Builds {
 
   /** Keeps the app file's hash as it is at the start; an installed copy keeps what happened to the last swap. */
   async start(): Promise<void> {
-    const copy = this.deps.file?.copy;
+    const file = this.deps.file;
+    const read = file?.returning;
+    if (this.#initialReturn !== undefined) this.#initialReturn = null;
+    else if (file && read?.call(file)) this.#initialReturn = { file, read, epoch: this.#epoch };
+    const copy = file?.copy;
     if (copy !== undefined) {
       this.#fellBack = await copy.fellBack();
       if (this.#fellBack !== null) this.deps.log.warn("RPE's service put back the known-good copy.", { why: this.#fellBack });
