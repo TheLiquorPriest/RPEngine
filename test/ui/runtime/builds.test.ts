@@ -63,7 +63,8 @@ describe("the builds line", () => {
     reader.update();
     asked[2]?.fail(new Error("This needs a page token or the web UI's token."));
     await settle();
-    expect(banners(view(shown.at(-1) ?? {}).tree)[0]).toEqual({ title: "Not updated", text: "Not updatedThis needs a page token or the web UI's token." });
+    expect(asked.slice(2).map(r => r.key)).toEqual(["POST /api/v1/update", "GET /api/v1/status/builds"]);
+    expect(banners(view(shown.at(-1) ?? {}).tree)[0]).toEqual({ title: "Update unconfirmed", text: "Update unconfirmedThis needs a page token or the web UI's token." });
   });
 
   test("Runtime says the session this browser holds and the web key each as what it is: the session ends and is renewed while the page is open, the web key has no end unless a setting gives it one; nothing before the route has answered; the route is read once, and its answer let go once the page left", async () => {

@@ -43,6 +43,8 @@ import { playArea } from "../play/area";
 import { storeArea } from "../store/area";
 import { storyArea } from "../story/area";
 import { treeArea } from "../tree/area";
+import { retainedBackup } from "./retained";
+import { admitBackup, backupOwner } from "../turn/retention";
 import { carryMovedNames, carryReportOf, carryScope, FileVersions, folderSettingsStore, harnessReads, levelFiles, markCarryReportSeen, MOUNTS, NO_CHAT, OwnFiles, readMovedNames, RPE_GUIDANCE, runInstallCarry, storeOwner, treeReader, unreadSettingsFor } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
 import { MACHINE_CLOCK, NO_SESSION, tokenCount, turnSettings, type Turns, type TurnsOptions } from "../turn";
@@ -260,6 +262,8 @@ export function compose(options: ComposeOptions = {}): Composition {
   const sessionsOf = harness.sessions;
   // The root session a store of the tree is the database of, for the install's user.
   const storeOf = (path: string) => {
+    const admitted = backupOwner(app(), path);
+    if (admitted !== undefined) return admitted;
     const owner = app().config.lumiverse.user ?? "";
     return storeOwner(path, owner, made().chats.placed(owner));
   };
@@ -322,6 +326,8 @@ export function compose(options: ComposeOptions = {}): Composition {
       accounts: door.accounts,
       // Every session's store in a backup the app makes, copied through RPH: through the connection that holds it open where one does.
       stores: {
+        retained: () => retainedBackup(app().db, app().auth.owner),
+        admit: () => admitBackup(app()),
         owns: (path) => storeOf(path) !== null,
         copy: async (path, to) => {
           const owner = storeOf(path);

@@ -1,12 +1,16 @@
 // §5.revisions and §5.recovery. The existing app fixture mounts the actual
 // lane without listening. The inventory holds the test writers through startup and drain.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import type {
   AuthorityLease, Control, OwnerCommand, Ref, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
+import { join } from "node:path";
+import type { AppFile } from "../../src/app/update";
+import { recoveryActivity } from "../../src/turn/area";
+import type { Turns } from "../../src/turn/lane";
 import { compose } from "../../src/app/compose";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
-import type { App } from "../../src/app";
+import type { App, Area } from "../../src/app";
 import { bindAuthority, type Admission, type AuthorityMount, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
@@ -39,7 +43,12 @@ function facts(principal = account.principal): Admission {
   };
 }
 
-async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, tool = false) {
+async function mounted(
+  bed: Bed,
+  configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
+  options: { appFile?: AppFile; after?: Area } = {},
+  tool = false,
+) {
   const model = scriptedModel(tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
   ] : [{ pieces: [{ text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }],
@@ -47,7 +56,7 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, to
   const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
     harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
   const state: { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
-    hidden?: boolean; closed: number; generation: string; writer: string } = { barred: true, revoked: false, batches: 0,
+    hidden?: boolean; unavailable?: boolean; closed: number; generation: string; writer: string } = { barred: true, revoked: false, batches: 0,
     closed: 0, generation: account.generation, writer: "first" };
   const roots = new Map([["thread", "ship"], ["second", "ship"], ["fleet", "ship"],
     ["alone", undefined], ["catalog", undefined], ["journey", "ship"], ["solo", undefined]]);
@@ -82,7 +91,7 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, to
         interrupted: () => false,
       };
     },
-    inventory: () => ({ scope: { ...account, generation: state.generation }, barred: state.barred, state: "ready" }),
+    inventory: () => ({ scope: { ...account, generation: state.generation }, barred: state.barred, state: state.unavailable ? "unavailable" : "ready" }),
     async *pending() { yield []; state.batches++; },
     async recover() { throw Error("unexpected"); },
     open() { state.barred = false; },
@@ -130,15 +139,21 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, to
       };
     },
   };
-  configure?.(input);
   const areas = composition.areas.map(area => area.name !== "turn" ? area : { ...area, async mount(at: App) {
     await at.writes.run(db => {
       if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
     });
+    configure?.(input, at, composition.turns);
+    const inventory = input.inventory;
+    input.inventory = user => {
+      const view = inventory(user);
+      return { ...view, barred: view.barred || at.builds.barred };
+    };
     bindAuthority(at, input);
     await area.mount!(at);
   } });
-  const app = await bed.open({ areas, config: { lumiverse: { url: null, user: OWNER } } });
+  if (options.after) areas.push(options.after);
+  const app = await bed.open({ areas, appFile: options.appFile, config: { lumiverse: { url: null, user: OWNER } } });
   const turns = composition.turns()!;
   await app.writes.run(db => {
     const store = turns.store.user(OWNER);
@@ -160,6 +175,162 @@ async function bed() {
   beds.push(b);
   return b;
 }
+
+test("the installed inventory gates observations, holds and ordinary restarts until close", async () => {
+  const b = await bed();
+  let restarts = 0;
+  const { app, state, authority, auth, harness } = await mounted(b, (input, at) => {
+    const walk = input.pending;
+    input.pending = async function* (...args) {
+      expect(await at.builds.recoveryWork()).toBe("busy");
+      yield* walk(...args);
+    };
+  }, { appFile: {
+    path: join(b.root, "app.js"), service: async () => true, restart: () => { restarts++; },
+    async buildOf() { throw Error("unexpected"); }, async startsOn() { throw Error("unexpected"); },
+    async settings() { throw Error("unexpected"); }, async sleep() { throw Error("unexpected"); },
+  } });
+  const { builds } = app;
+  const hold = { id: "held", until: app.now() + app.config.service.managerStopMs };
+  expect(authority.current()).toEqual(account);
+  expect(harness.activity?.(account)).toMatchObject({ state: "unknown", reason: "unresolved" });
+  expect(await builds.recoveryWork()).toBe("idle");
+  expect(builds.barred).toBeFalse();
+  await authority.read(auth, target, signal, async () => {
+    expect(await builds.recoveryWork()).toBe("busy");
+    expect(await builds.recoveryWork(hold)).toBe("busy");
+    expect(builds.barred).toBeFalse();
+  });
+  expect(await builds.recoveryWork(hold)).toBe("idle");
+  expect(builds.held(hold.id)).toBeTrue();
+  expect(harness.activity?.(account)).toMatchObject({ state: "idle" });
+  await expect(authority.read(auth, target, signal, async () => true)).rejects.toThrow();
+  expect((await builds.restartHere()).restart).toBe("none");
+  state.unavailable = true;
+  expect(builds.held(hold.id)).toBeFalse();
+  builds.release(hold.id);
+  expect(await builds.recoveryWork()).toBe("unknown");
+  expect(await builds.recoveryWork(hold)).toBe("unknown");
+  expect(builds.barred).toBeFalse();
+  await builds.restartHere();
+  await builds.drained();
+  expect(restarts).toBe(0);
+  state.unavailable = false;
+  expect(await builds.recoveryWork()).toBe("idle");
+  await builds.restartHere();
+  await builds.drained();
+  expect(restarts).toBe(1);
+  expect(builds.barred).toBeTrue();
+  await app.close();
+  expect(state.closed).toBe(1);
+  expect(authority.current()).toBeUndefined();
+  expect(harness.activity?.(account)).toMatchObject({ state: "unknown", reason: "closed" });
+  expect(await builds.recoveryWork()).toBe("unknown");
+});
+
+test("losing the inventory at the final live count cannot certify idle", async () => {
+  let sampled = false;
+  const { app } = await mounted(await bed(), (input, at) => {
+    const inventory = input.inventory;
+    input.inventory = user => {
+      const view = inventory(user);
+      if (at.builds.barred) sampled = true;
+      else if (sampled) return { ...view, state: "unavailable" };
+      return view;
+    };
+  });
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+  expect(sampled).toBeTrue();
+});
+
+test("an owner change cannot redirect activity probes to another account", async () => {
+  const { app, harness } = await mounted(await bed());
+  const jobs = spyOn(harness.jobs, "list");
+  const runs = spyOn(harness.live, "running");
+  try {
+    app.config.lumiverse.user = "other";
+    expect(await app.builds.recoveryWork()).toBe("unknown");
+    expect(jobs).not.toHaveBeenCalled();
+    expect(runs).not.toHaveBeenCalled();
+  } finally {
+    app.config.lumiverse.user = OWNER;
+    jobs.mockRestore();
+    runs.mockRestore();
+  }
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+});
+
+test("a real uncheckpointed seat blocks observations, holds and an earlier idle decision", async () => {
+  const { app, harness, env } = await mounted(await bed());
+  const root = { user: OWNER, chat: "ship", session: "thread" };
+  await harness.sessions.opensWith(root, root.session);
+  const hold = { id: "held", until: app.now() + app.config.service.managerStopMs };
+  expect(await app.builds.recoveryWork(hold)).toBe("idle");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const read = env.files.read.bind(env.files);
+  const files = spyOn(env.files, "read").mockImplementation(async (...args) => {
+    if ("session" in args[0] && args[0].session === root.session) {
+      entered.resolve();
+      await release.promise;
+    }
+    return read(...args);
+  });
+  const reading = harness.sessions.get(root);
+  try {
+    await Promise.race([entered.promise, reading]);
+    expect(harness.activity?.(account)).toMatchObject({ state: "busy", uncheckpointed: 1 });
+    expect(app.builds.held(hold.id)).toBeFalse();
+    app.builds.release(hold.id);
+    expect(await app.builds.recoveryWork()).toBe("busy");
+    expect(await app.builds.recoveryWork(hold)).toBe("busy");
+    expect(app.builds.barred).toBeFalse();
+  } finally {
+    release.resolve();
+    files.mockRestore();
+    await reading;
+  }
+  expect(await app.builds.recoveryWork()).toBe("idle");
+});
+
+test("a changed installed generation invalidates a live recovery hold", async () => {
+  const { app, authority, state } = await mounted(await bed());
+  const hold = { id: "held", until: app.now() + app.config.service.managerStopMs };
+  expect(await app.builds.recoveryWork(hold)).toBe("idle");
+  state.generation = "another";
+  expect(authority.current()).toBeUndefined();
+  expect(app.builds.held(hold.id)).toBeFalse();
+  app.builds.release(hold.id);
+  expect(await app.builds.recoveryWork(hold)).toBe("unknown");
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+});
+
+test.each(["turn", "later"])("a failed mount closes the installed reader before the Harness (%s)", async failure => {
+  let reads = 0;
+  let disconnected = false;
+  let closed = 0;
+  const after: Area = { name: "later", mount() { throw Error("later area"); } };
+  await expect(mounted(await bed(), (input, at, turns) => {
+    const inventory = input.inventory;
+    input.inventory = user => { reads++; return inventory(user); };
+    const open = input.open;
+    input.open = () => {
+      open();
+      const lane = turns()!;
+      const read = recoveryActivity(lane, () => OWNER, () => 0);
+      const close = lane.harness.close;
+      lane.harness.close = () => {
+        const before = reads;
+        disconnected = read() === "unknown" && reads === before;
+        return close();
+      };
+      if (failure === "turn") at.routes.fix();
+    };
+    input.close = async () => { closed++; };
+  }, { after })).rejects.toThrow(failure === "turn" ? "routes came after" : "later area");
+  expect(closed).toBe(1);
+  expect(disconnected).toBeTrue();
+});
 
 test("the mounted lane isolates concurrent presses, rejects cross-chat scopes and expires escaped operations", async () => {
   const { authority, port, auth, env, state, app, harness } = await mounted(await bed());
@@ -213,6 +384,7 @@ test("a composed lane with no seat installs no partial ports", async () => {
   const { env, authority } = composition.turns()!;
   expect([authority, env.authority, env.owner, env.work, env.contracts, env.evidence, env.trace.record, env.trace.stream]
     .every(port => port === undefined)).toBe(true);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
   await app.close();
 });
 
@@ -375,7 +547,7 @@ test("the actual runner checks the approved effective call again before dispatch
       };
       return hold;
     };
-  }, true);
+  }, {}, true);
   await first.authority.post(first.auth, "thread", "bay", {
     progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
   }, signal, () => first.placed.set("thread", null));

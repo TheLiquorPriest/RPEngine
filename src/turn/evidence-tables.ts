@@ -3,6 +3,11 @@
 // path also pins branch, reality and epoch. Operation ids survive path changes.
 import type { TableStep } from "./tables";
 
+// An unpaired insert (including an incomplete restore) must never look like
+// proof of absence. The authenticated writer clears its own marker only.
+const origins = ["evidence_revision", "evidence_edge", "dependency", "delivery", "evidence_cut",
+  "event_inbox", "effect_intent", "effect_receipt"];
+
 export const EVIDENCE_STEP: TableStep = {
   version: 35,
   name: "source revisions, dependencies, effect decisions and delivery",
@@ -101,5 +106,32 @@ CREATE INDEX outbox_work ON event_outbox(user,owner,work,seq);
 CREATE TABLE event_ack (
   user TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(user,owner,id)
 );
+
+-- Private reverse indexes, independent of the outward chat, turn and node ownership joins.
+CREATE TABLE evidence_retention (
+  user TEXT NOT NULL, destination TEXT NOT NULL, origin TEXT NOT NULL, kind TEXT NOT NULL, item TEXT NOT NULL,
+  PRIMARY KEY(user,origin,kind,item,destination)
+) WITHOUT ROWID;
+CREATE INDEX retention_item ON evidence_retention(user,kind,item,origin);
+CREATE TABLE evidence_peer (
+  user TEXT NOT NULL, store TEXT NOT NULL, generation TEXT NOT NULL,
+  PRIMARY KEY(user,store,generation)
+) WITHOUT ROWID;
+CREATE TABLE evidence_unplaced (
+  user TEXT NOT NULL, source TEXT NOT NULL, record INTEGER NOT NULL,
+  PRIMARY KEY(user,source,record)
+) WITHOUT ROWID;
+${origins.map(table => `CREATE TRIGGER retain_${table} AFTER INSERT ON ${table}
+BEGIN
+  INSERT INTO evidence_unplaced VALUES(NEW.user,'${table}',NEW.rowid);
+END;`).join("\n")}
+${["evidence_retention", "evidence_peer"].map(table => `CREATE TRIGGER lost_${table} AFTER DELETE ON ${table}
+BEGIN
+  INSERT OR IGNORE INTO evidence_unplaced VALUES(OLD.user,'${table}',0);
+END;
+CREATE TRIGGER changed_${table} AFTER UPDATE ON ${table}
+BEGIN
+  INSERT OR IGNORE INTO evidence_unplaced VALUES(OLD.user,'${table}',0);
+END;`).join("\n")}
 `,
 };

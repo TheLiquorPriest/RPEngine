@@ -1,5 +1,6 @@
 // §5.continuity. Only an explicit executive choice adds an edge. The same
 // scope-bound service handles page and tool edits and the protected writers.
+import { placeDerived, unplaced } from "../app/retained";
 import type { Database } from "bun:sqlite";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import type { Ref } from "rp-harness/contract";
@@ -96,6 +97,8 @@ export class SceneDependencies {
   constructor(private readonly host: DependencyHost) {}
 
   private read(row: Row, b: Budget): DependencyDecision {
+    const { db, scope } = this.host.evidence;
+    requireChoice(!unplaced(db, scope.user), "unavailable");
     requireChoice(row.body !== null && --b.rows >= 0 && (b.bytes -= Buffer.byteLength(row.body)) >= 0, "unavailable");
     const { decision, actor }: Stored = JSON.parse(row.body);
     requireChoice(actor === this.host.evidence.scope.principal && decision.cut.scope.principal === actor, "forbidden");
@@ -278,9 +281,11 @@ export class SceneDependencies {
       if (old) requireChoice(db.run(`UPDATE dependency_choice SET current=0
         WHERE user=? AND path=? AND id=? AND rev=? AND current=1`,
         [e.scope.user, e.path, d.id, expected]).changes === 1, "stale");
-      db.run(`INSERT INTO dependency_choice(user,owner,path,op,part,digest,id,rev,scene,beat,session,input,stage,blocking)
+      const choice = db.run(`INSERT INTO dependency_choice(user,owner,path,op,part,digest,id,rev,scene,beat,session,input,stage,blocking)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [e.scope.user, e.owner, e.path, op, intent.index, now.digest, d.id, d.decisionRev,
         d.scene, d.beat, d.cut.scope.session, d.consumingInput, d.stage, Number(d.mode === "required" && d.state !== "removed")]);
+      placeDerived(db, d.cut.scope, e.path, d.cut.scope.session,
+        { table: "dependency_choice", row: choice.lastInsertRowid, run: d.cut.run });
       requireChoice(this.host.decision(db, d) === undefined, "unavailable");
       return { item: now.item, changed: true };
     }, "recording a scene dependency", signal);

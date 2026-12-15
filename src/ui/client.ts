@@ -102,7 +102,7 @@ export function isJoined(answer: unknown): answer is JoinedAnswer {
 export interface CallOptions<K extends RouteKey> {
   /** A view-owned request must not join an older view's pending GET or poll after release. */
   signal?: AbortSignal;
-  /** Do not repeat a mutation after a transport failure or credential change. */
+  /** Opt a read out of retries. Mutations always have a single attempt. */
   singleAttempt?: boolean;
   query?: RouteShapes<K>["query"];
   body?: RouteShapes<K>["body"];
@@ -127,6 +127,9 @@ export interface LiveListener {
 
 export interface RpeClient {
   readonly state: Readable<ClientState>;
+  /** The road can answer before live subscriptions are restored. This
+   * acknowledges only the follows, never a seat, approval or receipt. */
+  readonly subscriptions?: Readable<"pending" | "attached" | "failed">;
   /** What the extension says it lacks, in its own word (the drawer); null where the page has none (the web shell: RPE's status route says it). */
   readonly missing: Readable<readonly MissingPermissionShown[] | null>;
   call<K extends RouteKey>(key: K, params: ParamsOf<K>, options?: CallOptions<K>): Promise<Answer<K>>;
@@ -280,9 +283,13 @@ export function createClient(connector: Connector): RpeClient {
   const listeners = new Map<string, Set<LiveListener>>();
   /** Chats the road in use follows now. */
   const following = new Set<string>();
+  const subscriptions = createStore<"pending" | "attached" | "failed">("pending");
+  const refused = new Set<string>();
+  const subscriptionState = () => subscriptions.set(refused.size ? "failed" : road && following.size === listeners.size ? "attached" : "pending");
   let current: Promise<Connection> | null = null;
   let road: Road | null = null;
   let lifetime = new AbortController();
+  let connectedBefore = false;
   let offLive: (() => void) | null = null;
   let closed = false;
   const resets = new Set<() => void>();
@@ -336,15 +343,21 @@ export function createClient(connector: Connector): RpeClient {
 
   function followOn(on: Road, chat: string): void {
     const group = listeners.get(chat);
+    subscriptionState();
     on.follow(chat).then(
       () => {
         if (road !== on || listeners.get(chat) !== group) return;
         following.add(chat);
+        refused.delete(chat);
+        subscriptionState();
         each(chat, attached);
         toldToReadAfresh();
       },
       (error: unknown) => {
-        if (road === on && listeners.get(chat) === group) each(chat, (l) => l.refused(errorWords(error)));
+        if (road !== on || listeners.get(chat) !== group) return;
+        refused.add(chat);
+        subscriptionState();
+        each(chat, (l) => l.refused(errorWords(error)));
       },
     );
   }
@@ -361,8 +374,12 @@ export function createClient(connector: Connector): RpeClient {
         failures = 0;
         road = connection.road;
         offLive = road.onLive((update) => { if (current === attempt) deliver(update); });
+        subscriptionState();
         state.set(connection.state);
         for (const chat of listeners.keys()) followOn(connection.road, chat);
+        // A page without a chat has no follow acknowledgment to refresh it.
+        if (connectedBefore && listeners.size === 0) toldToReadAfresh();
+        connectedBefore = true;
         return connection;
       },
       (error: unknown) => {
@@ -400,7 +417,8 @@ export function createClient(connector: Connector): RpeClient {
   async function answered(method: string, path: string, body: string | undefined, options?: RequestOptions): Promise<RoadAnswer> {
     // Deferred answer ids belong to the connection that issued them. A fresh
     // subscription will request a new snapshot after a road change.
-    const signal = options?.signal ? AbortSignal.any([options.signal, lifetime.signal])
+    if (method !== "GET") options = { ...options, singleAttempt: true };
+    let signal = options?.signal ? AbortSignal.any([options.signal, lifetime.signal])
       : options?.singleAttempt ? lifetime.signal : undefined;
     if (signal) options = { ...options, signal };
     let answer = await exchange(method, path, body, options);
@@ -409,6 +427,10 @@ export function createClient(connector: Connector): RpeClient {
     try {
       // A route that may outlast the relay's 30 s answers at once with the id of its answer, which is asked for until it is ready.
       for (let wait = waitOf(answer); wait !== null; wait = waitOf(answer)) {
+        if (!signal) {
+          signal = lifetime.signal;
+          options = { ...options, signal };
+        }
         if (wait.preparing !== null) told((chat = wait.preparing.chat), wait.preparing);
         else if (chat !== null) told(chat, null);
         const { promise, resolve } = Promise.withResolvers<void>();
@@ -424,7 +446,7 @@ export function createClient(connector: Connector): RpeClient {
         signal?.throwIfAborted();
         if (closed) throw new RpeError(0, "The page closed.");
         answer = await exchange("GET", pathOf(`${ANSWERS_PATH}/:id`, { id: wait.id }), undefined, options);
-        if (answer.status === ANSWER_GONE_STATUS && method === "GET" && (!signal || !replaced)) {
+        if (answer.status === ANSWER_GONE_STATUS && method === "GET" && !replaced) {
           replaced = true;
           answer = await exchange(method, path, body, options);
         }
@@ -444,6 +466,9 @@ export function createClient(connector: Connector): RpeClient {
     road = null;
     current = null;
     following.clear();
+    refused.clear();
+    subscriptionState();
+    out.clear();
   }
 
   async function send(connection: Connection, method: string, path: string, body: string | undefined, options?: RequestOptions): Promise<RoadAnswer> {
@@ -493,7 +518,7 @@ export function createClient(connector: Connector): RpeClient {
         answer = await send(connection, method, path, body, options);
       } catch (error) {
         options?.signal?.throwIfAborted();
-        if (options?.signal || options?.singleAttempt || !(connector.canSwitch && connection.road.kind === "direct")) throw error;
+        if (closed || road !== connection.road || options?.signal || options?.singleAttempt || !(connector.canSwitch && connection.road.kind === "direct")) throw error;
         // The direct road stopped answering under the page: find a road again, once (unless another call already has).
         if (road === connection.road) client.reconnect();
         connection = await connect();
@@ -503,6 +528,7 @@ export function createClient(connector: Connector): RpeClient {
       if (!options?.signal?.aborted && error instanceof RpeError && error.status === 0) lost(connection, error);
       throw error;
     }
+    if (closed || road !== connection.road) throw new RpeError(0, "The connection changed before the answer arrived.");
     if (answer.status === 401) {
       const signal = options?.signal ?? lifetime.signal;
       signal.throwIfAborted();
@@ -526,6 +552,7 @@ export function createClient(connector: Connector): RpeClient {
 
   const client: RpeClient = {
     state,
+    subscriptions,
     missing: connector.missing,
     preparing,
     async call(key, params, options = {}) {
@@ -535,7 +562,7 @@ export function createClient(connector: Connector): RpeClient {
       const body = options.body === undefined ? undefined : JSON.stringify(options.body);
       const asked: Asked = { key, method, path };
       // A read the page has out already is not asked again: the second asker shares its answer, and reads its own copy of it.
-      if (method !== "GET" || body !== undefined || options.signal) return readAnswer(await answered(method, path, body, { signal: options.signal, singleAttempt: options.singleAttempt }), asked) as Answer<typeof key>;
+      if (method !== "GET" || body !== undefined || options.signal || options.singleAttempt) return readAnswer(await answered(method, path, body, { signal: options.signal, singleAttempt: options.singleAttempt }), asked) as Answer<typeof key>;
       let reading = out.get(path);
       if (reading === undefined) {
         const mine = answered(method, path, body);
@@ -572,6 +599,8 @@ export function createClient(connector: Connector): RpeClient {
         if (mine.size > 0 || listeners.get(chat) !== mine) return;
         listeners.delete(chat);
         following.delete(chat);
+        refused.delete(chat);
+        subscriptionState();
         void road?.unfollow(chat).catch(() => undefined);
       };
     },

@@ -48,8 +48,9 @@ export function updating(builds: BuildsStatus): boolean {
  * Reads the builds, and again every `poll.every` while an update is on its way, so each stage shows as it comes (a read that fails while RPE
  * restarts is tried again until the new build answers); "Update now" posts and shows its answer as the builds now stand.
  */
-export function readBuilds(client: Pick<RpeClient, "call">, onChange: (shown: BuildsShown) => void, poll?: BuildsPoll): BuildsReader {
+export function readBuilds(client: Pick<RpeClient, "call"> & Partial<Pick<RpeClient, "onReset">>, onChange: (shown: BuildsShown) => void, poll?: BuildsPoll): BuildsReader {
   let shown = NO_BUILDS;
+  let revision = 0;
   let alive = true;
   let timer: unknown = null;
   const show = (next: Partial<BuildsShown>): void => {
@@ -65,32 +66,43 @@ export function readBuilds(client: Pick<RpeClient, "call">, onChange: (shown: Bu
     }, poll.every);
   };
   const read = (): void => {
+    if (!alive) return;
+    const at = ++revision;
     client.call("GET /api/v1/status/builds", {}).then(
       (reply) => {
-        show({ reply, loading: false, problem: null });
+        if (at !== revision) return;
+        show({ reply, loading: false, problem: null, updated: shown.updated && updating(reply.builds) ? reply.builds : null });
         again(reply.builds);
       },
       (error: unknown) => {
+        if (at !== revision) return;
         show({ loading: false, problem: errorWords(error) });
         again(shown.reply?.builds);
       },
     );
   };
+  const forget = client.onReset?.(read);
   read();
   return {
     update() {
-      if (shown.updating) return;
-      show({ updating: true, updateProblem: null });
+      if (!alive || shown.updating) return;
+      revision++;
+      show({ updating: true, updateProblem: null, updated: null });
       client.call("POST /api/v1/update", {}).then(
         (builds) => {
+          revision++;
           show({ updating: false, updated: builds, reply: shown.reply === null ? null : { ...shown.reply, builds } });
           again(builds);
         },
-        (error: unknown) => show({ updating: false, updateProblem: errorWords(error) }),
+        (error: unknown) => {
+          show({ updating: false, updateProblem: errorWords(error) });
+          if (alive) read();
+        },
       );
     },
     stop() {
       alive = false;
+      forget?.();
       if (timer !== null) poll?.timers.clearTimeout(timer);
     },
   };
@@ -206,7 +218,7 @@ export function BuildsView(props: { shown: BuildsShown; onUpdate(): void }) {
         </Banner>
       )}
       {shown.updateProblem === null ? null : (
-        <Banner tone="neg" icon="alert" title="Not updated">
+        <Banner tone="neg" icon="alert" title="Update unconfirmed">
           <span>{shown.updateProblem}</span>
         </Banner>
       )}
