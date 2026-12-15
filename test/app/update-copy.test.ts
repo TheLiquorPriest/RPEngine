@@ -4,7 +4,7 @@
 // swapped-in build that does not come up is put back by the unit's pre-start step.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lineLog } from "../../src/app";
@@ -13,6 +13,9 @@ import { sha256, statedHash, STATEMENT_FILE, statementOf, statementText, verifyB
 import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
 import { type AppFile, Builds, type UpdateSettings } from "../../src/app/update";
 import { bearer, makeBed, makeKey, OWNER } from "./helpers";
+import { stageIdentity } from "../../scripts/build-identity";
+import { readBuild } from "../../src/app/build-identity";
+import { decodeBuild, historyPage, sameIdentity, upgradeHistory, type BuildRead, type ChangeEntry, type MatchedBuild } from "../../src/shared/build-identity";
 
 const SETTINGS: UpdateSettings = { restart: true, versionWaitMs: 1000, lookEveryMs: 1, startTries: 2, startWindowMs: 60_000, checkWaitMs: 1000, keepCopies: 1 };
 
@@ -44,6 +47,100 @@ describe("RPE's own copy takes a new build", () => {
   }
 
   const current = (): Promise<string> => readFile(join(appCopyPlaces(data).current, "rpe.js"), "utf8");
+
+  function release(id: string, patch: string, previous: ChangeEntry[] = []): MatchedBuild {
+    const version = "2.3.4.5." + patch;
+    const names = { series: "Beryl", release: "Plain", build: "Elm" };
+    const identity = {
+      ...names, version, commit: id.padEnd(40, "0"), type: "alpha",
+      harness: { ...names, version: "1.2.3.4.00", type: "stable", commit: "b".repeat(40), tag: "v1.2.3.4.00" },
+    } satisfies MatchedBuild["identity"];
+    const entry: ChangeEntry = { version, type: "alpha", date: "1 Jan 2027", build: "Elm", sections: [{ kind: "added", text: "Entry " + patch }] };
+    return { state: "verified", id, identity, engine: [entry, ...previous], harness: [{ ...entry, type: "stable", version: identity.harness.version }] };
+  }
+
+  async function restate(id: string) {
+    const text = statementText(await statementOf(dist, id));
+    await writeFile(join(dist, STATEMENT_FILE), text);
+    return statedHash(text);
+  }
+
+  test("Runtime matches verified assets before a swap and keeps running history through replacement and rollback", async () => {
+    const old = release("abcd0001", "09");
+    const next = release("abcd0002", "11", [...release("abcd0003", "10").engine, ...old.engine]);
+    const places = appCopyPlaces(data);
+    await build(old.id);
+    stageIdentity(dist, old);
+    const original = await restate(old.id);
+    await installCopy(data, join(dist, "rpe.js"), 1);
+    const running = decodeBuild(JSON.parse(JSON.stringify(old)), old.id);
+    expect(Object.isFrozen(historyPage(running, "engine")?.entry.sections)).toBe(true);
+
+    await build(next.id);
+    stageIdentity(dist, next);
+    const stated = await restate(next.id);
+    const copy = copyUpdate(data, join(dist, "rpe.js"), async () => "unused");
+    expect(await copy.fetch(stated)).toEqual({ build: next.id });
+    const candidate = await readBuild(places.next, next.id, stated);
+    expect(candidate).toEqual(next);
+    expect(await readBuild(places.next, old.id, stated)).toEqual({ state: "unverified", id: old.id });
+    expect(upgradeHistory(running, candidate)).toEqual({ change: "upgrade", entries: next.engine.slice(0, 2) });
+    const cursor = historyPage(candidate, "engine")?.next;
+    expect(historyPage(candidate, "engine", cursor ?? "")?.entry).toEqual(next.engine[1]);
+    expect(historyPage(candidate, "harness", cursor ?? "")).toBeNull();
+    expect(historyPage(running, "engine", cursor ?? "")).toBeNull();
+    expect(historyPage(candidate, "engine", "../")).toBeNull();
+    await copy.swapIn(old.id, next.id, 1);
+    expect(await readBuild(places.current, old.id, original)).toEqual({ state: "unverified", id: old.id });
+    expect(await readBuild(places.current, next.id, stated)).toEqual(candidate);
+    expect(running).toEqual(old);
+    await rename(places.current, places.next);
+    await rename(places.knownGood, places.current);
+    const restored = await readBuild(places.current, old.id, original);
+    expect(restored).toEqual(old);
+    expect(upgradeHistory(candidate, restored)).toEqual({ change: "rollback", entries: [] });
+    expect(upgradeHistory(running, restored).change).toBe("same");
+    const harness = { ...old.identity.harness, commit: "e".repeat(40) };
+    const skew = { ...old, identity: { ...old.identity, harness } };
+    expect(sameIdentity(running, skew)).toBe(false);
+    expect(upgradeHistory(running, skew).change).toBe("unknown");
+    expect(upgradeHistory(running, release("abcd0004", "09")).change).toBe("unknown");
+  });
+
+  test("Runtime refuses missing proof, malformed history, mismatched identity and a replaced program without executing it", async () => {
+    const value = release("abcd0005", "00");
+    const id = value.id;
+    const legacy = await readBuild(dist, id, await build(id));
+    expect(legacy).toEqual({ state: "unknown", id });
+    expect(sameIdentity(legacy, value)).toBeNull();
+    expect(upgradeHistory(legacy, value)).toEqual({ change: "unknown", entries: [] });
+    stageIdentity(dist, value);
+    const stated = await restate(id);
+    const refused: BuildRead = { state: "unverified", id };
+    expect(await readBuild(dist, id, null)).toEqual(refused);
+    const app = join(dist, "rpe.js");
+    await writeFile(app, "throw new Error();");
+    expect(await readBuild(dist, id, stated)).toEqual(refused);
+    await rm(app);
+    expect(await readBuild(dist, id, await restate(id))).toEqual(refused);
+    await writeFile(app, "// build " + id + "\n");
+    const page = join(dist, "ui/_runtime/engine.json");
+    await writeFile(page, "[]");
+    expect(await readBuild(dist, id, stated)).toEqual(refused);
+    for (const body of ["[", "[]", JSON.stringify(value.harness), JSON.stringify([...value.engine, ...value.engine])]) {
+      await writeFile(page, body);
+      expect(await readBuild(dist, id, await restate(id))).toEqual(refused);
+    }
+    await rm(page);
+    expect(await readBuild(dist, id, await restate(id))).toEqual(refused);
+    stageIdentity(dist, value);
+    await writeFile(join(dist, "ui/_runtime/identity.json"), JSON.stringify({ ...value, id: "abcd0006" }));
+    expect(await readBuild(dist, id, await restate(id))).toEqual(refused);
+    stageIdentity(dist, value);
+    await rename(page, join(root, "outside.json"));
+    await symlink(join(root, "outside.json"), page);
+    expect(await readBuild(dist, id, stated)).toEqual(refused);
+  });
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "rpe-update-copy-"));

@@ -5,9 +5,10 @@
 // against the hash the extension stated, before it takes them.
 
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { isRecord } from "../shared/json";
+export { runningBuild } from "./build-identity-running";
 
 /** The statement's file, beside the app file. */
 export const STATEMENT_FILE = "rpe.files.json";
@@ -78,6 +79,7 @@ export function readStatement(text: string): Statement | null {
   if (!isRecord(parsed) || typeof parsed.build !== "string" || !isRecord(parsed.files)) return null;
   const files: Record<string, string> = {};
   for (const [path, hash] of Object.entries(parsed.files)) {
+    if (path === "__proto__" || /[\\\0]/.test(path) || path.split("/").some(part => !part || part === "." || part === "..")) return null;
     if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) return null;
     files[path] = hash;
   }
@@ -92,10 +94,12 @@ export type Verified = { statement: Statement; hash: string } | { refused: strin
  * hash to what was stated, and every file it lists must be there as listed, with no file of the
  * covered folders left out of it. A build is taken only when every one matches.
  */
-export async function verifyBuild(dir: string, stated: string): Promise<Verified> {
+export async function verifyBuild(dir: string, stated: string, runtime?: Map<string, string>): Promise<Verified> {
   let text: string;
   try {
-    text = await readFile(join(dir, STATEMENT_FILE), "utf8");
+    const file = join(dir, STATEMENT_FILE);
+    if (!(await lstat(file)).isFile()) throw new Error(STATEMENT_FILE);
+    text = await readFile(file, "utf8");
   } catch {
     return { refused: `the build's statement of its files (${STATEMENT_FILE}) is not beside its app file, so there is nothing to check its files against` };
   }
@@ -103,13 +107,23 @@ export async function verifyBuild(dir: string, stated: string): Promise<Verified
   if (hash !== stated.toLowerCase()) return { refused: `the extension stated the hash ${stated.slice(0, 12)}…, and the build's statement of its files hashes to ${hash.slice(0, 12)}…: they are not the same build` };
   const statement = readStatement(text);
   if (statement === null) return { refused: `the build's statement of its files (${STATEMENT_FILE}) is not one this RPE reads` };
-  const there = await coveredFiles(dir, statedNames(statement));
+  const names = statedNames(statement);
+  for (const name of names) {
+    if ((await lstat(join(dir, name)).catch(() => null))?.isSymbolicLink()) return { refused: name };
+  }
+  const there = await coveredFiles(dir, names);
   const extra = there.filter((path) => statement.files[path] === undefined);
   if (extra.length > 0) return { refused: `${extra[0]} is in the build's folders and not in its statement` };
+  const present = new Set(there);
+  const captured = new Map<string, string>();
   for (const [path, want] of Object.entries(statement.files)) {
-    const have = await readFile(join(dir, path)).then(sha256, () => null);
-    if (have === null) return { refused: `${path} is in the build's statement and not there` };
+    const bytes = present.has(path) ? await readFile(join(dir, path)).catch(() => null) : null;
+    if (bytes === null) return { refused: `${path} is in the build's statement and not there` };
+    const have = sha256(bytes);
     if (have !== want) return { refused: `${path} is not the file the build stated: its hash is ${have.slice(0, 12)}…, and the statement says ${want.slice(0, 12)}…` };
+    if (runtime && path.startsWith("ui/_runtime/")) captured.set(path, bytes.toString("utf8"));
   }
+  // Consume the very bytes we hashed. The folder can be swapped before a second read.
+  if (runtime) for (const [path, value] of captured) runtime.set(path, value);
   return { statement, hash };
 }

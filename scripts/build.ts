@@ -48,6 +48,7 @@ import pkg from "../package.json";
 import { statedHash, STATEMENT_FILE, statementOf, statementText } from "../src/app/build-statement";
 import { UI_DOCS } from "../src/app/ui";
 import { installScan } from "./install-scan";
+import { packageIdentity, stageIdentity } from "./build-identity";
 import { writeFamilyList } from "./assistant/families";
 import { writeCallList } from "./ui/calls";
 import { writeGmSectionList } from "./ui/gm-sections";
@@ -142,6 +143,8 @@ function git(cwd: string, args: readonly string[]): string | null {
 
 /** Whether `dir` is the top of a git checkout of its own. */
 function ownCheckout(dir: string): boolean {
+  // A file install may include a hard link to a worktree's .git file.
+  if (dir === join(ROOT, "node_modules", "rp-harness")) return false;
   const top = git(dir, ["rev-parse", "--show-toplevel"])?.trim();
   return top !== undefined && realpathSync(top) === realpathSync(dir);
 }
@@ -257,7 +260,7 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     const seconds = Math.floor(Date.now() / 1000);
     const sha = git(ROOT, ["rev-parse", "--short=8", "HEAD"])?.trim() ?? null;
-    const sources = ["src", "guidance", "docs", "schemas", "package.json", "bun.lock", "tsconfig.json", "bunfig.toml", "scripts/build.ts"];
+    const sources = ["src", "guidance", "docs", "schemas", "patches", "package.json", "bun.lock", "tsconfig.json", "bunfig.toml", "scripts/build.ts", "scripts/build-identity.ts", "VERSION", "names.json", "CHANGELOG.md"];
     const harnessSha = ownCheckout(harness) ? (git(harness, ["rev-parse", "--short=8", "HEAD"])?.trim() ?? null) : null;
     const linked = harnessSha === null ? null : { sha: harnessSha, changed: (git(harness, ["status", "--porcelain", "--", "src", "guidance", "docs", "package.json", "bun.lock"]) ?? "").trim() !== "" };
     const dirty = sha !== null && ((git(ROOT, ["status", "--porcelain", "--", ...sources]) ?? "").trim() !== "" || linked?.changed === true);
@@ -267,6 +270,9 @@ async function main(argv: readonly string[]): Promise<number> {
     const built = sha === null ? null : linked === null ? sha : `${sha}-rph.${linked.sha}`;
     const id = built === null ? String(seconds) : dirty ? `${built}-dirty.${seconds}` : built;
     const stamp = { "process.env.LRE_BUILD_ID": JSON.stringify(id) };
+    const proof = process.env.RPE_RELEASE_PROVENANCE;
+    if (proof !== undefined && (linked || dirty || git(ROOT, ["status", "--porcelain"]) !== "")) fail("Release identity requires clean sources.");
+    const runtime = await packageIdentity(ROOT, id, git(ROOT, ["rev-parse", "HEAD"])?.trim() ?? null, proof);
     const roots = allowedRoots(ROOT, harness);
 
     rmSync(STAGE, { recursive: true, force: true });
@@ -282,7 +288,8 @@ async function main(argv: readonly string[]): Promise<number> {
       ...Object.values(BESIDE_APP).map(({ stamp: name, dir }) => [name, JSON.stringify(`./${dir}/`)]),
       ...Object.values(RUNTIME_ASSETS).map(({ stamp: name, out }) => [name, JSON.stringify(`./${out}`)]),
     ]);
-    await oneFile("the application", join(ROOT, ENTRIES.app), OUT.app, "bun", { ...stamp, ...beside }, roots, { ignoreDCEAnnotations: true });
+    const appStamp = { ...stamp, ...beside, __RPE_RUNTIME__: JSON.stringify(JSON.stringify(runtime)) };
+    await oneFile("the application", join(ROOT, ENTRIES.app), OUT.app, "bun", appStamp, roots, { ignoreDCEAnnotations: true });
     const version = run([process.execPath, join(STAGE, OUT.app), "--version"]);
     if (version.code !== 0 || version.out !== `rpe ${id}`) fail(`${OUT.app} --version said "${version.out}" (exit ${version.code}${version.err === "" ? "" : `, ${version.err}`}), not "rpe ${id}"`);
     mkdirSync(join(STAGE, "workers"), { recursive: true });
@@ -313,6 +320,8 @@ async function main(argv: readonly string[]): Promise<number> {
       if (!web.outputs.some((path) => path === join(STAGE, OUT.ui, "index.html"))) fail(`the web app came out without ${OUT.ui}/index.html, which RPE serves at /ui/`);
     }
 
+    // Like _docs, these travel even when the interactive pages were omitted.
+    stageIdentity(STAGE, runtime);
     // The build's statement of its files, once all of them are staged; its hash goes into the backend.
     const statement = statementText(await statementOf(STAGE, id));
     writeFileSync(join(STAGE, OUT.statement), statement);
