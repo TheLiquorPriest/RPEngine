@@ -117,6 +117,8 @@ export type PageItem<K extends PagedKey> = ApiRoutes[K]["reply"] extends { items
 export interface LiveListener {
   /** The chat's events, in order; `missed` names the numbers the hub dropped before them. */
   events(events: readonly LiveEvent[], missed: { from: number; to: number } | null): void;
+  /** A follow was acknowledged. Listeners that omit this use reset for both notifications. */
+  attached?(): void;
   /** Following has begun, or begun again after events were lost on the way: read afresh what the page shows. */
   reset(): void;
   /** RPE refused to follow the chat, or its live updates stopped and could not be had again: why, in the words of whoever said. */
@@ -150,7 +152,7 @@ export interface RpeClient {
 
 export interface Connection {
   road: Road;
-  credential: Credential;
+  credential: Omit<Credential, "renew"> & { renew(signal?: AbortSignal): Promise<boolean> };
   state: Extract<ClientState, { phase: "direct" | "relay" }>;
 }
 
@@ -327,13 +329,18 @@ export function createClient(connector: Connector): RpeClient {
     } else each(undefined, (l) => l.refused(update.message));
   }
 
+  const attached = (listener: LiveListener) => {
+    if (listener.attached) listener.attached();
+    else listener.reset();
+  };
+
   function followOn(on: Road, chat: string): void {
     const group = listeners.get(chat);
     on.follow(chat).then(
       () => {
         if (road !== on || listeners.get(chat) !== group) return;
         following.add(chat);
-        each(chat, (l) => l.reset());
+        each(chat, attached);
         toldToReadAfresh();
       },
       (error: unknown) => {
@@ -393,7 +400,8 @@ export function createClient(connector: Connector): RpeClient {
   async function answered(method: string, path: string, body: string | undefined, options?: RequestOptions): Promise<RoadAnswer> {
     // Deferred answer ids belong to the connection that issued them. A fresh
     // subscription will request a new snapshot after a road change.
-    const signal = options?.signal && AbortSignal.any([options.signal, lifetime.signal]);
+    const signal = options?.signal ? AbortSignal.any([options.signal, lifetime.signal])
+      : options?.singleAttempt ? lifetime.signal : undefined;
     if (signal) options = { ...options, signal };
     let answer = await exchange(method, path, body, options);
     let replaced = false;
@@ -495,9 +503,18 @@ export function createClient(connector: Connector): RpeClient {
       if (!options?.signal?.aborted && error instanceof RpeError && error.status === 0) lost(connection, error);
       throw error;
     }
-    if (answer.status === 401 && (await connection.credential.renew().catch(() => false))) {
-      if (options?.singleAttempt) return answer;
-      answer = await send(connection, method, path, body, options);
+    if (answer.status === 401) {
+      const signal = options?.signal ?? lifetime.signal;
+      signal.throwIfAborted();
+      if (closed || road !== connection.road) return answer;
+      const renewed = await connection.credential.renew(signal).catch(() => false);
+      signal.throwIfAborted();
+      if (closed || road !== connection.road) return answer;
+      if (renewed) {
+        if (options?.singleAttempt) return answer;
+        answer = await send(connection, method, path, body, options);
+        signal.throwIfAborted();
+      }
     }
     if (answer.status === 401 && !connector.canSwitch) {
       const refused = new RpeError(401, `${refusalOf(answer).message} ${KEY_LET_GO}`);
@@ -547,7 +564,7 @@ export function createClient(connector: Connector): RpeClient {
         listeners.set(chat, (set = new Set()));
         if (road !== null) followOn(road, chat);
         else void connect().catch(() => undefined);
-      } else if (following.has(chat)) queueMicrotask(() => { if (set?.has(listener)) listener.reset(); });
+      } else if (following.has(chat)) queueMicrotask(() => { if (set?.has(listener) && following.has(chat)) attached(listener); });
       set.add(listener);
       const mine = set;
       return () => {
@@ -600,13 +617,15 @@ export const KEY_LET_GO = "This browser has let go of the key it kept: a key sto
  * running (a restart, say): that says nothing of the key, so the socket is simply tried again.
  */
 export function webConnector(base: string, tokens: TokenStore, deps: RoadDeps, settings: UiSettings = createUiSettings(null)): Connector {
-  const credential: Credential = {
+  const credential: Connection["credential"] = {
     token: () => tokens.get() ?? "",
-    async renew() {
+    async renew(signal) {
       const held = tokens.get();
       if (held === null) return false;
       const answer = await deps.fetch(new URL(SESSION_PATH, base).toString(), { method: "GET", headers: { authorization: `Bearer ${held}`, accept: "application/json" } }).catch(() => null);
       if (answer === null || answer.status !== 401) return true;
+      signal?.throwIfAborted();
+      if (tokens.get() !== held) return tokens.get() !== null;
       tokens.set(null);
       return false;
     },
@@ -637,14 +656,14 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
   let closed = false;
   const offPermissions = channel.onPermissions((lacking) => missing.set(lacking));
 
-  async function start(): Promise<StartFacts> {
+  async function start(signal?: AbortSignal): Promise<StartFacts> {
     const { promise, resolve, reject } = Promise.withResolvers<StartFacts>();
     const startMs = settings.values.get().startMs;
     const wait = deps.timers.setTimeout(() => reject(new ConnectFailure({ phase: "failed", error: `The extension gave this page no answer within ${Math.round(startMs / 1000)} s.` })), startMs);
     channel.start().then(
       (answer) => {
         deps.timers.clearTimeout(wait);
-        missing.set(answer.missing);
+        if (!signal?.aborted) missing.set(answer.missing);
         if (answer.facts === null) reject(new ConnectFailure({ phase: "failed", error: answer.error ?? "The extension could not reach RPE." }));
         else resolve(answer.facts);
       },
@@ -654,6 +673,7 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
       },
     );
     const got = await promise;
+    signal?.throwIfAborted();
     settings.take(got.pageSettings);
     facts = got;
     schedule(got);
@@ -689,9 +709,9 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
     }, ms);
   }
 
-  const credential: Credential = {
+  const credential: Connection["credential"] = {
     token: () => facts?.token ?? "",
-    renew: () => start().then(() => true),
+    renew: (signal) => start(signal).then(() => true),
     onFresh(listener) {
       renewed.add(listener);
       return () => renewed.delete(listener);

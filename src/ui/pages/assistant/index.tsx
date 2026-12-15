@@ -92,6 +92,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   // Keep ticking during a wait, but sample the clock on each render: a new wait may have started after the last tick.
   useNow(shown.thread?.talk.run != null && !shown.thread.work.ended);
   const desk = useRef<Desk | null>(null);
+  const preferences = useRef<AbortController | null>(null);
   const [inChat, setInChat] = useState(chat !== null);
   const at = props.at?.[0] ?? null;
   const starting = at === NEW;
@@ -114,7 +115,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   const landed = useRef<string | null>(null);
   const seen = useRef("");
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const made = openDesk(app.client, chat, setShown, { timers: app.timers, redrawMs: () => settings.values.get().redrawMs });
     desk.current = made;
     setInChat(chat !== null);
@@ -123,7 +124,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
       desk.current = null;
     };
   }, [chat]);
-  useEffect(() => desk.current?.open(open), [open, chat]);
+  useLayoutEffect(() => desk.current?.open(open), [open, chat, starting]);
   // The draft of the thread now shown: taken up where it was left.
   useEffect(() => setDraft(DRAFTS.get(key)), [key]);
   // A list read to its end lets go the drafts of its threads that are gone from it.
@@ -143,12 +144,13 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   }, []);
   // What Enter does, and how a message sent while it works joins that work: read for this chat.
   useEffect(() => {
-    let live = true;
-    const query = (under: string) => ({ query: chat === null ? { under } : { under, chat } });
+    const request = new AbortController();
+    preferences.current = request;
+    const query = (under: string) => ({ signal: request.signal, query: chat === null ? { under } : { under, chat } });
     app.client.call("GET /api/v1/settings/values", {}, query("assistant.enter")).then(
       (reply) => {
         const mode = reply.values["assistant.enter"];
-        if (live && ENTER_MODES.includes(mode as EnterMode)) setEnterMode(mode as EnterMode);
+        if (!request.signal.aborted && ENTER_MODES.includes(mode as EnterMode)) setEnterMode(mode as EnterMode);
       },
       // The device's own way stays until the next read.
       () => undefined,
@@ -156,12 +158,13 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
     app.client.call("GET /api/v1/settings/values", {}, query("talk.whileBusy")).then(
       (reply) => {
         const way = reply.values["talk.whileBusy"];
-        if (live) setWhileBusy(way === "follow-up" ? "follow-up" : "steer");
+        if (!request.signal.aborted) setWhileBusy(way === "follow-up" ? "follow-up" : "steer");
       },
       () => undefined,
     );
     return () => {
-      live = false;
+      request.abort();
+      preferences.current = null;
     };
   }, [chat]);
   /**
@@ -268,12 +271,14 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
         whileBusy={whileBusy}
         behind={behind}
         onEnterMode={(mode) => {
+          const signal = preferences.current?.signal;
           const was = enterMode;
           setEnterMode(mode);
           setEnterProblem(null);
-          app.client.call("PUT /api/v1/settings", {}, { singleAttempt: true, body: { level: "global", key: "assistant.enter", value: mode } }).then(
+          app.client.call("PUT /api/v1/settings", {}, { signal, singleAttempt: true, body: { level: "global", key: "assistant.enter", value: mode } }).then(
             () => undefined,
             (error: unknown) => {
+              if (signal?.aborted) return;
               setEnterMode(was);
               setEnterProblem(`Not saved: ${error instanceof Error ? error.message : String(error)}`);
             },

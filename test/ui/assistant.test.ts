@@ -227,6 +227,123 @@ describe("the Assistant page", () => {
     t.d.dispose();
   });
 
+  test("a replacement subscription can restart its sequence while a new write is in flight", async () => {
+    const { client, asked } = askingClient();
+    let live!: LiveListener;
+    let shown!: AssistantShown;
+    const d = openDesk({
+      ...client,
+      follow(channel, listener) {
+        if (channel === CHAT) live = listener;
+        return () => {};
+      },
+    }, CHAT, (next) => { shown = next; });
+    live.attached!();
+    d.open("talk-1");
+    asked.find((a) => a.key === "GET /api/v1/talks/:talk")!.answer({ talk: talk({ run: "run-1" }), entries: [], before: null });
+    await settle();
+    live.events([{ ...piece("progress", "first"), seq: 30 }], null);
+    expect(shown.thread?.tail.progress).toBe("first");
+    let taken = false;
+    d.say("Next", () => { taken = true; });
+    live.attached!();
+    live.events([piece("progress", "second")], null);
+    expect(shown.thread?.tail.progress).toBe("second");
+    asked.find((a) => a.key === "POST /api/v1/talks/:talk/messages")!.answer({ talk: talk({ run: "run-1" }) });
+    await settle();
+    expect(taken).toBe(true);
+    d.dispose();
+  });
+
+  test("a new thread belongs to the selected channel until it is accepted or dismissed", async () => {
+    const { client, asked } = askingClient();
+    const live = new Map<string, LiveListener>();
+    let shown!: AssistantShown;
+    const d = openDesk({
+      ...client,
+      follow(channel, listener) {
+        live.set(channel, listener);
+        return () => { live.delete(channel); };
+      },
+    }, CHAT, (next) => { shown = next; });
+    const opened: string[] = [];
+    const post = (inChat: boolean) => {
+      d.start("Next", inChat, (id) => opened.push(id));
+      return asked.filter((a) => a.key === "POST /api/v1/talks").at(-1)!;
+    };
+    const here = live.get(CHAT)!;
+    const other = [...live.values()].find((listener) => listener !== here)!;
+    const first = post(true);
+    other.reset();
+    expect(shown.sending).toBe(true);
+    first.answer({ talk: talk() });
+    await settle();
+    expect(opened).toEqual(["talk-1"]);
+    const second = post(false);
+    here.reset();
+    expect(shown.sending).toBe(true);
+    other.reset();
+    expect(shown.sendProblem).toBeTruthy();
+    second.answer({ talk: talk({ id: "talk-2", chat: null }) });
+    const dismissed = post(true);
+    d.open(null);
+    dismissed.answer({ talk: talk({ id: "talk-3" }) });
+    await settle();
+    expect(shown.sending).toBe(false);
+    expect(opened).toEqual(["talk-1"]);
+    d.dispose();
+  });
+
+  test("concurrent controls stay busy independently through late replies and refuse duplicate presses", async () => {
+    const t = await opened(true);
+    t.d.heard([record(1, { kind: "approval_asked", question: "stop", callId: "c9", tool: "world_apply", lane: "engine" })], false);
+    const work = t.now().thread!.work;
+    t.ask(WORK).answer({ ...work, asks: [{ ...work.asks[0]!, approval: "stop" }] });
+    await settle();
+    const disabled = (label: string) => elements(view(t.now()).tree)
+      .filter((e) => e.type === "button" && textOf(e.props.children).startsWith(label))
+      .map((e) => !!e.props.disabled);
+    const writes = () => t.asked.filter((a) => a.key.startsWith("POST"));
+    t.d.undo(7);
+    t.d.answer("stop", true);
+    t.d.close();
+    expect(disabled("Stop")).toEqual([false]);
+    t.d.stop();
+    expect(disabled("Undo")).toEqual([true, false]);
+    expect(disabled("Go ahead")).toEqual([true]);
+    expect(disabled("Close thread")).toEqual([true]);
+    expect(disabled("Stop")).toEqual([true]);
+    t.d.undo(7);
+    t.d.answer("stop", false);
+    t.d.stop();
+    t.d.close();
+    expect(writes()).toHaveLength(4);
+    writes()[2]!.fail(new Error("still open"));
+    writes()[1]!.answer({ state: "answered" });
+    await settle();
+    expect(disabled("Close thread")).toEqual([false]);
+    expect(disabled("Stop")).toEqual([true]);
+    t.d.stop();
+    t.d.undo(7);
+    expect(writes()).toHaveLength(4);
+    writes()[3]!.answer({ stopped: true, talk: talk() });
+    await settle();
+    expect(disabled("Undo")).toEqual([true, false]);
+    t.d.undo(7);
+    t.d.undo(8);
+    expect(writes()).toHaveLength(5);
+    writes()[4]!.answer({ recorded: [12], leftWords: [] });
+    await settle();
+    expect(disabled("Undo")).toEqual([true]);
+    t.d.undo(7);
+    expect(writes()).toHaveLength(5);
+    writes()[0]!.answer({ recorded: [11], leftWords: [] });
+    await settle();
+    expect(disabled("Undo")).toEqual([]);
+    expect(t.now().thread?.busy).toEqual([]);
+    t.d.dispose();
+  });
+
   test("a reset invalidates an uncertain write and an earlier page never overwrites current rows", async () => {
     const t = desk();
     const read = "GET /api/v1/talks/:talk";

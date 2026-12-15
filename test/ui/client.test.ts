@@ -817,6 +817,85 @@ describe("the page's settings in the drawer's client", () => {
     expect(opened).toEqual([]);
   });
 
+  for (const shared of [false, true]) {
+    test(`a new Assistant send survives the ${shared ? "queued shared" : "delayed first"} follow acknowledgement`, async () => {
+      const follow = Promise.withResolvers<void>();
+      const posted = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<void>();
+      const channel = new Channel((sent) => ({ status: 200, body: sent.method === "POST"
+        ? { talk: { id: "talk-1", chat: CHAT, agent: "assistant", opened: 1, last: 1, state: "open", run: null, first: "Next" } }
+        : { items: [], next: null } }));
+      const request = channel.request.bind(channel);
+      channel.request = async (sent) => {
+        if (sent.method === "POST") {
+          posted.resolve();
+          await reply.promise;
+        }
+        return request(sent);
+      };
+      channel.follow = () => follow.promise;
+      const client = track(createClient(extensionConnector(channel, browser(refused).deps)));
+      if (shared) {
+        const prior = follower();
+        client.follow(CHAT, prior);
+        follow.resolve();
+        await prior.resets(1);
+      }
+      const opened: string[] = [];
+      const desk = openDesk(client, CHAT, () => {});
+      desk.start("Next", true, (id) => opened.push(id));
+      await posted.promise;
+      follow.resolve();
+      await settle();
+      reply.resolve();
+      await settle();
+      expect(opened).toEqual(["talk-1"]);
+      expect(channel.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+      desk.dispose();
+    });
+  }
+
+  test("a Settings write without a view signal cannot replay after credential renewal", async () => {
+    const channel = new Channel(() => ({ status: 401, body: { error: "refused" } }));
+    const client = track(createClient(extensionConnector(channel, browser(refused).deps)));
+    await expect(client.call("PUT /api/v1/settings", {}, {
+      singleAttempt: true, body: { level: "global", key: "assistant.enter", value: "send" },
+    })).rejects.toMatchObject({ status: 401 });
+    expect(channel.starts).toBe(2);
+    expect(channel.requests.map((r) => r.method)).toEqual(["PUT"]);
+  });
+
+  for (const renewing of [false, true]) {
+    test(`a late 401 ${renewing ? "during renewal" : "after release"} cannot sign out a replacement connection`, async () => {
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let calls = 0;
+      const { deps } = browser(async () => {
+        calls++;
+        if (calls === (renewing ? 2 : 1)) {
+          started.resolve();
+          await release.promise;
+        }
+        return json(401, { error: "no longer valid" })();
+      });
+      let key: string | null = "one";
+      const client = track(createClient(webConnector(ADDRESS, { get: () => key, set: (next) => { key = next; } }, deps)));
+      const view = new AbortController();
+      const old = client.call("GET /api/v1/talks/:talk/work", { talk: "talk-1" }, { signal: view.signal }).catch((error) => error);
+      await started.promise;
+      view.abort();
+      key = "two";
+      client.reconnect();
+      await settled(client);
+      release.resolve();
+      expect(await old).toMatchObject({ name: "AbortError" });
+      await settle();
+      expect(calls).toBe(renewing ? 2 : 1);
+      expect(key).toBe("two");
+      expect(client.state.get().phase).toBe("direct");
+    });
+  }
+
   test("a redraw interval coalesces Assistant resets and disposal stops deferred answers", async () => {
     const timers = new ManualTimers();
     const channel = new Channel(() => ({ status: 202, body: { answer: "pending" } }));

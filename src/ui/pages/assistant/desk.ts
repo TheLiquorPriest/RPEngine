@@ -41,8 +41,8 @@ export interface ThreadShown {
   workProblem: string | null;
   /** What each Undo said, by the change it undid. */
   undone: Readonly<Record<number, string>>;
-  /** The change or the ask (its call) a press is waiting on. */
-  busy: number | string | null;
+  /** Stop and Close, change numbers and namespaced approval ids can be pending together. */
+  busy: readonly (number | string)[];
   /** What the newest press on the thread said (a message given at work, a stop, a close, a refusal). */
   said: string | null;
 }
@@ -99,6 +99,7 @@ export function openDesk(
   let hidden = page?.hidden === true;
   let reads = new AbortController();
   let writes = new AbortController();
+  let startingOn: string | null = null;
   let alive = true;
   let shown: AssistantShown = { chat, lists: { chat: chat === null ? { ...NO_LIST, loading: false } : NO_LIST, none: NO_LIST }, open: null, thread: null, unavailable: null, sending: false, sendProblem: null };
   const publish = (next: AssistantShown): void => {
@@ -491,11 +492,12 @@ export function openDesk(
   const interruptWrites = () => {
     writes.abort();
     writes = new AbortController();
-    if (!shown.sending && shown.thread?.busy == null) return;
+    startingOn = null;
+    if (!shown.sending && !shown.thread?.busy.length) return;
     const uncertain = "The connection changed. Check the thread before trying again.";
     publish({
       ...shown, sending: false, sendProblem: shown.sending ? uncertain : shown.sendProblem,
-      thread: shown.thread?.busy == null ? shown.thread : { ...shown.thread, busy: null, said: uncertain },
+      thread: shown.thread?.busy.length ? { ...shown.thread, busy: [], said: uncertain } : shown.thread,
     });
   };
   let follows: (() => void)[] = [];
@@ -505,6 +507,7 @@ export function openDesk(
     for (const channel of new Set(chat === null ? [LIVE_JOBS] : [chat, LIVE_JOBS])) {
       if (!client.follow) break;
       let cursor = 0;
+      let attached = false;
       follows.push(client.follow(channel, {
         events: (events, missed) => {
           if (mine !== subscription) return;
@@ -514,6 +517,17 @@ export function openDesk(
             return true;
           });
           heard(fresh, missed !== null, channel);
+        },
+        attached: () => {
+          if (mine !== subscription) return;
+          // A replacement road has its own sequence. The client already released
+          // the previous road's calls. Writes on this one survive a slow follow.
+          if (attached) {
+            cursor = 0;
+            pending = pending.filter((event) => event.chat !== channel);
+          }
+          attached = true;
+          heard([], true, channel);
         },
         reset: () => {
           if (mine !== subscription) return;
@@ -526,7 +540,7 @@ export function openDesk(
             reads.abort();
             reads = new AbortController();
           }
-          if (relevant) interruptWrites();
+          if (startingOn === null ? relevant : startingOn === channel) interruptWrites();
           const name = channel === LIVE_JOBS ? "none" : "chat";
           listing.get(name)?.abort();
           listing.delete(name);
@@ -573,9 +587,19 @@ export function openDesk(
     );
   };
 
+  // Each completion removes just its own key, even after other controls have settled.
+  const begin = (id: string, key: string | number) => {
+    setThread(id, (t) => ({ ...t, busy: [...t.busy, key], said: typeof key === "number" ? t.said : null }));
+    return (update: (thread: ThreadShown) => Partial<ThreadShown>) =>
+      setThread(id, (t) => ({ ...t, ...update(t), busy: t.busy.filter((action) => action !== key) }));
+  };
+
   return {
     open(id) {
-      if (!alive || id === shown.open) return;
+      // Both the new-thread form and the list have no id. Leaving that form
+      // dismisses its outstanding callback without discarding the draft.
+      if (!alive || (id === shown.open && startingOn === null)) return;
+      startingOn = null;
       cancelReads();
       writes.abort();
       writes = new AbortController();
@@ -589,7 +613,7 @@ export function openDesk(
       const known = [...shown.lists.chat.items, ...shown.lists.none.items].find((t) => t.id === id);
       const talk: TalkShown = known ?? { id, chat: null, agent: "", opened: 0, last: 0, state: "open", run: null, first: "" };
       // Until a live parent call starts, a first fragment may be missing its prefix.
-      publish({ ...shown, sending: false, open: id, sendProblem: null, thread: { talk, entries: [], before: null, loading: true, problem: null, tail: { ...NO_TAIL, incomplete: true }, work: emptyWork(talk.run), clockOffset: 0, workProblem: null, undone: {}, busy: null, said: null } });
+      publish({ ...shown, sending: false, open: id, sendProblem: null, thread: { talk, entries: [], before: null, loading: true, problem: null, tail: { ...NO_TAIL, incomplete: true }, work: emptyWork(talk.run), clockOffset: 0, workProblem: null, undone: {}, busy: [], said: null } });
       readThread();
       readWork();
     },
@@ -624,14 +648,17 @@ export function openDesk(
     },
     start(message, inChat, opened) {
       if (!alive || shown.sending) return;
+      startingOn = inChat && chat !== null ? chat : LIVE_JOBS;
       publish({ ...shown, sending: true, sendProblem: null });
       finish(client.call("POST /api/v1/talks", {}, { signal: writes.signal, singleAttempt: true, body: { chat: inChat ? chat : null, message } }),
         (reply) => {
+          startingOn = null;
           publish({ ...shown, sending: false });
           standing(reply.talk);
           opened(reply.talk.id);
         },
         (error: unknown) => {
+          startingOn = null;
           failed(error);
           publish({ ...shown, sending: false, sendProblem: errorWords(error) });
         },
@@ -659,61 +686,59 @@ export function openDesk(
     },
     stop() {
       const thread = shown.thread;
-      if (!alive || thread === null || thread.busy === "stop") return;
+      if (!alive || thread === null || thread.busy.includes("stop")) return;
       const id = thread.talk.id;
-      setThread(id, (t) => ({ ...t, busy: "stop", said: null }));
+      const done = begin(id, "stop");
       finish(client.call("POST /api/v1/talks/:talk/stop", { talk: id }, { signal: writes.signal, singleAttempt: true }),
         (reply) => {
-          setThread(id, (t) => ({ ...t, busy: null, said: reply.stopped ? "Stopped: what it had done stays, with its Undo." : "Nothing of it was running." }));
+          done(() => ({ said: reply.stopped ? "Stopped: what it had done stays, with its Undo." : "Nothing of it was running." }));
           if (shown.thread?.talk.run === thread.talk.run) standing(reply.talk);
           readThread();
         },
-        (error: unknown) => setThread(id, (t) => ({ ...t, busy: null, said: errorWords(error) })),
+        (error: unknown) => done(() => ({ said: errorWords(error) })),
       );
     },
     close() {
       const thread = shown.thread;
-      if (!alive || thread === null || thread.busy === "close") return;
+      if (!alive || thread === null || thread.busy.includes("close")) return;
       const id = thread.talk.id;
-      setThread(id, (t) => ({ ...t, busy: "close", said: null }));
+      const done = begin(id, "close");
       finish(client.call("POST /api/v1/talks/:talk/close", { talk: id }, { signal: writes.signal, singleAttempt: true }),
         (reply) => {
-          setThread(id, (t) => ({ ...t, busy: null, said: "Closed. It stays listed, and a message opens it again." }));
+          done(() => ({ said: "Closed. It stays listed, and a message opens it again." }));
           if (shown.thread?.talk.run === thread.talk.run) standing(reply.talk);
         },
-        (error: unknown) => setThread(id, (t) => ({ ...t, busy: null, said: errorWords(error) })),
+        (error: unknown) => done(() => ({ said: errorWords(error) })),
       );
     },
     undo(change) {
       const thread = shown.thread;
-      if (!alive || thread === null || thread.busy === change) return;
+      if (!alive || thread === null || thread.busy.includes(change)) return;
       const id = thread.talk.id;
-      setThread(id, (t) => ({ ...t, busy: change }));
+      const done = begin(id, change);
       finish(client.call("POST /api/v1/talks/:talk/changes/:change/undo", { talk: id, change: String(change) }, { signal: writes.signal, singleAttempt: true }),
         (reply) => {
           const words = `${reply.recorded.length === 0 ? "Nothing was recorded to undo it." : `Undone: ${reply.recorded.length === 1 ? "1 change was" : `${reply.recorded.length} changes were`} recorded to reverse it.`}${reply.leftWords.length === 0 ? "" : ` ${reply.leftWords.join(" ")}`}`;
-          setThread(id, (t) => ({ ...t, busy: null, undone: { ...t.undone, [change]: words } }));
+          done((t) => ({ undone: { ...t.undone, [change]: words } }));
           // The rest of its edit went with it: the read says which changes are taken back now.
           readThread();
         },
-        (error: unknown) => setThread(id, (t) => ({ ...t, busy: null, undone: { ...t.undone, [change]: `Not undone: ${errorWords(error)}` } })),
+        (error: unknown) => done((t) => ({ undone: { ...t.undone, [change]: `Not undone: ${errorWords(error)}` } })),
       );
     },
     answer(approval, go) {
       const thread = shown.thread;
-      if (!alive || thread === null || thread.busy === approval || thread.talk.chat === null || thread.work.ended || thread.workProblem !== null || thread.work.run !== thread.talk.run ||
+      if (!alive || thread === null || thread.busy.includes(`approval:${approval}`) || thread.talk.chat === null || thread.work.ended || thread.workProblem !== null || thread.work.run !== thread.talk.run ||
         !thread.work.asks.some((a) => a.question === approval && a.approval === approval && a.answer === null)) return;
       const id = thread.talk.id;
-      setThread(id, (t) => ({ ...t, busy: approval }));
+      const done = begin(id, `approval:${approval}`);
       finish(client.call("POST /api/v1/chats/:chat/approvals/:approval/answer", { chat: thread.talk.chat, approval }, { signal: writes.signal, singleAttempt: true, body: { go } }),
         (reply) =>
-          setThread(id, (t) => ({
-            ...t,
-            busy: null,
+          done((t) => ({
             work: t.work.run !== thread.work.run ? t.work : { ...t.work, asks: t.work.asks.map((a) => (a.approval === approval && reply.state === "answered" ? { ...a, answer: { go } } : a)) },
             said: reply.state === "answered" ? (go ? "It goes ahead." : "It does not go ahead.") : reply.state === "settled" ? "That question was settled already." : "No question of that id is waiting.",
           })),
-        (error: unknown) => setThread(id, (t) => ({ ...t, busy: null, said: errorWords(error) })),
+        (error: unknown) => done(() => ({ said: errorWords(error) })),
       );
     },
     heard,
