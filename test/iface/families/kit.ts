@@ -33,7 +33,7 @@ export async function familyRig(edit: (w: WorldDoc) => void = () => undefined): 
   const call = async (name: string, args: JsonObject, agent = { id: "gm-1", definition: "gm", parent: "author-1" }): Promise<ToolResult> => {
     const tool = tools.get(name);
     if (!tool) throw new Error(`no tool ${name}`);
-    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, onUpdate: () => undefined };
+    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
     return tool.run(args, ctx);
   };
   return { store, s, writes, turn, tools, deps, call };

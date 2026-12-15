@@ -11,6 +11,7 @@
 //     passConnection: <name>     the connection a request with no tag is passed on to (global level only;
 //                                absent: the default connection)
 //     maxRequestChars: 2000      the most characters a request beside his words may hold
+//     askAtOutline: false        whether to ask the player about the outline
 //     outlineWindow: outline     the shared window that holds a turn's outline
 //     hoursWindow: sandbox       the shared window that holds each beat's hour
 //     toldWindow: told           the shared window that holds what was settled for those who are told
@@ -226,6 +227,8 @@ export interface TurnSettings {
   reviseReply: ReviseReply;
   /** The name of the shared window that holds a turn's outline (`turn.outlineWindow`, patch 4.01 §4.2). */
   outlineWindow: string;
+  /** Whether the player wants to be asked about the outline. */
+  askAtOutline: boolean;
   /** The name of the shared window that holds each beat's hour (`turn.hoursWindow`, patch 4.01 §4.2). */
   hoursWindow: string;
   /** The name of the shared window that holds what was settled for those who are told (`turn.toldWindow`, patch 4.01 §4.2). */
@@ -338,6 +341,7 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   reviseReply: "swipe",
   // Patch 4.01 §1.4 & §4.2: the three shared windows RPE reads for a turn's outline, hours and told beats.
   outlineWindow: "outline",
+  askAtOutline: false,
   hoursWindow: "sandbox",
   toldWindow: "told",
   onNextMessage: "ask",
@@ -734,6 +738,15 @@ const DEFS = {
     about: "When you have a past turn revised, where its new reply goes once the Author has written it: swipe adds it as a new swipe of that reply in Lumiverse and shows it; paste keeps it for you to paste in as the message's text yourself. A swipe Lumiverse refuses is kept to paste too, with Lumiverse's answer, and can be tried again. Flipping the message back to its earlier swipe undoes a revision.",
     effect: "turn",
   },
+  askAtOutline: {
+    key: "turn.askAtOutline",
+    default: TURN_DEFAULTS.askAtOutline,
+    takes: { type: "yesNo" },
+    perConnection: false,
+    name: "Ask me about the outline",
+    about: "In workflows that use this preference, the Author asks you about the locked outline. Only the caller waits for your answer. This leaves the workflow’s outline requirements unchanged.",
+    effect: "turn",
+  },
   outlineWindow: {
     key: "turn.outlineWindow",
     default: TURN_DEFAULTS.outlineWindow,
@@ -1032,6 +1045,7 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
     receiptTokens: read.value(DEFS.receiptTokens) as number | null,
     choiceStands: read.value(DEFS.choiceStands) === true,
     reviseReply: read.value(DEFS.reviseReply) as ReviseReply,
+    askAtOutline: read.value(DEFS.askAtOutline) === true,
     outlineWindow: ((read.value(DEFS.outlineWindow) as string).trim() || TURN_DEFAULTS.outlineWindow),
     hoursWindow: ((read.value(DEFS.hoursWindow) as string).trim() || TURN_DEFAULTS.hoursWindow),
     toldWindow: ((read.value(DEFS.toldWindow) as string).trim() || TURN_DEFAULTS.toldWindow),

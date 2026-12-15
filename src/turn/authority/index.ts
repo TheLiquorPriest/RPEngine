@@ -1,0 +1,352 @@
+// §5.revisions. One environment per lane, a separate closed-over authority
+// per operation. The private participant never appears on the Harness.
+import { AsyncLocalStorage } from "node:async_hooks";
+import type {
+  AuthorityPort, Clock, ContractFences, Control, Environment, Harness, HostUserScope, RunScope, OwnerCommand, TrustedScope,
+} from "rp-harness/contract";
+import type { App } from "../../app";
+import type { CallAuth } from "../../app/routes";
+import { liveTrace } from "../../app/live";
+import type { Store } from "../../store";
+import { nonblank } from "../evidence/journal";
+import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
+import { Operation } from "./operation";
+import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
+import { validate } from "./proof";
+import { discover, observer, unsettled } from "./recovery";
+import type { AuthoritySource, Catalog, LaneAuthority, Lookup, Press, ReadTarget, Recovery, SeatOwner } from "./types";
+
+export type * from "./types";
+export { bindAuthority, takeAuthority } from "./source";
+
+type Page = { auth: CallAuth } & ({ target: ReadTarget } | { target: Press; control: Control; variant: OwnerCommand });
+
+export function mountAuthority(app: App, store: Store, clock: Clock, env: Environment, source: AuthoritySource,
+  harness: () => Harness, definition: (scope: RunScope) => Promise<string>) {
+  const local = new AsyncLocalStorage<Operation>();
+  const stop = new AbortController();
+  const active = new Set<Operation>();
+  const legacy = env.trace;
+  let peer: ContractFences | undefined;
+  requireEvidence(env.durable && !env.durable.readOnly && source.cursorKey.length >= 32, "unavailable");
+  const cursorKey = Uint8Array.from(source.cursorKey);
+  let draining = false;
+  let starting = false;
+  let installation: HostUserScope | undefined;
+  let ready = false;
+  let opening = 0;
+  const drained = Promise.withResolvers<void>();
+
+  async function close() {
+    stop.abort();
+    ready = false;
+    peer = undefined;
+    installation = undefined;
+    cursorKey.fill(0);
+    for (const op of active) op.close();
+    if (opening) await drained.promise;
+    await source.close();
+  }
+
+  function user() {
+    const owner = app.config.lumiverse.user;
+    requireEvidence(nonblank(owner), "forbidden");
+    return owner;
+  }
+
+  function bound(scope: TrustedScope) {
+    const op = local.getStore();
+    requireEvidence(op && sameScope(op.scope, scope) && op.current(), "forbidden");
+    return op;
+  }
+
+  function address(resolver: AuthoritySource, selection: Catalog) {
+    const { user, chat } = selection.scope;
+    return resolver.store({ user, chat, session: selection.root }) === selection.store;
+  }
+
+  function catalog(resolver: AuthoritySource, selection: Catalog) {
+    const { user, chat } = selection.scope;
+    const actual = resolver.catalog(user, chat);
+    return actual && sameScope(actual.scope, selection.scope) && same(actual, selection) && address(resolver, selection);
+  }
+
+  const port = {
+    async acquire() {
+      const op = local.getStore();
+      if (op?.current()) return op.lease(cursorKey);
+    },
+    inventory(scope) {
+      if (stop.signal.aborted) return "closed";
+      if (draining || !ready || !peer) return "unavailable";
+      try {
+        if (scope.user !== user() || scope.host !== env.id) return "forbidden";
+        const view = source.inventory(scope.user);
+        if (!same(scope, view.scope) || !same(view.scope, installation)) return "stale";
+        if (!view.barred || opening || active.size || app.db.inTransaction || app.writes.waiting
+          || unsettled(app, scope.user)) return "unresolved";
+        return view.state;
+      } catch { return "unavailable"; }
+    },
+    seat(owner: SeatOwner) {
+      try {
+        if (!(starting || ready) || owner.user !== user() || !Object.hasOwn(owner, "chat")) return;
+        const frozen = structuredClone(owner);
+        const writer = source.seat(structuredClone(frozen));
+        if (writer) {
+          const store = source.store(frozen);
+          const identity = writer.current();
+          if (store && identity && identity.store === store && identity.generation === installation?.generation
+            && identity.writer === source.writer(frozen)) {
+            const id = identity.writer;
+            return observer(frozen, writer, () => {
+              const view = source.inventory(frozen.user);
+              return (starting || ready && view.state === "ready") && user() === frozen.user
+                && same(installation, view.scope) && source.store(frozen) === store && source.writer(frozen) === id;
+            });
+          }
+        }
+      } catch { /* No verified writer. */ }
+    },
+  } satisfies AuthorityPort & { seat(owner: SeatOwner): ReturnType<typeof observer> };
+  env.authority = port;
+  env.owner = {
+    async authorize(candidate, phase) {
+      try { return local.getStore()?.authorize(candidate, phase) === true; }
+      catch { return false; }
+    },
+  };
+  env.evidence = {
+    async validate(scope, basis) {
+      const op = bound(scope);
+      requireEvidence(op.facts.use.kind !== "recover" && same(op.facts.basis, basis), "forbidden");
+      return op.evidence.validate(scope, basis);
+    },
+    async resolve(scope, refs, recipient) {
+      const op = bound(scope);
+      requireEvidence(op.facts.use.kind !== "recover" && op.facts.recipient === recipient, "forbidden");
+      return op.evidence.resolve(scope, refs, recipient);
+    },
+    async publish(scope, event) {
+      return bound(scope).evidence.publish(scope, event);
+    },
+  };
+  env.contracts = {
+    connect(handle) {
+      requireEvidence(!peer && !stop.signal.aborted && handle !== env.contracts, "conflict");
+      peer = handle;
+    },
+    async registry(scope) { return bound(scope).effects.registry(scope); },
+    async prepare(scope, intent, action, proof) {
+      const op = bound(scope);
+      const { binding, use } = op.facts;
+      requireEvidence(binding && binding.request.mode === "peer" && same(intent, binding.request.intent)
+        && action === binding.request.action && proof?.bindingRev === binding.approval.bindingRev
+        && (use.kind === "effect" && use.local || use.kind === "recover" && proof.decision?.state === "aborted"), "forbidden");
+      return op.effects.prepare(scope, intent, action, proof);
+    },
+    async finish(s, op, i, answer) { return bound(s).match(s, op, i).finish(s, op, i, answer); },
+    async decision(s, op, i) { return bound(s).match(s, op, i).decision(s, op, i); },
+  };
+
+  async function run<T>(locator: Lookup, signal: AbortSignal, call: (op: Operation) => Promise<T>, page?: Page, auth = page?.auth) {
+    const resolver = source;
+    const handle = peer;
+    const recovery = locator.kind === "recover";
+    requireEvidence(!draining && handle && (recovery ? starting : ready && !app.builds.barred), "unavailable");
+    const allowed = () => {
+      if (!(recovery ? starting : ready) || handle !== peer || recovery && app.builds.stopping.aborted
+        || locator.user !== user() || signal.aborted || stop.signal.aborted || auth && !authenticated(app, auth)
+        || Buffer.compare(cursorKey, resolver.cursorKey) !== 0) return false;
+      const inventory = resolver.inventory(locator.user);
+      return same(installation, inventory.scope) && inventory.barred === recovery && (recovery || inventory.state === "ready")
+        && inventory.scope.user === locator.user && inventory.scope.host === env.id;
+    };
+    requireEvidence(allowed(), "forbidden");
+    if (!recovery) app.builds.admitted();
+    opening++;
+    try {
+      const interrupts = [signal, stop.signal];
+      if (page || recovery) interrupts.push(app.builds.stopping);
+      const held = await resolver.hold(structuredClone(locator), AbortSignal.any(interrupts), auth, definition);
+      requireEvidence(held, "forbidden");
+      let op: Operation | undefined;
+      try {
+        requireEvidence(!draining && (recovery || !app.builds.barred) && allowed(), "forbidden");
+        const facts = structuredClone(held.current(app.db));
+        requireEvidence(facts, "forbidden");
+        validate(facts, locator);
+        const writer = ({ scope, root }: Catalog) =>
+          resolver.writer({ user: scope.user, chat: scope.chat, session: root });
+        const owner = writer(facts);
+        const aggregate = facts.catalog && writer(facts.catalog);
+        requireEvidence(owner && (!facts.catalog || aggregate), "unavailable");
+        const stamp = digest(facts);
+        const original = recovery ? undefined : chatStamp(store, facts.scope);
+        const check = () => {
+          if (!allowed()) return false;
+          const now = held.current(app.db);
+          if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)
+            || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
+          if (!recovery) {
+            const account = resolver.inventory(locator.user).scope;
+            if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
+              || account.host !== env.id || account.user !== now.scope.user || account.principal !== now.scope.principal
+              || account.generation !== now.scope.generation) return false;
+            if (page?.target.kind === "talks" && !catalog(resolver, { scope: now.scope, store: now.store, root: now.root })) return false;
+          }
+          const c = now.catalog?.scope;
+          if (now.catalog && !catalog(resolver, now.catalog)) return false;
+          if (c && (!Object.hasOwn(c, "chat") || !held.visible(app.db, c, now.recipient, c.grant)
+            || held.external(app.db, c.grant) !== "current")) return false;
+          return recovery || chatStamp(store, facts.scope) === original;
+        };
+        const candidate = page && "control" in page ? press(facts, page.target, page.control, page.variant) : undefined;
+        if (page && !("control" in page)) readDestination(facts, page.target);
+        op = new Operation(app, clock, facts, held, handle, check, candidate);
+        requireEvidence(op.current(), "forbidden");
+        active.add(op);
+        const result = await local.run(op, call, op);
+        if (auth) requireEvidence(op.current(), "stale");
+        return result;
+      } finally {
+        if (op) {
+          active.delete(op);
+          op.close();
+        }
+        held.release();
+      }
+    } finally {
+      if (--opening === 0 && stop.signal.aborted) drained.resolve();
+    }
+  }
+
+  env.work = source.work(() => {
+    const op = local.getStore();
+    if (!op?.facts.producer || op.facts.use.kind === "recover" || !op.current()) return;
+    return { facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
+  });
+  const lane: LaneAuthority = {
+    current() {
+      if (!ready || draining) return;
+      try {
+        const view = source.inventory(user());
+        if (view.state === "ready" && same(installation, view.scope)) return structuredClone(view.scope);
+      } catch { /* A lost grant cannot certify idle. */ }
+    },
+    async activate() {
+      requireEvidence(peer && !starting && !ready && !draining && !stop.signal.aborted, "unavailable");
+      const resolver = source;
+      const owner = user();
+      const scan = app.config.workers.readSources;
+      const barrier = () => {
+        const state = resolver.inventory(owner);
+        const { principal, generation, grant } = state.scope;
+        requireEvidence(!stop.signal.aborted && !app.builds.stopping.aborted && !draining && state.barred && state.scope.user === owner
+          && state.scope.host === env.id && user() === owner && [principal, generation, grant?.space,
+            grant?.id, grant?.kind, grant?.rev, grant?.digest].every(nonblank), "unresolved");
+        return state;
+      };
+      const identity = structuredClone(barrier().scope);
+      installation = identity;
+      starting = true;
+      try {
+        let unresolved = false;
+        const recover = async (key: Recovery, id?: number) => {
+          requireEvidence(same(identity, barrier().scope) && nonblank(key.store) && nonblank(key.op)
+            && Number.isSafeInteger(key.index) && key.index >= 0, "unresolved");
+          try {
+            await run({ kind: "recover", user: owner, key: structuredClone(key) }, stop.signal, async op => {
+              if (id !== undefined) await op.effects.settleOriginal(op.facts, id);
+              else requireEvidence(await resolver.recover(structuredClone(op.scope), structuredClone(key)) === "settled",
+                "unresolved");
+            });
+          } catch { unresolved = true; }
+        };
+        await discover(app, owner, recover);
+        const signal = AbortSignal.any([stop.signal, app.builds.stopping]);
+        for await (const batch of resolver.pending(owner, scan, signal)) {
+          requireEvidence(!signal.aborted && same(identity, barrier().scope), "unresolved");
+          requireEvidence(batch.length <= scan, "unavailable");
+          for (const key of batch) await recover(key);
+        }
+        const end = barrier();
+        requireEvidence(!unresolved && end.state === "ready" && same(identity, end.scope) && !unsettled(app, owner)
+          && !app.db.inTransaction && !app.writes.waiting && !opening, "unresolved");
+        resolver.open();
+        const opened = resolver.inventory(owner);
+        requireEvidence(!opened.barred && opened.state === "ready" && same(identity, opened.scope), "unresolved");
+        ready = true;
+      } catch (error) {
+        throw error instanceof EvidenceError ? error : new EvidenceError("unresolved");
+      } finally {
+        starting = false;
+        if (!ready) installation = undefined;
+      }
+    },
+    async post(auth, session, message, sink, signal, stored) {
+      const locator = { kind: "post", user: user(), session, run: crypto.randomUUID(), message } satisfies Lookup;
+      await run(locator, signal, async op => {
+        const api = harness();
+        const { user, chat, session } = op.scope;
+        requireEvidence(api.talk && op.facts.agent, "unavailable");
+        await api.talk({ user, session, ...(chat && { chat }) }, op.facts.agent.definition, message, sink, signal,
+          { stored: () => { requireEvidence(op.current(), "stale"); stored?.(); } });
+      }, undefined, structuredClone(auth));
+    },
+    async read(auth, target, signal, call) {
+      const page = structuredClone({ auth, target });
+      const selected = page.target;
+      if (selected.kind === "run" && selected.operation !== "run-heads") {
+        const { chat, session, turn, run, id, generation } = selected;
+        requireEvidence(run && run === id && generation && authenticated(app, page.auth), "forbidden");
+        const heads: ReadTarget = { chat, session, turn, run, kind: "run", id, depth: "summary",
+          operation: "run-heads", generation: source.inventory(user()).scope.generation };
+        const found = await lane.read(page.auth, heads, signal, async scope => {
+          const rows = await harness().watches.runHeads?.(scope, run, { signal });
+          return rows && !rows.unavailable && rows.items.some(row => row.run === run && row.generation === generation)
+            ? scope : undefined;
+        });
+        requireEvidence(found, "forbidden");
+        return runRead(scope => { requireEvidence(sameScope(scope, found), "stale"); return call(scope); });
+      }
+      return runRead(call);
+
+      function runRead(read: typeof call) {
+        return run({ kind: "page", user: user(), target: selected }, signal, op => read(structuredClone(op.scope)), page);
+      }
+    },
+    async command(auth, target, control, variant, signal, call) {
+      const page = structuredClone({ auth, target, control, variant });
+      return run({ kind: "page", user: user(), target: page.target, op: page.control.op }, signal, op => {
+        requireEvidence(op.candidate, "forbidden");
+        return call(structuredClone(op.candidate.scope));
+      }, page);
+    },
+    async produce(producer, signal, call) {
+      return run({ kind: "producer", user: user(), producer: structuredClone(producer) }, signal,
+        op => call(structuredClone(op.scope), { evidence: op.evidence, effects: op.effects }));
+    },
+    trace: target => local.getStore()?.trace(target) === true,
+    beatCount: (scope, work) => local.getStore()?.beatCount(scope, work),
+  };
+  app.builds.pending(() => opening + Number(starting));
+  // A receiver can drain a buffered event on a different async stack.
+  // Keep the original publisher's predicate through that final delivery.
+  const traces = new WeakMap<Operation, Required<Environment["trace"]>>();
+  function trace() {
+    const op = local.getStore();
+    if (!op) return;
+    let port = traces.get(op);
+    if (!port) {
+      port = liveTrace(app.live, legacy, target => op.trace(target));
+      traces.set(op, port);
+    }
+    return port;
+  }
+  env.trace = {
+    event: record => legacy.event(record), delta: delta => legacy.delta(delta), flush: () => legacy.flush(),
+    record: item => trace()?.record(item), stream: item => trace()?.stream(item),
+  };
+  return { lane, drain() { draining = true; }, close };
+}

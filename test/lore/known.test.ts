@@ -217,6 +217,23 @@ test("one worker snapshot preserves group variants and source identity across a 
     shelf.entries = async (user, book) => { count++; return entries(user, book); };
     const small = lorePort(lore, index, () => group, undefined, { ...reads, readSources: 1 });
     expect(await small.search(scope, { text: "crown" }, agent()).catch((e: unknown) => e)).toMatchObject({ reason: "oversized" });
+    // Exercise the optional semantic path with a local ranking. The worker builds
+    // the public catalogue once, then checks the winning ids as each actual reader.
+    let catalogues = 0;
+    const meaning = new Lore({
+      books: shelf, worlds: storeWorlds(store), turns: new Tags(), numbers: db.numbers,
+      meaning: { find: async (_at, _text, _limit, catalogue) => {
+        const docs = await catalogue!();
+        catalogues++;
+        expect(docs.find((d) => d.id === bell)?.text).not.toContain("hammer");
+        return [W.drowned_crown, bell];
+      } },
+    });
+    const semantic = lorePort(meaning, undefined, undefined, undefined, reads);
+    const matches = await semantic.search(scope, { text: "amethyst" }, agent("tobin"));
+    expect(matches.map((hit) => [hit.id, hit.how])).toEqual([[bell, "meaning"]]);
+    expect(matches[0]?.snippet).not.toContain("hammer");
+    expect(catalogues).toBe(1);
     const largeLines = new Lore({
       books: shelf, worlds: storeWorlds(store), turns: new Tags(), numbers: db.numbers,
       lines: async () => ({

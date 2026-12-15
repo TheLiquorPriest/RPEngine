@@ -24,11 +24,13 @@ export interface ModelDraft {
   key?: string | null;
 }
 
-/** One model offered by a connection or provider draft, with optional supported efforts. */
+/** One model offered by a connection or provider draft, with effort and reply limits when known. */
 export interface ModelPickerModel {
   id: string;
   name: string;
   efforts?: readonly Effort[];
+  maxReply?: number;
+  maxReplySource?: "override" | "provider" | "catalog";
 }
 
 /** Minimal RPE client surface needed by `<ModelPicker>`. */
@@ -46,10 +48,12 @@ export type ModelPickerFetcher = (request: {
 export const ALL_EFFORTS: readonly Effort[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Per-session in-memory cache of loaded models keyed by connection/draft signature and purpose. */
+let cacheGeneration = 0;
 const modelCache = new Map<string, readonly ModelPickerModel[]>();
 
-/** Clears the shared in-memory model cache (intended for tests or explicit session resets). */
+/** Invalidate old listings and pending cache writes after a connection change or session reset. */
 export function clearModelPickerCache(): void {
+  cacheGeneration++;
   modelCache.clear();
 }
 
@@ -182,6 +186,9 @@ export interface ModelPickerProps {
   useDefaultWhenEmpty?: boolean;
   /** Draft provider/connection config (for unsaved or edited connection forms). */
   draft?: ModelDraft | null;
+  /** An edit to a field sent only on explicit reload invalidates any previous preview. */
+  draftRevision?: number;
+  optionLabel?: (model: ModelPickerModel) => string;
   /** Optional live draft reader invoked when the user clicks "Load models" (e.g. reading live form fields). */
   readDraft?: (trigger: HTMLButtonElement | null) => ModelDraft | null;
   /** Model purpose (`"chat"`, `"picture"`, `"classifier"`, `"embedding"`). Defaults to `"chat"`. */
@@ -268,7 +275,7 @@ function ModelPickerStatic(props: ModelPickerProps) {
           <option value="">{emptyOptionText}</option>
           {models.map((m) => (
             <option key={m.id} value={m.id}>
-              {modelOptionLabel(m)}
+              {(props.optionLabel ?? modelOptionLabel)(m)}
             </option>
           ))}
         </select>
@@ -335,6 +342,7 @@ function ModelPickerLive(props: ModelPickerProps) {
       return;
     }
     if (opts.force) modelCache.delete(key);
+    const generation = cacheGeneration;
     const cached = !opts.force ? modelCache.get(key) : undefined;
     if (cached !== undefined) {
       setModels(cached);
@@ -352,6 +360,11 @@ function ModelPickerLive(props: ModelPickerProps) {
           : null;
     if (fetcher === null) return;
     const reqId = ++reqIdRef.current;
+    if (opts.force && activeDraft) {
+      setModels([]);
+      setLoaded(false);
+      onModelsLoadedRef.current?.([]);
+    }
     setLoading(true);
     setError(null);
     fetcher({
@@ -363,7 +376,7 @@ function ModelPickerLive(props: ModelPickerProps) {
       (listed) => {
         if (reqId !== reqIdRef.current) return;
         const clean = dedupeModels(listed);
-        modelCache.set(key, clean);
+        if (generation === cacheGeneration && !activeDraft?.key) modelCache.set(key, clean);
         setModels(clean);
         setLoaded(true);
         setLoading(false);
@@ -379,21 +392,19 @@ function ModelPickerLive(props: ModelPickerProps) {
     );
   };
 
-  // Auto-load whenever connection, draft signature, or purpose changes (never sending unsaved typed key on auto-load).
+  // A changed target cannot keep another model list, even if the new request fails.
+  // After editing a private draft field, wait for an explicit reload with the live form.
   useEffect(() => {
-    if (!canLoad) {
-      reqIdRef.current += 1;
-      setModels([]);
-      setLoaded(false);
-      setLoading(false);
-      setError(null);
-      return;
-    }
-    runLoad({ force: false, includeKey: false, liveDraft: null });
+    setModels([]);
+    setLoaded(false);
+    setLoading(false);
+    setError(null);
+    onModelsLoadedRef.current?.([]);
+    if (canLoad && !props.draftRevision) runLoad({ force: false, includeKey: false, liveDraft: null });
     return () => {
       reqIdRef.current += 1;
     };
-  }, [resolvedConnection, draftSig, of, canLoad]);
+  }, [resolvedConnection, draftSig, of, canLoad, props.draftRevision]);
 
   const displayedModels = models.length > 0 ? models : dedupeModels(props.fallbackModels ?? []);
   const controlled = props.value !== undefined;
@@ -426,7 +437,7 @@ function ModelPickerLive(props: ModelPickerProps) {
           <option value="">{emptyOptionText}</option>
           {displayedModels.map((m) => (
             <option key={m.id} value={m.id}>
-              {modelOptionLabel(m)}
+              {(props.optionLabel ?? modelOptionLabel)(m)}
             </option>
           ))}
         </select>

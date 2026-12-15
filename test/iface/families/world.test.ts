@@ -14,7 +14,7 @@ test("a world's draft is read, shaped, changed and committed; a refusal keeps th
   const worlds = new WorldService({ store: { user: () => t.s, env: t.deps.env }, writes: t.writes, log });
   const tools = new Map((await engineTools({ ...t.deps, worlds })).map((x) => [x.name, x]));
   const run = async (name: string, args: JsonObject): Promise<ToolResult> => {
-    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: t.turn.id }, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, onUpdate: () => undefined };
+    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: t.turn.id }, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
     return tools.get(name)!.run(args, ctx);
   };
   expect(tools.get("world_put")).toMatchObject({ lane: "engine", tier: "write" });
