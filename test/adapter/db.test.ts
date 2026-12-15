@@ -96,6 +96,26 @@ test("a book snapshot follows generation attachments, refuses excess and cannot 
   expect(await limited.books.attached("user-a", "chat-a").catch((error: unknown) => error)).toMatchObject({ reason: "oversized" });
 });
 
+test("the bounded file projection retains every mapped field and orders entries across pages", async () => {
+  const { reader, db } = readerFor("user-a");
+  db.run(`UPDATE world_book_entries SET order_value=4, keysecondary='["lake"]', role='assistant',
+    depth=7, position=3, sticky=6, selective=1, vectorized=1, revision=9, updated_at=144 WHERE id='e-a'`);
+  db.run("INSERT INTO world_book_entries(id, world_book_id, uid, order_value) VALUES ('z', 'book-chat', '8', 2), ('y', 'book-chat', '9', 2)");
+  const source = reader.bookFile!("user-a")!;
+  const snapshot = openBookSnapshot(source.file, { ...readLimits(), readSources: 1 }, null);
+  open.defer(snapshot.close);
+  const results = await snapshot.books.entries("user-a", "book-chat");
+  expect(results.map((e) => [e.id, e.order])).toEqual([["z", 2], ["y", 2], ["e-a", 4]]);
+  expect(results).toEqual(await reader.entries("book-chat"));
+  expect(await snapshot.books.entry("user-a", "e-a", "book-chat")).toEqual(await reader.entry("e-a"));
+  expect(await snapshot.books.entry("user-a", "e-a", "book-c")).toBeNull();
+  db.run("UPDATE world_book_entries SET order_value=zeroblob(4096) WHERE id='e-a'");
+  const small = openBookSnapshot(source.file, { ...readLimits(), readBytes: 2048 }, null);
+  open.defer(small.close);
+  expect(await small.books.entries("user-a", "book-chat").catch((error: unknown) => error)).toMatchObject({ reason: "oversized" });
+  expect(await small.books.entry("user-a", "e-a", "book-chat").catch((error: unknown) => error)).toMatchObject({ reason: "oversized" });
+});
+
 test("a schema failure closes the stand-in writer and removes its database and sidecars", () => {
   const close = spyOn(Database.prototype, "close");
   try {

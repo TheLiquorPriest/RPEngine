@@ -77,6 +77,16 @@ export const TASKS = {
   },
   /** A request's body as JSON; throws a SyntaxError for one that is not. */
   parseJson: (bytes: Uint8Array): unknown => JSON.parse(decoder.decode(bytes)),
+  /** Only a measured result may return from an authenticated book page. */
+  bookPage: async ({ bytes, remaining }: { bytes: Uint8Array; remaining: number }): Promise<ReadResult<unknown>> => {
+    const { pack, ReadRefused } = await import("./reads");
+    try {
+      const data: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      return { ok: true, packet: pack({ remaining }, data) };
+    } catch (error) {
+      return { ok: false, reason: error instanceof ReadRefused ? error.reason : "unavailable" };
+    }
+  },
   /** A pattern tested on the lines of one file's text: the grep of the agents' files, which the pool may end when its time is out. */
   grepLines,
   /**

@@ -1129,10 +1129,13 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return null;
     },
     reads,
-    (user) => {
+    (user, brief, signal) => {
       const source = options.lumiverse()?.reads;
-      const snapshot = source?.bookFile?.(user) ?? null;
-      return snapshot && { file: snapshot.file, current: () => source === options.lumiverse()?.reads && snapshot.current() };
+      const mounted = () => user === owner() && source === options.lumiverse()?.reads;
+      if (!mounted()) throw new ReadRefused("stale");
+      const snapshot = source?.bookFile?.(user);
+      if (snapshot) return { file: snapshot.file, current: () => mounted() && snapshot.current() };
+      return source?.httpBooks?.(user, brief, app.workers, signal, mounted) ?? null;
     },
   );
   // A continued turn can be joined again while a read is pending. Fence both the
@@ -1151,7 +1154,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     const target = at === scope ? before : mark(at);
     const result = await read(at);
     signal?.throwIfAborted();
-    if (before !== mark(scope) || (at !== scope && target !== mark(at)) || joined(scope).turn !== at.turn) throw new ReadRefused("stale");
+    if (scope.user !== owner() || before !== mark(scope) || (at !== scope && target !== mark(at)) || joined(scope).turn !== at.turn) throw new ReadRefused("stale");
     return result;
   };
   // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.

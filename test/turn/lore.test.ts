@@ -11,6 +11,10 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentRef } from "rp-harness/contract";
 import type { RecordedRequest } from "rp-harness/testing/rig";
+import { createDbReader } from "../../src/adapter/lumiverse/db";
+import { createHttpReads } from "../../src/adapter/lumiverse/http-reads";
+import { preferDatabase } from "../../src/adapter/lumiverse/reads";
+import { isRecord } from "../../src/shared/json";
 import { LEDGER_NAMESPACE } from "../../src/shared/ledger";
 import { putBindings } from "../../src/lore/bindings";
 import { EntryNumbers } from "../../src/lore/ids";
@@ -293,6 +297,202 @@ test("in-flight lore is discarded after Stop, a book edit or either side of a re
   } finally {
     worker.mockRestore();
     snapshot.mockRestore();
+  }
+  expect(b.model.requests).toHaveLength(0);
+});
+
+test("the mounted HTTP reader agrees with local lore across pages, secret copies and a missing file", async () => {
+  const b = (bed = await openTurnBed({ answers: [] }));
+  await playsWorld(b, coastWorld());
+  const { app, turns, db } = b;
+  const door = b.composition.door.lumiverse()!;
+  const local = door.reads;
+  const http = createHttpReads(door.session);
+  const options = { path: db.path + ".absent", user: USER, sleep: async () => undefined, log: () => undefined };
+  const file = createDbReader(options);
+  const turn = await app.writes.run(() => turns.store.user(USER).beginTurn({ chat: CHAT, kind: "new" }));
+  const scope = { user: USER, chat: CHAT, session: "s-http", turn: turn.id };
+  const port = turns.env.lore!;
+  const lead = { id: "lead", definition: "lead" };
+  const tobin = { id: "reader", definition: "character", plays: "tobin" };
+  const orrin = { ...tobin, plays: "orrin" };
+  db.run("INSERT INTO world_books (id, name, user_id) VALUES (?, ?, ?), ('detached', 'Other', ?)", BOOK.id, BOOK.name, USER, USER);
+  db.run("INSERT INTO personas (id, name, user_id, attached_world_book_id) VALUES ('sea', 'Sea', ?, ?)", USER, BOOK.id);
+  await app.writes.run((d) => d.run(
+    "INSERT INTO turn_prompt (user, turn, chat, layout, lore, cut, received, persona) VALUES (?, ?, ?, '[]', '[]', '{}', 1, 'sea')",
+    [USER, turn.id, CHAT]));
+  db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 109)
+    INSERT INTO world_book_entries(id, world_book_id, uid, order_value, key, content, comment, revision)
+    SELECT 'page-' || i, ?, i, 120-i, '["harp"]', 'harp ' || i, 'Page ' || i, i FROM n`, BOOK.id);
+  const add = (id: string, text: string, extensions = {}, book = BOOK.id) =>
+    db.run("INSERT INTO world_book_entries (id, world_book_id, uid, key, content, comment, extensions) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      id, book, id, JSON.stringify([id]), text, id, JSON.stringify(extensions));
+  add("sunstone", "{{// Secret (known to Orrin): A sunstone lies in the bay.}}");
+  add("copy", "A compass points south.", { [LEDGER_NAMESPACE]: { secretCopyOf: { entry: "detached/original" } } });
+  add("original", "A compass points south.", { [LEDGER_NAMESPACE]: { lore: { secret: true, holders: ["orrin"] } } }, "detached");
+  const raw = Array.from({ length: 109 }, (_, i) => "page-" + (i + 1));
+  const numbers = await new EntryNumbers(app.db, app.writes).of(USER, [...raw, "sunstone", "copy", "original"]);
+  const id = (key: string) => "e-" + numbers.get(key);
+  const ids = raw.map(id);
+  const activate = () => port.read(scope, ids, lead, undefined, "activation");
+  const search = () => port.search(scope, { text: "harp", limit: 6 }, lead);
+  const expected = await activate();
+  const hits = await search();
+  const worker = spyOn(app.workers, "run");
+  const all = spyOn(http, "books");
+  try {
+    door.reads = http;
+    expect(await activate()).toEqual(expected);
+    expect(expected).toHaveLength(109);
+    expect(await search()).toEqual(hits);
+    expect(await port.read(scope, ids, lead, undefined, "tool").catch((e: unknown) => e)).toMatchObject({ reason: "oversized" });
+    expect(await port.read(scope, [id("copy"), id("sunstone"), id("original")], tobin)).toEqual([]);
+    expect(await port.search(scope, { text: "harp", sources: ["Other"] }, lead)).toEqual([]);
+    expect(await port.search(scope, { text: "copy" }, tobin)).toEqual([]);
+    expect(await port.read({ ...scope, user: "someone-else" }, ids.slice(0, 1), lead).catch((error: unknown) => error)).toMatchObject({ reason: "stale" });
+    expect(await port.search(scope, { text: "sunstone" }, tobin)).toEqual([]);
+    expect((await port.search(scope, { text: "sunstone" }, orrin))[0]?.id).toBe(id("sunstone"));
+    expect(await port.read(scope, [id("original"), "e-99999"], lead)).toEqual([]);
+    expect(worker.mock.calls.some(([name]) => name === "bookPage")).toBe(true);
+    expect(worker.mock.calls.some(([name]) => name === "loreSearch")).toBe(true);
+    expect(all).not.toHaveBeenCalled();
+    const preferred = preferDatabase(file, http);
+    door.reads = preferred;
+    expect(await search()).toEqual(hits);
+    expect(door.reads.kind).toBe("http");
+    expect((await port.read(scope, [ids[0]!], lead))[0]).toEqual(expected[0]);
+    options.path = db.path;
+    expect(await search()).toEqual(hits);
+    expect(door.reads.kind).toBe("database");
+    const open = preferred.bookFile!.bind(preferred);
+    const snapshot = spyOn(preferred, "bookFile");
+    try {
+      snapshot.mockImplementationOnce((user) => {
+        const captured = open(user);
+        options.path = db.path + ".absent";
+        return captured;
+      });
+      expect(await search().catch((error: unknown) => error)).toMatchObject({ reason: "stale" });
+      expect(door.reads.kind).toBe("http");
+      expect(await search()).toEqual(hits);
+    } finally {
+      snapshot.mockRestore();
+    }
+  } finally {
+    door.reads = local;
+    all.mockRestore();
+    worker.mockRestore();
+    file.close();
+  }
+  expect(b.model.requests).toHaveLength(0);
+});
+
+test("joined HTTP lore rejects changing or incomplete pages, redirects, oversize and cancellation", async () => {
+  const b = (bed = await openTurnBed({ answers: [] }));
+  await playsWorld(b, coastWorld());
+  const { app, turns, db } = b;
+  const turn = await app.writes.run(() => turns.store.user(USER).beginTurn({ chat: CHAT, kind: "new" }));
+  const scope = { user: USER, chat: CHAT, session: "s-http-joined", turn: "old" };
+  await app.writes.run((d) => d.run(`INSERT INTO turn(user, id, chat, node, depth, kind, status, joined, created)
+    VALUES (?, ?, ?, 'old', 1, 'continue', 'joined', ?, 1)`, [USER, scope.turn, CHAT, turn.id]));
+  const door = b.composition.door.lumiverse()!;
+  const local = door.reads;
+  db.run("INSERT INTO world_books (id, name, user_id) VALUES (?, ?, ?)", BOOK.id, BOOK.name, USER);
+  db.run("UPDATE chats SET metadata = ? WHERE id = ?", JSON.stringify({ chat_world_book_ids: [BOOK.id] }), CHAT);
+  db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 101)
+    INSERT INTO world_book_entries(id, world_book_id, uid, order_value, content)
+    SELECT 'line-' || i, ?, i, i, 'ridge ' || i FROM n`, BOOK.id);
+  const numbers = new EntryNumbers(app.db, app.writes);
+  const ids = ["e-" + (await numbers.of(USER, ["line-101"])).get("line-101")];
+  const worldId = "w-" + (await numbers.ofWorld(USER, coastWorld().id, ["drowned_crown"])).get("drowned_crown");
+  const lead = { id: "lead", definition: "lead" };
+  const read = (signal?: AbortSignal) => turns.env.lore!.read(scope, ids, lead, signal).catch((e: unknown) => e);
+  const expected = await read();
+  const open = door.session.bookReader.bind(door.session);
+  const intercept = spyOn(door.session, "bookReader");
+  const owner = app.config.lumiverse.user;
+  let calls = 0;
+  let second = 0;
+  let change: (response: Response, signal: AbortSignal) => Promise<Response> = async (response) => response;
+  intercept.mockImplementation((user) => {
+    const source = open(user)!;
+    return { current: source.current, async get(path, signal) {
+      calls++;
+      const response = await source.get(path, signal);
+      if (!response || !path.endsWith("/entries?limit=100&offset=100")) return response;
+      second++;
+      return change(response, signal);
+    } };
+  });
+  try {
+    door.reads = createHttpReads(door.session);
+    expect((await turns.env.lore!.read(scope, [worldId], lead))[0]?.id).toBe(worldId);
+    expect(calls).toBe(0);
+    expect(await read()).toEqual(expected);
+    expect(second).toBe(2);
+    for (const fault of ["duplicate", "offset", "order", "short", "count", "owner", "book", "revision", "digest", "attachment"]) {
+      second = 0;
+      change = async (response) => {
+        const page: unknown = await response.json();
+        if (!isRecord(page) || !Array.isArray(page.data) || !isRecord(page.data[0])) throw new Error("fixture");
+        const entry = page.data[0];
+        if (fault === "duplicate") entry.id = "line-1";
+        if (fault === "offset") page.offset = 0;
+        if (fault === "order") entry.order_value = 1;
+        if (fault === "short") page.data = [];
+        if (fault === "count") page.total = 102;
+        if (fault === "owner") entry.user_id = "elsewhere";
+        if (fault === "book") entry.world_book_id = "elsewhere";
+        if (fault === "revision" && second === 2) entry.revision = 2;
+        if (fault === "digest" && second === 2) entry.content = "ridge 102";
+        if (fault === "attachment" && second === 1) db.run("UPDATE chats SET metadata='{}' WHERE id=?", CHAT);
+        return Response.json(page, { headers: response.headers });
+      };
+      expect(await read()).toMatchObject({ reason: "stale" });
+      expect(second).toBeLessThanOrEqual(2);
+    }
+    db.run("UPDATE chats SET metadata = ? WHERE id = ?", JSON.stringify({ chat_world_book_ids: [BOOK.id] }), CHAT);
+    for (const status of [302, 403, 429, 500]) {
+      change = async () => new Response(null, { status });
+      expect(await read()).toMatchObject({ reason: "unavailable" });
+    }
+    change = async () => new Response(new Uint8Array([0xff]));
+    expect(await read()).toMatchObject({ reason: "unavailable" });
+    change = async () => new Response(null, { headers: { "content-length": String(9 * 1024 * 1024) } });
+    expect(await read()).toMatchObject({ reason: "oversized" });
+    let cancelled = false;
+    change = async () => new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024)); },
+      cancel() { cancelled = true; },
+    }));
+    expect(await read()).toMatchObject({ reason: "oversized" });
+    expect(cancelled).toBe(true);
+    const stop = new AbortController();
+    const waiting = Promise.withResolvers<void>();
+    let streamStopped = false;
+    change = async (_response, signal) => new Response(new ReadableStream({
+      pull() { expect(signal.aborted).toBe(false); waiting.resolve(); },
+      cancel() { streamStopped = true; },
+    }));
+    const pending = read(stop.signal);
+    await waiting.promise;
+    stop.abort();
+    expect(await pending).toBe(stop.signal.reason);
+    expect(streamStopped).toBe(true);
+    change = async (response) => { app.config.lumiverse.user = "changed"; return response; };
+    expect(await read()).toMatchObject({ reason: "stale" });
+    app.config.lumiverse.user = owner;
+    for (const id of [scope.turn, turn.id]) {
+      change = async (response) => {
+        await app.writes.run((d) => d.run("UPDATE turn SET generation=? WHERE user=? AND id=?", [id, USER, id]));
+        return response;
+      };
+      expect(await read()).toMatchObject({ reason: "stale" });
+    }
+  } finally {
+    app.config.lumiverse.user = owner;
+    door.reads = local;
+    intercept.mockRestore();
   }
   expect(b.model.requests).toHaveLength(0);
 });

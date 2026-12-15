@@ -478,12 +478,12 @@ export class Lore {
   }
 
   async loadBooks(at: LoreAt, inputs: LoreSources, only: readonly string[] | null, include: readonly string[] | null,
-    restricted: boolean, limits: ReadLimits, signal: AbortSignal): Promise<LoreSources> {
+    restricted: boolean, limits: ReadLimits, signal: AbortSignal, host = this.books): Promise<LoreSources> {
     const named = include && new Set(include);
     signal.throwIfAborted();
     const world = await this.worldAtOffThread(at);
     signal.throwIfAborted();
-    inputs.books = await this.booksOf(at, world, only, { most: limits.readSources, signal });
+    inputs.books = await this.booksOf(at, world, only, { most: limits.readSources, signal, ...(inputs.plan && { generation: inputs.plan.generation }) }, host);
     let left = limits.readBytes - checkBytes(inputs, limits);
     const originals = new Map<string, string>();
     const add = (row: LoreBookEntry, target: LoreBookEntry[]) => {
@@ -495,7 +495,7 @@ export class Lore {
     const held = new Set<string>();
     for (const book of inputs.books) {
       signal.throwIfAborted();
-      const rows = await this.books.entries(at.user, book.id);
+      const rows = await host.entries(at.user, book.id);
       signal.throwIfAborted();
       for (const [i, row] of rows.entries()) {
         if (i > 0 && i % limits.readSources === 0) {
@@ -522,7 +522,7 @@ export class Lore {
     if (originals.size > limits.readSources) throw new ReadRefused("oversized");
     for (const [id, book] of originals) {
       signal.throwIfAborted();
-      const row = await this.books.entry(at.user, id, book);
+      const row = await host.entry(at.user, id, book);
       signal.throwIfAborted();
       if (row === null) continue;
       if (row.id !== id || row.book !== book) throw new ReadRefused("stale");
@@ -1121,7 +1121,7 @@ export class Lore {
    * those its world lists, those attached to the chat, then those an earlier build copied world entries
    * from, whose entries are read as their books have them now. A book the user has not is left out.
    */
-  private async booksOf(at: LoreAt, world: WorldAt | null, only: readonly string[] | null, read?: { most: number; signal: AbortSignal; books?: LoreBook[] }): Promise<LoreBook[]> {
+  private async booksOf(at: LoreAt, world: WorldAt | null, only: readonly string[] | null, read?: { most: number; signal: AbortSignal; books?: LoreBook[]; generation?: LoreGeneration | null }, host = this.books): Promise<LoreBook[]> {
     read?.signal.throwIfAborted();
     if (read?.books) return read.books;
     const ids = new Set<string>();
@@ -1132,10 +1132,10 @@ export class Lore {
     };
     if (world) for (const id of loreBooksOf(world.world)) include(id);
     // The books of the turn's own generation: the speaker's in a group chat and the generation's persona, as Lumiverse decides them for it.
-    const generation = at.turn === undefined ? null : ((await this.turns.generation?.(at.user, at.chat, at.turn)) ?? null);
+    const generation = read?.generation !== undefined ? read.generation : at.turn === undefined ? null : await this.turns.generation?.(at.user, at.chat, at.turn) ?? null;
     // His choice of books (`lore.books`): `auto` reads every book the chat reads, a list only those of them it names (today's `loreBookIds`).
     read?.signal.throwIfAborted();
-    const attached = await this.books.attached(at.user, at.chat, generation ?? undefined);
+    const attached = await host.attached(at.user, at.chat, generation ?? undefined);
     read?.signal.throwIfAborted();
     for (const id of attached) include(id);
     if (world) for (const key in world.world.lore) {
@@ -1147,7 +1147,7 @@ export class Lore {
       const selected: LoreBook[] = [];
       for (const id of ids) {
         read.signal.throwIfAborted();
-        const book = await this.books.book(at.user, id);
+        const book = await host.book(at.user, id);
         read.signal.throwIfAborted();
         if (book === null) continue;
         if (book.id !== id) throw new ReadRefused("stale");
@@ -1156,7 +1156,7 @@ export class Lore {
       read.books = selected;
       return selected;
     }
-    const books = await Promise.all(Array.from(ids, (id) => this.books.book(at.user, id)));
+    const books = await Promise.all(Array.from(ids, (id) => host.book(at.user, id)));
     return books.filter((book): book is LoreBook => book !== null);
   }
 

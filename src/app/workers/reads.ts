@@ -63,10 +63,26 @@ export interface ReadBrief {
 
 // Keep live connection guards on their owner, including through a later world projection.
 const guards = new WeakMap<ReadBrief, (() => boolean)[]>();
+const verification = new WeakMap<ReadBrief, (() => Promise<void>)[]>();
 export function guardRead(brief: ReadBrief, current: () => boolean): void {
   const list = guards.get(brief) ?? [];
   list.push(current);
   guards.set(brief, list);
+}
+
+/** Remote sources must still agree after the last dependent projection. */
+export function beforeDisclosure(brief: ReadBrief, verify: () => Promise<void>): void {
+  const list = verification.get(brief) ?? [];
+  list.push(verify);
+  verification.set(brief, list);
+}
+
+export async function verifyRead(brief: ReadBrief, signal: AbortSignal): Promise<void> {
+  for (const verify of verification.get(brief) ?? []) {
+    signal.throwIfAborted();
+    await verify();
+    signal.throwIfAborted();
+  }
 }
 
 export function checkRead(brief: ReadBrief, store: Store, scope: Scope): void {
@@ -120,7 +136,7 @@ export function checkBytes(value: unknown, limits: Pick<ReadLimits, "readBytes">
   return limits.readBytes - left;
 }
 
-export function pack<T>(brief: ReadBrief, value: T): Packet<T> {
+export function pack<T>(brief: Pick<ReadBrief, "remaining">, value: T): Packet<T> {
   checkBytes(value, { readBytes: brief.remaining });
   const bytes = serialize(value);
   if (bytes.byteLength > brief.remaining) throw new ReadRefused("oversized");
@@ -213,6 +229,12 @@ export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortS
       active.throwIfAborted();
       authorized();
       checkRead(brief, store, scope);
+      if (verification.has(brief)) {
+        await verifyRead(brief, active);
+        active.throwIfAborted();
+        authorized();
+        checkRead(brief, store, scope);
+      }
       return result;
     } catch (error) {
       signal?.throwIfAborted();

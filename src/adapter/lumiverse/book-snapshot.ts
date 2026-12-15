@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { statSync } from "node:fs";
 import { checkBytes, ReadRefused, type BookFile, type ReadLimits } from "../../app/workers/reads";
 import { attachedBooks, type BooksAt } from "./books";
-import { schemaDifference } from "./db";
+import { ENTRY, schemaDifference } from "./db";
 import { characterFrom, chatFrom, entryFrom, personaFrom, settingFrom } from "./rows";
 
 export function openBookSnapshot(file: BookFile, limits: ReadLimits, named: readonly string[] | null) {
@@ -57,7 +57,6 @@ export function openBookSnapshot(file: BookFile, limits: ReadLimits, named: read
     defaultPersona: async () => one(persona, "personas WHERE is_default = 1 AND user_id = ? LIMIT 1", [user], personaFrom),
     setting: async (key: string) => one("key, value", "settings WHERE key = ? AND user_id = ?", [key, user], settingFrom),
   };
-  const fields = "e.id, e.world_book_id, e.key, e.keysecondary, e.content, e.comment, e.constant, e.disabled, e.vectorized, e.extensions, e.revision";
   const from = "world_book_entries e JOIN world_books w ON w.id = e.world_book_id WHERE w.user_id = ?";
   return {
     close,
@@ -66,7 +65,7 @@ export function openBookSnapshot(file: BookFile, limits: ReadLimits, named: read
       book: async (asker: string, id: string) => asker !== user ? null : one("id, name", "world_books WHERE id = ? AND user_id = ?", [id, user],
         (row) => ({ id, name: typeof row.name === "string" ? row.name : "" })),
       entry: async (asker: string, id: string, book?: string) => asker !== user || !book ? null :
-        one(fields, from + " AND e.id = ? AND e.world_book_id = ?", [user, id, book], entryFrom),
+        one(ENTRY, from + " AND e.id = ? AND e.world_book_id = ?", [user, id, book], entryFrom),
       async entries(asker: string, book: string) {
         if (asker !== user) return [];
         const where = from + " AND e.world_book_id = ?" + (ids === null ? "" : " AND e.id IN (SELECT value FROM json_each(?))");
@@ -75,14 +74,14 @@ export function openBookSnapshot(file: BookFile, limits: ReadLimits, named: read
         // sort the entire book or ask SQLite to send a page of unchecked payloads.
         type Size = { rid: number; bytes: number };
         const get = db.query<Record<string, unknown> & { rid: number }, [string, string, string]>(
-          `SELECT e.rowid AS rid, e.order_value, ${fields} FROM ${from}
+          `SELECT e.rowid AS rid, ${ENTRY} FROM ${from}
            AND e.world_book_id = ? AND e.rowid IN (SELECT value FROM json_each(?)) ORDER BY e.rowid`);
         const rows = [];
         let after: number | undefined;
         for (;;) {
           const page: Size[] = [];
           const cursor = db.query<Size, (string | number)[]>(
-            `SELECT e.rowid AS rid, ${cost(fields)} AS bytes FROM ${where}
+            `SELECT e.rowid AS rid, ${cost(ENTRY + ", e.rowid")} AS bytes FROM ${where}
              ${after === undefined ? "" : "AND e.rowid > ?"} ORDER BY e.rowid LIMIT ?`
           );
           let raw = 0;

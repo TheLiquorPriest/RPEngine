@@ -13,7 +13,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { AgentRef, LoreEntry, LoreHit, LorePort, LoreQuery, Scope } from "rp-harness/contract";
 import { renderTemplate } from "rp-harness/helpers";
 import type { LinesPart } from "../app/guidance";
-import { admitted, checked, checkBytes, checkRead, guardRead, pack, type BookFile, type ReadBrief, type ReadLimits, readLimits, ReadRefused, type ToolReads } from "../app/workers/reads";
+import { admitted, beforeDisclosure, checked, checkBytes, checkRead, guardRead, pack, verifyRead, type BookFile, type ReadBrief, type ReadLimits, readLimits, ReadRefused, type ToolReads } from "../app/workers/reads";
 import type { Store } from "../store/store";
 import { leavesOutSecrets } from "../engine/feed";
 import type { NarratorView } from "../shared/narrator-view";
@@ -52,7 +52,8 @@ export interface LoreSearchInput extends LoreReadInput {
 }
 export type SearchOutput = { words: (Ranked[] | null)[] } | { documents: DocumentRow[] } | { meaning: LoreHit[][] };
 
-type FileFor = (user: string) => { file: BookFile; current(): boolean } | null;
+type BooksFor = (user: string, brief: ReadBrief, signal: AbortSignal) =>
+  ({ file: BookFile } | { books: LoreBooks; verify(): Promise<void> }) & { current(): boolean } | null;
 
 interface CancellableLore extends LorePort {
   read(scope: Scope, ids: readonly string[], who: AgentRef, signal?: AbortSignal, purpose?: "tool" | "activation"): Promise<LoreEntry[]>;
@@ -65,19 +66,33 @@ export function lorePort(
   members?: GroupMembers,
   narratorView?: NarratorViewFor,
   reads?: ToolReads,
-  fileFor?: FileFor,
+  booksFor?: BooksFor,
 ): CancellableLore {
   async function prepare(req: Request, brief: ReadBrief, active: AbortSignal, search: boolean): Promise<LoreReadInput> {
     const { scope, who, group, view, ids } = req;
     const restricted = group !== null || who.plays !== undefined || (view !== null && leavesOutSecrets(view));
-    const sources = await lore.readSources(scope, search ? null : ids, restricted, brief.limits, active, !!fileFor);
+    const sources = await lore.readSources(scope, search ? null : ids, restricted, brief.limits, active, !!booksFor);
     active.throwIfAborted();
     const input: LoreReadInput = { ...req, brief, sources, indexed: !!index };
     if (sources.plan) {
-      const source = fileFor?.(scope.user);
-      if (!source || source.file.user !== scope.user) throw new ReadRefused("unavailable");
-      input.file = source.file;
+      const source = booksFor?.(scope.user, brief, active);
+      if (!source) throw new ReadRefused("unavailable");
       guardRead(brief, source.current);
+      if ("file" in source) {
+        if (source.file.user !== scope.user) throw new ReadRefused("stale");
+        input.file = source.file;
+      } else {
+        const { only, named, restricted } = sources.plan;
+        await lore.loadBooks(scope, sources, only, named, restricted, brief.limits, active, source.books);
+        active.throwIfAborted();
+        beforeDisclosure(brief, async () => {
+          await source.verify();
+          active.throwIfAborted();
+          const now = await request(scope, ids, who, brief.limits, active);
+          if (!isDeepStrictEqual(now, req)) throw new ReadRefused("stale");
+          await lore.validateSources(scope, sources, active);
+        });
+      }
     }
     return input;
   }
@@ -148,7 +163,7 @@ export function lorePort(
         if (query.sources && query.sources.length > limits.readSources) throw new ReadRefused("oversized");
         checkBytes(query, limits);
         const req = await request(scope, [], who, limits, active);
-        if (req.group?.length === 0) return [];
+        if (req.group?.length === 0 || query.sources?.length === 0 || query.limit === 0) return [];
         const input = await prepare(req, brief, active, true);
         const limit = Math.min(limits.perCall, Math.max(0, Math.floor(query.limit ?? input.sources.settings.searchLimit)));
         if (!limit) return [];
@@ -177,6 +192,9 @@ export function lorePort(
             const docs = await project("documents");
             await validate();
             if (!("documents" in docs)) throw new ReadRefused("unavailable");
+            // Validate the remote catalogue before the configured meaning index sees it.
+            await verifyRead(brief, active);
+            checkRead(brief, reads.store, scope);
             return docs.documents;
           }, active);
           active.throwIfAborted();
@@ -249,7 +267,7 @@ async function snapshotLore(input: LoreReadInput, store: Store, castName: NonNul
   const writes = { run: async () => { throw new ReadRefused("unavailable"); } };
   const numbers = new EntryNumbers(store.db, writes);
   const worlds = storeWorlds(store, castName);
-  if (plan) {
+  if (plan && input.file) {
     if (!host) throw new ReadRefused("unavailable");
     const source = new Lore({ books: host, worlds, numbers, turns: { activated: async () => null, generation: async () => plan.generation } });
     const limits = { ...input.brief.limits, readBytes: input.brief.remaining };
