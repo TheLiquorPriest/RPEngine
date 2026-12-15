@@ -6,6 +6,7 @@ import { basename, dirname, resolve } from "node:path";
 import { APP_FILE, appCopyPlaces, BEFORE_START, checkedTree, copiedFile, isInstalledCopy, LEGACY_START, recordedSource, stageCopy } from "../app-copy";
 import { type AppConfig, dataPaths, loadConfig } from "../config";
 import { mustRun, type RpeService, type Systemctl } from "../up";
+import { recordRecoverySwap, recoverySnapshot, restoreRecoverySwap } from "./enrollment";
 import { matches, type Sample } from "./health";
 import { runningProcess, sampleRuntime } from "./manager";
 import { exclusive, type Handoff } from "./operation";
@@ -208,6 +209,7 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
   const original = lstatSync(p.current, { throwIfNoEntry: false }) ? await checkedTree(p.current) : null;
   requireFact(!old || original);
   const running = old?.("ActiveState") === "active";
+  const approval = await recoverySnapshot(data, service, previous?.text, original, target(config));
   const id = newId();
   let boot: string | undefined;
   if (running) {
@@ -252,7 +254,7 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
   unchanged(p.source, savedSource);
   await i.verifySettings?.(config);
   const t = await prepare(data, {
-    kind: migrate ? "migration" : "install", service, bun, text, previous, original, candidate, replace, keep: i.keep,
+    approval, kind: migrate ? "migration" : "install", service, bun, text, previous, original, candidate, replace, keep: i.keep,
     running, invocation: old?.("InvocationID") ?? "", boot, limits: limits(old), wait: config.commandLine.waitMs,
     nextSource: source ? fragment(p.source)!.text : JSON.stringify({ file, recorded: i.now }, null, 2) + "\n",
   });
@@ -290,6 +292,8 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
       quiet(loaded);
       stopped(loaded);
       stopBudget(loaded, nextConfig.service.stopWaitMs);
+      requireFact(!approval || target(nextConfig) === target(config));
+      await recordRecoverySwap(data, candidate.hash, text, approval);
       Object.assign(t, await testing(data, limits(loaded), target(nextConfig)));
       await i.verifySettings?.(nextConfig);
       unchanged(service.file, t.written ?? previous);
@@ -391,6 +395,7 @@ export async function planSwap(ctl: Systemctl, service: RpeService, text: string
   requireFact(config.service.managerStopMs > stopMs && facts.keep === update.keepCopies &&
     matches({ ...proc, build: facts.from, target: target(config), state: "running", maintenance: "none" }, pulse));
   const original = await checkedTree(p.current);
+  await recoverySnapshot(data, service, previous.text, original, pulse.target);
   requireFact(original.build === facts.from && (await checkedTree(p.next, facts.hash)).build === facts.to);
   const file = await recordedSource(data);
   requireFact(file && basename(file) === APP_FILE && !isInstalledCopy(file, data));
@@ -420,6 +425,7 @@ export async function managedSwap(ctl: Systemctl, service: RpeService, text: str
   await checkedTree(dirname(file), candidate.hash, true);
   within();
   const t = await prepare(data, {
+    approval: await recoverySnapshot(data, service, previous.text, original, pulse.target),
     kind: "update", service, bun, text, previous, original, candidate, replace: true, keep: facts?.keep ?? 1,
     running: true, invocation: proc.invocation, boot: pulse.boot, limits: limits(old), wait: config.commandLine.waitMs,
     nextSource: fragment(p.source)!.text,
@@ -442,6 +448,7 @@ export async function managedSwap(ctl: Systemctl, service: RpeService, text: str
     requireFact(get("InvocationID") === proc.invocation && get("MainPID") === String(process.pid));
     stopBudget(get, config.service.stopWaitMs);
     within();
+    await recordRecoverySwap(data, candidate.hash, text, t.approval);
     await testing(data, limits(get), target(config));
     await checkedTree(dirname(file), candidate.hash, true);
     within();
@@ -507,7 +514,11 @@ export async function confirmManagedReturn(data: string, arrival?: Arrival) {
     await healthy(d, data, t, config, rollback, false, arrival);
     await handoff?.check();
     signal.throwIfAborted();
-    if (rollback) finish(data);
+    if (rollback) {
+      await restoreRecoverySwap(data, t.original.hash, t.previous.text, t.approval,
+        t.damaged || t.failedStarts ? t.candidate.build : undefined);
+      finish(data);
+    }
     else await commitReturn(data, t);
   };
   if (handoff) await settle();

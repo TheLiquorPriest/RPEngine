@@ -41,10 +41,13 @@ export interface Consent {
 export const consentFile = (data: string) => join(operationRoot(data), "allowed.json");
 
 interface Copy { build: string; hash: string; text: string }
-interface Installation {
+export interface Approval {
   generation: string;
   current: Copy;
   previous?: Copy;
+  failed?: string;
+}
+interface Installation extends Approval {
   source: { hash: string; program: string; instance?: string; manifest?: string };
 }
 
@@ -145,57 +148,76 @@ export async function refreshPin(c: Consent, home: string, hash: string, live: u
   await verifyPin(c);
 }
 
-/** Unit owner calls after the verified swap and readback, with .service held,
- * before releasing the rollback copy or starting the incoming application. */
-export async function recordRecoverySwap(data: string, hash: string, text: string): Promise<void> {
+// Capture the approved runtime before moving any tree. A source refresh
+// is independent and must never be undone with the runtime.
+export async function recoverySnapshot(data: string, service: RpeService, text: string | undefined,
+  original: { hash: string; build: string } | null, target: string): Promise<Approval | undefined> {
   const raw = await readText(consentFile(data));
   if (raw === null) return;
   const c = JSON.parse(raw) as Consent;
-  requireFact(data === c.data && c.uid === process.getuid?.() && c.bun === process.execPath);
-  const state = await installation(c);
+  requireFact(c.data === data && c.uid === process.getuid?.() && c.bun === process.execPath && c.target === target &&
+    c.runtime.file === service.file && c.runtime.unit === service.unit && c.runtime.name === service.name &&
+    await recordedSource(data) === c.source && await repository(c.source) === c.repository);
+  const stat = await lstat(data, { bigint: true });
+  requireFact(c.device === stat.dev + "/" + stat.ino && Number(stat.uid) === c.uid && !(Number(stat.mode) & 0o077));
+  const { generation, current, previous, failed } = await installation(c);
+  requireFact(current.text === text && current.hash === original?.hash && current.build === original.build);
+  return { generation, current, previous, failed };
+}
+
+async function permittedInstallation(data: string, snapshot?: Approval) {
+  const raw = await readText(consentFile(data));
+  if (raw === null) return;
+  const c = JSON.parse(raw) as Consent;
+  requireFact(c.data === data && c.uid === process.getuid?.() && c.bun === process.execPath &&
+    (!snapshot || snapshot.generation === c.journal.generation) &&
+    await recordedSource(data) === c.source && await repository(c.source) === c.repository);
+  return { c, raw, state: await installation(c) };
+}
+
+/** Under the unit transaction, after loaded readback and before testing. */
+export async function recordRecoverySwap(data: string, hash: string, text: string, snapshot?: Approval): Promise<void> {
+  const permission = await permittedInstallation(data, snapshot);
+  if (!permission) return;
+  const { raw, c, state } = permission;
   const p = appCopyPlaces(data);
   const marker = JSON.parse(await readFile(p.swapped, "utf8"));
   requireFact(marker.starts === 0 && Number.isSafeInteger(marker.at));
   generated(text, c.runtime, data, c.bun);
-  requireFact(await readText(c.runtime.file) === text && await recordedSource(data) === c.source);
+  requireFact(await readText(c.runtime.file) === text);
   const next = await checked(p.current, hash, c.uid);
-  const previous = [state.current, state.previous].find(copy => copy && copy.build === marker.from);
-  requireFact(previous && marker.to === next.build && (await checked(p.knownGood, previous.hash, c.uid)).build === previous.build);
+  const previous = state.current;
+  requireFact(!snapshot || JSON.stringify(previous) === JSON.stringify(snapshot.current));
+  requireFact(previous.build === marker.from && marker.to === next.build &&
+    (await checked(hash === previous.hash ? p.current : p.knownGood, previous.hash, c.uid)).build === previous.build);
   requireFact(await readText(consentFile(data)) === raw);
-  await writeWhole(record(c), JSON.stringify({ ...state, current: { build: next.build, hash, text }, previous }));
+  await writeWhole(record(c), JSON.stringify({ ...state, current: { build: next.build, hash, text }, previous, failed: undefined }));
 }
 
-/** A failed unit transaction may restore the previous copy before first start. */
-export async function restoreRecoverySwap(data: string, hash: string, text: string): Promise<void> {
-  const raw = await readText(consentFile(data));
-  if (raw === null) return;
-  const c = JSON.parse(raw) as Consent;
-  requireFact(c.data === data && c.uid === process.getuid?.() && c.bun === process.execPath);
-  const state = await installation(c);
+/** Only a verified unit rollback can select the old generation. The public
+ * fallback notice is never authority to change the enrolled runtime. */
+export async function restoreRecoverySwap(data: string, hash: string, text: string, snapshot?: Approval, failed?: string): Promise<void> {
+  const permission = await permittedInstallation(data, snapshot);
+  if (!permission) return;
+  const { raw, c, state } = permission;
   const build = await checked(appCopyPlaces(data).current, hash, c.uid);
   requireFact(await readText(c.runtime.file) === text);
   const current = [state.current, state.previous].find(copy => copy?.hash === hash && copy.text === text);
-  requireFact(current && build.build === current.build);
-  if (current !== state.current) await writeWhole(record(c), JSON.stringify({ ...state, current, previous: undefined }));
+  requireFact(current && build.build === current.build && (!snapshot || JSON.stringify(current) === JSON.stringify(snapshot.current)));
+  requireFact(await readText(consentFile(data)) === raw);
+  await writeWhole(record(c), JSON.stringify({ ...state, current, previous: snapshot?.previous, failed: failed ?? snapshot?.failed }));
 }
 
 export async function approvedRuntime(c: Consent) {
-  const { current, previous } = await installation(c);
+  const { current, previous, failed } = await installation(c);
   const { hash, build } = await runtimeBuild(c.data, c.uid);
+  requireFact(hash === current.hash && build === current.build);
   const p = appCopyPlaces(c.data);
-  const starts = Number(field(current.text, "StartLimitBurst")) - 1;
-  if (hash === current.hash && build === current.build) {
-    if (existsSync(p.swapped)) {
-      const marker = JSON.parse(await readFile(p.swapped, "utf8"));
-      requireFact(previous && marker.from === previous.build && marker.to === current.build &&
-        Number.isSafeInteger(marker.starts) && marker.starts >= 0 && marker.starts <= starts);
-      requireFact((await checked(p.knownGood, previous.hash, c.uid)).build === previous.build);
-    }
-    return { ...current, failed: null };
+  if (existsSync(p.swapped)) {
+    const marker = JSON.parse(await readFile(p.swapped, "utf8"));
+    requireFact(previous && marker.from === previous.build && marker.to === current.build &&
+      Number.isSafeInteger(marker.starts) && marker.starts >= 0 && marker.starts < Number(field(current.text, "StartLimitBurst")));
+    if (previous.hash !== hash) requireFact((await checked(p.knownGood, previous.hash, c.uid)).build === previous.build);
   }
-  requireFact(previous && hash === previous.hash && build === previous.build && !existsSync(p.swapped));
-  const marker = JSON.parse(await readFile(p.fellBack, "utf8"));
-  requireFact(marker.from === current.build && marker.to === previous.build &&
-    Number.isSafeInteger(marker.at) && marker.starts === starts);
-  return { ...previous, failed: current.build };
+  return { ...current, failed: failed ?? null };
 }

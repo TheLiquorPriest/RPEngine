@@ -165,7 +165,7 @@ if (!t) {
     const s = stat(file);
     check([s.dev, s.ino, s.ctimeNs].join("/") === (t.written ?? t.previous).stamp);
   }
-  write(journal, JSON.stringify({ ...t, phase: "restoring", failedStarts: starts }));
+  write(journal, JSON.stringify({ ...t, phase: "restoring", failedStarts: starts, damaged: damaged || t.damaged }));
   if (t.replace && stat(current) && !stat(next)) {
     check(stamp(current) === t.candidateStamp);
     renameSync(current, next);
@@ -197,7 +197,13 @@ write(back, t && !starts && !damaged ? t.fallback : JSON.stringify(evidence));
 write(marker, null);
 if (t) {
   if (read(join(app, "before-start.mjs")) !== t.pre) write(join(app, "before-start.mjs"), t.pre);
-  write(journal, null);
+  // Retain authoritative rollback facts until the returning runtime has
+  // proved its own invocation and restored any enrolled generation.
+  if (t.approval || stat(join(data, ".service", "return"))) {
+    const restored = stat(t.service.file);
+    write(journal, JSON.stringify({ ...t, phase: "returning", failedStarts: starts, damaged: damaged || t.damaged,
+      restored: { ...t.previous, stamp: [restored.dev, restored.ino, restored.ctimeNs].join("/") } }));
+  } else write(journal, null);
 }
 `;
 }

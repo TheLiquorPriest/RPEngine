@@ -687,7 +687,8 @@ test("verified source and runtime transitions preserve independent consent, two 
   await rm(p.swapped);
   await expect(approvedRuntime(first)).rejects.toThrow();
   await writeFile(p.fellBack, JSON.stringify({ from: "B", to: "A", starts: 3, at: Date.now() }));
-  expect(await approvedRuntime(first)).toMatchObject({ build: "A", text: first.text, failed: "B" });
+  // A plausible fallback notice alone cannot promote an unconfirmed copy.
+  await expect(approvedRuntime(first)).rejects.toThrow();
   await exclusive(data, "update", () => restoreRecoverySwap(data, original, first.text));
   expect((await approvedRuntime(first)).failed).toBeNull();
   await verifyPin(first);

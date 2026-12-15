@@ -4,6 +4,7 @@
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { appCopyPlaces, BEFORE_START, checkedTree, LEGACY_START } from "../app-copy";
+import { restoreRecoverySwap, type Approval } from "./enrollment";
 import type { RpeService, Systemctl } from "../up";
 import { mustRun } from "../up";
 import { fragment, generated, publish, requireFact, safePath, unchanged, verifyRuntime, type Fragment } from "./unit";
@@ -32,6 +33,9 @@ export interface Transition {
   candidate: Tree;
   replace: boolean;
   keep: number;
+  approval?: Approval;
+  failedStarts?: number;
+  damaged?: boolean;
   running: boolean;
   wait: number;
   invocation: string;
@@ -231,6 +235,7 @@ export async function restore(data: string, ctl: Systemctl, t: Transition) {
   if (t.written) await mustRun(ctl, ["daemon-reload"]);
   if (t.previous) await verifyRuntime(ctl, t.service, t.previous.text, data, t.bun);
   unchanged(file, t.restored ?? t.previous);
+  if (t.original && t.previous && t.approval) await restoreRecoverySwap(data, t.original.hash, t.previous.text, t.approval);
 }
 
 export function returning(data: string, t: Transition) {

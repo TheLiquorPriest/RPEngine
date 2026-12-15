@@ -3,6 +3,8 @@
 // starts, and is swapped in once no turn or job runs, the copy it replaces kept as known-good; a
 // swapped-in build that does not come up is put back by the unit's pre-start step.
 
+import { approvedRuntime, consentFile, initializeInstallation, repository, type Consent } from "../../src/app/recovery/enrollment";
+import { initializeJournal } from "../../src/app/recovery/enrollment-journal";
 import { monitorFile, monitorUnit } from "../../src/app/recovery/manager";
 import { exclusive, expectReturn, finishReturn, acquire } from "../../src/app/recovery/operation";
 import { journal, transition } from "../../src/app/recovery/unit-transition";
@@ -10,7 +12,7 @@ import { target, pulseFile } from "../../src/app/recovery/runtime";
 import { install, type Driver, reserveStarts, planSwap, type PlannedSwap } from "../../src/app/recovery/unit-install";
 import { loadConfig, dataPaths } from "../../src/app/config";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lineLog } from "../../src/app";
@@ -304,7 +306,7 @@ describe("RPE's own copy takes a new build", () => {
         const build = (await current()).includes("new2") ? "new2" : "old1";
         const pulse = { invocation: fields.InvocationID, pid: Number(fields.MainPID), boot: starts.length.toString().padStart(32, "d"),
           target: target(cfg), sequence: stale && build === "new2" ? 1 : ++sequence, build };
-        const returning = fields.InvocationID !== "a".repeat(32) && transition(data) !== null;
+        const returning = ["testing", "returning"].includes(transition(data)?.phase ?? "");
         return { ...pulse, pulse, ready: { ...pulse, work: returning ? "unknown" : "idle", updating: returning, returning }, state: "running", maintenance: "none" };
       },
     };
@@ -312,6 +314,83 @@ describe("RPE's own copy takes a new build", () => {
       appFile: source, service, existing: service, bun, now: 1, version: "new2", keep: 1, text };
     return { ...m, d, request, starts, holds, stall: () => { stale = true; } };
   }
+
+  async function enrolled(m: Awaited<ReturnType<typeof replacement>>) {
+    await chmod(data, 0o700);
+    const stat = await lstat(data, { bigint: true });
+    const publicKey = "a".repeat(64);
+    const c: Consent = {
+      uid: process.getuid!(), data, bun: m.bun, runtime: m.service, text: m.old, source: m.source,
+      statement: (await m.copy.installed())!, build: "old1", repository: await repository(m.source),
+      program: sha256(await current()), device: stat.dev + "/" + stat.ino, target: target(m.config),
+      binding: { base: "https://example.invalid", scope: "user", user: "one", publicKey, installation: "fixture" },
+      journal: initializeJournal(data, publicKey), monitor: m.service, monitorText: "fixture", executable: "fixture",
+      manager: "fixture", manifest: "fixture",
+    };
+    await initializeInstallation(c);
+    await writeFile(consentFile(data), JSON.stringify(c));
+    return c;
+  }
+
+  for (const change of ["same", "replace", "failed", "withdrawn"] as const) {
+    test("enrollment follows the actual installer and its verified return for " + change, async () => {
+      const m = await replacement();
+      const c = await enrolled(m);
+      const { request, d, text, old, p } = m;
+      if (change === "same") {
+        await build("old1");
+        request.version = "old1";
+      }
+      const sample = d.sample;
+      d.sample = async (...args) => {
+        if (transition(data)?.phase === "testing") {
+          if (change === "withdrawn") await rm(consentFile(data), { force: true });
+          expect((await approvedRuntime(c)).text).toBe(text);
+        }
+        return sample(...args);
+      };
+      const run = () => exclusive(data, "update", () => install(request, d));
+      if (change === "failed") {
+        m.stall();
+        await expect(run()).rejects.toThrow("verified return");
+        expect((await approvedRuntime(c)).text).toBe(old);
+        expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+      } else {
+        await run();
+        if (change === "withdrawn") expect(await Bun.file(consentFile(data)).exists()).toBeFalse();
+        else expect(await approvedRuntime(c)).toMatchObject({ build: request.version, text });
+      }
+      expect(transition(data)).toBeNull();
+    });
+  }
+
+  test("damaged startup keeps the prior approval pending until the actual return, even with a forged notice", async () => {
+    const m = await replacement();
+    const c = await enrolled(m);
+    const { copy, swap, hash, prestart, p, service, request, d, fields } = m;
+    const prior = await Bun.file(pulseFile(data)).json();
+    await exclusive(data, "update", async () => {
+      await expectReturn(data, prior, "new2", hash, c.statement);
+      await swap();
+    });
+    expect((await approvedRuntime(c)).build).toBe("new2");
+    await writeFile(join(p.current, "rpe.js"), "// broken");
+    await prestart();
+    expect(transition(data)?.phase).toBe("returning");
+    await writeFile(p.fellBack, JSON.stringify({ from: "other", to: "old1", starts: 5 }));
+    await expect(approvedRuntime(c)).rejects.toThrow();
+    const pulse = { boot: "0".padStart(32, "d"), invocation: "c".repeat(32), pid: process.pid, sequence: 2, target: c.target, build: "old1" };
+    fields.InvocationID = pulse.invocation;
+    await finishReturn(data, pulse, c.statement, handoff =>
+      copy.cameUp({ handoff, d, service, config: request.config, pulse, hash: c.statement, signal: new AbortController().signal }));
+    expect(await approvedRuntime(c)).toMatchObject({ build: "old1", text: c.text, failed: "new2" });
+    expect(transition(data)).toBeNull();
+    // A second attempt must be based on the restored identity.
+    const now = await Bun.file(consentFile(data)).json();
+    expect(now.journal).toEqual(c.journal);
+    await exclusive(data, "update", () => install(request, d));
+    expect(await approvedRuntime(c)).toMatchObject({ build: "new2", failed: null });
+  });
 
   test("a staged explicit Update refuses unsafe budgets or windows before giving up its process and checks the pulse again", async () => {
     const { hash, copy, p, ctl, service, text, bun, processOf, actions } = await managed();
