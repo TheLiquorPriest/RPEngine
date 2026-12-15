@@ -65,6 +65,7 @@ export function returned(previous: Pick<Receipt, "invocation" | "boot">, next: S
 export class LocalRecovery implements RecoveryService {
   private journal: Journal;
   private history: HealthHistory;
+  private inFlight: HealthHistory;
   private active?: Promise<void>;
   private sampling?: Promise<RecoveryObservation>;
   private stopped = false;
@@ -72,6 +73,7 @@ export class LocalRecovery implements RecoveryService {
   constructor(private manager: Manager, private burst: { startTries: number; startWindowMs: number }) {
     this.journal = new Journal(manager.data, manager.publicKey, manager.config.service.receipts);
     this.history = new HealthHistory(manager.config);
+    this.inFlight = new HealthHistory(manager.config);
   }
 
   async settled() {
@@ -110,10 +112,10 @@ export class LocalRecovery implements RecoveryService {
     // real lock indicates maintenance. A confirmation always takes that lock.
     const lock = holder ? await acquire(this.manager.data, "status").catch(() => undefined) : undefined;
     if (holder && !lock) {
-      const why = holder?.what;
+      const why = holder.what;
       sample.maintenance = why === "backup" || why === "migration" || why === "update" ? why : "unknown";
       // Do not disturb the ongoing confirmation or return's continuity.
-      return new HealthHistory(this.manager.config).observe(sample, true);
+      return (why === "recovery" ? this.inFlight : this.history).observe(sample, true);
     }
     try {
       return this.history.observe(sample, this.blocked() || !allowed);

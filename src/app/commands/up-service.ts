@@ -150,20 +150,25 @@ export async function installService(i: ServiceInstall): Promise<void> {
     requireFact(existing === null || existing.unit === service.unit);
     const id = newId();
     let held = false;
+    let until = 0;
     try {
       if (existing) {
         requireFact(host.uid !== null && !await changeableRefusal([existing.file, copiedFile(data), appCopyPlaces(data).beforeStart], host.uid, io.env));
         const old = await verifyRuntime(systemctl, service, await readFile(service.file, "utf8"), data, i.bun);
         if (old("ActiveState") === "active") {
           held = true;
-          const ready = await control(data, config.commandLine.waitMs, "hold", id, Date.now() + config.service.managerStopMs);
+          until = Date.now() + config.service.managerStopMs;
+          const ready = await control(data, config.commandLine.waitMs, "hold", id, until);
           requireFact(isRecord(ready) && ready.id === id && ready.work === "idle" && ready.updating === false &&
             ready.pid === Number(old("MainPID")) && ready.invocation === old("InvocationID"));
         } else requireFact(old("ActiveState") === "inactive" || old("ActiveState") === "failed");
       } else requireFact(!existsSync(service.file));
       await installTransaction(data, !isInstalledCopy(i.appFile, data), async () => {
         await installCopy(data, i.appFile, io.now());
-        await replaceUnit(systemctl, service, text, () => verifyRuntime(systemctl, service, text, data, i.bun), true);
+        await replaceUnit(systemctl, service, text, async () => {
+          await verifyRuntime(systemctl, service, text, data, i.bun);
+          requireFact(!held || Date.now() < until);
+        }, true, existing === null);
       });
     } finally {
       if (held) await control(data, config.commandLine.waitMs, "release", id).catch(() => {});

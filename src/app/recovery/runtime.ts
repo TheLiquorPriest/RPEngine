@@ -30,6 +30,7 @@ export type Health = Pulse & { work: "unknown" | "busy" | "idle"; updating: bool
 export class RuntimeControl {
   private readonly pulse: Pulse;
   private active = false;
+  private checking = false;
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor(private data: string, private config: AppConfig, version: string, private builds: Builds, private secrets: SecretsFile) {
@@ -78,8 +79,15 @@ export class RuntimeControl {
       const owner = await lockHolder(operationRoot(this.data));
       if (!owner || !["recovery", "update", "migration"].includes(owner.what)) return no();
     }
-    const work = await this.builds.recoveryWork(op === "hold" ? { id, until } : undefined);
-    return this.active ? Response.json({ ...this.pulse, work, updating: this.builds.maintenance, id }) : no();
+    // A blocked activity provider must not accumulate more unresolved calls.
+    if (this.checking) return Response.json({ ...this.pulse, work: "unknown", updating: this.builds.maintenance, id });
+    this.checking = true;
+    try {
+      const work = await this.builds.recoveryWork(op === "hold" ? { id, until } : undefined);
+      return this.active ? Response.json({ ...this.pulse, work, updating: this.builds.maintenance, id }) : no();
+    } finally {
+      this.checking = false;
+    }
   }
 }
 

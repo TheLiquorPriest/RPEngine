@@ -236,13 +236,15 @@ export async function managedSwitch<T>(line: Pick<SwapLine, "service" | "current
   const id = newId();
   const failed = new Error("Migration rolled back.");
   let held = false;
+  let until = 0;
   try {
     if (old !== null) {
       requireFact(line.existing && lstatSync(service.file).isFile());
       const loaded = await verifyRuntime(ctl, service, old, data, bun);
       if (loaded("ActiveState") === "active") {
         held = true;
-        const ready = await control(data, current.commandLine.waitMs, "hold", id, Date.now() + current.service.managerStopMs);
+        until = Date.now() + current.service.managerStopMs;
+        const ready = await control(data, current.commandLine.waitMs, "hold", id, until);
         requireFact(isRecord(ready) && ready.id === id && ready.work === "idle" && ready.updating === false &&
           ready.pid === Number(loaded("MainPID")) && ready.invocation === loaded("InvocationID"));
       } else requireFact(loaded("ActiveState") === "inactive" || loaded("ActiveState") === "failed");
@@ -265,6 +267,10 @@ export async function managedSwitch<T>(line: Pick<SwapLine, "service" | "current
       try {
         const ran = await run(async args => {
           if (args[1] === service.unit) {
+            if (args[0] === "stop" && held) {
+              requireFact(Date.now() < until);
+              held = false;
+            }
             if (args[0] === "restart") await verifyRuntime(ctl, service, unitText, data, bun);
             if (args[0] === "start" && old !== null) await rollback();
           }

@@ -35,7 +35,7 @@ export class HealthHistory {
     const { invocation, state, pulse, ready } = sample;
     const fresh = matches(sample, pulse);
     const boot = fresh ? pulse.boot : null;
-    const key = JSON.stringify([invocation, state, boot, sample.pid, sample.build]);
+    const key = JSON.stringify([invocation, state, boot, sample.pid, sample.build, sample.target]);
     const reachable = fresh && matches(sample, ready) && ready.boot === boot;
     let maintenance = sample.maintenance;
     if (reachable && ready.updating) maintenance = "update";

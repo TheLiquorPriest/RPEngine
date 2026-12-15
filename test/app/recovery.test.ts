@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, readFile, symlink, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { runCli } from "../../src/app/cli";
 import { sha256 } from "../../src/app/build-statement";
 import { SIGN_IN_PART } from "../../src/app/command-routes";
 import { revoke } from "../../src/app/commands/recovery";
@@ -27,12 +28,22 @@ beforeEach(async () => {
 });
 afterEach(async () => { await bed.remove(); });
 
+test("no implicit consent, no enrollment or monitor without the transport", async () => {
+  const io = cliIo();
+  const run = (...args: string[]) => runCli([...args, "--data", bed.paths.root], io, { version: "fixture" });
+  expect(await run("allow", "recovery")).toBe(2);
+  expect(await run("allow", "recovery", "--user", "one", "--name", "example")).toBe(1);
+  expect(await run("serve", "--monitor")).toBe(1);
+  expect(await new SecretsFile(bed.paths.secrets).read(RECOVERY_KEY)).toBeNull();
+});
+
 test("exact active account only, including a second login, UTC text in INTEGER affinity", async () => {
   const file = join(bed.root, "host.db");
   const db = new Database(file);
   const now = Date.now();
   const lookup = (name = "one") => sessionState(file, "one", name, now, bed.config().service.sessionRows);
   try {
+    expect(lookup).toThrow();
     db.run("CREATE TABLE session(userId TEXT, expiresAt INTEGER)");
     db.run("CREATE INDEX account ON session(userId)");
     const expires = new Date(now + 30000).toISOString();
@@ -248,7 +259,12 @@ test("confirmation is exclusive, lost reply rejoins after monitor restart, coold
   expect(await service.perform(request)).toBe("refused");
   state.session = true;
   expect(await service.perform({ ...request, expires: 0 })).toBe("refused");
-  await exclusive(manager.data, "backup", async () => expect(await service.perform(request)).toBe("refused"));
+  await exclusive(manager.data, "backup", async () => {
+    expect((await service.observe()).maintenance).toBe("backup");
+    expect(await service.perform(request)).toBe("refused");
+  });
+  expect(await service.perform(request)).toBe("refused");
+  request.observed = await service.observe();
   const duplicate = await Promise.all([service.perform(request), service.perform(request)]);
   expect(duplicate).toContain("pending");
   await service.settled();
