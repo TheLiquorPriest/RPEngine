@@ -4,7 +4,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
-import { rigModels, scriptedModel } from "rp-harness/testing/rig";
+import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/rig";
 import { compose } from "../../src/app/compose";
 import type { LaneAuthority, Original, ProducerCall, RunnerRequest } from "../../src/turn/authority";
 import { retentionAuthority, type OriginalTalk, type ReadBinding, type ReadTemplate } from "../../src/turn/authority/enrollment";
@@ -28,7 +28,7 @@ const tool: HostTool = { name: "correction_preview", family: "revisions", tier: 
   parameters: { type: "object", properties: { ref: { type: "string" }, rev: { type: "string" } }, required: ["ref", "rev"] },
   description: "", async run() { throw Error("unexpected"); } };
 
-async function fixture(preview = false) {
+async function fixture(preview = false, held?: Gate) {
   const bed = await makeBed();
   beds.push(bed);
   const config = { lumiverse: { url: null, user: OWNER } };
@@ -81,7 +81,7 @@ async function fixture(preview = false) {
     change: (_original: OriginalTalk) => {}, afterBind: async () => {} };
   let scope: TrustedRunScope, saved: OriginalTalk | undefined, issuer: RetentionAuthority;
   const first: { call: string; args: JsonObject } = preview ? { call: tool.name, args: { ref: "log", rev: "1" } } : { call: "todo", args: { items: [] } };
-  const model = scriptedModel([{ pieces: [first] }, { pieces: [{ text: "B" }] }],
+  const model = scriptedModel([{ pieces: [first] }, { pieces: [...(held ? [{ hold: held }] : []), { text: "B" }] }],
     { contextWindow: 128_000, maxTokens: 4000 });
   let turns: Turns | undefined;
   const connect: RetentionConnect = async app => {
@@ -170,7 +170,7 @@ async function fixture(preview = false) {
   scope = await lane.read(auth, { kind: "talk", operation: "talk-page", id: session, session, chat, depth: "summary" },
     signal, async scope => structuredClone(scope));
   const send = (message = "bay") => lane.post(auth, session, message, {
-    progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+    progress() {}, content() {}, finish() {}, error(e) { if (!held || e.code !== "closed") throw Error(JSON.stringify(e)); },
   }, signal, () => { placed = true; });
   const resume = () => issuer.enroll!(structuredClone(saved!.request), signal);
   async function reopen() {
@@ -222,6 +222,33 @@ test("the installed writer holds the original Assistant grant across the real st
   expect(await resume()).toBeUndefined();
   hold?.release();
   expect(port.capture()).toBeUndefined();
+});
+
+test.each(["current", "revoked", "forced"])("normal shutdown rechecks the enrolled read before parking (%s)", async mode => {
+  const held = gate();
+  const { app, state, model, send, resume, bindings, received } = await fixture(true, held);
+  const post = send();
+  try {
+    await Promise.race([model.received(2), post.then(() => { throw Error("ended"); })]);
+    expect(received).toHaveLength(1);
+    expect(bindings).toHaveLength(1);
+    app.builds.stopping.addEventListener("abort", () => {
+      if (mode === "revoked") state.policy = false;
+      if (mode === "forced") app.builds.close();
+    }, { once: true });
+    const closing = app.close();
+    const [result, end, late] = await Promise.allSettled([post, closing, resume()]);
+    expect(end.status).toBe("fulfilled");
+    expect(late).toEqual({ status: "fulfilled", value: undefined });
+    if (mode !== "current") expect(result).toMatchObject({ status: "rejected", reason: { message: "forbidden" } });
+    else if (result.status === "rejected") throw result.reason;
+    expect(state.releases).toBe(1);
+    expect(bindings).toHaveLength(1);
+    expect(model.requests).toHaveLength(2);
+  } finally {
+    held.open();
+    await Promise.allSettled([post, app.close()]);
+  }
 });
 
 test("the enrolled Assistant recovers a lost Close only with the retained writer and a new authenticated read", async () => {

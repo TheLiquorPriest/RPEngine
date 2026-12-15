@@ -66,7 +66,7 @@ function withdraw(held: Set<() => void>) {
 export async function physicalOwner(app: App, account: AccountReader, inventory: HeldInventory,
   signal: AbortSignal): Promise<RetentionOwner> {
   const { auth, builds, db, writes, config, paths } = app;
-  const stopped = AbortSignal.any([builds.stopping, signal]);
+  const stopped = AbortSignal.any([builds.withdrawing, signal]);
   let active = new Set<() => void>(), previous = new Set<() => void>();
   let closed = false, opened = false, lost = false;
   async function close() {
@@ -120,7 +120,7 @@ export async function physicalOwner(app: App, account: AccountReader, inventory:
       },
       refresh() {
         const next = cut();
-        requireEvidence(opened && builds.barred && next && pinned && next.stamp !== pinned.stamp &&
+        requireEvidence(!builds.stopping.aborted && opened && builds.barred && next && pinned && next.stamp !== pinned.stamp &&
           next.stores >= pinned.stores && !db.inTransaction && !writes.waiting, "unresolved");
         pinned = next;
         revision = randomUUID();
@@ -134,7 +134,7 @@ export async function physicalOwner(app: App, account: AccountReader, inventory:
       async resolve(location, stop, file) {
         const cancel = AbortSignal.any([stopped, stop]);
         const barred = () => !opened || builds.barred;
-        requireEvidence(barred() && current() && !cancel.aborted, "unavailable");
+        requireEvidence(!builds.stopping.aborted && barred() && current() && !cancel.aborted, "unavailable");
         const enrollment = inventory.enrolled({ ...file });
         requireEvidence(enrollment && Object.hasOwn(enrollment, "chat") && same(enrollment.scope, scope) &&
           enrollment.file.dev === file.dev && enrollment.file.ino === file.ino, "unavailable");
@@ -190,7 +190,7 @@ export async function physicalOwner(app: App, account: AccountReader, inventory:
               file: { ...file }, barred: barred() };
           },
           original(op, index) {
-            if (!named(op) || !Number.isSafeInteger(index) || index < 0 || !held() || !barred()) return;
+            if (builds.stopping.aborted || !named(op) || !Number.isSafeInteger(index) || index < 0 || !held() || !barred()) return;
             const original = inventory.original(store, op, index);
             if (original && original.user === user && original.host === scope.host && original.principal === scope.principal &&
                 Object.hasOwn(original, "chat") && original.chat === chat && generations.has(original.generation) &&
