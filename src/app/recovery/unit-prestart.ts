@@ -117,6 +117,25 @@ if (t) {
     process.exit(0);
   }
 }
+// Autonomous retries, including the counter increment, serialize with the
+// installer. During a CLI start the caller owns the lock and only delegates
+// validation and a single attempt. Restoring a tree always requires ownership.
+const lock = join(data, ".service", "lock.db");
+let db;
+function reserve() {
+  if (db) return;
+  if (!stat(lock)) {
+    check(!stat(join(data, ".service", "return")));
+    return;
+  }
+  safe(lock);
+  db = new Database(lock, { readwrite: true });
+  db.run("PRAGMA busy_timeout = 0");
+  db.run("BEGIN EXCLUSIVE");
+  process.on("exit", () => db.close());
+  check(JSON.stringify(t) === read(journal) && JSON.stringify(m) === JSON.stringify(JSON.parse(read(marker))));
+}
+if (t?.kind === "update") reserve();
 const starts = m?.starts ?? t?.failedStarts ?? 0;
 check(Number.isSafeInteger(starts) && starts >= 0);
 let damaged = false;
@@ -143,14 +162,7 @@ if (!t) {
   renameSync(good, current);
 } else {
   check(t.original && t.previous && t.bun === process.execPath && uid > 0);
-  const lock = join(data, ".service", "lock.db");
-  if (stat(lock)) {
-    safe(lock);
-    const db = new Database(lock, { readwrite: true });
-    db.run("BEGIN EXCLUSIVE");
-    process.on("exit", () => db.close());
-    check(JSON.stringify(t) === read(journal) && JSON.stringify(m) === JSON.stringify(JSON.parse(read(marker))));
-  }
+  reserve();
   check(["prepared", "testing", "restoring"].includes(t.phase));
   const { file, ctl, show } = manager(t);
   const loaded = show();

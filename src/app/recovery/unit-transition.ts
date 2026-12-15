@@ -7,7 +7,7 @@ import { appCopyPlaces, BEFORE_START, checkedTree, LEGACY_START } from "../app-c
 import { dataPaths, loadConfig } from "../config";
 import { writeGlobalSetting } from "../commands/global-setting";
 import { memoryRefusal } from "../service-memory";
-import { restoreRecoverySwap, type Approval } from "./enrollment";
+import { recoverySnapshot, restoreRecoverySwap, type Approval } from "./enrollment";
 import type { RpeService, Systemctl } from "../up";
 import { mustRun } from "../up";
 import { fragment, generated, publish, requireFact, safePath, unchanged, verifyRuntime, type Fragment } from "./unit";
@@ -44,6 +44,7 @@ export interface Transition {
   wait: number;
   invocation: string;
   boot?: string;
+  pid?: number;
   copies: { index: number; stamp: string }[];
 }
 
@@ -262,7 +263,7 @@ export async function restore(data: string, ctl: Systemctl, t: Transition) {
 export async function verifyRestored(data: string, t: Transition) {
   const p = appCopyPlaces(data);
   requireFact(t.phase === "returning" && t.original && t.previous && stamp(p.current) === t.originalStamp &&
-    !fragment(p.swapped) && fragment(p.source)?.text === t.source && fragment(p.beforeStart)?.text === t.pre);
+    !fragment(p.swapped) && (fragment(p.source)?.text ?? null) === t.source && fragment(p.beforeStart)?.text === t.pre);
   unchanged(t.service.file, t.restored ?? t.previous);
   await checkedTree(p.current, t.original.hash);
   await settleMemory(data, t, false);
@@ -292,6 +293,11 @@ export async function commitReturn(data: string, t: Transition) {
   }
   unchanged(t.service.file, t.written ?? t.previous);
   requireFact(fragment(p.source)?.text === t.nextSource && fragment(p.beforeStart)?.text === BEFORE_START);
+  if (t.approval) {
+    requireFact(t.target);
+    const state = await recoverySnapshot(data, t.service, t.text, t.candidate, t.target);
+    requireFact(!state || state.generation === t.approval.generation);
+  }
   await settleMemory(data, t, true);
   t.phase = "confirmed";
   save(data, t);

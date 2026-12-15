@@ -78,7 +78,7 @@ function ready(sample: Sample, config: AppConfig, build: string, startup = false
     sample.build === build && matches(sample, sample.ready) && !sample.issue &&
     (startup && sample.ready.returning === true && sample.ready.updating && sample.ready.work === "unknown" ||
       (!startup || sample.ready.returning === undefined) && !sample.ready.returning && !sample.ready.updating && ["idle", "busy"].includes(sample.ready.work)) &&
-    matches(sample, sample.pulse) && sample.ready.boot === sample.pulse.boot;
+    matches(sample, sample.pulse) && sample.ready.boot === sample.pulse.boot && sample.ready.sequence <= sample.pulse.sequence;
 }
 
 type Boot = Pick<Transition, "kind" | "service" | "bun" | "candidate" | "original" | "text" | "previous" | "invocation" | "boot">;
@@ -496,7 +496,7 @@ export async function managedSwap(ctl: Systemctl, service: RpeService, text: str
   const t = await prepare(data, {
     approval: await recoverySnapshot(data, service, previous.text, original, pulse.target),
     kind: "update", service, bun, text, previous, original, candidate, replace: true, keep: facts?.keep ?? 1,
-    running: true, invocation: proc.invocation, boot: pulse.boot, limits: limits(old), wait: config.commandLine.waitMs,
+    running: true, invocation: proc.invocation, pid: proc.pid, boot: pulse.boot, limits: limits(old), wait: config.commandLine.waitMs,
     nextSource: fragment(p.source)!.text,
   });
   try {
@@ -547,37 +547,25 @@ export async function confirmManagedReturn(data: string, arrival?: Arrival) {
   const { d, service, config, pulse, hash, handoff, signal } = arrival;
   requireFact(pending.service.file === service.file && pending.service.unit === service.unit &&
     pending.bun === process.execPath && pulse.pid === process.pid && pulse.target === target(config));
-  if (pending.kind !== "update" || !handoff && (await activeOwner(data))?.what === "repair") {
-    const tree = pending.phase === "returning" ? pending.original : pending.candidate;
-    requireFact(tree?.hash === hash && tree.build === pulse.build);
-    const end = performance.now() + config.commandLine.startMs;
-    while (transition(data)) {
-      signal.throwIfAborted();
-      requireFact(performance.now() < end);
-      await Bun.sleep(Math.min(config.commandLine.askEveryMs, end - performance.now()));
-    }
-    await checkedTree(appCopyPlaces(data).current, hash);
-    return;
-  }
   const settle = async () => {
     const t = transition(data);
-    requireFact(t && JSON.stringify(t) === JSON.stringify(pending) && t.original && t.previous);
+    requireFact(t && JSON.stringify(t) === JSON.stringify(pending));
     if (handoff) {
       await handoff.check();
-      requireFact(handoff.prior.boot === t.boot && handoff.prior.invocation === t.invocation &&
+      requireFact(t.kind === "update" && t.original && t.previous && handoff.prior.pid === t.pid && handoff.prior.boot === t.boot && handoff.prior.invocation === t.invocation &&
         handoff.prior.build === t.original.build && handoff.previous === t.original.hash &&
         handoff.build === t.candidate.build && handoff.hash === t.candidate.hash);
     }
     const rollback = t.phase === "returning";
     const tree = rollback ? t.original : t.candidate;
-    requireFact(tree.hash === hash && tree.build === pulse.build && (rollback || t.phase === "testing" || t.phase === "confirmed"));
+    requireFact(tree && tree.hash === hash && tree.build === pulse.build && (rollback || t.phase === "testing" || t.phase === "confirmed"));
     if (!rollback) {
       if (t.phase === "testing") {
         const marker = JSON.parse(fragment(appCopyPlaces(data).swapped)?.text ?? "null");
-        requireFact(marker?.from === t.original.build && marker.to === t.candidate.build && Number.isSafeInteger(marker.starts) &&
+        requireFact(marker?.from === (t.original?.build ?? "") && marker.to === t.candidate.build && Number.isSafeInteger(marker.starts) &&
           marker.starts > 0 && marker.starts < Number(t.candidateLimits?.StartLimitBurst));
       }
-      const settings = await managedSettings(service, t.text, data, t.bun);
+      const settings = await managedSettings(service, t.text, data, t.bun, t.memory);
       requireFact(settings.update.keepCopies === t.keep && target(settings.config) === t.target && t.target === pulse.target);
     }
     await healthy(d, data, t, config, rollback, false, arrival);
@@ -586,9 +574,27 @@ export async function confirmManagedReturn(data: string, arrival?: Arrival) {
     if (rollback) {
       await verifyRestored(data, t);
       finish(data);
-    }
-    else await commitReturn(data, t);
+    } else await commitReturn(data, t);
   };
+  if (!handoff && (pending.kind !== "update" || (await activeOwner(data))?.what === "repair")) {
+    const tree = pending.phase === "returning" ? pending.original : pending.candidate;
+    requireFact(tree?.hash === hash && tree.build === pulse.build);
+    const end = performance.now() + config.commandLine.startMs;
+    while (transition(data)) {
+      signal.throwIfAborted();
+      requireFact(performance.now() < end);
+      if (!await activeOwner(data)) {
+        if (!transition(data)) break;
+        // A dead installer cannot finish a migration on its own. For a
+        // plain install take the real lock, then verify the journal again.
+        requireFact(pending.kind !== "migration" || pending.phase === "confirmed");
+        return exclusive(data, "return", settle);
+      }
+      await Bun.sleep(Math.min(config.commandLine.askEveryMs, end - performance.now()));
+    }
+    await checkedTree(appCopyPlaces(data).current, hash);
+    return;
+  }
   if (handoff) await settle();
   else await exclusive(data, "return", settle);
 }

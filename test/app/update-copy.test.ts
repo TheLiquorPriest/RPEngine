@@ -135,10 +135,16 @@ describe("RPE's own copy takes a new build", () => {
       '  return { exitCode: 0, stdout: Object.entries(values).map(([k,v]) => k+"="+v).join("\\n") };',
       '};',
     ].join("\n"));
-    const prestart = async () => {
+    const prestart = async (contended = false) => {
       const run = Bun.spawn([bun, "--preload", preload, p.beforeStart, data, "5"], { stdout: "ignore", stderr: "pipe" });
-      expect(await new Response(run.stderr).text()).toBe("");
-      expect(await run.exited).toBe(0);
+      const error = await new Response(run.stderr).text();
+      if (contended) {
+        expect(error).toContain("database is locked");
+        expect(await run.exited).not.toBe(0);
+      } else {
+        expect(error).toBe("");
+        expect(await run.exited).toBe(0);
+      }
     };
     return { p, old, text, hash, copy, service, bun, config, fields, overrides, ctl, actions, swap, prestart, source, processOf };
   }
@@ -196,6 +202,17 @@ describe("RPE's own copy takes a new build", () => {
     expect(await current()).toContain("old1");
     expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
     expect(actions).toEqual([]);
+  });
+
+  test("the autonomous pre-start cannot spend a start while another owner still holds the transaction", async () => {
+    const { p, swap, prestart } = await managed();
+    await exclusive(data, "update", async () => {
+      await swap();
+      await prestart(true);
+      expect(await Bun.file(p.swapped).json()).toMatchObject({ starts: 0 });
+    });
+    await prestart();
+    expect(await Bun.file(p.swapped).json()).toMatchObject({ starts: 1 });
   });
 
   test("the actual pre-start restores both generations, prior limits and timeout after the last failed boot", async () => {
@@ -413,6 +430,38 @@ describe("RPE's own copy takes a new build", () => {
     await remove(data);
     expect(await Bun.file(service.file).exists()).toBeFalse();
     expect(actions).toEqual(["daemon-reload"]);
+  });
+
+  test("an orphaned installer leaves its candidate gated until serve proves it under the abandoned lock", async () => {
+    const m = await replacement();
+    const c = await enrolled(m);
+    const { d, fields, copy, hash, request, service } = m;
+    const ctl = d.ctl;
+    let lost = false;
+    d.ctl = async args => {
+      if (lost) throw new Error("unavailable");
+      const answer = await ctl(args);
+      if (args[0] === "start") {
+        lost = true;
+        throw new Error("lost reply");
+      }
+      return answer;
+    };
+    await expect(exclusive(data, "update", () => install(request, d))).rejects.toThrow("rollback is incomplete");
+    expect(transition(data)?.phase).toBe("testing");
+    await expect(acquire(data, "recovery")).rejects.toThrow();
+    d.ctl = ctl;
+    fields.MainPID = String(process.pid);
+    const pulse = { invocation: fields.InvocationID, pid: process.pid, boot: "1".padStart(32, "d"), sequence: 2,
+      target: c.target, build: "new2" };
+    const arrive = (boot: string) => copy.cameUp({ d, service, config: request.config, hash,
+      pulse: { ...pulse, boot }, signal: new AbortController().signal });
+    await expect(arrive("f".repeat(32))).rejects.toThrow("verified return");
+    expect(transition(data)?.phase).toBe("testing");
+    await arrive(pulse.boot);
+    expect((await approvedRuntime(c)).hash).toBe(hash);
+    expect(transition(data)).toBeNull();
+    expect(m.starts).toHaveLength(1);
   });
 
   test("a torn return reservation requires a stopped verified unit and an explicit installer", async () => {

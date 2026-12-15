@@ -1,6 +1,6 @@
 // §4.6, 5.resiliency. One short-lived manager lock, separate from the lifetime writer lock.
 import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { readText, writeWhole } from "../disk";
 import { isRecord } from "../../shared/json";
@@ -36,6 +36,11 @@ export function sameOwner(owner: LockHolder, current: LockHolder | null): boolea
 
 export const returning = (data: string) => join(operationRoot(data), "return");
 
+function syncRoot(data: string) {
+  const fd = openSync(operationRoot(data), "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
 export function pendingOperation(data: string) {
   return existsSync(returning(data)) || existsSync(join(data, "app", "transition.json"));
 }
@@ -43,10 +48,12 @@ export function pendingOperation(data: string) {
 /** SQLite releases the old process's lock at exit. Preserve its reservation
  * across the gap before the manager starts the replacement. */
 export async function acquire(data: string, why: string): Promise<FolderLock> {
+  const blocked = () => !["deny", "remove", "repair"].includes(why) &&
+    (why === "return" ? existsSync(returning(data)) : pendingOperation(data));
+  if (blocked()) throw new Error("RPE is still returning from maintenance.");
   const lock = await takeFolderLock(operationRoot(data), why, { waitMs: 0 });
   try {
-    if (!["deny", "remove", "repair"].includes(why) &&
-        (await readText(returning(data)) !== null || why !== "return" && pendingOperation(data))) throw new Error("RPE is still returning from maintenance.");
+    if (blocked()) throw new Error("RPE is still returning from maintenance.");
     return lock;
   } catch (error) {
     lock.release();
@@ -57,7 +64,9 @@ export async function acquire(data: string, why: string): Promise<FolderLock> {
 /** Only the writer holding the update lock calls this before handoff. */
 export async function expectReturn(data: string, prior: Pulse, build: string, hash: string | null, previous: string | null) {
   if (!prior.invocation || !prior.boot || !build || !prior.sequence) throw new Error("Missing runtime identity.");
+  if (await readText(returning(data)) !== null) throw new Error("The service is already returning.");
   await writeWhole(returning(data), JSON.stringify({ prior, build, hash, previous }));
+  syncRoot(data);
 }
 
 /** A failed swap may leave the previous verified copy in place. This clears
@@ -80,6 +89,7 @@ export async function finishReturn(data: string, current: Pulse, installed: stri
     const marker: unknown = JSON.parse(pending);
     if (await readText(path) !== pending || !isRecord(marker) || !isRecord(marker.prior) ||
         !current.invocation || !current.boot || !Number.isSafeInteger(current.sequence) || current.sequence < 2 ||
+        !Number.isSafeInteger(marker.prior.pid) || Number(marker.prior.pid) < 1 || !Number.isSafeInteger(current.pid) || current.pid < 1 ||
         !Number.isSafeInteger(marker.prior.sequence) || Number(marker.prior.sequence) < 1 ||
         typeof marker.build !== "string" || !marker.build || typeof marker.prior.build !== "string" ||
         (marker.hash !== null && typeof marker.hash !== "string") || (marker.previous !== null && typeof marker.previous !== "string") ||
@@ -100,6 +110,7 @@ export async function finishReturn(data: string, current: Pulse, installed: stri
     const inbox = join(operationRoot(data), "arrival");
     if (typeof marker.hash === "string" && await readText(inbox) === marker.hash) await rm(inbox);
     await rm(path);
+    syncRoot(data);
   } finally {
     held = false;
     lock.release();
