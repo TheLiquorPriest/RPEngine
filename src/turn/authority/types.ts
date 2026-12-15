@@ -2,7 +2,7 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
-  ContractRegistration, ReplyRequest, ReplyPermit, WindowDirectoryEntry, AuthorityUse, ContractPermission,
+  TurnRequest, ProducerTurn, ProducerLeadSession, ContractRegistration, ReplyRequest, ReplyPermit, WindowDirectoryEntry, AuthorityUse, ContractPermission,
   AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
@@ -27,6 +27,7 @@ export type Recovery = { store: string; op: string; index: number };
 export type Lookup =
   | { kind: "page"; user: string; target: ReadTarget | Press; op?: string; witness?: string }
   | { kind: "post"; user: string; session: string; run: string; message: string }
+  | { kind: "turn"; user: string; scope: TurnRequest["scope"] }
   | { kind: "producer"; user: string; producer: Producer }
   | { kind: "recover"; user: string; key: Recovery };
 
@@ -63,7 +64,13 @@ export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: Read
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
 // The application retains the original assignment and its policy. Neither
 // the requested window nor a Harness-supplied invocation establishes access.
+export interface LeadTicket {
+  current(): boolean;
+  enroll(session: ProducerLeadSession, signal: AbortSignal): Promise<Producer | undefined>;
+  release(): void;
+}
 export interface LeadIssuer {
+  fresh?: true;
   registration(): ContractRegistration;
   original(scope: RunScope): Producer | undefined;
 }
@@ -74,11 +81,21 @@ export interface LeadAccess {
   member: LiveSelection;
   role?: { name: string; proof: Ref };
   draft: WindowDirectoryEntry;
+  // One final, independently approved automatic reply. The writer retains
+  // the cut, exact content hash and corresponding release unit separately.
+  output?: {
+    form: "message" | "tags"; op: string; sources: Ref[];
+    binding: { op: string; workflow: Ref; comparison: Ref; empty: Ref };
+  };
   make: { request: ReplyRequest; permit: ReplyPermit };
   reads: Extract<AuthorityUse, { kind: "summary" | "detail" }>[];
   permissions: { call: ProducerCall; phases: ContractPermission[] }[];
 }
 export interface Destinations extends Pick<EvidenceHost, "provenance"> {
+  // Independently inspected public head of the original enrolled draft.
+  draftRevision?(db: Database): string | undefined;
+  releaseUnit?(db: Database, request: ReplyRequest, bindingRev: string): Unit | undefined;
+  admitLead?(input: ProducerTurn, signal: AbortSignal): Promise<LeadTicket | undefined>;
   liveActor?: ActorProof;
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
@@ -122,7 +139,7 @@ export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "exte
   release(): void;
 }
 
-type Background = Extract<Lookup, { kind: "producer" | "recover" }>;
+type Background = Extract<Lookup, { kind: "producer" | "recover" }> | (Extract<Lookup, { kind: "turn" }> & { address: Catalog; writer: string });
 export type CloseSelection = { session: string; chat: string | null; generation: string; rev: string; epoch: string; attempt?: string };
 export type Original = {
   target: Press; control: Control; variant: OwnerCommand; live?: LiveRecord;
@@ -167,7 +184,7 @@ export interface LiveInputs {
 export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
 
 export interface AuthorityMount {
-  turns?: LeadIssuer;
+  leadIssuer?: LeadIssuer;
   limits(): AuthorityLimits;
   registry(): Admission["registry"];
   // The authenticated inventory issuer owns the principal and grant even
@@ -189,7 +206,7 @@ export interface AuthorityMount {
   close(): Promise<void>;
 }
 
-export interface AuthoritySource extends Pick<AuthorityMount, "turns" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
+export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
   readonly cursorKey: Uint8Array;
   steering?: SteerSource;
   closeIntent?: CloseIntent;

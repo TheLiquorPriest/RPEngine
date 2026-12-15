@@ -1,7 +1,7 @@
 // §5.revisions, §5.recovery. The write queue may drain on another request's
 // stack. Each instance closes over one hold and rechecks it inside the write.
 import type {
-  AuthorityLease, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, TrustedScope, WorkRef,
+  AuthorityLease, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyRequest, TrustedScope, WorkRef,
 } from "rp-harness/contract";
 import type { App } from "../../app";
 import { EffectService, type EffectPolicy } from "../effects";
@@ -10,7 +10,7 @@ import { EvidenceService } from "../evidence";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import { type press, sameScope } from "./owner";
 import { beatProof } from "./proof";
-import type { Admission, ApprovalPlan, CancelAdapter, Catalog, Held, ProducerPort, TraceTarget } from "./types";
+import type { Admission, ApprovalPlan, CancelAdapter, Catalog, Held, ProducerPort, TraceTarget, Unit } from "./types";
 
 function selection(a: Admission) {
   if (!a.beats) return [];
@@ -123,6 +123,21 @@ export class Operation {
   // The public port re-enters the writer after awaiting its seat. Recheck
   // every approval made during this lease, including concurrent dispatches.
   readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean }>();
+  // Tied to this enrollment only. A command or second producer cannot
+  // borrow an automatic placement in place of a dispatched tool.
+  leadBinding?: string;
+  draft?: Ref;
+  placement?: { request: ReplyRequest; unit: Unit; bindingRev: string };
+  #verified = false;
+
+  verifiedDraft() {
+    const draft = this.draft;
+    if (draft && this.held.draftRevision?.(this.evidence.db) === draft.rev) {
+      this.#verified = true;
+      return draft;
+    }
+    if (this.#verified) this.#live = false;
+  }
   #step = 0;
   #live = true;
   #admitted = false;
@@ -210,6 +225,12 @@ export class Operation {
     // compare() calls the same synchronous authority check before walking refs.
     if (use.kind === "recover") return this.valid();
     const refs = [scope.grant, ...basis.sources];
+    if (this.draft) {
+      try {
+        const head = this.verifiedDraft();
+        if (head) refs.push(head);
+      } catch { return this.#live = false; }
+    }
     if ("root" in origin) refs.push(origin.root);
     const record = this.facts.enrollment?.record;
     if (record) {

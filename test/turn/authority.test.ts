@@ -2,7 +2,7 @@
 // lane without listening. The inventory holds the test writers through startup and drain.
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type {
-  ContractRegistration, ProducerRecord, TurnRequest, WindowTarget, ApprovalTarget, AuthorityLease, Control, JobView, LiveSelection, OwnerCommand, Ref, StockTraceRecord, TrustedRunScope, WorkEvent,
+  ProducerLeadSession, ReplySink, ContractRegistration, ProducerRecord, TurnRequest, WindowTarget, ApprovalTarget, AuthorityLease, Control, JobView, LiveSelection, OwnerCommand, Ref, StockTraceRecord, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { dirname, join } from "node:path";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
@@ -79,7 +79,7 @@ async function mounted(
   } = {},
   tool = false,
   held?: Gate,
-  job?: { answers: Answer[]; ids: () => string; stop?: (generation: string) => Promise<boolean> },
+  job?: { answers: Answer[]; ids?: () => string; stop?: (generation: string) => Promise<boolean> },
 ) {
   const model = scriptedModel(job?.answers ?? (tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
@@ -91,6 +91,9 @@ async function mounted(
     closed: 0, generation: options.generation ?? account.generation, grant: account.grant, writer: "first" };
   const roots = new Map([["thread", "ship"], ["second", "ship"], ["fleet", "ship"],
     ["alone", undefined], ["catalog", undefined], ["journey", "ship"], ["solo", undefined]]);
+  for (const file of options.retained?.values() ?? []) {
+    if (file.origin.kind === "session") roots.set(file.session, file.chat);
+  }
   // A fresh disposable writer places one talk per empty seat. The storage
   // callback opens that claim. The independently approved tool allows
   // a single follow-up generation on that conversation. Reopens own none.
@@ -330,13 +333,15 @@ function talkPress(scope: TrustedRunScope, member: LiveSelection, op: string, at
   };
 }
 
-function fileEnrollment(session: string, file: FileEnrollment["file"], placement: FileEnrollment["placement"]): FileEnrollment {
-  const chat = session === "thread" || session === "fleet" ? "ship" : undefined;
-  const aliases = session === "fleet" ? ["second", "thread"] : chat ? ["second"] : [];
+function fileEnrollment(session: string, file: FileEnrollment["file"], placement: FileEnrollment["placement"],
+  scene?: { scene: string; openedBy: string }): FileEnrollment {
+  const chat = scene || session === "thread" || session === "fleet" ? "ship" : undefined;
+  const aliases = scene || session === "fleet" ? ["second", "thread"] : chat ? ["second"] : [];
   return {
     scope: structuredClone(account), session, file, chat, placement, store: chat ? "dock" : "store-" + session,
     earlier: false, attempt: "one", history: [], members: aliases.length + 1,
-    origin: session === "catalog" || session === "fleet" ? { kind: "catalog" } : { kind: "talk", opened: 30 },
+    origin: scene ? { kind: "session", scene: scene.scene, openedBy: scene.openedBy } :
+      session === "catalog" || session === "fleet" ? { kind: "catalog" } : { kind: "talk", opened: 30 },
     async aliases(after, rows) {
       const remaining = aliases.filter(id => !after || id > after);
       return { items: remaining.slice(0, rows).map(session => ({ session, origin: { kind: "talk", opened: 30 } })),
@@ -361,9 +366,314 @@ const registration = {
   },
 } satisfies ContractRegistration;
 
+function running(root: TurnRequest["scope"], run: string, adapterGeneration: string, lead: string,
+  stop = new AbortController(), over = Promise.withResolvers<void>()): import("../../src/turn/runs").Run {
+  return {
+    ...root, traceRun: run, id: "turn-run", generation: adapterGeneration, lead, target: null, swipe: null, kind: "new",
+    status: "running", received: 1, started: 2, firstWord: null, released: null, finished: null, ended: null,
+    intent: null, thinking: [], withoutIntent: false, intake: null, wait: null, folder: null, usage: null,
+    lookups: { searches: 0, reads: 0 }, reply: "", progress: [], error: null, stoppedBy: null, lastText: false,
+    notGiven: [], base: "", saved: null, settled: null, held: null, mark: null, intentRecord: null,
+    stop, over: over.promise, firstCall: 2, leadCall: { failed: null, open: { heard: false } },
+  };
+}
+
+for (const mode of ["release", "stale", "wrong bytes", "actor", "deny", "withdraw", "replace", "cancel", "turn", "lane", "early"]) test("fresh protected lead " + mode, async () => {
+  const b = await bed();
+  const chat = "ship";
+  // Register an empty scene on the actual chat file. Only its unrelated
+  // Talk has ever opened a Pi session when the first Answer is offered.
+  const seed = await mounted(b);
+  const scene = await seed.app.writes.run(() => {
+    const store = seed.store.user(OWNER);
+    const turn = store.beginTurn({ chat, kind: "normal" }).id;
+    return store.openSession({ chat, scene: "bay", turn });
+  });
+  await seed.harness.sessions.opensWith({ user: OWNER, chat, session: "thread" }, "thread");
+  const path = await seed.env.durable!.file({ user: OWNER, chat });
+  const active = mode === "turn" || mode === "lane" || mode === "early";
+  if (active) await seed.app.secrets.write("lumiverse", { user: OWNER, username: "bay", token: crypto.randomUUID(), savedAt: b.clock.now });
+  await seed.app.close();
+  const { dev, ino } = await lstat(path, { bigint: true });
+  const session = scene.id;
+  const file = fileEnrollment(session, { dev, ino }, seed.placement, scene);
+  const retained = new Map([[session, file]]);
+  const stops: string[] = [];
+  const placements = new Set<string>();
+  let previous: { turn: string; lead: ProducerLeadSession; writer: string } | undefined;
+  for (const step of mode === "release" ? [1, 2] : [1]) {
+    const actor = { definition: "co-gm", key: "co-gm", agentLane: "gm", tier: "staff" };
+    let assignment: TurnRequest;
+    let admitted: Admission | undefined;
+    let enrollment: ProducerLeadSession | undefined;
+    let issued!: ReturnType<typeof liveInputs>;
+    let ticket = false, submitted = false, opens = 0, released = 0, attached = 0, retired = 0;
+    let current = true;
+    let offered = 0;
+    const halt = new AbortController();
+    const output = "B";
+    const hash = new Bun.CryptoHasher("sha256").update(output).digest("hex");
+    const placing = mode === "release" || mode === "stale" || mode === "wrong bytes";
+    const beforeModel = gate();
+    const waiting = gate();
+    const over = Promise.withResolvers<void>();
+    const adapterGeneration = crypto.randomUUID();
+    const registry = { rev: "active", roles: [], predicates: [],
+      actions: [...Object.values(registration.policy).flatMap(r => r.actions), "reply.release"] };
+    const reply = replying(output, "A");
+    if (typeof reply === "function" || !("pieces" in reply)) throw Error("missing");
+    const first = await mounted(b, input => {
+      issued = liveInputs(input);
+      input.registry = () => registry;
+      input.leadIssuer = { fresh: true, registration: () => registration,
+        original: scope => ticket && same(scope, assignment.scope) ? admitted?.producer : undefined };
+      const seat = input.seat;
+      input.seat = owner => {
+        const writer = seat(owner);
+        if (!writer || owner.session !== session) return writer;
+        return { ...writer, check: key => attached && key.conversation === enrollment?.conversation ? writer.check(key) : "unknown" };
+      };
+      const hold = input.hold;
+      input.hold = async (lookup, stop) => {
+        const owner = await hold(lookup, stop);
+        if (!owner) return;
+        if (lookup.kind === "producer") {
+          const a = admitted;
+          if (!ticket || !a || !same(lookup.producer, a.producer)) return;
+          const { scope, root, store, origin, basis, leadAccess, agent, run } = a;
+          const approved = () => current && ticket && admitted === a && !stop.aborted;
+          owner.current = () => approved() ? a : undefined;
+          owner.visible = (_, s, recipient, r) => approved() && same(s, scope) && recipient === a.recipient &&
+            ([scope.grant, ...basis.sources, ...basis.contracts, ...a.enrollment?.record.proofs ?? [], unit?.approval.release?.part]
+              .some(item => item && same(item, r)) || r.kind === "window" && r.id === leadAccess?.draft.target.id && r.rev === head);
+          if (!leadAccess || !agent || !run || "root" in origin) return owner;
+          const member = leadAccess.member;
+          owner.liveActor = {
+            member: () => approved() ? member : undefined,
+            observe() {
+              opens++;
+              attached++;
+              first.placed.set(session, null);
+              beforeModel.open();
+              return () => { attached--; retired++; };
+            },
+            retained(op) {
+              const original = issued.saved.get(op);
+              if (approved() && original && !issued.policy.revoked) return { original };
+            },
+          };
+          owner.draftRevision = () => approved() ? head : undefined;
+          owner.releaseUnit = (db, request, bindingRev) => {
+            const permit = leadAccess.output;
+            if (!approved() || db !== first.app.db || !permit || !enrollment || !head || !request.expected
+              || request.expected.id !== leadAccess.draft.target.id || request.expected.rev !== head
+              || request.digest !== digest(["tags", true, [], hash, enrollment.conversation, null, null])) return;
+            const { key, incarnation, conversation } = enrollment;
+            const release = { windows: ["reply"], lead: key, sessions: [{ key, incarnation, conversation }], bindingRev };
+            const part = { space: scope.path.space, kind: "reply-part", id: digest([scope.path, scope.generation, request.expected.id, 0]),
+              rev: digest([request, { op: permit.op, sources: [], release }]), digest: mode === "wrong bytes" ? digest("wrong") : hash };
+            const action = "reply.release";
+            const intent = { op: permit.op, index: 0, kind: action, actor: scope.principal, target: part.id,
+              origin, basis, argsDigest: digest([part, 0]) };
+            const next: applicationAuthority.Unit = { request: { mode: "peer", action, intent },
+              policy: leadAccess.policy, empty: permit.binding.empty, approval: { release: { part, order: 0 }, checks: [],
+                resources: [part.id], pinned: [leadAccess.policy, permit.binding.empty], bindingRev } };
+            if (!unit) unit = next;
+            if (same(unit, next)) return unit;
+          };
+          owner.destination = (_, intent) => approved() && same(intent, unit?.request.intent) ? unit?.approval.release?.part : undefined;
+          owner.provenance = (db, s, event) => {
+            if (db.inTransaction && approved() && same(s, scope) && same(event.value, unit?.request))
+              return { complete: true, sources: [{ chat, kind: "scope" }], peers: [{ store, generation: scope.generation, chat, session: root }] };
+          };
+          return owner;
+        }
+        if (lookup.kind !== "turn" || submitted || !same(assignment.scope, lookup.scope)) return;
+        const { scope, root, store } = lookup.address;
+        const { path, generation } = scope;
+        const { turn } = assignment.scope;
+        const origin = { assignment: "voyage", session, attempt: "one" };
+        const inputDigest = digest([assignment]);
+        const basis: Admission["basis"] = { scope: path, reads: [], contracts: [], sources: [] };
+        if (placing) {
+          const declared = (await first.harness.definitions.workflows(assignment.scope)).find(w => w.name === "request" && !w.header.contracts)!;
+          const file = await first.env.files.readBytes(assignment.scope, declared.path, { offset: 0, length: facts().limits.documentBytes });
+          if (file.status !== "bytes" || file.data.length !== file.size) throw Error("unresolved");
+          basis.contracts = [{ space: path.space, kind: "workflow", id: declared.name, rev: file.hash,
+            digest: digest({ path: declared.path, level: declared.level, hash: file.hash }) }];
+        }
+        const target = { space: path.space, kind: "turn", id: turn, rev: generation, digest: inputDigest };
+        const prior: Admission = { ...facts(), registry, scope, store, root, origin, basis, run: undefined,
+          use: { kind: "evidence", action: "record", target } };
+        owner.current = () => current && !stop.aborted ? prior : undefined;
+        owner.visible = (_, s, recipient, r) => same(s, scope) && recipient === scope.principal &&
+          [scope.grant, ...basis.sources, ...basis.contracts].some(item => same(item, r));
+        owner.admitLead = async (input, signal) => {
+          offered++;
+          const { run, agent } = input;
+          if (mode === "deny" || submitted || !same(assignment, input.request) || !same(input.scope, scope)
+            || !same(agent, { ...actor, id: agent.id }) || signal.aborted) return;
+          ticket = submitted = true;
+          return {
+            current: () => ticket && current,
+            release() { released++; ticket = false; },
+            async enroll(lead) {
+              enrollment = lead;
+              if (!current || signal.aborted) return;
+              const agent = mode === "actor" ? { ...input.agent, id: "changed" } : input.agent;
+              const work = { ...origin, run, conversation: String(lead.conversation) };
+              const checkpoint = digest(["absent", path, work]);
+              const p = { ...producer, run, checkpoint, submission: crypto.randomUUID() };
+              const base = { ...prior, origin: work, run, producer: p, checkpoint };
+              const policy = { ...ref("policy"), space: path.space };
+              const membership = { ...ref("membership"), space: path.space };
+              const member: LiveSelection = { kind: "lead", scope: assignment.scope, tag: turn, id: agent.id,
+                generation, agent, run, incarnation: lead.incarnation };
+              const action = { kind: "make", name: "reply", by: agent, made: { life: "turn", members: [] } };
+              admitted = { ...base, actor: agent.id, agent, recipient: agent.id,
+                enrollment: { request: { scope, store, root, writer: lookup.writer, run, agent, inputDigest },
+                  basis, checkpoint, origin: work, submission: p.submission,
+                  record: { lead: mode === "replace" ? { ...lead, incarnation: "changed" } : lead, role: "lead", session, parts: [], proofs: [membership, policy], withdrawn: [] } },
+                use: { kind: "evidence", action: "record", target: { ...target, rev: run } },
+                leadAccess: { registration, member, policy, membership, permissions: [],
+                  reads: [{ kind: "detail", field: "head", target: { space: path.space, kind: "window-call", id: "reply",
+                    rev: generation, digest: digest(["head", "reply", {}]) } }],
+                  draft: { target: { name: "reply", id: crypto.randomUUID(), life: "turn", state: "active",
+                    membership: membership.rev, access: policy.rev }, members: [{ as: "owner", who: "@" + agent.key }],
+                    rights: placing ? ["create", "read", "release"] : ["create", "read"], aliases: [], children: [] },
+                  make: { request: { by: agent, run, order: 0, action: "make", expected: null, digest: digest([action, null]) },
+                    permit: { op: crypto.randomUUID(), sources: [] } },
+                  output: placing ? { form: "tags", op: crypto.randomUUID(),
+                    binding: { op: p.submission, workflow: basis.contracts[0]!, empty: basis.contracts[0]!, comparison: basis.contracts[0]! }, sources: [] } : undefined } };
+              if (active) await first.app.writes.run(db => {
+                db.run("INSERT INTO turn_ledger_piece(user,turn,id,run,agent,definition,state,started) VALUES(?,?,?,?,?,?,?,?)",
+                  [OWNER, turn, "piece", run, agent.id, agent.definition, "working", 2]);
+                first.turns.runs.hold(running(assignment.scope, run, adapterGeneration, actor.key, halt, over));
+              });
+              if (mode === "withdraw") current = false;
+              if (mode === "cancel") halt.abort();
+              return p;
+            },
+          };
+        };
+        return owner;
+      };
+    }, { retained }, false, undefined, { answers: [{ pieces: [{ hold: waiting }, ...reply.pieces] }],
+      stop: active ? async generation => { stops.push(generation); return true; } : undefined });
+    let unit: applicationAuthority.Unit | undefined, head: string | undefined;
+    const { app, store, harness, model, auth } = first;
+    const turn = await app.writes.run(db => {
+      const id = previous ? store.user(OWNER).beginTurn({ chat, kind: "normal" }).id : scene.openedBy;
+      db.run("INSERT INTO turn_ledger(user,turn,chat,session,message,created) VALUES(?,?,?,?,?,?)", [OWNER, id, chat, session, "entry", step]);
+      return id;
+    });
+    const scope = { user: OWNER, chat, session, turn };
+    assignment = { scope, lead: actor.key, kind: "new", parent: previous?.turn ?? null,
+      prompt: [{ role: "user", content: "B" }], carry: "nothing", since: [], briefing: [] };
+    let deliveries = 0;
+    for (const key of placements) expect(app.db.query("SELECT 1 FROM kv WHERE user=? AND key=?").get(OWNER, key)).toBeTruthy();
+    const sink: ReplySink = { progress() {}, finish() {}, error() {}, content() { throw Error("legacy"); },
+      async accepted(part, span, delta) {
+        expect(ticket && current && attached === 1).toBe(true);
+        expect(part.run).toBe(admitted!.run!);
+        expect(part.part).toEqual(unit!.approval.release!.part);
+        expect(delta).toBe(output);
+        deliveries++;
+        const key = digest([part, span]);
+        const inserted = await app.writes.run(db => db.run(
+          "INSERT OR IGNORE INTO kv(user,key,value) VALUES(?,?,?)", [OWNER, key, JSON.stringify(delta)]).changes);
+        if (!inserted) return "duplicate";
+        placements.add(key);
+        return "placed";
+      } };
+    await expect(harness.answer(assignment, { ...sink, accepted: undefined }, signal)).rejects.toThrow("forbidden");
+    await expect(harness.answer({ ...assignment, carry: "records" }, sink, halt.signal)).rejects.toThrow("forbidden");
+    const answer = harness.answer(assignment, sink, halt.signal);
+    try {
+      if (active || placing) {
+        const ended = answer.then(r => { throw Error(r.status); });
+        await Promise.race([beforeModel.opened, ended]);
+        expect(attached).toBe(1);
+        expect(model.requests).toHaveLength(0);
+        if (mode !== "early") await Promise.race([model.received(1), ended]);
+        const a = admitted!;
+        const { run, agent } = a;
+        if (!run || !agent || !enrollment) throw Error("missing");
+        if (active) {
+          const { generation, path: { attempt, epoch } } = a.scope;
+          const lane = mode === "lane";
+          const id = lane ? "gm" : turn;
+          const item: Original = {
+            target: { kind: lane ? "lane" : "turn", id, session, run, chat, generation, rev: run, turn },
+            control: { op: "halt", run, epoch, attempt, expectedRev: run, turn, sessionIncarnation: enrollment.incarnation },
+            variant: lane ? { kind: "stopLane", lane: id } : { kind: "stopTurn", turn },
+            live: { scope: a.scope, writer: a.enrollment!.request.writer, store: a.store, confirmTurn: turn, adapterGeneration,
+              action: lane ? { kind: "stopLane", lane: id, chat } : { kind: "stopTurn", run },
+              view: { scope, run, generation, rev: run, what: "turn", agents: [agent], started: 1, held: false, sessions: [] },
+              head: { target: id, members: [a.leadAccess!.member], run, turn, generation, epoch, attempt, rev: run,
+                sessionIncarnation: enrollment.incarnation } },
+          };
+          issued.saved.set(item.control.op, item);
+          const send = () => {
+            if (!lane) return stopRun(first, item, "turn");
+            const route = app.routes.fix().get("/api/v1/chats/:chat/lanes/:lane/stop")?.get("POST")?.route;
+            if (!route || !("handle" in route)) throw Error("missing");
+            return route.handle({ auth, user: OWNER, signal, params: { chat, lane: "gm" }, query: {},
+              body: { press: { ...pressOf(item), confirmTurn: turn } } });
+          };
+          expect(await send()).toMatchObject({ receipt: { state: "effective" } });
+          expect(await answer).toMatchObject({ status: "stopped" });
+          expect(await send()).toMatchObject({ receipt: { state: "effective" } });
+          expect(stops).toEqual([adapterGeneration]);
+        } else {
+          const read = await first.authority.produce(a.producer!, signal, s => harness.windows.head!({ ...s, chat }, "reply"));
+          if ("unavailable" in read) throw Error("unavailable");
+          head = mode === "stale" ? "replaced" : read.revision;
+          waiting.open();
+          const result = await answer;
+          if (mode !== "release") {
+            expect(result.released).toBe(false);
+            expect(!!unit).toBe(mode === "wrong bytes");
+          } else {
+            expect(result).toMatchObject({ status: "released", released: true, reply: output });
+            expect(placements.size).toBe(step);
+          }
+          if (previous) {
+            expect(a.enrollment!.request.writer).not.toBe(previous.writer);
+            expect(enrollment.incarnation).toBe(previous.lead.incarnation);
+            expect(enrollment.conversation).toBe(previous.lead.conversation);
+            expect(enrollment.turnId).not.toBe(previous.lead.turnId);
+          }
+          previous = { turn, lead: enrollment, writer: a.enrollment!.request.writer };
+        }
+        await expect(harness.answer(assignment, sink, signal)).rejects.toThrow("forbidden");
+        expect(model.requests).toHaveLength(mode === "early" ? 0 : 1);
+        expect(retired).toBe(1);
+      } else {
+        waiting.open();
+        expect((await answer).released).toBe(false);
+        expect(model.requests).toHaveLength(0);
+        expect(opens).toBe(0);
+      }
+      expect(offered).toBe(1);
+      expect(released).toBe(mode === "deny" ? 0 : 1);
+      expect(ticket).toBe(false);
+      expect(attached).toBe(0);
+      expect(deliveries).toBe(mode === "release" ? 1 : 0);
+      expect(placements.size).toBe(mode === "release" ? step : 0);
+    } finally {
+      over.resolve();
+      waiting.open();
+      halt.abort();
+      await answer;
+      await app.close();
+      expect(first.state.closed).toBe(1);
+    }
+  }
+});
+
 async function existingTurn(b: Bed, session: string, chat: string, lead: string) {
-  // Get a real durable conversation from a completed ordinary turn. A new
-  // session cannot supply the enrollment required before a protected Answer.
+  // The pre-enrolled path needs a conversation from a completed turn.
   const model = scriptedModel([replying("A", "A")], { contextWindow: 128_000, maxTokens: 4000 });
   const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
     harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
@@ -416,7 +726,7 @@ for (const lane of [false, true]) for (const joined of [true, false]) test("the 
         return enrolled && String(key.conversation) === previous.conversation ? writer.check(key) : "unknown";
       } };
     };
-    input.turns = { registration: () => policyNow,
+    input.leadIssuer = { registration: () => policyNow,
       original: where => admitted && digest(where) === digest(admitted.leadAccess!.member.scope) ? p : undefined };
     input.registry = () => registry;
     const hold = input.hold;
@@ -464,14 +774,7 @@ for (const lane of [false, true]) for (const joined of [true, false]) test("the 
   const job = { id: "independent", kind: "job", agent: { id: "porter", definition: "porter", job: "cargo" },
     generation, run: "cargo", scope: root, tag: turn, job: "cargo" } satisfies LiveSelection;
   const over = Promise.withResolvers<void>();
-  const active: import("../../src/turn/runs").Run = {
-    ...root, traceRun: run, id: "turn-run", generation: adapterGeneration, lead: agent.key, target: null, swipe: null, kind: "new",
-    status: "running", received: 1, started: 2, firstWord: null, released: null, finished: null, ended: null,
-    intent: null, thinking: [], withoutIntent: false, intake: null, wait: null, folder: null, usage: null,
-    lookups: { searches: 0, reads: 0 }, reply: "", progress: [], error: null, stoppedBy: null, lastText: false,
-    notGiven: [], base: "", saved: null, settled: null, held: null, mark: null, intentRecord: null,
-    stop: new AbortController(), over: over.promise, firstCall: 2, leadCall: { failed: null, open: { heard: false } },
-  };
+  const active = running(root, run, adapterGeneration, agent.key, undefined, over);
   turns.runs.hold(active);
   const launch = async () => {
     if (!previous) throw Error("missing prior turn");
@@ -3632,8 +3935,9 @@ test("the registered Stop and Close target one " + (parked ? "parked" : "active"
     if (parked) {
       task = first.placed.get(session);
       expect(task).toBeString();
-      await first.app.close();
+      await first.harness.close();
       await post;
+      await first.app.close();
       owner = await open();
     }
     const { scope, result } = await head();
