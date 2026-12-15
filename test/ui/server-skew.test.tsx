@@ -11,6 +11,10 @@ import { act } from "preact/test-utils";
 import type { BuildsStatus } from "../../src/shared/api";
 import { AppContext, type Route, type UiApp, useApp } from "../../src/ui/app";
 import { type Connector, createClient, type RpeClient } from "../../src/ui/client";
+import type { RecoveryLink, RecoveryRoute, RecoveryIntent } from "../../src/shared/recovery-wire";
+import type { RecoveryObservation } from "../../src/shared/recovery";
+import { RecoveryStrip } from "../../src/ui/recovery";
+import { recoveryWords } from "../../src/ui/recovery-words";
 import { Frame, PagesBar, routeFor } from "../../src/ui/frame";
 import type { PageEntry } from "../../src/ui/page-entry";
 import { PAGES } from "../../src/ui/page-list";
@@ -282,4 +286,61 @@ describe("the drawer against RPE 3.2.1.3.06", () => {
     expect(asked).toContain("GET /api/v1/status/builds");
     expect([`GET ${STATUS_PATH}`, `GET ${SESSION_PATH}`].filter((key) => !frozen.includes(key))).toEqual([]);
   });
+});
+
+test("the drawer recovers outside the disabled frame, leaves the draft mounted and reconnects only after a confirmed result", async () => {
+  const rpe = oldRpe();
+  const observed: RecoveryObservation = {
+    work: "busy", service: "running", heartbeat: "lost", readiness: "lost", action: "interrupt",
+    maintenance: "none", checkedAt: 10, boot: "first", revision: "one",
+  };
+  const operations: RecoveryIntent[] = [];
+  const link: RecoveryLink = {
+    pending: () => false, cancel() {},
+    async ask(intent) {
+      operations.push(intent);
+      if (intent === "status") return { kind: "status", observed, verified: true };
+      if (intent === "prepare") return { kind: "prepared", challenge: { observed, nonce: "held", id: "receipt", document: "one", key: "public", route: {} as RecoveryRoute, expires: 30010 } };
+      return { kind: "outcome", outcome: "recovered" };
+    },
+  };
+  const trigger = { current: null };
+  const app: UiApp = {
+    client: rpe.client, route: createStore<Route>({ page: "live", chat: null }), shell: "drawer", timers: rpe.timers,
+    keptHost: () => { throw new Error(); }, kept: () => Promise.withResolvers<never>().promise, go() {},
+  };
+  const root = page.document.createElement("div");
+  const button = (text: string) => root.querySelectorAll("button").find((node) => words(node) === text)!;
+  const tap = async (text: string) => { await act(() => button(text).click()); await settled(); };
+  try {
+    await act(() => render(
+      <AppContext.Provider value={app}>
+        <RecoveryStrip link={link} trigger={trigger} />
+        <div inert><textarea /></div>
+      </AppContext.Provider>, root as unknown as HTMLElement));
+    await settled();
+    const draft = root.querySelector("textarea")!;
+    draft.value = "unfinished";
+    button(recoveryWords.open).focus();
+    await tap(recoveryWords.open);
+    await tap(recoveryWords.action.interrupt);
+    expect(words(root)).toContain(recoveryWords.risk);
+    expect(operations).not.toContain("confirm");
+    await tap(recoveryWords.cancel);
+    expect(page.document.activeElement).toBe(button(recoveryWords.open));
+    expect(operations).not.toContain("confirm");
+    await tap(recoveryWords.open);
+    await tap(recoveryWords.action.interrupt);
+    expect(rpe.asked).toHaveLength(0);
+    await tap(recoveryWords.confirm.interrupt);
+    expect(operations.filter((intent) => intent === "confirm")).toHaveLength(1);
+    expect(words(root)).toContain(recoveryWords.outcome.recovered);
+    expect(rpe.client.state.get().phase).toBe("direct");
+    expect(root.querySelector("textarea")).toBe(draft);
+    expect(draft.value).toBe("unfinished");
+    expect(rpe.asked.some((ask) => ask.key === "POST /api/v1/service/restart")).toBe(false);
+  } finally {
+    await act(() => render(null, root as unknown as HTMLElement));
+    rpe.client.close();
+  }
 });

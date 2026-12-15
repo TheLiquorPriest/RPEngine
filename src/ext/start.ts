@@ -2,12 +2,12 @@
 // lore activates, the listener that pairs a prompt with its generation, and the prompt interceptor, each
 // registered once its permission is granted; the pipe between RPE and the pages; and the permission
 // check, whose notice stays up until everything the extension needs is granted. It keeps no settings and
-// no memory between generations: its values come with RPE's registration, and its one file is that
-// registration (`registration.ts`).
+// no memory between generations. RPE registers its runtime route separately from the recovery monitor.
 
 import type { MissingPermission } from "../adapter/lumiverse/pipe-wire";
 import { Generations } from "./generations";
 import { missing } from "./permissions";
+import { startRecoveryWorker } from "./recovery";
 import { startPipe } from "./pipe";
 import { promptInterceptor } from "./prompt";
 import { worldInfoInterceptor } from "./question";
@@ -64,6 +64,7 @@ export async function startExtension(spindle: ExtSpindle, options: ExtensionOpti
     log,
   });
   let granted: readonly string[] = await spindle.permissions.getGranted();
+  const recovery = startRecoveryWorker(spindle);
   const lacking = (): MissingPermission[] => missing(granted);
   /**
    * Users whose RPE the extension refused while it lacked a permission (it cannot confirm a
@@ -140,6 +141,7 @@ export async function startExtension(spindle: ExtSpindle, options: ExtensionOpti
   for (const permission of ["generation", "interceptor"]) if (granted.includes(permission)) open(permission);
   const offChanged = spindle.permissions.onChanged((change) => {
     granted = change.allGranted;
+    recovery.reset();
     if (change.granted) open(change.permission);
     notice();
   });
@@ -147,6 +149,7 @@ export async function startExtension(spindle: ExtSpindle, options: ExtensionOpti
   return {
     stop() {
       offChanged();
+      recovery.stop();
       pipe.stop();
       for (const off of listening) off();
       unregister?.();

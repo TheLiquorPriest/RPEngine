@@ -8,6 +8,8 @@
 
 import type { SpindleDockPanelHandle, SpindleDockPanelOptions, SpindleFloatWidgetHandle, SpindleFrontendContext, SpindleInputBarActionOptions, SpindleMessageWidgetOptions } from "lumiverse-spindle-types";
 import type { DecoratorRenderContext, DomDecoratorOptions, FloatWidgetOptions, HostUi } from "../spindle-augment";
+import { recoveryPage } from "../adapter/lumiverse/recovery-page";
+import type { RecoveryLink } from "../shared/recovery-wire";
 import { pageRoad, type PageRoad } from "./page";
 
 /**
@@ -40,6 +42,7 @@ export interface ShellMount {
   ctx: SpindleFrontendContext;
   /** RPE through the extension: start-up facts, requests, live updates. */
   road: PageRoad;
+  recovery: RecoveryLink;
 }
 
 /** What the mounted shell gives back: its cleanup, a way to show one of its pages in the drawer tab (whoever calls it opens the tab), and the chat surfaces it draws, where it draws any. */
@@ -243,12 +246,14 @@ export function loader(mount: MountShell): (ctx: SpindleFrontendContext) => () =
   return (ctx) => {
     const road = pageRoad(ctx);
     const tab = ctx.ui.registerDrawerTab(TAB);
-    const mounted = mount({ root: tab.root, ctx, road });
+    const recovery = recoveryPage(ctx);
+    const mounted = mount({ root: tab.root, ctx, road, recovery });
     const panels: PanelsGrant = (listener) => road.onPermissions((missing) => listener(!missing.some((m) => m.permission === "ui_panels")));
     const surfaces = mounted.surfaces === undefined ? null : keepSurfaces(ctx, mounted.surfaces, panels);
     return () => {
       surfaces?.();
       mounted.unmount();
+      recovery.cancel();
       road.stop();
       tab.destroy();
     };
