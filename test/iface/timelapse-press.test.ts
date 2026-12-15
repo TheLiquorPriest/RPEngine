@@ -11,7 +11,7 @@ import { STARTER_WORLDS } from "../../src/packs/index";
 import { TIMELAPSE_ACTION } from "../../src/play/state/palette";
 import type { JsonObject } from "../../src/shared/json";
 import { AUTHOR_WINDOW, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed } from "../turn/bed";
-import { rig, texts, wordsFromFiles, type Rig } from "./rig";
+import { dataOf, rig, texts, wordsFromFiles, type Rig } from "./rig";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -43,6 +43,23 @@ describe("a skip of time the player pressed", () => {
     expect([clockOf(acted), clockOf(passed)]).toEqual([start + 60, start + 60]);
     expect(said(a)).toBe(said(p));
     wordsFromFiles(a);
+  });
+
+  test("only an explicit world step runs the simulation through act and the player press, still stopping at an arrival", async () => {
+    for (const step of [undefined, "books", "world"]) {
+      const values = { target: { type: "duration", minutes: 600 }, overrides: { arrival: "stop" }, followRoutine: false, ...(step === undefined ? {} : { step }) };
+      const press = { action: TIMELAPSE_ACTION, values };
+      for (const operation of [{ op: "act", action: press.action, params: values, source: SRC }, timelapseOperation(press.action, values)!]) {
+        const t = await rig(operation.op === "act" ? {} : { presses: () => [press] });
+        const start = clockOf(t);
+        const result = await t.call("world_apply", { operations: [operation] });
+        expect(result.error).toBeUndefined();
+        expect(clockOf(t)).toBe(start + 60);
+        expect(said(result)).toContain(HELD);
+        const [record] = dataOf(result).operations as JsonObject[];
+        expect(record!.stepped !== undefined).toBe(step === "world");
+      }
+    }
   });
 
   test("pass_time that names the player's press reads what the press set to stop the skip and the routine, which the operation leaves out", async () => {

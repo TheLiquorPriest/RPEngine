@@ -6,20 +6,29 @@ sessions:
 
 records:
   # Keeper owns the story's record and writes cast records for upkeep and for those with no session.
+  world: "merge"
   story: "yes"
   cast: "yes"
 
 for:
   # Keeper's helpers and maintenance jobs do not inspect other sessions' work.
   table:
+    records:
+      world: "no"
     sessions:
       read: "no"
   scene-end:
+    records:
+      world: "no"
     sessions:
       read: "no"
   chapter:
+    records:
+      world: "no"
     sessions:
       read: "no"
   known:
+    records:
+      world: "no"
     sessions:
       read: "no"

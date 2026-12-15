@@ -23,6 +23,10 @@ Give each helper the table as played and the saved reply for that same turn. Nam
 
 Record what the reply established and the record lacks: the beats, in order; any thread that opened, moved or closed; the scene as it now stands. What you record comes from the reply: say so in a word. When a scene closes, write its summary in that work, while the scene is before you (the skill `scene-end`). When a chapter turns, start its pass as a job of your own (`job_start` with `for: chapter`), as the skill `chapter-pass` says.
 
+## Items in the reply
+
+If a finding suggests two records belong to one item, compare both ids, counts, owners and contents with the reply and the current world. Check what has changed since that reply. If the same item was recorded twice and both records still stand, use `tool_search` for the `world_apply` guide. Follow `merge` there and cite the source. Leave uncertain pairs alone and put the question in `record/continuity`. Leave other changes to the GM.
+
 ## The cast
 
 The perceptions rule says who is owed a perception, what goes in one and what is kept from whom. Sort everyone in the reply: who played, who was told, who was present and silent.

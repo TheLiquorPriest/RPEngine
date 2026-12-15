@@ -66,7 +66,11 @@ function stopped(): Promise<void> {
 }
 
 if (Bun.isMainThread) {
-  const [{ runCli }, { invokedAs }, { compose }] = await Promise.all([import("./cli"), import("./commands/run-line"), import("./compose")]);
+  const [{ runCli }, { invokedAs }, { startRecoveryTransport }] = await Promise.all([
+    import("./cli"), import("./commands/run-line"), import("../adapter/lumiverse/recovery"),
+  ]);
+  const monitor = process.argv[2] === "serve" && process.argv.slice(3).includes("--monitor");
+  const areas = monitor ? [] : (await import("./compose")).compose().areas;
   process.exitCode = await runCli(
     process.argv.slice(2),
     {
@@ -83,6 +87,6 @@ if (Bun.isMainThread) {
     },
     // The build stamps its id here (scripts/build.ts); run from source, it is the development build. The
     // app file is this one: the file `rpe up`'s service runs, which an update of the extension replaces.
-    { version: process.env.LRE_BUILD_ID ?? "dev", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } },
+    { version: process.env.LRE_BUILD_ID ?? "dev", areas, recovery: startRecoveryTransport, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } },
   );
 }

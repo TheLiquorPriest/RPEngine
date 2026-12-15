@@ -378,6 +378,7 @@ export function groupOf(def: Pick<SettingDef, "key" | "perConnection">): { secti
 /** The units a number's key may end with (the key convention), and each as the page names it. */
 const UNITS: readonly (readonly [suffix: string, unit: string])[] = [
   ["Ms", "ms"],
+  ["Px", "px"],
   ["Seconds", "seconds"],
   ["Minutes", "minutes"],
   ["Hours", "hours"],

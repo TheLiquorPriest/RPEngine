@@ -1,6 +1,6 @@
 // What the Assistant page knows of its threads, apart from how it draws them (DESIGN-agents item 3, "Page Assistant"): a thread's
 // entries as RPE read them, what its agent writes as it comes (its words, a progress line, an error), told on the live socket and
-// laid after the entries until they are read again; and a tool call's receipt, which Undo takes change by change.
+// laid after the entries until they are read again; and a tool call's reported effects, separate from the store's Undo rows.
 
 import type { LiveEvent, TalkEntryShown, TalkShown, TraceRecord } from "../../../shared/api";
 import { num } from "../../words";
@@ -64,10 +64,9 @@ export function movesEntries(record: TraceRecord): boolean {
   return kind === "tool_started" || kind === "tool_ended" || kind === "approval_asked" || kind === "approval_answered";
 }
 
-/** What a tool call changed, as its answer ends with it: what (refs, paths, keys) and the ids of the store's changes Undo takes. */
+/** Receipt text is for reading only. Store ids come exclusively from the projection. */
 export interface Receipt {
   changed: string[];
-  changes: number[];
 }
 
 /**
@@ -81,8 +80,17 @@ export function toolTitle(tool: string, args: unknown): { name: string; through:
   return { name: tool, through: null, searched: null };
 }
 
+// Older reads can include every change again in the tool's receipt. Keep
+// the human answer without parsing or retaining an oversized receipt.
+export function readableAnswer(answer: string): string {
+  if (answer.length <= 65536) return answer;
+  const at = answer.indexOf('{"receipt":');
+  return at >= 0 && answer.length - at > 65536 ? answer.slice(0, at).trimEnd() + " (Receipt too large to display.)" : answer;
+}
+
 /** A tool's answer as its words and its receipt (the data the answer ends with), where it has one. */
 export function answerParts(answer: string): { words: string; receipt: Receipt | null } {
+  answer = readableAnswer(answer);
   const at = answer.lastIndexOf('{"receipt":');
   if (at < 0) return { words: answer, receipt: null };
   try {
@@ -90,9 +98,8 @@ export function answerParts(answer: string): { words: string; receipt: Receipt |
     if (typeof parsed !== "object" || parsed === null || !("receipt" in parsed)) return { words: answer, receipt: null };
     const r = parsed.receipt;
     if (typeof r !== "object" || r === null) return { words: answer, receipt: null };
-    const changed = "changed" in r && Array.isArray(r.changed) ? r.changed.map(String) : [];
-    const changes = "changes" in r && Array.isArray(r.changes) ? r.changes.filter((n): n is number => typeof n === "number") : [];
-    return { words: answer.slice(0, at).trimEnd(), receipt: { changed, changes } };
+    const changed = "changed" in r && Array.isArray(r.changed) ? r.changed.filter((v): v is string => typeof v === "string") : [];
+    return { words: answer.slice(0, at).trimEnd(), receipt: { changed } };
   } catch {
     return { words: answer, receipt: null };
   }
@@ -129,7 +136,7 @@ export type ThreadRow = { entry: TalkEntryShown } | { work: TalkEntryShown[]; su
 /** Whether an entry is quiet work: a tool call that answered, changed nothing and did not fail. */
 function quiet(entry: TalkEntryShown): boolean {
   if (entry.kind !== "tool") return false;
-  return entry.answer !== "" && entry.error !== true && entry.changes.length === 0 && (answerParts(entry.answer).receipt?.changes.length ?? 0) === 0;
+  return entry.answer !== "" && entry.error !== true && entry.changes.length === 0 && !entry.changeState && entry.changeNext === undefined && !answerParts(entry.answer).receipt?.changed.length;
 }
 
 /**
@@ -172,6 +179,50 @@ export interface ChangeRow {
   words: string;
   own: boolean;
   undone: boolean;
+  size: number;
+}
+
+export type Tool = Extract<TalkEntryShown, { kind: "tool" }>;
+
+export const CHANGE_ROWS = 100;
+const positive = (id: number) => Number.isSafeInteger(id) && id > 0;
+
+// Keep one bounded projection. Reject a broken page as a whole rather than
+// truncating a unit or inventing a cursor. The route normally budgets it first.
+export function projected(entry: Tool): Tool {
+  const { changes, worded, undone, changeNext } = entry;
+  const reject = (changeState: "malformed" | "oversize"): Tool =>
+    ({ ...entry, changeState, changes: [], worded: [], undone: [], changeNext: undefined });
+  if (!Array.isArray(changes) || !Array.isArray(worded) || !Array.isArray(undone)) return reject("malformed");
+  if (changes.length > CHANGE_ROWS) return reject("oversize");
+  const ids = new Set(changes);
+  if (changes.length !== ids.size || !changes.every(positive) || worded.length !== ids.size ||
+      undone.length > ids.size || !undone.every((id) => ids.has(id)) || new Set(undone).size !== undone.length ||
+      (changeNext !== undefined && !positive(changeNext))) return reject("malformed");
+  const known = new Map(worded.map((w) => [w?.change, w]));
+  const reversed = new Set(undone);
+  const seen = new Set<number>();
+  let room = 256 * 1024;
+  for (const id of changes) {
+    if (seen.has(id)) continue;
+    const first = known.get(id);
+    if (!Array.isArray(first?.with) || first.with.length > ids.size || first.unitSize === undefined ||
+        !positive(first.unitSize) || first.unitSize < first.with.length) return reject("malformed");
+    const group = new Set(first.with);
+    if (!group.has(id)) return reject("malformed");
+    for (const member of group) {
+      const w = known.get(member);
+      if (!ids.has(member) || seen.has(member) || !w || w.unitSize !== first.unitSize ||
+          !Array.isArray(w.with) || w.with[0] !== member || w.with.length !== group.size ||
+          new Set(w.with).size !== group.size || !w.with.every((m) => group.has(m)) ||
+          reversed.has(member) !== reversed.has(id) || typeof w.op !== "string" ||
+          !(w.words === null || typeof w.words === "string")) return reject("malformed");
+      room -= w.op.length + (w.words?.length ?? 0) + w.with.length;
+      if (room < 0) return reject("oversize");
+      seen.add(member);
+    }
+  }
+  return entry;
 }
 
 /**
@@ -179,21 +230,20 @@ export interface ChangeRow {
  * what its changes did in their own words where it has them, the changes no line words left unsaid beside one that is. A row with no words
  * to say names the kinds of its changes and the tool that made them.
  */
-export function changeRows(entry: Extract<TalkEntryShown, { kind: "tool" }>, ids: readonly number[]): ChangeRow[] {
-  const known = new Map(entry.worded.map((w) => [w.change, w]));
+export function changeRows(entry: Tool): ChangeRow[] {
+  const page = projected(entry);
+  const known = new Map(page.worded.map((w) => [w.change, w]));
   const tool = toolTitle(entry.tool, entry.arguments).name;
   const placed = new Set<number>();
   const rows: ChangeRow[] = [];
-  for (const id of ids) {
+  for (const id of page.changes) {
     if (placed.has(id)) continue;
-    const members = (known.get(id)?.with ?? [id]).filter((m) => m === id || (ids.includes(m) && !placed.has(m)));
-    for (const m of members) placed.add(m);
-    const said = [...new Set(members.flatMap((m) => {
-      const w = known.get(m);
-      return w !== undefined && w.words !== null ? [w.words] : [];
-    }))];
-    const kinds = [...new Set(members.map((m) => known.get(m)?.op || "a change"))];
-    rows.push({ change: id, ids: members, words: said.length > 0 ? said.join("; ") : `${kinds.join(", ")}, by its call of ${tool}`, own: said.length > 0, undone: members.some((m) => entry.undone.includes(m)) });
+    const item = known.get(id)!;
+    const members = item.with.map((m) => known.get(m)!);
+    for (const m of members) placed.add(m.change);
+    const said = [...new Set(members.flatMap((m) => m.words === null ? [] : [m.words]))];
+    const kinds = [...new Set(members.map((m) => m.op))];
+    rows.push({ change: id, ids: item.with, size: item.unitSize!, words: said.length > 0 ? said.join("; ") : `${kinds.join(", ")}, by its call of ${tool}`, own: said.length > 0, undone: page.undone.includes(id) });
   }
   return rows;
 }

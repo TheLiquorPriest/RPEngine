@@ -4,11 +4,16 @@
 // that move never lose each other's change. Every name and address here is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lineLog, openApp } from "../../src/app";
-import { type DataPaths, dataPaths, loadConfig, moveLimits, updateConfigFile } from "../../src/app/config";
+import { type DataPaths, dataPaths, loadConfig, loadManagedConfig, moveLimits, updateConfigFile } from "../../src/app/config";
+import { copiedFile } from "../../src/app/app-copy";
+import { serveCommand } from "../../src/app/commands/serve";
+import { enroll, monitorCommand } from "../../src/app/commands/recovery";
+import { managedTiming } from "../../src/app/commands/up-service";
+import { cliIo } from "./helpers";
 
 const USER = "user-invented";
 const roots: string[] = [];
@@ -87,6 +92,41 @@ test("the stop budget and update drain are independent global settings in second
   expect((await loadConfig(paths, {})).service.stopWaitMs).toBe(20_000);
   await writeFile(paths.globalConfig, "service: { stopWaitSeconds: 7, drainWaitSeconds: 42 }\n");
   expect((await loadConfig(paths, {})).service).toMatchObject({ stopWaitMs: 7000, drainWaitMs: 42_000 });
+});
+
+test("managed entry refuses an impossible saved or legacy budget before the writer, enrollment or monitor starts", async () => {
+  for (const [old, saved] of [[1000, 4000], [4000, 1000]]) {
+    const config = { ...FACTS, commandLine: { waitMs: 200, startMs: old } };
+    const paths = await folderWith(config);
+    const text = "commandLine:\n  startMs: " + saved + "\n";
+    await writeFile(paths.globalConfig, text);
+    const before = await readdir(paths.root);
+    const effective = await loadConfig(paths, {});
+    expect(effective.commandLine.startMs).toBe(old);
+    const io = { ...cliIo(), env: { INVOCATION_ID: "c".repeat(32) }, stopped(): never { throw new Error("unexpected startup"); } };
+    const options = { version: "fixture", appFile: copiedFile(paths.root) };
+    await expect(serveCommand(paths, effective, io, options)).rejects.toThrow("commandLine.startMs");
+    await expect(enroll(paths, effective, io, "fixture", USER)).rejects.toThrow("commandLine.startMs");
+    await expect(monitorCommand(paths, effective, io, () => { throw new Error("unexpected registration"); })).rejects.toThrow("commandLine.startMs");
+    expect(await readdir(paths.root)).toEqual(before);
+    expect(await json(paths.config)).toEqual(config);
+    expect(await readFile(paths.globalConfig, "utf8")).toBe(text);
+  }
+});
+
+test("installer and runtime agree on the first poll after pulse two and reject settings drift", async () => {
+  const paths = await folderWith({ ...FACTS, commandLine: { startMs: 2000 } });
+  await writeFile(paths.globalConfig, "service:\n  heartbeatSeconds: 1\n");
+  const current = await loadManagedConfig(paths, {});
+  expect(() => managedTiming(current)).not.toThrow();
+  expect(await moveLimits(paths, lineLog(() => undefined))).toEqual(["commandLine.startMs"]);
+  expect(await loadManagedConfig(paths, {}, current)).toEqual(current);
+  // Polling every 600 ms can first see pulse two at 1200 ms.
+  await writeFile(paths.globalConfig, "service:\n  heartbeatSeconds: 1\ncommandLine:\n  askEveryMs: 600\n  startMs: 1200\n");
+  await expect(loadManagedConfig(paths, {})).rejects.toThrow("commandLine.startMs");
+  await writeFile(paths.globalConfig, "service:\n  heartbeatSeconds: 1\ncommandLine:\n  askEveryMs: 600\n  startMs: 1201\n");
+  expect((await loadManagedConfig(paths, {})).commandLine.startMs).toBe(1201);
+  await expect(loadManagedConfig(paths, {}, current)).rejects.toThrow("changed");
 });
 
 test("worker admission, read time and transfer limits are effective from global settings", async () => {

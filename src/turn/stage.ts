@@ -11,16 +11,15 @@
 
 import type { HistoryRange } from "rp-harness/contract";
 import { isGone, kindIs } from "../engine/scope";
-import { findPlaces } from "../engine/places-in-play";
 import { entitiesAt } from "../engine/whereabouts";
 import { calendarOf, formatClock } from "../engine/calendar";
-import { openScenePlaceOf, ownerPlaceOf, type Store, type StoreState } from "../store";
+import { openScenePlaceOf, ownerPlaceOf, type Store, type StoreState, type UserStore } from "../store";
 import { clockRecorded } from "../store/blank";
-import { namesOf } from "../story/kit";
-import { storyAt } from "../story/path";
-import { storySliceOf } from "../story/fold";
+import { storyAt, type StoryAt } from "../story/path";
+import { nameKey, openSceneOf, storySliceOf } from "../story/fold";
 import type { ClosedScene } from "../cast/facts";
-import { StoryRecord } from "../story/record";
+import { StoryRecord, type StoryItem } from "../story/record";
+import { company, participantsIn, presentNames, stagePeople, stagePlace } from "./scene-events";
 
 /** How a stage was read: from the open scene, from where the owner's character stands (no scene recorded), or not at all (neither). */
 export const STAGE_READINGS = ["scene", "owner", "none"] as const;
@@ -29,6 +28,8 @@ export type StageHow = (typeof STAGE_READINGS)[number];
 /** The stage at one reading: who is there by name, the place in words, the things there, and how it was read. */
 export interface Stage {
   who: string[];
+  /** In first participation order, including those who left. Absent for a head read. */
+  participants?: readonly string[];
   /** Who the open scene's record names, the Author's own list (§7.3's "who was on stage"); none with no scene recorded. */
   named: string[];
   place: string | null;
@@ -42,56 +43,50 @@ export interface Stage {
 /**
  * Who a stage counts as on it for the cast's counts and the Turn page (plan §7.3): with a scene recorded, the Author's own list of who
  * is in it, never everyone the state places in its place (a place holds those through a wall); with none, who the state places where
- * the owner's character stands, for there is no list; with neither, nobody.
+ * the owner's character stands, for there is no list; with neither, nobody. Settlement also gets the turn's participants.
  */
-export function countedOn(stage: Stage): { who: string[]; how: StageHow; place: string | null; time: string | null } {
-  return { who: stage.how === "scene" ? stage.named : stage.who, how: stage.how, place: stage.place, time: stage.time };
+export function countedOn(stage: Stage): Pick<Stage, "who" | "participants" | "how" | "place" | "time"> {
+  return { who: stage.how === "scene" ? stage.named : stage.who, ...(stage.participants && { participants: stage.participants }), how: stage.how, place: stage.place, time: stage.time };
 }
 
-/** The open scene as the story record holds it: the people it names and its place in the Author's words. */
-interface Scene {
-  who: string[];
-  place: string | null;
-}
-
-function sceneOf(record: StoryRecord): Scene | null {
+function sceneOf(record: StoryRecord): StoryItem | null {
   const scene = record.current("scene");
-  if (scene === null || scene.closedBy !== null) return null;
-  const place = scene.fields.place;
-  return { who: namesOf(scene), place: typeof place === "string" && place.trim() !== "" ? place : null };
+  return scene?.closedBy === null ? scene : null;
 }
-
-const keyOf = (name: string): string => name.trim().toLowerCase().replace(/\s+/g, " ");
 
 /** The stage from the open scene (if any) and the state the turn left: R-56. */
-function stageOf(store: Store, state: StoreState, scene: Scene | null): Stage {
+function stageOf(store: Store, state: StoreState, scene: StoryItem | null, people: ReturnType<typeof stagePeople>): Stage {
   const doc = store.env.worlds(state.world.revision);
   const time = doc !== undefined && clockRecorded(state) ? formatClock(calendarOf(doc), state.world.clock) : null;
-  const asRecorded: Stage = { who: scene?.who ?? [], named: scene?.who ?? [], place: scene?.place ?? null, things: [], how: scene === null ? "none" : "scene", time };
-  if (doc === undefined) return asRecorded;
+  const words = scene?.fields.place;
+  const recorded = typeof words === "string" && words.trim() !== "" ? words : null;
   const reg = store.env.registry;
   // The scene's place is the one the store finds for its record (an id the tree holds); the Author's words for a place the tree has no id for are found the way the
   // space pack finds a place named in play, nearest where the owner's character stands. With no scene, that place is where he stands.
-  const view = store.viewOf(state);
-  const povPlace = ownerPlaceOf(view)?.slice("place:".length) ?? null;
-  const opened = scene === null ? null : openScenePlaceOf(view);
-  const at = scene === null ? povPlace : opened !== null ? opened.slice("place:".length) : scene.place === null ? null : (findPlaces(reg.context(doc, state.world), scene.place, povPlace === null ? {} : { near: povPlace })[0]?.id ?? null);
-  if (at === null) return asRecorded;
-  const who = [...asRecorded.who];
-  const named = new Set(who.map(keyOf));
+  const view = doc && store.viewOf(state);
+  // The store's place-only reading cannot place a scene by message. Do not borrow the location
+  // of a different scene, or override the exact place reference the writer resolved.
+  const same = scene && openSceneOf(storySliceOf(state))?.id === scene.id && !scene.fields.place_ref;
+  const ref = view && (scene === null ? ownerPlaceOf(view) : same ? openScenePlaceOf(view) : null);
+  const at = ref?.slice("place:".length) ?? stagePlace(store, state, scene);
+  const roster = scene === null ? [] : presentNames(state, scene, at, people);
+  const who = [...roster];
+  if (at === null || !doc) return { who, named: roster, place: recorded, things: [], how: scene === null ? "none" : "scene", time };
+  const named = new Set(who.map(nameKey));
+  for (const [id, said] of company(store, state, at)) {
+    const { name } = people(said, id);
+    if (named.has(nameKey(name))) continue;
+    named.add(nameKey(name));
+    who.push(name);
+  }
   const things: string[] = [];
   for (const id of entitiesAt(state.world, at)) {
     const e = state.world.entities[id];
     if (e === undefined || isGone(state.world, id)) continue;
     if (!kindIs(reg, doc, e.kind, "person")) things.push(e.name);
-    // The owner's character perceives when his mind is on (`cast.playerMind`): the Author names him, the state does not add him.
-    else if (id !== doc.pov && !named.has(keyOf(e.name))) {
-      named.add(keyOf(e.name));
-      who.push(e.name);
-    }
   }
-  const place = scene?.place ?? doc.places[at]?.name ?? null;
-  return { who, named: asRecorded.named, place, things, how: scene !== null ? "scene" : who.length > 0 ? "owner" : "none", time };
+  const place = recorded ?? doc.places[at]?.name ?? null;
+  return { who, named: roster, place, things, how: scene !== null ? "scene" : who.length > 0 ? "owner" : "none", time };
 }
 
 /** Maximum per-store cached `scenesOf` / `stagesAt` entries before evicting the least recently used. */
@@ -131,11 +126,36 @@ function putBounded<V>(map: Map<string, V>, key: string, value: V): void {
 }
 
 function cloneStage(stage: Stage): Stage {
-  return { ...stage, who: [...stage.who], named: [...stage.named], things: [...stage.things] };
+  return { ...stage, who: [...stage.who], named: [...stage.named], things: [...stage.things], ...(stage.participants && { participants: [...stage.participants] }) };
 }
 
 function cloneSceneRef(ref: SceneRef | null): SceneRef | null {
   return ref === null ? null : { ...ref };
+}
+
+function playedStage(store: Store, u: UserStore, line: StoryAt, turn: string): Stage | null {
+  const row = u.turn(turn);
+  const reply = line.replyOf(turn);
+  if (!row || (row.chat !== line.chat && reply === null)) return null;
+  // The shared line can extend beyond this reading. A scene tied to a later first message
+  // must not become current just because that message has since been saved.
+  const at: StoryAt = {
+    ...line,
+    turn,
+    number(message) {
+      const index = line.number(message);
+      return index !== null && reply !== null && index > reply ? null : index;
+    },
+  };
+  const shown = reply === null ? null : at.messages[reply];
+  // Both cuts follow the same swipe. The start includes changes placed before this reply.
+  const node = shown?.turn === turn && shown.own === false ? shown.node ?? undefined : undefined;
+  const end = u.stateAt(turn, node);
+  const start = () => u.startOf(turn, node).state;
+  const people = stagePeople(store, u, at.chat, end.state);
+  const stage = stageOf(store, end.state, sceneOf(new StoryRecord(at, storySliceOf(end.state))), people);
+  stage.participants = participantsIn(store, u, at, turn, end, start, people, countedOn(stage).who);
+  return stage;
 }
 
 /** The stage at one reading of the chat: at `turn`, or at its head when null; a chat the store does not hold has none. */
@@ -144,16 +164,16 @@ export function stageAt(store: Store, user: string, chat: string, turn: string |
   if (u.chat(chat) === null) return null;
   if (turn !== null) {
     const memo = stageMemo(store);
-    const key = `${u.foldKey(turn)}\u0000${chat}\u0000${u.pathStamp(chat)}`;
+    const key = `${u.stateKey(chat, turn)}\u0000${u.pathStamp(chat)}`;
     const hit = getBounded(memo.stages, key);
     if (hit !== undefined) return cloneStage(hit);
-    const state = u.stateAt(turn).state;
-    const stage = stageOf(store, state, sceneOf(new StoryRecord(storyAt(u, chat, turn), storySliceOf(state))));
+    const stage = playedStage(store, u, storyAt(u, chat, turn), turn);
+    if (!stage) return null;
     putBounded(memo.stages, key, cloneStage(stage));
     return stage;
   }
   const state = u.headState(chat).state;
-  return stageOf(store, state, sceneOf(new StoryRecord(storyAt(u, chat, null), storySliceOf(state))));
+  return stageOf(store, state, sceneOf(new StoryRecord(storyAt(u, chat, null), storySliceOf(state))), stagePeople(store, u, chat, state));
 }
 
 /** The name of the stretch that is the part of the open scene the prompt's window holds (`chat:history[scene-window]`, plan 3.2 §6.6). */
@@ -198,14 +218,14 @@ export function stagesAt(store: Store, user: string, chat: string, turns: readon
     const at = storyAt(u, chat, deepest);
     for (const turn of at.turns) {
       if (!left.delete(turn)) continue;
-      const key = `${u.foldKey(turn)}\u0000${chat}\u0000${stamp}`;
+      const key = `${u.stateKey(chat, turn)}\u0000${stamp}`;
       const hit = getBounded(memo.stages, key);
       if (hit !== undefined) {
         out.set(turn, cloneStage(hit));
         continue;
       }
-      const state = u.stateAt(turn).state;
-      const stage = stageOf(store, state, sceneOf(new StoryRecord(at, storySliceOf(state))));
+      const stage = playedStage(store, u, at, turn);
+      if (!stage) continue;
       putBounded(memo.stages, key, cloneStage(stage));
       out.set(turn, stage);
     }

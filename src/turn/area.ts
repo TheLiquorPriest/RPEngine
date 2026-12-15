@@ -43,6 +43,32 @@ import { WHOLE_FILES_KIND } from "./whole-files";
 import { type UsageOps, usageOps, usageRoutes } from "./usage-routes";
 import { CONNECTIONS_ANSWERS, WEB_SETTING_DEFS, webRoutes } from "./web";
 
+/** The paired harness supplies this binding from its authenticated host session.
+ * Resolve the current grant on every read, including after a reconnect. */
+export interface HostUserScope {
+  readonly user: string;
+  readonly host: string;
+  readonly principal: string;
+  readonly generation: string;
+  readonly grant: { space: string; kind: string; id: string; rev: string; part?: string; digest: string };
+}
+
+export interface HostActivity {
+  scope(): HostUserScope | undefined;
+  activity(scope: HostUserScope):
+    | { state: "idle"; uncheckpointed: 0; pendingWrites: 0; unresolved: 0 }
+    | { state: "busy"; uncheckpointed: number; pendingWrites: number; unresolved: number }
+    | { state: "unknown"; reason: "unavailable" | "unresolved" | "stale" | "closed" | "forbidden" };
+}
+
+const bindings = new WeakMap<Turns, HostActivity>();
+export function bindHostActivity(turns: Turns, provider: HostActivity): () => void {
+  bindings.set(turns, provider);
+  return () => {
+    if (bindings.get(turns) === provider) bindings.delete(turns);
+  };
+}
+
 /** What the turn lane takes from the composition. */
 export interface TurnTakes {
   /** The door's parts, once it is set up for a Lumiverse (the adapter's reads, its chat port, Lumiverse's Stop); null before, or when RPE is not set up for one. */
@@ -106,7 +132,10 @@ export function turnArea(takes: TurnTakes): TurnArea {
   const talks = new Set<Promise<void>>();
   let finishing: Promise<void> | undefined;
   const changed = (change: ChatChange): void => {
-    if (app?.builds.barred) return;
+    // Settlement and edits remain ordered during a provisional hold. Either
+    // invalidates the sample, even when its write settles before the count.
+    if (app?.builds.stopping.aborted) return;
+    app?.builds.admitted();
     const before = told.get(change.chat);
     if (before === undefined && (preparer?.preparing(owner(), change.chat) ?? null) === null) {
       made().lane.changed(change);
@@ -249,7 +278,10 @@ export function turnArea(takes: TurnTakes): TurnArea {
             await played;
           },
         },
-        changes: { changed, reopened: () => made().lane.reopened() },
+        changes: { changed, reopened: () => {
+          app?.builds.admitted();
+          made().lane.reopened();
+        } },
         // The history window on the chat's settings: the first history message the prompt keeps; with both bounds off the chat's path is
         // never read, nor where the token bound is off and the prompt's history spans no more than the message window (on receipt), which
         // it keeps whole. Its hold reads the record the coming turn starts from: the turn it follows.
@@ -384,10 +416,21 @@ export function turnArea(takes: TurnTakes): TurnArea {
         };
       }
       at.builds.counts(async () => (await harness.jobs.list({ user: owner(), states: ["running", "queued"] })).jobs.length);
-      at.builds.pending(() => {
-        const known = runs.going + lane.pending + told.size + talks.size + (finishing === undefined ? 0 : 1);
+      const pending = () => {
+        const known = runs.going + Number(lane.generating) + lane.pending + told.size + talks.size + (finishing === undefined ? 0 : 1);
         // A standing session can still be working after its original caller has settled.
         return known || harness.live.running(owner()).length;
+      };
+      at.builds.pending(pending);
+      at.builds.recoveryActivity(() => {
+        if (pending()) return "busy";
+        const provider = bindings.get(made());
+        const scope = provider?.scope();
+        if (!provider || !scope || !scope.user || scope.user !== owner() || !scope.host || !scope.principal || !scope.generation ||
+            !scope.grant?.space || !scope.grant.kind || !scope.grant.id || !scope.grant.rev || !scope.grant.digest) return "unknown";
+        const snapshot = provider.activity(scope);
+        if (snapshot.state === "busy") return "busy";
+        return snapshot.state === "idle" && snapshot.uncheckpointed === 0 && snapshot.pendingWrites === 0 && snapshot.unresolved === 0 ? "idle" : "unknown";
       });
       const shared = () => globalConfig(at.paths.files, at.log);
       // The weights of the weighted figure, read as a page asks. The connections are listed only where one is given weights of its own, to find by its id the name its calls carry; where they cannot be listed, the weights set under a name still hold.

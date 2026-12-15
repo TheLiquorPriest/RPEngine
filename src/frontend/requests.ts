@@ -9,7 +9,7 @@ import type { EditOp } from "../shared/edit-ops";
 import type { GenerateAs } from "../shared/state-view";
 import type { GmThingsRead, ThingsRead } from "../shared/thing-view";
 import type { UpgradePreview } from "../shared/upgrade";
-import type { Chip, FieldFixTarget, GmEntity, GmView, HudView, PaletteEntry, PaletteOption, StateView, TimelapseView } from "../shared/state-view";
+import type { Chip, FieldFixTarget, GmEntity, GmView, HudView, PaletteEntry, PaletteOption, StateView, TimelapseStep, TimelapseView } from "../shared/state-view";
 import { chipStarts } from "../shared/state-view";
 import type { FacetId, FacetValueId, WorldCurrency } from "../shared/world";
 import { PARTY_RELATION, partyTierOf, type PartyTier } from "../shared/party";
@@ -91,12 +91,12 @@ export function paletteRequest(entry: PaletteEntry, picks: readonly PaletteOptio
  * routine through the skip, false holds it where the story has it; absent, the world's default decides.
  * `label`, the sheet's words for it ("Timelapse 3 h"), is what was pressed, as RPE tells the Author.
  */
-export function timelapseRequest(view: TimelapseView, target: TimelapseTarget, overrides: Partial<Record<InterruptClass, InterruptPolicy>>, chatId: ChatId, followRoutine?: boolean, label?: string): Req<"lre.action"> {
+export function timelapseRequest(view: TimelapseView, target: TimelapseTarget, overrides: Partial<Record<InterruptClass, InterruptPolicy>>, chatId: ChatId, followRoutine?: boolean, label?: string, step?: TimelapseStep): Req<"lre.action"> {
   const changed: JsonObject = {};
   for (const [cls, policy] of Object.entries(overrides)) {
     if (policy !== undefined && view.interrupts[cls as InterruptClass] !== policy) changed[cls] = policy;
   }
-  return { type: "lre.action", chatId, action: view.action, params: { target: { ...target }, overrides: changed, ...(followRoutine === undefined ? {} : { followRoutine }), ...(label === undefined ? {} : { label }) }, source: "palette" };
+  return { type: "lre.action", chatId, action: view.action, params: { target: { ...target }, overrides: changed, ...(step === undefined ? {} : { step }), ...(followRoutine === undefined ? {} : { followRoutine }), ...(label === undefined ? {} : { label }) }, source: "palette" };
 }
 
 /** A map tap on a travel option (move or drive). */

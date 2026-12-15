@@ -23,6 +23,7 @@
 //   asked.unanswered           the panel's presses of an action this turn was told that no `act` of the action reached the engine for in
 //                              it (carried out, or refused with the world's reason), and he did not drop; named by what was pressed
 //   previous.run.stopped       the runs of the turn before that this turn stopped at the wait's limit as it began
+//   player.asksOutline         1 when turn.askAtOutline is on
 //   story.from, story.newest   the chat's story choice (R-176), 1 in the group the chat's settings name
 //   threads.quests.split       a story thread and a quest naming it where one side is closed and the other open, at the turn, by
 //                              which side is closed (PlanStory-12's link, read off the story record's path)
@@ -101,8 +102,8 @@ export interface TurnFactsDeps {
   runs(user: string, turn: string): readonly FactsRun[];
   /** How many runs of the turn before `turn` stopped at the wait's limit as `turn` began. */
   stopped(user: string, turn: string): number;
-  /** The chat's story choice, as its levels set it. */
-  story(scope: Scope): Promise<{ from: StoryFrom; newest: StoryNewest }>;
+  /** The chat's story and outline preferences, as its levels set them. */
+  story(scope: Scope): Promise<{ from: StoryFrom; newest: StoryNewest; askAtOutline?: boolean }>;
   /** The facts named by the rules said to the turn's lead since `since`: those the trace told of the run going on, and those kept. */
   told(user: string, turn: string, since: number): ReadonlySet<string>;
   /** The panel's presses of an action kept with `turn` that no `act` of the turn answered, as the requests keep them and as the run going on has acted. */
@@ -162,6 +163,7 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
         fields: ["asked", "asked.what", "asked.on", "asked.action", "asked.skip"],
       },
       { name: "previous.run.stopped", counts: "Runs of the turn before that this turn stopped at the wait's limit as it began, their work left as it stood." },
+      { name: "player.asksOutline", counts: "1 when turn.askAtOutline is on, otherwise 0." },
       { name: "story.from", counts: "Whose messages are the chat's story: 1 in the group the chat's setting story.from names.", by: [...STORY_FROM] },
       { name: "story.newest", counts: "With the replies as the story, his newest message: 1 in the group the chat's setting story.newest names.", by: [...STORY_NEWEST] },
       { name: "threads.quests.split", counts: "A story thread and a quest naming it where one is closed and the other open, at this turn, by which side is the closed one; named by the quest.", by: ["thread", "quest"] },
@@ -207,10 +209,11 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
       }
       if (names.includes("turn.recorded")) out["turn.recorded"] = { count: recorded() };
       if (names.includes("previous.run.stopped")) out["previous.run.stopped"] = { count: turn === null ? 0 : deps.stopped(scope.user, turn) };
-      if (names.includes("story.from") || names.includes("story.newest")) {
+      if (names.includes("story.from") || names.includes("story.newest") || names.includes("player.asksOutline")) {
         const story = await deps.story(scope);
-        out["story.from"] = { count: 1, names: [story.from], by: { [story.from]: 1 } };
-        out["story.newest"] = { count: 1, names: [story.newest], by: { [story.newest]: 1 } };
+        if (names.includes("player.asksOutline")) out["player.asksOutline"] = { count: story.askAtOutline ? 1 : 0 };
+        if (names.includes("story.from")) out["story.from"] = { count: 1, names: [story.from], by: { [story.from]: 1 } };
+        if (names.includes("story.newest")) out["story.newest"] = { count: 1, names: [story.newest], by: { [story.newest]: 1 } };
       }
       if (names.includes("turn.owes.record")) out["turn.owes.record"] = { count: owes && recorded() === 0 ? 1 : 0 };
       if (names.includes("turn.owes.reply")) out["turn.owes.reply"] = { count: owes && runNow.released === null ? 1 : 0 };

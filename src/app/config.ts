@@ -21,7 +21,7 @@
 // then the file's own are in force. Every write of config.json takes the config's lock, so the command
 // line's write and that move never lose each other's change.
 
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { JsonValue, Log } from "rp-harness/contract";
@@ -150,7 +150,12 @@ export interface AppConfig {
     refusedSignInSeconds: number;
   };
   live: {
-    /** Events held for one slow reader of one chat; past it the oldest it has not taken are dropped, and it is told which. */
+    /** Limits on a single board page, whichever is reached first. */
+    boardReadRows: number;
+    boardReadBytes: number;
+    /** Characters of trace preview retained for display. Zero disables previews. */
+    traceShownChars: number;
+    /** Plain events queued per session for one page following one chat. */
     queueEvents: number;
     /** The largest message a page may send on the live socket, in bytes. */
     messageBytes: number;
@@ -192,6 +197,14 @@ export interface AppConfig {
     drainWaitMs: number;
     /** Overall deadline for shutdown, including all area hooks and writer drains. */
     stopWaitMs: number;
+    managerStopMs: number;
+    heartbeatMs: number;
+    lossMs: number;
+    cooldownMs: number;
+    receipts: number;
+    recoveryRequestsPerSecond: number;
+    sessionRows: number;
+    monitorMemory: string;
     /** How many of its own newest log lines RPE keeps for the Runtime page (`service.logLines`). */
     logLines: number;
     /** How many of the latest turns the Runtime page's timings take in (`service.timingsTurns`). */
@@ -232,10 +245,10 @@ export const CONFIG_DEFAULTS: Readonly<AppConfig> = Object.freeze({
   hosts: [],
   server: { bodyBytes: 1024 * 1024, providerBodyBytes: 32 * 1024 * 1024, preflightSeconds: 600, workerParseBytes: 1024 * 1024, idleSeconds: 60, headroomBytes: 1024 * 1024, answerKeepSeconds: 300, answerLateSeconds: 20 },
   auth: { pageTokenMinutes: 30, commandLineSeconds: 60, webKeyDays: null, webSessionMinutes: 30, nonceSeconds: 60, signInTries: 4, signInPauseMinutes: 15, refusedSignInSeconds: 60 },
-  live: { queueEvents: 512, messageBytes: 64 * 1024, follows: 64, chatIdChars: 200, sockets: 64 },
+  live: { boardReadRows: 100, boardReadBytes: 256 * 1024, traceShownChars: 400, queueEvents: 512, messageBytes: 64 * 1024, follows: 64, chatIdChars: 200, sockets: 64 },
   database: { busyMs: 5000, sliceMs: 10, copiesKept: 3, pieceBytes: 1024 * 1024 },
   commandLine: { waitMs: 3000, signInMs: 30_000, startMs: 30_000, askEveryMs: 250 },
-  service: { portLast: 7899, memory: "1G", restartWait: 2, drainWaitMs: 5 * 60_000, stopWaitMs: 20_000, logLines: 2000, timingsTurns: 100 },
+  service: { portLast: 7899, memory: "1G", restartWait: 2, drainWaitMs: 5 * 60_000, stopWaitMs: 20_000, managerStopMs: 30_000, heartbeatMs: 2000, lossMs: 30_000, cooldownMs: 60_000, receipts: 1024, recoveryRequestsPerSecond: 4, sessionRows: 128, monitorMemory: "512M", logLines: 2000, timingsTurns: 100 },
   switches: { nameLength: 200 },
   workers: { threads: null, idleSeconds: 300, backlog: null, readTimeoutSeconds: 30, readBytes: 8 * 1024 * 1024, readSources: 100 },
   index: { batch: 500 },
@@ -275,7 +288,10 @@ export const SERVER_SETTING_DEFS = {
   signInTries: { key: "auth.signInTries", default: D.auth.signInTries, takes: whole(1), advice: [{ above: 4, says: "Lumiverse locks RPE's own address out after 5 wrong passwords." }], levels: GLOBAL, perConnection: false, name: "Wrong Lumiverse passwords tried", about: "Wrong Lumiverse passwords RPE sends Lumiverse before it pauses; at most 4, below the 5 after which Lumiverse locks RPE's own address out.", effect: "start" },
   signInPauseMinutes: { key: "auth.signInPauseMinutes", default: D.auth.signInPauseMinutes, takes: whole(1), advice: [{ above: 24 * 60, says: "After wrong passwords RPE sends Lumiverse none for over a day." }], levels: GLOBAL, perConnection: false, name: "Pause after wrong Lumiverse passwords", about: "Minutes RPE sends Lumiverse no password after the wrong ones the setting before allows.", effect: "start" },
   refusedSignInSeconds: { key: "auth.refusedSignInSeconds", default: D.auth.refusedSignInSeconds, takes: whole(1), advice: [{ above: 24 * 3600, says: "A sign-in that was refused is told in the log only after over a day." }], levels: GLOBAL, perConnection: false, name: "Refused sign-ins in one log line", about: "Seconds over which the sign-ins to the web app that one address was refused are told in one line of RPE's log, with how many there were.", effect: "start" },
-  queueEvents: { key: "liveSocket.queueEvents", default: D.live.queueEvents, takes: whole(1), advice: [{ above: 1_000_000, says: "Over a million events are held in RPE's memory for one slow page." }], levels: GLOBAL, perConnection: false, name: "Events held for a slow page", about: "Events the live socket holds for one slow page following one chat; past it the oldest are dropped, and the page is told which.", effect: "start" },
+  boardReadRows: { key: "live.boardReadRows", default: D.live.boardReadRows, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Rows per board page", about: "How many rows the server returns in one board read. The page can end earlier when it reaches its byte limit.", effect: "start" },
+  boardReadBytes: { key: "live.boardReadBytes", default: D.live.boardReadBytes, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Bytes per board page", about: "Bytes of encoded data the server can return in one board read. A very small value may leave too little room for a row.", effect: "start" },
+  traceShownChars: { key: "retention.traceShownChars", default: D.live.traceShownChars, takes: whole(0), levels: GLOBAL, perConnection: false, name: "Trace preview length", about: "Characters kept for the preview of a trace entry on the board. Zero turns previews off. This leaves the full trace unchanged.", effect: "start" },
+  queueEvents: { key: "liveSocket.queueEvents", default: D.live.queueEvents, takes: whole(1), advice: [{ above: 1_000_000, says: "Over a million events are held in RPE's memory for one slow page." }], levels: GLOBAL, perConnection: false, name: "Events held per session for a slow page", about: "How many events the live socket queues for each session on a page following a chat. When the queue fills, the page is told which events it missed.", effect: "start" },
   messageBytes: { key: "liveSocket.maxMessageBytes", default: D.live.messageBytes, takes: whole(1), advice: [{ below: 256, says: "A page's own messages on the live socket (a follow, a renewal) take up to 256 bytes, and are refused." }, { above: 16 * 1024 * 1024, says: "A page may send a message this large, held whole in memory." }], levels: GLOBAL, perConnection: false, name: "Largest live message", about: "Bytes of the largest message a page may send on the live socket.", effect: "start" },
   follows: { key: "liveSocket.maxFollows", default: D.live.follows, takes: whole(1), advice: [{ above: 100_000, says: "One page may follow over 100,000 chats at once." }], levels: GLOBAL, perConnection: false, name: "Chats one live socket follows", about: "The most chats one page's live socket may follow at once; your jobs and your own events count as one each.", effect: "start" },
   chatIdChars: { key: "liveSocket.maxChatIdChars", default: D.live.chatIdChars, takes: whole(1), advice: [{ above: 10_000, says: "A chat id this long is held for each follow." }], levels: GLOBAL, perConnection: false, name: "Longest chat id followed", about: "The most characters of a chat id a page may follow on the live socket; a longer one is refused.", effect: "start" },
@@ -299,7 +315,16 @@ export const SERVER_SETTING_DEFS = {
   logLines: { key: "service.logLines", default: D.service.logLines, takes: whole(1), advice: [{ below: 100, says: "Fewer than 100 log lines keep little of what happened." }, { above: 1_000_000, says: "Over a million log lines are held in RPE's memory." }], levels: GLOBAL, perConnection: false, name: "Log lines RPE keeps", about: "How many of its own newest log lines RPE keeps for the Runtime page, each with its level, time, area and the chat, turn or job it names; older ones are let go.", effect: "start" },
   timingsTurns: { key: "service.timingsTurns", default: D.service.timingsTurns, takes: whole(1), advice: [{ above: 10_000, says: "The timings are worked out over more than 10,000 turns at each read." }], levels: GLOBAL, perConnection: false, name: "Turns the timings take in", about: "How many of the latest turns, of a chat or of all chats, the Runtime page's timings of the parts of a turn are taken over.", effect: "start" },
   stopWait: { key: "service.stopWaitSeconds", default: D.service.stopWaitMs / 1000, takes: whole(0), levels: GLOBAL, perConnection: false, name: "Time to stop RPE", about: "Seconds RPE allows in total for requests, runs and writes to finish when stopping. Zero skips the wait. Leave time before the service manager ends the process.", effect: "start" },
-  drainWait: { key: "service.drainWaitSeconds", default: D.service.drainWaitMs / 1000, takes: whole(0), advice: [{ above: 86_400, says: "A later rpe up waits over a day for turns to end." }], levels: GLOBAL, perConnection: false, name: "A later rpe up waits for turns to end", about: "Seconds a later rpe up waits for the turns under way to end before it restarts RPE's service; it restarts it at the end of the wait all the same.", effect: "start" },
+  managerStop: { key: "service.managerStopSeconds", default: D.service.managerStopMs / 1000, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Service manager stop timeout", about: "Seconds before systemd ends RPE. Must exceed service.stopWaitSeconds. Applied on managed install or update.", effect: "start" },
+  heartbeat: { key: "service.heartbeatSeconds", default: D.service.heartbeatMs / 1000, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Runtime heartbeat interval", about: "Seconds between main loop signals to the recovery monitor.", effect: "start" },
+  loss: { key: "service.lossSeconds", default: D.service.lossMs / 1000, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Confirm a stalled runtime", about: "Minimum seconds without both heartbeat and local readiness before offering interruption. Requires multiple observations.", effect: "start" },
+  cooldown: { key: "service.cooldownSeconds", default: D.service.cooldownMs / 1000, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Recovery cooldown", about: "Seconds after an attempt before another recovery can be confirmed.", effect: "start" },
+  receipts: { key: "service.recoveryReceipts", default: D.service.receipts, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Recovery receipts per enrollment", about: "Maximum recorded actions before local re-enrollment is required. An unresolved action blocks further attempts.", effect: "start" },
+  // Match the protocol's exact counter range. An unsafe integer would reject every request.
+  recoveryRequestsPerSecond: { key: "service.recoveryRequestsPerSecond", default: D.service.recoveryRequestsPerSecond, takes: { ...whole(1), most: Number.MAX_SAFE_INTEGER }, levels: GLOBAL, perConnection: false, name: "Recovery requests per second", about: "All tabs share this limit while the monitor is connected. Status checks and confirmations count. Extra requests receive a busy response. Changes apply when the recovery monitor next starts.", effect: "start" },
+  sessionRows: { key: "service.sessionRows", default: D.service.sessionRows, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Sessions checked for recovery", about: "Maximum local sign-ins checked for the permitted account. Recovery requires a valid unexpired session within this limit when the database is readable.", effect: "start" },
+  monitorMemory: { key: "service.monitorMemory", default: D.service.monitorMemory, takes: { type: "text" }, levels: GLOBAL, perConnection: false, name: "Recovery monitor memory", about: "Finite systemd memory limit for the separate recovery service. Re-enroll after changing it.", effect: "start" },
+  drainWait: { key: "service.drainWaitSeconds", default: D.service.drainWaitMs / 1000, takes: whole(0), advice: [{ above: 86_400, says: "A later rpe up waits over a day for turns to end." }], levels: GLOBAL, perConnection: false, name: "A later rpe up waits for turns to end", about: "Seconds a later rpe up waits for the turns under way to end before it restarts RPE's service; the install stops if work remains.", effect: "start" },
   nameLength: { key: "switches.maxNameChars", default: D.switches.nameLength, takes: whole(1), advice: [{ above: 10_000, says: "A name this long is kept for every switch." }], levels: GLOBAL, perConnection: false, name: "The longest name a switch takes", about: "Characters in the longest name of a hook, a command, an MCP server or a connection's place that RPE's registry of what is switched on takes; a longer name is refused.", effect: "start" },
   workerParseBytes: { key: "server.workerParseBytes", default: D.server.workerParseBytes, takes: whole(1), advice: [{ below: 1024, says: "Nearly every request's body is parsed on a worker, which costs more than it saves." }, { above: GIB, says: "No request's body is parsed on a worker: a long prompt's parse holds up the others." }], levels: GLOBAL, perConnection: false, name: "Parsed on a worker from", about: "Bytes from which a request's body is parsed on a worker thread, so that a long prompt's parse never holds up another request.", effect: "start" },
   threads: { key: "workers.threads", default: D.workers.threads, takes: whole(1), advice: [{ above: 256, says: "Over 256 worker threads at once, more than a machine has cores." }], orNone: true, none: "the machine's cores less one, at least one", levels: GLOBAL, perConnection: false, name: "Worker threads", about: "The most worker threads RPE runs its heavy work on at once: parsing very large requests, searching.", effect: "start" },
@@ -315,6 +340,16 @@ export const SERVER_SETTING_DEFS = {
 
 /** Every setting of the app's own limits. */
 export const SERVER_SETTINGS: readonly Setting[] = Object.values(SERVER_SETTING_DEFS);
+
+// The runtime and its observer must both see an advancing pulse. The first
+// poll that can see pulse two must leave time to confirm readiness.
+export function managedTiming(config: Pick<AppConfig, "service" | "commandLine">) {
+  const { startMs, askEveryMs } = config.commandLine;
+  const { heartbeatMs } = config.service;
+  if (![heartbeatMs, startMs, askEveryMs].every(n => Number.isSafeInteger(n) && n > 0) ||
+      startMs <= Math.ceil(heartbeatMs / askEveryMs) * askEveryMs)
+    throw new ConfigError("commandLine.startMs must allow a second service heartbeat and readiness check.");
+}
 
 /** Each limit's key in config.json as builds before this one wrote it, and the setting it is now. */
 const OLD_KEYS: readonly (readonly [string, Setting])[] = [
@@ -444,10 +479,10 @@ export function limitsOf(read: ConfigRead, log: Log | null = null): AppLimits {
     hosts: checkedSetting(read, s.hosts, listOf(hostName), D.hosts, log),
     server: { bodyBytes: n(s.bodyBytes), providerBodyBytes: n(s.providerBodyBytes), preflightSeconds: n(s.preflightSeconds), workerParseBytes: n(s.workerParseBytes), idleSeconds: n(s.idleSeconds), headroomBytes: n(s.headroomBytes), answerKeepSeconds: n(s.answerKeepSeconds), answerLateSeconds: n(s.answerLateSeconds) },
     auth: { pageTokenMinutes: n(s.pageTokenMinutes), commandLineSeconds: n(s.commandLineSeconds), webKeyDays: read.value(s.webKeyDays) as number | null, webSessionMinutes: n(s.webSessionMinutes), nonceSeconds: n(s.nonceSeconds), signInTries: n(s.signInTries), signInPauseMinutes: n(s.signInPauseMinutes), refusedSignInSeconds: n(s.refusedSignInSeconds) },
-    live: { queueEvents: n(s.queueEvents), messageBytes: n(s.messageBytes), follows: n(s.follows), chatIdChars: n(s.chatIdChars), sockets: n(s.sockets) },
+    live: { boardReadRows: n(s.boardReadRows), boardReadBytes: n(s.boardReadBytes), traceShownChars: n(s.traceShownChars), queueEvents: n(s.queueEvents), messageBytes: n(s.messageBytes), follows: n(s.follows), chatIdChars: n(s.chatIdChars), sockets: n(s.sockets) },
     database: { busyMs: n(s.busyMs), sliceMs: n(s.sliceMs), copiesKept: n(s.copiesKept), pieceBytes: n(s.pieceBytes) },
     commandLine: { waitMs: n(s.waitMs), signInMs: n(s.signInMs), startMs: n(s.startMs), askEveryMs: n(s.askEveryMs) },
-    service: { portLast: n(s.portLast), memory: checkedSetting(read, s.memory, memoryText, D.service.memory, log), restartWait: n(s.restartWait), drainWaitMs: n(s.drainWait) * 1000, stopWaitMs: n(s.stopWait) * 1000, logLines: n(s.logLines), timingsTurns: n(s.timingsTurns) },
+    service: { portLast: n(s.portLast), memory: checkedSetting(read, s.memory, memoryText, D.service.memory, log), restartWait: n(s.restartWait), drainWaitMs: n(s.drainWait) * 1000, stopWaitMs: n(s.stopWait) * 1000, managerStopMs: n(s.managerStop) * 1000, heartbeatMs: n(s.heartbeat) * 1000, lossMs: n(s.loss) * 1000, cooldownMs: n(s.cooldown) * 1000, receipts: n(s.receipts), recoveryRequestsPerSecond: n(s.recoveryRequestsPerSecond), sessionRows: n(s.sessionRows), monitorMemory: checkedSetting(read, s.monitorMemory, memoryText, D.service.monitorMemory, log), logLines: n(s.logLines), timingsTurns: n(s.timingsTurns) },
     switches: { nameLength: n(s.nameLength) },
     workers: {
       threads: read.value(s.threads) as number | null, idleSeconds: read.value(s.threadIdle) as number | null,
@@ -518,8 +553,7 @@ export function configOf(raw: unknown, env: Env, where: string, limits: AppLimit
     ],
     live: [
       (value, at) => ({
-        chatIdChars: l.live.chatIdChars,
-        sockets: l.live.sockets,
+        ...l.live,
         ...readGroup(value, at, {
           queueEvents: [wholeIn(1, 1_000_000), l.live.queueEvents],
           messageBytes: [wholeIn(256, 16 * 1024 * 1024), l.live.messageBytes],
@@ -603,6 +637,20 @@ export async function loadConfig(paths: DataPaths, env: Env, log: Log | null = n
   return configOf(await configFile(paths), env, paths.config, await settingsLimits(paths, log));
 }
 
+/** Check both the saved settings and any start budget still in config.json.
+ * Keep ordinary reads available for inspection, repair and withdrawal. */
+export async function loadManagedConfig(paths: DataPaths, env: Env, expected?: AppConfig): Promise<AppConfig> {
+  if (expected) managedTiming(expected);
+  const saved = await settingsLimits(paths);
+  managedTiming(saved);
+  const current = configOf(await configFile(paths), env, paths.config, saved);
+  managedTiming(current);
+  if (expected && (current.commandLine.startMs !== expected.commandLine.startMs ||
+      current.commandLine.askEveryMs !== expected.commandLine.askEveryMs || current.service.heartbeatMs !== expected.service.heartbeatMs))
+    throw new ConfigError("The startup deadline, polling interval or heartbeat changed while the service was starting.");
+  return current;
+}
+
 /** Runs `write` holding the config's lock, which every writer of config.json takes; a lock left by a writer that ended is let go by the system, so it never waits on a dead one. */
 async function underConfigLock<T>(paths: DataPaths, what: string, write: () => Promise<T>): Promise<T> {
   const lock = await takeFolderLock(join(paths.root, CONFIG_LOCK_FOLDER), what, { waitMs: Number.POSITIVE_INFINITY, pollMs: 5 });
@@ -639,6 +687,29 @@ function isLoopback(address: string): boolean {
   return ["127.0.0.1", "localhost", "::1", "[::1]"].includes(address.toLowerCase());
 }
 
+// Prepare the same installation facts for startup and a managed switch.
+// The switch explicitly selects a listener, even when it replaces a saved
+// non-loopback setting with loopback or selects a different loopback name.
+export function installationFacts(paths: DataPaths, raw: Record<string, unknown>, listener?: { selected: string; saved: string }) {
+  const held = OLD_KEYS.flatMap(([old, def]) => {
+    const value = rawAt(raw, old);
+    return value === undefined ? [] : [{ old, def, value: value as JsonValue }];
+  });
+  if (held.length || listener) configOf(raw, {}, paths.config);
+  const moving = held.filter(h => h.def !== SERVER_SETTING_DEFS.address ||
+    !listener && typeof h.value === "string" && !isLoopback(h.value));
+  if (listener && listener.selected !== listener.saved)
+    moving.push({ old: "address", def: SERVER_SETTING_DEFS.address, value: listener.selected });
+  const facts = Object.fromEntries(FACT_KEYS.flatMap(key => raw[key] === undefined ? [] : [[key, raw[key]]]));
+  return {
+    facts, moved: held.map(h => h.old), to: moving.map(h => h.def.key),
+    settings(text: string) {
+      for (const h of moving) text = withKeyAt(text, h.def.key.split("."), h.value, paths.globalConfig);
+      return text;
+    },
+  };
+}
+
 /**
  * Moves the limits an earlier build's config.json holds into the user's `RPE-global.yml`, each value
  * kept as its setting, and leaves config.json the install's facts alone; holding the config's lock.
@@ -651,26 +722,17 @@ export async function moveLimits(paths: DataPaths, log: Log): Promise<string[]> 
   return await underConfigLock(paths, "moving config.json's limits to RPE-global.yml", async () => {
     const raw = await configFile(paths);
     if (!isRecord(raw)) return [];
-    const held = OLD_KEYS.flatMap(([old, def]) => {
-      const value = rawAt(raw, old);
-      return value === undefined ? [] : [{ old, def, value: value as JsonValue }];
-    });
-    if (held.length === 0) return [];
-    // Each value as the file held it, checked as it always was before it is moved.
-    configOf(raw, {}, paths.config);
-    const moving = held.filter((h) => !(h.def === SERVER_SETTING_DEFS.address && typeof h.value === "string" && isLoopback(h.value)));
-    if (moving.length > 0) {
+    const { facts, moved, to, settings } = installationFacts(paths, raw);
+    if (!moved.length) return [];
+    if (to.length) {
       await oneFileAtATime(paths.globalConfig, async () => {
-        let text = (await readText(paths.globalConfig)) ?? "";
-        for (const h of moving) text = withKeyAt(text, h.def.key.split("."), h.value, paths.globalConfig);
+        const text = settings((await readText(paths.globalConfig)) ?? "");
         await mkdir(paths.files, { recursive: true });
         await writeWhole(paths.globalConfig, text);
       });
     }
-    const facts = Object.fromEntries(FACT_KEYS.flatMap((key) => (raw[key] === undefined ? [] : [[key, raw[key]]])));
     await writeWhole(paths.config, `${JSON.stringify(facts, null, 2)}\n`);
-    const moved = held.map((h) => h.old);
-    log.info("config.json's limits are settings in RPE-global.yml now, each value kept", { moved, to: moving.map((h) => h.def.key) });
+    log.info("config.json's limits are settings in RPE-global.yml now, each value kept", { moved, to });
     return moved;
   });
 }
@@ -714,7 +776,7 @@ export async function prepareDataFolder(paths: DataPaths): Promise<void> {
   }
   // A secrets file someone made readable to others is made private again before RPE reads it.
   try {
-    await chmod(paths.secrets, OWNER_ONLY_FILE);
+    if (((await stat(paths.secrets)).mode & 0o7777) !== OWNER_ONLY_FILE) await chmod(paths.secrets, OWNER_ONLY_FILE);
   } catch (error) {
     if (!isMissing(error)) throw error;
   }

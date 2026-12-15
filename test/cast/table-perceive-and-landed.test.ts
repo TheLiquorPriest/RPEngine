@@ -160,6 +160,7 @@ async function runTool(tools: readonly { name: string; run: (args: JsonObject, c
   if (tool === undefined) throw new Error(`missing tool ${name}`);
   return await tool.run(args, {
     scope: { user: USER, chat: CHAT, session: "s1", turn },
+    ...(name === "world_apply" && { right: "yes" }),
     agent,
     run,
     callId: `c-${Math.random().toString(36).slice(2, 8)}`,

@@ -3,6 +3,7 @@
 // he sees what the data folder holds. RPE lists them and removes none of the archives or the migration's backups: going back
 // needs them. Only the copies are kept to a number, by `database.copiesKept` (`pruneCopies`).
 
+import { exclusive } from "./recovery/operation";
 import { readdir, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Auth } from "./auth";
@@ -123,7 +124,7 @@ async function planBackup(paths: DataPaths, now: number, stores: StoreCopier | u
 /** A backup made by the running app, at `out` or in the backups folder, as a route answers it; a refusal in words. */
 async function madeHere(paths: DataPaths, now: number, out: string | undefined, stores: StoreCopier | undefined, auth?: Auth): Promise<BackupMadeReply> {
   try {
-    const made = await makeBackup(paths, now, out, stores, auth);
+    const made = await exclusive(paths.root, "backup", () => makeBackup(paths, now, out, stores, auth));
     return { name: basename(made.path), path: made.path, bytes: made.bytes, files: made.files, sha256: made.sha256, skipped: made.skipped };
   } catch (error) {
     const exists = error instanceof Error && "code" in error && error.code === "EEXIST";
