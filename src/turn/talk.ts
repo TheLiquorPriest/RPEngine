@@ -16,6 +16,7 @@ import { changeUnits, type ChangeLimits, type ChangeUnit } from "../store/change
 import type { TalkAsk } from "../shared/api";
 import { harnessSettings } from "../app/setting-list";
 import { type CallAuth, RouteError, shape } from "../app";
+import type { RecentTalks } from "./talk-recent";
 import type { LaneAuthority } from "./authority";
 import { portTexts, readConfig, type ConfigRead } from "../app/config-read";
 import { LIVE_JOBS, type LiveHub, liveKind } from "../app/live";
@@ -54,6 +55,7 @@ export const TALK_KIND = liveKind("talk", {
 const CHAT_VIEWS = /^(world|story|cast|turn|index|ruleset)(:|$)/;
 
 export interface TalksDeps {
+  recent?: RecentTalks;
   authority(): LaneAuthority | undefined;
   db: Database;
   writes: Writes;
@@ -86,7 +88,7 @@ export interface TalkShown {
 interface PostingPage {
   auth: CallAuth;
   signal: AbortSignal;
-  view(id: string): Promise<TalkShown>;
+  view?(id: string): Promise<TalkShown>;
 }
 
 /** A thread's view as the page is given it. */
@@ -130,14 +132,25 @@ export interface CallPage {
   changeState?: "uncertain" | "malformed" | "oversize" | "pending";
 }
 
+interface Opening {
+  rowid: number | bigint;
+  opened: number;
+  stored: boolean;
+}
+
 export class Talks {
   readonly #d: TalksDeps;
+  readonly #opening = new WeakMap<AbortSignal, Opening>();
   /** Per thread, only until the last message is stored, not until its answer comes. */
   readonly #sending = new Map<string, Promise<unknown>>();
 
   constructor(deps: TalksDeps) {
     this.#d = deps;
     deps.store.ownerUnit = (user, id, limits = defaultLimits) => this.#units({ user }, [id], limits).units.get(id);
+  }
+
+  get recent() {
+    return this.#d.authority() ? undefined : this.#d.recent;
   }
 
   /** The thread of that id of the user's, as RPH keeps it; null where he has none. */
@@ -147,18 +160,32 @@ export class Talks {
     return row.chat === null ? { user, session: id } : { user, chat: row.chat, session: id };
   }
 
+  // The lane checks its grant again before delivering the stored callback.
+  // Observe the original storage boundary even if that delivery is lost.
+  observeStorage(post: NonNullable<Harness["talk"]>): NonNullable<Harness["talk"]> {
+    return (scope, agent, message, sink, signal, options) => {
+      const opening = signal && this.#opening.get(signal);
+      if (!opening) return post(scope, agent, message, sink, signal, options);
+      return post(scope, agent, message, sink, signal, { ...options, stored() {
+        opening.stored = true;
+        options?.stored?.();
+      } });
+    };
+  }
+
   /** A new thread of the chat (null: of no chat), opened by its first message; answered once RPH has the thread. */
   async open(user: string, chat: string | null, message: string, page?: PostingPage): Promise<TalkShown> {
     page?.signal.throwIfAborted();
     if (this.#d.authority() && page?.auth.user !== user) throw new RouteError(404, "forbidden");
     if (chat !== null) await this.#d.place(user, chat);
     const id = `${TALK_SESSION}${crypto.randomUUID()}`;
-    await this.#d.writes.run((db) => {
+    const opened = this.#d.now();
+    const rowid = await this.#d.writes.run((db) => {
       page?.signal.throwIfAborted();
-      return db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, ?)", [user, id, chat, this.#d.now()]);
+      return db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, ?)", [user, id, chat, opened]).lastInsertRowid;
     }, "opening a thread of the Assistant");
     const scope: RunScope = chat === null ? { user, session: id } : { user, chat, session: id };
-    return await this.send(scope, message, page);
+    return this.#queue(scope, message, page, { rowid, opened, stored: false });
   }
 
   /**
@@ -166,8 +193,29 @@ export class Talks {
    * `talk.whileBusy` says. Order the messages before looking up the agent, even when two are the same.
    */
   send(scope: RunScope, message: string, page?: PostingPage): Promise<TalkShown> {
-    const key = `${scope.user}\u0000${scope.session}`;
-    const sent = (this.#sending.get(key) ?? Promise.resolve()).then(() => this.#send(scope, message, page));
+    return this.#queue(scope, message, page);
+  }
+
+  #queue(scope: RunScope, message: string, page?: PostingPage, opening?: Opening) {
+    const key = JSON.stringify([scope.user, scope.session]);
+    const sent = (this.#sending.get(key) ?? Promise.resolve()).then(async () => {
+      if (!opening) {
+        if (page) {
+          const own = this.scopeOf(scope.user, scope.session);
+          if (!own || own.chat !== scope.chat) throw new RouteError(404, "removed");
+        }
+        return this.#send(scope, message, page);
+      }
+      try {
+        return await this.#send(scope, message, page, opening);
+      } catch (error) {
+        if (!opening.stored) await this.#d.writes.run(db => {
+          db.run("DELETE FROM talk WHERE rowid=? AND user=? AND id=? AND chat IS ? AND opened=?",
+            [opening.rowid, scope.user, scope.session, scope.chat ?? null, opening.opened]);
+        });
+        throw error;
+      }
+    });
     const settled = sent.catch(() => undefined);
     this.#sending.set(key, settled);
     void settled.then(() => {
@@ -177,7 +225,7 @@ export class Talks {
   }
 
   /** The thread record predates storage of the message. Only RPH's receipt for this send lets the page proceed. */
-  async #send(scope: RunScope, message: string, page?: PostingPage): Promise<TalkShown> {
+  async #send(scope: RunScope, message: string, page?: PostingPage, opening?: Opening): Promise<TalkShown> {
     page?.signal.throwIfAborted();
     const { harness, log } = this.#d;
     const { talk, talks } = harness();
@@ -187,18 +235,24 @@ export class Talks {
     let stored = false;
     const accept = () => {
       stored = true;
+      if (opening) opening.stored = true;
       receipt.resolve();
     };
+    let delivery: ReturnType<RecentTalks["delivery"]> | undefined;
     let going: Promise<void>;
     if (authority) {
       const current = this.scopeOf(scope.user, scope.session);
-      if (!page || page.auth.user !== scope.user || !current || current.chat !== scope.chat) throw new RouteError(404, "forbidden");
+      if (!page?.view || page.auth.user !== scope.user || !current || current.chat !== scope.chat) throw new RouteError(404, "forbidden");
       // Cancellation applies to admission. After storage only the owner can
       // interrupt the run. The page socket no longer owns the producer signal.
       const admission = new AbortController();
+      if (opening) this.#opening.set(admission.signal, opening);
       const abort = () => admission.abort(page.signal.reason);
       page.signal.addEventListener("abort", abort, { once: true });
-      const detach = () => page.signal.removeEventListener("abort", abort);
+      const detach = () => {
+        this.#opening.delete(admission.signal);
+        page.signal.removeEventListener("abort", abort);
+      };
       // The paired trace and stream already publish with a delivery grant.
       const sink: ReplySink = {
         progress() {}, content() {}, finish() {},
@@ -213,7 +267,14 @@ export class Talks {
       }).finally(detach);
     } else {
       const agent = await this.agent(scope, await this.#config(scope));
-      going = talk(scope, agent, message, this.#sink(scope), undefined, { stored: accept });
+      page?.signal.throwIfAborted();
+      delivery = this.recent?.delivery(scope, agent, message, this.#d.now);
+      going = talk(scope, agent, message, this.#sink(scope, delivery), undefined, {
+        stored: () => {
+          accept();
+          delivery?.stored();
+        },
+      });
     }
     void going.then(
       () => {
@@ -225,11 +286,13 @@ export class Talks {
       },
     );
     await receipt.promise;
-    if (authority && page) return page.view(scope.session);
+    if (authority && page?.view) return page.view(scope.session);
     // The unconfigured host still uses the original single-key write receipt.
     const view = await talks.get(scope);
     if (view === undefined) throw new Error(`RPH kept no thread ${scope.session} for the message it was given.`);
-    return talkShown(view);
+    const shown = talkShown(view);
+    delivery?.head(shown);
+    return shown;
   }
 
   /** The definition the thread's agent is (`assistant.agent`), as the thread's levels set it. */
@@ -264,15 +327,15 @@ export class Talks {
   }
 
   /** What the agent writes, told to the page on the live socket as it comes. */
-  #sink(scope: RunScope): ReplySink {
+  #sink(scope: RunScope, delivery?: ReturnType<RecentTalks["delivery"]>): ReplySink {
     const to = scope.chat ?? LIVE_JOBS;
     const tell = (data: { say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue }): void => void TALK_KIND.publish(this.#d.live, to, { talk: scope.session, ...data });
     return {
       progress: (line: string) => tell({ say: "progress", text: line }),
       thinking: (piece: { agent: AgentRef; text: string }) => tell({ say: "thinking", text: piece.text, agent: piece.agent.id }),
-      content: (delta: string) => tell({ say: "content", text: delta }),
-      finish: (_usage: Usage) => tell({ say: "finish" }),
-      error: (e: ReplyError) => tell({ say: "error", error: e as unknown as JsonValue }),
+      content: (delta: string) => { delivery?.content(delta); tell({ say: "content", text: delta }); },
+      finish: (_usage: Usage) => { delivery?.end(false); tell({ say: "finish" }); },
+      error: (e: ReplyError) => { delivery?.end(true); tell({ say: "error", error: e as unknown as JsonValue }); },
     };
   }
 

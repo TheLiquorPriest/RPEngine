@@ -147,6 +147,30 @@ describe("the Assistant's threads", () => {
     expect((await b.page("POST", `${path}/messages`, { message: "Sent too late." })).status).toBe(500);
   }, 60_000);
 
+  test("bounded Assistant uses only delivered unconfigured rows and refuses missing history", async () => {
+    const b = await bed();
+    b.model.add({ pieces: [{ text: "Harbor" }] });
+    const api = b.turns.harness.talks!;
+    const broad = async (): Promise<never> => { throw Error("sweep"); };
+    api.list = api.read = broad;
+    b.turns.trace.records = broad;
+    const created = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Pier" });
+    const id = created.body.talk.id;
+    await b.model.received(1);
+    const page = await answered(b, id, "Harbor");
+    expect(page).toMatchObject({ unavailable: "unknown", entries: [{ kind: "user", text: "Pier" }, { kind: "agent", text: "Harbor" }] });
+    const path = "/api/v1/talks/" + id;
+    const last = await b.page<Read>("GET", path + "?limit=1");
+    expect(last.body.before).toBeTruthy();
+    expect((await b.page<Read>("GET", path + "?before=" + last.body.before)).body.entries).toEqual([page.entries[0]!]);
+    expect((await b.page<Listed>("GET", "/api/v1/talks?chat=" + CHAT)).body.items).toMatchObject([{ id }]);
+    expect((await b.page<Talk>("POST", path + "/close")).body.talk.state).toBe("closed");
+    expect((await b.page<Read>("GET", path)).body.talk.state).toBe("closed");
+    await b.app.writes.run(db => db.run("UPDATE talk SET opened=opened+1 WHERE user=? AND id=?", [USER, id]));
+    expect((await b.page("GET", path)).status).toBe(503);
+    expect((await b.page("GET", "/api/v1/talks?chat=" + CHAT)).status).toBe(503);
+  });
+
   test("concurrent identical messages each get their own receipt, in admission order, without blocking another thread", async () => {
     const b = await bed();
     b.model.add({ pieces: [{ hold: b.model.gate() }, { text: "Not given." }] }, { pieces: [{ text: "Other thread." }] });

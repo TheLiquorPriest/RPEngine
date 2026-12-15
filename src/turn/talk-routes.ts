@@ -12,6 +12,7 @@ import { shown, talkReader, type TalkTurns } from "./talk-reads";
 import { undoAnswer, undoReply } from "./review";
 import { changeDescriptions } from "../play/gm-read";
 import { talkShown, type DisplayedCall } from "./talk";
+import { NO_SESSION } from "./turns";
 
 const T = shape.text();
 const N = shape.number();
@@ -83,7 +84,7 @@ export function talkRoutes(turns: TalkTurns) {
   const send = async (call: { user: string; auth: CallAuth; signal: AbortSignal }, message: string,
     target: { chat: string | null } | { id: string }) => {
     const reader = turns.authority && talkReader(turns, call);
-    const page = reader && { auth: call.auth, signal: call.signal, view: reader.view };
+    const page = { auth: call.auth, signal: call.signal, view: reader?.view };
     const posted = "id" in target ? turns.talks.send(thread(call.user, target.id), message, page)
       : turns.talks.open(call.user, target.chat, message, page);
     return { talk: await (reader ? reader.authorized(posted) : posted) };
@@ -99,7 +100,15 @@ export function talkRoutes(turns: TalkTurns) {
       query: { chat: shape.field(T, "A chat's id, or `none` for the threads of no chat.") },
       reply: shape.page(talkShape),
       paged: {},
-      handle: async call => talkReader(turns, call).list(call.query.chat === "none" ? null : call.query.chat, call.query.after, call.query.limit),
+      handle: async call => {
+        const chat = call.query.chat === "none" ? null : call.query.chat;
+        if (!turns.authority && turns.talks.recent) {
+          turns.talks.recent.check(call, chat);
+          const limit = await turns.talks.threadLimit({ user: call.user, chat: chat ?? undefined, session: NO_SESSION });
+          return turns.talks.recent.list(call, chat, Math.min(limit, call.query.limit ?? limit), call.query.after);
+        }
+        return talkReader(turns, call).list(chat, call.query.after, call.query.limit);
+      },
     }),
     route({
       method: "POST",
@@ -127,8 +136,16 @@ export function talkRoutes(turns: TalkTurns) {
       reply: talkRead,
       handle: async call => {
         const { user, params, query, signal } = call;
-        const reader = talkReader(turns, call);
         if (query.before !== undefined && query.after !== undefined) throw new RouteError(409, "stale");
+        if (!turns.authority && turns.talks.recent) {
+          signal.throwIfAborted();
+          const scope = thread(user, params.talk);
+          turns.talks.recent.check(call, scope.chat ?? null);
+          if (query.changeEntry !== undefined || query.changeAfter !== undefined) throw new RouteError(503, "unavailable");
+          const { entries } = await turns.talks.limits(scope);
+          return turns.talks.recent.detail(call, scope, Math.min(entries, query.limit ?? entries), query.before ?? query.after);
+        }
+        const reader = talkReader(turns, call);
         return reader.read({ ...reader.destination(params.talk), operation: "talk-head", depth: "summary" }, async scope => {
           const head = await reader.head(scope);
           if ("unavailable" in head) throw new RouteError(head.unavailable === "forbidden" || head.unavailable === "absent" ? 404 : 503, head.unavailable);
@@ -277,7 +294,9 @@ export function talkRoutes(turns: TalkTurns) {
         }
         const api = turns.harness.talks;
         if (!api) throw new RouteError(503, "unavailable");
-        return { talk: talkShown(await api.close(scope)) };
+        const talk = talkShown(await api.close(scope));
+        turns.talks.recent?.closed(call.user, talk);
+        return { talk };
       },
     }),
     route({

@@ -5,7 +5,7 @@ import type {
   AuthorityLease, Control, OwnerCommand, Ref, StockTraceRecord, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { compose } from "../../src/app/compose";
-import { rigModels, scriptedModel } from "rp-harness/testing/rig";
+import { gate, type Gate, rigModels, scriptedModel } from "rp-harness/testing/rig";
 import type { talkRoutes } from "../../src/turn/talk-routes";
 import { LIVE_JOBS, type App, type LiveBatch, type RouteReply } from "../../src/app";
 import { bindAuthority, type Admission, type AuthorityMount, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
@@ -41,10 +41,10 @@ function facts(principal = account.principal): Admission {
   };
 }
 
-async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, generation = account.generation, tool = false) {
+async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, generation = account.generation, tool = false, hold?: Gate) {
   const model = scriptedModel(tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
-  ] : [{ pieces: [{ text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }],
+  ] : [{ pieces: [...(hold ? [{ hold }] : []), { text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }],
     { contextWindow: 128_000, maxTokens: 4000 });
   const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
     harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
@@ -1124,4 +1124,126 @@ test("mounted Assistant retains a stored post after disconnect and serializes id
   await expect(call("GET", "/:talk/entries/:entry/range", "thread", { field: "text", revision: entry.revision,
     generation: detail.pageGeneration, epoch: detail.talk.epoch, from: 0, to: 3 }, undefined, signal, entry.id)).rejects.toThrow("stale");
   expect(revoked).toBe(true);
+});
+
+test("mounted Assistant cleans up only an unadmitted opening and retains a lost receipt", async () => {
+  const stop = new AbortController();
+  let cancel = false;
+  const owner = await mounted(await bed(), input => {
+    const enroll = input.enroll!;
+    input.enroll = async (request, signal) => {
+      if (cancel) stop.abort(Error("cancelled"));
+      return enroll(request, signal);
+    };
+  });
+  const { app, harness } = owner;
+  const { call, receipts, completions } = assistant(owner);
+  const rows = () => app.db.query("SELECT id, chat, opened FROM talk WHERE user=? ORDER BY id").all(OWNER);
+  const initial = rows();
+  const create = (message: string, signal?: AbortSignal) =>
+    call("POST", "", "", {}, { message, chat: "ship" }, signal);
+  await expect(create("pier")).rejects.toThrow("forbidden");
+  expect(rows()).toEqual(initial);
+  cancel = true;
+  await expect(create("bay", stop.signal)).rejects.toThrow("cancelled");
+  await expect(create("bay", stop.signal)).rejects.toThrow("cancelled");
+  cancel = false;
+  expect(rows()).toEqual(initial);
+  expect(receipts).toHaveLength(0);
+  expect(owner.model.requests).toHaveLength(0);
+  // Simulate loss at the outer side of the durable callback, before the
+  // lane could deliver the acknowledgement to the caller.
+  const post = harness.talk!;
+  let kept = "";
+  harness.talk = (scope, agent, text, sink, signal, options) =>
+    post(scope, agent, text, sink, signal, { ...options, stored() {
+      kept = scope.session;
+      throw Error("lost");
+    } });
+  await expect(create("bay")).rejects.toThrow("unavailable");
+  harness.talk = post;
+  expect(kept).toBeTruthy();
+  expect(rows()).toHaveLength(initial.length + 1);
+  expect(owner.turns.talks.scopeOf(OWNER, kept)).toEqual({ user: OWNER, session: kept, chat: "ship" });
+  const recovered = await call("GET", "/:talk", kept);
+  expect(recovered.entries).toMatchObject([{ kind: "user", text: "bay" }]);
+  expect(receipts).toHaveLength(0);
+  expect(completions).toHaveLength(3);
+  const after = rows();
+  await expect(create("pier")).rejects.toThrow("forbidden");
+  expect(rows()).toEqual(after);
+
+  const disconnected = new AbortController();
+  const api = harness.talks!;
+  harness.talks = { ...api, async head(scope, budget) {
+    disconnected.abort(Error("disconnected"));
+    return api.head!(scope, budget);
+  } };
+  // The fixture's writer owns just one conversation per open seat.
+  // Use a separate root to lose the HTTP reply after a delivered receipt.
+  const openAlone = () => call("POST", "", "", {}, { message: "bay", chat: null }, disconnected.signal);
+  await expect(openAlone()).rejects.toThrow("disconnected");
+  harness.talks = api;
+  await completions.at(-1);
+  expect(receipts).toHaveLength(1);
+  const admitted = receipts[0]!;
+  expect(admitted).not.toBe(kept);
+  const snapshot = rows();
+  expect(snapshot).toHaveLength(after.length + 1);
+  await expect(openAlone()).rejects.toThrow("disconnected");
+  expect(rows()).toEqual(snapshot);
+  expect(owner.turns.talks.scopeOf(OWNER, admitted)).toEqual({ user: OWNER, session: admitted });
+  expect((await call("GET", "/:talk", kept)).entries).toEqual(recovered.entries);
+  const delivered = await call("GET", "/:talk", admitted);
+  expect(delivered.entries.filter(e => e.kind === "user")).toHaveLength(1);
+  expect(delivered.entries.filter(e => e.kind === "agent")).toHaveLength(1);
+  expect(owner.model.requests).toHaveLength(1);
+});
+
+test("mounted Assistant holds the next admission behind its busy owner and shares the indexed board", async () => {
+  const hold = gate();
+  const owner = await mounted(await bed(), undefined, account.generation, false, hold);
+  const { harness, app, auth, model } = owner;
+  const { call, completions, receipts } = assistant(owner);
+  const post = () => call("POST", "/:talk/messages", "thread", {}, { message: "bay" });
+  const started = Promise.withResolvers<void>();
+  const send = harness.talk!;
+  let sends = 0;
+  harness.talk = (...args) => {
+    if (++sends === 2) started.resolve();
+    return send(...args);
+  };
+  try {
+    await post();
+    await model.received(1);
+    const busy = await call("GET", "/:talk/work", "thread");
+    if (!busy.run) throw Error("missing busy run");
+    expect(busy.ended).toBe(false);
+    expect(busy.unavailable).toBeUndefined();
+    const board = app.routes.fix().get("/api/v1/runs/:run/board")!.get("GET")!.route;
+    if (!("handle" in board)) throw Error("board");
+    expect(await board.handle({ user: OWNER, auth, signal, params: { run: busy.run },
+      query: { chat: "ship", session: "thread" }, body: undefined })).toMatchObject({
+      runs: [{ run: busy.run, generation: busy.generation, what: "talk", state: "active", source: "live" }],
+    });
+    const next = post();
+    await Promise.race([started.promise, next]);
+    expect(sends).toBe(2);
+    expect(receipts).toEqual(["thread"]);
+    expect(model.requests).toHaveLength(1);
+    hold.open();
+    expect((await next).talk.id).toBe("thread");
+    expect(receipts).toEqual(["thread", "thread"]);
+    await Promise.all(completions);
+    expect(model.requests).toHaveLength(2);
+    const done = await call("GET", "/:talk/work", "thread");
+    expect(done.run).not.toBe(busy.run);
+    expect(done.ended).toBe(true);
+    expect(done.unavailable).toBeUndefined();
+    expect(app.db.query("SELECT run FROM call WHERE user=? AND run IN (?,?)").all(OWNER, busy.run, done.run)).toHaveLength(2);
+  } finally {
+    hold.open();
+    await Promise.allSettled(completions);
+    harness.talk = send;
+  }
 });
