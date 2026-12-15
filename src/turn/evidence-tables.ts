@@ -64,6 +64,10 @@ CREATE TABLE effect_intent (
   op TEXT NOT NULL, idx INTEGER NOT NULL, path TEXT NOT NULL, body TEXT NOT NULL,
   UNIQUE(user,owner,op,idx)
 );
+CREATE TABLE effect_refusal (
+  user TEXT NOT NULL, owner TEXT NOT NULL, op TEXT NOT NULL, idx INTEGER NOT NULL,
+  identity TEXT NOT NULL, PRIMARY KEY(user,owner,op,idx)
+);
 CREATE TABLE effect_receipt (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, intent INTEGER NOT NULL,
   body TEXT NOT NULL, FOREIGN KEY(intent) REFERENCES effect_intent(id)
@@ -78,7 +82,7 @@ CREATE TABLE effect_reversal (
   PRIMARY KEY(user,path,unit)
 );
 CREATE TABLE effect_fence (
-  user TEXT NOT NULL, intent INTEGER NOT NULL, pin TEXT NOT NULL, peer TEXT,
+  user TEXT NOT NULL, intent INTEGER NOT NULL, pin TEXT NOT NULL, peer INTEGER NOT NULL DEFAULT 0,
   decision TEXT, settled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user,intent)
 );
 CREATE INDEX effect_open ON effect_fence(user,intent) WHERE settled=0;

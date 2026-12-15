@@ -4,7 +4,7 @@ import type { Database } from "bun:sqlite";
 import type { EffectIntent, JsonValue, Receipt, Ref } from "rp-harness/contract";
 import { Participants } from "./evidence/fences";
 import type { ChangeSet, Command, EffectOutcome, Entry, Request } from "./evidence/journal";
-import { digest, EvidenceError, requireEvidence, same } from "./evidence/scope";
+import { digest, EvidenceError, ReadBudget, requireEvidence, same } from "./evidence/scope";
 
 export type { ChangeSet, Command, EffectOutcome, EffectPolicy } from "./evidence/journal";
 export { EvidenceError } from "./evidence/scope";
@@ -21,6 +21,10 @@ export type Writer = (db: Database, args: JsonValue, intentId: number) => Change
 export interface UndoMember extends EffectOutcome {
   intent: EffectIntent;
 }
+type Observation = {
+  state: "uncertain" | "committed" | "placed" | "declined" | "superseded" | "applied";
+  destinationRef?: Ref; cause?: string; result?: JsonValue; resultRefs?: Ref[];
+};
 
 function identity(command: Command): Request {
   const { intent, action, mode, args } = command;
@@ -36,7 +40,7 @@ export class EffectService extends Participants {
   }
 
   private match(request: Request): Entry {
-    const entry = this.entry(request.intent);
+    const entry = this.original(request.intent);
     requireEvidence(entry && same(entry.request, request), "conflict");
     return entry;
   }
@@ -51,18 +55,19 @@ export class EffectService extends Participants {
   // Only the first reservation authorizes dispatch. A later caller can observe or
   // explicitly recover a pending key, never treat a lookup as a second authorization.
   async reserveIntent(input: Command, signal?: AbortSignal): Promise<{ reserved: boolean; outcome: EffectOutcome }> {
+    this.evidence.bounded(input);
     const command = structuredClone(input);
     const request = identity(command);
     const e = this.evidence;
     const entry = await e.host.writes.run(() => {
       e.check("read");
-      const old = this.entry(request.intent);
+      const old = this.original(request.intent);
       if (old) {
         requireEvidence(same(old.request, request), "conflict");
         return;
       }
       e.check("write", e.scope, signal);
-      e.bounded(command);
+      requireEvidence(!this.refused(request), "conflict");
       const approval = this.assess(request);
       requireEvidence(approval.checks.every(c => c.status === "satisfied"), "unresolved");
       return this.insert(request, approval);
@@ -90,17 +95,20 @@ export class EffectService extends Participants {
     }
     const receipt: Receipt = { op, index, attempt: origin.attempt, state, changes, prior, resultRefs,
       destinationRef, cause, undoGroup: unit?.group, seq: "0" };
-    if (entry.peer) {
-      requireEvidence(state === "committed" && this.policy.confirmed(this.db, entry.request, receipt) === true, "conflict");
-    }
     const outcome = this.record(entry, { receipt, result, original });
     if (entry.peer) {
-      this.decide(entry, { state: "committed", fence: entry.peer.id, receipt: { ...outcome.receipt, state: "committed" } });
+      if (state === "declined" || state === "refused") {
+        this.decide(entry, { state: "aborted", fence: entry.pin.id, cause: cause || state });
+      } else {
+        requireEvidence(state === "committed" && this.attributed(entry, outcome.receipt), "conflict");
+        this.decide(entry, { state: "committed", fence: entry.pin.id, receipt: { ...outcome.receipt, state: "committed" } });
+      }
     } else this.settle(entry);
     return outcome;
   }
 
   async commitEffect(input: Command, writer: Writer, signal?: AbortSignal): Promise<EffectOutcome> {
+    this.evidence.bounded(input);
     const command = structuredClone(input);
     const request = identity(command);
     const e = this.evidence;
@@ -115,7 +123,8 @@ export class EffectService extends Participants {
       const change = writer(db, structuredClone(command.args), current.id);
       if (change.state === "declined" || change.state === "refused") {
         db.run("ROLLBACK TO effect_body");
-        requireEvidence(!change.unit && !change.changes.length && !change.prior.length);
+        requireEvidence(!change.unit && !change.changes.length && !change.prior.length
+          && !change.destinationRef && !change.resultRefs.length);
       }
       db.run("RELEASE effect_body");
       signal?.throwIfAborted();
@@ -134,18 +143,46 @@ export class EffectService extends Participants {
     return this.disclose(this.match(request));
   }
 
+  // Private restart path. The adapter checks the original conditional operation
+  // using the stored identity. This grants neither dispatch nor result access.
+  recoverExternal(op: string, index: number, observe: (db: Database, request: Request, prior: Receipt) =>
+    (Observation & { state: "committed" | "declined" }) | undefined): Promise<void> {
+    return this.evidence.host.writes.run(db => {
+      this.evidence.check("recover");
+      const entry = this.original({ op, index });
+      requireEvidence(entry && entry.request.mode === "external", "conflict");
+      if (entry.settled) return;
+      const prior = entry.outcome.receipt;
+      requireEvidence(prior.state === "pending" || prior.state === "uncertain", "conflict");
+      const observed = observe(db, structuredClone(entry.request), structuredClone(prior));
+      requireEvidence(observed && (observed.state === "committed" || observed.state === "declined"), "unresolved");
+      this.place(entry, observed);
+    });
+  }
+
+  private place(entry: Entry, observed: Observation): void {
+    const old = entry.outcome.receipt;
+    const receipt = { ...old, state: observed.state, cause: observed.cause, resultRefs: observed.resultRefs ?? old.resultRefs,
+      destinationRef: observed.destinationRef ?? old.destinationRef };
+    if (observed.state !== "uncertain") {
+      requireEvidence(this.attributed(entry, receipt), "unresolved");
+      this.settle(entry);
+    }
+    this.record(entry, { ...entry.outcome, result: observed.result === undefined ? entry.outcome.result : observed.result, receipt });
+  }
+
   // A trusted conditional destination lookup, never a second dispatch. A new receipt
   // can also place or decline a staged result. Require the exact last receipt version.
-  async reconcileEffect(input: Command, expected: Receipt, observation: {
-    state: "uncertain" | "committed" | "placed" | "declined" | "superseded" | "applied";
-    destinationRef?: Ref; cause?: string; result?: JsonValue; resultRefs?: Ref[];
-  }, signal?: AbortSignal): Promise<EffectOutcome> {
+  async reconcileEffect(input: Command, expected: Receipt, observation: Observation, signal?: AbortSignal): Promise<EffectOutcome> {
+    this.evidence.bounded(input);
+    this.evidence.bounded([expected, observation]);
     const request = identity(structuredClone(input));
     const prior = structuredClone(expected);
     const observed = structuredClone(observation);
     return this.evidence.host.writes.run(db => {
       this.evidence.write(db, signal);
       const entry = this.match(request);
+      requireEvidence(request.mode !== "peer", "conflict");
       const old = entry.outcome.receipt;
       requireEvidence(same(old, prior), "changed_since");
       const state = observed.state;
@@ -161,13 +198,7 @@ export class EffectService extends Participants {
         requireEvidence(approval && approval.checks.every(c => c.status === "satisfied"), "forbidden");
         this.evidence.guard(db, entry.resources);
       }
-      const receipt = { ...old, state, cause: observed.cause, resultRefs: observed.resultRefs ?? old.resultRefs,
-        destinationRef: observed.destinationRef ?? old.destinationRef };
-      if (state !== "uncertain") {
-        requireEvidence(receipt.destinationRef && this.policy.confirmed(db, request, receipt) === true, "unresolved");
-        this.settle(entry);
-      }
-      this.record(entry, { ...entry.outcome, result: observed.result === undefined ? entry.outcome.result : observed.result, receipt });
+      this.place(entry, observed);
       return this.disclose(entry);
     });
   }
@@ -177,20 +208,22 @@ export class EffectService extends Participants {
   undoGroup(command: Command, group: string, versions: Receipt[], reverse: (
     db: Database, members: readonly UndoMember[], own: number
   ) => ChangeSet | "changed_since" | "absent_reverse" | "remainder", signal?: AbortSignal): Promise<EffectOutcome> {
+    this.evidence.bounded(versions, versions.length);
     const expected = structuredClone(versions);
     requireEvidence(same(command.args, reversalArgs(group, expected)) && command.intent.target === group, "conflict");
     return this.commitEffect(command, (db, _, own) => {
       const e = this.evidence;
-      const rows = db.query<{ op: string; idx: number }, [string, string, string, number]>(`
-        SELECT i.op,i.idx FROM effect_member m JOIN effect_intent i ON i.id=m.intent AND i.user=m.user
+      const budget = new ReadBudget(e.host);
+      const rows = db.query<{ intent: number }, [string, string, string, number]>(`
+        SELECT m.intent FROM effect_member m
         WHERE m.user=? AND m.path=? AND m.unit=? ORDER BY m.ord DESC LIMIT ?`
       ).all(this.user, e.path, group, e.host.rows + 1);
       requireEvidence(rows.length, "absent_reverse");
       requireEvidence(rows.length <= e.host.rows, "remainder");
       requireEvidence(rows.length === expected.length, "changed_since");
-      const entries = rows.map(({ op, idx }, index) => {
-        const member = this.entry({ op, index: idx });
-        requireEvidence(member?.settled && same(this.disclose(member).receipt, expected[index]), "changed_since");
+      const entries = rows.map(({ intent }, index) => {
+        const member = this.entry(expected[index], budget);
+        requireEvidence(member?.id === intent && member.settled && same(this.disclose(member).receipt, expected[index]), "changed_since");
         e.guard(db, member.resources, own);
         const receipt = member.outcome.receipt;
         requireEvidence(["committed", "applied", "placed"].includes(receipt.state) && receipt.prior.length, "absent_reverse");

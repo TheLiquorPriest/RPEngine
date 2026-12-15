@@ -5,7 +5,7 @@ import type {
   Check, ContractsPort, EffectIntent, EventAck, Fence, FenceDecision, JsonValue, Receipt, Ref, TrustedScope, WorkEvent,
 } from "rp-harness/contract";
 import type { EvidenceService } from "../evidence";
-import { digest, encode, requireEvidence, same, sequence, slot } from "./scope";
+import { digest, encode, ReadBudget, requireEvidence, same, sequence, slot, validSequence } from "./scope";
 
 export interface Command {
   intent: EffectIntent;
@@ -33,30 +33,36 @@ export interface ChangeSet {
 }
 
 export type Request = Omit<Command, "args" | "mode"> & { mode: Command["mode"] | "peer" };
-export type Approval = { bindingRev: string; pinned: Ref[]; resources: string[]; checks: Check[] };
+type Release = { part: Ref; order: number };
+export type Approval = { bindingRev: string; pinned: Ref[]; resources: string[]; checks: Check[]; release?: Release };
 export interface EffectPolicy {
   registry: ContractsPort["registry"];
+  releaseAction: string;
   // Authenticate the actual operation, consent, canonical arguments and target. Include
   // the binding, ACL and every affected resource shared with other principals.
   approve(db: Database, scope: TrustedScope, request: Request): Approval | undefined;
   disclose(db: Database, request: Request, outcome: EffectOutcome): boolean;
-  // Verify committed destination, exact revision and digest against the trusted adapter.
-  confirmed(db: Database, request: Request, receipt: Receipt): boolean;
+  // Return the independently observed target revision, including its immutable digest.
+  confirmed(db: Database, request: Request, receipt: Receipt): Ref | undefined;
 }
 
 export type Entry = {
   id: number;
   scope: TrustedScope;
+  recipient: string;
+  store: string;
   request: Request;
   resources: string[];
   outcome: EffectOutcome;
   pin: Fence;
-  peer?: Fence;
+  peer: boolean;
+  release?: Release;
   decision?: FenceDecision;
   settled: boolean;
 };
 
 type Key = Pick<EffectIntent, "op" | "index">;
+type RecoveryKey = Key & Pick<Entry, "scope" | "recipient" | "store"> & { mode: Request["mode"] };
 
 export class Journal {
   readonly db: Database;
@@ -69,49 +75,97 @@ export class Journal {
     this.owner = evidence.owner;
   }
 
-  protected entry(key: Key): Entry | undefined {
-    type Row = { id: number; body: string; pin: string; peer: string | null; decision: string | null; settled: number };
-    const row = this.db.query<Row, [string, string, string, number]>(`
-      SELECT i.id,i.body,f.pin,f.peer,f.decision,f.settled FROM effect_intent i
+  protected refused(request: Request): boolean {
+    const row = this.db.query<{ identity: string }, [string, string, string, number]>(
+      "SELECT identity FROM effect_refusal WHERE user=? AND owner=? AND op=? AND idx=?"
+    ).get(...this.evidence.intentKey(request.intent));
+    requireEvidence(!row || row.identity === digest([this.evidence.scope, request]), "conflict");
+    return !!row;
+  }
+
+  protected entry(key: Key, budget = new ReadBudget(this.evidence.host)): Entry | undefined {
+    requireEvidence(budget.rows >= 3, "unavailable");
+    type Row = { id: number; body: string | null; pin: string; peer: number; decision: string | null; settled: number };
+    const row = this.db.query<Row, [number, string, string, string, number]>(`
+      SELECT i.id, CASE WHEN octet_length(i.body)+octet_length(f.pin)+coalesce(octet_length(f.decision),0)<=?1
+        THEN i.body END AS body,
+        CASE WHEN octet_length(f.pin)<=?1 THEN f.pin END AS pin,f.peer,
+        CASE WHEN octet_length(f.decision)<=?1 THEN f.decision END AS decision,f.settled FROM effect_intent i
       JOIN effect_fence f ON f.user=i.user AND f.intent=i.id
-      WHERE i.user=? AND i.owner=? AND i.op=? AND i.idx=?`).get(...this.evidence.intentKey(key));
+      WHERE i.user=? AND i.owner=? AND i.op=? AND i.idx=?`).get(budget.bytes, ...this.evidence.intentKey(key));
     if (!row) return;
-    const { request, scope, resources, path } = JSON.parse(row.body);
+    const { request, scope, resources, path, release, recipient, store } = JSON.parse(budget.take(row.body));
+    budget.take(row.pin);
+    if (row.decision) budget.take(row.decision, 0);
     // Historical receipt reads may be authorized under a renewed grant or boot.
     // A new write still requires the exact admitted scope (including generation).
     requireEvidence(this.evidence.path === path, "forbidden");
-    const last = this.db.query<{ seq: number; body: string }, [string, number]>(
-      "SELECT seq,body FROM effect_receipt WHERE user=? AND intent=? ORDER BY seq DESC LIMIT 1"
-    ).get(this.user, row.id);
+    const last = this.db.query<{ seq: number; body: string | null }, [number, string, number]>(
+      "SELECT seq,CASE WHEN octet_length(body)<=? THEN body END AS body FROM effect_receipt WHERE user=? AND intent=? ORDER BY seq DESC LIMIT 1"
+    ).get(budget.bytes, this.user, row.id);
     requireEvidence(last, "unresolved");
-    const outcome: EffectOutcome = JSON.parse(last.body);
+    const outcome: EffectOutcome = JSON.parse(budget.take(last.body));
     outcome.receipt.seq = sequence(last.seq);
-    return { request, scope, resources, id: row.id, outcome, pin: JSON.parse(row.pin), settled: !!row.settled,
-      peer: row.peer ? JSON.parse(row.peer) : undefined, decision: row.decision ? JSON.parse(row.decision) : undefined };
+    return { request, scope: { chat: undefined, ...scope }, resources, release, recipient, store, id: row.id, outcome, pin: JSON.parse(row.pin),
+      settled: !!row.settled, peer: !!row.peer, decision: row.decision ? JSON.parse(row.decision) : undefined };
   }
 
-  protected disclose(entry: Entry): EffectOutcome {
+  protected original(key: Key): Entry | undefined {
+    const entry = this.entry(key);
+    const { host } = this.evidence;
+    requireEvidence(!entry || (same(entry.scope, this.evidence.scope)
+      && host.recipient === entry.recipient && host.store === entry.store), "forbidden");
+    return entry;
+  }
+
+  protected attributed(entry: Entry, receipt: Receipt): boolean {
+    const { intent } = entry.request;
+    if (receipt.op !== intent.op || receipt.index !== intent.index || receipt.attempt !== intent.origin.attempt
+      || !validSequence(receipt.seq)) return false;
+    const expected = this.policy.confirmed(this.db, entry.request, receipt);
+    if (!expected || expected.space !== entry.scope.path.space || expected.id !== intent.target
+      || !expected.kind || !expected.rev || !expected.digest) return false;
+    const target = encode(expected);
+    if (receipt.destinationRef && encode(receipt.destinationRef) !== target) return false;
+    const result = receipt.resultRefs.some(r => encode(r) === target);
+    if (entry.release) return result && same(expected, entry.release.part);
+    return !!receipt.destinationRef || result || receipt.changes.some(r => encode(r) === target);
+  }
+
+  protected disclose(entry: Pick<Entry, "request" | "outcome">): EffectOutcome {
     this.evidence.check("read");
     requireEvidence(this.policy.disclose(this.db, entry.request, entry.outcome) === true, "forbidden");
     return entry.outcome;
   }
 
   protected assess(request: Request, own?: number) {
+    this.evidence.write(this.db);
+    const approval = this.approval(request);
+    this.evidence.guard(this.db, approval.resources, own);
+    this.evidence.guard(this.db, approval.pinned.map(slot), own, true);
+    return approval;
+  }
+
+  protected approval(request: Request) {
     const e = this.evidence;
-    e.write(this.db);
     const { intent, action } = request;
-    requireEvidence(action && intent.actor && intent.kind && intent.origin.attempt && intent.origin.assignment
+    requireEvidence(action && intent.actor === e.scope.principal && intent.kind && intent.origin.attempt && intent.origin.assignment
       && intent.target && intent.argsDigest && same(intent.basis.scope, e.scope.path));
     const approval = this.policy.approve(this.db, e.scope, request);
     requireEvidence(approval && approval.bindingRev, "forbidden");
+    requireEvidence((action === this.policy.releaseAction) === !!approval.release, "conflict");
+    if (approval.release) {
+      const { part, order } = approval.release;
+      requireEvidence(request.mode === "peer" && intent.origin.run && part.space === e.scope.path.space
+        && part.id === intent.target && Number.isSafeInteger(order) && order >= 0
+        && intent.argsDigest === digest([part, order]), "conflict");
+    }
     e.bounded(approval, approval.pinned.length + approval.resources.length);
     const refs = [...approval.pinned, e.scope.grant, ...(intent.consentRef ? [intent.consentRef] : [])];
     const pinned: Ref[] = [];
     const proof = e.prove({ ...intent.basis, sources: [...intent.basis.sources, ...refs] }, pinned);
     requireEvidence(proof.status === "current", proof.status === "conflict" ? "stale" : "unknown");
     const resources = [...new Set([...approval.resources, digest(["target", intent.target])])].sort();
-    e.guard(this.db, resources, own);
-    e.guard(this.db, pinned.map(slot), own, true);
     return { ...approval, pinned, resources };
   }
 
@@ -120,11 +174,13 @@ export class Journal {
     const e = this.evidence;
     const { op, index, origin } = intent;
     const scope = e.scope;
-    const pin: Fence = { id: crypto.randomUUID(), op, index, scope: scope.path, action, basis: intent.basis,
+    const { recipient, store } = e.host;
+    const pin: Fence = { id: digest([scope, intent, action, approval.bindingRev]), op, index, scope: scope.path, action, basis: intent.basis,
       bindingRev: approval.bindingRev, grant: scope.grant, pinned: approval.pinned };
     e.bounded(pin);
     const result = this.db.run("INSERT INTO effect_intent(user,owner,op,idx,path,body) VALUES(?,?,?,?,?,?)",
-      [...e.intentKey(intent), e.path, encode({ request, scope, path: e.path, resources: approval.resources })]);
+      [...e.intentKey(intent), e.path, encode({ request, scope, recipient, store, path: e.path,
+        resources: approval.resources, release: approval.release })]);
     const id = Number(result.lastInsertRowid);
     this.db.run("INSERT INTO effect_fence(user,intent,pin) VALUES(?,?,?)", [this.user, id, encode(pin)]);
     if (mode !== "local") {
@@ -135,7 +191,8 @@ export class Journal {
       }
     }
     const receipt: Receipt = { op, index, attempt: origin.attempt, state: "pending", changes: [], prior: [], resultRefs: [], seq: "0" };
-    const entry: Entry = { id, request, scope, resources: approval.resources, pin, settled: false, outcome: { receipt, original: null, result: null } };
+    const entry: Entry = { id, request, scope, recipient, store, resources: approval.resources, release: approval.release,
+      pin, peer: false, settled: false, outcome: { receipt, original: null, result: null } };
     this.record(entry, entry.outcome);
     return entry;
   }
@@ -150,15 +207,26 @@ export class Journal {
     const { intent } = entry.request;
     const event: WorkEvent = {
       id: digest([this.owner, intent.op, intent.index, seq]), generation: entry.scope.generation,
-      sourceStore: host.store, scope: entry.scope.path, work: intent.origin, rev: seq,
-      kind: "effect", at: host.now(), audience: [host.recipient], causeId: intent.op, seq,
+      sourceStore: entry.store, scope: entry.scope.path, work: intent.origin, rev: seq,
+      kind: "effect", at: host.now(), audience: [entry.recipient], causeId: intent.op, seq,
     };
     this.evidence.bounded(event);
     this.db.run("INSERT INTO event_outbox(seq,user,owner,id,work,body,reader) VALUES(?,?,?,?,?,?,?)",
       [Number(seq), this.user, this.owner, event.id, digest(intent.origin), encode(event),
-        digest([event.scope, event.generation, host.recipient])]);
+        digest([event.scope, event.generation, entry.recipient, entry.store])]);
     entry.outcome = { ...outcome, receipt };
+    // Never admit a write that the same configured recovery reader cannot reload.
+    this.checkSize(entry);
     return entry.outcome;
+  }
+
+  private checkSize(entry: Entry): void {
+    const row = this.db.query<{ bytes: number }, [string, number]>(`
+      SELECT octet_length(i.body)+octet_length(f.pin)+coalesce(octet_length(f.decision),0)+octet_length(r.body) AS bytes
+      FROM effect_intent i JOIN effect_fence f ON f.user=i.user AND f.intent=i.id
+      JOIN effect_receipt r ON r.user=i.user AND r.intent=i.id
+      WHERE i.user=? AND i.id=? ORDER BY r.seq DESC LIMIT 1`).get(this.user, entry.id);
+    requireEvidence(row && row.bytes <= this.evidence.host.bytes, "unavailable");
   }
 
   protected settle(entry: Entry): void {
@@ -168,24 +236,43 @@ export class Journal {
   }
 
   protected decide(entry: Entry, decision: FenceDecision): void {
-    requireEvidence(!entry.decision && decision.state !== "unresolved", "conflict");
+    requireEvidence(!entry.decision && decision.state !== "unresolved" && decision.fence === entry.pin.id, "conflict");
     this.db.run("UPDATE effect_fence SET decision=? WHERE user=? AND intent=?", [encode(decision), this.user, entry.id]);
     entry.decision = decision;
+    this.checkSize(entry);
   }
 
   // Called by the trusted recovery owner, not by a user projection. Never treat
   // an empty filtered page as proof that the recovery scan is complete.
-  pending(after: number): { keys: { op: string; index: number }[]; through: number; more: boolean } {
+  pending(after: number): { keys: RecoveryKey[]; through: number; more: boolean } {
     const e = this.evidence;
     e.check("recover");
     requireEvidence(Number.isSafeInteger(after) && after >= 0);
-    const rows = this.db.query<{ id: number; owner: string; path: string; op: string; idx: number }, [string, number, number]>(`
-      SELECT f.intent AS id,i.owner,i.path,i.op,i.idx FROM effect_fence f
+    const seek = this.db.query<{ id: number; body: string | null }, [string, number, string, number]>(`
+      SELECT f.intent AS id, CASE WHEN i.owner<>? THEN '' WHEN octet_length(i.body)<=? THEN i.body END AS body FROM effect_fence f
       CROSS JOIN effect_intent i ON i.id=f.intent AND f.user=i.user
-      WHERE f.user=? AND f.settled=0 AND f.intent>? ORDER BY f.intent LIMIT ?`).all(this.user, after, e.host.rows);
-    const keys = rows.filter(row => row.owner === this.owner && row.path === e.path).map(row => ({ op: row.op, index: row.idx }));
-    e.bounded(keys);
-    return { keys, through: rows.at(-1)?.id ?? after, more: rows.length === e.host.rows };
+      WHERE f.user=? AND f.settled=0 AND f.intent>? ORDER BY f.intent LIMIT 1`);
+    const keys: RecoveryKey[] = [];
+    const budget = new ReadBudget(e.host);
+    let through = after;
+    while (budget.rows) {
+      const row = seek.get(this.owner, budget.bytes, this.user, through);
+      if (!row) return { keys, through, more: false };
+      if (row.body === "") {
+        budget.take("");
+        through = row.id;
+        continue;
+      }
+      if (row.body === null && through !== after) break;
+      const stored: Pick<Entry, "scope" | "recipient" | "store" | "request"> = JSON.parse(budget.take(row.body));
+      const scope = { ...stored.scope, chat: stored.scope.chat };
+      const { intent: { op, index }, mode } = stored.request;
+      if (e.host.authorize(this.db, scope, "recover") === true) {
+        keys.push({ op, index, scope, mode, recipient: stored.recipient, store: stored.store });
+      }
+      through = row.id;
+    }
+    return { keys, through, more: true };
   }
 
   // Trusted publisher only. through advances even over acknowledged rows. The receiver
@@ -194,27 +281,24 @@ export class Journal {
     const e = this.evidence;
     e.check("recover");
     requireEvidence(Number.isSafeInteger(after) && after >= 0);
-    const rows = this.db.query<{ seq: number; body: string; ack: string | null }, [string, string, string, number, number]>(`
-      SELECT o.seq,o.body,a.id AS ack FROM event_outbox o
+    const seek = this.db.query<{ seq: number; body: string | null; ack: string | null }, [number, string, string, string, number]>(`
+      SELECT o.seq, CASE WHEN octet_length(o.body)<=? THEN o.body END AS body,a.id AS ack FROM event_outbox o
       LEFT JOIN event_ack a ON a.user=o.user AND a.owner=o.owner AND a.id=o.id
-      WHERE o.user=? AND o.owner=? AND o.reader=? AND o.seq>? ORDER BY o.seq LIMIT ?`)
-      .all(this.user, this.owner, digest([e.scope.path, e.scope.generation, e.host.recipient]), after, e.host.rows);
+      WHERE o.user=? AND o.owner=? AND o.reader=? AND o.seq>? ORDER BY o.seq LIMIT 1`);
+    const reader = digest([e.scope.path, e.scope.generation, e.host.recipient, e.host.store]);
     const events: WorkEvent[] = [];
-    let through = after, left = e.host.bytes;
-    for (const row of rows) {
-      const event: WorkEvent = JSON.parse(row.body);
+    const budget = new ReadBudget(e.host);
+    let through = after;
+    while (budget.rows) {
+      const row = seek.get(budget.bytes, this.user, this.owner, reader, through);
+      if (!row) return { events, through, more: false };
+      if (row.body === null && through !== after) break;
+      const event: WorkEvent = JSON.parse(budget.take(row.body));
       if ((!row.ack || replay) && same(event.scope, e.scope.path) && event.generation === e.scope.generation
-        && event.audience.includes(e.host.recipient)) {
-        left -= Buffer.byteLength(row.body) + 1;
-        if (left < 0) {
-          requireEvidence(events.length, "unavailable");
-          return { events, through, more: true };
-        }
-        events.push(event);
-      }
+        && event.audience.includes(e.host.recipient)) events.push(event);
       through = row.seq;
     }
-    return { events, through, more: rows.length === e.host.rows };
+    return { events, through, more: true };
   }
 
   // A durable event points at one immutable receipt, even after further placement
@@ -222,29 +306,35 @@ export class Journal {
   published(event: WorkEvent): EffectOutcome {
     const e = this.evidence;
     e.check("recover");
-    const row = this.db.query<{ body: string; receipt: string; op: string; idx: number }, string[]>(`
-      SELECT o.body,r.body AS receipt,i.op,i.idx FROM event_outbox o
+    const budget = new ReadBudget(e.host);
+    const row = this.db.query<{ matches: number; receipt: string | null; intent: string | null }, (number | string)[]>(`
+      SELECT o.body=? AS matches,CASE WHEN octet_length(r.body)<=? THEN r.body END AS receipt,
+        CASE WHEN octet_length(r.body)+octet_length(i.body)<=? THEN i.body END AS intent FROM event_outbox o
       JOIN effect_receipt r ON r.seq=o.seq AND r.user=o.user
       JOIN effect_intent i ON i.id=r.intent AND i.user=r.user AND i.owner=o.owner
       WHERE o.user=? AND o.owner=? AND o.id=? AND o.reader=?`
-    ).get(this.user, this.owner, event.id, digest([e.scope.path, e.scope.generation, e.host.recipient]));
-    requireEvidence(row && same(event, JSON.parse(row.body)), "forbidden");
-    const entry = this.entry({ op: row.op, index: row.idx });
-    requireEvidence(entry, "unavailable");
-    const outcome: EffectOutcome = JSON.parse(row.receipt);
+    ).get(budget.take(encode(event)), budget.bytes, budget.bytes, this.user, this.owner, event.id,
+      digest([e.scope.path, e.scope.generation, e.host.recipient, e.host.store]));
+    requireEvidence(row?.matches, "forbidden");
+    const outcome: EffectOutcome = JSON.parse(budget.take(row.receipt));
+    const { request, path } = JSON.parse(budget.take(row.intent));
+    requireEvidence(path === e.path, "forbidden");
     outcome.receipt.seq = event.seq;
-    return this.disclose({ ...entry, outcome });
+    return this.disclose({ request, outcome });
   }
 
   acknowledge(ack: EventAck): Promise<void> {
     const value = structuredClone(ack);
     return this.evidence.host.writes.run(db => {
       this.evidence.check("recover");
-      const row = db.query<{ body: string }, string[]>("SELECT body FROM event_outbox WHERE user=? AND owner=? AND id=?")
-        .get(this.user, this.owner, value.id);
+      const budget = new ReadBudget(this.evidence.host);
+      const row = db.query<{ body: string | null }, [number, string, string, string]>(
+        "SELECT CASE WHEN octet_length(body)<=? THEN body END AS body FROM event_outbox WHERE user=? AND owner=? AND id=?"
+      ).get(budget.bytes, this.user, this.owner, value.id);
       requireEvidence(row, "conflict");
-      const event: WorkEvent = JSON.parse(row.body);
+      const event: WorkEvent = JSON.parse(budget.take(row.body));
       requireEvidence(event.generation === value.generation && event.seq === value.seq && event.sourceStore === value.sourceStore
+        && event.sourceStore === this.evidence.host.store
         && same(event.scope, this.evidence.scope.path) && value.generation === this.evidence.scope.generation
         && event.audience.includes(this.evidence.host.recipient) && (value.status === "recorded" || value.status === "duplicate"), "conflict");
       db.run("INSERT OR IGNORE INTO event_ack VALUES(?,?,?)", [this.user, this.owner, event.id]);

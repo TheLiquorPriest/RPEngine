@@ -18,9 +18,12 @@ export function requireEvidence(ok: unknown, code: EvidenceError["code"] = "inva
 }
 
 export function encode(value: unknown): string {
-  return JSON.stringify(value, (_, item: unknown) => {
+  return JSON.stringify(value, function (_, item: unknown) {
     if (typeof item === "number") requireEvidence(Number.isFinite(item));
+    requireEvidence(typeof item !== "function" && typeof item !== "symbol" && typeof item !== "bigint"
+      && !(item === undefined && Array.isArray(this)));
     if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    requireEvidence(Object.getPrototypeOf(item) === Object.prototype || Object.getPrototypeOf(item) === null);
     return Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
   });
 }
@@ -34,7 +37,7 @@ export function same(a: unknown, b: unknown): boolean {
 }
 
 export function slot(ref: Ref): string {
-  return digest([ref.space, ref.kind, ref.id, ref.part]);
+  return digest([ref.space, ref.kind, ref.id, ref.part ?? null]);
 }
 
 export function sequence(n: number): Sequence {
@@ -43,7 +46,7 @@ export function sequence(n: number): Sequence {
 }
 
 export function validSequence(n: string): boolean {
-  return /^(0|[1-9][0-9]*)$/.test(n);
+  return typeof n === "string" && /^(0|[1-9][0-9]*)$/.test(n);
 }
 
 export function sources(basis: Basis): Ref[] {
@@ -71,6 +74,33 @@ export interface EvidenceHost {
   external(db: Database, ref: Ref): "current" | "changed" | "unknown";
 }
 
+// Charge a whole operation, including nested reads. Select body columns with
+// octet_length guards so a smaller configuration never decodes an oversized row.
+export class ReadBudget {
+  rows: number;
+  bytes: number;
+
+  constructor(host: EvidenceHost) {
+    this.rows = host.rows;
+    this.bytes = host.bytes;
+  }
+
+  take(body: string | null, rows = 1): string {
+    requireEvidence(body !== null && rows <= this.rows, "unavailable");
+    this.rows -= rows;
+    this.bytes -= Buffer.byteLength(body);
+    requireEvidence(this.bytes >= 0, "unavailable");
+    return body;
+  }
+}
+
+function freeze(value: unknown): void {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const item of Object.values(value)) freeze(item);
+  }
+}
+
 export class EvidenceScope {
   readonly scope: TrustedScope;
   readonly user: string;
@@ -84,11 +114,13 @@ export class EvidenceScope {
     requireEvidence([installation, user, principal, path.space, path.branch, path.epoch, generation, host.recipient, host.store].every(Boolean));
     for (const limit of [host.rows, host.bytes]) requireEvidence(Number.isSafeInteger(limit) && limit > 0);
     this.scope = structuredClone(host.scope);
+    freeze(this.scope);
+    this.host = Object.freeze({ ...host, scope: this.scope });
     this.user = user;
     this.db = host.db;
-    this.space = digest([installation, user, chat, path.space]);
+    this.space = digest([installation, user, chat ?? null, path.space]);
     this.owner = digest([this.space, principal]);
-    this.path = digest([this.owner, path.branch, path.reality, path.epoch]);
+    this.path = digest([this.owner, path.branch, path.reality ?? null, path.epoch]);
   }
 
   check(action: "read" | "write" | "recover", scope = this.scope, signal?: AbortSignal): void {
