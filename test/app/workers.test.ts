@@ -6,9 +6,11 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lineLog } from "../../src/app";
+import { appRoutes, lineLog, STATUS_PATH } from "../../src/app";
+import { Answers } from "../../src/app/answers";
+import { Builds } from "../../src/app/update";
 import { IndexFile } from "../../src/app/index-file/index-file";
-import { Workers, TaskTimedOut } from "../../src/app/workers/pool";
+import { Workers, TaskTimedOut, WorkersBusy, WorkersClosed } from "../../src/app/workers/pool";
 import { grepLines } from "../../src/app/workers/grep";
 
 const log = lineLog(() => undefined);
@@ -123,4 +125,32 @@ test("WorkerPool starts timeoutMs at enqueue so queued jobs time out promptly wi
   expect(queuedFailedAt).toBeLessThan(250);
   expect(busyFinishedAt).toBeGreaterThanOrEqual(350);
   expect(afterOut).toEqual({ after: true });
+});
+
+test("bounded workers refuse overload and cancel queued and running reads without starving control work", async () => {
+  const workers = new Workers({ threads: 1, backlog: 1, name: "bounded", log });
+  closing.push(() => workers.close());
+  const running = new AbortController();
+  const waiting = new AbortController();
+  const bytes = new TextEncoder().encode("2");
+  const busy = workers.run("grepLines", { text: "a".repeat(60), source: "(a+)+b", flags: "", lineChars: 1000, most: 10 },
+    [], { signal: running.signal }).catch((error: unknown) => error);
+  const queued = workers.run("parseJson", bytes, [], { signal: waiting.signal }).catch((error: unknown) => error);
+  await expect(workers.run("parseJson", bytes)).rejects.toBeInstanceOf(WorkersBusy);
+  const status = appRoutes("1.0.0", 0, null, new Builds({ version: "1.0.0", file: null, log }), new Answers(60_000))
+    .find((route) => route.path === STATUS_PATH)!;
+
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(workers.pending).toBe(2);
+  const handle = status.handle as (call: Record<string, unknown>) => unknown;
+  expect(await handle({})).toEqual({ name: "rpe", version: "1.0.0", lumiverse: null });
+  waiting.abort();
+  expect(await queued).toBe(waiting.signal.reason);
+  const next = workers.run("parseJson", bytes);
+  running.abort();
+  expect(await busy).toBe(running.signal.reason);
+  expect(await next).toBe(2);
+  expect(workers.pending).toBe(0);
+  await workers.close();
+  await expect(workers.run("parseJson", bytes)).rejects.toBeInstanceOf(WorkersClosed);
 });

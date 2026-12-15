@@ -9,13 +9,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FilesPort, JsonObject, Scope, ToolCtx } from "rp-harness/contract";
 import { openDatabase, WriteQueue } from "../../src/app/database";
+import { Workers } from "../../src/app/workers/pool";
+import { readLimits } from "../../src/app/workers/reads";
 import { loadGuidance } from "../../src/app/guidance";
 import { engineTools, shippedTexts, stateScan } from "../../src/iface/index";
+import { putBindings } from "../../src/lore/bindings";
+import { LORE_MIGRATIONS } from "../../src/lore/schema";
 import { PLACE_STORE_AREA } from "../../src/places/fold";
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { hashJson } from "../../src/shared/hash";
 import { awayAgain, type FoldDone, type FoldJob, type StoreBrief } from "../../src/store/away";
 import { foldAway } from "../../src/store/away-thread";
+import { timeDue } from "../../src/store/due";
 import { migrateStore } from "../../src/store/schema";
 import { openStore } from "../../src/store/store";
 import { STORY_STORE_AREA } from "../../src/story/fold";
@@ -81,6 +86,7 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
   });
   const writes = new WriteQueue(db, 10);
   const s = store.user(USER);
+  const workers = new Workers({ threads: 1, name: "read", log: { debug() {}, info() {}, warn() {}, error() {} } });
 
   try {
     await writes.run(() => {
@@ -111,7 +117,9 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
           writes,
           files: shippedTexts(),
           search: stateScan,
-          ...PORTS,
+          ...PORTS, due: timeDue(store),
+          placeSources: { bindings: () => [], entry: async () => null },
+          spotOf: (_user, _turn, key) => key === "table" ? "place:common_room" : null,
         })
       ).map((t) => [t.name, t]),
     );
@@ -208,6 +216,44 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
     expect(away.jobs.length).toBeGreaterThan(0);
     expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
 
+    const binding = LORE_MIGRATIONS.find((m) => m.version === 10)!;
+    if ("sql" in binding) await writes.run(() => db.run(binding.sql));
+    const looked: string[] = [];
+    const aliases: string[] = [];
+    const workerTool = (await engineTools({
+      spotOf: (_user, _turn, key) => { aliases.push(key); return key === "table" ? "place:common_room" : null; },
+      placeSources: {
+        bindings: () => { throw new Error("main thread"); },
+        entry: async (_scope, entry) => { looked.push(entry); return { title: "Atlas", revision: "v2" }; },
+      },
+      reads: { workers, store, files: filesPort }, store: s, env: store.env, writes,
+      files: shippedTexts(), search: stateScan, ...PORTS, due: timeDue(store) })).find((tool) => tool.name === "world_query")!;
+    const query = (args: JsonObject) => workerTool.run(args, { scope, agent: { id: "gm-1", definition: "gm" }, run: "run-1",
+      callId: "read", signal: new AbortController().signal, onUpdate() {} });
+    store.dropCaches();
+    away.jobs.length = 0;
+
+    expect((await query({ spot: "common_room" })).content).toEqual(resSpot.content);
+    expect((await query({ at: "place:common_room" })).content).toEqual(resPlace.content);
+    expect((await query({ at: "quests" })).content).toEqual(resQuests.content);
+    expect(away.jobs).toHaveLength(0);
+    expect((await query({ spot: "table" })).content).toEqual((await callWq({ spot: "table" })).content);
+    await writes.run(() => {
+      const place = [{ record: "place:common_room", linked: true, aspect: "layout" }];
+      putBindings(db, USER, "e-1", "owner", place, null, 1);
+      putBindings(db, USER, "e-2", "run", place, null, 2);
+      putBindings(db, USER, "e-2", "owner", [{ ...place[0]!, record: "place:cellar" }], null, 3);
+      putBindings(db, "other", "e-3", "owner", place, null, 4);
+    });
+    expect((await query({ at: "place:common_room" })).error).toBeFalsy();
+    expect(looked).toEqual(["e-1"]);
+    expect((await query({ spot: ["common_room", 2] })).error).toBeTruthy();
+    expect((await query({ spot: "common_room", at: "quests" })).error).toBeTruthy();
+    const refused = await query({ spot: Array(readLimits().perCall + 1).fill("common_room") });
+    expect(refused.error).toBeTruthy();
+    expect(JSON.stringify(refused.content)).toContain("oversized");
+    expect(aliases).toEqual(["common_room", "table"]);
+
     // 2d. `world_query({ at: "common_room", due: "six hours" })` formats multi-line pretty JSON when serialized > 200 chars.
     const resDue = await callWq({ at: "common_room", due: "six hours" });
     expect(resDue.error).toBeFalsy();
@@ -215,6 +261,7 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
     expect(dueJsonPart?.type === "text" && dueJsonPart.text.includes("\n")).toBe(true);
     expect(() => JSON.parse(dueJsonPart?.type === "text" ? dueJsonPart.text : "")).not.toThrow();
   } finally {
+    await workers.close();
     await writes.close();
     store.close();
   }

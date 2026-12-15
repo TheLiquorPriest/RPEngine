@@ -20,6 +20,7 @@
 // lore found by its own fields, each secret mark of it its own secret, held by those it names and those the story made holders; a mark a
 // character does not hold is left out of what it reads, and an entry it may not know is not there for it.
 
+import { type ReadLimits, ReadRefused } from "../app/workers/reads";
 import type { LinesPart } from "../app/guidance";
 import type { ActivatedLore, LoreEntry, LoreHit, LoreKnowing, LoreQuery, LoreSecret } from "rp-harness/contract";
 import { blankWorld } from "../engine/authoring";
@@ -31,7 +32,7 @@ import { initialState } from "../engine/world-state";
 import { hashJson } from "../shared/hash";
 import type { EntityId } from "../shared/ids";
 import { hasOwn } from "../shared/json";
-import { bookLoreFieldsOf, engineWroteEntry, loreBooksOf, loreIsSecret, loreSourceOf, withoutOldSecrecy } from "../shared/lore";
+import { bookLoreFieldsOf, engineWroteEntry, loreBooksOf, loreIsSecret, loreSourceOf, secretCopyOf, withoutOldSecrecy } from "../shared/lore";
 import { hasSecretMarks, publicText, renderSecretMarks, unreadableMarks, wholeEntrySecret } from "../shared/secret-marks";
 import type { NarratorView } from "../shared/narrator-view";
 import type { LoreEntryDef, StepPurpose, WorldDoc } from "../shared/world";
@@ -89,6 +90,8 @@ export interface LoreOptions {
   away?: (input: CatalogueInput) => Promise<LoreCatalogEntry[]>;
   /** The search by meaning, once the turn lane has one; absent, every hit is by words. */
   meaning?: LoreMeaning;
+  /** Only for a disposable worker instance servicing one set of ids, on one snapshot. */
+  readBatch?: Pick<LoreSources, "books" | "rows">;
 }
 
 /**
@@ -349,8 +352,17 @@ export function catalogueOf(input: CatalogueInput): LoreCatalogEntry[] {
   });
 }
 
+export interface LoreSources {
+  settings: Readonly<LoreSettings>;
+  lines?: Omit<LinesPart, "line">;
+  books: LoreBook[];
+  rows: LoreBookEntry[];
+  originals: LoreBookEntry[];
+}
+
 export class Lore {
   private readonly books: LoreBooks;
+  private readonly readBatch: { books: Map<string, LoreBook>; rows: Map<string, LoreBookEntry>; doc?: Promise<WorldDoc> } | undefined;
   private readonly worlds: LoreWorlds;
   private readonly turns: LoreTurns;
   private readonly numbers: EntryNumbers;
@@ -371,6 +383,10 @@ export class Lore {
 
   constructor(options: LoreOptions) {
     this.books = options.books;
+    if (options.readBatch) this.readBatch = {
+      books: new Map(options.readBatch.books.map((book) => [book.id, book])),
+      rows: new Map(options.readBatch.rows.map((row) => [row.id, row])),
+    };
     this.worlds = options.worlds;
     this.turns = options.turns;
     this.numbers = options.numbers;
@@ -388,6 +404,72 @@ export class Lore {
   private async settingsOf(at: LoreAt): Promise<Chosen> {
     const chat = await this.settingsFor?.(at);
     return { lore: { ...this.settings, ...chat?.lore }, limits: chat?.search ?? { minTerm: this.settings.minTerm, wordCap: this.settings.wordCap, stopWords: SEARCH_LIMITS.stopWords }, books: chat?.books ?? null };
+  }
+
+  /** Capture the host-only inputs once for all members. Restricted readings need the whole
+   * allowed set to detect secret twins. Never project a partial set when it is too large. */
+  async readSources(at: LoreAt, ids: readonly string[], restricted: boolean, limits: ReadLimits, signal: AbortSignal): Promise<LoreSources> {
+    const chosen = await this.settingsOf(at);
+    signal.throwIfAborted();
+    const part = await this.lines?.(at);
+    const inputs: LoreSources = { settings: chosen.lore, books: [], rows: [], originals: [] };
+    if (part) {
+      const { line: _, ...lines } = part;
+      inputs.lines = lines;
+    }
+    const named = new Set<string>();
+    for (const id of ids) {
+      signal.throwIfAborted();
+      const ref = await this.numbers.refOf(at.user, id);
+      signal.throwIfAborted();
+      if (ref?.kind !== "book") continue;
+      const entry = this.numbers.entry(at.user, ref.n);
+      if (entry !== null) named.add(entry);
+    }
+    if (!named.size) return inputs;
+    signal.throwIfAborted();
+    const world = await this.worldAtOffThread(at);
+    signal.throwIfAborted();
+    inputs.books = await this.booksOf(at, world, chosen.books, { most: limits.perCall, signal });
+    let left = limits.maxAnswerBytes;
+    const originals = new Set<string>();
+    const add = (row: LoreBookEntry, target: LoreBookEntry[]) => {
+      if (row.content.length > left) throw new ReadRefused("oversized");
+      left -= Buffer.byteLength(JSON.stringify(row));
+      if (left < 0) throw new ReadRefused("oversized");
+      target.push(row);
+    };
+    // A lookup by entry id alone can make the HTTP adapter walk every book the user owns.
+    // Walk only the allowed books and keep only requested rows for an unrestricted reader.
+    const held = new Set<string>();
+    for (const book of inputs.books) {
+      signal.throwIfAborted();
+      const rows = await this.books.entries(at.user, book.id);
+      signal.throwIfAborted();
+      for (const [i, row] of rows.entries()) {
+        if (i > 0 && i % limits.perCall === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          signal.throwIfAborted();
+        }
+        if (!restricted && !named.has(row.id)) continue;
+        if (row.book !== book.id || held.has(row.id)) throw new ReadRefused("stale");
+        held.add(row.id);
+        add(row, inputs.rows);
+        const copy = restricted && secretCopyOf(row.extensions);
+        if (copy && !hasSecretMarks(row.content)) originals.add(copy.entry.slice(copy.entry.indexOf("/") + 1));
+      }
+      if (!restricted && named.size === held.size) break;
+    }
+    for (const id of held) originals.delete(id);
+    if (originals.size > limits.perCall) throw new ReadRefused("oversized");
+    for (const id of originals) {
+      signal.throwIfAborted();
+      const row = await this.books.entry(at.user, id);
+      if (row === null) continue;
+      if (row.id !== id) throw new ReadRefused("stale");
+      add(row, inputs.originals);
+    }
+    return inputs;
   }
 
   /** Entries in full, in the order asked, as the lead and the GM read them: every entry, a world entry marked with who may know it. An id that names nothing is left out. */
@@ -631,7 +713,7 @@ export class Lore {
         }
       } else if (ref?.kind === "book") {
         const id = this.numbers.entry(at.user, ref.n);
-        read ??= this.booksOf(at, world, s.books).then(async (list) => {
+        read ??= this.readBatch ? Promise.resolve(this.readBatch) : this.booksOf(at, world, s.books).then(async (list) => {
           const rows = await Promise.all(list.map((b) => this.books.entries(at.user, b.id)));
           return { books: new Map(list.map((b) => [b.id, b])), rows: new Map(rows.flat().map((r) => [r.id, r])) };
         });
@@ -890,7 +972,7 @@ export class Lore {
    * those its world lists, those attached to the chat, then those an earlier build copied world entries
    * from, whose entries are read as their books have them now. A book the user has not is left out.
    */
-  private async booksOf(at: LoreAt, world: WorldAt | null, only: readonly string[] | null): Promise<LoreBook[]> {
+  private async booksOf(at: LoreAt, world: WorldAt | null, only: readonly string[] | null, read?: { most: number; signal: AbortSignal }): Promise<LoreBook[]> {
     const listed = world === null ? [] : loreBooksOf(world.world);
     const copied = world === null ? [] : Object.values(world.world.lore).flatMap((entry) => {
       const source = loreSourceOf(entry.source);
@@ -899,7 +981,20 @@ export class Lore {
     // The books of the turn's own generation: the speaker's in a group chat and the generation's persona, as Lumiverse decides them for it.
     const generation = at.turn === undefined ? null : ((await this.turns.generation?.(at.user, at.chat, at.turn)) ?? null);
     // His choice of books (`lore.books`): `auto` reads every book the chat reads, a list only those of them it names (today's `loreBookIds`).
+    read?.signal.throwIfAborted();
     const ids = [...new Set([...listed, ...(await this.books.attached(at.user, at.chat, generation ?? undefined)), ...copied])].filter((id) => only === null || only.includes(id));
+    if (read) {
+      if (ids.length > read.most) throw new ReadRefused("oversized");
+      const selected: LoreBook[] = [];
+      for (const id of ids) {
+        read.signal.throwIfAborted();
+        const book = await this.books.book(at.user, id);
+        if (book === null) continue;
+        if (book.id !== id) throw new ReadRefused("stale");
+        selected.push(book);
+      }
+      return selected;
+    }
     const books = await Promise.all(ids.map((id) => this.books.book(at.user, id)));
     return books.filter((book): book is LoreBook => book !== null);
   }
@@ -910,6 +1005,11 @@ export class Lore {
    * alone (a search's, through the index) in place of every entry of the books.
    */
   private async bookReads(at: LoreAt, world: WorldAt, s: Chosen, who: EntityId, holders: HoldersAt, only?: readonly LoreBookEntry[], named?: ReadonlySet<string>): Promise<CharacterReads> {
+    if (this.readBatch && named) {
+      // Only the immutable document is common. Each reader still gets its own visibility check.
+      this.readBatch.doc ??= worldWithBooks(world.world, [...this.readBatch.rows.values()], (id) => this.books.entry(at.user, id), named);
+      return new CharacterReads(world, await this.readBatch.doc, who, holders);
+    }
     const rows = only ?? (await Promise.all((await this.booksOf(at, world, s.books)).map((book) => this.books.entries(at.user, book.id)))).flat();
     return new CharacterReads(world, await worldWithBooks(world.world, rows, (id) => this.books.entry(at.user, id), named), who, holders);
   }

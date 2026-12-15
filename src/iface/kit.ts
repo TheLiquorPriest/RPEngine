@@ -184,6 +184,9 @@ export interface Press {
 
 /** What the engine's tools are given by the host (the turn, `src/turn/`). */
 export interface EngineDeps {
+  /** The application's pool and store for read-only world queries. */
+  reads?: import("../app/workers/reads").ToolReads;
+  readLimits?: import("../app/workers/reads").ReadLimits;
   /** The store's user API, for the scope's user. */
   store: UserStore;
   /** Runs pure store reads with long historical folds offloaded to a worker thread (`Store.offThread`); absent: runs inline. */
@@ -773,7 +776,11 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       const lines = use.lines;
       const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.keepChanges !== undefined ? { keepChanges: ctx.keepChanges } : {}), ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
       try {
-        const readerCacheKey = asks !== undefined && ctx.callId !== "" ? `${ctx.run ?? ""}\0${ctx.callId}` : null;
+        // A parked source is private to the same reader, scope, tool and selectors, even if
+        // another caller reuses the same run and call ids.
+        const readerCacheKey = asks !== undefined && ctx.callId !== ""
+          ? createHash("sha256").update(JSON.stringify([ctx.run, ctx.callId, scope, ctx.agent, ctx.wakingWindow, spec.name, given, asks])).digest("hex")
+          : null;
         const cachedSource = readerCacheKey !== null ? readReaderSource(readerCacheKey) : undefined;
         if (asks !== undefined && cachedSource !== undefined) {
           if (ctx.reader === undefined) {

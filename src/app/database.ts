@@ -9,7 +9,7 @@
 
 import { Database } from "bun:sqlite";
 import { chmodSync } from "node:fs";
-import { barred, FoldAway, inPlace, unasked, writeQueued } from "../store/away";
+import { barred, FoldAway, FoldAwayFailed, unasked, writeQueued } from "../store/away";
 import { OWNER_ONLY_FILE } from "./disk";
 
 /** Opens the database file, making it when there is none, for one writer and many readers. */
@@ -54,6 +54,15 @@ export function closedErrorsOf(db: Database, statement: { get(): unknown }): (er
 /** How many times a write is run again after a fold too long for RPE's thread was made on a worker thread for it. */
 const WRITE_TRIES = 3;
 
+/** A refused write has already rolled back. Only the caller may decide to submit it afresh. */
+export class WriteRefused extends Error {
+  override name = "WriteRefused";
+  readonly retryable = true;
+  constructor(readonly reason: "unavailable" | "worker_failed" | "repeated_refusal" | "stale") {
+    super(reason);
+  }
+}
+
 interface Job {
   write: (db: Database) => unknown;
   label: string;
@@ -61,8 +70,9 @@ interface Job {
   reject: (error: unknown) => void;
   /** How many times it was run again after a fold of it was made on a worker thread. */
   tries: number;
-  /** Whether it runs with its folds in place, the bar off (`inPlace`): the worker's fold did not serve it, or failed. */
-  inPlace: boolean;
+  version?: string;
+  signal?: AbortSignal;
+  release?: () => void;
 }
 
 /**
@@ -73,9 +83,8 @@ interface Job {
  * back for at most `sliceMs` before other work is let in. A write runs with the store's bar on
  * (`barred`): one refused a fold too long for RPE's thread (`FoldAway`) is rolled back whole, the
  * queue waits, every write after it waiting too, while a worker thread folds it, and then runs it
- * again; after `WRITE_TRIES`, or where the worker's fold failed, it runs once more with its folds in
- * place, as every write did before the bar. So a write that can be refused must change nothing outside
- * the database before it is, or put right what it changed.
+ * again under the same lock and database version. Only a successful precomputation permits that
+ * retry. A callback must keep all its effects inside the transaction until the last fold succeeds.
  */
 export class WriteQueue {
   private jobs: (Job | undefined)[] = [];
@@ -84,7 +93,7 @@ export class WriteQueue {
   private closed = false;
   private idle: PromiseWithResolvers<void> | null = null;
   /** Whether the queue waits for a worker thread's fold that the write at its head needs (`hold`). */
-  private holding = false;
+  private holding: Job | null = null;
   private shutdown: { deadline: number; busyMs: number } | undefined;
 
   /** A synchronous SQLite lock wait blocks even the deadline timer. Limit each remaining write
@@ -105,12 +114,23 @@ export class WriteQueue {
     return this.jobs.length - this.head;
   }
 
-  run<T>(write: (db: Database) => T, label = "a write"): Promise<T> {
+  run<T>(write: (db: Database) => T, label = "a write", signal?: AbortSignal): Promise<T> {
     if (this.closed) return Promise.reject(new WritesClosed(`RPE is stopping, so ${label} was not made.`));
+    if (signal?.aborted) return Promise.reject(signal.reason);
     // The work that queues it is not made again after a worker's fold (`awayAgain`): it would queue it twice.
     writeQueued();
     const done = Promise.withResolvers<T>();
-    this.jobs.push({ write, label, resolve: done.resolve as (value: unknown) => void, reject: done.reject, tries: 0, inPlace: false });
+    const job: Job = { write, label, resolve: done.resolve as (value: unknown) => void, reject: done.reject, tries: 0 };
+    if (signal) {
+      const abort = () => {
+        if (this.holding === job) this.resume(job, { error: signal.reason });
+        else done.reject(signal.reason);
+      };
+      job.signal = signal;
+      signal.addEventListener("abort", abort, { once: true });
+      job.release = () => signal.removeEventListener("abort", abort);
+    }
+    this.jobs.push(job);
     if (!this.draining) {
       this.draining = true;
       // The queue's turns are its own, outside whatever work queued the first write (`unasked`).
@@ -136,7 +156,9 @@ export class WriteQueue {
    * must find an empty queue instead of retrying an abandoned write after the service returns. */
   expire(): void {
     this.closed = true;
+    this.holding = null;
     for (const job of this.jobs.splice(this.head)) {
+      job?.release?.();
       if (job !== undefined) job.reject(new Error(`RPE reached its shutdown deadline before ${job.label} could finish.`));
     }
     this.drain();
@@ -148,7 +170,14 @@ export class WriteQueue {
       const job = this.jobs[this.head];
       this.jobs[this.head] = undefined;
       this.head++;
-      if (job !== undefined) this.one(job);
+      if (job !== undefined) {
+        try {
+          if (!job.signal?.aborted) this.one(job);
+        } catch (error) {
+          job.reject(error);
+        }
+        if (this.holding !== job) job.release?.();
+      }
       // The write at the head waits for work off the thread (`hold`), and the queue drains again once it is done.
       if (this.holding) return;
       if (this.head < this.jobs.length && performance.now() - started >= this.sliceMs) {
@@ -165,6 +194,7 @@ export class WriteQueue {
   }
 
   private one(job: Job): void {
+    if (job.version !== undefined && (this.closed || this.shutdown)) throw new WritesClosed();
     let result: unknown;
     if (this.shutdown !== undefined) {
       const left = Math.floor(this.shutdown.deadline - performance.now());
@@ -178,8 +208,27 @@ export class WriteQueue {
     try {
       this.db.run("BEGIN IMMEDIATE");
       try {
-        // With the bar on, a fold too long for RPE's thread is refused; once that did not serve, the write folds in place.
-        result = job.inPlace ? inPlace(() => job.write(this.db)) : barred(() => job.write(this.db));
+        if (job.version !== undefined && this.version() !== job.version) throw new WriteRefused("stale");
+        const tail = this.jobs.length;
+        try {
+          result = barred(() => job.write(this.db));
+        } catch (error) {
+          if (error instanceof FoldAway) {
+            // Synchronous nested submissions belong to this aborted attempt. Cancel just
+            // that suffix, leaving previously admitted writers in order. Never replay it.
+            if (tail !== this.jobs.length) {
+              const refused = new WriteRefused("stale");
+              for (const nested of this.jobs.splice(tail)) {
+                nested?.release?.();
+                nested?.reject(refused);
+              }
+              throw refused;
+            }
+            job.version = this.version();
+          }
+          throw error;
+        }
+        job.signal?.throwIfAborted();
         if (typeof (result as PromiseLike<unknown> | null)?.then === "function") {
           // What it does after its first wait would land outside the transaction, where nothing may write.
           Promise.resolve(result).catch(() => undefined);
@@ -192,9 +241,11 @@ export class WriteQueue {
         throw error;
       }
     } catch (error) {
-      if (!(error instanceof FoldAway)) job.reject(error);
-      else if (job.tries < WRITE_TRIES) this.hold(job, error.away());
-      else this.again(job);
+      if (!(error instanceof FoldAway)) throw error;
+      job.signal?.throwIfAborted();
+      if (this.closed || this.shutdown) throw new WritesClosed();
+      if (job.tries >= WRITE_TRIES) throw new WriteRefused("repeated_refusal");
+      this.hold(job, error);
       return;
     } finally {
       this.db.run("PRAGMA query_only = ON");
@@ -202,34 +253,40 @@ export class WriteQueue {
     job.resolve(result);
   }
 
-  /** Puts `job` back at the head, to run next with its folds in place (`inPlace`): the worker's fold did not serve it, or failed. */
-  private again(job: Job): void {
-    job.inPlace = true;
-    this.head--;
-    this.jobs[this.head] = job;
+  /** data_version sees other connections. total_changes also sees this connection's rolled-back
+   * work, so capture it at refusal, before releasing the lock, never before the original attempt. */
+  private version(): string {
+    const row = this.db.query<{ version: string }, []>("SELECT data_version || '/' || total_changes() AS version FROM pragma_data_version").get();
+    if (!row) throw new WriteRefused("unavailable");
+    return row.version;
   }
 
-  /**
-   * Runs `job` again, before every write queued after it, once a worker thread has folded what it was refused (`away`); until then no
-   * write runs, so the database the worker reads is the one the write runs on again. Where the worker's fold failed, or none could be
-   * asked for, it runs again with its folds in place.
-   */
-  private hold(job: Job, away: Promise<void> | null): void {
+  private hold(job: Job, fold: FoldAway): void {
+    this.jobs[--this.head] = job;
+    this.holding = job;
     job.tries++;
-    if (away === null) {
-      this.again(job);
-      return;
+    queueMicrotask(async () => {
+      if (this.holding !== job) return;
+      if (this.closed || this.shutdown) return this.resume(job, { error: new WritesClosed() });
+      try {
+        const work = fold.away();
+        if (work === null) return this.resume(job, { error: new WriteRefused("unavailable") });
+        await work;
+        this.resume(job);
+      } catch (error) {
+        this.resume(job, { error: new WriteRefused(error instanceof FoldAwayFailed ? error.reason : "worker_failed") });
+      }
+    });
+  }
+
+  private resume(job: Job, failed?: { error: unknown }): void {
+    if (this.holding !== job) return;
+    this.holding = null;
+    if (failed || this.closed || this.shutdown) {
+      this.jobs[this.head++] = undefined;
+      job.release?.();
+      job.reject(failed ? failed.error : new WritesClosed());
     }
-    this.head--;
-    this.jobs[this.head] = job;
-    this.holding = true;
-    away
-      .catch(() => {
-        job.inPlace = true;
-      })
-      .finally(() => {
-        this.holding = false;
-        this.drain();
-      });
+    queueMicrotask(() => unasked(() => this.drain()));
   }
 }

@@ -242,5 +242,16 @@ describe("hostTool parallel reads and parked reader source memoization", () => {
       makeCtx("run-park-err", "call-park-err", async () => SAID),
     );
     expect(runCount).toBe(4);
+
+    // Reusing identifiers in another chat or for a different selector cannot read the parked source.
+    const args = { target: "mill", question: "Where is the mill?" };
+    const held = makeCtx("shared", "call", async () => ({ content: [], park: parkSentinel }) as unknown as ToolResult);
+    await tool.run(args, held);
+    const active = makeCtx("shared", "call", async () => SAID);
+    await tool.run(args, { ...active, scope: { ...active.scope, chat: "other" } });
+    await tool.run({ ...args, target: "bridge" }, active);
+    expect(runCount).toBe(7);
+    await tool.run(args, active);
+    expect(runCount).toBe(7);
   });
 });
