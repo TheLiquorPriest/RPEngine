@@ -44,7 +44,8 @@ export function validate(a: Admission, locator: Lookup) {
       && use.index === locator.key.index, "unresolved");
   } else {
     if (locator.kind === "post") {
-      requireEvidence("root" in origin && !producer && agent && use.kind === "evidence" && use.action === "record"
+      requireEvidence(!("root" in origin) && producer && a.enrollment && origin.talk === scope.session
+        && origin.session === scope.session && origin.run === a.run && !origin.job && agent && !agent.job && use.kind === "evidence" && use.action === "record"
         && use.target.kind === "talk" && locator.session === scope.session && locator.run === a.run && a.root === scope.session
         && use.target.digest === digest([scope.session, a.run, agent.definition, locator.message, null])
         && !!catalog === (scope.chat === undefined), "forbidden");
