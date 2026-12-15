@@ -11,7 +11,7 @@ import { advanceWork, emptyWork } from "../../src/shared/talk-work";
 import { type LiveListener, RpeError } from "../../src/ui/client";
 import { PAGES } from "../../src/ui/page-list";
 import { type AssistantShown, type Desk, openDesk } from "../../src/ui/pages/assistant/desk";
-import { answerParts, changeRows, NO_TAIL } from "../../src/ui/pages/assistant/model";
+import { answerParts, changeRows, type Tool, NO_TAIL } from "../../src/ui/pages/assistant/model";
 import { AssistantView, type AssistantViewProps } from "../../src/ui/pages/assistant/view";
 import { type Asked, askingClient, settle } from "./asking";
 import { banners, elements, expand, press, textOf } from "./vnodes";
@@ -26,7 +26,7 @@ function talk(over: Partial<TalkShown> = {}): TalkShown {
 const ENTRIES: TalkEntryShown[] = [
   { kind: "user", id: "e1", at: 1_000, text: "Build me a harbour town" },
   { kind: "agent", id: "e2", at: 1_100, agent: AGENT, text: "I will start with **the docks**.", thinking: "He wants a town by the sea." },
-  { kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8], undone: [], worded: [{ change: 7, op: "world.create", words: null, with: [7] }, { change: 8, op: "world.lore", words: null, with: [8] }] },
+  { kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8], undone: [], worded: [{ change: 7, op: "world.create", words: null, unitSize: 1, with: [7] }, { change: 8, op: "world.lore", words: null, unitSize: 1, with: [8] }] },
   { kind: "tool", id: "e3s", at: 1_210, agent: AGENT, call: "c2", tool: "tool_search", arguments: { words: "list the worlds" }, answer: "worlds_list (worlds): Your worlds.", changes: [], undone: [], worded: [] },
   { kind: "tool", id: "e3u", at: 1_220, agent: AGENT, call: "c3", tool: "tool_use", arguments: { name: "worlds_list", args: {} }, answer: "Saltmere.", changes: [], undone: [], worded: [] },
   { kind: "user", id: "e4", at: 1_300, text: "Add a lighthouse too", steer: true },
@@ -50,6 +50,7 @@ function view(shown: AssistantShown, over: Partial<AssistantViewProps> = {}) {
     onEarlier: () => pressed.push("earlier"),
     onStop: () => pressed.push("stop"),
     onClose: () => pressed.push("close"),
+    onChanges: (page) => pressed.push(["changes", page.id]),
     onUndo: (change) => pressed.push(["undo", change]),
     onAnswer: (call, go) => pressed.push(["answer", call, go]),
     enterMode: "device",
@@ -76,7 +77,7 @@ interface TestDesk {
   reset(): void;
 }
 
-function desk(): TestDesk {
+function desk(page?: Document | (EventTarget & { hidden: boolean })): TestDesk {
   const { client, asked } = askingClient();
   let shown: AssistantShown | null = null;
   let live: LiveListener;
@@ -86,7 +87,7 @@ function desk(): TestDesk {
       if (channel === CHAT) live = listener;
       return () => {};
     },
-  }, CHAT, (next) => (shown = next));
+  }, CHAT, (next) => (shown = next), undefined, page);
   const now = (): AssistantShown => {
     if (shown === null) throw new Error("The desk showed nothing yet.");
     return shown;
@@ -126,6 +127,21 @@ async function opened(running: boolean, work = emptyWork(running ? "run-1" : nul
   t.ask(WORK).answer(work);
   await settle();
   return t;
+}
+
+function toolOf(t: TestDesk, id = "e3"): Tool {
+  const thread = t.now().thread!;
+  const entry = thread.entries.find((e) => e.id === id);
+  if (entry?.kind !== "tool") throw new Error("Missing tool");
+  return thread.drill?.source === entry ? thread.drill.page : entry;
+}
+
+const detail = "GET /api/v1/talks/:talk";
+const reverse = "POST /api/v1/talks/:talk/changes/:change/undo";
+
+function changed(n: number, over: Partial<Tool> = {}): Tool {
+  return { kind: "tool", id: "e3", at: 1200, agent: AGENT, call: "c1", tool: "world_create", arguments: {}, answer: "Done.",
+    changes: [n], worded: [{ change: n, op: "set", words: null, unitSize: 1, with: [n] }], undone: [], ...over };
 }
 
 describe("the Assistant page", () => {
@@ -304,7 +320,7 @@ describe("the Assistant page", () => {
       .filter((e) => e.type === "button" && textOf(e.props.children).startsWith(label))
       .map((e) => !!e.props.disabled);
     const writes = () => t.asked.filter((a) => a.key.startsWith("POST"));
-    t.d.undo(7);
+    t.d.undo(7, toolOf(t));
     t.d.answer("stop", true);
     t.d.close();
     expect(disabled("Stop")).toEqual([false]);
@@ -313,7 +329,7 @@ describe("the Assistant page", () => {
     expect(disabled("Go ahead")).toEqual([true]);
     expect(disabled("Close thread")).toEqual([true]);
     expect(disabled("Stop")).toEqual([true]);
-    t.d.undo(7);
+    t.d.undo(7, toolOf(t));
     t.d.answer("stop", false);
     t.d.stop();
     t.d.close();
@@ -324,20 +340,20 @@ describe("the Assistant page", () => {
     expect(disabled("Close thread")).toEqual([false]);
     expect(disabled("Stop")).toEqual([true]);
     t.d.stop();
-    t.d.undo(7);
+    t.d.undo(7, toolOf(t));
     expect(writes()).toHaveLength(4);
     writes()[3]!.answer({ stopped: true, talk: talk() });
     await settle();
     expect(disabled("Undo")).toEqual([true, false]);
-    t.d.undo(7);
-    t.d.undo(8);
+    t.d.undo(7, toolOf(t));
+    t.d.undo(8, toolOf(t));
     expect(writes()).toHaveLength(5);
-    writes()[4]!.answer({ recorded: [12], leftWords: [] });
+    writes()[4]!.answer({ recorded: ["12"], left: [], leftWords: [] });
     await settle();
     expect(disabled("Undo")).toEqual([true]);
-    t.d.undo(7);
+    t.d.undo(7, toolOf(t));
     expect(writes()).toHaveLength(5);
-    writes()[0]!.answer({ recorded: [11], leftWords: [] });
+    writes()[0]!.answer({ recorded: ["11"], left: [], leftWords: [] });
     await settle();
     expect(disabled("Undo")).toEqual([]);
     expect(t.now().thread?.busy).toEqual([]);
@@ -801,9 +817,237 @@ describe("the Assistant page", () => {
     expect(view(t.now()).text).not.toContain("West");
   });
 
+  test("one bounded tool page at a time on touch and keyboard, including earlier entries and repeated calls", async () => {
+    const t = desk();
+    const first = changed(1, { changeNext: 1 });
+    const last = changed(90, { id: "last" });
+    t.d.open("talk-1");
+    t.ask(detail).answer({ talk: talk(), entries: [last], before: "last" });
+    await settle();
+    t.d.earlier();
+    t.ask(detail).answer({ talk: talk(), entries: [ENTRIES[0], first], before: null });
+    await settle();
+    const show = (touch: boolean) => view(t.now(), { draft: "still here", touch, onChanges: t.d.changes, onUndo: t.d.undo });
+    const reads = () => t.asked.filter((a) => a.key === detail).length;
+    const initial = show(true);
+    const nav = elements(initial.tree).find((e) => textOf(e.props.children) === "Next changes" && e.type === "button")!;
+    expect(nav.props.type).toBe("button");
+    expect(nav.props.class).toContain("block");
+    const source = toolOf(t);
+    const retained = t.now().thread!.entries;
+    for (let i = 1; i <= 24; ++i) {
+      const { tree } = show(i % 2 === 1);
+      press(tree, "Next changes");
+      press(tree, "Next changes");
+      expect(reads()).toBe(i + 2);
+      const request = t.ask(detail);
+      expect(request.query).toEqual({ before: "last", changeEntry: "e3", changeAfter: i });
+      const next = changed(i + 1, { changeNext: i === 24 ? undefined : i + 1, answer: "ignored".repeat(100000) });
+      request.answer({ talk: talk(), entries: [changed(99, { id: "other" }), next], before: null });
+      await settle();
+      expect(toolOf(t).changes).toEqual([i + 1]);
+      expect(t.now().thread!.entries).toBe(retained);
+      expect(JSON.stringify(t.now().thread!.drill).length).toBeLessThan(1000);
+      expect(elements(show(false).tree).length).toBeLessThanOrEqual(elements(initial.tree).length + 3);
+    }
+    const final = show(false);
+    expect(final.text).not.toContain("Next changes");
+    expect(elements(final.tree).find((e) => e.type === "textarea")?.props.value).toBe("still here");
+    const stale = toolOf(t);
+    t.d.undo(1, source);
+    press(final.tree, "Back to first changes");
+    t.d.undo(25, stale);
+    expect(t.asked.some((a) => a.key === reverse)).toBe(false);
+    expect(toolOf(t).changes).toEqual([1]);
+    expect(toolOf(t, "last").changes).toEqual([90]);
+    expect(reads()).toBe(26);
+    t.d.dispose();
+  });
+
+  test("earlier windows keep at most 100 changes and a displaced tool can still be inspected", async () => {
+    const t = desk();
+    t.d.open("talk-1");
+    for (let n = 0; n < 3; n++) {
+      if (n) t.d.earlier();
+      const entries = Array.from({ length: 50 }, (_, i) => changed(1 + i + n * 50, { id: `e${n}-${i}` }));
+      t.ask(detail).answer({ talk: talk(), entries, before: entries[0]!.id });
+      await settle();
+    }
+    expect(t.now().thread!.entries).toHaveLength(150);
+    expect(elements(view(t.now()).tree).filter((e) => e.props["data-change"])).toHaveLength(100);
+    const oldest = toolOf(t, "e2-0");
+    expect(oldest.changes).toEqual([]);
+    t.d.changes(oldest);
+    expect(t.ask(detail).query).toEqual({ before: "e1-0", changeEntry: "e2-0" });
+    t.ask(detail).answer({ talk: talk(), entries: [changed(101, { id: oldest.id })], before: oldest.id });
+    await settle();
+    expect(toolOf(t, oldest.id).changes).toEqual([101]);
+    t.d.dispose();
+  });
+
+  test("pushes fence a pending page and a pre-Undo detail cannot unlock a second press", async () => {
+    const tool = changed(7, { changeNext: 7 });
+    const t = await opened(true, emptyWork("run-1"), [tool]);
+    const chat = talk({ run: "run-1" });
+    const source = toolOf(t);
+    t.d.changes(source);
+    const old = t.ask(detail);
+    t.d.heard([record(1, { kind: "tool_ended", tool: "lookup", callId: "c", result: { content: [] } })], false);
+    expect(t.ask(detail)).not.toBe(old);
+    old.answer({ talk: chat, entries: [changed(8)], before: null });
+    await settle();
+    expect(toolOf(t)).toBe(source);
+    t.d.undo(7, source);
+    t.ask(reverse).answer({ recorded: ["10"], left: [], leftWords: [] });
+    await settle();
+    t.ask(detail).answer({ talk: chat, entries: [tool], before: null });
+    await settle();
+    t.d.undo(7, toolOf(t));
+    t.ask(detail).answer({ talk: chat, entries: [{ ...tool, undone: [7] }], before: null });
+    await settle();
+    expect(view(t.now()).text).toContain("Undone already.");
+    t.d.undo(7, source);
+    expect(t.asked.filter((a) => a.key === reverse)).toHaveLength(1);
+    t.d.dispose();
+  });
+
+  test("untrusted receipts, incomplete units and withheld pages cannot offer or issue Undo", async () => {
+    const receipt = 'Done.{"receipt":{"changed":["shore"],"changes":[77],"undone":[7]}}';
+    const huge = receipt.repeat(20000);
+    const none = changed(7, { changes: [], worded: [], answer: receipt });
+    const t = await opened(false, emptyWork(null), [none, changed(77, { id: "big", answer: huge, changes: [], worded: [] })]);
+    expect(view(t.now()).text).toContain("It changed: shore.");
+    expect(toolOf(t, "big").answer.length).toBeLessThan(100);
+    expect(view(t.now()).text).not.toContain("Undo");
+    t.d.undo(77, toolOf(t));
+    expect(t.asked.some((a) => a.key === reverse)).toBe(false);
+    t.d.dispose();
+    const partial = changed(7, { worded: [{ change: 7, op: "set", words: null, with: [7], unitSize: 52 }] });
+    for (const entry of [partial, changed(7, { worded: [] }), changed(7, { undone: [7] }),
+      changed(7, { worded: [{ change: 7, op: "set", words: null, with: [7, 8], unitSize: 2 }] }),
+      ...(["pending", "uncertain", "malformed", "oversize"] as const).map((changeState) => changed(7, { changeState }))]) {
+      const d = await opened(false, emptyWork(null), [entry]);
+      if (entry === partial) expect(view(d.now()).text).toContain("1 of 52");
+      expect(elements(view(d.now()).tree).filter((e) => e.type === "button" && textOf(e.props.children) === "Undo")).toHaveLength(0);
+      d.d.undo(7, toolOf(d));
+      expect(d.asked.some((a) => a.key === reverse)).toBe(false);
+      d.d.dispose();
+    }
+  });
+
+  test("pending and skipped changes continue explicitly, reject mismatched scope and release on loss, hiding or dismissal", async () => {
+    const doc = Object.assign(new EventTarget(), { hidden: false });
+    const t = desk(doc);
+    const pending = changed(1, { changeState: "pending", changes: [], worded: [] });
+    const read = { talk: talk(), entries: [pending], before: null };
+    t.d.open("talk-1");
+    t.ask(detail).answer(read);
+    await settle();
+    press(view(t.now(), { onChanges: t.d.changes }).tree, "Load changes");
+    expect(t.ask(detail).query).toEqual({ changeEntry: "e3" });
+    t.ask(detail).answer({ ...read, entries: [{ ...pending, changeState: "oversize", changeNext: 5 }] });
+    await settle();
+    t.d.changes(toolOf(t));
+    expect(t.ask(detail).query).toEqual({ changeEntry: "e3", changeAfter: 5 });
+    t.ask(detail).answer({ ...read, talk: talk({ chat: null }), entries: [changed(6)] });
+    await settle();
+    expect(toolOf(t).changes).toEqual([]);
+    for (const cause of ["back", "loss", "hidden", "dismiss"]) {
+      t.d.changes(toolOf(t));
+      const old = t.ask(detail);
+      if (cause === "back") t.d.changes(toolOf(t), true);
+      if (cause === "loss") t.reset();
+      if (cause === "hidden") {
+        doc.hidden = true;
+        doc.dispatchEvent(new Event("visibilitychange"));
+        t.d.changes(toolOf(t));
+        expect(t.ask(detail)).toBe(old);
+        doc.hidden = false;
+        doc.dispatchEvent(new Event("visibilitychange"));
+      }
+      if (cause === "dismiss") t.d.open(null);
+      old.answer({ ...read, entries: [changed(6)] });
+      await settle();
+      expect(t.now().thread?.drill).toBeUndefined();
+      if (cause === "loss" || cause === "hidden") {
+        expect(t.ask(detail)).not.toBe(old);
+        t.ask(detail).answer(read);
+        await settle();
+      }
+    }
+    expect(t.now().thread).toBeNull();
+    t.d.dispose();
+  });
+
+  test("a prior selection cannot supply a success message or permission to a repeated id", async () => {
+    const first = changed(7, { changeNext: 7 });
+    const t = await opened(false, emptyWork(null), [first]);
+    const select = async () => {
+      t.d.changes(toolOf(t));
+      t.ask(detail).answer({ talk: talk(), entries: [changed(8)], before: null });
+      await settle();
+    };
+    await select();
+    t.d.undo(8, toolOf(t));
+    t.ask(reverse).answer({ recorded: ["15"], left: [], leftWords: [] });
+    await settle();
+    expect(view(t.now()).text).toContain("Undone:");
+    t.d.changes(toolOf(t), true);
+    await select();
+    expect(view(t.now()).text).not.toContain("Undone:");
+    t.d.undo(8, toolOf(t));
+    expect(t.asked.filter((a) => a.key === reverse)).toHaveLength(1);
+    t.d.dispose();
+  });
+
+  test("a partial reversal never reports success, and a late failure cannot write into a replacement scope", async () => {
+    const entry = changed(7, { changeNext: 8, changes: [7, 8], worded: [
+      { change: 7, op: "set", words: null, with: [7, 8], unitSize: 2 },
+      { change: 8, op: "set", words: null, with: [8, 7], unitSize: 2 },
+    ] });
+    const t = await opened(false, emptyWork(null), [entry]);
+    press(view(t.now(), { onUndo: t.d.undo }).tree, "Undo");
+    t.d.changes(toolOf(t));
+    t.ask(detail).answer({ talk: talk(), entries: [changed(9)], before: null });
+    await settle();
+    t.d.changes(toolOf(t), true);
+    t.d.undo(7, toolOf(t));
+    expect(t.asked.filter((a) => a.key === reverse)).toHaveLength(1);
+    t.ask(reverse).answer({ recorded: ["10"], left: [], leftWords: [] });
+    await settle();
+    expect(view(t.now()).text).toContain("Undo not confirmed");
+    expect(view(t.now()).text).not.toContain("Undone:");
+    t.ask(detail).answer({ talk: talk(), entries: [entry], before: null });
+    await settle();
+    t.d.undo(7, toolOf(t));
+    expect(t.asked.filter((a) => a.key === reverse)).toHaveLength(2);
+    t.d.open("talk-2");
+    t.ask(detail).answer({ talk: talk({ id: "talk-2", state: "closed" }), entries: [entry], before: null });
+    t.ask(reverse).fail(new Error("previous refusal"));
+    await settle();
+    expect(view(t.now()).text).not.toContain("previous refusal");
+    t.d.undo(7, toolOf(t));
+    t.d.changes(toolOf(t));
+    expect(t.asked.filter((a) => a.key === reverse)).toHaveLength(2);
+    expect(t.now().thread?.drill).toBeUndefined();
+    t.d.dispose();
+  });
+
+  test("unavailable work suppresses approval even behind a newer local trace", async () => {
+    const t = await opened(true);
+    t.d.heard([record(1, { kind: "approval_asked", question: "q", callId: "c9", tool: "world_apply", lane: "engine" })], false);
+    t.ask(WORK).answer({ ...emptyWork("run-1"), unavailable: true });
+    await settle();
+    expect(view(t.now()).text).toContain("Current activity unknown");
+    expect(view(t.now()).text).not.toContain("Go ahead");
+    t.d.answer("q", true);
+    expect(t.asked.some((a) => a.key.startsWith("POST"))).toBe(false);
+    t.d.dispose();
+  });
+
   test("Undo undoes one change and says what it undid", async () => {
     const t = await opened(false);
-    t.d.undo(7);
+    t.d.undo(7, toolOf(t));
     const undo = t.ask("POST /api/v1/talks/:talk/changes/:change/undo");
     expect(undo.params).toEqual({ talk: "talk-1", change: "7" });
     undo.answer({ recorded: ["c-31"], left: [], leftWords: [] });
@@ -1070,7 +1314,7 @@ describe("the Assistant page's model", () => {
   });
 
   test("a tool's answer gives up its receipt", () => {
-    expect(answerParts('Done.{"receipt":{"changed":["a"],"changes":[3]}}')).toEqual({ words: "Done.", receipt: { changed: ["a"], changes: [3] } });
+    expect(answerParts('Done.{"receipt":{"changed":["a"],"changes":[3]}}')).toEqual({ words: "Done.", receipt: { changed: ["a"] } });
     expect(answerParts("No receipt here.")).toEqual({ words: "No receipt here.", receipt: null });
   });
 
@@ -1087,16 +1331,15 @@ describe("the Assistant page's model", () => {
       changes: [1, 2, 3],
       undone: [3],
       worded: [
-        { change: 1, op: "store.marker", words: "Paused the clock", with: [1, 2] },
-        { change: 2, op: "engine.pause", words: null, with: [2, 1] },
-        { change: 3, op: "set", words: "Mara: secret is now the heir", with: [3] },
+        { change: 1, op: "store.marker", words: "Paused the clock", unitSize: 2, with: [1, 2] },
+        { change: 2, op: "engine.pause", words: null, unitSize: 2, with: [2, 1] },
+        { change: 3, op: "set", words: "Mara: secret is now the heir", unitSize: 1, with: [3] },
       ],
     };
-    expect(changeRows(call, call.changes)).toEqual([
-      { change: 1, ids: [1, 2], words: "Paused the clock", own: true, undone: false },
-      { change: 3, ids: [3], words: "Mara: secret is now the heir", own: true, undone: true },
+    expect(changeRows(call)).toEqual([
+      { change: 1, ids: [1, 2], size: 2, words: "Paused the clock", own: true, undone: false },
+      { change: 3, ids: [3], size: 1, words: "Mara: secret is now the heir", own: true, undone: true },
     ]);
-    // Changes the read did not word (a receipt's alone) keep a row each, named by kind.
-    expect(changeRows({ ...call, worded: [] }, [4])).toEqual([{ change: 4, ids: [4], words: "a change, by its call of gm_time", own: false, undone: false }]);
+    expect(changeRows({ ...call, worded: [] })).toEqual([]);
   });
 });

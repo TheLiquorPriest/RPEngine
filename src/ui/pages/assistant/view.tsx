@@ -13,7 +13,7 @@ import { markdown } from "../../markdown";
 import { counted, duration, json, when } from "../../words";
 import type { AssistantShown, ListName, ListShown, ThreadShown } from "./desk";
 import { type EnterMode, ENTER_MODES, enterAction, enterChoiceWords, enterSends, enterWords } from "./composer";
-import { answerParts, atWork, changeRows, type ChangeRow, joinedWords, type Tail, threadRows, tooLargeWords, toolTitle, UNANSWERED_WORDS } from "./model";
+import { answerParts, atWork, changeRows, type ChangeRow, type Tool, joinedWords, type Tail, threadRows, tooLargeWords, toolTitle, UNANSWERED_WORDS } from "./model";
 
 /** What the Assistant is for, and a few things to ask it, where no thread is yet: the page's own words. */
 export const ASKS: readonly string[] = [
@@ -41,7 +41,8 @@ export interface AssistantViewProps {
   onEarlier(): void;
   onStop(): void;
   onClose(): void;
-  onUndo(change: number): void;
+  onUndo(change: number, page: Tool): void;
+  onChanges?(page: Tool, back?: boolean): void;
   onAnswer(approval: string, go: boolean): void;
   now?: number;
   /** What Enter does in the box, as the setting `assistant.enter` holds it, and whether the device is typed on by touch. */
@@ -123,7 +124,7 @@ function Welcome(props: { onAsk(text: string): void }) {
 const UNDONE_ALREADY = "Undone already.";
 
 /** One Undo of a tool call: what its changes did, their numbers small beside it, and the Undo, or what its Undo said. */
-function ChangeLine(props: { row: ChangeRow; said: string | undefined; busy: boolean; onUndo(): void }) {
+function ChangeLine(props: { allowed: boolean; row: ChangeRow; said: string | undefined; busy: boolean; onUndo(): void }) {
   const { row } = props;
   return (
     <li class="rpe-talk-change" data-change={row.change}>
@@ -131,11 +132,12 @@ function ChangeLine(props: { row: ChangeRow; said: string | undefined; busy: boo
         <span class="rpe-line">{row.words}</span>
         <span class="rpe-meta">{row.ids.length === 1 ? `change ${row.ids[0]}` : `changes ${row.ids.join(", ")}`}</span>
       </span>
-      {props.said === undefined ? (
-        <Button size="sm" icon="undo" busy={props.busy} onClick={props.onUndo}>
+      {row.size > row.ids.length ? <span class="rpe-meta">{`Showing ${row.ids.length} of ${row.size} changes in this edit.`}</span> : null}
+      {props.said === undefined && props.allowed && row.size === row.ids.length ? (
+        <Button icon="undo" busy={props.busy} onClick={props.onUndo}>
           Undo
         </Button>
-      ) : (
+      ) : props.said === undefined ? null : (
         <span class="rpe-line" data-undone>
           {props.said}
         </span>
@@ -144,11 +146,28 @@ function ChangeLine(props: { row: ChangeRow; said: string | undefined; busy: boo
   );
 }
 
-function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; thread: ThreadShown; onUndo(change: number): void }) {
+type ChangeControls = Pick<AssistantViewProps, "onUndo" | "onChanges">;
+
+function focusChanges(event: MouseEvent) {
+  if (event && event.currentTarget instanceof HTMLElement) event.currentTarget.parentElement?.focus({ preventScroll: true });
+}
+
+function ToolEntry(props: ChangeControls & { entry: Tool; thread: ThreadShown }) {
   const { entry, thread } = props;
   const { words, receipt } = answerParts(entry.answer);
   const running = entry.answer === "" && entry.error !== true && atWork(thread.talk);
-  const rows = changeRows(entry, entry.changes.length > 0 ? entry.changes : (receipt?.changes ?? []));
+  const drill = thread.drill?.source === entry ? thread.drill : undefined;
+  const page = drill?.page ?? entry;
+  const rows = changeRows(page);
+  const current = !thread.stale && thread.talk.state === "open" && !thread.problem;
+  const state = page.changeState;
+  const more = page.changeNext !== undefined || state === "pending";
+  const status = state && {
+    pending: "Changes pending.",
+    oversize: "Some changes are too large to display.",
+    uncertain: "Change ownership is uncertain.",
+    malformed: "Some changes could not be verified.",
+  }[state];
   const title = toolTitle(entry.tool, entry.arguments);
   return (
     <li class="rpe-talk-tool lre-stack" data-entry={entry.id} data-tool={entry.tool}>
@@ -171,11 +190,30 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
         </Disclosure>
       )}
       {receipt === null || receipt.changed.length === 0 || rows.some((row) => row.own) ? null : <p class="rpe-line" data-receipt>{`It changed: ${receipt.changed.join(", ")}.`}</p>}
+      {status ? <span class="rpe-meta">{status}</span> : null}
+      {current && props.onChanges && (more || drill) ? (
+        <div class="lre-stack" tabIndex={-1} aria-label="Tool changes" role="group">
+          {more ? <Button block busy={drill?.loading} disabled={thread.drill?.loading} onClick={(event) => {
+            focusChanges(event);
+            props.onChanges?.(page);
+          }}>{state === "pending" ? "Load changes" : "Next changes"}</Button> : null}
+          {drill ? <Button block onClick={(event) => {
+            focusChanges(event);
+            props.onChanges?.(page, true);
+          }}>Back to first changes</Button> : null}
+          <span role="status">{drill?.problem ?? (drill?.loading ? "Reading changes…" : drill ? `${page.changes.length} changes shown.` : "")}</span>
+        </div>
+      ) : null}
       {rows.length === 0 ? null : (
         <ul class="rpe-plain lre-stack" data-changes>
-          {rows.map((row) => (
-            <ChangeLine key={row.change} row={row} said={thread.undone[row.change] ?? (row.undone ? UNDONE_ALREADY : undefined)} busy={thread.busy.includes(row.change)} onUndo={() => props.onUndo(row.change)} />
-          ))}
+          {rows.map((row) => {
+            const reply = thread.undone[row.change];
+            const said = reply ? reply.get(page) ?? "Checking changes…" : row.undone ? UNDONE_ALREADY : undefined;
+            return (
+              <ChangeLine key={row.change} row={row} said={said} allowed={current && !state && !drill?.loading && !drill?.problem}
+                busy={row.ids.some((id) => thread.busy.includes(id))} onUndo={() => props.onUndo(row.change, page)} />
+            );
+          })}
         </ul>
       )}
     </li>
@@ -187,7 +225,7 @@ function answerer(definition: string | undefined): string {
   return definition === undefined || definition === "" || definition === "assistant" ? "Assistant" : definition;
 }
 
-function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; onUndo(change: number): void }) {
+function Entry(props: ChangeControls & { entry: TalkEntryShown; thread: ThreadShown }) {
   const { entry } = props;
   if (entry.kind === "user") {
     const joined = joinedWords(entry);
@@ -210,7 +248,7 @@ function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; onUndo(chang
       </li>
     );
   }
-  return <ToolEntry entry={entry} thread={props.thread} onUndo={props.onUndo} />;
+  return <ToolEntry entry={entry} thread={props.thread} onUndo={props.onUndo} onChanges={props.onChanges} />;
 }
 
 /** What the agent writes as it comes, after the entries read. */
@@ -470,13 +508,13 @@ function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
       <ol class="rpe-plain lre-stack rpe-talk" data-talk-entries>
         {threadRows(thread.entries).map((row) =>
           "entry" in row ? (
-            <Entry key={row.entry.id} entry={row.entry} thread={thread} onUndo={props.onUndo} />
+            <Entry key={row.entry.id} entry={row.entry} thread={thread} onUndo={props.onUndo} onChanges={props.onChanges} />
           ) : (
             <li key={row.work[0]?.id} class="rpe-talk-work" data-talk-work={row.work.length}>
               <Disclosure summary={row.summary}>
                 <ol class="rpe-plain lre-stack rpe-talk">
                   {row.work.map((entry) => (
-                    <Entry key={entry.id} entry={entry} thread={thread} onUndo={props.onUndo} />
+                    <Entry key={entry.id} entry={entry} thread={thread} onUndo={props.onUndo} onChanges={props.onChanges} />
                   ))}
                 </ol>
               </Disclosure>
@@ -487,7 +525,7 @@ function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
       </ol>
       {thread.workProblem === null ? null : <p class="lre-neg rpe-line">{`Current activity unknown: ${thread.workProblem}`}</p>}
       <Work thread={thread} now={now} />
-      {work.asks.length === 0 || work.ended || work.run !== thread.talk.run || thread.workProblem !== null ? null : (
+      {thread.talk.state !== "open" || work.asks.length === 0 || work.ended || work.run !== thread.talk.run || thread.workProblem !== null ? null : (
         <ul class="rpe-plain lre-stack" data-talk-asks-waiting>
           {work.asks.map((ask) => (
             <AskLine key={ask.question ?? `${ask.agent}:${ask.callId}:${ask.since}`} ask={ask} now={now} busy={ask.approval !== null && thread.busy.includes(`approval:${ask.approval}`)} onAnswer={(go) => { if (ask.approval !== null) props.onAnswer(ask.approval, go); }} />
