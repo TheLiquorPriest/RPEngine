@@ -13,7 +13,7 @@
 import type { Database } from "bun:sqlite";
 import type { AgentRef, FilesPort, Harness, JsonObject, JsonValue, Log, ReplyError, ReplySink, RunScope, TalkView, ToolResult, Usage } from "rp-harness/contract";
 import { changeUnits, type ChangeLimits, type ChangeUnit } from "../store/change-units";
-import { isRecord } from "../shared/json";
+import type { TalkAsk } from "../shared/api";
 import { harnessSettings } from "../app/setting-list";
 import { shape } from "../app";
 import { portTexts, readConfig, type ConfigRead } from "../app/config-read";
@@ -96,15 +96,12 @@ function changesOf(result: ToolResult): { ids: number[]; receipted: boolean } {
   return { ids: Array.isArray(named) ? named.filter((id): id is number => typeof id === "number" && Number.isInteger(id)) : [], receipted: kit !== null };
 }
 
-/** Invocation is supplied by the durable writer when available. A legacy page can
- * disambiguate two invocations by the exact change linked in its stored receipt. */
+/** A provider call id never identifies a durable invocation on its own. */
 export interface DisplayedCall {
   id: string;
   call: string;
   tool: string;
   invocation?: string;
-  anchor?: number;
-  unique?: boolean;
 }
 
 const linkBytes = `octet_length(user) + octet_length(talk) + octet_length(tool) + octet_length(call)
@@ -129,13 +126,6 @@ export class Talks {
   readonly #d: TalksDeps;
   /** Per thread, only until the last message is stored, not until its answer comes. */
   readonly #sending = new Map<string, Promise<unknown>>();
-
-  // .21 has no latest-run index. Only use exact starts observed during this process.
-  readonly #latest = new Map<string, string>();
-
-  lastRun(scope: RunScope): string | undefined {
-    return this.#latest.get(JSON.stringify([scope.user, scope.chat, scope.session]));
-  }
 
   constructor(deps: TalksDeps) {
     this.#d = deps;
@@ -180,45 +170,15 @@ export class Talks {
     if (talk === undefined || talks === undefined) throw new Error("RPH gives no talks: the Assistant needs RPH's build 3.");
     const config = await this.#config(scope);
     const agent = await this.agent(scope, config);
-    const threads = Number(config.value(threadPage));
     const receipt = Promise.withResolvers<void>();
     let stored = false;
-    const key = JSON.stringify([scope.user, scope.chat, scope.session]);
-    this.#latest.delete(key);
-    const remember = (run: string) => {
-      this.#latest.set(key, run);
-      while (this.#latest.size > threads) this.#latest.delete(this.#latest.keys().next().value!);
-    };
-    const follow = this.#d.live.follow(scope.chat ?? LIVE_JOBS, {
-      own: true,
-      take: ({ events }) => {
-        for (const { kind, data } of events) {
-          if (kind !== "trace" || !isRecord(data) || !isRecord(data.scope) || !isRecord(data.event)) continue;
-          if (data.scope.user === scope.user && data.scope.chat === scope.chat && data.scope.session === scope.session &&
-              data.scope.turn === undefined && data.event.kind === "run_started" && data.event.run === "talk" && typeof data.run === "string") {
-            remember(data.run);
-            follow.stop();
-            break;
-          }
-        }
-        return true;
+    const going = talk(scope, agent, message, this.#sink(scope), undefined, {
+      stored() {
+        stored = true;
+        receipt.resolve();
       },
     });
-    // The temporary .21 subscription must also end if admission throws before
-    // returning a promise (for example when the harness has already closed).
-    let going: ReturnType<typeof talk>;
-    try {
-      going = talk(scope, agent, message, this.#sink(scope), undefined, {
-        stored() {
-          stored = true;
-          receipt.resolve();
-        },
-      });
-    } catch (error) {
-      follow.stop();
-      throw error;
-    }
-    void going.finally(() => follow.stop()).then(
+    void going.then(
       () => {
         if (!stored) receipt.reject(new Error(`RPH ended the talk without storing the message for ${scope.session}.`));
       },
@@ -230,10 +190,6 @@ export class Talks {
     await receipt.promise;
     const view = await talks.get(scope);
     if (view === undefined) throw new Error(`RPH kept no thread ${scope.session} for the message it was given.`);
-    if (view.run) {
-      remember(view.run);
-      follow.stop();
-    }
     return talkShown(view);
   }
 
@@ -245,6 +201,22 @@ export class Talks {
   async #config(scope: RunScope) {
     const at = scope.chat === undefined ? { user: scope.user } : scope;
     return readConfig(await portTexts(this.#d.files, at), this.#d.log, [ASSISTANT_AGENT, ...talkSettings, ...Object.values(CHANGE_SETTINGS)]);
+  }
+
+  async threadLimit(scope: RunScope) {
+    return Number((await this.#config(scope)).value(threadPage));
+  }
+
+  /** One exact waiting question. Do not decode unrelated approvals or their arguments. */
+  waiting(scope: RunScope, ask: TalkAsk, bytes: number): boolean {
+    if (!ask.question) return false;
+    const row = this.#d.db.query<{ agent: string | null }, (string | number)[]>(`SELECT
+      CASE WHEN octet_length(agent) <= ? THEN agent END AS agent FROM approval
+      WHERE user = ? AND id = ? AND chat = ? AND turn IS NULL AND job IS NULL
+        AND state = 'waiting' AND call = ? AND tool = ? AND lane = ?`)
+      .get(bytes, scope.user, ask.question, scope.chat ?? "", ask.callId, ask.tool, ask.lane);
+    if (!row?.agent) return false;
+    try { return JSON.parse(row.agent)?.id === ask.agent; } catch { return false; }
   }
 
   async limits(scope: RunScope) {
@@ -493,33 +465,10 @@ export class Talks {
         continue;
       }
       room -= bytes;
-      const anchor = entry.anchor === undefined ? null : this.#link(scope, entry.anchor, room);
-      room -= anchor?.bytes ?? 0;
-      let invocation = entry.invocation;
-      if (!invocation && anchor?.call === entry.call && anchor.tool === entry.tool && anchor.invocation) invocation = anchor.invocation;
-      if (!invocation && entry.anchor !== undefined) {
+      const invocation = entry.invocation;
+      if (!invocation) {
         page.changeState = "uncertain";
         continue;
-      }
-      if (!invocation) {
-        // DISTINCT LIMIT 2 still walks every link in a large one-invocation call.
-        const first = db.query<{ invocation: string | null; bytes: number }, [string, string, string, number]>(
-          `SELECT CASE WHEN octet_length(invocation) <= ?4 THEN invocation END AS invocation, coalesce(octet_length(invocation), 0) AS bytes
-           FROM talk_change WHERE user = ?1 AND talk = ?2 AND call = ?3 ORDER BY talk_change.invocation ASC LIMIT 1`,
-        ).get(scope.user, scope.session, entry.call, room);
-        if (!first) continue;
-        if (first.bytes > room) {
-          page.changeState = first.bytes > limits.bytes ? "oversize" : "pending";
-          continue;
-        }
-        room -= first.bytes;
-        if (!entry.unique || !first.invocation ||
-            !db.query(`SELECT 1 FROM (SELECT invocation FROM talk_change WHERE user = ? AND talk = ? AND call = ?
-              ORDER BY invocation DESC LIMIT 1) WHERE invocation = ?`).get(scope.user, scope.session, entry.call, first.invocation)) {
-          page.changeState = "uncertain";
-          continue;
-        }
-        invocation = first.invocation;
       }
       const cursor = after === undefined ? null : this.#link(scope, after, room);
       room -= cursor?.bytes ?? 0;
