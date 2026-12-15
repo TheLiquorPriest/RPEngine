@@ -20,7 +20,7 @@
 // logged; and tested with one small call, whose answer never carries the key: RPH's model layer
 // takes every secret out of a provider's words, and nothing here does it again.
 
-import type { ConnectionInput, ConnectionList, ConnectionTest, ConnectionView, DrawFailure, Drawn, JobsApi, Log, ModelChoice, ModelLimits, ModelsApi, ModelsPort, SignInProvider, SignInStart, SignInState, TagCheck, UserScope } from "rp-harness/contract";
+import type { ConnectionInput, ConnectionList, ConnectionTest, ConnectionView, DrawFailure, Drawn, JobsApi, Log, ModelChoice, ModelLimits, ModelPreviewAsk, ModelsApi, ModelsPort, SignInProvider, SignInStart, SignInState, TagCheck, UserScope } from "rp-harness/contract";
 import { drawFailureWords } from "../shared/picture-failures";
 import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
@@ -298,8 +298,14 @@ const tagCheckStarted = shape.named(
 );
 
 const modelListPurpose = shape.oneOf("chat", "picture", "classifier", "embedding");
-const modelChoice = shape.named("ModelChoice", "One model offered by a connection's provider, by id, display name, and optional supported thinking efforts.", shape.object({ id: T, name: T, efforts: opt(shape.list(effort)) }));
-type ModelChoiceMirrored = Holds<Exactly<Pick<Infer<typeof modelChoice>, "id" | "name">, Pick<ModelChoice, "id" | "name">>>;
+const modelChoice = shape.named("ModelChoice", "One model offered by a connection's provider, with supported efforts and longest reply when known.", shape.object({
+  id: T,
+  name: T,
+  efforts: opt(shape.list(effort)),
+  maxReply: opt(N, "Effective longest reply in output tokens."),
+  maxReplySource: opt(shape.oneOf("override", "provider", "catalog")),
+}));
+type ModelChoiceMirrored = Holds<Exactly<Omit<Infer<typeof modelChoice>, "efforts">, Omit<ModelChoice, "efforts">>>;
 
 const connectionModelsReply = shape.named(
   "ConnectionModelsReply",
@@ -323,41 +329,15 @@ const connectionModelsAsk = shape.named(
 
 type ModelListPurpose = Infer<typeof modelListPurpose>;
 type ModelChoiceShown = Infer<typeof modelChoice>;
-interface ModelPreviewAsk {
-  provider: string;
-  connection?: string | null;
-  auth?: Infer<typeof auth>;
-  baseUrl?: string | null;
-  api?: string | null;
-  key?: string | null;
-}
-type ExtendedModelsFn = (
-  user: string,
-  connection: string | null | ModelPreviewAsk,
-  of?: ModelListPurpose,
-) => Promise<readonly { id: string; name: string; efforts?: readonly Infer<typeof effort>[] }[]>;
 
-/** Calls `ModelsApi.models` through the widened signature (supporting preview drafts, `embedding`, and optional `efforts`), normalizing returned items. */
+/** Keep only the public picker fields and give the route its own efforts array. */
 async function listModels(api: ConnectionsApi, user: string, connection: string | null | ModelPreviewAsk, of?: ModelListPurpose): Promise<ModelChoiceShown[]> {
-  const fn = api.models as unknown as ExtendedModelsFn;
-  let listed: readonly { id: string; name: string; efforts?: readonly Infer<typeof effort>[] }[];
-  try {
-    listed = await fn(user, connection, of);
-  } catch (error) {
-    if (
-      typeof connection === "object" &&
-      connection !== null &&
-      typeof connection.connection === "string" &&
-      connection.connection !== "" &&
-      error instanceof Error &&
-      error.message === "That connection is no longer there: reload the page."
-    ) {
-      listed = await fn(user, connection.connection, of);
-    } else {
-      throw error;
-    }
-  }
-  return listed.map((m) => ({ id: m.id, name: m.name, ...(m.efforts === undefined ? {} : { efforts: [...m.efforts] }) }));
+  const listed = await api.models(user, connection, of);
+  return listed.map(({ id, name, efforts, maxReply, maxReplySource }) => ({
+    id, name,
+    ...(efforts === undefined ? {} : { efforts: [...efforts] }),
+    ...(maxReply === undefined ? {} : { maxReply, maxReplySource }),
+  }));
 }
 
 /** Resolves a route's `:id` parameter (`"default"`, a connection id, or a connection name) to the reference `ModelsApi.models` expects. */

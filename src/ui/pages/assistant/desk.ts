@@ -11,7 +11,7 @@ import { advanceWork, emptyWork } from "../../../shared/talk-work";
 import { type RpeClient, RpeError } from "../../client";
 import type { Timers } from "../../roads";
 import { errorWords } from "../../words";
-import { applyPiece, atWork, movesEntries, NO_TAIL, type Tail, talkPiece, talkRecord, turnsRun, withTalk } from "./model";
+import { applyPiece, atWork, CHANGE_ROWS, changeRows, movesEntries, NO_TAIL, projected, readableAnswer, type Tail, talkPiece, talkRecord, type Tool, turnsRun, withTalk } from "./model";
 
 /** One list of threads: of the chat (`chat`) or of no chat (`none`). */
 export type ListName = "chat" | "none";
@@ -39,8 +39,11 @@ export interface ThreadShown {
   work: TalkWork;
   clockOffset: number;
   workProblem: string | null;
-  /** What each Undo said, by the change it undid. */
-  undone: Readonly<Record<number, string>>;
+  drill?: { source: Tool; page: Tool; loading: boolean; problem?: string };
+  stale?: boolean;
+  /** Lock the change through reread. Show its reply only on the issuing page,
+   * without retaining discarded projections while that read is outstanding. */
+  undone: Readonly<Record<number, WeakMap<Tool, string>>>;
   /** Stop and Close, change numbers and namespaced approval ids can be pending together. */
   busy: readonly (number | string)[];
   /** What the newest press on the thread said (a message given at work, a stop, a close, a refusal). */
@@ -76,7 +79,8 @@ export interface Desk {
   say(message: string, sent: () => void): void;
   stop(): void;
   close(): void;
-  undo(change: number): void;
+  changes(page: Tool, back?: boolean): void;
+  undo(change: number, page: Tool): void;
   /** His word on an identified approval in the open thread. */
   answer(approval: string, go: boolean): void;
   /** The live socket's events, as a follow hears them (a test gives them by hand). */
@@ -118,9 +122,45 @@ export function openDesk(
   };
   /** A thread as it now stands, in its list and as the open one. */
   const standing = (talk: TalkShown): void => {
+    const open = shown.thread;
+    if (open && open.talk.id === talk.id && (open.talk.state !== talk.state || open.talk.run !== talk.run)) {
+      cancelChanges();
+      cancelEarlier();
+      revision++;
+      setThread(talk.id, (t) => ({ ...t, drill: undefined }));
+    }
     const list: ListName = talk.chat === null ? "none" : "chat";
     const lists = talk.chat === null || talk.chat === chat ? { ...shown.lists, [list]: { ...shown.lists[list], items: withTalk(shown.lists[list].items, talk) } } : shown.lists;
     publish({ ...shown, lists, thread: shown.thread?.talk.id === talk.id ? { ...shown.thread, talk } : shown.thread });
+  };
+
+  const beforeOf = new WeakMap<TalkEntryShown, string>();
+  let continuation: AbortController | undefined;
+  const cancelChanges = () => {
+    continuation?.abort();
+    continuation = undefined;
+  };
+  const sourceOf = (thread: ThreadShown, page: Tool) => {
+    const source = thread.drill?.page === page ? thread.drill.source : page;
+    if (!alive || hidden || thread.stale || thread.talk.state !== "open" || thread.problem ||
+        !thread.entries.includes(source) || (thread.drill?.source === source && thread.drill.page !== page)) return;
+    return source;
+  };
+  const pendingTool = (e: Tool): Tool => ({ ...e, changeState: "pending", changes: [], undone: [], worded: [], changeNext: undefined });
+  // Keep a bounded total across earlier windows. A displaced call remains
+  // readable and can still be selected by its original entry and window.
+  const entriesOf = (entries: TalkEntryShown[], before?: string, retained: readonly TalkEntryShown[] = []) => {
+    let room = CHANGE_ROWS;
+    for (const e of retained) if (e.kind === "tool") room -= e.changes.length;
+    return entries.map((e) => {
+      if (e.kind !== "tool") return e;
+      const page = projected({ ...e, answer: readableAnswer(e.answer) });
+      const tool = page.changes.length > room ? pendingTool(page) : page;
+      room -= tool.changes.length;
+      const cursor = beforeOf.get(e) ?? before;
+      if (cursor) beforeOf.set(tool, cursor);
+      return tool;
+    });
   };
 
   // ---- the lists
@@ -171,6 +211,7 @@ export function openDesk(
     earlier = null;
   };
   let reading = 0;
+  let revision = 0;
   let readingNow = false;
   let readAgain = false;
   // Pieces carry the thread id, not the run. Its parent starts are the live boundaries; an old
@@ -184,11 +225,13 @@ export function openDesk(
     gap = { before: gap?.before ?? t.work, prefix: gap?.prefix ?? null, split: true, candidate: candidate ?? gap?.candidate ?? null, sawStart: false };
     if (candidate === null) {
       loss++;
-      setThread(t.talk.id, (current) => ({ ...current, tail: { ...current.tail, incomplete: true } }));
+      cancelChanges();
+      setThread(t.talk.id, (current) => ({ ...current, stale: true, drill: undefined, undone: {}, tail: { ...current.tail, incomplete: true } }));
     }
   };
   const advanceRun = (t: ThreadShown, run: string): ThreadShown => {
     cancelEarlier();
+    cancelChanges();
     if (t.talk.run !== null) pastRuns.add(t.talk.run);
     if (t.work.run !== null && t.work.run !== run) pastRuns.add(t.work.run);
     const candidate = gap?.candidate?.run === run ? gap.candidate : null;
@@ -196,7 +239,7 @@ export function openDesk(
     const tail = { ...(received ? t.tail : NO_TAIL), incomplete: !(candidate && gap?.sawStart) };
     gap = null;
     savedAfter = null;
-    return { ...t, talk: { ...t.talk, run }, work: candidate ?? t.work, tail };
+    return { ...t, drill: undefined, stale: true, undone: {}, talk: { ...t.talk, run }, work: candidate ?? t.work, tail };
   };
   // Only a read begun after the parent handed off to its tools or finished can replace its live words.
   // An older read can contain a different answer with exactly the same words.
@@ -214,6 +257,7 @@ export function openDesk(
     readAgain = false;
     const id = thread.talk.id;
     const mine = ++reading;
+    const issued = revision;
     const atLoss = loss;
     client.call("GET /api/v1/talks/:talk", { talk: id }, { signal: reads.signal }).then(
       (read) => {
@@ -222,15 +266,33 @@ export function openDesk(
         const current = shown.thread?.talk.run;
         // A new run started while this request was out. Neither an idle reply nor the previous
         // active run can settle it. Read again, even if the old request was the initial open.
-        if (atLoss !== loss || (current !== thread.talk.run && current !== read.talk.run)) {
-          if (!entriesDue) readThread();
+        if (issued !== revision || atLoss !== loss || (current !== thread.talk.run && current !== read.talk.run)) {
+          if (!entriesDue && (issued === revision || shown.thread?.talk.state !== "closed")) readThread();
+          return;
+        }
+        if (read.talk.id !== id || (thread.talk.agent && (thread.talk.chat !== read.talk.chat || thread.talk.opened !== read.talk.opened))) {
+          cancelChanges();
+          setThread(id, (t) => ({ ...t, stale: true, loading: false, drill: undefined, problem: "Thread changed. Reopen it." }));
           return;
         }
         setThread(id, (t) => {
           // A reset reads committed entries, not the streaming answer. Keep its known words until it commits.
           const first = t.entries.findIndex((entry) => entry.id === read.entries[0]?.id);
           const retain = read.before !== null && first > 0;
-          const entries = retain ? [...t.entries.slice(0, first), ...read.entries] : read.entries;
+          cancelChanges();
+          const latest = entriesOf(read.entries);
+          const prefix = retain ? t.entries.slice(0, first) : [];
+          // A formerly latest entry may now need an earlier window. After a
+          // gap, retain readable history but require a new projection for it.
+          const history = prefix.map((e): TalkEntryShown => {
+            if (e.kind !== "tool") return e;
+            const before = beforeOf.get(e) ?? read.before!;
+            const kept: Tool = t.stale || t.talk.run !== read.talk.run || e.changes.some((id) => t.undone[id])
+              ? pendingTool(e) : e;
+            beforeOf.set(kept, before);
+            return kept;
+          });
+          const entries = entriesOf(history, read.before ?? undefined, latest).concat(latest);
           if (read.talk.run !== null && read.talk.run !== t.talk.run) {
             t = advanceRun(t, read.talk.run);
           }
@@ -247,7 +309,7 @@ export function openDesk(
             gap.prefix = tail.content;
             tail = { ...NO_TAIL, incomplete: true };
           }
-          return { ...t, talk: read.talk, entries, before: retain ? t.before : read.before, loading: false, problem: null, tail };
+          return { ...t, stale: false, drill: undefined, undone: {}, talk: read.talk, entries, before: retain ? t.before : read.before, loading: false, problem: null, tail };
         });
         standing(read.talk);
         if (pending.length > 0) {
@@ -260,8 +322,8 @@ export function openDesk(
       (error: unknown) => {
         if (mine !== reading) return;
         readingNow = false;
-        if (atLoss !== loss) {
-          if (!entriesDue) readThread();
+        if (issued !== revision || atLoss !== loss) {
+          if (!entriesDue && (issued === revision || shown.thread?.talk.state !== "closed")) readThread();
           return;
         }
         failed(error);
@@ -293,6 +355,11 @@ export function openDesk(
         during = null;
         if (atLoss !== loss) {
           if (!workDue) readWork();
+          return;
+        }
+        if (snapshot.unavailable) {
+          setThread(id, (t) => t.talk.run !== run ? t : { ...t, workProblem: "Activity unavailable." });
+          if (workAgain) readWork();
           return;
         }
         const clockOffset = snapshot.now === undefined ? 0 : snapshot.now - Date.now();
@@ -469,6 +536,10 @@ export function openDesk(
       if (!channel || channel === chat) listsDue.add("chat");
       if (!channel || channel === LIVE_JOBS) listsDue.add("none");
     }
+    if (entries && continuation && scope) {
+      cancelChanges();
+      setThread(scope.id, (t) => ({ ...t, drill: undefined }));
+    }
     entriesDue ||= entries;
     workDue ||= refresh;
     if (!cadence) flush();
@@ -477,6 +548,7 @@ export function openDesk(
 
   const cancelReads = () => {
     pending = [];
+    cancelChanges();
     cancelEarlier();
     reads.abort();
     reads = new AbortController();
@@ -588,10 +660,10 @@ export function openDesk(
   };
 
   // Each completion removes just its own key, even after other controls have settled.
-  const begin = (id: string, key: string | number) => {
-    setThread(id, (t) => ({ ...t, busy: [...t.busy, key], said: typeof key === "number" ? t.said : null }));
+  const begin = (id: string, key: string | number, keys: (string | number)[] = [key]) => {
+    setThread(id, (t) => ({ ...t, busy: [...t.busy, ...keys], said: typeof key === "number" ? t.said : null }));
     return (update: (thread: ThreadShown) => Partial<ThreadShown>) =>
-      setThread(id, (t) => ({ ...t, ...update(t), busy: t.busy.filter((action) => action !== key) }));
+      setThread(id, (t) => ({ ...t, ...update(t), busy: t.busy.filter((action) => !keys.includes(action)) }));
   };
 
   return {
@@ -634,7 +706,7 @@ export function openDesk(
           if (!current() || read.talk.id !== id || read.talk.run !== run || read.talk.chat !== thread.talk.chat) return;
           setThread(id, (t) => {
             const known = new Set(t.entries.map((entry) => entry.id));
-            return { ...t, entries: [...read.entries.filter((e) => !known.has(e.id)), ...t.entries], before: read.before };
+            return { ...t, entries: [...entriesOf(read.entries.filter((e) => !known.has(e.id)), before, t.entries), ...t.entries], before: read.before };
           });
         },
         (error: unknown) => {
@@ -711,24 +783,87 @@ export function openDesk(
         (error: unknown) => done(() => ({ said: errorWords(error) })),
       );
     },
-    undo(change) {
+    changes(page, back) {
       const thread = shown.thread;
-      if (!alive || thread === null || thread.busy.includes(change)) return;
+      if (!thread) return;
+      const source = sourceOf(thread, page);
+      if (!source) return;
+      const { id, run, chat, opened } = thread.talk;
+      if (back && thread.drill?.page === page) {
+        cancelChanges();
+        setThread(id, (t) => ({ ...t, drill: undefined }));
+        return;
+      }
+      const after = page.changeNext;
+      if (back || continuation || (after === undefined && page.changeState !== "pending")) return;
+      const before = beforeOf.get(source);
+      const mine = new AbortController();
+      continuation = mine;
+      const drill = { source, page, loading: true };
+      setThread(id, (t) => ({ ...t, drill }));
+      const settle = (next: Tool, problem?: string) => {
+        if (mine !== continuation) return;
+        continuation = undefined;
+        setThread(id, (t) => {
+          if (t.drill !== drill || t.talk.run !== run || t.talk.chat !== chat || !sourceOf(t, page)) return { ...t, drill: undefined };
+          return { ...t, drill: { source, page: next, loading: false, problem } };
+        });
+      };
+      client.call("GET /api/v1/talks/:talk", { talk: id }, { signal: mine.signal, query: {
+        changeEntry: source.id, ...(before ? { before } : {}), ...(after === undefined ? {} : { changeAfter: after }),
+      } }).then((read) => {
+        if (mine.signal.aborted) return;
+        const matches = read.entries.filter((e) => e.id === source.id);
+        const next = matches[0];
+        if (read.talk.id !== id || read.talk.run !== run || read.talk.chat !== chat || read.talk.opened !== opened ||
+            read.talk.state !== "open" || matches.length !== 1 || next?.kind !== "tool" || next.at !== source.at ||
+            next.call !== source.call || next.tool !== source.tool || next.agent.id !== source.agent.id ||
+            !Array.isArray(next.changes) || (after !== undefined && (next.changeNext === after || next.changes.includes(after)))) {
+          settle(page, "Changes unavailable. Refresh the thread.");
+          return;
+        }
+        // Never retain another copy of the answer or replace adjacent calls.
+        const { changes, worded, undone, changeState, changeNext } = next;
+        if (changeState === "pending") return settle(page, "Changes pending. Try again.");
+        settle(projected({ ...source, changes, worded, undone, changeState, changeNext }));
+      }, (error: unknown) => settle(page, errorWords(error)));
+    },
+    undo(change, page) {
+      const thread = shown.thread;
+      if (!thread || !sourceOf(thread, page) || page.changeState || thread.undone[change] ||
+          (thread.drill?.page === page && (thread.drill.loading || thread.drill.problem))) return;
+      const row = changeRows(page).find((r) => r.change === change);
+      if (!row || row.undone || row.ids.length !== row.size || row.ids.some((n) => thread.busy.includes(n))) return;
       const id = thread.talk.id;
-      const done = begin(id, change);
+      const done = begin(id, change, row.ids);
+      const report = (words: string) => {
+        // A read already in flight predates this outcome. Fence it and keep
+        // the target locked until a fresh projection replaces the row.
+        revision++;
+        cancelChanges();
+        done((t) => {
+          const same = sourceOf(t, page) && t.talk.run === thread.talk.run;
+          const outcome = new WeakMap<Tool, string>();
+          if (same) outcome.set(page, words);
+          const undone = { ...t.undone, [change]: outcome };
+          return { undone, drill: t.drill?.loading ? undefined : t.drill };
+        });
+        readThread();
+      };
       finish(client.call("POST /api/v1/talks/:talk/changes/:change/undo", { talk: id, change: String(change) }, { signal: writes.signal, singleAttempt: true }),
         (reply) => {
-          const words = `${reply.recorded.length === 0 ? "Nothing was recorded to undo it." : `Undone: ${reply.recorded.length === 1 ? "1 change was" : `${reply.recorded.length} changes were`} recorded to reverse it.`}${reply.leftWords.length === 0 ? "" : ` ${reply.leftWords.join(" ")}`}`;
-          done((t) => ({ undone: { ...t.undone, [change]: words } }));
-          // The rest of its edit went with it: the read says which changes are taken back now.
-          readThread();
+          const complete = Array.isArray(reply?.recorded) && reply.recorded.length === row.size &&
+            reply.recorded.every((v) => typeof v === "string" && v.length > 0) && new Set(reply.recorded).size === row.size &&
+            Array.isArray(reply.left) && !reply.left.length && Array.isArray(reply.leftWords) && !reply.leftWords.length;
+          report(complete ? `Undone: ${row.size === 1 ? "1 change was" : `${row.size} changes were`} recorded to reverse it.`
+            : `Undo not confirmed. ${Array.isArray(reply?.leftWords) ? reply.leftWords.join(" ") : ""}`);
         },
-        (error: unknown) => done((t) => ({ undone: { ...t.undone, [change]: `Not undone: ${errorWords(error)}` } })),
+        (error: unknown) => report(`Undo not confirmed. ${errorWords(error)}`),
       );
     },
     answer(approval, go) {
       const thread = shown.thread;
-      if (!alive || thread === null || thread.busy.includes(`approval:${approval}`) || thread.talk.chat === null || thread.work.ended || thread.workProblem !== null || thread.work.run !== thread.talk.run ||
+      if (!alive || hidden || thread === null || thread.talk.state !== "open" || thread.busy.includes(`approval:${approval}`) || thread.talk.chat === null || thread.work.ended || thread.workProblem !== null || thread.work.run !== thread.talk.run ||
         !thread.work.asks.some((a) => a.question === approval && a.approval === approval && a.answer === null)) return;
       const id = thread.talk.id;
       const done = begin(id, `approval:${approval}`);

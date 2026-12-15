@@ -4,12 +4,19 @@
 // today's sheets open them, over the page where the shell has none of its own.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { render } from "preact";
+import { AppContext, type PaletteEdit } from "../../../../src/frontend/app";
+import { PaletteSheet } from "../../../../src/frontend/palette";
+import type { Req } from "../../../../src/frontend/requests";
+import { webHost } from "../../../../src/ui/kept/host";
+import { createStore } from "../../../../src/ui/store";
 import { act } from "preact/test-utils";
 import type { StateView } from "../../../../src/shared/state-view";
 import { replyOf } from "../../../../src/ui/client";
-import { attachedWords } from "../../../../src/ui/kept/app";
+import { attachedWords, keptApp } from "../../../../src/ui/kept/app";
+import { calls as playCalls } from "../../../../src/ui/kept/calls/play";
 import { handTimers } from "../bed";
-import { openPage, type Page, PageElement } from "../dom";
+import { openPage, type Page, PageElement, PageEvent } from "../dom";
 import { button, leave, openPlay, said, until, words } from "./mount";
 import { type ServedRpe, servedRpe, USER } from "./served";
 
@@ -125,6 +132,98 @@ describe("the Play page on RPE's own routes", () => {
     expect(after).not.toBe(before);
     await until("the time after the turn", () => hud(root).includes(after));
     await leave(root);
+  });
+
+  test("Timelapse previews the step, takes a touch choice and edits the same press with the keyboard", async () => {
+    const rpe = await playing(PLAYED);
+    const host = webHost({ revokeMs: () => 1000 });
+    const root = page.document.createElement("div");
+    page.document.body.append(root);
+    const requests: Req<"lre.action">[] = [];
+    const edits: Req<"lre.chip">[] = [];
+    const kept = keptApp({
+      client: rpe.client, chat: createStore<string | null>(PLAYED), mode: "play", host, timers: handTimers(),
+      settings: () => ({ toastsShown: 3, errorToastMs: 6000, toastMs: 3500 }),
+      calls: [{
+        name: "timelapse",
+        takes: (request) => request.type === "lre.action" || request.type === "lre.chip",
+        async serve(request, ctx) {
+          if (request.type === "lre.chip") {
+            edits.push(request);
+            return { applied: true, pending: false };
+          }
+          if (request.type === "lre.action") {
+            requests.push(request);
+            if (request.now) return { messageId: "m2" };
+          }
+          return playCalls.serve(request, ctx);
+        },
+      }],
+    });
+    const draw = (key: string, edit?: PaletteEdit) => act(() => {
+      render(<AppContext.Provider value={kept.app}><PaletteSheet key={key} tab="timelapse" desk={!!edit} edit={edit} onClose={() => {}} /></AppContext.Provider>, root as unknown as HTMLElement);
+    });
+    const go = () => root.querySelector("[data-lre-go]") as PageElement;
+    try {
+      await until("the palette", () => !!kept.app.sync.get().view?.palette?.timelapse);
+      const skip = kept.app.sync.get().view!.palette!.timelapse!;
+      await draw("new");
+      expect(go().disabled).toBe(true);
+      await act(() => button(root, "1 h").click());
+      expect(words(go())).toContain("1 h · Books");
+      const world = button(root, "World");
+      await act(() => {
+        world.dispatchEvent(new PageEvent("touchend"));
+        world.click();
+      });
+      expect(words(go())).toContain("1 h · World");
+      const custom = root.querySelector(".lre-chat-custom input") as PageElement;
+      await act(() => { custom.value = "0"; custom.dispatchEvent(new PageEvent("input")); });
+      expect(go().disabled).toBe(true);
+      await act(() => button(root, "1 h").click());
+      await act(() => button(root, "Send now").click());
+      await until("Send now", () => requests.length === 1 && !go().disabled);
+      await act(() => go().click());
+      await until("the staged skip", () => requests.length === 2 && !go().disabled);
+      expect(requests[0]?.params).toEqual({ target: { type: "duration", minutes: 60 }, overrides: {}, step: "world", followRoutine: skip.followRoutine, label: "Timelapse 1 h" });
+
+      expect(requests[0]).toEqual({ ...requests[1], now: true });
+      expect((await stateOf(rpe, PLAYED)).staged?.values).toEqual(requests[1]!.params);
+
+      const overrides = { arrival: skip.interrupts.arrival === "stop" ? "note" : "stop" };
+      const edit: PaletteEdit = {
+        chatId: PLAYED, action: skip.action,
+        chip: { kind: "intent_gate", id: "gate", label: "Gate", messageId: "m1", expires: "next_send", actions: [], as: "send" },
+        params: { ...requests[0]!.params, overrides, followRoutine: !skip.followRoutine },
+      };
+      await draw("edit", edit);
+      expect(button(root, "World").getAttribute("aria-pressed")).toBe("true");
+      expect(words(go())).toContain("Play Timelapse 1 h · World");
+      expect(root.querySelector(".rpe-kept-switch")?.checked).toBe(!skip.followRoutine);
+      await act(() => go().click());
+      await until("the edited skip", () => !go().disabled);
+      expect(edits[0]).toEqual({ type: "lre.chip", chatId: PLAYED, chip: "gate", choice: "edit", payload: { params: edit.params } });
+      const current = button(root, "World");
+      current.focus();
+      await act(() => { current.dispatchEvent(new PageEvent("keydown", { key: "ArrowLeft" })); });
+      expect(page.document.activeElement).toBe(button(root, "Books"));
+      expect(words(go())).toContain("1 h · Books");
+      await act(() => go().click());
+      await until("the books edit", () => edits.length === 2);
+      expect(edits[1]?.payload).toEqual({ params: { target: edit.params.target, overrides, followRoutine: !skip.followRoutine, label: "Timelapse 1 h" } });
+      await draw("books", { ...edit, params: { ...edit.params, step: "books" } });
+      await act(() => go().click());
+      await until("explicit books", () => edits.length === 3);
+      expect(edits[2]?.payload).toEqual({ params: { ...edit.params, step: "books" } });
+      await draw("invalid", { ...edit, params: { ...edit.params, step: "unknown" } });
+      expect(go().disabled).toBe(true);
+      await act(() => button(root, "World").click());
+      expect(go().disabled).toBe(false);
+    } finally {
+      await leave(root);
+      kept.stop();
+      host.dispose();
+    }
   });
 
   test("Act, the HUD's Actions and Timelapse open the actions sheet, Timelapse on its tab; the HUD's Map opens the map, and the map's Full screen on Places opens it filling the window; the page says nothing of them", async () => {
