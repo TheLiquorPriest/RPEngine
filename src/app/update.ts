@@ -391,7 +391,7 @@ export class Builds {
         if (work instanceof Promise) void work.catch(() => {});
         if (work !== "idle") return false;
       }
-      valid = !this.#pending.some(count => count() !== 0) && current();
+      valid = !this.#liveBusy() && current();
       return valid;
     } catch {
       return false;
@@ -432,6 +432,16 @@ export class Builds {
     }
   }
 
+  // A missing owner can invalidate a live count after the last asynchronous
+  // listing. Refuse the decision instead of waiting for a different owner.
+  #liveBusy(): boolean {
+    return this.#pending.some(count => {
+      const n = count();
+      if (!Number.isSafeInteger(n) || n < 0) throw new Error("RPE could not verify that all work settled.");
+      return n !== 0;
+    });
+  }
+
   /** Count jobs under the gate, then sample the live aggregate last. No await
    * separates the final epoch/pending check from committing a local restart. */
   async #sample(local: boolean, barrier: Barrier | null, commit?: () => void): Promise<Work> {
@@ -439,7 +449,7 @@ export class Builds {
     const counts = await Promise.all(this.#running.map(count => count()));
     if (this.stopping.aborted || (barrier && (this.#barrier !== barrier || !this.barred))) return "unknown";
     if (counts.some(n => !Number.isSafeInteger(n) || n < 0)) return "unknown";
-    if (counts.some(n => n !== 0) || this.#epoch !== epoch || this.#pending.some(count => count() !== 0)) return "busy";
+    if (counts.some(n => n !== 0) || this.#epoch !== epoch || this.#liveBusy()) return "busy";
     // Even an observation without a hold needs a barred host inventory.
     // Close only across the synchronous read, never across its caller's wait.
     const deciding = this.#deciding;
@@ -452,7 +462,7 @@ export class Builds {
     }
     const activity = read instanceof Promise ? await read : read;
     if (this.stopping.aborted || (barrier && (this.#barrier !== barrier || !this.barred))) return "unknown";
-    if (this.#epoch !== epoch || this.#pending.some(count => count() !== 0)) return "busy";
+    if (this.#epoch !== epoch || this.#liveBusy()) return "busy";
     if (activity === "busy") return "busy";
     // A process with no turn area has no harness to consult for a local restart.
     if (activity !== "idle" && (!local || this.#recovery)) return "unknown";
@@ -462,7 +472,7 @@ export class Builds {
   }
 
   async #decide(commit: () => void): Promise<boolean> {
-    if (this.#pending.some(count => count() !== 0)) {
+    if (this.#liveBusy()) {
       // The POST that started this wait is itself one of the server presses.
       await new Promise<void>(resolve => setImmediate(resolve));
       return false;

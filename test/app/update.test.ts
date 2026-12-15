@@ -6,7 +6,7 @@
 // is invented, in a folder of the test's own; the service is a stand-in, and nothing is started or
 // stopped on this machine.
 
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,7 +18,7 @@ import { type AppFile, Builds, type BuildsStatus, startCheck, UPDATE_SETTINGS, u
 import { treeSums } from "../migrate/fixture";
 import { control, newId } from "../../src/app/recovery/runtime";
 import { acquire, operationRoot, expectReturn, finishReturn } from "../../src/app/recovery/operation";
-import { createHarness } from "rp-harness";
+import { createHarness, type ActivitySnapshot } from "rp-harness";
 import { createFolderHost, type FolderController } from "rp-harness/hosts/folder";
 import { bindHostActivity, recoveryActivity } from "../../src/turn/area";
 import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
@@ -375,8 +375,12 @@ test("the mounted aggregate keeps ordered host settlement under a hold and stays
 test.each(["owner", "generation", "grant", "withdrawal", "closure"])("recovery holds require the installed owner and a current Harness inventory up to exit (%s)", async cause => {
   let controller!: FolderController;
   let current = true;
+  const dir = await mkdtemp(join(bed.root, "owner-"));
+  const records = join(dir, "host", "chats", CHAT);
+  await mkdir(records, { recursive: true });
+  await writeFile(join(records, "chat.json"), JSON.stringify({ user: USER, character: "fixture" }));
   const env = await createFolderHost({
-    dir: await mkdtemp(join(bed.root, "owner-")), user: USER, durable: true,
+    dir, user: USER, durable: true,
     authority: {
       key: crypto.getRandomValues(new Uint8Array(32)),
       connect(value) { controller = value; },
@@ -399,6 +403,8 @@ test.each(["owner", "generation", "grant", "withdrawal", "closure"])("recovery h
   let pending = 0;
   builds.recoveryActivity(recoveryActivity(turns, () => owner, () => pending));
   try {
+    const root = { user: USER, chat: CHAT, session: "root" };
+    await harness.sessions.opensWith(root, root.session);
     const target = { space: "space", id: "item", rev: "one", kind: "request", digest: "digest" };
     const grant = await controller.enroll({
       user: USER, chat: undefined, session: "root", root: "root", space: target.space, principal: "reader",
@@ -424,14 +430,29 @@ test.each(["owner", "generation", "grant", "withdrawal", "closure"])("recovery h
       expect(await builds.recoveryWork()).toBe("busy");
       pending--;
       expect(await builds.recoveryWork(hold)).toBe("idle");
-      // A summary reader cannot produce a talk. Its in-flight authority
-      // check still appears in the real Harness aggregate until refusal.
-      const refused = harness.talk?.({ user: USER, session: "root" }, "fixture", "", {
-        progress() {}, content() {}, finish() {}, error() {},
+      // Observe the actual durable seat during its session read. The summary
+      // grant cannot authorize a talk, so that refusal never admits work.
+      const read = env.files.read.bind(env.files);
+      let observed: ActivitySnapshot | undefined;
+      let valid: boolean | undefined;
+      const files = spyOn(env.files, "read").mockImplementation((...args) => {
+        if ("session" in args[0] && args[0].session === root.session) {
+          observed = harness.activity?.(issued);
+          valid = builds.held(hold.id);
+        }
+        return read(...args);
       });
-      expect(harness.activity?.(issued)).toMatchObject({ state: "busy", uncheckpointed: 1 });
-      expect(builds.held(hold.id)).toBeFalse();
-      await expect(refused).rejects.toThrow("forbidden");
+      try {
+        await harness.sessions.get(root);
+        expect(observed).toMatchObject({ state: "busy", uncheckpointed: 1 });
+        expect(valid).toBeFalse();
+        expect(builds.held(hold.id)).toBeFalse();
+      } finally {
+        files.mockRestore();
+      }
+      await expect(harness.talk?.({ user: USER, session: "root" }, "fixture", "", {
+        progress() {}, content() {}, finish() {}, error() {},
+      })).rejects.toThrow("forbidden");
       builds.release(hold.id);
       expect(await builds.recoveryWork(hold)).toBe("idle");
       expect(builds.held(hold.id)).toBeTrue();

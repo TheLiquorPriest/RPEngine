@@ -90,7 +90,9 @@ export function recoveryActivity(turns: ActivityHost, owner: () => string, pendi
   const { env, harness } = turns;
   const user = owner();
   return () => {
-    if (pending()) return "busy";
+    const count = pending();
+    if (!Number.isSafeInteger(count) || count < 0) return "unknown";
+    if (count) return "busy";
     if (owner() !== user || turns.env !== env || turns.harness !== harness) {
       bindings.set(harness, null);
       return "unknown";
@@ -149,6 +151,21 @@ export function turnArea(takes: TurnTakes): TurnArea {
   let turns: Turns | null = null;
   /** The pass over the chats whose states this build cannot use yet, once mounted (`src/store/prepare.ts`). */
   let preparer: Preparer | null = null;
+  let disconnectActivity: (() => void) | undefined;
+
+  async function closeLane() {
+    disconnectActivity?.();
+    disconnectActivity = undefined;
+    try {
+      turns?.lane.stopping();
+      await preparer?.stop();
+      await turns?.lane.prepared();
+      await turns?.trace.close();
+    } finally {
+      await turns?.harness.close();
+    }
+  }
+
   /** The routes' own reads, made when the routes are. */
   let reads: TurnReads | null = null;
   /** The revisions of past turns, made when the lane is. */
@@ -431,72 +448,94 @@ export function turnArea(takes: TurnTakes): TurnArea {
       const authority = await takeAuthority(at, store);
       try {
         turns = buildTurns(at, { ...options, authority });
-        await turns.authority?.activate();
+        if (turns.authority) {
+          await turns.authority.activate();
+          disconnectActivity = bindHostActivity(turns, turns.authority.current);
+        }
+        at.routes.add("connections", connectionRoutes(turns.harness.models, turns.harness.jobs, owner, at.log));
+        at.routes.add("external", externalRoutes({ external: turns.harness.external, owner, scope: (user, chat) => ({ user, chat: chat ?? NO_CHAT, session: NO_SESSION }), log: at.log }));
+        const { harness, lane, runs } = turns;
+        at.stoppingWords = await turnErrorWords(turns.files, { user: owner(), chat: NO_CHAT }, "rpe_stopping");
+        at.builds.stopping.addEventListener("abort", () => lane.stopping(), { once: true });
+        // A talk may give its caller a storage receipt before the work and final save end. Follow the
+        // host's actual talk promise, even when it is no longer listed as a live run.
+        const talk = harness.talk;
+        if (talk !== undefined) {
+          harness.talk = async (...args) => {
+            if (at.builds.barred) throw new HarnessClosed("talk", at.stoppingWords ?? "");
+            at.builds.admitted();
+            const work = talk(...args);
+            talks.add(work);
+            try {
+              await work;
+            } finally {
+              talks.delete(work);
+            }
+          };
+        }
+        // Counts run before the final idle check. A changed configuration
+        // must never redirect even the initial listing to a different user.
+        const installed = turns.authority;
+        const original = owner();
+        const activityOwner = () => {
+          const user = owner();
+          if (!installed) return user;
+          if (user !== original) disconnectActivity?.();
+          else if (installed.current()?.user === user) return user;
+        };
+        at.builds.counts(async () => {
+          const user = activityOwner();
+          // Builds treats an invalid count as unknown.
+          if (user === undefined) return -1;
+          return (await harness.jobs.list({ user, states: ["running", "queued"] })).jobs.length;
+        });
+        const pending = () => {
+          const known = runs.going + Number(lane.generating) + lane.pending + told.size + talks.size + (finishing === undefined ? 0 : 1);
+          // A standing session can still be working after its original caller has settled.
+          if (known) return known;
+          const user = activityOwner();
+          return user === undefined ? -1 : harness.live.running(user).length;
+        };
+        at.builds.pending(pending);
+        at.builds.recoveryActivity(recoveryActivity(turns, owner, pending));
+        const shared = () => globalConfig(at.paths.files, at.log);
+        // The weights of the weighted figure, read as a page asks. The connections are listed only where one is given weights of its own, to find by its id the name its calls carry; where they cannot be listed, the weights set under a name still hold.
+        const weights = async (user: string) => {
+          const read = shared();
+          if (weighedConnections(read).length === 0) return usageWeights(read, []);
+          const listed = await harness.models.list(user).catch((error: unknown) => {
+            at.log.warn("The connections could not be listed to weigh each one's calls by its own weights; those set under a connection's id are passed over for this read.", { error: error instanceof Error ? error.message : String(error) });
+            return { connections: [] };
+          });
+          return usageWeights(read, listed.connections);
+        };
+        const turnDeps = { turns, chatName: async (chat: string) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
+        // What the models were used for, from the rows kept of each call: one turn's use, a span of his calls, and the reading in of what was played before the rows were kept.
+        const usageDeps = { calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope, run?: string) => made().trace.kept(scope, run), shared, weights, embeddings: (user: string) => harness.usage.day(user, "embeddings"), log: at.log };
+        reads = { turns: turnOps(turnDeps), usage: usageOps(usageDeps) };
+        at.routes.add("turn", turnRoutes(turnDeps));
+        at.routes.add("jobs", jobRoutes({ turns, shared }));
+        at.routes.add("usage", usageRoutes(usageDeps));
+        at.routes.add("sessions", sessionRoutes({ turns, writes: at.writes, files: at.paths.files, log: at.log }));
+        const ops = revisionOps({ lane, db: at.db, words: (user, chat, line, fields) => turnErrorWords(made().files, { user, chat }, line, fields) });
+        revisions = ops;
+        at.routes.add("revisions", reviseRoutes(ops));
+        // His press of Test on the Connections page answers in a line of the Assistant's connections answers, as the guidance in force words it for him.
+        const webWords = async (line: string, fields: Fields): Promise<string | undefined> => {
+          const part = await loadGuidance(made().files, { user: owner(), session: NO_SESSION }).part(CONNECTIONS_ANSWERS);
+          return part?.format === "lines" ? part.line(line, fields) : undefined;
+        };
+        at.routes.add("web", webRoutes({ secrets: at.secrets, config: shared, words: webWords }));
+        at.routes.add("maps", mapRoutes({ store: turns.store, writes: at.writes, live: at.live, config: async (chat) => (await chatSettings(chat)).map }));
+        await lane.preload();
+        preparer = new Preparer({ store, user: owner, write: (write, label) => at.writes.run(() => write(), label), log: at.log });
       } catch (error) {
-        if (turns) await turns.harness.close();
+        // The app stops only areas whose mount finished. A failure during
+        // route registration or preload must release the installation here.
+        if (turns) await closeLane();
         else await authority?.close();
         throw error;
       }
-      at.routes.add("connections", connectionRoutes(turns.harness.models, turns.harness.jobs, owner, at.log));
-      at.routes.add("external", externalRoutes({ external: turns.harness.external, owner, scope: (user, chat) => ({ user, chat: chat ?? NO_CHAT, session: NO_SESSION }), log: at.log }));
-      const { harness, lane, runs } = turns;
-      at.stoppingWords = await turnErrorWords(turns.files, { user: owner(), chat: NO_CHAT }, "rpe_stopping");
-      at.builds.stopping.addEventListener("abort", () => lane.stopping(), { once: true });
-      // A talk may give its caller a storage receipt before the work and final save end. Follow the
-      // host's actual talk promise, even when it is no longer listed as a live run.
-      const talk = harness.talk;
-      if (talk !== undefined) {
-        harness.talk = async (...args) => {
-          if (at.builds.barred) throw new HarnessClosed("talk", at.stoppingWords ?? "");
-          at.builds.admitted();
-          const work = talk(...args);
-          talks.add(work);
-          try {
-            await work;
-          } finally {
-            talks.delete(work);
-          }
-        };
-      }
-      at.builds.counts(async () => (await harness.jobs.list({ user: owner(), states: ["running", "queued"] })).jobs.length);
-      const pending = () => {
-        const known = runs.going + Number(lane.generating) + lane.pending + told.size + talks.size + (finishing === undefined ? 0 : 1);
-        // A standing session can still be working after its original caller has settled.
-        return known || harness.live.running(owner()).length;
-      };
-      at.builds.pending(pending);
-      at.builds.recoveryActivity(recoveryActivity(turns, owner, pending));
-      const shared = () => globalConfig(at.paths.files, at.log);
-      // The weights of the weighted figure, read as a page asks. The connections are listed only where one is given weights of its own, to find by its id the name its calls carry; where they cannot be listed, the weights set under a name still hold.
-      const weights = async (user: string) => {
-        const read = shared();
-        if (weighedConnections(read).length === 0) return usageWeights(read, []);
-        const listed = await harness.models.list(user).catch((error: unknown) => {
-          at.log.warn("The connections could not be listed to weigh each one's calls by its own weights; those set under a connection's id are passed over for this read.", { error: error instanceof Error ? error.message : String(error) });
-          return { connections: [] };
-        });
-        return usageWeights(read, listed.connections);
-      };
-      const turnDeps = { turns, chatName: async (chat: string) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
-      // What the models were used for, from the rows kept of each call: one turn's use, a span of his calls, and the reading in of what was played before the rows were kept.
-      const usageDeps = { calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope, run?: string) => made().trace.kept(scope, run), shared, weights, embeddings: (user: string) => harness.usage.day(user, "embeddings"), log: at.log };
-      reads = { turns: turnOps(turnDeps), usage: usageOps(usageDeps) };
-      at.routes.add("turn", turnRoutes(turnDeps));
-      at.routes.add("jobs", jobRoutes({ turns, shared }));
-      at.routes.add("usage", usageRoutes(usageDeps));
-      at.routes.add("sessions", sessionRoutes({ turns, writes: at.writes, files: at.paths.files, log: at.log }));
-      const ops = revisionOps({ lane, db: at.db, words: (user, chat, line, fields) => turnErrorWords(made().files, { user, chat }, line, fields) });
-      revisions = ops;
-      at.routes.add("revisions", reviseRoutes(ops));
-      // His press of Test on the Connections page answers in a line of the Assistant's connections answers, as the guidance in force words it for him.
-      const webWords = async (line: string, fields: Fields): Promise<string | undefined> => {
-        const part = await loadGuidance(made().files, { user: owner(), session: NO_SESSION }).part(CONNECTIONS_ANSWERS);
-        return part?.format === "lines" ? part.line(line, fields) : undefined;
-      };
-      at.routes.add("web", webRoutes({ secrets: at.secrets, config: shared, words: webWords }));
-      at.routes.add("maps", mapRoutes({ store: turns.store, writes: at.writes, live: at.live, config: async (chat) => (await chatSettings(chat)).map }));
-      await lane.preload();
-      preparer = new Preparer({ store, user: owner, write: (write, label) => at.writes.run(() => write(), label), log: at.log });
     },
     // Once RPE listens, the chats this build cannot fold from a snapshot yet are made ready, a stretch at a time; and a revision whose swipe
     // Lumiverse added before RPE stopped is finished, each chat once it is ready, beside the rest of the start and never holding it.
@@ -505,12 +544,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
       finishing = turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat)).finally(() => { finishing = undefined; });
     },
     stopping: async () => {
-      turns?.lane.stopping();
-      await preparer?.stop();
-      await turns?.lane.prepared();
-      // RPE's own stop: the runs RPH stops say so, and their wrap-up lands before the app closes its writes and its database.
-      await turns?.trace.close();
-      await turns?.harness.close();
+      await closeLane();
       await Promise.allSettled([finishing, ...told.values(), ...talks]);
       await turns?.lane.wound();
     },
