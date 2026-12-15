@@ -95,51 +95,17 @@ function editsOf(s: UserStore, chat: string, ctx: ReadContext): GmView["edits"] 
 
 /**
  * Each of `ids` in its own words, by the road GM → Edits words an edit (`editsOf`): a marker of his by its `mark_*` line, an event by its
- * author line, read on the head of the chat it was made in. Groups changes by chat and folds each chat's head in its own `Store.afar` call
- * so cold or over-bar folds run off-thread without evicting earlier chats. A change of no chat, of a chat that plays no world, or one no
- * line words, is left out.
+ * author line, read on the head of the chat it was made in. One coherent worker snapshot for the batch.
  */
 export async function changeWords(store: Store, user: string, ids: readonly number[]): Promise<Map<number, string>> {
-  const out = new Map<number, string>();
-  if (ids.length === 0) return out;
-  const s = store.user(user);
-  const byChat = new Map<string, { id: number; op: string; value: JsonValue }[]>();
-  for (const id of ids) {
-    const c = s.change(id);
-    if (c === null || c.chat === null) continue;
-    const list = byChat.get(c.chat) ?? [];
-    list.push({ id, op: c.op, value: c.value });
-    byChat.set(c.chat, list);
-  }
-  for (const [chat, changes] of byChat) {
-    const words = await store.afar(() => {
-      let ctx: ReadContext | null = null;
-      try {
-        ctx = chatContext(store, user, chat);
-      } catch (error) {
-        if (!(error instanceof RouteError)) throw error;
-        // A chat that plays no world, or whose world is not kept: its changes keep their kind alone.
-      }
-      if (ctx === null) return [] as [number, string][];
-      const built: [number, string][] = [];
-      readPass(() => {
-        for (const c of changes) {
-          if (c.op === STORE_OPS.marker && isRecord(c.value)) {
-            const marker = c.value as unknown as MarkerBody;
-            const line = markerLines(ctx.state, [marker])[0];
-            if (line !== undefined) built.push([c.id, line]);
-            continue;
-          }
-          const event = eventOf(c.op, c.value);
-          const line = event === null ? undefined : authorLines(ctx.registry, ctx.world, ctx.state, [event], 1)[0];
-          if (line !== undefined) built.push([c.id, line]);
-        }
-      });
-      return built;
-    });
-    for (const [id, line] of words) out.set(id, line);
-  }
-  return out;
+  return (await changeDescriptions(store, user, ids)).words;
+}
+
+export async function changeDescriptions(store: Store, user: string, ids: readonly number[], bytes?: number) {
+  if (!ids.length) return { words: new Map<number, string>(), oversized: new Set<number>() };
+  const result = await store.readChanges(user, { kind: "words", ids, bytes });
+  if (result.kind !== "words") throw new Error("change projection");
+  return { words: new Map(result.lines), oversized: new Set(result.oversized) };
 }
 
 /** What a page asks of one part, as `lre.gm.part` asks it. */

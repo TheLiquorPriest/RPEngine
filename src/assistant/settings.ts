@@ -10,6 +10,9 @@ import { IFACE_DEFAULTS } from "../iface/kit";
 export const ASSISTANT_DEFAULTS = Object.freeze({
   /** The definition the Assistant page talks with, by its name. */
   agent: "assistant",
+  changePage: 50,
+  changeMembers: 500,
+  changeBytes: 64 * 1024,
   /** The log lines one read of RPE's own log gives, the newest first. */
   logLines: 100,
   /** Lumiverse's own folder, the one that holds its `user-docs` and `developer-docs`: none as shipped, and then its docs are not searched. */
@@ -72,6 +75,20 @@ export const ASSISTANT_TRY_FIRST_EVENTS: Setting = {
   about: "How many of the stopped turn's last trace records, as facts, the Assistant is given when it tries first (Let the Assistant try first). The whole trace is on the turn's page, and in its folder.",
   effect: "use",
 };
+
+// Registered together with the settings page and its generated help.
+function changeLimit(key: string, value: number, name: string, about: string) {
+  return { key, default: value, takes: { type: "whole", least: 1 }, perConnection: false, name, about, effect: "use" } as const;
+}
+
+export const CHANGE_SETTINGS = {
+  page: changeLimit("assistant.changePage", ASSISTANT_DEFAULTS.changePage, "Changes per Assistant page",
+    "How many tool calls and how many changes the Assistant checks on one page. More changes can be read on the next page."),
+  members: changeLimit("assistant.changeMembers", ASSISTANT_DEFAULTS.changeMembers, "Changes checked together for Undo",
+    "How many changes the Assistant can check together, including those on other pages, and how many reversals it can record in one Undo. A larger edit stays in place."),
+  bytes: changeLimit("assistant.changeBytes", ASSISTANT_DEFAULTS.changeBytes, "Bytes for Assistant changes",
+    "How many bytes each step can use to read, describe or reverse changes. A page may show fewer changes. Undo leaves an edit in place if it cannot check or reverse the whole edit within this limit."),
+} satisfies NumberSettings<"page" | "members" | "bytes">;
 
 /** The service tools' numbers. */
 export const SERVICE_SETTING_DEFS = {

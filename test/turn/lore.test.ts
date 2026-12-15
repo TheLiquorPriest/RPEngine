@@ -6,11 +6,13 @@
 // worded by the lore's lines. Played through the stand-in Lumiverse on the scripted model, on a chat that
 // plays an invented world whose player's character is Wren. Every name and text is invented.
 
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentRef } from "rp-harness/contract";
 import type { RecordedRequest } from "rp-harness/testing/rig";
+import { putBindings } from "../../src/lore/bindings";
+import { EntryNumbers } from "../../src/lore/ids";
 import { addCharacter } from "../../src/cast";
 import { CHATS_FOLDER } from "../../src/tree";
 import { world } from "../iface/rig";
@@ -112,9 +114,70 @@ test("a character's agent started with the cast's id for its character reads the
   const scope = { user: USER, chat: CHAT, session: "none" };
   const reader = (plays: string): AgentRef => ({ id: "character-1", definition: "character", plays });
   // A world entry's id is given the first time RPE sees it: the lead reads every entry, so its search finds it.
+  const worker = spyOn(b.app.workers, "run");
   const crown = [(await b.turns.env.lore!.search(scope, { text: "crown" }, { id: "lead-1", definition: "lead" })).find((h) => h.title === "The drowned crown")?.id ?? ""];
   // Through the lore RPH reads for an agent: its `lore:` attachment and its lore tools.
   expect((await b.turns.env.lore!.read(scope, crown, reader(orrin))).map((e) => e.id)).toEqual(crown);
   expect((await b.turns.env.lore!.search(scope, { text: "crown" }, reader(orrin))).map((e) => e.id)).toEqual(crown);
   expect(await b.turns.env.lore!.read(scope, crown, reader(tobin))).toEqual([]);
+  expect(worker.mock.calls.filter(([name]) => name === "loreRead")).toHaveLength(2);
+  worker.mockRestore();
+});
+
+test("mounted world and lore ports honor tool scope, activation and cancellation", async () => {
+  const b = (bed = await openTurnBed({ answers: [], global: "tools: { perCall: 1, maxAnswerBytes: 1 }\n" }));
+  await playsWorld(b, world());
+  const { app, turns } = b;
+  b.db.run("INSERT INTO world_books (id, name, user_id) VALUES (?, ?, ?)", BOOK.id, BOOK.name, USER);
+  for (const [i, entry] of [OIL, BELL].entries()) {
+    b.db.run("INSERT INTO world_book_entries (id, world_book_id, uid, key, content, comment) VALUES (?, ?, ?, ?, ?, ?)", entry.id, BOOK.id, String(i + 1), JSON.stringify(entry.keys), entry.content, entry.title);
+  }
+  b.db.run("UPDATE chats SET metadata = ? WHERE id = ?", JSON.stringify({ chat_world_book_ids: [BOOK.id] }), CHAT);
+  const numbers = await new EntryNumbers(app.db, app.writes).of(USER, [OIL.id, BELL.id]);
+  await app.writes.run((db) => {
+    for (const n of numbers.values()) putBindings(db, USER, "e-" + n, "owner", [{ record: "place:common_room", linked: true, aspect: "layout" }], "v1", n);
+  });
+  const turn = await app.writes.run(() => turns.store.user(USER).beginTurn({ chat: CHAT, kind: "new" }));
+  const scope = { user: USER, chat: CHAT, session: "s-wq", turn: turn.id };
+  const tool = (await turns.env.tools.all(scope)).find((t) => t.name === "world_query")!;
+  const ctx = { scope, agent: { id: "reader", definition: "gm" }, run: "r", callId: "q", signal: new AbortController().signal, onUpdate() {} };
+  const worker = spyOn(app.workers, "run");
+  try {
+    const query = await tool.run({ spot: "common_room" }, ctx);
+    expect(query.error).toBeUndefined();
+    expect(worker.mock.calls.some(([name]) => name === "worldQuery")).toBe(true);
+    worker.mockClear();
+    const bound = await tool.run({ at: "place:common_room" }, ctx);
+    expect(bound.error).toBeUndefined();
+    expect(worker.mock.calls.map(([name]) => name).filter((name) => name === "loreRead" || name === "worldQuery")).toEqual(["worldQuery", "loreRead", "worldQuery"]);
+    const text = JSON.stringify(bound.content);
+    expect(text).toContain(OIL.title);
+    expect(text).toContain(BELL.title);
+    expect(text).not.toContain(OIL.content);
+    expect((await tool.run({ spot: ["common_room", "thornbury"] }, ctx)).details).toMatchObject({ refused: { reason: "oversized", retryable: false } });
+    expect((await tool.run({ spot: "common_room" }, { ...ctx, scope: { ...scope, chat: "elsewhere" } })).details).toMatchObject({ refused: { reason: "stale" } });
+    const port = turns.env.lore!.read as (scope: typeof ctx.scope, ids: string[], reader: AgentRef, signal?: AbortSignal, purpose?: "tool" | "activation") => Promise<unknown[]>;
+    const ids = ["e-100", "e-101"];
+    expect(await port(scope, ids, ctx.agent, ctx.signal, "tool").catch((e: unknown) => e)).toMatchObject({ reason: "oversized" });
+    expect(await port(scope, ids, ctx.agent, ctx.signal, "activation")).toEqual([]);
+    expect(await port(scope, ids, ctx.agent)).toEqual([]);
+    const stop = AbortSignal.abort();
+    expect(await port(scope, ids, ctx.agent, stop).catch((e: unknown) => e)).toBe(stop.reason);
+    const search = turns.env.lore!.search as (scope: typeof ctx.scope, query: { text: string }, reader: AgentRef, signal?: AbortSignal) => Promise<unknown[]>;
+    expect(await search(scope, { text: "gate" }, ctx.agent, stop).catch((e: unknown) => e)).toBe(stop.reason);
+    const token = (await app.auth.mintPageToken(USER, "extension")).token;
+    for (const [key, value] of [["tools.perCall", 2], ["tools.maxAnswerBytes", 2]]) {
+      const response = await fetch(b.listening.loopback + "/api/v1/settings", {
+        method: "PUT", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ level: "chat", chat: CHAT, key, value }),
+      });
+      expect(response.status).toBe(200);
+    }
+    expect((await tool.run({ spot: ["common_room", "thornbury"] }, ctx)).error).toBeUndefined();
+    expect(await port(scope, ids, ctx.agent, ctx.signal, "tool")).toEqual([]);
+  } finally {
+    worker.mockRestore();
+  }
+
+  expect(b.model.requests).toHaveLength(0);
 });

@@ -102,6 +102,9 @@ no_entries_sent: entries cannot be read: send what is on your mind as a list of 
 mind_holds: {{who}}'s mind now holds {{count}} {{#one}}thing{{/one}}{{^one}}things{{/one}}, {{tokens}} tokens{{#added}}; this call added {{added}}{{/added}}{{#changed}}, changed {{changed}}{{/changed}}{{#dropped}}, took off {{dropped}}{{/dropped}}.
 no_relationships_sent: relationships cannot be read: send a list of the people you feel something about.
 page_no_entry: {{who}} has no entry {{id}} on this chat's record.
+page_reword_invalid: Give the revision of entry {{id}} on {{who}}'s record and the full words to put there. Neither can be blank.
+page_stale_entry: Entry {{id}} on {{who}}'s record has changed since you read it. Read the current entry and compare the two versions before editing it.
+page_cannot_park: {{who}} needs a session of their own to park. Clear the parked mark when moving them into a group or taking away their individual part.
 page_pin_needs_casting: A pin holds a casting: say how large a part {{who}} plays to pin it.
 page_nothing_to_edit: Nothing was sent to change in {{who}}'s record.
 page_note_needs_text: A new note on {{who}} needs its words: send text.

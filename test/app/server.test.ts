@@ -9,8 +9,8 @@ import type { App, QueryFields, Route, RunningServer } from "../../src/app";
 import { appRoutes, connectionRoutes, lineLog, RouteTable, rawRoute, route, shape, WritesClosed } from "../../src/app";
 import { Answers } from "../../src/app/answers";
 import { secretHash } from "../../src/app/auth";
-import { closedErrorsOf } from "../../src/app/database";
-import { TaskTimedOut, WorkersClosed } from "../../src/app/workers/pool";
+import { closedErrorsOf, WriteRefused } from "../../src/app/database";
+import { TaskTimedOut, Workers, WorkersClosed } from "../../src/app/workers/pool";
 import { startServer } from "../../src/app/server";
 import { Builds } from "../../src/app/update";
 import { JoinedTurnError } from "../../src/store/types";
@@ -489,6 +489,100 @@ describe("the server", () => {
       expect((await ask(String(own))).status).toBe(200);
     } finally {
       await other.remove();
+    }
+  });
+
+  test("queued JSON follows the socket, overload never starts generation or retries a write, and a late answer survives handoff", async () => {
+    const log = lineLog(() => undefined);
+    const answers = new Answers(60_000);
+    const workers = new Workers({ threads: 1, backlog: 1, log, name: "parse" });
+    const table = new RouteTable();
+    const admitted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const shutdown = new AbortController();
+    let generated = 0;
+    let writes = 0;
+    let gets = 0;
+    table.add("app", appRoutes("1.0.0", 0, null, new Builds({ version: "1.0.0", file: null, log }), answers));
+    table.add("probe", [
+      ...notes,
+      rawRoute({
+        method: "POST", path: "/v1/chat/completions", access: "provider", group: "provider", does: "Probe.", answers: "JSON",
+        raw: async (_request, call) => {
+          try { await call.json(); } catch { return new Response(null, { status: 400 }); }
+          generated++;
+          return Response.json({});
+        },
+      }),
+      route({
+        method: "POST", path: "/api/v1/probe/stale", access: "page", group: "service", does: "Probe.", reply: shape.nothing(),
+        handle: () => { writes++; throw new WriteRefused("stale"); },
+      }),
+      route({
+        method: "GET", path: "/api/v1/probe/late", access: "page", group: "service", does: "Probe.", reply: shape.whole(),
+        handle: async ({ signal }) => { gets++; await release.promise; signal.throwIfAborted(); return gets; },
+      }),
+    ]);
+    const own = startServer({
+      config: { ...app.config, port: 0, server: { ...app.config.server, workerParseBytes: 1, answerLateSeconds: 0 } },
+      routes: table, auth: app.auth, live: app.live, log, now: Date.now, workers, answers,
+      deadline: shutdown.signal, admitted: () => admitted.resolve(),
+    });
+    const busy = new AbortController();
+    const held = workers.run("grepLines", { text: "a".repeat(60), source: "(a+)+b", flags: "", lineChars: 1000, most: 10 },
+      [], { signal: busy.signal }).catch((e: unknown) => e);
+    const controller = new AbortController();
+    const endpoint = own.loopback + "/api/v1/probe/";
+    const put = { method: "PUT", headers: page, body: JSON.stringify({ text: "harbor" }) };
+    try {
+      const waiting = fetch(endpoint + "notes", { ...put, signal: controller.signal }).catch(() => null);
+      await admitted.promise;
+      const full = await fetch(endpoint + "notes", put);
+      expect(full.status).toBe(503);
+      expect(full.headers.has("retry-after")).toBe(true);
+      expect(await full.json()).toMatchObject({ reason: "overload", retryable: true });
+      expect(workers.pending).toBe(2);
+      const provider = { method: "POST", headers: bearer(await makeKey(app, "provider")), body: "{}" };
+      const raw = await fetch(own.loopback + "/v1/chat/completions", provider);
+      expect(raw.status).toBe(503);
+      expect(await raw.json()).toEqual({ error: { message: "overload", type: "server_error" } });
+      expect(generated).toBe(0);
+      const stale = await fetch(endpoint + "stale", { method: "POST", headers: page });
+      expect(stale.status).toBe(503);
+      expect(await stale.json()).toMatchObject({ reason: "stale", retryable: true });
+      expect(writes).toBe(1);
+      controller.abort();
+      expect(await waiting).toBeNull();
+      await own.drained();
+      expect(workers.pending).toBe(1);
+      expect(ran).toBe(0);
+      busy.abort();
+      await held;
+      const later = await fetch(endpoint + "late", { headers: page });
+      expect(later.status).toBe(202);
+      const { answer } = await later.json() as { answer: string };
+      const read = () => fetch(own.loopback + "/api/v1/answers/" + answer, { headers: page });
+      expect((await read()).status).toBe(202);
+      release.resolve();
+      await own.drained();
+      expect(await (await read()).json()).toBe(1);
+      expect((await read()).status).toBe(410);
+      expect(gets).toBe(1);
+      expect((await fetch(endpoint + "notes", { ...put, body: "!!" })).status).toBe(400);
+      expect((await fetch(own.loopback + "/v1/chat/completions", { ...provider, body: "!!" })).status).toBe(400);
+      expect((await fetch(endpoint + "notes", put)).status).toBe(204);
+      expect(ran).toBe(1);
+      expect((await fetch(own.loopback + "/v1/chat/completions", provider)).status).toBe(200);
+      expect(generated).toBe(1);
+    } finally {
+      release.resolve();
+      controller.abort();
+      shutdown.abort();
+      busy.abort();
+      await held;
+      await own.stop();
+      await workers.close();
+      answers.close();
     }
   });
 

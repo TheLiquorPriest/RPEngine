@@ -9,7 +9,7 @@ import type { QuestHolder } from "../quests/holders";
 import type { QuestsSettings } from "../quests/settings";
 import type { PlaceSourcesReader } from "../places/sources";
 import type { Database } from "bun:sqlite";
-import type { AgentRef, ApprovalsPort, CallLane, CallPermission, HostTool, JsonObject, JsonSchema, JsonValue, RunScope, Scope, ToolContent, ToolCtx, ToolResult, ToolTier } from "rp-harness/contract";
+import type { AgentRef, ApprovalsPort, CallLane, CallPermission, HostTool, JsonObject, JsonSchema, JsonValue, LoreEntry, RunScope, Scope, ToolContent, ToolCtx, ToolResult, ToolTier } from "rp-harness/contract";
 import type { NumberSettings, Setting } from "../app/setting-list";
 import type { MapConfig } from "../shared/map-config";
 import type { GridMoves, MapView } from "./map/ports";
@@ -184,6 +184,9 @@ export interface Press {
 
 /** What the engine's tools are given by the host (the turn, `src/turn/`). */
 export interface EngineDeps {
+  /** The application's pool and store for read-only world queries. */
+  reads?: import("../app/workers/reads").ToolReads;
+  readLimits?: import("../app/workers/reads").ReadLimits;
   /** The store's user API, for the scope's user. */
   store: UserStore;
   /** Runs pure store reads with long historical folds offloaded to a worker thread (`Store.offThread`); absent: runs inline. */
@@ -218,6 +221,8 @@ export interface EngineDeps {
   questHolders?(user: string, chat: string, turn: string | null, quest: string): QuestHolder[];
   /** What a place's record reads of the lore: the entries bound to a place and each as Lumiverse holds it now, for the base a call writes and the sources a place shows. Absent: no entry is bound to any place. */
   placeSources?: PlaceSourcesReader;
+  /** Bound titles and revisions in one authorized lore read within this query. */
+  sourceEntries?: (scope: Scope, ids: readonly string[], who: AgentRef, brief: import("../app/workers/reads").ReadBrief, signal: AbortSignal) => Promise<LoreEntry[]>;
   /** What an earlier build recorded on a migrated turn, read-only, for `turn_carried`: given by the application, which holds the migration's records. Absent: none is held. */
   carried?: CarriedPort;
   /** The panel's presses told to a turn, oldest first (the turn lane's requests), for `pass_time` that names the player's press as its source. Absent: no press is read. */
@@ -773,7 +778,14 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       const lines = use.lines;
       const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.keepChanges !== undefined ? { keepChanges: ctx.keepChanges } : {}), ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
       try {
-        const readerCacheKey = asks !== undefined && ctx.callId !== "" ? `${ctx.run ?? ""}\0${ctx.callId}` : null;
+        // A parked source is private to the same reader, scope, tool and selectors, even if
+        // another caller reuses the same run and call ids.
+        // A world query can change lineage, grants, bindings or host revisions while
+        // parked. Resolve it again even when the run and call identifiers survive.
+        if (asks !== undefined) ctx.signal.throwIfAborted();
+        const readerCacheKey = asks !== undefined && ctx.callId !== "" && spec.name !== "world_query"
+          ? createHash("sha256").update(JSON.stringify([ctx.run, ctx.callId, scope, ctx.agent, ctx.permissions, ctx.right, ctx.wakingWindow, spec.name, given, asks])).digest("hex")
+          : null;
         const cachedSource = readerCacheKey !== null ? readReaderSource(readerCacheKey) : undefined;
         if (asks !== undefined && cachedSource !== undefined) {
           if (ctx.reader === undefined) {
@@ -782,6 +794,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
           }
           try {
             const answered = await ctx.reader(asks, [{ name: cachedSource.sourceName, text: cachedSource.text }]);
+            ctx.signal.throwIfAborted();
             if (isParkedResult(answered)) return answered;
             deleteReaderSource(readerCacheKey!);
             return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
@@ -801,6 +814,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
           return faultAnswer(lines, spec.name, error, area.failed, ctx.scope.turn ?? "");
         }
         if (asks !== undefined) {
+          ctx.signal.throwIfAborted();
           const whole = reply.result();
           if (whole.error === true) return whole;
           if (ctx.reader === undefined) return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
@@ -809,6 +823,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
           if (readerCacheKey !== null) rememberReaderSource(readerCacheKey, sourceName, text);
           try {
             const answered = await ctx.reader(asks, [{ name: sourceName, text }]);
+            ctx.signal.throwIfAborted();
             if (isParkedResult(answered)) return answered;
             if (readerCacheKey !== null) deleteReaderSource(readerCacheKey);
             return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };

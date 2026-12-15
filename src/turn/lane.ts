@@ -694,6 +694,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const worlds = storeWorlds(store, (user, chat, said) => findCharacter(store.db, user, chatLine(store.user(user), chat), said)?.name ?? null);
   // What is made once for every chat takes its limits from the global level's settings, read once.
   const global = globalConfig(app.paths.files, app.log);
+  const { readTimeoutSeconds, readBytes, readSources } = app.config.workers;
+  const reads = {
+    store, owner, workers: app.workers, files, settings: global.numbers(STORE_SETTING_DEFS), stopping: app.builds.stopping,
+    timeoutMs: readTimeoutSeconds === null ? null : readTimeoutSeconds * 1000, readBytes, readSources,
+  };
   // A world search's index of tokens in the index file (`store/search.ts`), following each chat's head as the store's writes change it.
   const stateIndex = new StateIndex({ store, index: app.index, log: (message) => app.log.warn(message), ...global.numbers(STATE_SEARCH_SETTING_DEFS) });
   store.onWrite((user, chats) => stateIndex.notify(user, chats));
@@ -936,6 +941,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       specs: ENGINE_TOOLS,
       make: ({ scope, texts, wording, settings, tokens, receipts, asked }) =>
         engineTools({
+          reads: { ...reads, scope: () => joined(scope) },
+          sourceEntries: (at, ids, who, brief, signal) => lorePorts.inRead(at, ids, who, brief, signal, "sources"),
           store: store.user(scope.user),
           offThread: <T>(read: () => T) => store.afar(read),
           env: store.envOf(scope.user),
@@ -1089,19 +1096,23 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const lorePorts = lorePort(
     lore,
     loreIndex,
-    async (scope, reader) => {
+    async (scope, reader, signal) => {
       if (!playsGroup(reader)) return null;
       const group = reader.plays === undefined ? null : await store.afar(() => groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays!, reader.job ?? null));
+      signal?.throwIfAborted();
       return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
     },
-    async (scope, reader) => {
+    async (scope, reader, signal) => {
       const at = { user: scope.user, chat: scope.chat, ...(scope.turn !== undefined ? { turn: scope.turn } : {}) };
       const world = await lore.worldAtOffThread(at);
+      signal?.throwIfAborted();
       const { narrator } = await secretSettings({ user: scope.user, chat: scope.chat, world: world?.world ?? null });
+      signal?.throwIfAborted();
       if (!leavesOutSecrets(narrator)) return null;
       if (reader.definition === "narrator" || reader.key === "narrator") return narrator;
       if (ledger.isTellingWriter(scope.user, scope.turn, reader)) return narrator;
       const settings = await turnSettings(files, scope, app.log).catch(() => null);
+      signal?.throwIfAborted();
       if (reader.plays !== undefined && !playsGroup(reader) && settings?.cast.line === true) {
         const u = store.user(scope.user);
         const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
@@ -1116,6 +1127,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       }
       return null;
     },
+    reads,
   );
   // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.
   const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
@@ -1310,7 +1322,14 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         return open !== null && open.closedBy === null ? open.id : undefined;
       },
     },
-    lore: { ...lorePorts, read: (scope, ids, reader) => lorePorts.read(joined(scope), ids, reader), search: (scope, query, reader) => lorePorts.search(joined(scope), query, reader) },
+    lore: {
+      activated: lorePorts.activated,
+      // Older harnesses cap tool ids themselves and give no signal for either use.
+      // Prompt activation and attachments must not inherit a tool's selector count.
+      read: (scope, ids, reader, signal?: AbortSignal, purpose?: "tool" | "activation") =>
+        lorePorts.read(joined(scope), ids, reader, signal, purpose ?? (signal ? "tool" : "activation")),
+      search: (scope, query, reader, signal?: AbortSignal) => lorePorts.search(joined(scope), query, reader, signal),
+    },
     prompt: prompts,
     stores: {
       list: async (scope) => (await storesNow(scope)).list(scope),

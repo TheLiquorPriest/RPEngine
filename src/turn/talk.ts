@@ -12,17 +12,24 @@
 
 import type { Database } from "bun:sqlite";
 import type { AgentRef, FilesPort, Harness, JsonObject, JsonValue, Log, ReplyError, ReplySink, RunScope, TalkView, ToolResult, Usage } from "rp-harness/contract";
+import { changeUnits, type ChangeLimits, type ChangeUnit } from "../store/change-units";
+import { isRecord } from "../shared/json";
+import { harnessSettings } from "../app/setting-list";
 import { shape } from "../app";
-import { portTexts, readConfig } from "../app/config-read";
+import { portTexts, readConfig, type ConfigRead } from "../app/config-read";
 import { LIVE_JOBS, type LiveHub, liveKind } from "../app/live";
 import { TALK_SESSION } from "../assistant";
-import { ASSISTANT_AGENT } from "../assistant/settings";
+import { ASSISTANT_AGENT, CHANGE_SETTINGS } from "../assistant/settings";
 import { Lines } from "../iface";
 import type { Report, Store } from "../store";
 import type { Writes } from "./kv";
 import { guidanceTexts } from "./texts";
 
 const T = shape.text();
+const talkSettings = harnessSettings().filter((s) => s.key === "talk.page" || s.key === "talk.entriesPage");
+const threadPage = talkSettings.find((s) => s.key === "talk.page")!;
+const entriesPage = talkSettings.find((s) => s.key === "talk.entriesPage")!;
+const defaultLimits = { members: CHANGE_SETTINGS.members.default, bytes: CHANGE_SETTINGS.bytes.default };
 
 /** The view that tells an agent whether it runs in a thread or in a job of his (its name kept: his own copies of the guidance name it). */
 export const TALK_GATE = "talk:gate";
@@ -89,13 +96,50 @@ function changesOf(result: ToolResult): { ids: number[]; receipted: boolean } {
   return { ids: Array.isArray(named) ? named.filter((id): id is number => typeof id === "number" && Number.isInteger(id)) : [], receipted: kit !== null };
 }
 
+/** Invocation is supplied by the durable writer when available. A legacy page can
+ * disambiguate two invocations by the exact change linked in its stored receipt. */
+export interface DisplayedCall {
+  id: string;
+  call: string;
+  tool: string;
+  invocation?: string;
+  anchor?: number;
+  unique?: boolean;
+}
+
+const linkBytes = `octet_length(user) + octet_length(talk) + octet_length(tool) + octet_length(call)
+  + coalesce(octet_length(invocation), 0) + coalesce(octet_length(target), 0)`;
+
+interface ChangeLink {
+  change: number;
+  tool: string;
+  call: string;
+  invocation: string | null;
+  target: string | null;
+  at: number;
+}
+
+export interface CallPage {
+  ids: number[];
+  changeNext?: number;
+  changeState?: "uncertain" | "malformed" | "oversize" | "pending";
+}
+
 export class Talks {
   readonly #d: TalksDeps;
   /** Per thread, only until the last message is stored, not until its answer comes. */
   readonly #sending = new Map<string, Promise<unknown>>();
 
+  // .21 has no latest-run index. Only use exact starts observed during this process.
+  readonly #latest = new Map<string, string>();
+
+  lastRun(scope: RunScope): string | undefined {
+    return this.#latest.get(JSON.stringify([scope.user, scope.chat, scope.session]));
+  }
+
   constructor(deps: TalksDeps) {
     this.#d = deps;
+    deps.store.ownerUnit = (user, id, limits = defaultLimits) => this.#units({ user }, [id], limits).units.get(id);
   }
 
   /** The thread of that id of the user's, as RPH keeps it; null where he has none. */
@@ -134,16 +178,47 @@ export class Talks {
     const { harness, log } = this.#d;
     const { talk, talks } = harness();
     if (talk === undefined || talks === undefined) throw new Error("RPH gives no talks: the Assistant needs RPH's build 3.");
-    const agent = await this.agent(scope);
+    const config = await this.#config(scope);
+    const agent = await this.agent(scope, config);
+    const threads = Number(config.value(threadPage));
     const receipt = Promise.withResolvers<void>();
     let stored = false;
-    const going = talk(scope, agent, message, this.#sink(scope), undefined, {
-      stored() {
-        stored = true;
-        receipt.resolve();
+    const key = JSON.stringify([scope.user, scope.chat, scope.session]);
+    this.#latest.delete(key);
+    const remember = (run: string) => {
+      this.#latest.set(key, run);
+      while (this.#latest.size > threads) this.#latest.delete(this.#latest.keys().next().value!);
+    };
+    const follow = this.#d.live.follow(scope.chat ?? LIVE_JOBS, {
+      own: true,
+      take: ({ events }) => {
+        for (const { kind, data } of events) {
+          if (kind !== "trace" || !isRecord(data) || !isRecord(data.scope) || !isRecord(data.event)) continue;
+          if (data.scope.user === scope.user && data.scope.chat === scope.chat && data.scope.session === scope.session &&
+              data.scope.turn === undefined && data.event.kind === "run_started" && data.event.run === "talk" && typeof data.run === "string") {
+            remember(data.run);
+            follow.stop();
+            break;
+          }
+        }
+        return true;
       },
     });
-    void going.then(
+    // The temporary .21 subscription must also end if admission throws before
+    // returning a promise (for example when the harness has already closed).
+    let going: ReturnType<typeof talk>;
+    try {
+      going = talk(scope, agent, message, this.#sink(scope), undefined, {
+        stored() {
+          stored = true;
+          receipt.resolve();
+        },
+      });
+    } catch (error) {
+      follow.stop();
+      throw error;
+    }
+    void going.finally(() => follow.stop()).then(
       () => {
         if (!stored) receipt.reject(new Error(`RPH ended the talk without storing the message for ${scope.session}.`));
       },
@@ -155,13 +230,26 @@ export class Talks {
     await receipt.promise;
     const view = await talks.get(scope);
     if (view === undefined) throw new Error(`RPH kept no thread ${scope.session} for the message it was given.`);
+    if (view.run) {
+      remember(view.run);
+      follow.stop();
+    }
     return talkShown(view);
   }
 
   /** The definition the thread's agent is (`assistant.agent`), as the thread's levels set it. */
-  async agent(scope: RunScope): Promise<string> {
+  async agent(scope: RunScope, config?: ConfigRead): Promise<string> {
+    return String((config ?? await this.#config(scope)).value(ASSISTANT_AGENT));
+  }
+
+  async #config(scope: RunScope) {
     const at = scope.chat === undefined ? { user: scope.user } : scope;
-    return String(readConfig(await portTexts(this.#d.files, at), this.#d.log, [ASSISTANT_AGENT]).value(ASSISTANT_AGENT));
+    return readConfig(await portTexts(this.#d.files, at), this.#d.log, [ASSISTANT_AGENT, ...talkSettings, ...Object.values(CHANGE_SETTINGS)]);
+  }
+
+  async limits(scope: RunScope) {
+    const config = await this.#config(scope);
+    return { ...config.numbers(CHANGE_SETTINGS), entries: Number(config.value(entriesPage)) };
   }
 
   /** What the agent writes, told to the page on the live socket as it comes. */
@@ -191,17 +279,71 @@ export class Talks {
     return lines.line(scope.session.startsWith(TALK_SESSION) ? "thread" : "job") ?? null;
   }
 
+  /** Check the persisted owner inside the write, including a job which has
+   * already outlived the in-memory claim made while it was starting. */
+  #authority(scope: RunScope): { job: string | null } | null {
+    const db = this.#d.db;
+    if (scope.turn !== undefined || (scope.chat !== undefined &&
+        !db.query("SELECT 1 FROM chat WHERE user = ? AND id = ? AND deleted IS NULL").get(scope.user, scope.chat))) return null;
+    const thread = this.scopeOf(scope.user, scope.session);
+    const owned = db.query<{ job: string; live: number }, [string, string, string]>(`SELECT o.job,
+      j.chat = ?3 AND j.turn IS NULL AND j.ended IS NULL AND j.state IN ('running', 'asking') AND j.value IS NOT NULL AS live
+      FROM own_job o LEFT JOIN job j ON j.user = o.user AND j.id = o.job WHERE o.user = ?1 AND o.session = ?2`
+    ).get(scope.user, scope.session, scope.chat ?? "");
+    if (thread) return !owned && thread.chat === scope.chat ? { job: null } : null;
+    return owned?.live ? { job: owned.job } : null;
+  }
+
+  /** The writer calls this in its existing transaction. A change cannot silently
+   * move to a new call on a duplicate id. Keep the target of an explicitly named
+   * chat even for a thread of no chat. The receipt callback must be synchronous. */
+  keepChanges(db: Database, scope: RunScope, tool: string, call: string, invocation: string, ids: readonly number[], receipt?: (db: Database) => undefined, signal?: AbortSignal): void {
+    signal?.throwIfAborted();
+    if (!db.inTransaction || db !== this.#d.db || !invocation || !tool || !call) throw new Error("talk_change");
+    const authority = this.#authority(scope);
+    if (!authority) throw new Error("talk_change.scope");
+    const at = this.#d.now();
+    for (const id of new Set(ids)) {
+      if (!Number.isSafeInteger(id) || id <= 0) throw new Error("talk_change.id");
+      const target = db.query<{ chat: string }, [string, number, string | null]>(`SELECT h.id AS chat FROM change c
+        LEFT JOIN turn t ON t.user = c.user AND t.id = c.turn
+        JOIN chat h ON h.user = c.user AND h.id = coalesce(c.chat, t.chat) AND h.deleted IS NULL
+        WHERE c.user = ? AND c.id = ? AND (c.chat IS NULL) = (c.turn <> '') AND (c.job IS NULL OR c.job = ?)`).get(scope.user, id, authority.job);
+      if (!target?.chat || (scope.chat !== undefined && target.chat !== scope.chat)) throw new Error("talk_change.target");
+      if (db.query(`SELECT 1 FROM talk_change WHERE user = ? AND talk = ? AND change = ?
+        AND tool = ? AND call = ? AND invocation = ? AND target = ?`).get(scope.user, scope.session, id, tool, call, invocation, target.chat)) continue;
+      if (db.query("SELECT 1 FROM talk_change WHERE user = ? AND change = ? LIMIT 1").get(scope.user, id)) throw new Error("talk_change.origin");
+      db.run("INSERT INTO talk_change (user, talk, change, tool, call, at, invocation, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [scope.user, scope.session, id, tool, call, at, invocation, target.chat]);
+    }
+    signal?.throwIfAborted();
+    const result: unknown = receipt?.(db);
+    if (result instanceof Promise) {
+      void result.catch(() => undefined);
+      throw new Error("talk_change.receipt");
+    }
+    signal?.throwIfAborted();
+  }
+
+  #link(scope: RunScope, change: number, bytes: number) {
+    return this.#d.db.query<ChangeLink & { bytes: number }, [string, string, number, number]>(
+      `SELECT change, tool, call, invocation, target, at, ${linkBytes} AS bytes
+       FROM talk_change WHERE user = ? AND talk = ? AND change = ? AND ${linkBytes} <= ?`
+    ).get(scope.user, scope.session, change, bytes);
+  }
+
   /**
    * What a tool call in a thread, or in a job of his, changed: the ids its answer names are kept with the run's session, and an answer
    * that names them in its details alone (an engine write) carries them as its receipt too, which the agent reads, as the Assistant's own
    * tools' answers do. A thread's Undo and a job's page read them back.
    */
-  async made(scope: RunScope, tool: string, call: string, run: (keep: (db: Database, ids: readonly number[]) => void) => Promise<ToolResult>): Promise<ToolResult> {
+  async made(scope: RunScope, tool: string, call: string, run: (keep: (db: Database, ids: readonly number[]) => void) => Promise<ToolResult>, invocation: string = crypto.randomUUID(), signal?: AbortSignal): Promise<ToolResult> {
+    signal?.throwIfAborted();
     // Area writes keep the link before COMMIT. A failed transaction rolls back both; losing
     // the tool answer after COMMIT cannot lose the link. Desk tools name ids in their receipt.
     let linked = false;
     const keep = (db: Database, ids: readonly number[]): void => {
-      for (const id of ids) db.run("INSERT OR IGNORE INTO talk_change (user, talk, change, tool, call, at) VALUES (?, ?, ?, ?, ?, ?)", [scope.user, scope.session, id, tool, call, this.#d.now()]);
+      this.keepChanges(db, scope, tool, call, invocation, ids, undefined, signal);
       linked = true;
     };
     const result = await run(keep);
@@ -220,7 +362,11 @@ export class Talks {
   /** The changes each tool call of the thread made, by its call, in the order they were kept. */
   changes(user: string, talk: string): Map<string, number[]> {
     const out = new Map<string, number[]>();
-    for (const r of this.#d.db.query<{ call: string; change: number }, [string, string]>("SELECT call, change FROM talk_change WHERE user = ? AND talk = ? ORDER BY at, change").all(user, talk)) out.set(r.call, [...(out.get(r.call) ?? []), r.change]);
+    for (const r of this.#d.db.query<{ call: string; change: number }, [string, string]>("SELECT call, change FROM talk_change WHERE user = ? AND talk = ? ORDER BY at, change").all(user, talk)) {
+      const list = out.get(r.call) ?? [];
+      list.push(r.change);
+      out.set(r.call, list);
+    }
     return out;
   }
 
@@ -232,7 +378,7 @@ export class Talks {
   /** The kind of each of `ids` (the store's op: `store.marker`, `engine.pause`…), by the change. */
   ops(user: string, ids: readonly number[]): Map<number, string> {
     if (ids.length === 0) return new Map();
-    return new Map(this.#d.db.query<{ id: number; op: string }, [string, string]>("SELECT id, op FROM change WHERE user = ? AND id IN (SELECT value FROM json_each(?))").all(user, JSON.stringify(ids)).map((r) => [r.id, r.op]));
+    return new Map(this.#d.db.query<{ id: number; op: string }, [string, string]>("SELECT id, op FROM change NOT INDEXED WHERE user = ? AND id IN (SELECT value FROM json_each(?))").all(user, JSON.stringify(ids)).map((r) => [r.id, r.op]));
   }
 
   /** Whether a tool call of the thread made the change. */
@@ -245,46 +391,227 @@ export class Talks {
    * cite the same edit, which an Undo takes back whole, as GM → Edits does), else its unit (the changes of its turn that share its
    * group, which the store takes back with it), else itself alone.
    */
-  together(user: string, ids: readonly number[]): Map<number, number[]> {
-    const withIt = new Map<number, number[]>();
-    if (ids.length === 0) return withIt;
-    const { db } = this.#d;
-    const rows = db
-      .query<{ id: number; edit: string | null; grp: string | null; turn: string; chat: string | null }, [string, string]>(
-        "SELECT id, json_extract(cite, '$.tap') AS edit, json_extract(value, '$.group') AS grp, turn, chat FROM change WHERE user = ? AND id IN (SELECT value FROM json_each(?))",
-      )
-      .all(user, JSON.stringify(ids));
-    for (const r of rows) {
-      const members =
-        typeof r.edit === "string" && r.chat !== null
-          ? db.query<{ id: number }, [string, string, string]>("SELECT id FROM change WHERE user = ? AND chat = ? AND json_extract(cite, '$.tap') = ?").all(user, r.chat, r.edit)
-          : typeof r.grp === "string"
-            ? db.query<{ id: number }, [string, string, string]>("SELECT id FROM change WHERE user = ? AND turn = ? AND json_extract(value, '$.group') = ?").all(user, r.turn, r.grp)
-            : [{ id: r.id }];
-      withIt.set(
-        r.id,
-        members.map((m) => m.id),
-      );
+  unitsFor(user: string, ids: readonly number[], limits: ChangeLimits = defaultLimits) {
+    const units = new Map<number, ChangeUnit>();
+    for (const id of ids) {
+      if (units.has(id)) continue;
+      const unit = this.#units({ user }, [id], limits).units.get(id);
+      if (!unit) continue;
+      units.set(id, unit);
+      for (const member of unit.members) units.set(member, unit);
     }
-    return withIt;
+    return units;
   }
 
-  /** Of `ids`, those taken back already: an Undo cited it, or any change that goes with it (`together`). */
+  together(user: string, ids: readonly number[]): Map<number, number[]> {
+    const units = this.unitsFor(user, ids);
+    return new Map([...units].map(([id, unit]) => [id, unit.members]));
+  }
+
   undone(user: string, ids: readonly number[]): Set<number> {
-    if (ids.length === 0) return new Set();
-    const withIt = this.together(user, ids);
-    const all = [...new Set([...withIt.values()].flat())];
-    const cited = new Set(
-      this.#d.db
-        .query<{ u: number }, [string, string]>("SELECT DISTINCT json_extract(cite, '$.undoes') AS u FROM change WHERE user = ? AND json_extract(cite, '$.undoes') IN (SELECT value FROM json_each(?))")
-        .all(user, JSON.stringify(all))
-        .map((r) => r.u),
-    );
-    return new Set(ids.filter((id) => (withIt.get(id) ?? [id]).some((m) => cited.has(m))));
+    const units = this.unitsFor(user, ids);
+    return new Set(ids.filter((id) => units.get(id)?.undone));
+  }
+
+  /** A content-derived group can recur. Partition it by the recorded invocation,
+   * never by adjacency. Only an explicit owner tap can join calls of this thread. */
+  #units(scope: RunScope | { user: string; session?: undefined; chat?: undefined }, ids: number[], limits: ChangeLimits) {
+    const db = this.#d.db;
+    const origins: ChangeLink[] = [];
+    const selected = new Set(ids);
+    let room = limits.bytes;
+    const seek = `FROM json_each(?2) AS selected CROSS JOIN talk_change AS origin INDEXED BY talk_change_origin
+      WHERE user = ?1 AND change = selected.value LIMIT ?3`;
+    const result = changeUnits(db, scope.user, ids, limits, (row, members) => {
+      const stored = this.#d.store.user(scope.user).checkedMembers(members);
+      if (!stored) return "malformed";
+      const params: [string, string, number] = [scope.user, JSON.stringify(members), members.length + 1];
+      const sizes = db.query<{ bytes: number }, typeof params>(`SELECT ${linkBytes} AS bytes ${seek}`).all(...params);
+      if (!sizes.length && scope.session === undefined) {
+        // Native edits have an explicit tap. A turn group is atomic in the fold.
+        // A recurring unlinked owner hash alone cannot prove an operation.
+        if (row.chat !== null && row.tap === null && members.length > 1) return null;
+        if (stored.some((c) => c.job !== stored[0]!.job || c.reality !== stored[0]!.reality)) return null;
+        return [members];
+      }
+      if (sizes.length !== members.length) return null;
+      room -= sizes.reduce((total, r) => total + r.bytes, 0);
+      if (room < 0) return "oversize";
+      const links = db.query<ChangeLink & { talk: string }, typeof params>(
+        `SELECT talk, change, tool, call, invocation, target, at ${seek}`).all(...params);
+      const target = links[0]?.target;
+      if (!target || (scope.chat !== undefined && target !== scope.chat) ||
+          (row.chat !== null ? row.chat !== target : !db.query("SELECT 1 FROM turn WHERE user = ? AND id = ? AND chat = ?").get(scope.user, row.turn, target)) ||
+          !db.query("SELECT 1 FROM chat WHERE user = ? AND id = ? AND deleted IS NULL").get(scope.user, target) ||
+          new Set(links.map((r) => r.change)).size !== members.length ||
+          links.some((r) => !r.invocation || !r.tool || !r.call || r.target !== target)) return null;
+      const byId = new Map(stored.map((c) => [c.id, c]));
+      const calls = Map.groupBy(links, (link) => JSON.stringify([link.talk, link.invocation]));
+      for (const call of calls.values()) {
+        const first = byId.get(call[0]!.change)!;
+        if (call.some((link) => link.call !== call[0]!.call || link.tool !== call[0]!.tool ||
+            byId.get(link.change)?.job !== first.job || byId.get(link.change)?.reality !== first.reality)) return null;
+      }
+      if (scope.session !== undefined && links.some((link) => selected.has(link.change) && link.talk !== scope.session)) return null;
+      origins.push(...links);
+      if (row.chat !== null && row.tap !== null) {
+        if (links.some((link) => link.talk !== links[0]!.talk) ||
+            stored.some((c) => c.job !== stored[0]!.job || c.reality !== stored[0]!.reality)) return null;
+        return [members];
+      }
+      // A turn group is also the fold's atomic unit. It cannot be subdivided.
+      if (row.chat === null && calls.size !== 1) return null;
+      return [...calls.values()].map((group) => group.map((link) => link.change));
+    });
+    return { ...result, origins };
+  }
+
+  /** Seek only calls the harness displayed. The cursor is the last linked change,
+   * checked against this invocation before it supplies the next (at, change) key. */
+  changePage(scope: RunScope, calls: readonly DisplayedCall[], limit: number, after?: number, limits: ChangeLimits = defaultLimits) {
+    const { db } = this.#d;
+    const pages = new Map<string, CallPage>();
+    const ids: number[] = [];
+    const targets = new Map<number, string | null>();
+    const current = this.scopeOf(scope.user, scope.session);
+    if (!current || current.chat !== scope.chat) return { pages, targets, ...changeUnits(db, scope.user, [], limits) };
+    let room = limits.bytes;
+    let keyRoom = limits.bytes;
+    const tools = new Map<number, string>();
+    for (const entry of calls.slice(0, limit)) {
+      const page: CallPage = { ids: [] };
+      pages.set(entry.id, page);
+      if (ids.length >= limit) {
+        page.changeState = "pending";
+        continue;
+      }
+      const length = entry.id.length + entry.call.length + entry.tool.length + (entry.invocation?.length ?? 0);
+      const bytes = length > room ? length : Buffer.byteLength(entry.id) + Buffer.byteLength(entry.call) +
+        Buffer.byteLength(entry.tool) + Buffer.byteLength(entry.invocation ?? "");
+      if (bytes > room) {
+        page.changeState = bytes > limits.bytes ? "oversize" : "pending";
+        continue;
+      }
+      room -= bytes;
+      const anchor = entry.anchor === undefined ? null : this.#link(scope, entry.anchor, room);
+      room -= anchor?.bytes ?? 0;
+      let invocation = entry.invocation;
+      if (!invocation && anchor?.call === entry.call && anchor.tool === entry.tool && anchor.invocation) invocation = anchor.invocation;
+      if (!invocation && entry.anchor !== undefined) {
+        page.changeState = "uncertain";
+        continue;
+      }
+      if (!invocation) {
+        // DISTINCT LIMIT 2 still walks every link in a large one-invocation call.
+        const first = db.query<{ invocation: string | null; bytes: number }, [string, string, string, number]>(
+          `SELECT CASE WHEN octet_length(invocation) <= ?4 THEN invocation END AS invocation, coalesce(octet_length(invocation), 0) AS bytes
+           FROM talk_change WHERE user = ?1 AND talk = ?2 AND call = ?3 ORDER BY talk_change.invocation ASC LIMIT 1`,
+        ).get(scope.user, scope.session, entry.call, room);
+        if (!first) continue;
+        if (first.bytes > room) {
+          page.changeState = first.bytes > limits.bytes ? "oversize" : "pending";
+          continue;
+        }
+        room -= first.bytes;
+        if (!entry.unique || !first.invocation ||
+            !db.query(`SELECT 1 FROM (SELECT invocation FROM talk_change WHERE user = ? AND talk = ? AND call = ?
+              ORDER BY invocation DESC LIMIT 1) WHERE invocation = ?`).get(scope.user, scope.session, entry.call, first.invocation)) {
+          page.changeState = "uncertain";
+          continue;
+        }
+        invocation = first.invocation;
+      }
+      const cursor = after === undefined ? null : this.#link(scope, after, room);
+      room -= cursor?.bytes ?? 0;
+      if (after !== undefined && (cursor?.invocation !== invocation || cursor.call !== entry.call || cursor.tool !== entry.tool)) {
+        page.changeState = "uncertain";
+        continue;
+      }
+      const key = Buffer.byteLength(scope.session) + Buffer.byteLength(entry.call) + Buffer.byteLength(invocation);
+      const remaining = Math.min(limit - ids.length, Math.floor(keyRoom / Math.max(1, key)));
+      if (remaining <= 0) {
+        page.changeState = key > limits.bytes ? "oversize" : "pending";
+        continue;
+      }
+      const links = db.query<{ change: number }, [string, string, string, string, number, number, number]>(`SELECT change FROM talk_change
+        WHERE user = ? AND talk = ? AND call = ? AND invocation = ? AND (at, change) > (?, ?) ORDER BY at, change LIMIT ?`
+      ).all(scope.user, scope.session, entry.call, invocation, cursor?.at ?? Number.MIN_SAFE_INTEGER, cursor?.change ?? 0, remaining + 1);
+      keyRoom -= key * links.length;
+      if (links.length > remaining) {
+        links.pop();
+        page.changeNext = links.at(-1)!.change;
+      }
+      for (const link of links) {
+        ids.push(link.change);
+        tools.set(link.change, entry.tool);
+        page.ids.push(link.change);
+      }
+    }
+    const { rows, units, origins, deferred } = this.#units(scope, ids, limits);
+    for (const link of origins) if (tools.get(link.change) === link.tool) targets.set(link.change, link.target);
+    for (const page of pages.values()) {
+      const split = page.ids.findIndex((id) => deferred.has(id));
+      if (split >= 0) {
+        page.ids.length = split;
+        if (split) page.changeNext = page.ids[split - 1]!;
+        else {
+          delete page.changeNext;
+          page.changeState = "pending";
+        }
+      }
+      page.ids = page.ids.filter((id) => {
+        const unit = units.get(id);
+        if (!targets.has(id) || !unit || unit.issue) {
+          page.changeState = unit?.issue ?? "uncertain";
+          return false;
+        }
+        return true;
+      });
+    }
+    return { pages, rows, units, targets };
+  }
+
+  /** Membership, scope, prior reversal and head are checked again under the writer
+   * lock. The worker's plan includes no state or unrequested history. */
+  async undoThread(scope: RunScope, change: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (this.#authority(scope)?.job !== null || !this.madeIn(scope.user, scope.session, change)) {
+      return { changes: [], left: [{ code: "not_reversible" }] };
+    }
+    const limits = await this.limits(scope);
+    signal?.throwIfAborted();
+    const { store, writes } = this.#d;
+    const check = () => {
+      const link = this.#link(scope, change, limits.bytes);
+      if (this.#authority(scope)?.job !== null || !link?.invocation || !link.target) return null;
+      const { rows, units, origins } = this.#units(scope, [change], limits);
+      const unit = units.get(change);
+      const row = rows.get(change);
+      if (!row || !unit || unit.issue || (row.chat !== null && row.chat !== link.target)) return null;
+      return { link, unit, origins, stamp: store.user(scope.user).undoStamp(link.target) };
+    };
+    const stale = { changes: [], left: [{ code: "changed_since" }] };
+    const initial = check();
+    if (!initial) return { changes: [], left: [{ code: "not_reversible" }] };
+    if (initial.unit.undone) return { changes: [], left: [] };
+    signal?.throwIfAborted();
+    const result = await store.readChanges(scope.user, { kind: "undo", chat: initial.link.target!, members: initial.unit.members, limits }).catch(() => null);
+    signal?.throwIfAborted();
+    if (!result) return { changes: [], left: [{ code: "not_reversible" }] };
+    if (result.kind !== "undo" || initial.stamp !== result.plan.stamp) return stale;
+    return await writes.run(() => {
+      signal?.throwIfAborted();
+      const locked = check();
+      if (!locked || JSON.stringify(locked) !== JSON.stringify(initial)) return stale;
+      signal?.throwIfAborted();
+      const committed = store.user(scope.user).commitUndo(result.plan);
+      signal?.throwIfAborted();
+      return committed;
+    }, "undoing changes an agent of his made");
   }
 
   /**
-   * Undoes a change the thread made, as the user's own (the store's `undo`: the changes reversing it are recorded at the chat's head,
+   * Undoes a change a job made, as the user's own (the store's `undo`: the changes reversing it are recorded at the chat's head,
    * citing it). A change made in an edit of his (a tool that edits as he does, a time control among them) is taken back with the whole
    * edit, each unit of it once, the last first, as GM → Edits takes an edit back; one taken back already records nothing.
    */
@@ -294,33 +621,30 @@ export class Talks {
 
   /**
    * Undoes changes in the order given, in one write, each as `undo` does: a change of an edit with the whole edit, and one taken back
-   * already, by an earlier one of these or before, records nothing. A job's Undo and Undo all take this one road, as a thread's does.
+   * already, by an earlier one of these or before, records nothing. A job's Undo and Undo all take this road.
    */
-  async undoAll(user: string, changes: readonly number[]): Promise<{ changes: readonly { id: number }[]; left: readonly Report[] }> {
+  async undoAll(user: string, changes: readonly number[], authorize?: (id: number) => boolean, limits: ChangeLimits = defaultLimits, signal?: AbortSignal): Promise<{ changes: readonly { id: number }[]; left: readonly Report[] }> {
     const s = this.#d.store.user(user);
+    signal?.throwIfAborted();
     return await this.#d.writes.run(() => {
+      signal?.throwIfAborted();
+      const visited = new Set<number>();
       const recorded: { id: number }[] = [];
       const left: Report[] = [];
       for (const change of changes) {
-        if (this.undone(user, [change]).size > 0) continue;
-        const made = s.change(change);
-        const cite = made?.cite;
-        const edit = typeof cite === "object" && cite !== null && !Array.isArray(cite) && typeof cite.tap === "string" ? cite.tap : null;
-        let ids = [change];
-        if (made !== null && edit !== null && made.chat !== null) {
-          const all = s.ownerChanges(made.chat).filter((c) => typeof c.cite === "object" && c.cite !== null && !Array.isArray(c.cite) && c.cite.tap === edit);
-          // The store takes a change back with the rest of its unit: one change of each unit is enough.
-          const units = new Map<string, number>();
-          for (const c of all) {
-            const group = typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && typeof c.value.group === "string" ? `group:${c.value.group}` : `change:${c.id}`;
-            if (!units.has(group)) units.set(group, c.id);
-          }
-          ids = [...units.values()].reverse();
+        if (visited.has(change)) continue;
+        const unit = this.#units({ user }, [change], limits).units.get(change);
+        if (!unit || unit.issue || (authorize && !unit.members.every(authorize))) {
+          left.push({ code: "not_reversible" });
+          continue;
         }
-        const done = s.undo(ids);
+        for (const id of unit.members) visited.add(id);
+        if (unit.undone) continue;
+        const done = s.undo(change, "player", limits);
         recorded.push(...done.changes);
         left.push(...done.left);
       }
+      signal?.throwIfAborted();
       return { changes: recorded, left };
     }, "undoing changes an agent of his made");
   }

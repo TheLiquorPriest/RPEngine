@@ -81,6 +81,7 @@ describe("a chat of one reality", () => {
     const { ts, swiped } = oneReality();
     // The database as the earlier build left it: no column for a change's reality, no trial table, at the version before.
     const db = ts.store.db;
+    for (const index of ["change_invalid_undo", "change_broken_unit", "change_tap", "change_group", "change_undo", "change_owner_ord", "turn_created", "chat_created"]) db.run(`DROP INDEX ${index}`);
     db.run("ALTER TABLE change DROP COLUMN reality");
     db.run("DROP TABLE IF EXISTS trial");
     db.run("PRAGMA user_version = 17");
@@ -88,7 +89,7 @@ describe("a chat of one reality", () => {
     const dump = (): Record<string, unknown[]> => Object.fromEntries(tables.map((t) => [t, db.query(`SELECT * FROM ${t} ORDER BY rowid`).all()]));
     const before = dump();
     expect((before.snapshot ?? []).length).toBeGreaterThan(0);
-    expect(migrateStore(db)).toBe(19);
+    expect(migrateStore(db)).toBe(22);
     const after = dump();
     for (const t of tables) expect(after[t]?.length).toBe(before[t]?.length);
     expect(after.change).toEqual((before.change ?? []).map((row) => ({ ...(row as object), reality: null })));

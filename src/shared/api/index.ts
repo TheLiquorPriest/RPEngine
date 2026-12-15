@@ -5644,10 +5644,11 @@ export interface TalkChangeWords {
   op: string;
   words: string | null;
   with: number[];
+  unitSize?: number;
 }
 
 /** One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first; `tooLarge` where its size exceeded the window's remaining room), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words. */
-export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true; tooLarge?: { size: number; room: number } } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[] };
+export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true; tooLarge?: { size: number; room: number } } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[]; changeState?: "uncertain" | "malformed" | "oversize" | "pending"; changeNext?: number };
 
 /** A message to a thread. */
 export interface TalkMessage {
@@ -5697,6 +5698,7 @@ export interface TalkWork {
   /** Server time in milliseconds when read, for elapsed waits. */
   now?: number;
   ended: boolean;
+  unavailable?: true;
   agents: TalkWorker[];
   asks: TalkAsk[];
 }
@@ -10288,7 +10290,7 @@ export interface ApiRoutes {
   /** One of his threads and a page of its entries, oldest first: the newest `talk.entriesPage` of them, or `limit`, ending before the entry `before` names. Each tool call comes with the ids of the store's changes it made. */
   "GET /api/v1/talks/:talk": {
     params: { talk: string };
-    query: { before?: string; limit?: number };
+    query: { changeEntry?: string; changeAfter?: number; before?: string; limit?: number };
     body: undefined;
     reply: TalkRead;
     paged: false;
