@@ -78,6 +78,7 @@ export type DependencyProof = Placement & {
   started: number | null;
 };
 
+export type ReceivingStage = Exclude<DependencySelection["minimum"], "result">;
 export type ReceivingRequest = {
   event: string;
   work: WorkRef & { piece: string };
@@ -107,7 +108,7 @@ export interface DependencyHost {
   resolve(db: Database, cut: DependencyCut, handle: string): Ref | undefined;
   disclose(db: Database, cut: DependencyCut, decision: DependencyDecision): boolean;
   proof(db: Database, cut: DependencyCut, selected: DependencySelection, budget: DependencyBudget): DependencyProof | undefined;
-  receiving(db: Database, cut: DependencyCut, proof: DependencyProof, budget: DependencyBudget): ReceivingRequest | undefined;
+  receiving(db: Database, cut: DependencyCut, proof: DependencyProof, stage: ReceivingStage, budget: DependencyBudget): ReceivingRequest | undefined;
   // Stage invalidation in the host's existing durable outbox, then notify
   // passive listeners only after the writer has committed.
   decision(db: Database, row: DependencyDecision): undefined;
@@ -164,20 +165,24 @@ export function selected(proof: DependencyProof, selection: DependencySelection)
     && (head.rev !== selection.version || same(head.detail, proof.versionRef));
 }
 
-function delivered(cut: DependencyCut, proof: DependencyProof, minimum: DependencySelection["minimum"], read: ReceivingRequest): boolean {
+function delivered(cut: DependencyCut, proof: DependencyProof, minimum: ReceivingStage, read: ReceivingRequest): boolean {
   const { delivery: d } = read;
   if (!same(read.work, proof.attempt) || read.reader !== cut.reader || read.incarnation !== cut.incarnation
     || !same(read.input, cut.input) || !read.request || !read.conversation || d.request !== read.request
     || d.recipient !== read.reader || d.conversation !== read.conversation || !same(d.source, proof.head.result?.result)
-    || d.form !== "whole" || d.unit !== "utf16" || !Number.isSafeInteger(d.size) || d.size <= 0 || d.status === "unknown"
+    || d.form !== "whole" || d.unit !== "utf16" || !Number.isSafeInteger(d.size) || d.size <= 0 || d.status !== minimum
     || !d.span?.part || !Number.isSafeInteger(d.span.from) || d.span.from < 0 || !Number.isSafeInteger(d.span.to)
     || d.span.to - d.span.from !== d.size || d.span.digest !== d.source.digest) return false;
-  const stages = ["request-visible", "transport", "response", "acknowledged"];
-  if (stages.indexOf(d.status) < stages.indexOf(minimum)) return false;
-  const seq = minimum === "request-visible" ? d.visibleSeq : minimum === "transport" ? d.sentSeq
-    : minimum === "response" ? d.responseSeq : d.acknowledgedSeq;
-  return seq !== undefined && /^(0|[1-9][0-9]*)$/.test(seq) && /^(0|[1-9][0-9]*)$/.test(d.offeredSeq)
-    && BigInt(seq) >= BigInt(d.offeredSeq);
+  const marks = [d.offeredSeq, d.placedSeq, d.visibleSeq];
+  if (minimum !== "request-visible") marks.push(d.sentSeq);
+  if (minimum === "response" || d.responseSeq) marks.push(d.responseSeq);
+  if (minimum === "acknowledged") marks.push(d.acknowledgedSeq);
+  let last = 0n;
+  for (const mark of marks) {
+    if (!mark || !/^[1-9][0-9]*$/.test(mark) || BigInt(mark) <= last) return false;
+    last = BigInt(mark);
+  }
+  return true;
 }
 
 export type Observation = Pick<DependencyView, "state" | "request" | "result"> & {
@@ -206,7 +211,7 @@ export function observe(host: DependencyHost, cut: DependencyCut, row: Omit<Depe
     return { ...empty, state: "stale" };
   }
   if (row.selection.minimum === "result") return { ...empty, result: proof.resultHandle, state: "satisfied", ended: head.changed };
-  const read = host.receiving(db, cut, proof, budget);
+  const read = host.receiving(db, cut, proof, row.selection.minimum, budget);
   if (read) charge(read);
   if (!read || !delivered(cut, proof, row.selection.minimum, read) || !validRef(read.receipt, cut.scope.path.space) || !host.evidence.visible(read.receipt)
     || (row.request && (row.request !== read.request || !same(row.receipt, read.receipt)))

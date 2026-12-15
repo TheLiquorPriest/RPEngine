@@ -1,19 +1,45 @@
 // §5.revisions, §5.recovery and §5.contracts. Invented records on the actual migration
 // runner, application's WriteQueue and the store fixture used by store/undo.
-import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, rename, readFile, readdir, rm, stat, symlink, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHarness, type Harness } from "rp-harness";
+import { createFolderHost, type FolderController, type FolderEnrollment, type FolderHost } from "rp-harness/hosts/folder";
+import { rigModels, scriptedModel } from "rp-harness/testing/rig";
 import type {
   AcceptedPart, Basis, Check, ContractFences, Delivery, EffectIntent, Fence, FenceDecision, JsonValue, Receipt, Ref, ReleaseCut, TrustedScope, WorkEvent,
 } from "rp-harness/contract";
+import { compose } from "../../src/app/compose";
+import { lineLog, openApp } from "../../src/app";
+import { makeBed, writeConfig } from "../app/helpers";
+import { physicalOwner, type FileEnrollment } from "../../src/turn/retention-physical";
+import { takeFolderLock } from "../../src/app/data-folder";
+import type { RetentionConnect, RetentionControl } from "../../src/turn/retention-install";
+import { Auth } from "../../src/app/auth";
+import { makeBackup, type StoreCopier } from "../../src/app/backup";
+import { backupOps } from "../../src/app/backups-route";
+import { Builds } from "../../src/app/update";
+import { admitBackup, backupOwner, mountRetention, type RetentionIssuer, type RetentionRoot } from "../../src/turn/retention";
+import { CONFIG_DEFAULTS, dataPaths } from "../../src/app/config";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
+import { expiryFilter, retainedSources } from "../../src/app/retained";
+import { TreeChats, TREE_MIGRATIONS } from "../../src/tree/chats";
+import { type PruneDeps, planPrune } from "../../src/tree/prune";
+import { TreeNotes } from "../../src/tree/notes";
+import { TreeSuggestions } from "../../src/tree/suggestions";
 import { STORE_MIGRATIONS } from "../../src/store/schema";
-import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
+import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "../../src/turn/tables";
+import { clearForgotten } from "../../src/turn/forgotten";
+import { turnPrompts } from "../../src/turn/prompt";
+import { kvStore } from "../../src/turn/kv";
+import { CallRows } from "../../src/turn/usage";
 import { EvidenceService, type RevisionRecord } from "../../src/turn/evidence";
+import { digest } from "../../src/turn/evidence/scope";
+import { openSet, shippedTexts } from "../guidance/set";
 import { EffectService, effectIntent, reversalArgs, type Command, type Writer } from "../../src/turn/effects";
 import { engine, pay, testStore, USER } from "../store/fixtures";
 
@@ -30,39 +56,163 @@ const revision = (source: Ref): RevisionRecord => ({
   author: "pilot", producer: work, fields: [], audience, type: "observation", basis: basis(),
 });
 
-// The Assistant owner supplies this immediately preceding step at integration.
-const assistant = HARNESS_MIGRATIONS.find(s => s.version === 34) ?? {
-  version: 34, name: "Assistant change invocation links", sql: `
-ALTER TABLE talk_change ADD COLUMN invocation TEXT;
-ALTER TABLE talk_change ADD COLUMN target TEXT;
-CREATE INDEX talk_change_call ON talk_change (user, talk, call, invocation, at, change);
-CREATE INDEX talk_change_origin ON talk_change (user, change, talk);`,
-};
-
-function open(file: string, backups: string | null = null) {
-  const db = openDatabase(file, 2000);
+function registry(harness = Infinity, store = Infinity) {
   const migrations = new Migrations();
-  migrations.add("store", STORE_MIGRATIONS);
-  migrations.add("harness", [...HARNESS_MIGRATIONS.filter(s => s.version < 34), assistant, EVIDENCE_STEP]);
-  const options = { user: USER, version: "new", backups, now: () => 1 };
+  migrations.add("store", STORE_MIGRATIONS.filter(s => s.version <= store));
+  migrations.add("prompt", PROMPT_MIGRATIONS);
+  migrations.add("files", TREE_MIGRATIONS);
+  migrations.add("harness", HARNESS_MIGRATIONS.filter(s => s.version <= harness));
+  return migrations;
+}
+
+test("a populated .13 file advances through 34 and 35 once, preserving the original and refusing a downgrade", async () => {
+  const root = await mkdtemp(join(tmpdir(), "upgrade-"));
+  const file = join(root, "story.db");
+  const options = { user: USER, version: "new", backups: join(root, "copies"), now: () => 1 };
+  let db = openDatabase(file, 2000);
   try {
-    if (backups) {
-      const previous = new Migrations();
-      previous.add("store", STORE_MIGRATIONS);
-      previous.add("harness", [...HARNESS_MIGRATIONS.filter(s => s.version < 34), assistant]);
-      migrate(db, previous, { ...options, version: "old" });
-      db.run("INSERT INTO kv VALUES(?,?,?)", [USER, "old", "kept"]);
-      const outcome = migrate(db, migrations, options);
-      expect(outcome.applied.map(s => s.version)).toEqual([35]);
-      expect(outcome.backup).toBeTruthy();
-      expect(db.query("SELECT value FROM kv WHERE user=? AND key='old'").get(USER)).toEqual({ value: "kept" });
-    } else migrate(db, migrations, options);
+    migrate(db, registry(33, 19), { ...options, version: "3.2.2.4.13" });
+    db.run("INSERT INTO talk_change VALUES(?, 'desk', 7, 'post', 'first', 3)", [USER]);
+    db.run("INSERT INTO kv VALUES(?, 'original', ?)", [USER, '{ "amount":25 }']);
+    const outcome = migrate(db, registry(35), options);
+    expect(outcome.applied.map(s => [s.area, s.version])).toEqual([
+      ["store", 20], ["store", 21], ["store", 22], ["harness", 34], ["harness", 35],
+    ]);
+    if (!outcome.backup) throw Error("unavailable");
+    expect((await stat(outcome.backup)).mode & 0o777).toBe(0o600);
+    const before = new Database(outcome.backup, { readonly: true });
+    try {
+      expect(before.query("SELECT * FROM talk_change").get()).toEqual({ user: USER, talk: "desk", change: 7, tool: "post", call: "first", at: 3 });
+      expect(before.query("SELECT 1 FROM sqlite_schema WHERE name='effect_intent'").get()).toBeNull();
+      expect(before.query("SELECT max(version) AS v FROM migration WHERE area='harness'").get()).toEqual({ v: 33 });
+    } finally { before.close(); }
+    db.close();
+    db = openDatabase(file, 2000);
+    expect(() => migrate(db, registry(34), options)).toThrow("newer");
+    expect(migrate(db, registry(35), options)).toEqual({ applied: [], backup: null });
+    expect(db.query("SELECT * FROM talk_change").get()).toEqual({
+      user: USER, talk: "desk", change: 7, tool: "post", call: "first", at: 3, invocation: null, target: null,
+    });
+    expect(db.query("SELECT value FROM kv WHERE user=? AND key='original'").get(USER)).toEqual({ value: '{ "amount":25 }' });
+    expect(db.query("SELECT 1 FROM evidence_revision").get()).toBeNull();
+    expect(db.query("SELECT 1 FROM effect_intent").get()).toBeNull();
+    db.run("SAVEPOINT incomplete");
+    db.run("DROP TRIGGER retain_effect_receipt");
+    expect(() => migrate(db, registry(35), options)).toThrow("unavailable");
+    db.run("ROLLBACK TO incomplete");
+    db.run("RELEASE incomplete");
+    db.run("SAVEPOINT incomplete");
+    db.run("DROP TABLE effect_refusal");
+    expect(() => migrate(db, registry(35), options)).toThrow("unavailable");
+    db.run("ROLLBACK TO incomplete");
+    db.run("RELEASE incomplete");
+    const joined = { ...options, version: "joined" };
+    const current = migrate(db, registry(), joined);
+    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38], ["harness", 39]]);
+    expect(await readdir(options.backups)).toHaveLength(2);
+    db.close();
+    db = openDatabase(file, 2000);
+    expect(migrate(db, registry(), joined)).toEqual({ applied: [], backup: null });
+    expect(db.query("SELECT value FROM kv WHERE user=? AND key='original'").get(USER)).toEqual({ value: '{ "amount":25 }' });
+    for (const object of ["INDEX work_high", "TRIGGER reclaim_work", "TABLE work_link", "INDEX dependency_required",
+      "TRIGGER retain_dependency_choice", "TABLE dependency_choice"]) {
+      db.run("SAVEPOINT damaged");
+      db.run("DROP " + object);
+      expect(() => migrate(db, registry(), joined)).toThrow("unavailable");
+      db.run("ROLLBACK TO damaged");
+      db.run("RELEASE damaged");
+    }
+    db.run("INSERT INTO work_claim VALUES(?,'owner','op','identity','claim')", [USER]);
+    expect(retainedSources(db, USER, "unknown")).toBe(true);
+    expect(retainedSources(db, "other", "unknown")).toBe(false);
+  } finally { db.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("fresh and upgraded recovery lookups seek only the owner's queued and running jobs", () => {
+  const sql = "SELECT 1 FROM job INDEXED BY job_by_state WHERE user=? AND state IN ('queued','running') LIMIT 1";
+  const options = { user: USER, version: "current", backups: null, now: () => 1 };
+  for (const upgrade of [false, true]) {
+    const db = openDatabase(":memory:", 2000);
+    try {
+      migrate(db, upgrade ? registry(37) : registry(), options);
+      db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<512)
+        INSERT INTO job(user,id,state) SELECT ?,i,'done' FROM n`, [USER]);
+      db.run("INSERT INTO job(user,id,state) VALUES('other','one','running'),('other','two','queued')");
+      if (upgrade) {
+        expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='job_by_state'").get()).toBeNull();
+        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38], ["harness", 39]]);
+      }
+      expect(migrate(db, registry(), options)).toEqual({ applied: [], backup: null });
+      expect(db.query<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + sql).all(USER).map(r => r.detail))
+        .toEqual(["SEARCH job USING COVERING INDEX job_by_state (user=? AND state=?)"]);
+      const active = db.query(sql);
+      expect(active.get(USER)).toBeNull();
+      expect(active.get("other")).not.toBeNull();
+      for (const state of ["queued", "running"]) {
+        db.run("UPDATE job SET state=? WHERE user=? AND id='1'", [state, USER]);
+        expect(active.get(USER)).not.toBeNull();
+      }
+      db.run("UPDATE job SET state='done' WHERE user=? AND id='1'", [USER]);
+      expect(active.get(USER)).toBeNull();
+    } finally { db.close(); }
+  }
+});
+
+test("a collision rolls back all of step 35 and leaves the prior step and the backup intact", async () => {
+  const root = await mkdtemp(join(tmpdir(), "collision-"));
+  const options = { user: USER, version: "new", backups: join(root, "copies"), now: () => 1 };
+  const db = openDatabase(join(root, "story.db"), 2000);
+  try {
+    migrate(db, registry(34), { ...options, version: "prior" });
+    db.run("CREATE TABLE effect_receipt(user TEXT)");
+    db.run("INSERT INTO effect_receipt VALUES(?)", [USER]);
+    expect(() => migrate(db, registry(35), options)).toThrow("harness migration 35");
+    expect(db.query("SELECT max(version) AS v FROM migration WHERE area='harness'").get()).toEqual({ v: 34 });
+    expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='evidence_revision'").get()).toBeNull();
+    expect(db.query("SELECT * FROM effect_receipt").get()).toEqual({ user: USER });
+    expect(await readdir(options.backups)).toHaveLength(1);
+  } finally { db.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+for (const [step, collision, created] of [
+  [36, "work_by_attempt", "work_link"], [37, "dependency_required", "dependency_choice"],
+  [38, "job_by_state", "trace_projection"], [39, "trace_projection", "turn_ledger_speech_source"],
+] as const) {
+  test("a failed harness migration " + step + " preserves the earlier prefix and its copy", async () => {
+    const root = await mkdtemp(join(tmpdir(), "collision-"));
+    const options = { user: USER, version: "new", backups: join(root, "copies"), now: () => 1 };
+    const db = openDatabase(join(root, "story.db"), 2000);
+    try {
+      migrate(db, registry(step - 1), { ...options, version: "prior" });
+      db.run("CREATE TABLE " + collision + "(user TEXT)");
+      expect(() => migrate(db, registry(), options)).toThrow("harness migration " + step);
+      expect(db.query("SELECT max(version) AS v FROM migration WHERE area='harness'").get()).toEqual({ v: step - 1 });
+      expect(db.query("SELECT 1 FROM sqlite_schema WHERE name=?").get(created)).toBeNull();
+      expect(await readdir(options.backups)).toHaveLength(1);
+    } finally { db.close(); await rm(root, { recursive: true, force: true }); }
+  });
+}
+
+function open(file: string) {
+  const db = openDatabase(file, 2000);
+  try {
+    migrate(db, registry(), { user: USER, version: "new", backups: null, now: () => 1 });
     const writes = new WriteQueue(db, 20);
     const state = { bindingRev: "v1", allowed: true, grant: "1", branch: "north", visible: true, admitted: true, confirmed: true, fail: false };
     const evidence = new EvidenceService({
       db, writes, scope, recipient: "watcher", store: "local", rows: 12, bytes: 16000, now: () => 4,
       authorize: (_, caller, action) => action === "recover" || (state.allowed && caller.path.branch === state.branch && caller.grant.rev === state.grant),
       visible: (_, __, recipient, r) => state.visible && recipient === "watcher" && r.id !== "hidden",
+      provenance: (into, caller, fact) => {
+        if (into !== db || !into.inTransaction) return;
+        const chat = caller.chat;
+        const paired = fact.table === "event_inbox" || fact.table === "delivery" || fact.table === "evidence_cut" ||
+          (fact.table === "effect_intent" && (fact.value.mode === "paired" || fact.value.mode === "peer"));
+        return { complete: true, peers: paired ? [{ store: "seat", generation: "boot", chat, session: "desk" }] : [], sources: [
+          { chat, kind: "turn", item: "t" }, { chat, kind: "run", item: "r" },
+          { chat, kind: "session", item: "desk" }, { chat, kind: "job", item: "ferry" },
+        ] };
+      },
       attest: () => state.admitted,
       observed: () => state.confirmed,
       external: (_, r) => r.id === "grant" ? "current" : "unknown",
@@ -103,6 +253,879 @@ function command(op: string, mode: Command["mode"] = "local", args: JsonValue = 
 const result: Writer = () => ({
   state: "committed", changes: [ref("change")], prior: [ref("before")], resultRefs: [ref("after")],
   original: 10, result: 9, destinationRef: ref("acct_wren"),
+});
+
+async function identity(file: string) {
+  const { dev, ino } = await lstat(file, { bigint: true });
+  return { dev, ino };
+}
+
+test("a private full archive restores revisions, pending work, refusals and committed receipts without replay", async () => {
+  const root = await mkdtemp(join(tmpdir(), "archive-"));
+  const paths = dataPaths(root);
+  const b = open(paths.database);
+  const peer: ContractFences = {
+    prepare: async () => { throw Error("unexpected"); },
+    decision: async () => undefined,
+    finish: async () => { throw Error("unexpected"); },
+  };
+  try {
+    await writeConfig(paths, { lumiverse: { user: USER } });
+    const folder = join(paths.files, "chats", "pier");
+    await mkdir(folder, { recursive: true });
+    const sibling = new Database(join(folder, "rph.sqlite"));
+    try {
+      sibling.run("PRAGMA journal_mode=WAL");
+      sibling.run("CREATE TABLE marker(value INTEGER)");
+      sibling.run("INSERT INTO marker VALUES(7)");
+      const r = ref("map");
+      await b.writes.run(db => {
+        b.evidence.append(db, revision(r), null);
+        b.evidence.depend(db, { id: "beat", scene: "landing", beat: "dock", producer: work, minimum: r,
+          reasonRef: r, decisionRev: "one", consumingInput: "arrival", sourceRefs: [r], state: "pending",
+          mode: "required", stage: "release" }, null);
+      });
+      const paid = command("paid");
+      await b.effects.reserveIntent(paid);
+      const previous = await b.effects.commitEffect(paid, result);
+      const denied = command("denied");
+      b.effects.connect(peer);
+      b.state.admitted = false;
+      expect((await b.effects.prepare(scope, denied.intent, denied.action, { bindingRev: "v1" })).prepared).toBe(false);
+      b.state.admitted = true;
+      await b.effects.reserveIntent(command("owed", "external", payment, "other"));
+      const event: WorkEvent = { id: "seen", sourceStore: "seat", generation: "boot", seq: "9007199254740993",
+        scope: scope.path, work, kind: "progress", at: 0, audience, rev: "first" };
+      expect((await b.evidence.publish(scope, event)).status).toBe("recorded");
+      const ops = backupOps(paths, () => 1, {
+        owns: path => path === "chats/pier/rph.sqlite",
+        admit: async () => ({ user: USER, complete: true, rows: 12, bytes: 16000, valid: () => true, confirm: async () => true, release() {},
+          peers: [{ file: await identity(join(folder, "rph.sqlite")), path: "chats/pier/rph.sqlite", store: "seat", generation: "boot" }] }),
+        copy: async (_, to) => { sibling.run("VACUUM INTO ?", [to]); return true; },
+      });
+      expect((await ops.plan()).skipped).toEqual([]);
+      const made = await ops.make();
+      expect((await stat(made.path)).mode & 0o777).toBe(0o600);
+      await expect(ops.make()).rejects.toThrow("already");
+      expect(await readdir(paths.backups)).toEqual([made.name]);
+      const archive = new Bun.Archive(await readFile(made.path));
+      const files = await archive.files();
+      expect([...files.keys()].sort()).toEqual(["files/chats/pier/rph.sqlite", "rpe.db"]);
+      const restored = join(root, "restored");
+      await mkdir(restored, { mode: 0o700 });
+      // Check the supported tar restore before openDatabase reapplies the private mode.
+      const unpack = Bun.spawn(["tar", "-xf", made.path, "-C", restored], { stderr: "inherit" });
+      expect(await unpack.exited).toBe(0);
+      for (const name of files.keys()) expect((await stat(join(restored, name))).mode & 0o777).toBe(0o600);
+      const other = new Database(join(restored, "files/chats/pier/rph.sqlite"), { readonly: true });
+      try { expect(other.query("SELECT value FROM marker").get()).toEqual({ value: 7 }); }
+      finally { other.close(); }
+      const copy = open(dataPaths(restored).database);
+      try {
+        copy.effects.connect(peer);
+        expect(retainedSources(copy.db, USER, "c", "session", "desk")).toBe(true);
+        expect(retainedSources(copy.db, USER, "c", "session", "free")).toBe(false);
+        expect((await copy.evidence.publish(scope, event)).status).toBe("duplicate");
+        expect(copy.evidence.readBasis([r], [], []).sources).toEqual([r]);
+        expect(copy.db.query("SELECT rev FROM dependency WHERE user=? AND path=?").get(USER, copy.evidence.path)).toEqual({ rev: "one" });
+        expect(await copy.effects.commitEffect(paid, () => { throw Error("replayed"); })).toEqual(previous);
+        await expect(copy.effects.reserveIntent(denied)).rejects.toThrow("conflict");
+        expect(copy.effects.receipt("owed", 0)?.receipt.state).toBe("pending");
+        await expect(copy.writes.run(db => copy.evidence.guardBranch(db))).rejects.toThrow("unresolved");
+        copy.state.visible = false;
+        expect(() => copy.effects.receipt("paid", 0)).toThrow("forbidden");
+        expect(new EffectService(new EvidenceService({
+          ...copy.evidence.host, scope: { ...scope, user: "user-b" },
+        }), copy.effects.policy).pending(0).keys).toEqual([]);
+      } finally { await copy.close(); }
+    } finally { sibling.close(); }
+  } finally { await b.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("an archive with retained decisions rejects partial copies, crossing commits and other owners", async () => {
+  const root = await mkdtemp(join(tmpdir(), "partial-"));
+  const paths = dataPaths(root);
+  const b = open(paths.database);
+  try {
+    await writeConfig(paths, { lumiverse: { user: USER } });
+    await mkdir(paths.files);
+    const store = join(paths.files, "rph.sqlite");
+    const sibling = new Database(store);
+    sibling.run("CREATE TABLE marker(value INTEGER)");
+    sibling.close();
+    const held: StoreCopier = {
+      owns: () => true, copy: async () => false,
+      admit: async () => ({ user: USER, complete: true, rows: 12, bytes: 16000, valid: () => true, confirm: async () => true, release() {},
+        peers: [{ file: await identity(store), path: "rph.sqlite", store: "seat", generation: "boot" }] }),
+    };
+    const legacy = await makeBackup(paths, 1, undefined, held);
+    expect(legacy.skipped.map(s => s.cause)).toEqual(["held"]);
+    await unlink(legacy.path);
+    await b.effects.reserveIntent(command("pending", "external"));
+    const foreign = new Auth({ db: b.db, writes: b.writes, owner: "other", now: () => 1, pageTokenMs: 1, sessionMs: 1, webKeyMs: null });
+    await expect(backupOps(paths, () => 1, undefined, foreign).make()).rejects.toThrow("forbidden");
+    await expect(backupOps(paths, () => 1, held).make()).rejects.toThrow("unavailable");
+    await expect(backupOps(paths, () => 1, { ...held, owns: () => false }).make()).rejects.toThrow("unavailable");
+    await expect(makeBackup(paths, 1, undefined, {
+      ...held,
+      copy: async (_, to) => {
+        expect((await backupOps(paths, () => 1).list()).items).toEqual([]);
+        await Bun.write(to, Bun.file(store));
+        await b.writes.run(db => db.run("INSERT INTO kv VALUES(?, 'changed', '1')", [USER]));
+        return true;
+      },
+    })).rejects.toThrow("unresolved");
+    const link = join(paths.files, "link");
+    await symlink(store, link);
+    await expect(backupOps(paths, () => 1).plan()).rejects.toThrow("unavailable");
+    await expect(makeBackup(paths, 1)).rejects.toThrow("unavailable");
+    await unlink(link);
+    await unlink(store);
+    const event: WorkEvent = { id: "seen", sourceStore: "seat", generation: "boot", seq: "2",
+      scope: scope.path, work, kind: "progress", at: 0, audience, rev: "first" };
+    await b.evidence.publish(scope, event);
+    await expect(backupOps(paths, () => 1).plan()).rejects.toThrow("unavailable");
+    await expect(makeBackup(paths, 1)).rejects.toThrow("unavailable");
+    await Bun.write(store, "partial");
+    await expect(backupOps(paths, () => 1).plan()).rejects.toThrow("unavailable");
+    await expect(makeBackup(paths, 1)).rejects.toThrow("unavailable");
+    await b.writes.run(db => db.run("INSERT INTO effect_refusal VALUES('user-b','other','op',0,'id')"));
+    await expect(makeBackup(paths, 1)).rejects.toThrow("forbidden");
+    expect(await readdir(paths.backups)).toEqual([]);
+  } finally { await b.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("retention protects prompt, call, job and talk sources for the owning account alone", async () => {
+  const b = open(":memory:");
+  const { db, writes } = b;
+  try {
+    const prompts = turnPrompts(db, writes, () => 1);
+    const calls = new CallRows(db, writes, { debug() {}, info() {}, warn() {}, error() {} });
+    const { jobs } = kvStore(db, writes);
+    const paid = command("paid");
+    await b.effects.reserveIntent(paid);
+    await b.effects.commitEffect(paid, result);
+    // The former account-wide predicate matched even a settled receipt.
+    expect(db.query("SELECT 1 WHERE EXISTS(SELECT 1 FROM effect_receipt WHERE user=?)").get(USER)).not.toBeNull();
+    for (const user of [USER, "user-b"]) {
+      await writes.run(into => {
+        into.run("INSERT INTO talk_change(user,talk,change,tool,call,at) VALUES(?,'desk',1,'post','one',1)", [user]);
+        into.run("INSERT INTO job(user,id,started,chat) VALUES(?,'ferry',1,'c')", [user]);
+        into.run("INSERT INTO turn_prompt(user,turn,chat,layout,lore,cut,received) VALUES(?,'t','c','{}','[]','{}',1)", [user]);
+        into.run("INSERT INTO talk_change(user,talk,change,tool,call,at) VALUES(?,'free',1,'post','two',1)", [user]);
+        into.run("INSERT INTO job(user,id,started,chat) VALUES(?,'free',1,'c')", [user]);
+        into.run("INSERT INTO turn_prompt(user,turn,chat,layout,lore,cut,received) VALUES(?,'free','c','{}','[]','{}',1)", [user]);
+        for (const [run, partition] of [["r", "first"], ["free", "first"], ["free", "next"]]) {
+          into.run(`INSERT INTO agent_sent(user,run,agent,started,ord,chat,turn,definition,name,tokens,chosen,trace_scope)
+            VALUES(?,?,'pilot',1,1,'c',?,'pilot','p',1,'[]',?)`, [user, run, run === "r" ? "t" : run, partition]);
+          into.run(`INSERT INTO call
+            (user,run,agent,n,started,ended,chat,definition,model,connection,input,cache_read,cache_write,output,stop,trace_scope)
+            VALUES(?,?,'pilot',1,1,2,'c','pilot','local','desk',1,0,0,1,'stop',?)`, [user, run, partition]);
+        }
+        prompts.prune(into, user, "c", 0, new Set());
+      });
+      expect(await calls.prune(user, 2, user === USER ? "first" : "next")).toBe(2);
+      if (user === USER) {
+        for (const table of ["call", "agent_sent"]) {
+          expect(db.query(`SELECT run, trace_scope FROM ${table} WHERE user=? ORDER BY trace_scope`).all(user))
+            .toEqual([{ run: "r", trace_scope: "first" }, { run: "free", trace_scope: "next" }]);
+        }
+      }
+      expect(await calls.prune(user, 2)).toBe(user === USER ? 2 : 4);
+      expect(await jobs.prune({ user }, 2)).toBe(user === USER ? 1 : 2);
+      await clearForgotten({ db, writes, files: "", chats: { folders: () => null } },
+        { user, chat: "c" }, { sessions: ["desk", "free"], jobs: [], folders: [], files: [] });
+    }
+    await expect(jobs.delete({ user: USER }, "ferry")).rejects.toThrow("unresolved");
+    for (const table of ["turn_prompt", "agent_sent", "call", "job", "talk_change"]) {
+      expect(db.query(`SELECT user FROM ${table}`).all()).toEqual([{ user: USER }]);
+    }
+  } finally { await b.close(); }
+});
+
+test("a fork pins the authenticated originals and destination while unrelated work stays prunable", async () => {
+  const b = open(":memory:");
+  const { db, writes } = b;
+  try {
+    const fork = new EvidenceService({
+      ...b.evidence.host, scope: { ...scope, chat: "fork" },
+      provenance: (into, caller, origin) => {
+        if (!into.inTransaction || caller.chat !== "fork" || origin.table !== "evidence_revision") return;
+        return { complete: true, peers: [], sources: [
+          { chat: "original", kind: "session", item: "parent" },
+          { chat: "original", kind: "turn", item: "prior" },
+          { chat: "original", kind: "notes" },
+          { chat: undefined, kind: "job", item: "carried" },
+        ] };
+      },
+    });
+    const entry = revision(ref("prior"));
+    await expect(writes.run(into => {
+      fork.append(into, entry, null);
+      throw Error("rollback");
+    })).rejects.toThrow("rollback");
+    expect(retainedSources(db, USER, "original")).toBe(false);
+    expect(retainedSources(db, USER, "fork")).toBe(false);
+    await writes.run(into => fork.append(into, entry, null));
+    expect(retainedSources(db, USER, "fork")).toBe(true);
+    expect(retainedSources(db, USER, "original", "session", "parent")).toBe(true);
+    expect(retainedSources(db, USER, "original", "session", "free")).toBe(false);
+    expect(retainedSources(db, USER, "original", "notes")).toBe(true);
+    expect(retainedSources(db, USER, "original", "suggestions")).toBe(false);
+    expect(retainedSources(db, USER, undefined, "job", "carried")).toBe(true);
+    expect(retainedSources(db, USER, "another")).toBe(false);
+    expect(retainedSources(db, "another", "original")).toBe(false);
+    const noProof = new EvidenceService({ ...b.evidence.host, provenance: () => undefined });
+    await expect(writes.run(into => noProof.append(into, revision(ref("lost")), null))).rejects.toThrow("unavailable");
+    expect(retainedSources(db, USER, "c")).toBe(false);
+    const chatless = new EvidenceService({ ...b.evidence.host, scope: { ...scope, chat: undefined } });
+    await writes.run(into => chatless.append(into, revision(ref("letter")), null));
+    expect(retainedSources(db, USER, undefined, "session", "desk")).toBe(true);
+    expect(retainedSources(db, USER, "c", "session", "desk")).toBe(false);
+    for (const table of ["call", "agent_sent", "job", "turn_prompt", "own_job"] as const) {
+      const statement = db.prepare<{ detail: string }, [string]>(
+        `EXPLAIN QUERY PLAN DELETE FROM ${table} WHERE user=?${expiryFilter(db, USER, table)}`,
+      );
+      const plans = statement.all(USER);
+      statement.finalize();
+      const checks = plans.filter(p => /\b(?:SEARCH|SCAN) p\b/.test(p.detail));
+      expect(checks.length).toBeGreaterThan(0);
+      expect(checks.every(p => p.detail.startsWith("SEARCH p USING"))).toBe(true);
+    }
+    await writes.run(into => into.run("INSERT INTO dependency(user,path,id,rev,scene,body) VALUES(?,'unmapped','other','one','landing','{}')", [USER]));
+    expect(retainedSources(db, USER, "another")).toBe(true);
+    expect(fork.compare(basis(entry.material.source))).toEqual({ status: "unknown", cause: "unavailable" });
+    expect(() => fork.readBasis([entry.material.source], [], [])).toThrow("unknown");
+  } finally { await b.close(); }
+});
+
+test("a retained receipt permits suggestion and version cleanup outside an attested source", async () => {
+  const b = open(":memory:");
+  const { db, writes } = b;
+  const chats = new TreeChats(db, writes, "");
+  const notes = new TreeNotes({ db, writes, chats, files: "" });
+  const suggestions = new TreeSuggestions({ db, writes, now: () => 1 });
+  try {
+    const paid = command("once");
+    await b.effects.reserveIntent(paid);
+    await b.effects.commitEffect(paid, result);
+    const e = new EvidenceService({ ...b.evidence.host, provenance: () => ({ complete: true, peers: [], sources: [
+      { chat: "prior", kind: "notes" }, { chat: "prior", kind: "suggestions" },
+    ] }) });
+    await writes.run(into => e.append(into, revision(ref("old")), null));
+    for (const chat of ["prior", "c"]) {
+      const agent = { id: "pilot", definition: "pilot" };
+      const suggestion = await suggestions.file({ user: USER, chat, session: "free" }, agent,
+        { target: { file: "log.md" }, text: "x", reason: "y" });
+      if (!suggestion?.kept) throw Error("unavailable");
+      await suggestions.decide(USER, suggestion.id, "dismissed");
+      expect(await suggestions.pruneDecided(USER, chat, 0)).toBe(chat === "prior" ? 0 : 1);
+      await writes.run(into => {
+        for (const depth of [0, 1]) {
+          const turn = chat + depth;
+          into.run("INSERT INTO turn(user,id,chat,node,depth,kind,status,created) VALUES(?,?,?,?,?,'turn','done',1)",
+            [USER, turn, chat, turn, depth]);
+          into.run("INSERT INTO path_node(user,key,prev,turn,depth) VALUES(?,?,?,?,?)", [USER, turn, depth ? chat + 0 : null, turn, depth]);
+        }
+      });
+      await notes.recordVersion(USER, chat, chat + 0, "log.md", null, "x", agent, 1, true);
+      expect(await notes.fold(USER, chat, 0)).toBe(chat === "prior" ? 0 : 1);
+    }
+    await writes.run(into => into.run("DELETE FROM evidence_retention WHERE user=? AND origin='prior'", [USER]));
+    expect(retainedSources(db, USER, "unrelated")).toBe(true);
+    expect(() => b.effects.receipt("once", 0)).toThrow("unavailable");
+  } finally { await b.close(); }
+});
+
+test("session cleanup spares pinned descendants and excludes a concurrent original writer through forget", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prune-"));
+  const b = open(join(root, "story.db"));
+  const { db, writes } = b;
+  try {
+    const chats = new TreeChats(db, writes, root);
+    const folders = await chats.place(USER, "c", { character: null, chat: { name: "Harbor" } });
+    const sessions = join(root, "chats", folders.character, folders.chat, "sessions");
+    for (const id of ["desk", "free", "parent"]) {
+      await mkdir(join(sessions, id), { recursive: true });
+      await Bun.write(join(sessions, id, "marker"), id);
+    }
+    const suggestions = new TreeSuggestions({ db, writes, now: () => 2 });
+    const removed: string[] = [];
+    const deps: PruneDeps = {
+      files: root, backups: join(root, "backups"), chats, db, writes, suggestions, now: () => 3,
+      sessions: async () => [], jobsOfNoChat: async () => [], turning: () => false,
+      forget: async (_, __, id, how) => {
+        if (!how) {
+          removed.push(id);
+          await expect(writes.run(into => b.evidence.append(into, revision(ref("late")), null))).rejects.toThrow("unresolved");
+        }
+        return { session: id, done: !how, sessions: id === "parent" ? ["parent", "desk"] : [id], jobs: [],
+          entries: 1, conversations: 1, bytes: 1, folders: [], files: [], earlier: [], unattributed: [] };
+      },
+    };
+    const plan = () => planPrune(deps, USER, { what: "sessions", chat: "c" });
+    const before = await plan();
+    const payment = command("once");
+    await b.effects.reserveIntent(payment);
+    await b.effects.commitEffect(payment, result);
+    await expect(before.take()).rejects.toThrow("unresolved");
+    expect(removed).toEqual([]);
+    const after = await plan();
+    expect(after.items.map(i => i.path.split("/").at(-1))).toEqual(["free"]);
+    await after.take();
+    expect(removed).toEqual(["free"]);
+    expect((await readdir(sessions)).sort()).toEqual(["desk", "parent"]);
+    await writes.run(into => b.evidence.append(into, revision(ref("late")), null));
+    await mkdir(join(sessions, "spare"));
+    await clearForgotten({ db, writes, files: root, chats }, { user: USER, chat: "c" },
+      { sessions: ["desk", "spare"], jobs: [], folders: ["sessions/desk", "sessions/spare"], files: [] });
+    expect((await readdir(sessions)).sort()).toEqual(["desk", "parent"]);
+    await chats.deleted(USER, "c", 4);
+    expect(await Bun.file(join(sessions, "desk", "marker")).text()).toBe("desk");
+    expect((await planPrune(deps, USER, { what: "chat", chat: "c" })).items).toEqual([]);
+    const other = await chats.place(USER, "other", { character: null, chat: { name: "Island" } });
+    const folder = join(root, "chats", other.character, other.chat);
+    await mkdir(folder, { recursive: true });
+    await Bun.write(join(folder, "marker"), "x");
+    await chats.deleted(USER, "other", 4);
+    const unrelated = await planPrune(deps, USER, { what: "chat", chat: "other" });
+    expect(unrelated.items).toHaveLength(1);
+    await unrelated.take();
+    expect(await Bun.file(join(folder, "marker")).exists()).toBe(false);
+    expect(b.effects.receipt("once", 0)?.receipt.state).toBe("committed");
+  } finally { await b.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("two required peers need the exact admitted inventory and a stable cut through publication", async () => {
+  const root = await mkdtemp(join(tmpdir(), "inventory-"));
+  const paths = dataPaths(root);
+  const b = open(paths.database);
+  const first = { path: "one/rph.sqlite", store: "first", generation: "boot", file: { dev: 0n, ino: 0n } };
+  const second = { path: "two/rph.sqlite", store: "second", generation: "boot", file: { dev: 0n, ino: 0n } };
+  const live: Database[] = [];
+  try {
+    await writeConfig(paths, { lumiverse: { user: USER } });
+    for (const p of [first, second]) {
+      await mkdir(join(paths.files, p.path, ".."), { recursive: true });
+      const db = new Database(join(paths.files, p.path));
+      p.file = await identity(join(paths.files, p.path));
+      live.push(db);
+      db.run("PRAGMA journal_mode=WAL");
+      db.run("CREATE TABLE marker(value INTEGER)");
+      db.run("INSERT INTO marker VALUES(1)");
+    }
+    const e = new EvidenceService({ ...b.evidence.host, producer: () => true,
+      provenance: (_, __, origin) => origin.table === "event_inbox" ? { complete: true, sources: [],
+        peers: [{ store: origin.value.sourceStore, generation: "boot", chat: "c", session: origin.value.sourceStore }] } : undefined });
+    for (const p of [first, second]) await e.publish(scope, { id: p.store, sourceStore: p.store, generation: "boot",
+      seq: "1", scope: scope.path, work, kind: "progress", at: 0, audience, rev: "first" });
+    expect(retainedSources(b.db, USER, "c", "session", "first")).toBe(true);
+    expect(retainedSources(b.db, USER, "c", "session", "second")).toBe(true);
+    const plan = b.db.query<{ detail: string }, [string, string, string]>(
+      "EXPLAIN QUERY PLAN SELECT 1 FROM evidence_peer WHERE user=? AND store=? AND generation=?",
+    ).all(USER, first.store, first.generation);
+    expect(plan.some(row => row.detail.startsWith("SEARCH evidence_peer USING PRIMARY KEY"))).toBe(true);
+    let peers = [first, second];
+    let mode = "ready";
+    let held = false;
+    const stores: StoreCopier = {
+      owns: path => peers.some(p => p.path === path),
+      admit: async () => {
+        expect(held).toBe(false);
+        held = true;
+        await b.writes.settled();
+        return { user: USER, complete: true, rows: mode === "short" ? 1 : 12, bytes: mode === "small" ? 1 : 16000,
+          peers, valid: () => held && mode !== "revoked", confirm: async () => held, release: () => { held = false; } };
+      },
+      copy: async (path, to) => {
+        expect(held).toBe(true);
+        if (path === second.path && mode === "held") return false;
+        live[path === first.path ? 0 : 1].run("VACUUM INTO ?", [to]);
+        if (path === second.path && mode === "write") live[0].run("INSERT INTO marker VALUES(2)");
+        if (path === second.path && mode === "revoke") mode = "revoked";
+        if (path === second.path && mode === "changed") peers[0] = { ...first, generation: "moved" };
+        return true;
+      },
+    };
+    const ops = backupOps(paths, () => 1, stores);
+    await expect(makeBackup(paths, 1)).rejects.toThrow("unavailable");
+    const { owns, copy } = stores;
+    await expect(makeBackup(paths, 1, undefined, { owns, copy })).rejects.toThrow("unavailable");
+    peers = [first];
+    await expect(ops.make()).rejects.toThrow("unavailable");
+    peers = [first, { ...second, store: "extra" }];
+    await expect(ops.make()).rejects.toThrow("unavailable");
+    peers = [first, { ...second, generation: "older" }];
+    await expect(ops.plan()).rejects.toThrow("unavailable");
+    peers = [first, second];
+    for (mode of ["short", "small"]) {
+      await expect(ops.make()).rejects.toThrow("unavailable");
+      expect(held).toBe(false);
+    }
+    for (mode of ["held", "write", "revoke", "changed"]) {
+      await expect(ops.make()).rejects.toThrow(mode === "held" ? "unavailable" : "unresolved");
+      expect(held).toBe(false);
+      expect(await readdir(paths.backups)).toEqual([]);
+    }
+    mode = "ready";
+    peers = [first, second];
+    const made = await ops.make();
+    expect(held).toBe(false);
+    expect(made.files).toBe(2);
+    live.pop()?.close();
+    await unlink(join(paths.files, second.path));
+    await expect(ops.plan()).rejects.toThrow("unavailable");
+    await expect(ops.make()).rejects.toThrow("unavailable");
+    expect(held).toBe(false);
+  } finally {
+    for (const db of live) db.close();
+    await b.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("startup and backup share held chat, alias and unopened chatless ownership even while barred", async () => {
+  const root = await mkdtemp(join(tmpdir(), "held-"));
+  const paths = dataPaths(root);
+  const b = open(paths.database);
+  const { db, writes } = b;
+  const builds = new Builds({ file: null, version: "fixture", now: Date.now, log: { debug() {}, info() {}, warn() {}, error() {} } });
+  const auth = new Auth({ db, writes, owner: USER, now: Date.now, pageTokenMs: 1, sessionMs: 1, webKeyMs: null });
+  const config = { ...CONFIG_DEFAULTS, lumiverse: { ...CONFIG_DEFAULTS.lumiverse, user: USER } };
+  const app = { builds, db, writes, auth, paths, config, now: Date.now };
+  const signal = new AbortController().signal;
+  const account = { user: USER, host: "rpe", principal: scope.principal, generation: "boot", grant: ref("account") };
+  const one = { user: USER, chat: "c", session: "original" };
+  const two = { user: USER, chat: undefined, session: "errand" };
+  const alias = { ...one, session: "fork" };
+  let revision = "first", mode = "", closed = 0, samples = 0, writer = "one";
+  const enrolled: RetentionRoot[] = [];
+  const walked: string[] = [];
+  const issuer: RetentionIssuer = {
+    current: () => ({ scope: account, revision, state: "ready" }),
+    async *roots() { yield* enrolled; },
+    async *pending(root) {
+      walked.push(root.store);
+      yield { keys: [], done: false };
+      if (mode !== "partial") yield { keys: root.owner.chat ? [] : [{ store: "unopened", op: "original", index: 0 }], done: true };
+    },
+    close: async () => { closed++; },
+  };
+  let held: Awaited<ReturnType<typeof mountRetention>> | undefined;
+  try {
+    await writeConfig(paths, { lumiverse: { user: USER } });
+    await writes.run(into => {
+      into.run("INSERT INTO tree_chat(user,chat,character,folder) VALUES(?,'c','river','pier')", [USER]);
+      into.run("INSERT INTO job(user,id,started,chat) VALUES(?,'first-job',1,NULL)", [USER]);
+    });
+    const chat = "chats/river/pier/rph.sqlite", other = "jobs/sessions/errand/rph.sqlite";
+    for (const [path, owner, store] of [[chat, one, "seat"], [other, two, "unopened"]] as const) {
+      const file = join(paths.files, path);
+      await mkdir(join(file, ".."), { recursive: true });
+      const sibling = new Database(file);
+      try { sibling.run("CREATE TABLE marker(value INTEGER)"); }
+      finally { sibling.close(); }
+      enrolled.push({ owner, store, file: await identity(file), generation: "boot", history: ["prior"],
+        catalog: !!owner.chat, aliases: owner.chat ? ["fork"] : [], writer: {
+          current: () => ({ ...owner, store, generation: "boot", writer, attempt: "exact" }),
+          check: () => "owned", interrupted: () => false,
+        } });
+    }
+    const start = () => mountRetention(app, issuer, signal);
+    const walk = async (mount: Awaited<ReturnType<typeof start>>) => {
+      const pending = [];
+      for await (const page of mount.pending(USER, 2, signal)) pending.push(...page);
+      return pending;
+    };
+    const incomplete = await start();
+    mode = "partial";
+    await expect(walk(incomplete)).rejects.toThrow("unavailable");
+    expect(() => incomplete.open()).toThrow("unavailable");
+    await incomplete.close();
+    await incomplete.close();
+    expect(closed).toBe(1);
+    mode = "";
+    walked.length = 0;
+    const mount = held = await start();
+    expect(mount.inventory(USER)).toEqual({ scope: account, state: "unresolved", barred: true });
+    expect(await walk(mount)).toEqual([{ store: "unopened", op: "original", index: 0 }]);
+    expect(walked).toEqual(["seat", "unopened"]);
+    expect(mount.inventory(USER)).toEqual({ scope: account, state: "ready", barred: true });
+    mount.open();
+    expect(mount.catalog(USER, "c")).toBe("original");
+    expect(mount.store(two)).toBe("unopened");
+    expect(mount.store(alias)).toBe("seat");
+    expect(mount.store({ ...alias, user: "other" })).toBeUndefined();
+    const seat = mount.seat(alias);
+    expect(seat?.current()?.session).toBe(alias.session);
+    expect(seat?.current()?.attempt).toBe("exact");
+    writer = "replacement";
+    expect(seat?.current()).toBeUndefined();
+    writer = "one";
+    const current = { ...scope, host: account.host, session: "fork" };
+    const evidence = new EvidenceService({ ...b.evidence.host, scope: current,
+      provenance: mount.provenance((into, op) => {
+        if (!into.inTransaction || op !== evidence.scope) return;
+        return { complete: true, sources: [{ chat: undefined, kind: "job", item: "first-job" }], peers: [
+          { chat: "c", session: mode === "alias" ? "other" : "fork", store: "seat", generation: "boot" },
+          { chat: undefined, session: "errand", store: "unopened", generation: mode === "generation" ? "unknown" : "prior" },
+        ] };
+      }),
+    });
+    const event: WorkEvent = { id: "arrived", sourceStore: "seat", generation: "boot", seq: "1",
+      scope: scope.path, work, kind: "progress", at: 0, audience, rev: "first" };
+    for (mode of ["alias", "generation"]) await expect(evidence.publish(current, event)).rejects.toThrow("unavailable");
+    mode = "";
+    expect((await evidence.publish(current, event)).status).toBe("recorded");
+    const effects = new EffectService(evidence, b.effects.policy);
+    const op = command("trip");
+    await effects.reserveIntent(op);
+    await effects.commitEffect(op, result);
+    b.state.allowed = false;
+    await expect(evidence.publish(current, event)).rejects.toThrow("forbidden");
+    expect(() => effects.receipt("trip", 0)).toThrow("forbidden");
+    for (const session of ["original", "fork"]) expect(retainedSources(db, USER, "c", "session", session)).toBe(true);
+    expect(retainedSources(db, USER, "c", "session", "free")).toBe(false);
+    expect(retainedSources(db, USER, undefined, "job", "first-job")).toBe(true);
+    expect(retainedSources(db, USER, undefined, "session", "errand")).toBe(true);
+    expect(retainedSources(db, USER, "c", "session", "errand")).toBe(false);
+    builds.recoveryActivity(() => {
+      samples++;
+      const view = mount.inventory(USER);
+      return view.barred && view.state === "ready" && mode !== "busy" ? "idle" : "unknown";
+    });
+    const ops = backupOps(paths, Date.now, {
+      admit: () => admitBackup(app),
+      owns: path => !!backupOwner(app, path),
+      copy: async (path, to) => {
+        expect(builds.barred).toBe(true);
+        expect(backupOwner(app, path)).toEqual(path === chat ? { user: USER, chat: "c" } : { user: USER, session: "errand" });
+        const sibling = new Database(join(paths.files, path), { readonly: true });
+        try { sibling.run("VACUUM INTO ?", [to]); }
+        finally { sibling.close(); }
+        if (mode === "withdraw") account.grant = ref("changed");
+        if (mode === "topology") revision = "changed";
+        if (mode === "busy-later") mode = "busy";
+        if (mode === "arrival") builds.admitted();
+        return true;
+      },
+    }, auth);
+    expect((await ops.plan()).files).toBe(2);
+    expect(samples).toBeGreaterThan(2);
+    expect(builds.barred).toBe(false);
+    const file = join(paths.files, other), outside = join(root, "other");
+    await Bun.write(join(paths.files, "rph.sqlite-wal"), Bun.file(file));
+    await expect(ops.make()).rejects.toThrow("unavailable");
+    await unlink(join(paths.files, "rph.sqlite-wal"));
+    await link(file, outside);
+    await expect(ops.plan()).rejects.toThrow("unavailable");
+    await unlink(outside);
+    await rename(file, outside);
+    await symlink(outside, file);
+    await expect(ops.make()).rejects.toThrow("unavailable");
+    await unlink(file);
+    await Bun.write(file, Bun.file(outside));
+    await expect(ops.make()).rejects.toThrow("unavailable");
+    await unlink(file);
+    await rename(outside, file);
+    for (mode of ["busy", "arrival", "busy-later", "withdraw", "topology"]) {
+      await expect(ops.make()).rejects.toThrow();
+      expect(builds.barred).toBe(false);
+      expect(backupOwner(app, chat)).toBeUndefined();
+      expect(await readdir(paths.backups)).toEqual([]);
+      account.grant = ref("account");
+      revision = "first";
+    }
+    mode = "";
+    const made = await ops.make();
+    expect(made.files).toBe(2);
+    expect(builds.barred).toBe(false);
+    await mount.close();
+    expect(closed).toBe(2);
+    expect(seat?.current()).toBeUndefined();
+    await expect(ops.plan()).rejects.toThrow("unavailable");
+    const omitted = enrolled.pop();
+    if (!omitted) throw Error("unavailable");
+    await expect(start()).rejects.toThrow("unavailable");
+    expect(closed).toBe(3);
+    // Some SQLite VFS implementations invalidate the live descriptor on link.
+    enrolled.push(omitted);
+    await link(paths.database, outside);
+    await expect(start()).rejects.toThrow("unavailable");
+    await unlink(outside);
+    expect(closed).toBe(4);
+  } finally { await held?.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("the composed writer discovers real stores, pages aliases and holds backup through publication", async () => {
+  const bed = await makeBed();
+  const config = { lumiverse: { url: null, user: USER } };
+  const account = { user: USER, host: "rpe", principal: "owner", generation: "boot", grant: ref("owner") };
+  const locations = new Map<string, string>();
+  const placements = new Map<string, FileEnrollment["placement"]>();
+  const aliases = Array.from({ length: 105 }, (_, i) => "alias-" + String(i).padStart(3, "0"));
+  const fixtures = open(":memory:");
+  const owners = new Map<string, FileEnrollment>();
+  const walked: string[] = [];
+  const stamps = new Set<string>();
+  let revision = "first", mode = "", closed = 0, pages = 0, watching = 0;
+  let installed: RetentionControl | undefined;
+  async function enroll(file: string, store: string, chat: string | undefined, session: string) {
+    const fileId = await identity(file);
+    owners.set(store, {
+      scope: structuredClone(account), chat, session, store, earlier: store === "earliest", attempt: "exact",
+      file: fileId, origin: { kind: "talk", opened: 1 }, placement: chat ? placements.get(chat)! : null, history: ["prior"],
+      get members() { return store === "c" ? aliases.length + 1 : store === "alone" ? 2 : 1; },
+      async aliases(after, rows) {
+        pages++;
+        if (store === "alone") return { items: [{ session: "errand", origin: { kind: "job", job: "traveler", started: 1 } }], done: true };
+        const wanted = store === "c" ? aliases.filter(id => !after || id > after) : [];
+        return { items: wanted.slice(0, rows).map(session => ({ session, origin: session === "scene"
+          ? { kind: "session", scene: "start", openedBy: "turn" } : { kind: "talk", opened: 1 } })), done: wanted.length <= rows };
+      },
+    });
+  }
+  const connect: RetentionConnect = async (app, signal) => ({
+    owner: await physicalOwner(app, auth => auth === app.auth ? account : undefined, {
+      current: () => ({ scope: account, stamp: revision, stores: owners.size + Number(mode === "missing") }),
+      enrolled: file => [...owners.values()].find(o => file.dev === o.file.dev && file.ino === o.file.ino),
+      original: () => undefined,
+      async observe(hold) {
+        const first = hold.current();
+        if (!first?.barred) throw Error("unavailable");
+        expect(first.attempt).toBe("exact");
+        expect(hold.original("unknown", 0)).toBeUndefined();
+        stamps.add(first.writer);
+        watching++;
+        let live = true;
+        return {
+          writer: {
+            current() {
+              const row = hold.current();
+              if (!live || mode === "lost" || !row) return;
+              const { session, chat, store, writer, attempt } = row;
+              return { user: row.scope.user, generation: row.scope.generation, session, chat, store, writer, attempt };
+            },
+            check: () => "unknown", interrupted: () => false,
+          },
+          async pending(generation, after) {
+            if (!hold.current()?.barred || !live) throw Error("unavailable");
+            walked.push(first.store + "/" + generation);
+            if (mode === "partial") return { done: false, items: [] };
+            if (mode === "pending" && !after) return { done: false, items: [{ op: "held", index: 0 }] };
+            return { done: true, items: [] };
+          },
+          close() { expect(live).toBeTrue(); live = false; watching--; },
+        };
+      },
+      async close() { closed++; },
+    }, signal),
+    authority: {
+      limits: () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30,
+        documentBytes: 262144, pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
+      registry: () => ({ rev: "list", actions: ["post"], roles: [], predicates: [] }),
+      hold: async () => undefined, recover: async () => "unresolved",
+      work: current => ({
+        authorize: async () => ({ allowed: false, reason: "forbidden" }),
+        resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
+        checkBasis: (scope, basis) => current()!.evidence.validate(scope, basis),
+        record: (scope, event) => current()!.evidence.publish(scope, event),
+      }),
+    },
+    installed(control) { installed = control; },
+  });
+  const local = { resumeOnStart: false, fetch: async () => { throw Error("offline"); } } as const;
+  const start = async () => {
+    const composition = compose({ ...local, retention: connect });
+    const base = bed.config(config);
+    const app = await openApp({ areas: composition.areas, config: { ...base, workers: { ...base.workers, readSources: 4 } },
+      paths: bed.paths, version: "1.0.0", now: () => bed.clock.now, log: lineLog(() => {}, () => bed.clock.now) });
+    return { app, turns: composition.turns()! };
+  };
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const seed = compose(local);
+    const initial = await bed.open({ areas: seed.areas, config });
+    const turns = seed.turns()!;
+    try {
+      for (const chat of ["c", "d", "e", "f"]) {
+        const folders = await turns.chats.place(USER, chat, { character: null, chat: { name: chat } });
+        locations.set(chat, join(bed.paths.files, "chats", folders.character, folders.chat));
+        await initial.writes.run(db => {
+          const row = turns.store.user(USER).createChat({ id: chat });
+          placements.set(chat, { character: folders.character, folder: folders.chat, created: row.created, seed: row.seed });
+          db.run("INSERT INTO talk VALUES(?,?,?,1)", [USER, "thread-" + chat, chat]);
+        });
+        await turns.harness.sessions.opensWith({ user: USER, chat, session: "thread-" + chat }, chat);
+      }
+      await initial.writes.run(db => {
+        for (const name of [...aliases, "earliest"]) db.run("INSERT INTO talk VALUES(?,?,'c',1)", [USER, name]);
+      });
+      const earlier = join(locations.get("c")!, "sessions", "earliest");
+      await mkdir(earlier, { recursive: true });
+      expect((await turns.harness.sessions.copyStore({ user: USER, chat: "c" }, join(earlier, "rph.sqlite"))).copied).toBe(true);
+    } finally { await initial.close(); }
+    for (const [chat, folder] of locations) await enroll(join(folder, "rph.sqlite"), chat, chat, "thread-" + chat);
+    await enroll(join(locations.get("c")!, "sessions", "earliest", "rph.sqlite"), "earliest", "c", "earliest");
+    for (mode of ["missing", "partial", "pending"]) await expect(start()).rejects.toThrow();
+    expect(closed).toBe(3);
+    expect(watching).toBe(0);
+    mode = "";
+    pages = walked.length = 0;
+    const { app, turns: active } = await start();
+    try {
+      if (!installed || !active.authority) throw Error("unavailable");
+      const control = installed;
+      expect(active.authority.current()).toEqual(account);
+      expect(await app.builds.recoveryWork()).toBe("idle");
+      expect(pages).toBe(4 + Math.ceil(aliases.length / 4));
+      expect(watching).toBe(5);
+      expect(walked.sort()).toEqual([...owners.keys()].flatMap(store => [store + "/boot", store + "/prior"]).sort());
+      const token = await app.auth.mintSession("web shell");
+      const auth = app.auth.answer("page", token.token, "tcp")!;
+      const read = (session: string, chat: string | null) => active.authority!.read(auth,
+        { kind: "talk", operation: "talk-page", id: session, chat, session, depth: "summary" }, new AbortController().signal,
+        async s => s.session);
+      expect(await read("alias-104", "c")).toBe("alias-104");
+      await expect(read("alias-104", "d")).rejects.toThrow();
+      const thread = { ...scope, host: "rpe", session: "thread-c" };
+      const evidence = new EvidenceService({
+        ...fixtures.evidence.host, db: app.db, writes: app.writes, scope: thread,
+        provenance: control.provenance(() => ({ complete: true, sources: [], peers: [
+          { chat: "c", session: "thread-c", store: "c", generation: "boot" },
+          { chat: "d", session: "thread-d", store: "d", generation: "prior" },
+          { chat: "c", session: "earliest", store: "earliest", generation: "prior" },
+        ] })),
+      });
+      const effects = new EffectService(evidence, fixtures.effects.policy);
+      const cmd = command("current");
+      await effects.reserveIntent(cmd);
+      await effects.commitEffect(cmd, result);
+      const backups = app.hooks.assistant.backups!();
+      await control.refresh(async () => {
+        expect(app.builds.barred).toBeTrue();
+        await expect(read("thread-c", "c")).rejects.toThrow();
+        await expect(backups.plan()).rejects.toThrow();
+        const folders = await active.chats.place(USER, "g", { character: null, chat: { name: "g" } });
+        const added = join(bed.paths.files, "chats", folders.character, folders.chat, "rph.sqlite");
+        const path = join(bed.paths.files, "jobs", "sessions", "alone");
+        await mkdir(path, { recursive: true });
+        const file = join(path, "rph.sqlite");
+        expect((await active.harness.sessions.copyStore({ user: USER, chat: "d" }, file)).copied).toBe(true);
+        expect((await active.harness.sessions.copyStore({ user: USER, chat: "f" }, added)).copied).toBe(true);
+        await app.writes.run(db => {
+          const row = active.store.user(USER).createChat({ id: "g" });
+          placements.set("g", { character: folders.character, folder: folders.chat, created: row.created, seed: row.seed });
+          db.run("INSERT INTO talk VALUES(?,'thread-g','g',1)", [USER]);
+          db.run("INSERT INTO talk VALUES(?,'alone',NULL,1)", [USER]);
+          db.run("INSERT INTO talk VALUES(?,'newer','c',1)", [USER]);
+          db.run("INSERT INTO session(user,id,chat,scene,opened_by) VALUES(?,'scene','c','start','turn')", [USER]);
+          db.run("INSERT INTO job(user,id,chat,started,state,value) VALUES(?,'traveler','',1,'done',?)",
+            [USER, JSON.stringify({ id: "traveler", started: 1, scope: { user: USER, session: "errand" } })]);
+        });
+        aliases.push("newer", "scene");
+        await enroll(file, "alone", undefined, "alone");
+        await enroll(added, "g", "g", "thread-g");
+        revision = "second";
+      });
+      expect(watching).toBe(7);
+      expect(await read("thread-g", "g")).toBe("thread-g");
+      await app.writes.run(db => db.run(`INSERT INTO job(user,id,chat,started,state,value) VALUES(?,'traveler','',1,'done',?)
+        ON CONFLICT(user,id) DO UPDATE SET value=excluded.value`,
+        [USER, JSON.stringify({ id: "traveler", started: 1, scope: { user: USER, session: "errand" }, transcript: [] })]));
+      await expect(app.writes.run(db => {
+        db.run("DELETE FROM talk WHERE user=? AND id='newer'", [USER]);
+        throw Error("rollback");
+      })).rejects.toThrow("rollback");
+      expect(await read("newer", "c")).toBe("newer");
+      expect(await read("alone", null)).toBe("alone");
+      expect((await backups.plan()).skipped).toEqual([]);
+      const copies = spyOn(active.env.durable!, "file");
+      const historical = spyOn(active.env.durable!, "earlier");
+      const saved = await backups.make();
+      expect(copies.mock.calls.map(([owner]) => owner)).toEqual(expect.arrayContaining([
+        { user: USER, chat: "c" }, { user: USER, chat: "d" }, { user: USER, session: "alone" },
+      ]));
+      expect(historical).toHaveBeenCalledWith({ user: USER, chat: "c", session: "earliest", earlier: true });
+      copies.mockRestore();
+      historical.mockRestore();
+      const archive = await new Bun.Archive(await readFile(saved.path)).files();
+      expect([...archive.keys()].filter(k => k.endsWith("/rph.sqlite"))).toHaveLength(7);
+      const file = join(bed.root, "restored");
+      await Bun.write(file, archive.get("rpe.db")!);
+      const snapshot = new Database(file, { readonly: true });
+      try {
+        expect(snapshot.query("SELECT 1 FROM effect_receipt WHERE user=?").get(USER)).not.toBeNull();
+        expect(retainedSources(snapshot, USER, "c", "session", "earliest")).toBe(true);
+      } finally { snapshot.close(); }
+      const hold = { id: "last", until: app.now() + app.config.service.drainWaitMs };
+      expect(await app.builds.recoveryWork(hold)).toBe("idle");
+      account.grant = ref("moved");
+      expect(app.builds.held(hold.id)).toBe(false);
+      app.builds.release(hold.id);
+      expect(active.authority.current()).toBeUndefined();
+      await expect(backups.plan()).rejects.toThrow();
+    } finally { await app.close(); }
+    expect(closed).toBe(4);
+    account.grant = ref("owner");
+    const crossing = await start();
+    try {
+      if (!installed) throw Error("unavailable");
+      await expect(installed.refresh(async () => {
+        revision = "third";
+        crossing.app.builds.admitted();
+      })).rejects.toThrow();
+      expect(crossing.app.builds.barred).toBeFalse();
+      expect(crossing.turns.authority!.current()).toBeUndefined();
+      expect(watching).toBe(0);
+    } finally { await crossing.app.close(); }
+    const reopened = await start();
+    try {
+      mode = "lost";
+      await expect(reopened.app.hooks.assistant.backups!().plan()).rejects.toThrow();
+      expect(reopened.app.builds.barred).toBeFalse();
+      expect(reopened.turns.authority!.current()).toBeUndefined();
+      expect(await reopened.app.builds.recoveryWork()).toBe("unknown");
+    } finally { await reopened.app.close(); }
+    expect(closed).toBe(6);
+    expect(stamps.size).toBe(6);
+    expect(watching).toBe(0);
+    mode = "";
+    const old = owners.get("d")!;
+    owners.set("d", { ...old, history: [] });
+    await expect(start()).rejects.toThrow();
+    owners.set("d", old);
+    const moved = await start();
+    try {
+      moved.app.config.lumiverse.user = "another";
+      expect(moved.turns.authority!.current()).toBeUndefined();
+      await expect(admitBackup(moved.app)).rejects.toThrow();
+      moved.app.config.lumiverse.user = USER;
+      expect(moved.turns.authority!.current()).toBeUndefined();
+      await expect(moved.app.hooks.assistant.backups!().plan()).rejects.toThrow();
+    } finally { await moved.app.close(); }
+    const cold = await start();
+    try {
+      const { app, turns } = cold;
+      const token = await app.auth.mintSession("web shell");
+      const auth = app.auth.answer("page", token.token, "tcp")!;
+      const disclose = () => turns.authority!.read(auth, { kind: "talk", operation: "talk-page", id: "alone",
+        chat: null, session: "alone", depth: "summary" }, new AbortController().signal, async s => s.session);
+      expect(await disclose()).toBe("alone");
+      const hold = { id: "drift", until: app.now() + app.config.service.drainWaitMs };
+      expect(await app.builds.recoveryWork(hold)).toBe("idle");
+      await app.writes.run(db => db.run("UPDATE talk SET opened=opened+1 WHERE user=? AND id='thread-g'", [USER]));
+      expect(app.builds.held(hold.id)).toBeFalse();
+      app.builds.release(hold.id);
+      await expect(disclose()).rejects.toThrow();
+      expect(await app.builds.recoveryWork()).toBe("unknown");
+    } finally { await cold.app.close(); }
+    expect(watching).toBe(0);
+    await expect(start()).rejects.toThrow();
+    lock.release();
+    await expect(start()).rejects.toThrow();
+    expect(closed).toBe(11);
+  } finally { lock.release(); await fixtures.close(); await bed.remove(); }
 });
 
 // Match the opposite participant at the public boundary. Its private artifact
@@ -232,8 +1255,11 @@ test("delivery records only attested observations and carry requires the matched
     const source = ref("part");
     const observation: Delivery = {
       source, id: "view", recipient: "watcher", size: 12, unit: "utf16", mode: "reference", conversation: "cab",
-      request: "letter", form: "whole", status: "offered", offeredSeq: "1",
+      request: "letter", form: "unknown", status: "offered", offeredSeq: "1",
     };
+    const admitted: Delivery = { ...observation, form: "whole", status: "admitted", entry: "2", placedSeq: "3" };
+    const view: Delivery = { ...admitted, status: "request-visible", visibleSeq: "5",
+      span: { from: 1, to: 13, part: "body", digest: source.digest } };
     const cut: ReleaseCut = { state: "prepared", scope: scope.path, prepare: "release", lead: "pilot",
       sessions: [{ key: "pilot", incarnation: "one", conversation: 1, entry: 2, inbox: "rev" }],
       windows: [], parts: [source], high: "10" };
@@ -249,20 +1275,21 @@ test("delivery records only attested observations and carry requires the matched
     await expect(writes.run(db => e.delivery(db, { ...observation, status: "transport", sentSeq: "5" }))).rejects.toThrow("forbidden");
     b.state.confirmed = true;
     await writes.run(db => {
-      e.delivery(db, { ...observation, status: "request-visible", visibleSeq: "4" });
+      e.delivery(db, admitted);
+      e.delivery(db, view);
       e.markRelease(db, complete, 7);
     });
     expect(e.carry(complete).stagedOrd).toBe(7);
     expect(() => e.carry({ ...complete, completion: "other" })).toThrow("conflict");
-    await expect(writes.run(db => e.delivery(db, { ...observation, status: "admitted", placedSeq: "3" }))).rejects.toThrow("conflict");
-    expect(b.db.query("SELECT count(*) AS n FROM delivery").get()).toEqual({ n: 2 });
+    await expect(writes.run(db => e.delivery(db, { ...admitted, placedSeq: "4" }))).rejects.toThrow("conflict");
+    expect(b.db.query("SELECT count(*) AS n FROM delivery").get()).toEqual({ n: 3 });
   } finally { await b.close(); }
 });
 
 test("durable participant keeps both pins across a lost answer and never repeats a committed effect", async () => {
   const root = await mkdtemp(join(tmpdir(), "evidence-"));
   const file = join(root, "story.db");
-  let b = open(file, join(root, "copies"));
+  let b = open(file);
   let answer: FenceDecision | undefined;
   let lose = true;
   const peer: ContractFences = {
@@ -688,6 +1715,9 @@ test("recovery reconstructs a previous boot and settles an observed external pos
     await Promise.all([settle(), settle()]);
     expect(current.pending(0).keys).toHaveLength(0);
     expect(() => restored.receipt("send", 0)).toThrow("forbidden");
+    expect(retainedSources(b.db, USER, "c", "session", "desk")).toBe(true);
+    expect(retainedSources(b.db, USER, "c", "session", "other")).toBe(false);
+    expect(b.db.query("SELECT 1 FROM evidence_unplaced WHERE user=?").get(USER)).toBeNull();
     b.state.allowed = true;
     const replay = await restored.reserveIntent(post);
     expect(replay.reserved).toBe(false);
@@ -1415,4 +2445,131 @@ test("contradictory admission or missing stored evidence cannot authenticate a r
     expect(b.db.query("SELECT count(*) AS n FROM effect_refusal").get()).toEqual({ n: 0 });
     await expect(b.writes.run(db => b.evidence.guardBranch(db))).rejects.toThrow("unresolved");
   } finally { await b.close(); }
+});
+
+test("unproved view or wire mappings cannot acquire delivery marks or change immutable material", async () => {
+  const b = open(":memory:");
+  const source = ref("cut");
+  const offered: Delivery = { ...revision(source).material, id: "excerpt", recipient: "watcher", request: "read",
+    conversation: "room", form: "unknown", status: "offered", offeredSeq: "1" };
+  const admitted: Delivery = { ...offered, status: "admitted", form: "range", placedSeq: "3", entry: "2" };
+  const span = { from: 40, to: 43, part: "body", digest: "subset" };
+  const view: Delivery = { ...admitted, size: 3, span, status: "request-visible", visibleSeq: "5" };
+  const wire: Delivery = { ...view, status: "transport", sentSeq: "7", span: { ...span, from: 1, to: 4 } };
+  const save = (item: Delivery) => b.writes.run(db => b.evidence.delivery(db, item));
+  try {
+    await b.writes.run(db => {
+      b.evidence.append(db, revision(source), null);
+      b.evidence.append(db, revision(ref("different")), null);
+    });
+    const malformed = structuredClone(offered);
+    Reflect.set(malformed, "offeredSeq", "01");
+    for (const item of [view, admitted, wire, { ...offered, size: 1 }, malformed,
+      { ...offered, visibleSeq: "9" }, { ...offered, span }] satisfies Delivery[]) await expect(save(item)).rejects.toThrow();
+    await save(offered);
+    for (const change of [{ request: "other" }, { recipient: "other" }, { conversation: "elsewhere" },
+      { source: ref("different") }, { requiredBy: ref("cut") }, { recoveryRef: ref("cut") }, { mode: "required" },
+      { size: 9 }, { unit: "tokens" }, { offeredSeq: "2" }, { placedSeq: "1" }, { offeredSeq: "0" },
+      { placedSeq: undefined }, { sentSeq: "7" }] satisfies Partial<Delivery>[]) {
+      await expect(save({ ...admitted, ...change })).rejects.toThrow();
+    }
+    await save(admitted);
+    for (const change of [{ placedSeq: "4" }, { visibleSeq: "2" }, { span: { ...span, digest: source.digest } },
+      { entry: undefined }, { entry: "3" }, { size: 12 }, { span: undefined }, { span: { ...span, from: -1, to: 2 } },
+      { form: "whole" }, { span: { ...span, to: 42 } }] satisfies Partial<Delivery>[]) {
+      await expect(save({ ...view, ...change })).rejects.toThrow();
+    }
+    await save(view);
+    await save(offered);
+    await save(view);
+    await expect(save({ ...admitted, entry: "other" })).rejects.toThrow();
+    await expect(save({ ...wire, sentSeq: undefined })).rejects.toThrow();
+    await expect(save({ ...wire, span: { ...span, digest: "different" } })).rejects.toThrow();
+    await expect(save({ ...wire, span: { ...span, part: "other" } })).rejects.toThrow();
+    await expect(save({ ...view, status: "response", responseSeq: "8" })).rejects.toThrow();
+    const opaque: Delivery = { ...offered, status: "transport", placedSeq: "3", visibleSeq: "5" };
+    await expect(save({ ...opaque, sentSeq: "7" })).rejects.toThrow();
+    await expect(save({ ...opaque, visibleSeq: undefined })).rejects.toThrow();
+    await save(opaque);
+    await expect(save({ ...wire, status: "response", responseSeq: "9" })).rejects.toThrow();
+    const answer: Delivery = { ...opaque, status: "response", responseSeq: "9" };
+    await save(answer);
+    await expect(save({ ...answer, status: "acknowledged", acknowledgedSeq: "11" })).rejects.toThrow();
+    const next = { ...offered, id: "unbound", request: "retry", offeredSeq: "11" } satisfies Delivery;
+    await save(next);
+    const unknown: Delivery = { ...next, status: "unknown" };
+    await save(unknown);
+    await expect(save({ ...unknown, form: "whole", status: "admitted", placedSeq: "15" })).rejects.toThrow();
+    await expect(save({ ...unknown, status: "transport", form: "whole", sentSeq: "15",
+      span: { ...span, from: 0, to: 12, digest: source.digest } })).rejects.toThrow();
+    await save({ ...unknown, status: "transport" });
+    await save({ ...unknown, status: "response", responseSeq: "17" });
+    const rows = b.db.query<{ body: string }, []>("SELECT body FROM delivery ORDER BY seq").all().map(r => JSON.parse(r.body));
+    expect(rows.slice(0, 5)).toEqual([offered, admitted, view, opaque, answer]);
+    expect(rows).toHaveLength(9);
+    expect(rows.every(r => !r.sentSeq && !r.acknowledgedSeq)).toBe(true);
+  } finally { await b.close(); }
+});
+
+test("public Harness coverage for an unmapped Talk reference remains unknown in the journal", async () => {
+  const files = await openSet(shippedTexts());
+  let controller!: FolderController;
+  let host: FolderHost | undefined;
+  let h: Harness | undefined;
+  const b = open(":memory:");
+  try {
+    await files.harness.close();
+    files.put("global", "17.md", "17");
+    const { user, chat, session } = files.scope;
+    const run = "step", space = "bay", recipient = "assistant-1", generation = "g1", agent = "assistant", message = "13";
+    const origin = { assignment: "trial", attempt: "first", run, session, talk: session };
+    host = await createFolderHost({ dir: files.host.dir, user, durable: true, authority: {
+      key: crypto.getRandomValues(new Uint8Array(32)), connect(c) { controller = c; },
+      registry: () => ({ rev: "1", actions: [], roles: [], predicates: [] }),
+      limits: () => ({ rows: 32, bytes: 65536, scan: 64, preview: 128, chunk: 256, nodes: 1000, depth: 30,
+        documentBytes: 65536, pieces: 8, observers: 4, graph: 20, inputBytes: 2048, minCheckMs: 100, maxCheckMs: 500, retryMs: 500 }),
+      hold: async () => ({ current: () => true, release() {} }),
+      inventory: async () => ({ current: () => true, release() {} }),
+    } });
+    const model = scriptedModel([{ pieces: [{ text: "42" }] }]);
+    const harness = h = createHarness(host, { models: {
+      agentModel: async () => model.agentModel("off"), models: () => rigModels([model]), ended() {},
+    } });
+    const setup = { user, chat, session, root: session, space, principal: "owner", generation, revision: "v1",
+      expires: host.clock.now() + 100000, checkpoint: "step", origin, workflows: [], files: ["@global/17.md"], run,
+      agent: { id: recipient, definition: agent }, rights: [{ right: "start", state: "yes" }] };
+    const admission: FolderEnrollment = { ...setup, grant: "one", access: { kind: "evidence", action: "record",
+      target: { space, id: session, kind: "talk", rev: run, digest: digest([session, run, agent, message, null]) } } };
+    const writer = { ...admission, producer: { session, role: "lead", parts: [], withdrawn: [], reads: [] } };
+    const sender = await controller.enroll(writer);
+    await sender.run(() => harness.talk!(files.scope, agent, message, {
+      progress() {}, content() {}, finish() {}, error() { throw Error("unexpected"); },
+    }));
+    expect(model.requests).toHaveLength(1);
+    const read = await controller.enroll({ ...setup, grant: "two", access: { kind: "evidence", action: "coverage",
+      target: { space, kind: "coverage", id: recipient, rev: generation, digest: digest(["coverage", recipient, [origin, recipient, null]]) } } });
+    const history = await read.run(caller => harness.evidence!.coverage(caller, { work: origin, recipient }));
+    expect(history.items.map(item => item.status)).toEqual(["offered", "unknown"]);
+    const [source] = sender.basis.sources;
+    expect(history.items.every(row => Bun.deepEquals(row.source, source) && row.form === "unknown")).toBe(true);
+    await sender.run(async caller => {
+      const evidence = new EvidenceService({ ...b.evidence.host, scope: caller, recipient, store: sender.store,
+        authorize: (_, active) => Bun.deepEquals(active, sender.scope),
+        visible: (_, __, to, ref) => to === recipient && Bun.deepEquals(ref, source),
+        observed: (_, row) => history.items.some(item => Bun.deepEquals(row, item)),
+      });
+      await b.writes.run(db => {
+        evidence.append(db, { ...revision(source), audience: [recipient], producer: origin,
+          material: { source, size: 2, unit: "bytes", mode: "reference" }, basis: { ...basis(), scope: caller.path } }, null);
+        for (const row of history.items) evidence.delivery(db, row);
+      });
+      const saved = b.db.query<{ body: string }, []>("SELECT body FROM delivery ORDER BY seq").all();
+      expect(saved.map(row => JSON.parse(row.body))).toEqual(history.items);
+    });
+  } finally {
+    await h?.close();
+    await host?.close();
+    await files.close();
+    await b.close();
+  }
 });

@@ -4,7 +4,7 @@ import type { Database } from "bun:sqlite";
 import type {
   ContractRegistration, ReplyRequest, ReplyPermit, WindowDirectoryEntry, AuthorityUse, ContractPermission,
   AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
-  LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
+  LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
 import type { SteerAction, SteerCall, SteerSource } from "../steer-binding";
 import type { SteerPress } from "../../shared/steer";
@@ -53,10 +53,13 @@ export type ProducerCall = Parameters<ProducerPort["authorize"]>[0];
 export type ProducerPlan = NonNullable<Awaited<ReturnType<ProducerPort["authorize"]>>>;
 export type RunnerRequest = Catalog & { writer: string; run: string; agent: AgentRef; inputDigest: string };
 export type Enrollment = {
+  authorization?: string;
   request: RunnerRequest; origin: WorkRef; submission: string; checkpoint: string; basis: AuthorityLease["basis"];
   record: NonNullable<ReturnType<ProducerPort["record"]>>;
 };
-export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan };
+export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string };
+export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
+export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: ReadApproval };
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
 // The application retains the original assignment and its policy. Neither
 // the requested window nor a Harness-supplied invocation establishes access.
@@ -75,10 +78,11 @@ export interface LeadAccess {
   reads: Extract<AuthorityUse, { kind: "summary" | "detail" }>[];
   permissions: { call: ProducerCall; phases: ContractPermission[] }[];
 }
-export interface Destinations {
+export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   liveActor?: ActorProof;
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
+  prepareRead?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean): Promise<boolean>;
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
   unit?(db: Database, op: string, index: number): Unit | undefined;
   delivery?(db: Database): boolean;
@@ -119,7 +123,12 @@ export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "exte
 }
 
 type Background = Extract<Lookup, { kind: "producer" | "recover" }>;
-export type Original = { target: Press; control: Control; variant: OwnerCommand; live?: LiveRecord };
+export type CloseSelection = { session: string; chat: string | null; generation: string; rev: string; epoch: string; attempt?: string };
+export type Original = {
+  target: Press; control: Control; variant: OwnerCommand; live?: LiveRecord;
+  close?: { scope: TrustedRunScope; store: string; writer: string; opened: number; catalog?: Catalog & { writer: string } };
+};
+export type CloseIntent = (call: SteerCall, op: string, close?: CloseSelection) => Promise<Original | undefined>;
 // Writer-owned, supplied only at the existing bindAuthority installation.
 export interface LiveRecord {
   scope: TrustedRunScope;
@@ -155,7 +164,7 @@ export interface LiveInputs {
   activation: LiveAuthority["activation"];
   mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
 }
-export type PressRequest = SteerCall & { selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
+export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
 
 export interface AuthorityMount {
   turns?: LeadIssuer;
@@ -183,6 +192,7 @@ export interface AuthorityMount {
 export interface AuthoritySource extends Pick<AuthorityMount, "turns" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
   readonly cursorKey: Uint8Array;
   steering?: SteerSource;
+  closeIntent?: CloseIntent;
   activation?: LiveAuthority["activation"];
   // Resolve through the same open writer inventory as seat(), including the
   // original root on recovery. No store allocation or guessed thread for reads.
@@ -209,12 +219,14 @@ export interface LaneCalls {
 
 export interface LaneAuthority extends LaneCalls {
   steering?: SteerSource;
+  closeIntent?: CloseIntent;
   activate(): Promise<void>;
   current(): HostUserScope | undefined;
   post(auth: CallAuth, session: string, message: string, sink: ReplySink, signal: AbortSignal,
     stored?: () => void): Promise<void>;
   produce<T>(producer: Producer, signal: AbortSignal, call: (scope: TrustedRunScope,
     services: { evidence: EvidenceService; effects: EffectService }) => Promise<T>): Promise<T>;
+  correction?(admission: ToolAdmission): (CorrectionGrant & { call: ProducerCall; checkpoint: string }) | undefined;
   trace(target: TraceTarget): boolean;
   beatCount(scope: TrustedScope, work: WorkRef): { value: number; proof: Ref } | undefined;
 }

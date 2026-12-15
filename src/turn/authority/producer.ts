@@ -9,7 +9,7 @@ import { contractTools } from "./contracts";
 import { Operation } from "./operation";
 import { sameScope } from "./owner";
 import { validate } from "./proof";
-import type { Admission, ApprovalPlan, LeadIssuer, ProducerPort } from "./types";
+import type { Admission, ApprovalPlan, CorrectionGrant, LeadIssuer, ProducerCall, ProducerPort } from "./types";
 
 function index(n: number) {
   return Number.isSafeInteger(n) && n >= 0;
@@ -60,13 +60,16 @@ export function requestBasis(a: Admission, value: Basis) {
 }
 
 function matches(a: Admission, { call, plan }: ApprovalPlan, original: ToolAdmission) {
+  const expected = plan.units.flatMap((unit, i) => unit.bindingRev ? [i] : []);
   return sameScope(original.scope, a.scope) && same(original.work, a.origin) && same(original.basis, a.basis)
     && original.op === call.op && original.invocation === call.invocation && original.parent === call.parent
     && same(original.approvals, plan.approvals) && original.intents.length === plan.units.length
-    && original.fences.length === plan.units.filter(unit => unit.bindingRev).length
-    && original.fences.every(fence => {
-      const unit = plan.units[fence.index];
-      return unit && unit.action === fence.action && unit.bindingRev === fence.bindingRev && fence.op === call.op
+    && original.fences.length === expected.length && expected.every((i, position) => {
+      const fence = original.fences[position];
+      const intent = original.intents[i];
+      const unit = plan.units[i];
+      return fence && intent && unit && fence.index === i && fence.id === digest([a.scope, intent, unit.action, unit.bindingRev])
+        && unit.action === fence.action && unit.bindingRev === fence.bindingRev && fence.op === call.op
         && same(fence.scope, a.scope.path) && same(fence.grant, a.scope.grant) && same(fence.basis, a.basis);
     })
     && plan.units.every((unit, i) => {
@@ -77,9 +80,33 @@ function matches(a: Admission, { call, plan }: ApprovalPlan, original: ToolAdmis
     });
 }
 
+export function preview(call: Omit<ProducerCall, "op" | "invocation">, scope: Admission["scope"],
+  grant: Omit<CorrectionGrant, "firstInvocation"> & { firstInvocation?: string }, invocation?: string) {
+  const { source, firstInvocation, version } = grant;
+  const args = call.args;
+  if (!scope.chat || call.name !== "correction_preview" || call.from !== "host" || call.tier !== "read"
+    || call.right !== undefined || call.requiredRight !== undefined || call.permission !== undefined
+    || call.permissions !== undefined || call.actions !== undefined || call.switchable !== undefined
+    || source.space !== scope.path.space || ![source.id, source.kind, source.rev, source.digest, version].every(nonblank)
+    || !args || typeof args !== "object" || Array.isArray(args) || args.ref !== source.id || args.rev !== source.rev
+    || (call.gateArgs !== undefined && !same(call.gateArgs, args))) return false;
+  return Object.keys(args).every(k => ["chat", "ref", "rev", "cursor"].includes(k))
+    && (!Object.hasOwn(args, "chat") || args.chat === scope.chat)
+    && (Object.hasOwn(args, "cursor") ? nonblank(args.cursor) && nonblank(firstInvocation) && firstInvocation !== invocation
+      : firstInvocation === invocation);
+}
+
+export function correction(op: Operation | undefined, admission: ToolAdmission) {
+  if (!op?.current()) return;
+  const approved = op.dispatched(admission.op);
+  const grant = approved?.read?.correction;
+  if (approved && grant && matches(op.facts, approved, admission) && op.current()) {
+    return structuredClone({ ...grant, call: approved.call, checkpoint: op.facts.checkpoint });
+  }
+}
+
 export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
   connection: () => ContractFences | undefined, issuer?: LeadIssuer): ProducerPort {
-  const plans = new WeakMap<Operation, Map<string, ApprovalPlan>>();
   function source() {
     const op = local.getStore();
     if (op?.facts.enrollment && op.facts.use.kind === "evidence" && op.facts.use.action === "record" && op.current()) return op;
@@ -90,10 +117,10 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     const peer = connection();
     const { held, facts } = parent;
     const { op, index } = use.kind === "effect" ? use.intent : use;
-    const approval = plans.get(parent)?.get(op);
+    const approval = parent.approval(op);
+    requireEvidence(peer && parent.open && parent.retained() && facts.producer, "unresolved");
     const binding = structuredClone(held.unit?.(app.db, op, index));
     const next: Admission = { ...facts, use, binding, beats: binding?.beats, catalog: undefined };
-    requireEvidence(peer && parent.open && facts.producer, "unresolved");
     if (use.kind === "effect") {
       const unit = approval?.plan.units[index];
       requireEvidence(unit && unit.action === use.action && unit.bindingRev === use.bindingRev && unit.local === use.local
@@ -107,9 +134,10 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     }
     // Only the original held owner can reconcile a reserved key. Harness
     // independently checks its durable invocation, memo and custody first.
-    const check = () => connection() === peer && parent.open && parent.retained() && (use.kind === "recover" || !!approval && parent.current()
-        && same(approval, held.approved?.(app.db, structuredClone(approval.call))))
-      && same(binding ?? null, held.unit?.(app.db, op, index) ?? null);
+    const check = (placing?: string) => connection() === peer && parent.open && parent.retained()
+      && (use.kind === "recover" || !!approval && same(approval, held.approved?.(app.db, structuredClone(approval.call)))
+        && (placing ? parent.valid(placing) : parent.current()))
+      && same(binding ?? null, held.unit?.(app.db, op, index) ?? null) && parent.open && parent.retained();
     const child = new Operation(app, clock, next, held, peer, check, parent.retained);
     try {
       requireEvidence(child.current(), "unresolved");
@@ -121,7 +149,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
 
   return {
     contractTools: issuer && contractTools(app, clock, local, connection, issuer, (op, admission, phase) => {
-      const approved = plans.get(op)?.get(admission.op);
+      const approved = op.dispatched(admission.op);
       return !!approved && matches(op.facts, approved, admission)
         && same(approved, op.held.approved?.(app.db, structuredClone(approved.call)))
         && !!op.facts.leadAccess?.permissions.some(p => same(p.call, approved.call) && p.phases.includes(phase));
@@ -143,32 +171,47 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     record() { return structuredClone(source()?.facts.enrollment?.record); },
     async authorize(call, original) {
       const op = source();
-      if (!op || !nonblank(call.op) || !nonblank(call.invocation)) return;
+      if (!op || !nonblank(call.name) || !nonblank(call.op) || !nonblank(call.invocation)) return;
       op.evidence.bounded(call);
+      call = structuredClone(call);
+      if (original) {
+        op.evidence.bounded(original);
+        original = structuredClone(original);
+      }
+      if (op.held.prepareRead && (!await op.held.prepareRead(structuredClone(call), op.facts.checkpoint, !!original, () => op.current())
+        || !op.current())) return;
       const approved = structuredClone(op.held.approved?.(app.db, structuredClone(call)));
       if (!approved || !same(approved.call, call) || !op.current()) return;
       op.evidence.bounded(approved);
-      const { plan } = approved;
-      if (!plan.units.length && (call.tier !== "read" || call.from !== "rph" || call.actions || call.switchable
-        || call.permission || call.permissions || call.requiredRight || call.right
-        || [call.args, call.gateArgs].some(v => v && typeof v === "object" && Object.hasOwn(v, "into")))) return;
+      const { plan, read } = approved;
+      if (call.name === "correction_preview" && (!read?.correction || plan.units.length)) return;
       const refs = [...plan.approvals];
+      if (!plan.units.length) {
+        if (!read || ["say", "delegate", "work_wait"].includes(call.name)
+          || call.tier !== "read" || call.actions !== undefined || call.switchable !== undefined
+          || call.permission !== undefined || call.permissions !== undefined
+          || [call.args, call.gateArgs].some(v => v && typeof v === "object" && Object.hasOwn(v, "into"))
+          || read.requiredRight !== call.requiredRight || read.right !== call.right
+          || (call.requiredRight === undefined ? call.right !== undefined : !nonblank(call.requiredRight) || !nonblank(call.right))) return;
+        if (read.correction) {
+          if (!op.held.prepareRead || !op.facts.enrollment?.authorization || op.facts.use.kind !== "evidence"
+            || op.facts.use.target.kind !== "talk" || !same(plan.approvals, [read.policy, read.correction.source])
+            || !preview(call, op.scope, read.correction, call.invocation)) return;
+        } else if (call.from !== "rph") return;
+        refs.push(read.policy);
+      } else if (read) return;
       for (const unit of plan.units) {
         refs.push(unit.target);
         if (unit.consentRef) refs.push(unit.consentRef);
-        if (!op.facts.registry.actions.includes(unit.action) || unit.target.space !== op.scope.path.space
+        if (!op.facts.registry.actions.includes(unit.action) || call.actions && !call.actions.includes(unit.action)
+          || unit.target.space !== op.scope.path.space
           || unit.bindingRev && typeof unit.local !== "boolean") return;
       }
       if (refs.length && op.evidence.compare({ ...op.facts.basis, sources: refs }).status !== "current") return;
       if (!op.current()) return;
-      const active = plans.get(op) ?? new Map<string, ApprovalPlan>();
-      const prior = active.get(call.op);
+      const prior = op.approval(call.op);
       if (prior && !same(prior, approved) || original && (!prior || !matches(op.facts, approved, original))) return;
-      if (!prior) {
-        requireEvidence(active.size < op.facts.limits.scan, "unavailable");
-        active.set(call.op, approved);
-        plans.set(op, active);
-      }
+      op.pin(approved, !!original);
       return structuredClone(plan);
     },
     async effect(use, run) {

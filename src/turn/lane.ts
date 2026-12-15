@@ -42,6 +42,8 @@ import { type BookReader, CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_TOOLS, CAST_UN
 import { castHere, type Group, groupAt, groupsOn, nearAt, playedAt, playsGroup } from "../cast/ensemble";
 import { groupKey } from "../shared/cast-group";
 import { mountAuthority, type AuthoritySource, type LaneAuthority } from "./authority";
+import { RecentTalks } from "./talk-recent";
+import type { TalkReadBinding } from "./talk-reads";
 import { groupJobReader } from "./group-jobs";
 import { PLAY_CARRY_TOOLS, playCarryTools } from "./play-carry";
 import { castAt } from "../cast/path";
@@ -349,6 +351,7 @@ export function openAppStore(app: Pick<App, "db" | "log" | "live" | "paths" | "w
 
 export interface TurnsOptions {
   authority?: AuthoritySource;
+  talkCheckpoint?: TalkReadBinding["checkpoint"];
   store: Store;
   /**
    * The adapter's reads of Lumiverse, its chat port, and Lumiverse's Stop of one generation of the
@@ -388,6 +391,7 @@ export interface TurnsOptions {
 /** Everything the turn lane made, for the composition and the routes. */
 export interface Turns {
   authority?: LaneAuthority;
+  talkRead?: TalkReadBinding;
   lane: TurnLane;
   store: Store;
   harness: PlacingHarness;
@@ -1161,7 +1165,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     return result;
   };
   // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.
-  const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
+  const talks: Talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log,
+    now: () => clock.now(), harness: () => harness, place, authority: () => authority?.lane,
+    recent: !options.authority && options.seat !== false ? new RecentTalks(app) : undefined });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
   // change of a job's state is told to every page that follows his jobs, by the job's row, its brief cut as the shared levels say now: a
   // page that has the job open reads it whole by its id. What tools an agent's definition holds is RPH's reading of the definition in
@@ -1616,6 +1622,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const codemodeWorker = assetPath(process.env.RPH_CODEMODE_WORKER);
   const authority = options.authority && mountAuthority(app, store, clock, env, options.authority,
     () => harness, scope => talks.agent(scope));
+  const talkRead = authority && { limits: app.config.live, checkpoint: options.talkCheckpoint };
   const harness = placingJobs(
     createHarness(env, {
       appName: "RPE",
@@ -1628,6 +1635,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const close = harness.close.bind(harness);
   if (authority) {
     harness.answer = authority.enrolledAnswer(harness.answer.bind(harness));
+    if (harness.talk) harness.talk = talks.observeStorage(harness.talk);
     let closing: Promise<void> | undefined;
     harness.close = () => {
       authority.drain();
@@ -1792,6 +1800,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { authority: authority?.lane, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
+  built = { authority: authority?.lane, talkRead, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }

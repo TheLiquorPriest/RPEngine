@@ -44,10 +44,10 @@ async function generation(
   const { pin, signal, sources, binding } = reader;
   const { run, scope } = candidate;
   return reader.read(candidate, { depth: "summary", operation: "trace-page" }, async trusted => {
-    const projection = await pin.project(trusted, run, candidate.generation);
+    const projection = await pin.project(trusted, run, candidate.generation, head);
     reader.check();
     if (!projection || cursor.position.source === "active" && !projection.live) {
-      page.gaps.push({ run, scope, generation: candidate.generation, reason: "unknown" });
+      page.gaps.push(candidate.activeGeneration ? { reason: "unavailable" } : { run, scope, generation: candidate.generation, reason: "unknown" });
       return;
     }
     const generation = candidate.generation ?? projection.legacy?.generation;
@@ -83,7 +83,7 @@ async function generation(
 }
 
 async function visit(reader: BoardReader, q: BoardSelection, filter: Filter, cursor: Cursor, scan: number):
-  Promise<{ page: BoardRead; next?: Cursor }> {
+  Promise<{ page: BoardRead; next?: Cursor; fetched?: boolean }> {
   const { pin, auth, sources, binding } = reader;
   const page = empty(reader);
   const { position } = cursor;
@@ -91,40 +91,86 @@ async function visit(reader: BoardReader, q: BoardSelection, filter: Filter, cur
   reader.check();
   const following = found.next && { position: found.next };
   const candidate = found.target;
-  if (cursor.candidate) requireEvidence(candidate && digest(candidate) === cursor.candidate, "stale");
   if (found.reason) page.gaps.push({ reason: found.reason });
-  if (!candidate) return { page, next: following };
-  const { scope, run } = candidate;
-  const pinned = { position, candidate: digest(candidate) };
+  if (!candidate) {
+    requireEvidence(!cursor.candidate, "stale");
+    return { page, next: following };
+  }
+  try {
+    return await selected(reader, candidate, filter, cursor, scan, page, following);
+  } catch (error) {
+    // A candidate alone grants no right to reveal even a run or session id.
+    // Do not swallow cancellation, a stale cut or revoked page access.
+    reader.check();
+    if (!candidate.activeGeneration || !(error instanceof EvidenceError)
+      || error.code !== "forbidden" && error.code !== "unavailable") throw error;
+    const denied = empty(reader);
+    denied.gaps.push({ reason: error.code });
+    return { page: denied, next: following, fetched: true };
+  }
+}
+
+async function selected(reader: BoardReader, candidate: Candidate, filter: Filter, cursor: Cursor, scan: number,
+  page: BoardRead, following?: Cursor) {
+  const { pin } = reader;
+  const { position } = cursor;
+  const { scope, run, activeGeneration } = candidate;
+  const identity = digest([candidate, pin.writerRev?.(scope) ?? null]);
+  if (cursor.candidate) requireEvidence(identity === cursor.candidate, "stale");
+  const pinned = { position, candidate: identity };
   let head = cursor.head;
   let heads = cursor.heads;
-  if (!candidate.generation && !head) {
-    const generation = await pin.callerGeneration(scope, run);
-    requireEvidence(generation, "forbidden");
-    const part = await reader.read({ ...candidate, generation }, { depth: "summary", operation: "run-heads" }, async trusted => {
-      requireEvidence(generation === trusted.generation, "stale");
+  // An exact board for the current generation needs the same committed
+  // head as discovery. Whole-event lookups only need the immutable trace.
+  const requested = activeGeneration ?? candidate.generation;
+  const caller = !head && !filter.seqs ? await pin.callerGeneration(scope, run) : undefined;
+  if (!head && (!candidate.generation || caller === candidate.generation)) {
+    requireEvidence(caller, "forbidden");
+    const part = await reader.read({ ...candidate, generation: caller }, { depth: "summary", operation: "run-heads" }, async trusted => {
+      requireEvidence(caller === trusted.generation, "stale");
       const info = await pin.project(trusted, run);
       reader.check();
-      if (info?.legacy) return { legacy: info.legacy };
+      if (!activeGeneration && info?.legacy) return { legacy: info.legacy };
       return { list: await reader.heads(trusted, run, heads) };
     });
     if (part.legacy) {
+      requireEvidence(!requested || requested === part.legacy.generation, "stale");
       candidate.generation = part.legacy.generation;
     } else if (part.list) {
       const list = part.list;
-      if (list.unavailable) page.gaps.push({ run, scope, reason: list.unavailable });
-      for (const gap of list.gaps) page.gaps.push({ run, scope, reason: gap.reason });
+      const label = activeGeneration ? {} : { run, scope };
+      if (list.unavailable) {
+        page.gaps.push({ ...label, reason: list.unavailable });
+        return { page, next: following, fetched: true };
+      }
+      for (const gap of list.gaps) page.gaps.push({ ...label, reason: gap.reason });
       head = list.items[0];
       if (list.more) requireEvidence(list.next && list.next !== heads, "stale");
       heads = list.next;
+      if (requested && head?.generation !== requested) {
+        if (!heads && !page.gaps.length) page.gaps.push({ reason: "unknown" });
+        return { page, next: heads ? { ...pinned, heads } : following, fetched: true };
+      }
+      if (activeGeneration && head?.state !== "active") {
+        page.gaps.push({ reason: "unavailable" });
+        return { page, next: following, fetched: true };
+      }
+      if (requested) heads = undefined;
+      // Discovery consumed one slot. A one-row request can resume directly
+      // at the verified head, without repeating the discovery read.
+      if (head && --scan === 0) return { page, next: { ...pinned, heads, head }, fetched: true };
       if (!head && !list.more && !page.gaps.length) page.gaps.push({ run, scope, reason: "absent" });
     }
   }
   const next = heads ? { ...pinned, heads } : following;
   if (head) candidate.generation = head.generation;
-  if (!candidate.generation) return { page, next };
+  if (!candidate.generation) return { page, next, fetched: true };
   const continuation = await generation(reader, candidate, cursor, filter, page, scan, head);
-  return { page, next: continuation ? { ...pinned, heads, ...continuation } : next };
+  if (activeGeneration) {
+    const refused = page.gaps.find(g => g.reason === "forbidden" || g.reason === "stale" || g.reason === "unavailable");
+    if (refused) return { page: { ...empty(reader), gaps: [{ reason: refused.reason }] }, next: following, fetched: true };
+  }
+  return { page, fetched: true, next: continuation ? { ...pinned, heads, ...continuation } : next };
 }
 
 export async function boardPage(reader: BoardReader, q: BoardSelection, filter: Filter, token?: string): Promise<BoardRead> {
@@ -139,9 +185,11 @@ export async function boardPage(reader: BoardReader, q: BoardSelection, filter: 
   for (let work = 0; cursor && work < rows;) {
     reader.check();
     const scan: number = cursor.scan ?? rows - work;
-    const { page: part, next } = await visit(reader, q, filter, cursor, scan);
+    const { page: part, next, fetched } = await visit(reader, q, filter, cursor, scan);
     const continuation = next ? seal(query, next) : undefined;
-    const overhead = continuation ? size({ next: continuation }) : 0;
+    // A token that fits the response must also fit the next request.
+    const ask = { ...q, from: filter.from, agent: filter.agent, seqs: filter.seqs?.join(","), cursor: continuation };
+    const overhead = !continuation ? 0 : size([q, ask]) > bytes ? Infinity : size({ next: continuation });
     // Charge each child page once. Allow for a joining comma per array.
     const cost = size(part) - base + 5;
     if (used + cost + overhead > bytes) {
@@ -166,8 +214,8 @@ export async function boardPage(reader: BoardReader, q: BoardSelection, filter: 
     page.more = !!next;
     // A whole filtered page can have zero rows. Do not spend its remaining
     // scan budget on additional sources after a partial or filtered read.
-    work += Math.max(1, part.rows.length, part.streamHeads.length);
-    if (next?.trace || next?.file || part.runs[0]?.source === "legacy" || filter.agent || filter.seqs || used >= bytes / 2) break;
+    work += Math.max(1, part.rows.length + part.gaps.length, part.streamHeads.length);
+    if (fetched || filter.agent || filter.seqs || used >= bytes / 2) break;
   }
   return page;
 }

@@ -1,5 +1,6 @@
 // §5.delivery. EvidenceService owns event bodies and acknowledgements. Its
 // synchronous intake callback updates only links and the source's disjoint runs.
+import { placeDerived } from "../../app/retained";
 import type { Database } from "bun:sqlite";
 import type { PieceState, Sequence, WorkEvent, WorkRef } from "rp-harness/contract";
 import { current, digest, fits, requireWork, workKey, type WorkBinding, type WorkEvidence, type WorkHost } from "./authority";
@@ -23,10 +24,10 @@ export function watermark(db: Database, binding: WorkBinding) {
   return { through, high };
 }
 
-function link(db: Database, binding: WorkBinding, event: WorkEvent) {
+function link(db: Database, binding: WorkBinding, event: WorkEvent, destination: string) {
   const key = source(binding);
   const { seq, work, generation, id, rev } = event;
-  db.run("INSERT INTO work_link VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+  const link = db.run("INSERT INTO work_link VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
     [...key, seq, id, generation, binding.reader, digest(event.scope), binding.session, workKey(work), rev, Number(transition(event.kind))]);
   const before = (BigInt(seq) - 1n).toString();
   const after = (BigInt(seq) + 1n).toString();
@@ -36,7 +37,9 @@ function link(db: Database, binding: WorkBinding, event: WorkEvent) {
     "SELECT last FROM work_interval WHERE user=? AND seat=? AND store=? AND first=?").get(...key, after);
   if (left) db.run("DELETE FROM work_interval WHERE user=? AND seat=? AND store=? AND last=?", [...key, before]);
   if (right) db.run("DELETE FROM work_interval WHERE user=? AND seat=? AND store=? AND first=?", [...key, after]);
-  db.run("INSERT INTO work_interval VALUES(?,?,?,?,?)", [...key, left?.first ?? seq, right?.last ?? seq]);
+  const interval = db.run("INSERT INTO work_interval VALUES(?,?,?,?,?)", [...key, left?.first ?? seq, right?.last ?? seq]);
+  placeDerived(db, binding.scope, destination, binding.session, { table: "work_link", row: link.lastInsertRowid,
+    interval: interval.lastInsertRowid, store: binding.store, generation });
 }
 
 export function workEvidence(host: WorkHost, binding: WorkBinding) {
@@ -49,16 +52,39 @@ export function workEvidence(host: WorkHost, binding: WorkBinding) {
       event.audience.length > 0 && event.audience.length <= b.scan);
     const proof = host.producer(db, event.id);
     requireWork(proof && fits(proof, b.inputBytes) && digest(proof.event) === digest(event));
+    // Work messages can also have kind "delivery" without request coverage.
+    // Only the producer's exact outbox event may carry an observation.
+    const { delivery } = proof;
+    if (delivery !== null) {
+      requireWork(event.kind === "delivery" && delivery && delivery.id === event.causeId
+        && delivery.source.rev === event.rev && digest(delivery.source) === digest(event.payloadRef)
+        && event.audience.length === 1 && delivery.recipient === event.audience[0]
+        && delivery.request && delivery.recipient && delivery.conversation);
+      const last = delivery.acknowledgedSeq ?? delivery.responseSeq ?? delivery.sentSeq ?? delivery.visibleSeq
+        ?? delivery.placedSeq ?? delivery.offeredSeq;
+      requireWork(typeof last === "string" && /^[1-9][0-9]*$/.test(last) && BigInt(last) < BigInt(event.seq));
+    }
     return proof;
   }
   const evidence: WorkEvidence = host.evidence({
     producer(db, event) {
-      verify(db, event);
+      const { delivery } = verify(db, event);
+      // Inbox duplicates skip intake. Recheck the original coverage under
+      // today's grant as well. A different, otherwise valid next stage cannot
+      // be published under this event. Roll back if verification wrote a row.
+      if (delivery && db.query("SELECT 1 FROM work_link WHERE user=? AND seat=? AND store=? AND event=?")
+        .get(...source(binding), event.id)) {
+        const changes = db.query<{ n: string }, []>("SELECT CAST(total_changes() AS TEXT) AS n");
+        const before = changes.get();
+        requireWork(before, "unavailable");
+        evidence.delivery(db, delivery);
+        requireWork(changes.get()?.n === before.n, "conflict");
+      }
       return true;
     },
     intake(db, event) {
       const { delivery } = verify(db, event);
-      link(db, binding, event);
+      link(db, binding, event, evidence.path);
       if (delivery) {
         // A coverage recipient can differ from the supervisor observing the
         // event. EvidenceService verifies that recipient's own request proof.

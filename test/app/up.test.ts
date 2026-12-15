@@ -4,6 +4,11 @@
 // nothing and changes nothing; a connection changed or removed in Lumiverse is brought back; and a
 // refusal from Lumiverse leaves the key before it working.
 
+import { appendFile } from "node:fs/promises";
+import { STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
+import { target } from "../../src/app/recovery/runtime";
+import type { Driver } from "../../src/app/recovery/unit-install";
+import type { Host } from "../../src/app/commands/up-service";
 import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -293,7 +298,7 @@ describe("rpe up", () => {
   });
 
   /** A machine with systemd, as far as `rpe up --systemd` can tell: programs on its PATH that write down what they were asked, the extension's folder in Lumiverse's data folder, and a Bun to run RPE with. */
-  async function machine(): Promise<{ extension: string; appFile: string; bun: string; calls: () => Promise<string>; env: Record<string, string>; unit: string; options: Partial<CliOptions>; remove(): Promise<void> }> {
+  async function machine(): Promise<{ driver: Driver; extension: string; appFile: string; bun: string; calls: () => Promise<string>; env: Record<string, string>; unit: string; options: Partial<CliOptions>; remove(): Promise<void> }> {
     const root = await mkdtemp(join(tmpdir(), "rpe-machine-"));
     const bin = join(root, "bin");
     await mkdir(bin);
@@ -302,7 +307,6 @@ describe("rpe up", () => {
       await writeFile(join(bin, name), `#!/bin/sh\n${body}\n`);
       await chmod(join(bin, name), 0o755);
     };
-    await program("systemctl", `echo "systemctl $*" >> "${log}"`);
     await program("loginctl", `echo "loginctl $*" >> "${log}"\ncase "$1" in show-user) echo yes;; esac`);
     await program("id", "echo tester");
     await program("bun", "exit 0");
@@ -314,15 +318,57 @@ describe("rpe up", () => {
     await writeFile(join(extension, "dist", "rpe.js"), "// the app, as built\n");
     await writeFile(join(extension, "dist", "guidance", "a.md"), "shipped");
     await writeFile(join(extension, "dist", "ui", "index.html"), "<html></html>");
+    const dist = join(extension, "dist");
+    await writeFile(join(dist, STATEMENT_FILE), statementText(await statementOf(dist, "1.0.0")));
     const config = join(root, "config");
+    const unit = join(config, "systemd", "user", "rpe-reader.service");
+    const data = bed.paths.root;
+    const exec = (args: string) => `{ path=${bun} ; argv[]=${bun} ${args} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`;
+    let active = false, enabled = false, sequence = 0, starts = 0;
+    const invocation = () => starts.toString().padStart(32, "a");
+    const driver: Driver = {
+      clearWindow: async () => {},
+      async ctl(args) {
+        await appendFile(log, "systemctl --user " + args.join(" ") + "\n");
+        if (args[0] === "start") { active = true; starts++; }
+        if (args[0] === "stop") active = false;
+        if (args[0] === "enable") enabled = true;
+        if (args[0] === "disable") enabled = false;
+        if (args[0] !== "show") return { code: 0, out: "", err: "" };
+        const text = await readFile(unit, "utf8").catch(() => null);
+        if (!text) return { code: 4, out: "Id=rpe-reader.service\nLoadState=not-found\nActiveState=inactive\nFragmentPath=\nDropInPaths=\nJob=\n", err: "" };
+        const finite = text.includes("MemoryMax=768M");
+        const fields = {
+          Id: "rpe-reader.service", LoadState: "loaded", FragmentPath: unit, NeedDaemonReload: "no", DropInPaths: "", Job: "",
+          Type: "simple", Restart: "always", UnitFileState: enabled ? "enabled" : "disabled", Result: "success",
+          ActiveState: active ? "active" : "inactive", SubState: active ? "running" : "dead", MainPID: active ? 203 : 0,
+          ActiveEnterTimestampMonotonic: "2000", InactiveEnterTimestampMonotonic: "1000", InvocationID: active ? invocation() : "",
+          TimeoutStopUSec: "30s", RestartUSec: "2s", StartLimitIntervalUSec: "1min", StartLimitBurst: "6",
+          ExecStartPre: exec(data + "/app/before-start.mjs " + data + " 5"), ExecStart: exec(data + "/app/current/rpe.js serve --data " + data),
+          MemoryMax: finite ? "805306368" : "1073741824", MemoryHigh: finite ? "643825664" : "858783744",
+        };
+        return { out: Object.entries(fields).map(([key, value]) => key + "=" + value).join("\n"), code: 0, err: "" };
+      },
+      async sample(_ctl, _service, _text, cfg) {
+        const pulse = { invocation: invocation(), pid: 203, build: "1.0.0", target: target(cfg), sequence: ++sequence, boot: starts.toString().padStart(32, "b") };
+        return { ...pulse, pulse, ready: { ...pulse, work: "idle", updating: false }, state: "running", maintenance: "none" };
+      },
+      async process(get) {
+        expect(get("MainPID")).toBe("203");
+        return { pid: 203, invocation: invocation() };
+      },
+      release: async () => {},
+    };
+    const host: Host = { platform: "linux", uid: process.getuid?.() ?? null, bun, driver };
     return {
+      driver,
       extension,
       appFile: join(extension, "dist", "rpe.js"),
       bun,
       calls: async () => (await readFile(log, "utf8").catch(() => "")),
       env: { PATH: bin, XDG_CONFIG_HOME: config },
       unit: join(config, "systemd", "user", "rpe-reader.service"),
-      options: { appFile: join(extension, "dist", "rpe.js"), host: { platform: "linux", uid: process.getuid?.() ?? null, bun } },
+      options: { appFile: join(extension, "dist", "rpe.js"), host },
       remove: () => rm(root, { recursive: true, force: true }),
     };
   }
@@ -342,16 +388,35 @@ describe("rpe up", () => {
       expect(unit).toContain(`ExecStart=${m.bun} ${join(copy, "rpe.js")} serve --data ${bed.paths.root}`);
       expect(unit).not.toContain(m.extension);
       expect(unit).toContain(`ExecStartPre=${m.bun} ${join(bed.paths.root, "app", "before-start.mjs")} ${bed.paths.root} 5`);
+      expect(unit).toContain("TimeoutStopSec=30");
       expect(unit).toContain("RestartSec=2");
       expect(unit).toContain("MemoryHigh=614M\nMemoryMax=768M");
       expect(unit).toContain("StartLimitBurst=6");
       expect(await readFile(bed.paths.globalConfig, "utf8")).toContain("memory: 768M");
       const calls = await m.calls();
       expect(calls).toContain("systemctl --user enable rpe-reader.service");
-      expect(calls).toContain("systemctl --user restart rpe-reader.service");
+      expect(calls).toContain("systemctl --user start rpe-reader.service");
       // Lingering was on already: nothing asked to turn it on.
       expect(calls).not.toContain("enable-linger");
       expect(first.out).toContain(`Installed RPE's own copy in ${copy}`);
+    } finally {
+      await m.remove();
+    }
+  });
+
+  test("a cold start failure never publishes the requested override or leaves an enabled service", async () => {
+    const m = await machine();
+    try {
+      const driver = m.driver;
+      const ctl = driver.ctl;
+      driver.ctl = async args => args[0] === "start" ? { code: 1, err: "rejected", out: "" } : ctl(args);
+      const result = await up(ACCOUNT.password, ["--url", lumiverse.url, "--user", ACCOUNT.username, "--systemd", "--memory", "768M"], [], { env: m.env, options: m.options });
+      expect(result.code).toBe(1);
+      expect(await m.calls()).toContain("systemctl --user disable rpe-reader.service");
+      expect(await Bun.file(m.unit).exists()).toBe(false);
+      expect(await Bun.file(join(bed.paths.root, "app", "current", "rpe.js")).exists()).toBe(false);
+      expect(await Bun.file(join(bed.paths.root, "app", "transition.json")).exists()).toBe(false);
+      expect(await readFile(bed.paths.globalConfig, "utf8").catch(() => "")).not.toContain("memory: 768M");
     } finally {
       await m.remove();
     }
@@ -364,9 +429,9 @@ describe("rpe up", () => {
       expect(root.code).toBe(1);
       expect(root.err).toContain("root's account has none");
       expect(lumiverse.signIns).toBe(0);
-      const bare = await up(ACCOUNT.password, ["--url", lumiverse.url, "--user", ACCOUNT.username, "--systemd"], [], { env: { PATH: "" }, options: m.options });
+      const bare = await up(ACCOUNT.password, ["--url", lumiverse.url, "--user", ACCOUNT.username, "--systemd"], [], { env: { PATH: "" }, options: { ...m.options, host: { platform: "darwin", uid: process.getuid?.() ?? null, bun: m.bun } } });
       expect(bare.code).toBe(0);
-      expect(bare.err).toContain("there is no systemctl on this machine's PATH, so none is installed here");
+      expect(bare.err).toContain("this is macOS, so none is installed here");
       expect(bare.err).toContain("To keep RPE running here");
       expect(bare.out).toContain("RPE serves in the foreground now");
       // RPE's own copy is installed all the same, and the line to keep running is that copy's (R-13).
@@ -377,7 +442,7 @@ describe("rpe up", () => {
     }
   });
 
-  test("a later up waits for the turn under way to end before it restarts RPE's service, and restarts it at the end of service.drainWaitSeconds all the same", async () => {
+  test("a later up respects drain waits and leaves an unchanged healthy service running", async () => {
     const m = await machine();
     try {
       const line = ["--url", lumiverse.url, "--user", ACCOUNT.username, "--systemd"];
@@ -395,12 +460,13 @@ describe("rpe up", () => {
       expect(waited.out).toContain("RPE has 1 turn(s) or job(s) under way: waiting up to 3 s");
       expect(waited.out).not.toContain("all the same");
       expect(performance.now() - began).toBeLessThan(2900);
-      // One that does not end is waited for as long as the setting says, and the service is restarted at its end all the same.
+      // One that does not end is waited for as long as the setting says, and the service is left alone on expiry.
       running = 1;
       await writeFile(bed.paths.globalConfig, "service:\n  drainWaitSeconds: 1\nupdate:\n  lookEverySeconds: 1\n");
       const held = await up(null, line, [], { env: m.env, options: m.options });
-      expect(held.out).toContain("1 still under way after 1 s: restarting RPE's service all the same.");
-      expect((await m.calls()).match(/systemctl --user restart rpe-reader.service/g)?.length).toBe(3);
+      expect(held.code).toBe(1);
+      expect(held.err).toContain("1 still under way");
+      expect((await m.calls()).match(/systemctl --user start rpe-reader.service/g)?.length).toBe(1);
     } finally {
       await m.remove();
     }
