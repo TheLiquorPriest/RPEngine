@@ -13,6 +13,7 @@ import { evaluateStandard } from "../places/promises";
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { readList } from "rp-harness/helpers";
 import { ownersIn } from "../shared/finance";
+import { hashJson } from "../shared/hash";
 import type { EntityId } from "../shared/ids";
 import { isRecord } from "../shared/json";
 import { normalizePositionalArg } from "../shared/moves";
@@ -27,13 +28,14 @@ import { createRng } from "../engine/rng";
 import { isGone, kindIs, placeOfEntity } from "../engine/scope";
 import { putAwaySpot } from "../engine/thing-gm";
 import { applyItemOp, type ItemOpApplied } from "../engine/thing-ops";
-import { isThing, possessorOf, restOf, spotOf, supportOf } from "../engine/things";
+import { holdersOf, isThing, possessorOf, restOf, spotOf, supportOf } from "../engine/things";
+import { canSeeEntity } from "../engine/visibility";
 import { thingTypes } from "../engine/thing-view";
 import { chatDraftOf, draftEvent } from "../engine/world-draft";
 import { bestiaryOf, bestiaryRow } from "./bestiary";
-import { find, findOptional, isUnread, itemOptions, named, notAs, notOneOf, type OpContext, type OpDef, protectedByBuildFurther, refusedAs, textArg, type Unread, unknownFields } from "./ops";
+import { find, findOptional, isUnread, itemOptions, named, notAs, notOneOf, type OpContext, type OpDef, protectedByBuildFurther, refusedAs, textArg, type Unread, unknownFields, WRITE_OPS_BY_NAME } from "./ops";
 import { hasWhere, whereEvent } from "./map/record";
-import { nearestOf, type Found, type Want } from "./reading";
+import { nearestOf, type Found, type Reading, type Want } from "./reading";
 import { PROVENANCE_PROPERTIES } from "./source";
 import { textOf } from "./texts";
 import { timeArg } from "./ops-time";
@@ -52,13 +54,17 @@ function reportItem(o: OpContext, out: ItemOpApplied, where?: string): void {
   if (out.filled !== undefined) o.draft.markFilled(out.filled);
   for (const advice of out.advice ?? []) {
     if (advice.code === "same_name" && out.made !== undefined) {
+      // The engine's combined string can include secret matches. Reviewers receive scoped pairs after staging.
+      if (o.call.tool === "world_apply" && isItemReviewer(o.call)) continue;
       const existing = typeof advice.values?.existing === "string" ? advice.values.existing : undefined;
-      const merge = JSON.stringify({ tool: "item_merge", keep: existing ?? "", drop: out.made });
+      if (!existing || !visibleEntity(o.reading, existing)) continue;
+      const merge = JSON.stringify({ tool: "item_merge", keep: existing, drop: out.made });
       const remove = JSON.stringify({ tool: "item_remove", item: out.made, why: "duplicate" });
       o.draft.adviseOp(o.n, {
         code: "same_name",
         values: {
           ...(advice.values ?? {}),
+          same: named(o.reading, existing),
           ...(where !== undefined ? { where } : {}),
           merge,
           remove,
@@ -625,7 +631,7 @@ const spawn: OpDef = {
       const folded = name.trim().toLowerCase().replace(/\s+/g, " ");
       const twins = Object.entries(w.state.entities)
         .filter(([eid, e]) => {
-          if (isGone(w.state, eid)) return false;
+          if (isGone(w.state, eid) || !visibleEntity(o.reading, eid)) return false;
           if (e.name.trim().toLowerCase().replace(/\s+/g, " ") === folded) return true;
           const aliases = Array.isArray(e.fields.aliases) ? e.fields.aliases.filter((a): a is string => typeof a === "string") : [];
           return aliases.some((a) => a.trim().toLowerCase().replace(/\s+/g, " ") === folded);
@@ -728,5 +734,73 @@ function kindChoices(o: OpContext): string[] {
   return kinds;
 }
 
+export function isItemReviewer({ agent }: OpContext["call"]): boolean {
+  return agent.plays === undefined && agent.key === agent.definition && (agent.definition === "author" || agent.definition === "keeper");
+}
+
+export function visibleEntity({ ctx }: Reading, id: string): boolean {
+  return canSeeEntity(ctx.registry, ctx.world, ctx.state, ctx.world.pov, id);
+}
+
+/** Bind a review to the selected state and the records the item writer would redirect. */
+export function reviewItemPairs(call: OpContext["call"], reading: Reading) {
+  const { ctx, turn } = reading;
+  const head = call.deps.store.chat(call.scope.chat)?.head ?? null;
+  // An open swipe can intentionally start before the head. A new turn cannot follow an abandoned parent.
+  const stale = turn !== null && (turn.status === "open"
+    ? turn.kind === "new" && (turn.parent === null ? null : call.deps.store.turn(turn.parent)?.node) !== head
+    : turn.node !== head);
+  const incoming = new Map<string, Set<string>>();
+  for (const [id, e] of Object.entries(ctx.state.entities)) {
+    for (const r of e.relations) {
+      if (r.type !== "uses" && r.type !== "in") continue;
+      const ids = incoming.get(r.to) ?? new Set<string>();
+      ids.add(id);
+      incoming.set(r.to, ids);
+    }
+  }
+  return (keep: string, drop: string): { code: string } | { expected: string } => {
+    if (stale) return { code: "stale" };
+    for (const id of [keep, drop]) {
+      if (!isThing(ctx, id) || isGone(ctx.state, id) || !visibleEntity(reading, id)) return { code: "missing_entity" };
+    }
+    if (keep === drop) return { code: "self" };
+    if (holdersOf(ctx.state, keep).includes(drop) || holdersOf(ctx.state, drop).includes(keep)) return { code: "cycle" };
+    const refs = [...(incoming.get(drop) ?? [])].sort();
+    for (const id of refs) {
+      if (!visibleEntity(reading, id)) return { code: "missing_entity" };
+      const grants = own(ctx.state.entities, id)!.relations.filter((r) => r.type === "uses");
+      if (grants.some((r) => r.to === drop) && grants.some((r) => r.to === keep)) return { code: "conflict" };
+    }
+    const ids = [keep, drop, ...refs];
+    return { expected: hashJson([call.scope.chat, turn?.node ?? null, head, reading.reality, ctx.state.revision, ids.map((id) => [id, own(ctx.state.entities, id)])]) };
+  };
+}
+
+const merge: OpDef = {
+  name: "merge",
+  lane: "engine",
+  needs: ["keep", "drop"],
+  takes: ["keep", "drop", "expected"],
+  get example() {
+    return { op: this.name, ...WRITE_OPS_BY_NAME.get("item_merge")?.example };
+  },
+  run(o) {
+    const refuse = (code: string): Unread => ({ line: "not_applicable", fields: { n: o.n, op: o.op, code }, data: { code } });
+    o.call.signal.throwIfAborted();
+    const writer = WRITE_OPS_BY_NAME.get("item_merge");
+    if (!writer || !isItemReviewer(o.call)) return refuse("not_held");
+    const protectedOp = protectedByBuildFurther(o);
+    if (protectedOp) return protectedOp;
+    const { keep, drop, expected } = o.args;
+    if (typeof keep !== "string" || typeof drop !== "string") return refuse("missing_entity");
+    const review = reviewItemPairs(o.call, o.reading)(keep, drop);
+    if ("code" in review) return refuse(review.code);
+    if (expected !== undefined && expected !== review.expected) return refuse("stale");
+    o.after(() => ({ keep, drop, expected: review.expected }));
+    return writer.run(o);
+  },
+};
+
 /** The operations on people and things, by name. */
-export const THING_OPS: readonly OpDef[] = [move, place, give, wear, store, spawn];
+export const THING_OPS: readonly OpDef[] = [move, place, give, wear, store, spawn, merge];

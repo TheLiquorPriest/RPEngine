@@ -4,14 +4,16 @@
 
 import { describe, expect, test } from "bun:test";
 import type { JsonObject } from "rp-harness/contract";
+import type { AreaCtx } from "../../src/iface/kit";
 import { playedWorld } from "../../src/engine/places-in-play";
 import { gridMoves, mapLines, shippedTexts } from "../../src/iface/index";
 import { horizonOf } from "../../src/store";
+import { inReality } from "../../src/store/realities";
 import { SCENE_FROM_NOTHING } from "../../src/iface/apply";
 import { compileMaps } from "../../src/shared/maps";
 import type { WorldDoc } from "../../src/shared/world";
 import { INN } from "./map/fixtures";
-import { dataOf, rig, texts, wordsFromFiles, world } from "./rig";
+import { CHAT, dataOf, type Rig, rig, texts, USER, wordsFromFiles, world } from "./rig";
 
 /** The invented world with the inn's common room drawn as a map. */
 function mapped(): WorldDoc {
@@ -205,7 +207,7 @@ describe("answers that say what would work", () => {
     const r = await t.call("world_apply", { operations: [{ op: "fact", subject: "bram", value: "Keeps a ledger of every debt.", source: src }] });
     expect(texts(r)).toEqual(["Operation 1 (fact) needs about, key.", "fact needs about, key, value, and also takes replaces, part, beat, near. It does not read subject.", "Nothing was recorded. Send the call again with that put right."]);
     const empty = await t.call("world_apply", {});
-    expect(texts(empty)).toEqual(["operations cannot be read. It is a list of operations, each with its op, one of: move, place, give, wear, store, pay, pass_time, set, fact, quest, relate, spawn, stage, promise, deliver, horizon, act."]);
+    expect(texts(empty)).toEqual(["operations cannot be read. It is a list of operations, each with its op, one of: move, place, give, wear, store, pay, pass_time, set, fact, quest, relate, spawn, stage, promise, deliver, horizon, act, merge."]);
     for (const x of [r, empty]) wordsFromFiles(x);
   });
 
@@ -222,6 +224,192 @@ describe("answers that say what would work", () => {
       expect(quiet.error).toBe(true);
       expect(texts(quiet)).toEqual([]);
     }
+  });
+});
+
+describe("reviewed item merges", () => {
+  const source = { from: "prose", message: "m-42" };
+  const merge = { op: "merge", keep: "purse", drop: "satchel", source };
+  function context(t: Rig, key = "author"): AreaCtx {
+    return {
+      scope: { user: USER, chat: CHAT, session: "s-1", turn: t.turn.id },
+      agent: { id: "reviewer", key, definition: key }, run: "run-1", callId: "call-merge",
+      right: "yes", permissions: { engine: { lane: "engine", setting: "auto" } },
+      signal: new AbortController().signal, onUpdate: () => undefined,
+    };
+  }
+
+  test("dry run, reviewed change, receipt, repeat and staged Undo share the original item writer", async () => {
+    const doc = world();
+    const grant = { type: "uses", to: "satchel", fields: { basis: "loan" }, until: 5000 };
+    doc.entities.odile!.relations.push(grant);
+    const t = await rig({ receipts: { chars: 380, keep: async () => "receipt.md" } }, doc);
+    const tool = t.tools.get("world_apply")!;
+    const ctx = context(t, "keeper");
+    const before = t.s.stateAt(t.turn.id).state.world.entities;
+    const args = { operations: [merge] };
+    expect(await tool.lanes!(args, ctx)).toEqual([{ lane: "engine", args }]);
+    const dry = await tool.run({ ...args, trial: true }, ctx);
+    expect(dry.error).toBeUndefined();
+    const expected = (dataOf(dry).operations as JsonObject[])[0]!.expected;
+    expect(expected).toBeString();
+    expect(t.s.changes(t.turn.id)).toEqual([]);
+    const kept: number[] = [];
+    ctx.keepChanges = (_, ids) => { kept.push(...ids); };
+    const reviewed = { operations: [{ ...merge, expected }] };
+    const result = await tool.run(reviewed, ctx);
+    expect(result.error).toBeUndefined();
+    const rows = t.s.changes(t.turn.id);
+    expect(kept).toEqual(rows.map((r) => r.id));
+    expect(kept.length).toBeGreaterThan(4);
+    expect(result.kept).toBe("receipt.md");
+    expect(result.details).toMatchObject({ changes: kept });
+    expect(dataOf(result).operations).toMatchObject([{ op: "merge", applied: true, keep: "purse", drop: "satchel", changes: kept }]);
+    for (const row of rows) expect(row).toMatchObject({ applied: true, lane: "engine", source: "prose", cite: { message: "m-42" }, handle: "reviewer" });
+    const after = t.s.stateAt(t.turn.id).state.world.entities;
+    expect(after.purse?.fields.qty).toBe(2);
+    expect(after.satchel?.fields.merged_into).toBe("purse");
+    expect(after.knife?.relations).toContainEqual({ type: "in", to: "purse" });
+    expect(after.odile?.relations).toContainEqual({ ...grant, to: "purse" });
+    expect(after.odile?.relations).not.toContainEqual(grant);
+    expect((await tool.run(args, ctx)).error).toBe(true);
+    expect(t.s.changes(t.turn.id)).toEqual(rows);
+    expect(await t.writes.run(() => t.s.dropStaged(t.turn.id, ctx.agent.id))).toBe(rows.length);
+    expect(t.s.stateAt(t.turn.id).state.world.entities).toEqual(before);
+  });
+
+  test("invalid, secret, ambiguous, stale and conflicting pairs fail the entire batch", async () => {
+    const doc = world();
+    doc.entities.bell!.visibility = "secret";
+    doc.entities.bram!.relations.push({ type: "uses", to: "purse" }, { type: "uses", to: "satchel" });
+    const t = await rig({}, doc);
+    const tool = t.tools.get("world_apply")!;
+    const bad: JsonObject[] = [{ drop: "purse" }, { drop: "absent" }, { drop: "bell" }, { drop: "Satchel" }, { drop: "bram" }, { drop: "" }, { keep: "knife" }, {}, { drop: "cask", expected: "stale" }];
+    for (const fields of bad) {
+      const result = await tool.run({ operations: [{ op: "place", what: "cloak", at: "cellar", source }, { ...merge, ...fields }] }, context(t));
+      expect(result.error).toBe(true);
+      expect(JSON.stringify(result)).not.toContain("bell");
+    }
+    const stale = { operations: [{ ...merge, drop: "cask", expected: "stale" }] };
+    expect(await tool.lanes!(stale, context(t))).toEqual([]);
+    expect((await tool.run(stale, { ...context(t), permissions: {} })).details).toMatchObject({ refused: { n: 1, op: "merge", code: "stale" } });
+    expect(t.s.changes(t.turn.id)).toEqual([]);
+  });
+
+  test("the standing reviewer needs the right, enabled capability and engine permission", async () => {
+    const t = await rig();
+    const ctx = context(t);
+    const tool = t.tools.get("world_apply")!;
+    const args = { operations: [merge] };
+    for (const denied of [context(t, "clerk"), { ...ctx, agent: { ...ctx.agent, plays: "wren" } }, { ...ctx, agent: { id: "helper", definition: "author", parent: "author" } }, { ...ctx, right: "no" }, { ...ctx, permissions: {} }]) {
+      expect((await tool.run(args, denied)).error).toBe(true);
+    }
+    const never = await tool.run(args, { ...ctx, permissions: { engine: { lane: "engine", setting: "never" } } });
+    expect(dataOf(never).operations).toMatchObject([{ op: "merge", applied: false, held: "never" }]);
+    const no = await tool.run(args, { ...ctx, permissions: { engine: { lane: "engine", setting: "confirm", answer: { go: false } } } });
+    expect(dataOf(no).operations).toMatchObject([{ op: "merge", applied: false, held: "declined" }]);
+    expect((await tool.run({ ...args, trial: "preview" }, ctx)).error).toBe(true);
+    const files = shippedTexts();
+    t.deps.files = { read: async (kind, name) => name === "item_merge" ? undefined : files.read(kind, name) };
+    expect((await tool.run(args, ctx)).error).toBe(true);
+    expect(t.s.changes(t.turn.id)).toEqual([]);
+  });
+
+  test("only visible turn matches reach a review and its exact pair is actionable by the keeper", async () => {
+    const doc = world();
+    doc.entities.private_cask = { ...doc.entities.cask!, id: "private_cask", visibility: "secret" };
+    const t = await rig({}, doc);
+    const tool = t.tools.get("world_apply")!;
+    const ctx = context(t);
+    const spawned = await tool.run({ operations: [{ op: "spawn", name: "Cask of cider", at: "cellar", source }] }, ctx);
+    expect(spawned.error).toBeUndefined();
+    const drop = (dataOf(spawned).operations as JsonObject[])[0]!.made as string;
+    const findings = (spawned.data as JsonObject).tidy as JsonObject[];
+    const pairs = findings.filter((f) => f.kind === "duplicate");
+    expect(pairs).toMatchObject([{ keep: "cask", drop, exact: true, merge: { op: "merge", keep: "cask", drop } }]);
+    expect((pairs[0]!.merge as JsonObject).expected).toBeString();
+    expect(JSON.stringify([spawned, t.s.changes(t.turn.id)])).not.toContain("private_cask");
+    expect(t.s.stateAt(t.turn.id).state.world.entities[drop]?.fields.merged_into).toBeUndefined();
+    const other = await tool.run({ operations: [{ op: "place", what: "knife", at: "cellar", source }] }, context(t, "clerk"));
+    expect(other.data).not.toHaveProperty("tidy");
+    const result = await tool.run({ operations: [{ ...(pairs[0]!.merge as JsonObject), source }] }, context(t, "keeper"));
+    expect(result.error).toBeUndefined();
+    expect(result.data).toMatchObject({ operations: [{ keep: "cask", drop, applied: true, source }] });
+    expect(t.s.stateAt(t.turn.id).state.world.entities[drop]?.fields.merged_into).toBe("cask");
+    expect(result.data).not.toHaveProperty("tidy");
+  });
+
+  test("a hidden match adds no ids, counts or advice, even to a shortened answer", async () => {
+    const doc = world();
+    doc.entities.cask!.visibility = "secret";
+    const t = await rig({ receipts: { chars: 1000, keep: async () => "receipt.md" } }, doc);
+    const tool = t.tools.get("world_apply")!;
+    const ctx = context(t);
+    const spawn = { op: "spawn", name: "Cask of cider", at: "cellar", source };
+    const checked = await tool.run({ operations: [{ ...spawn, near: true }] }, ctx);
+    expect(checked.data).toMatchObject({ operations: [{ near: { stands: [], bears: [] } }] });
+    const result = await tool.run({ operations: [spawn] }, ctx);
+    expect(result.error).toBeUndefined();
+    expect(result.kept).toBe("receipt.md");
+    expect(result.data).not.toHaveProperty("tidy", expect.arrayContaining([expect.objectContaining({ kind: "duplicate" })]));
+    expect(JSON.stringify(result)).not.toContain('"cask"');
+    expect(JSON.stringify(result)).not.toContain("[cask]");
+    expect(JSON.stringify(t.s.changes(t.turn.id))).not.toContain("same_name");
+  });
+
+  test("historical turns cannot merge and identical ids in a selected reality stay separate", async () => {
+    const t = await rig();
+    const earlier = t.turn.id;
+    const abandoned = await t.writes.run(() => t.s.beginTurn({ chat: CHAT, kind: "new" }));
+    await t.writes.run(() => t.s.tieTurn(earlier, { message: "m-1", hash: "first" }));
+    t.turn = await t.writes.run(() => t.s.beginTurn({ chat: CHAT, kind: "new" }));
+    const tool = t.tools.get("world_apply")!;
+    const ctx = context(t);
+    expect((await tool.run({ operations: [merge] }, { ...ctx, scope: { user: USER, chat: CHAT, session: "s-1", turn: abandoned.id } })).error).toBe(true);
+    expect(t.s.changes(abandoned.id)).toEqual([]);
+    const opened = await t.tools.get("reality_open")!.run({ name: "Mirror", from: { reality: "r1", turn: earlier }, source }, ctx);
+    expect(opened.error).toBeUndefined();
+    const dry = await tool.run({ operations: [merge], trial: true }, ctx);
+    const expected = (dataOf(dry).operations as JsonObject[])[0]!.expected;
+    expect((await tool.run({ reality: "r2", operations: [{ ...merge, expected }] }, ctx)).error).toBe(true);
+    const written = await tool.run({ reality: "r2", operations: [merge] }, ctx);
+    expect(written.error).toBeUndefined();
+    const state = t.s.stateAt(t.turn.id).state;
+    expect(inReality(state, "r2")?.world.entities.satchel?.fields.merged_into).toBe("purse");
+    expect(state.world.entities.satchel?.fields.merged_into).toBeUndefined();
+    await t.writes.run(() => t.s.tieTurn(t.turn.id, { message: "m-2", hash: "second" }));
+    expect((await tool.run({ operations: [merge] }, { ...ctx, scope: { user: USER, chat: CHAT, session: "s-1", turn: earlier } })).error).toBe(true);
+    expect(t.s.changes(earlier)).toEqual([]);
+  });
+
+  test("a concurrent edit invalidates the read, cancellation and failed receipt storage leave no merge", async () => {
+    const t = await rig();
+    const tool = t.tools.get("world_apply")!;
+    const ctx = context(t);
+    const args = { operations: [merge] };
+    t.deps.writes = { async run(write, label) {
+      t.deps.writes = t.writes;
+      const moved = await t.call("world_apply", { operations: [{ op: "place", what: "satchel", at: "cellar", source }] });
+      expect(moved.error).toBeUndefined();
+      return t.writes.run(write, label);
+    } };
+    const stale = await tool.run(args, ctx);
+    expect(stale.details).toMatchObject({ refused: { op: "merge", code: "stale" } });
+    const staged = t.s.changes(t.turn.id);
+    const controller = new AbortController();
+    t.deps.writes = { run(write, label) {
+      controller.abort(new Error("interrupted"));
+      return t.writes.run(write, label);
+    } };
+    await expect(tool.run(args, { ...ctx, signal: controller.signal })).rejects.toThrow("interrupted");
+    t.deps.writes = t.writes;
+    const late = new AbortController();
+    const interrupted = { ...ctx, signal: late.signal, keepChanges: () => late.abort(new Error("late stop")) };
+    await expect(tool.run(args, interrupted)).rejects.toThrow("late stop");
+    ctx.keepChanges = () => { throw new Error("interrupted"); };
+    expect((await tool.run(args, ctx)).error).toBe(true);
+    expect(t.s.changes(t.turn.id)).toEqual(staged);
+    expect(t.s.stateAt(t.turn.id).state.world.entities.satchel?.fields.merged_into).toBeUndefined();
   });
 });
 

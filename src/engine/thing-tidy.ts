@@ -38,6 +38,7 @@ import { isGone, kindIs, placeOfEntity } from "./scope";
 import { flatPath, type PathEvent } from "./thing-gm";
 import { thingIndex } from "./thing-index";
 import { thingVisibility } from "./thing-view";
+import { canSeeEntity } from "./visibility";
 import { holderOf, holdersOf, holdsOf, possessorOf, sizeOf } from "./things";
 import { say } from "../shared/lines";
 
@@ -142,6 +143,11 @@ export interface TidyOptions {
   finalEdits?: readonly FinalEdit[];
   kinds?: readonly TidyKind[];
   things?: ReadonlySet<EntityId>;
+  viewer?: EntityId;
+}
+
+export function exactThingName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 /** Whom a thing is worn by while it isn't on them (Tidy up's third kind), or null. */
@@ -170,7 +176,8 @@ export function tidyFindings(ctx: ReadContext, path: readonly PathEvent[], opts:
     };
     const ceiling = thingsConfigOf(ctx.world).sizes.ceiling;
     const wanted = (kind: TidyKind): boolean => opts.kinds === undefined || opts.kinds.includes(kind);
-    const things = thingIndex(ctx).things.filter((id) => !isGone(ctx.state, id));
+    const visible = (id: EntityId): boolean => !isGone(ctx.state, id) && (opts.viewer === undefined || canSeeEntity(ctx.registry, ctx.world, ctx.state, opts.viewer, id));
+    const things = thingIndex(ctx).things.filter(visible);
     for (const id of opts.things ? things.filter((t) => opts.things?.has(t)) : things) {
       const e = own(ctx.state.entities, id);
       if (!e) continue;
@@ -214,6 +221,7 @@ export function tidyFindings(ctx: ReadContext, path: readonly PathEvent[], opts:
     }
     // 4. An owner a handover set in a reply's read, still standing.
     for (const h of wanted("handover_owner") ? facts.handovers.values() : []) {
+      if ((opts.things && !opts.things.has(h.thing)) || !visible(h.thing)) continue;
       const e = own(ctx.state.entities, h.thing);
       const owners = e ? ownersIn(e.fields).map((o) => o.party) : [];
       if (!e || isGone(ctx.state, h.thing) || !own(ctx.state.entities, h.from) || isGone(ctx.state, h.from) || owners.length !== 1 || owners[0] !== h.to || Array.isArray(e.fields.owners)) continue;
@@ -224,7 +232,21 @@ export function tidyFindings(ctx: ReadContext, path: readonly PathEvent[], opts:
     // 5. Likely duplicates.
     const index = thingIndex(ctx);
     const heads = new Map<string, EntityId[]>();
-    if (wanted("duplicate")) for (const id of things) for (const head of new Set(index.names.get(id)?.find((n) => n.by === "name")?.heads ?? [])) heads.set(head, [...(heads.get(head) ?? []), id]);
+    // Only index names relevant to this turn, filtering before the common-noun cap.
+    const keys = (id: EntityId): Set<string> => {
+      const keys = new Set(index.names.get(id)?.find((n) => n.by === "name")?.heads ?? []);
+      if (opts.things) keys.add("\0" + exactThingName(name(id)));
+      return keys;
+    };
+    if (wanted("duplicate")) {
+      if (opts.things) for (const id of things) if (opts.things.has(id)) for (const head of keys(id)) heads.set(head, []);
+      for (const id of things) for (const head of keys(id)) {
+        const ids = heads.get(head);
+        if (ids === undefined) {
+          if (!opts.things) heads.set(head, [id]);
+        } else if (ids.length <= PAIR_LIMIT) ids.push(id);
+      }
+    }
     const typeOf = (id: EntityId): string | null => {
       const catalog = own(ctx.state.entities, id)?.fields.catalog;
       return typeof catalog === "string" && catalog !== "" ? catalog : null;
@@ -234,6 +256,7 @@ export function tidyFindings(ctx: ReadContext, path: readonly PathEvent[], opts:
       if (ids.length < 2 || ids.length > PAIR_LIMIT) continue;
       for (const [i, a] of ids.entries()) {
         for (const b of ids.slice(i + 1)) {
+          if (opts.things && !opts.things.has(a) && !opts.things.has(b)) continue;
           if ((!made(a) && !made(b)) || typeOf(a) !== typeOf(b) || holdersOf(ctx.state, a).includes(b) || holdersOf(ctx.state, b).includes(a)) continue;
           const ownersB = new Set(ownersIn(own(ctx.state.entities, b)?.fields ?? {}).map((o) => o.party));
           const shared = ownersIn(own(ctx.state.entities, a)?.fields ?? {}).find((o) => ownersB.has(o.party))?.party;
@@ -246,7 +269,8 @@ export function tidyFindings(ctx: ReadContext, path: readonly PathEvent[], opts:
     for (const id of wanted("duplicate") ? things : []) {
       const same = own(ctx.state.entities, id)?.fields.maybe_same_as;
       // One holding the other is no duplicate, as for the name pairs: merging them would put a thing inside itself.
-      if (typeof same === "string" && same !== id && own(ctx.state.entities, same) && !isGone(ctx.state, same) && !holdersOf(ctx.state, id).includes(same) && !holdersOf(ctx.state, same).includes(id)) pairs.set([id, same].sort().join("+"), { a: same, b: id, why: say("eng_made_beside_a_hidden_one_it_may") });
+      if (typeof same !== "string" || (opts.things && !opts.things.has(id) && !opts.things.has(same))) continue;
+      if (same !== id && own(ctx.state.entities, same) && visible(same) && !holdersOf(ctx.state, id).includes(same) && !holdersOf(ctx.state, same).includes(id)) pairs.set([id, same].sort().join("+"), { a: same, b: id, why: say("eng_made_beside_a_hidden_one_it_may") });
     }
     const at = (id: EntityId): string => {
       const who = possessorOf(ctx, id);
