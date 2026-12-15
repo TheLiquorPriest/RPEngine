@@ -116,6 +116,8 @@ async function mounted(
     await at.writes.run(db => {
       if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
     });
+    // The isolated host fixture supplies the store's recovery index.
+    await at.writes.run(db => db.exec("CREATE INDEX IF NOT EXISTS job_by_state ON job(user,state)"));
     configure?.(input, at, composition.turns);
     const inventory = input.inventory;
     input.inventory = user => {
@@ -139,7 +141,7 @@ async function mounted(
   const auth = app.auth.answer("page", token.token, "tcp")!;
   const authority = turns.authority!;
   const scope = await authority.read(auth, target, signal, async s => s);
-  return { app, authority, env: turns.env, harness: turns.harness, auth, state, store: turns.store,
+  return { app, authority, lane: turns.lane, env: turns.env, harness: turns.harness, auth, state, store: turns.store,
     port: turns.env.authority!, scope, placed };
 }
 
@@ -216,16 +218,133 @@ test("losing the inventory at the final live count cannot certify idle", async (
   expect(sampled).toBeTrue();
 });
 
+test("a paired job probe uses only the installed owner's index, including on reopen", async () => {
+  const b = await bed();
+  const { app, harness } = await mounted(b);
+  const jobs = spyOn(harness.jobs, "list");
+  const live = spyOn(harness.live, "running");
+  try {
+    await app.writes.run(db => {
+      db.run("INSERT INTO job(user,id,state) VALUES(?,?,?)", ["other", "waiting", "queued"]);
+      db.run("INSERT INTO job(user,id,state) VALUES(?,?,?)", [OWNER, "past", "done"]);
+    });
+    expect(await app.builds.busy()).toBe(0);
+    const hold = { id: "job", until: app.now() + app.config.service.managerStopMs };
+    expect(await app.builds.recoveryWork(hold)).toBe("idle");
+    await app.writes.run(db => db.run("INSERT INTO job(user,id,state) VALUES(?,?,?)", [OWNER, "waiting", "queued"]));
+    expect(app.builds.held(hold.id)).toBeFalse();
+    app.builds.release(hold.id);
+    expect(await app.builds.recoveryWork()).toBe("busy");
+    expect(await app.builds.busy()).toBe(1);
+    expect(await app.builds.recoveryWork(hold)).toBe("busy");
+    expect(app.builds.barred).toBeFalse();
+    expect(jobs).not.toHaveBeenCalled();
+    expect(live).not.toHaveBeenCalled();
+  } finally {
+    jobs.mockRestore();
+    live.mockRestore();
+  }
+  await app.close();
+  const reopened = await mounted(b);
+  expect(await reopened.app.builds.recoveryWork()).toBe("busy");
+  await reopened.app.writes.run(db => db.run("UPDATE job SET state='running' WHERE user=? AND id='waiting'", [OWNER]));
+  expect(await reopened.app.builds.recoveryWork()).toBe("busy");
+  await reopened.app.writes.run(db => db.run("DELETE FROM job WHERE user=? AND id='waiting'", [OWNER]));
+  expect(await reopened.app.builds.recoveryWork()).toBe("idle");
+});
+
+test("a paired job probe refuses a missing index without recovering or scanning job history", async () => {
+  const { app, harness } = await mounted(await bed());
+  const jobs = spyOn(harness.jobs, "list");
+  const live = spyOn(harness.live, "running");
+  try {
+    const hold = { id: "index", until: app.now() + app.config.service.managerStopMs };
+    expect(await app.builds.recoveryWork(hold)).toBe("idle");
+    await app.writes.run(db => db.exec("DROP INDEX job_by_state"));
+    expect(app.builds.held(hold.id)).toBeFalse();
+    app.builds.release(hold.id);
+    expect(await app.builds.recoveryWork()).toBe("unknown");
+    expect(await app.builds.recoveryWork(hold)).toBe("unknown");
+    expect(await app.builds.busy()).toBe(1);
+    expect(jobs).not.toHaveBeenCalled();
+    expect(live).not.toHaveBeenCalled();
+  } finally {
+    jobs.mockRestore();
+    live.mockRestore();
+  }
+});
+
+test("a paired job read loses its result when the writer disappears at the indexed lookup", async () => {
+  let lost = () => false;
+  const { app, authority } = await mounted(await bed(), input => {
+    const inventory = input.inventory;
+    const seat = input.seat;
+    input.seat = owner => lost() ? undefined : seat(owner);
+    input.inventory = user => {
+      const view = inventory(user);
+      return input.seat({ user, chat: "ship", session: "thread" }) ? view : { ...view, state: "unavailable" };
+    };
+  });
+  await app.writes.run(db => db.run("INSERT INTO job(user,id,state) VALUES(?,?,?)", [OWNER, "waiting", "queued"]));
+  expect(await app.builds.recoveryWork()).toBe("busy");
+  const queries = spyOn(app.db, "query");
+  let barred = false;
+  const probe = () => queries.mock.calls.find(([sql]) => sql.includes("INDEXED BY job_by_state"))?.[0];
+  try {
+    lost = () => {
+      if (!probe()) return false;
+      if (app.builds.barred) barred = true;
+      return true;
+    };
+    expect(await app.builds.recoveryWork()).toBe("unknown");
+    expect(barred).toBeTrue();
+    expect(authority.current()).toBeUndefined();
+    expect(await app.builds.busy()).toBe(1);
+    expect(await app.builds.recoveryWork({ id: "lost", until: app.now() + app.config.service.managerStopMs })).toBe("unknown");
+    const sql = probe();
+    if (!sql) throw Error("Missing job probe");
+    const plan = app.db.query<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + sql).all(OWNER);
+    expect(plan.map(row => row.detail)).toEqual([expect.stringContaining("SEARCH job USING COVERING INDEX job_by_state")]);
+  } finally {
+    queries.mockRestore();
+  }
+});
+
+test("a paired pending turn and fresh generation invalidate an idle decision", async () => {
+  const { app, lane } = await mounted(await bed());
+  const hold = { id: "lane", until: app.now() + app.config.service.managerStopMs };
+  const event = { chat: "ship", generation: "fresh" };
+  expect(await app.builds.recoveryWork(hold)).toBe("idle");
+  lane.changed({ ...event, kind: "feedback-told", feedback: null, message: null });
+  expect(lane.pending).toBeGreaterThan(0);
+  expect(app.builds.held(hold.id)).toBeFalse();
+  await lane.settled();
+  expect(app.builds.held(hold.id)).toBeFalse();
+  app.builds.release(hold.id);
+  const checking = app.builds.recoveryWork();
+  lane.changed({ ...event, kind: "generation-started", model: null });
+  expect(await checking).toBe("busy");
+  expect(await app.builds.busy()).toBe(1);
+  expect(await app.builds.recoveryWork(hold)).toBe("busy");
+  lane.changed({ ...event, kind: "generation-ended", message: null });
+  await lane.settled();
+  expect(await app.builds.recoveryWork()).toBe("idle");
+});
+
 test("an owner change cannot redirect activity probes to another account", async () => {
   const { app, harness } = await mounted(await bed());
   const jobs = spyOn(harness.jobs, "list");
   const runs = spyOn(harness.live, "running");
+  const queries = spyOn(app.db, "query");
   try {
     app.config.lumiverse.user = "other";
     expect(await app.builds.recoveryWork()).toBe("unknown");
+    expect(await app.builds.busy()).toBe(1);
     expect(jobs).not.toHaveBeenCalled();
     expect(runs).not.toHaveBeenCalled();
+    expect(queries.mock.calls.some(([sql]) => sql.includes("job_by_state"))).toBeFalse();
   } finally {
+    queries.mockRestore();
     app.config.lumiverse.user = OWNER;
     jobs.mockRestore();
     runs.mockRestore();
@@ -256,6 +375,7 @@ test("a real uncheckpointed seat blocks observations, holds and an earlier idle 
     expect(app.builds.held(hold.id)).toBeFalse();
     app.builds.release(hold.id);
     expect(await app.builds.recoveryWork()).toBe("busy");
+    expect(await app.builds.busy()).toBe(1);
     expect(await app.builds.recoveryWork(hold)).toBe("busy");
     expect(app.builds.barred).toBeFalse();
   } finally {

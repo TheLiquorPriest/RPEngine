@@ -50,7 +50,7 @@ type Activity = "idle" | "busy" | "unknown";
 const bindings = new WeakMap<Harness, ((host: ActivityHost, owner: () => string) => Activity) | null>();
 
 /** One authenticated inventory per installation. Only the installed Harness can supply activity. */
-export function bindHostActivity(turns: ActivityHost, current: () => HostUserScope | undefined): () => void {
+export function bindHostActivity(turns: ActivityHost, current: () => HostUserScope | undefined, app?: Pick<App, "db" | "builds">): () => void {
   const { env, harness } = turns;
   if (bindings.has(harness)) throw new Error("Host activity already bound.");
   const unbind = () => { bindings.set(harness, null); };
@@ -76,6 +76,15 @@ export function bindHostActivity(turns: ActivityHost, current: () => HostUserSco
   const read = (host: ActivityHost, owner: () => string): Activity => {
     const now = installed(host, owner);
     if (!now) return "unknown";
+    // Jobs.list can initiate recovery. Check persisted work, including jobs
+    // left by an earlier process, without loading records or starting work.
+    // INDEXED BY deliberately refuses an installation missing the migration.
+    if (app) {
+      if (!app.builds.barred) return "unknown";
+      const job = app.db.query("SELECT 1 FROM job INDEXED BY job_by_state WHERE user=? AND state IN ('queued','running') LIMIT 1").get(scope.user);
+      if (!installed(host, owner) || !app.builds.barred) return "unknown";
+      if (job) return "busy";
+    }
     const result = activity.call(harness, now);
     if (!installed(host, owner)) return "unknown";
     if (result.state === "busy") return "busy";
@@ -450,7 +459,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         turns = buildTurns(at, { ...options, authority });
         if (turns.authority) {
           await turns.authority.activate();
-          disconnectActivity = bindHostActivity(turns, turns.authority.current);
+          disconnectActivity = bindHostActivity(turns, turns.authority.current, at);
         }
         at.routes.add("connections", connectionRoutes(turns.harness.models, turns.harness.jobs, owner, at.log));
         at.routes.add("external", externalRoutes({ external: turns.harness.external, owner, scope: (user, chat) => ({ user, chat: chat ?? NO_CHAT, session: NO_SESSION }), log: at.log }));
@@ -473,31 +482,23 @@ export function turnArea(takes: TurnTakes): TurnArea {
             }
           };
         }
-        // Counts run before the final idle check. A changed configuration
-        // must never redirect even the initial listing to a different user.
         const installed = turns.authority;
         const original = owner();
-        const activityOwner = () => {
-          const user = owner();
-          if (!installed) return user;
-          if (user !== original) disconnectActivity?.();
-          else if (installed.current()?.user === user) return user;
-        };
-        at.builds.counts(async () => {
-          const user = activityOwner();
-          // Builds treats an invalid count as unknown.
-          if (user === undefined) return -1;
-          return (await harness.jobs.list({ user, states: ["running", "queued"] })).jobs.length;
-        });
+        if (!installed) {
+          at.builds.counts(async () => (await harness.jobs.list({ user: owner(), states: ["running", "queued"] })).jobs.length);
+        }
         const pending = () => {
           const known = runs.going + Number(lane.generating) + lane.pending + told.size + talks.size + (finishing === undefined ? 0 : 1);
-          // A standing session can still be working after its original caller has settled.
           if (known) return known;
-          const user = activityOwner();
-          return user === undefined ? -1 : harness.live.running(user).length;
+          if (!installed) return harness.live.running(owner()).length;
+          // Recheck after the barred snapshot as well. Never redirect a
+          // probe to a replacement owner, even if the setting changes back.
+          if (owner() !== original) disconnectActivity?.();
+          else if (installed.current()?.user === original) return 0;
+          return -1;
         };
         at.builds.pending(pending);
-        at.builds.recoveryActivity(recoveryActivity(turns, owner, pending));
+        at.builds.recoveryActivity(recoveryActivity(turns, owner, pending), installed ? "paired" : "legacy");
         const shared = () => globalConfig(at.paths.files, at.log);
         // The weights of the weighted figure, read as a page asks. The connections are listed only where one is given weights of its own, to find by its id the name its calls carry; where they cannot be listed, the weights set under a name still hold.
         const weights = async (user: string) => {

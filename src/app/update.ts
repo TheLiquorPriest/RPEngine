@@ -359,12 +359,14 @@ export class Builds {
   }
 
   #recovery?: RecoveryActivity;
+  #paired = false;
 
   /** The paired owner supplies one cut including hidden work, effects and final delivery. */
   recoveryActivity(read: () => Promise<Work>): void;
-  recoveryActivity(read: () => Work): void;
-  recoveryActivity(read: RecoveryActivity): void {
+  recoveryActivity(read: () => Work, host?: "paired" | "legacy"): void;
+  recoveryActivity(read: RecoveryActivity, host?: "paired" | "legacy"): void {
     this.admitted();
+    this.#paired = host === "paired";
     this.#recovery = read;
   }
 
@@ -621,6 +623,16 @@ export class Builds {
   async busy(): Promise<number> {
     if (this.barred) return 1;
     const epoch = this.#epoch;
+    // A paired host exposes only a scoped busy indication. Use the same
+    // barred decision as recovery, including the last live identity check.
+    if (this.#paired) {
+      try {
+        const work = await this.#sample(false, null);
+        return work === "idle" && !this.barred && this.#epoch === epoch ? 0 : 1;
+      } catch {
+        return 1;
+      }
+    }
     const counts = await Promise.all(this.#running.map((count) => count()));
     return this.#busy(epoch, counts);
   }
