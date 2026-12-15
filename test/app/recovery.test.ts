@@ -153,8 +153,20 @@ test("the authenticated account, installation ownership, status and grants must 
     granted_permissions: ["interceptor", "generation_parameters", "generation", "cors_proxy", "ui_panels"] };
   let account = user;
   let entries = [extension];
-  const io = { ...cliIo(), fetch: async (url: string) => Response.json(url.endsWith("get-session") ? { user: { id: account } } : { extensions: entries }) };
-  const check = () => installation(bed.paths, config, io, user);
+  const disk = JSON.parse(await readFile(join(import.meta.dir, "../../spindle.json"), "utf8"));
+  let live = { ...disk };
+  const io = { ...cliIo(), fetch: async (url: string) => Response.json(url.endsWith("get-session") ? { user: { id: account } } :
+    url.endsWith("/manifest") ? live : { extensions: entries }) };
+  const check = () => installation(bed.paths, config, io, user, disk);
+  expect((await check()).installation).toBe("fixture");
+  for (const change of [{ unexpected: true }, { permissions: [] }, { version: "other" }, { rpeRecovery: [] },
+    { entry_frontend_widget: "different" }, { metadata: { frontend_cache_key: "nested" } }]) {
+    live = { ...disk, frontend_cache_key: "one", ...change };
+    await expect(check()).rejects.toThrow();
+  }
+  live = { ...disk, frontend_cache_key: "one", frontend_widget_cache_key: "two" };
+  expect((await check()).installation).toBe("fixture");
+  live = { ...disk, frontend_widget_cache_key: "three" };
   expect(await check()).toEqual({ base: config.lumiverse.url!, user, scope: "user", installation: "fixture" });
   account = "second";
   await expect(check()).rejects.toThrow();
@@ -614,8 +626,7 @@ test("verified source and runtime transitions preserve independent consent, two 
   const repo = join(bed.root, "extensions/lumi_rp_engine/repo");
   const source = join(repo, "dist/rpe.js");
   const file = join(repo, "spindle.json");
-  const base = { identifier: "lumi_rp_engine", entry_backend: "dist/backend.js", entry_frontend: "dist/frontend.js",
-    permissions: ["interceptor", "generation_parameters", "generation", "cors_proxy", "ui_panels"] };
+  const base = JSON.parse(await readFile(join(import.meta.dir, "../../spindle.json"), "utf8"));
   const put = async (dir: string, build: string) => {
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "rpe.js"), build);
@@ -658,8 +669,13 @@ test("verified source and runtime transitions preserve independent consent, two 
   journal.record(id, running());
   journal.close();
   let instance = newId();
-  const refresh = (c: Consent, hash: string, valid = true) => exclusive(c.data, "pin", async () =>
-    refreshPin(c, bed.root, hash, JSON.parse(await readFile(file, "utf8")), () => valid, instance));
+  const refresh = (c: Consent, hash: string, valid = true, fields: object = {}) => exclusive(c.data, "pin", async () =>
+    refreshPin(c, bed.root, hash, { ...JSON.parse(await readFile(file, "utf8")),
+      frontend_cache_key: newId(), frontend_widget_cache_key: newId(), ...fields }, () => valid, instance));
+  for (const change of [{ unexpected: true }, { permissions: [] }, { version: "other" }, { rpeRecovery: [] },
+    { entry_frontend_widget: "different" }, { metadata: { frontend_cache_key: "nested" } }]) {
+    await expect(refresh(first, original, true, change)).rejects.toThrow();
+  }
   await refresh(first, original);
   await reset("A");
   await expect(refresh(first, original)).rejects.toThrow();

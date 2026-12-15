@@ -1,5 +1,6 @@
 // The enrollment and monitor stay outside both replaceable trees. A worker
 // states its source independently of the copy currently serving requests.
+import { installedFields } from "./manifest";
 import { existsSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -84,7 +85,7 @@ export async function repository(source: string) {
 }
 
 export function manifestShape(value: Record<string, unknown>) {
-  const { version, rpeRecovery, ...fixed } = value;
+  const { version, rpeRecovery, ...fixed } = installedFields(value);
   return sha256(JSON.stringify(fixed));
 }
 
@@ -96,7 +97,7 @@ async function installed(c: Consent) {
 }
 
 function manifestHash(value: Record<string, unknown>) {
-  const { rpeRecovery, ...rest } = value;
+  const { rpeRecovery, ...rest } = installedFields(value);
   return sha256(JSON.stringify(rest));
 }
 

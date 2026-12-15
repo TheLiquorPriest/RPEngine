@@ -1,5 +1,6 @@
 // Host response interpretation belongs to the adapter. No host rows or
 // credentials cross the recovery service interface.
+import { installedFields } from "../../app/recovery/manifest";
 import type { ConfigRead } from "../../app/config-read";
 import { lumiverseSettings } from "./settings";
 import { missing } from "../../ext/permissions";
@@ -43,7 +44,7 @@ export async function enrollmentSession(base: string, signIn: StoredSignIn, fetc
   if (result.reason) throw new Error("Cannot verify the recovery installation.");
   if (expected) {
     const live = await session.json("GET", "/api/v1/spindle/" + result.binding.installation + "/manifest");
-    if (!isRecord(live) || JSON.stringify(live) !== JSON.stringify(expected)) throw new Error("Cannot verify the installed manifest.");
+    if (!isRecord(live) || JSON.stringify(installedFields(live)) !== JSON.stringify(installedFields(expected))) throw new Error("Cannot verify the installed manifest.");
   }
   return result.binding;
 }
