@@ -13,15 +13,12 @@ import { migrate, Migrations } from "../../src/app/migrations";
 import type { DependencyCommand, DependencyEdit } from "../../src/shared/api/dependencies";
 import { STORE_MIGRATIONS } from "../../src/store";
 import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
-import { DEPENDENCY_STEP } from "../../src/turn/dependency-tables";
+import { EvidenceService } from "../../src/turn/evidence";
 import {
   type DependencyCut, type ReceivingRequest,
   dependencyDigest, requireChoice,
 } from "../../src/turn/dependencies";
-import { EvidenceService } from "../../src/turn/evidence";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { WorkBridge, type WorkBinding, type WorkHost } from "../../src/turn/work";
-import { WORK_STEP } from "../../src/turn/work-tables";
 import {
   mountDependencies, type DependencyLease, type DependencyLocator, type ProducerPiece,
 } from "../../src/turn/dependencies/mount";
@@ -100,8 +97,8 @@ export async function fixture() {
   function upgrade(add: boolean) {
     const registry = new Migrations();
     registry.add("store", STORE_MIGRATIONS);
-    const prior = HARNESS_MIGRATIONS.filter(s => s.version < 35);
-    registry.add("harness", add ? [...prior, EVIDENCE_STEP, WORK_STEP, DEPENDENCY_STEP] : prior);
+    const prior = HARNESS_MIGRATIONS.filter(s => s.version < 37);
+    registry.add("harness", add ? HARNESS_MIGRATIONS : prior);
     migrate(db, registry, { user: USER, version: add ? "after" : "before", backups: join(dir, "backups"), now: () => 1 });
   }
   upgrade(false);
@@ -172,6 +169,13 @@ export async function fixture() {
         visible: (_, __, recipient, r) => recipient === "writer" && !facts.hidden.has(r.id),
         observed: (_, observation) => "recipient" in observation && observation.recipient === "writer"
           && [...events.values()].some(row => Bun.deepEquals(row.delivery, observation)),
+        provenance: (into, scope, origin) => {
+          if (!facts.authorized || !into.inTransaction || !Bun.deepEquals(scope, cut.scope)) return;
+          const store = origin.table === "event_inbox" ? events.get(origin.value.id)?.event.sourceStore
+            : origin.table === "delivery" ? "coverage" : "local";
+          if (!store) return;
+          return { complete: true, sources: [], peers: [{ chat, session: cut.scope.session, store, generation: scope.generation }] };
+        },
         ...projection,
       }),
     };

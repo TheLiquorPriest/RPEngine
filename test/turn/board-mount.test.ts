@@ -7,9 +7,7 @@ import { boardLifecycle } from "../../src/turn/board/active";
 import type { App } from "../../src/app";
 import { compose } from "../../src/app/compose";
 import { bindAuthority, type Admission, type AuthorityMount } from "../../src/turn/authority";
-import { TRACE_STEP } from "../../src/turn/trace-tables";
 import { traceScope } from "../../src/turn/trace-projection";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { digest, same } from "../../src/turn/evidence/scope";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
 import { jobRecord, TURN, turnRecords } from "./usage-rig";
@@ -74,6 +72,7 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
           submission: "ticket", checkpoint: "entry", basis: { scope: scope.path, reads: [], contracts: [], sources: [] },
           record: { role: "lead", session, withdrawn: [], parts: [] },
         },
+        provenance: () => undefined,
         visible: () => false, external: () => "unknown", delivery: () => !state.revoked, release() {},
       };
     },
@@ -91,6 +90,7 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
       if (!admitted || locator.kind !== "producer") return;
       return {
         current: () => state.revoked ? undefined : admitted,
+        provenance: () => undefined,
         visible: (_, scope, reader, ref) => scope.user === OWNER && reader === admitted.recipient
           && same(scope, admitted.scope) && same(ref, admitted.scope.grant),
         external: (_, ref) => same(ref, admitted.scope.grant) ? "current" : "unknown", destination: () => undefined, attest: () => false, observed: () => false,
@@ -99,10 +99,6 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
     },
   };
   const areas = composition.areas.map(area => !enabled || area.name !== "turn" ? area : { ...area, async mount(at: App) {
-    await at.writes.run(db => {
-      if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
-      if (!db.query("SELECT 1 FROM sqlite_master WHERE name='trace_projection'").get()) db.exec(TRACE_STEP.sql);
-    });
     bindAuthority(at, input);
     const queries = spyOn(at.db, "query");
     try {

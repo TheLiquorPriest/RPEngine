@@ -343,6 +343,15 @@ test("the server's limits are listed under RPE-global.yml with their defaults, a
   for (const def of SERVER_SETTINGS) {
     expect(setting(listed, def.key)).toMatchObject({ key: def.key, default: def.default, effect: "start", levels: ["global"], name: def.name, about: def.about });
   }
+  const key = "service.recoveryRequestsPerSecond";
+  expect(setting(listed, key)).toMatchObject({ default: 4, value: 4, from: null, file: null, takes: { type: "whole", least: 1 } });
+  for (const value of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
+    expect((await settings(b, "PUT", "", { level: "global", key, value })).status).toBe(400);
+  expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key, value: 2 })).status).toBe(400);
+  const rate = await settings(b, "PUT", "", { level: "global", key, value: 6 });
+  expect(setting(rate.body, key)).toMatchObject({ value: 6, from: "global", file: "@global/RPE-global.yml",
+    set: [{ level: "global", file: "@global/RPE-global.yml", value: 6 }] });
+  expect((await loadConfig(b.app.paths, {})).service.recoveryRequestsPerSecond).toBe(6);
   // The one of Appendix D.1: RPE listens on loopback unless an address is set.
   expect(setting(listed, "server.address")).toMatchObject({ value: "127.0.0.1", row: "RPE listens on", effectWords: "from RPE's next start" });
 
@@ -355,6 +364,28 @@ test("the server's limits are listed under RPE-global.yml with their defaults, a
   expect(await readFile(b.app.paths.config, "utf8")).toBe(configBefore);
   // What RPE's next start reads.
   expect((await loadConfig(b.app.paths, {})).server.bodyBytes).toBe(2_097_152);
+});
+
+test("Settings checks managed readiness on the complete global batch, including removed overrides", async () => {
+  const b = await openTurnBed({ answers: [], global: "# keep\n" });
+  beds.push(b);
+  const write = (key: string, value: number | null) => settings<{ error: string }>(b, "PUT", "", { level: "global", key, value });
+  const start = { key: "commandLine.startMs", value: 2000 };
+  const pulse = { key: "service.heartbeatSeconds", value: 1 };
+  expect((await write(start.key, start.value)).status).toBe(400);
+  // The shorter budget is possible only with the new interval in the same batch.
+  expect((await settings(b, "PUT", "/many", { level: "global", writes: [start, pulse] })).status).toBe(200);
+  const before = await readFile(b.app.paths.globalConfig, "utf8");
+  expect(before).toContain("# keep");
+  expect((await write(pulse.key, null)).body.error).toContain(start.key);
+  expect((await write("commandLine.askEveryMs", 2000)).status).toBe(400);
+  const refused = await settings(b, "PUT", "/many", {
+    level: "global", writes: [{ key: "server.maxBodyBytes", value: 4096 }, { key: pulse.key, value: 2 }],
+  });
+  expect(refused.status).toBe(400);
+  expect(await readFile(b.app.paths.globalConfig, "utf8")).toBe(before);
+  expect((await write(start.key, null)).status).toBe(200);
+  expect((await write(pulse.key, null)).status).toBe(200);
 });
 
 test("config.json's facts are listed, and no route writes config.json", async () => {
