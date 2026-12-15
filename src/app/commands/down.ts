@@ -1,6 +1,10 @@
 // `rpe down`: stops and removes RPE's service, leaves the data where it is, takes RPE's mark off each
 // connection the swap took, and says everything going back needs.
 
+import { readFile } from "node:fs/promises";
+import { exclusive } from "../recovery/operation";
+import { verifyRuntime } from "../recovery/unit";
+import { revoke } from "./recovery";
 import { resolve } from "node:path";
 import { type LumiverseCall, markConnection, TODAYS_MODEL } from "../../adapter/lumiverse/install-calls";
 import { EXTENSION_IDENTIFIER } from "../../adapter/lumiverse/pipe-wire";
@@ -48,12 +52,17 @@ export async function downCommand(argv: readonly string[], io: CliIO): Promise<n
   const paths = dataPaths(flags.data ?? defaultDataFolder(io.env, io.home));
   const config = await loadConfig(paths, io.env);
   const data = resolve(paths.root);
-  const service = await rpeServiceOf(data, io.env, io.home);
-  if (service === null) io.out(`RPE has no service for the data folder ${data}: nothing to stop.`);
-  else {
-    await removeRpeService(service, accountSystemctl(io.env, process.getuid?.() ?? null));
-    io.out(`Stopped and removed ${service.unit}. RPE's data stays where it is, in ${data}.`);
-  }
+  await exclusive(data, "remove", async () => {
+    await revoke(paths, config, io);
+    const service = await rpeServiceOf(data, io.env, io.home);
+    if (service === null) io.out(`RPE has no service for the data folder ${data}: nothing to stop.`);
+    else {
+      const ctl = accountSystemctl(io.env, process.getuid?.() ?? null);
+      await verifyRuntime(ctl, service, await readFile(service.file, "utf8"), data, process.execPath);
+      await removeRpeService(service, ctl);
+      io.out(`Stopped and removed ${service.unit}. RPE's data stays where it is, in ${data}.`);
+    }
+  });
   const user = config.lumiverse.user;
   const branch = await previousBranch(paths.globalConfig);
   // RPE answers to today's model name once the swap took today's connection over; else the connection its config names is its own.

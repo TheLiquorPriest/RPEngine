@@ -12,6 +12,8 @@ import { downCommand } from "./commands/down";
 import { keyCommand } from "./commands/key";
 import { lumiverseCommand } from "./commands/lumiverse";
 import { migrateCommand } from "./commands/migrate";
+import { enroll, revoke, monitorCommand, type RecoveryFactory } from "./commands/recovery";
+import { exclusive } from "./recovery/operation";
 import { serveCommand } from "./commands/serve";
 import { statusCommand } from "./commands/status";
 import { listSwitchesCommand, switchCommand } from "./commands/switch";
@@ -41,6 +43,7 @@ export interface CliIO {
 }
 
 export interface CliOptions {
+  recovery?: RecoveryFactory;
   version: string;
   /** The areas `serve` mounts besides the app's own. */
   areas?: readonly Area[];
@@ -84,13 +87,17 @@ export async function runCli(argv: readonly string[], io: CliIO, options: CliOpt
     if (command === "migrate") return await migrateCommand(rest, io, options.version);
     if (command === "up") return await upCommand(rest, io, options, (paths, config) => serveCommand(paths, config, io, options));
     if (command === "down") return await downCommand(rest, io);
-    const { words, flags } = parseArgs(rest, command);
+    const { words, flags, switches } = parseArgs(rest, command);
     const paths = dataPaths(flags.data ?? defaultDataFolder(io.env, io.home));
     dataFolder = paths;
     const config = await loadConfig(paths, io.env);
     if ((command === "serve" || command === "status" || command === "backup" || command === "lumiverse" || command === "check") && words.length > 0) throw new UsageError(`rpe ${command} takes no words.`);
     switch (command) {
       case "serve":
+        if (switches.has("monitor")) {
+          if (!options.recovery) throw new Error("Recovery transport unavailable.");
+          return await monitorCommand(paths, config, io, options.recovery);
+        }
         return await serveCommand(paths, config, io, options);
       case "check":
         return await checkCommand(paths, config, flags.into, withinOf(flags.within), io, options);
@@ -108,6 +115,16 @@ export async function runCli(argv: readonly string[], io: CliIO, options: CliOpt
         const name = words[0];
         if (command === "allow" && words.length === 0) return await listSwitchesCommand(flags.user, paths, config, io, options.version);
         if (words.length !== 1 || name === undefined) throw new UsageError(`rpe ${command} takes one name.`);
+        if (name === "recovery") {
+          if (command === "allow") {
+            if (!flags.user || !flags.name) throw new UsageError("Recovery requires --user and --name.");
+            if (!options.recovery) throw new Error("Recovery transport unavailable.");
+            await enroll(paths, config, io, flags.name, flags.user);
+          } else await exclusive(paths.root, "deny", () => revoke(paths, config, io, flags.user));
+          io.out("Reload the extension in Lumiverse.");
+          return 0;
+        }
+        if (flags.name) throw new UsageError("--name applies only to recovery.");
         return await switchCommand(name, command === "allow" ? "on" : "off", flags.user, paths, config, io, options.version);
       }
     }
