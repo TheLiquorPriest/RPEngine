@@ -7,18 +7,20 @@
 // store is copied by RPH (`stores`), through the connection that holds it open where one does, between
 // two of its transactions; any other database, or every one where RPE is stopped, is copied by SQLite
 // here. A store some other process holds alone cannot be read from here: it is left out, with its
-// session and why, and the backup goes on; what it does not hold is said first wherever a backup is
+// session and why, only for a store without retained evidence. What it does not hold is said first wherever a backup is
 // made or asked about. The archive is readable by its owner alone and is never written over.
 
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { open, rm } from "node:fs/promises";
-import { join, basename } from "node:path";
+import { chmod, link, mkdtemp, open, rm } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { TarWriter, walk } from "./archive";
+import type { Auth } from "./auth";
 import type { DataPaths } from "./config";
-import { DATABASE_FILE, FILES_FOLDER, settingsLimits } from "./config";
+import { DATABASE_FILE, FILES_FOLDER, loadConfig, settingsLimits } from "./config";
 import { OWNER_ONLY_FILE, ownerOnlyFolder } from "./disk";
+import { retainedBackup } from "./retained";
 import type { BackupSkip } from "../shared/backup-words";
 
 export interface BackupMade {
@@ -53,58 +55,105 @@ export function backupName(at: number): string {
 /** Copies a schema-2 backup without opening it in SQLite, copies harness-owned stores through RPH (`stores.copy`), and vacuums remaining SQLite files safely. */
 const SCHEMA_2_BACKUP = "rph.schema-2.sqlite";
 
+/** A read-only observer on one connection across the separate SQLite copies.
+ * A commit during that interval invalidates a retained cut, including when the
+ * first intent was written after we started. No transaction spans a file read. */
+export async function observeBackup(paths: DataPaths, auth?: Auth) {
+  const owner = auth ? auth.owner : (await loadConfig(paths, process.env)).lumiverse.user;
+  const db = new Database(paths.database, { readonly: true });
+  try {
+    const version = () => db.query<{ data_version: number }, []>("PRAGMA data_version").get()?.data_version;
+    const start = version();
+    const retained = retainedBackup(db, owner);
+    const needsStore = retained && !!db.query(`SELECT 1 WHERE EXISTS(SELECT 1 FROM event_inbox WHERE user=?1)
+      OR EXISTS(SELECT 1 FROM delivery WHERE user=?1) OR EXISTS(SELECT 1 FROM evidence_cut WHERE user=?1)`).get(owner);
+    return {
+      retained,
+      check(skipped: readonly BackupSkip[], hasStore?: boolean) {
+        if (retained && (skipped.length || (needsStore && hasStore === false))) throw new Error("unavailable");
+        if ((start === undefined || start !== version()) && (retained || retainedBackup(db, owner))) throw new Error("unresolved");
+      },
+      close: () => db.close(),
+    };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
 /** Makes the archive at `out`, or in the backups folder under a name from the time; inside the running app, its sessions' stores copied through `stores`. */
-export async function makeBackup(paths: DataPaths, now: number, out?: string, stores?: StoreCopier): Promise<BackupMade> {
+export async function makeBackup(paths: DataPaths, now: number, out?: string, stores?: StoreCopier, auth?: Auth): Promise<BackupMade> {
   if (!existsSync(paths.database)) throw new Error(`There is no database at ${paths.database}: RPE has not run on this data folder yet.`);
   await ownerOnlyFolder(paths.backups);
   const path = out ?? join(paths.backups, backupName(now));
-  // Made first, empty and private: the archive is never another's to read, and never written over one.
-  const made = await open(path, "wx", OWNER_ONLY_FILE);
-  await made.close();
+  let staging: string | undefined;
   const copy = join(paths.backups, `.copy-${randomBytes(6).toString("hex")}.db`);
   let tar: TarWriter | null = null;
+  let observer: Awaited<ReturnType<typeof observeBackup>> | undefined;
   try {
+    observer = await observeBackup(paths, auth);
+    // A crash or refusal must never leave a partial journal at a restorable name.
+    // Keep the old exclusive-create path on volumes without retained records.
+    if (observer.retained) staging = await mkdtemp(join(dirname(path), ".rpe-backup-"));
+    const partial = staging ? join(staging, "partial") : path;
+    const pieceBytes = (await settingsLimits(paths)).database.pieceBytes;
+    const made = await open(partial, "wx", OWNER_ONLY_FILE);
+    await made.close();
+    tar = TarWriter.open(partial, pieceBytes);
     if (!vacuumInto(paths.database, copy)) throw new Error(`RPE's database at ${paths.database} is held alone by another process, so it cannot be read: nothing was backed up.`);
-    tar = TarWriter.open(path, (await settingsLimits(paths)).database.pieceBytes);
+    observer.check([]);
+    await chmod(copy, OWNER_ONLY_FILE);
     await tar.addFile(DATABASE_FILE, copy);
     await rm(copy, { force: true });
     let files = 0;
+    let hasStore = false;
     const skipped: BackupSkip[] = [];
     const found = await walk(paths.files);
     const present = new Set(found.map((f) => f.path));
     for (const one of found) {
+      if (resolve(paths.files, one.path) === resolve(partial)) throw new Error("unavailable");
       const name = `${FILES_FOLDER}/${one.path}`;
       if (one.link) {
         skipped.push({ path: name, cause: "link" });
         continue;
       }
       const log = one.path.match(/^(.*)-(?:wal|shm)$/);
-      if (log !== null && present.has(log[1] as string)) continue;
+      if (log?.[1] && present.has(log[1])) continue;
       if (basename(one.path) === SCHEMA_2_BACKUP) {
         await tar.addFile(name, join(paths.files, one.path));
       } else if (await isDatabase(join(paths.files, one.path))) {
         const disk = join(paths.files, one.path);
-        const copied = stores !== undefined && stores.owns(one.path) ? await stores.copy(one.path, copy) : vacuumInto(disk, copy);
+        const owned = stores?.owns(one.path);
+        if (observer.retained && basename(one.path) === "rph.sqlite" && owned === false) throw new Error("unavailable");
+        const copied = stores && owned ? await stores.copy(one.path, copy) : vacuumInto(disk, copy);
         if (!copied) {
           await rm(copy, { force: true });
           const session = sessionOfStore(one.path);
           skipped.push({ path: name, cause: "held", ...(session !== undefined ? { session } : {}) });
           continue;
         }
+        if (observer.retained && !(await isDatabase(copy))) throw new Error("unavailable");
+        if (basename(one.path) === "rph.sqlite") hasStore = true;
+        await chmod(copy, OWNER_ONLY_FILE);
         await tar.addFile(name, copy);
         await rm(copy, { force: true });
         await rm(`${copy}.telemetry`, { force: true });
-      } else await tar.addFile(name, join(paths.files, one.path));
+      } else {
+        if (observer.retained && /^rph\.sqlite(?:-wal|-shm)?$/.test(basename(one.path))) throw new Error("unavailable");
+        await tar.addFile(name, join(paths.files, one.path));
+      }
       files++;
     }
     const closed = await tar.close();
+    observer.check(skipped, hasStore);
+    if (staging) await link(partial, path);
     return { path, bytes: closed.bytes, sha256: closed.sha256, files, skipped };
   } catch (error) {
-    // Given up whole: the writer is closed and what it wrote removed, or the empty file made above is.
-    if (tar === null) await rm(path, { force: true });
-    else await tar.discard();
+    await tar?.discard();
     throw error;
   } finally {
+    observer?.close();
+    if (staging) await rm(staging, { recursive: true, force: true });
     await rm(copy, { force: true });
     await rm(`${copy}.telemetry`, { force: true });
   }

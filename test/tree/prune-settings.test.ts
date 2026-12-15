@@ -11,6 +11,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { JobView, Log, SessionView } from "rp-harness/contract";
 import { KIT_SEED } from "rp-harness/testing/kit";
+import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
+import { pruneChat } from "../../src/tree/retention";
 import { planPrune, type PruneDeps } from "../../src/tree/prune";
 import { TreeSuggestions } from "../../src/tree/suggestions";
 import { lastTidy, Tidy } from "../../src/tree/tidy";
@@ -69,6 +71,25 @@ async function keepers(): Promise<string[]> {
   for (const p of paths) await put(p, "kept", 400);
   return paths;
 }
+
+test("an intervening dependency stops a planned prune and automatic cleanup without exposing its path", async () => {
+  const at = join(tree.levelDir("chat"), "sessions", "s-past", "turns", "turn-1-abc1", "snapshot");
+  await put(at, "map");
+  await global("retention:\n  turnFolders: 0\n");
+  await tree.writes.run(db => {
+    db.run(EVIDENCE_STEP.sql);
+    db.run("INSERT INTO effect_pin VALUES('another','space','source',1,1)");
+    db.run("INSERT INTO effect_refusal VALUES(?,'scope','key',0,'identity')", [user]);
+  });
+  const plan = await planPrune(deps(), user, { what: "sessions", chat });
+  expect(plan.files).toBeGreaterThan(0);
+  await tree.writes.run(db => db.run("INSERT INTO dependency(user,path,id,rev,scene,body) VALUES(?,'private','id','one','landing','{}')", [user]));
+  await expect(plan.take()).rejects.toThrow("unresolved");
+  await expect(planPrune(deps(), user, { what: "sessions", chat })).rejects.toThrow("unresolved");
+  expect((await planPrune(deps(), user, { what: "tidy" })).items).toEqual([]);
+  expect((await pruneChat(deps(), user, chat)).files).toBe(0);
+  expect(existsSync(at)).toBe(true);
+});
 
 test("closed sessions go past Closed sessions kept, newest closed kept first, each folder whole; never one open, at work, the newest scene's, a sub-agent's, nor while a turn goes on", async () => {
   const kept = await keepers();

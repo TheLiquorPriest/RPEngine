@@ -6,6 +6,7 @@
 // `WRITING.md` arrive the same way. A suggestion for lore is the lore's, not the tree's.
 
 import type { Database } from "bun:sqlite";
+import { retainedSources } from "../app/retained";
 import type { AgentRef, Scope, Suggestion } from "rp-harness/contract";
 import { isRecord } from "../shared/json";
 import type { TreeWrites } from "./chats";
@@ -114,7 +115,7 @@ export class TreeSuggestions {
     const kept = chat === undefined ? null : (await this.#limits(user, chat)).decidedKept;
     return await this.#d.writes.run((db) => {
       const decided = db.run("UPDATE suggestion SET state = ?, decided = ? WHERE user = ? AND id = ? AND state = 'open'", [state, this.#d.now(), user, id]).changes === 1;
-      if (decided && chat !== undefined && kept !== null) db.run(DECIDED_PAST.delete, [user, chat, kept]);
+      if (decided && chat !== undefined && kept !== null && !retainedSources(db, user)) db.run(DECIDED_PAST.delete, [user, chat, kept]);
       return decided;
     }, "deciding a suggestion");
   }
@@ -127,7 +128,7 @@ export class TreeSuggestions {
 
   /** Lets go of a chat's decided suggestions past the `kept` newest; open ones never. How many went. */
   async pruneDecided(user: string, chat: string, kept: number): Promise<number> {
-    return await this.#d.writes.run((db) => db.run(DECIDED_PAST.delete, [user, chat, kept]).changes, "pruning decided suggestions");
+    return await this.#d.writes.run((db) => retainedSources(db, user) ? 0 : db.run(DECIDED_PAST.delete, [user, chat, kept]).changes, "pruning decided suggestions");
   }
 
   /** Opens a suggestion again: its acceptance could not be written. */

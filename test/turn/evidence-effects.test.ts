@@ -1,18 +1,27 @@
 // §5.revisions, §5.recovery and §5.contracts. Invented records on the actual migration
 // runner, application's WriteQueue and the store fixture used by store/undo.
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
   AcceptedPart, Basis, Check, ContractFences, Delivery, EffectIntent, Fence, FenceDecision, JsonValue, Receipt, Ref, ReleaseCut, TrustedScope, WorkEvent,
 } from "rp-harness/contract";
+import { Auth } from "../../src/app/auth";
+import { makeBackup } from "../../src/app/backup";
+import { backupOps } from "../../src/app/backups-route";
+import { dataPaths } from "../../src/app/config";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { STORE_MIGRATIONS } from "../../src/store/schema";
-import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
+import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "../../src/turn/tables";
+import { clearForgotten } from "../../src/turn/forgotten";
+import { turnPrompts } from "../../src/turn/prompt";
+import { kvStore } from "../../src/turn/kv";
+import { CallRows } from "../../src/turn/usage";
+import { writeConfig } from "../app/helpers";
 import { EvidenceService, type RevisionRecord } from "../../src/turn/evidence";
 import { EffectService, effectIntent, reversalArgs, type Command, type Writer } from "../../src/turn/effects";
 import { engine, pay, testStore, USER } from "../store/fixtures";
@@ -30,33 +39,71 @@ const revision = (source: Ref): RevisionRecord => ({
   author: "pilot", producer: work, fields: [], audience, type: "observation", basis: basis(),
 });
 
-// The Assistant owner supplies this immediately preceding step at integration.
-const assistant = HARNESS_MIGRATIONS.find(s => s.version === 34) ?? {
-  version: 34, name: "Assistant change invocation links", sql: `
-ALTER TABLE talk_change ADD COLUMN invocation TEXT;
-ALTER TABLE talk_change ADD COLUMN target TEXT;
-CREATE INDEX talk_change_call ON talk_change (user, talk, call, invocation, at, change);
-CREATE INDEX talk_change_origin ON talk_change (user, change, talk);`,
-};
-
-function open(file: string, backups: string | null = null) {
-  const db = openDatabase(file, 2000);
+function registry(harness = Infinity, store = Infinity) {
   const migrations = new Migrations();
-  migrations.add("store", STORE_MIGRATIONS);
-  migrations.add("harness", [...HARNESS_MIGRATIONS.filter(s => s.version < 34), assistant, EVIDENCE_STEP]);
-  const options = { user: USER, version: "new", backups, now: () => 1 };
+  migrations.add("store", STORE_MIGRATIONS.filter(s => s.version <= store));
+  migrations.add("prompt", PROMPT_MIGRATIONS);
+  migrations.add("harness", HARNESS_MIGRATIONS.filter(s => s.version <= harness));
+  return migrations;
+}
+
+test("a populated .13 file advances through 34 and 35 once, preserving the original and refusing a downgrade", async () => {
+  const root = await mkdtemp(join(tmpdir(), "upgrade-"));
+  const file = join(root, "story.db");
+  const options = { user: USER, version: "new", backups: join(root, "copies"), now: () => 1 };
+  let db = openDatabase(file, 2000);
   try {
-    if (backups) {
-      const previous = new Migrations();
-      previous.add("store", STORE_MIGRATIONS);
-      previous.add("harness", [...HARNESS_MIGRATIONS.filter(s => s.version < 34), assistant]);
-      migrate(db, previous, { ...options, version: "old" });
-      db.run("INSERT INTO kv VALUES(?,?,?)", [USER, "old", "kept"]);
-      const outcome = migrate(db, migrations, options);
-      expect(outcome.applied.map(s => s.version)).toEqual([35]);
-      expect(outcome.backup).toBeTruthy();
-      expect(db.query("SELECT value FROM kv WHERE user=? AND key='old'").get(USER)).toEqual({ value: "kept" });
-    } else migrate(db, migrations, options);
+    migrate(db, registry(33, 19), { ...options, version: "3.2.2.4.13" });
+    db.run("INSERT INTO talk_change VALUES(?, 'desk', 7, 'post', 'first', 3)", [USER]);
+    db.run("INSERT INTO kv VALUES(?, 'original', ?)", [USER, '{ "amount":25 }']);
+    const outcome = migrate(db, registry(35), options);
+    expect(outcome.applied.map(s => [s.area, s.version])).toEqual([
+      ["store", 20], ["store", 21], ["store", 22], ["harness", 34], ["harness", 35],
+    ]);
+    if (!outcome.backup) throw Error("unavailable");
+    expect((await stat(outcome.backup)).mode & 0o777).toBe(0o600);
+    const before = new Database(outcome.backup, { readonly: true });
+    try {
+      expect(before.query("SELECT * FROM talk_change").get()).toEqual({ user: USER, talk: "desk", change: 7, tool: "post", call: "first", at: 3 });
+      expect(before.query("SELECT 1 FROM sqlite_schema WHERE name='effect_intent'").get()).toBeNull();
+      expect(before.query("SELECT max(version) AS v FROM migration WHERE area='harness'").get()).toEqual({ v: 33 });
+    } finally { before.close(); }
+    db.close();
+    db = openDatabase(file, 2000);
+    expect(() => migrate(db, registry(34), options)).toThrow("newer");
+    expect(migrate(db, registry(35), options)).toEqual({ applied: [], backup: null });
+    expect(db.query("SELECT * FROM talk_change").get()).toEqual({
+      user: USER, talk: "desk", change: 7, tool: "post", call: "first", at: 3, invocation: null, target: null,
+    });
+    expect(db.query("SELECT value FROM kv WHERE user=? AND key='original'").get(USER)).toEqual({ value: '{ "amount":25 }' });
+    expect(db.query("SELECT 1 FROM evidence_revision").get()).toBeNull();
+    expect(db.query("SELECT 1 FROM effect_intent").get()).toBeNull();
+    db.run("DROP TABLE effect_refusal");
+    expect(() => migrate(db, registry(35), options)).toThrow("unavailable");
+    expect(await readdir(options.backups)).toHaveLength(1);
+  } finally { db.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("a collision rolls back all of step 35 and leaves the prior step and the backup intact", async () => {
+  const root = await mkdtemp(join(tmpdir(), "collision-"));
+  const options = { user: USER, version: "new", backups: join(root, "copies"), now: () => 1 };
+  const db = openDatabase(join(root, "story.db"), 2000);
+  try {
+    migrate(db, registry(34), { ...options, version: "prior" });
+    db.run("CREATE TABLE effect_receipt(user TEXT)");
+    db.run("INSERT INTO effect_receipt VALUES(?)", [USER]);
+    expect(() => migrate(db, registry(35), options)).toThrow("harness migration 35");
+    expect(db.query("SELECT max(version) AS v FROM migration WHERE area='harness'").get()).toEqual({ v: 34 });
+    expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='evidence_revision'").get()).toBeNull();
+    expect(db.query("SELECT * FROM effect_receipt").get()).toEqual({ user: USER });
+    expect(await readdir(options.backups)).toHaveLength(1);
+  } finally { db.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+function open(file: string) {
+  const db = openDatabase(file, 2000);
+  try {
+    migrate(db, registry(), { user: USER, version: "new", backups: null, now: () => 1 });
     const writes = new WriteQueue(db, 20);
     const state = { allowed: true, grant: "1", branch: "north", visible: true, admitted: true, confirmed: true, fail: false };
     const evidence = new EvidenceService({
@@ -95,6 +142,158 @@ function command(op: string, mode: Command["mode"] = "local", args: JsonValue = 
 const result: Writer = () => ({
   state: "committed", changes: [ref("change")], prior: [ref("before")], resultRefs: [ref("after")],
   original: 10, result: 9, destinationRef: ref("acct_wren"),
+});
+
+test("a private full archive restores revisions, pending work, refusals and committed receipts without replay", async () => {
+  const root = await mkdtemp(join(tmpdir(), "archive-"));
+  const paths = dataPaths(root);
+  const b = open(paths.database);
+  const peer: ContractFences = {
+    prepare: async () => { throw Error("unexpected"); },
+    decision: async () => undefined,
+    finish: async () => { throw Error("unexpected"); },
+  };
+  try {
+    await writeConfig(paths, { lumiverse: { user: USER } });
+    const folder = join(paths.files, "chats", "pier");
+    await mkdir(folder, { recursive: true });
+    const sibling = new Database(join(folder, "rph.sqlite"));
+    try {
+      sibling.run("PRAGMA journal_mode=WAL");
+      sibling.run("CREATE TABLE marker(value INTEGER)");
+      sibling.run("INSERT INTO marker VALUES(7)");
+      const r = ref("map");
+      await b.writes.run(db => {
+        b.evidence.append(db, revision(r), null);
+        b.evidence.depend(db, { id: "beat", scene: "landing", beat: "dock", producer: work, minimum: r,
+          reasonRef: r, decisionRev: "one", consumingInput: "arrival", sourceRefs: [r], state: "pending",
+          mode: "required", stage: "release" }, null);
+      });
+      const paid = command("paid");
+      await b.effects.reserveIntent(paid);
+      const previous = await b.effects.commitEffect(paid, result);
+      const denied = command("denied");
+      b.effects.connect(peer);
+      b.state.admitted = false;
+      expect((await b.effects.prepare(scope, denied.intent, denied.action)).prepared).toBe(false);
+      b.state.admitted = true;
+      await b.effects.reserveIntent(command("owed", "external", payment, "other"));
+      const event: WorkEvent = { id: "seen", sourceStore: "seat", generation: "boot", seq: "9007199254740993",
+        scope: scope.path, work, kind: "progress", at: 0, audience, rev: "first" };
+      expect((await b.evidence.publish(scope, event)).status).toBe("recorded");
+      const ops = backupOps(paths, () => 1);
+      expect((await ops.plan()).skipped).toEqual([]);
+      const made = await ops.make();
+      expect((await stat(made.path)).mode & 0o777).toBe(0o600);
+      await expect(ops.make()).rejects.toThrow("already");
+      expect(await readdir(paths.backups)).toEqual([made.name]);
+      const archive = new Bun.Archive(await readFile(made.path));
+      const files = await archive.files();
+      expect([...files.keys()].sort()).toEqual(["files/chats/pier/rph.sqlite", "rpe.db"]);
+      const restored = join(root, "restored");
+      await mkdir(restored, { mode: 0o700 });
+      // Check the supported tar restore before openDatabase reapplies the private mode.
+      const unpack = Bun.spawn(["tar", "-xf", made.path, "-C", restored], { stderr: "inherit" });
+      expect(await unpack.exited).toBe(0);
+      for (const name of files.keys()) expect((await stat(join(restored, name))).mode & 0o777).toBe(0o600);
+      const other = new Database(join(restored, "files/chats/pier/rph.sqlite"), { readonly: true });
+      try { expect(other.query("SELECT value FROM marker").get()).toEqual({ value: 7 }); }
+      finally { other.close(); }
+      const copy = open(dataPaths(restored).database);
+      try {
+        copy.effects.connect(peer);
+        expect((await copy.evidence.publish(scope, event)).status).toBe("duplicate");
+        expect(copy.evidence.readBasis([r], [], []).sources).toEqual([r]);
+        expect(copy.db.query("SELECT rev FROM dependency WHERE user=? AND path=?").get(USER, copy.evidence.path)).toEqual({ rev: "one" });
+        expect(await copy.effects.commitEffect(paid, () => { throw Error("replayed"); })).toEqual(previous);
+        await expect(copy.effects.reserveIntent(denied)).rejects.toThrow("conflict");
+        expect(copy.effects.receipt("owed", 0)?.receipt.state).toBe("pending");
+        await expect(copy.writes.run(db => copy.evidence.guardBranch(db))).rejects.toThrow("unresolved");
+        copy.state.visible = false;
+        expect(() => copy.effects.receipt("paid", 0)).toThrow("forbidden");
+        expect(new EffectService(new EvidenceService({
+          ...copy.evidence.host, scope: { ...scope, user: "user-b" },
+        }), copy.effects.policy).pending(0).keys).toEqual([]);
+      } finally { await copy.close(); }
+    } finally { sibling.close(); }
+  } finally { await b.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("an archive with retained decisions rejects partial copies, crossing commits and other owners", async () => {
+  const root = await mkdtemp(join(tmpdir(), "partial-"));
+  const paths = dataPaths(root);
+  const b = open(paths.database);
+  try {
+    await writeConfig(paths, { lumiverse: { user: USER } });
+    await mkdir(paths.files);
+    const store = join(paths.files, "rph.sqlite");
+    const sibling = new Database(store);
+    sibling.run("CREATE TABLE marker(value INTEGER)");
+    sibling.close();
+    const held = { owns: () => true, copy: async () => false };
+    const legacy = await makeBackup(paths, 1, undefined, held);
+    expect(legacy.skipped.map(s => s.cause)).toEqual(["held"]);
+    await unlink(legacy.path);
+    await b.effects.reserveIntent(command("pending", "external"));
+    const foreign = new Auth({ db: b.db, writes: b.writes, owner: "other", now: () => 1, pageTokenMs: 1, sessionMs: 1, webKeyMs: null });
+    await expect(backupOps(paths, () => 1, undefined, foreign).make()).rejects.toThrow("forbidden");
+    await expect(backupOps(paths, () => 1, held).make()).rejects.toThrow("unavailable");
+    await expect(backupOps(paths, () => 1, { ...held, owns: () => false }).make()).rejects.toThrow("unavailable");
+    await expect(makeBackup(paths, 1, undefined, {
+      owns: () => true,
+      copy: async (_, to) => {
+        expect((await backupOps(paths, () => 1).list()).items).toEqual([]);
+        await Bun.write(to, Bun.file(store));
+        await b.writes.run(db => db.run("INSERT INTO kv VALUES(?, 'changed', '1')", [USER]));
+        return true;
+      },
+    })).rejects.toThrow("unresolved");
+    const link = join(paths.files, "link");
+    await symlink(store, link);
+    await expect(backupOps(paths, () => 1).plan()).rejects.toThrow("unavailable");
+    await expect(makeBackup(paths, 1)).rejects.toThrow("unavailable");
+    await unlink(link);
+    await unlink(store);
+    const event: WorkEvent = { id: "seen", sourceStore: "seat", generation: "boot", seq: "2",
+      scope: scope.path, work, kind: "progress", at: 0, audience, rev: "first" };
+    await b.evidence.publish(scope, event);
+    await expect(backupOps(paths, () => 1).plan()).rejects.toThrow("unavailable");
+    await expect(makeBackup(paths, 1)).rejects.toThrow("unavailable");
+    await Bun.write(store, "partial");
+    await expect(backupOps(paths, () => 1).plan()).rejects.toThrow("unavailable");
+    await expect(makeBackup(paths, 1)).rejects.toThrow("unavailable");
+    await b.writes.run(db => db.run("INSERT INTO effect_refusal VALUES('user-b','other','op',0,'id')"));
+    await expect(makeBackup(paths, 1)).rejects.toThrow("forbidden");
+    expect(await readdir(paths.backups)).toEqual([]);
+  } finally { await b.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("retention protects prompt, call, job and talk sources for the owning account alone", async () => {
+  const b = open(":memory:");
+  const { db, writes } = b;
+  try {
+    const prompts = turnPrompts(db, writes, () => 1);
+    const calls = new CallRows(db, writes, { debug() {}, info() {}, warn() {}, error() {} });
+    const { jobs } = kvStore(db, writes);
+    await b.effects.reserveIntent(command("pending", "external"));
+    for (const user of [USER, "user-b"]) {
+      await writes.run(into => {
+        into.run("INSERT INTO talk_change(user,talk,change,tool,call,at) VALUES(?,'desk',1,'post','one',1)", [user]);
+        into.run("INSERT INTO job(user,id,started) VALUES(?,'ferry',1)", [user]);
+        into.run("INSERT INTO turn_prompt(user,turn,chat,layout,lore,cut,received) VALUES(?,'t','c','{}','[]','{}',1)", [user]);
+        into.run("INSERT INTO agent_sent VALUES(?,'r','pilot',1,1,'c','t',NULL,'pilot','p',1,'[]')", [user]);
+        prompts.prune(into, user, "c", 0, new Set());
+      });
+      expect(await calls.prune(user, 2)).toBe(user === USER ? 0 : 1);
+      expect(await jobs.prune({ user }, 2)).toBe(user === USER ? 0 : 1);
+      await clearForgotten({ db, writes, files: "", chats: { folders: () => null } },
+        { user, chat: "c" }, { sessions: ["desk"], jobs: [], folders: [], files: [] });
+    }
+    await expect(jobs.delete({ user: USER }, "ferry")).rejects.toThrow("unresolved");
+    for (const table of ["turn_prompt", "agent_sent", "job", "talk_change"]) {
+      expect(db.query(`SELECT user FROM ${table}`).all()).toEqual([{ user: USER }]);
+    }
+  } finally { await b.close(); }
 });
 
 // Match the opposite participant at the public boundary. Its private artifact
@@ -250,7 +449,7 @@ test("delivery records only attested observations and carry requires the matched
 test("durable participant keeps both pins across a lost answer and never repeats a committed effect", async () => {
   const root = await mkdtemp(join(tmpdir(), "evidence-"));
   const file = join(root, "story.db");
-  let b = open(file, join(root, "copies"));
+  let b = open(file);
   let answer: FenceDecision | undefined;
   let lose = true;
   const peer: ContractFences = {

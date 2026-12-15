@@ -5,6 +5,7 @@
 // so spend reports and branched chats reading those turns continue working.
 
 import type { Database } from "bun:sqlite";
+import { retainedSources } from "../app/retained";
 import { rm } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import type { WriteQueue } from "../app";
@@ -27,10 +28,12 @@ export interface ForgottenPayload {
 /** Removes RPE's host records and tree folders/files named by RPH's `TurnEvents.forgotten`. */
 export async function clearForgotten(deps: ClearForgottenDeps, scope: { user: string; chat: string }, taken: ForgottenPayload): Promise<void> {
   const { user, chat } = scope;
+  if (retainedSources(deps.db, user)) return;
   if (taken.sessions.length > 0 || taken.jobs.length > 0) {
     const sessionsJson = JSON.stringify([...taken.sessions]);
     const jobsJson = JSON.stringify([...taken.jobs]);
     await deps.writes.run((into) => {
+      if (retainedSources(into, user)) return;
       const turnRows =
         taken.sessions.length === 0
           ? []
@@ -90,10 +93,12 @@ export async function clearForgotten(deps: ClearForgottenDeps, scope: { user: st
     return full.startsWith(`${base}${sep}`) ? full : undefined;
   };
   for (const folder of taken.folders) {
+    if (retainedSources(deps.db, user)) return;
     const full = inside(folder);
     if (full !== undefined) await rm(full, { recursive: true, force: true });
   }
   for (const file of taken.files) {
+    if (retainedSources(deps.db, user)) return;
     const full = inside(file);
     if (full !== undefined) await rm(full, { force: true });
   }

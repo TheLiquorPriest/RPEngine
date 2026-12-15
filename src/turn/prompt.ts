@@ -6,6 +6,7 @@
 // are kept only while its folder is kept whole (`prune`); the maps stay.
 
 import type { Database } from "bun:sqlite";
+import { retainedSources } from "../app/retained";
 import type { AgentRef, LocatedSlices, Log, PromptMap, PromptPort, RawLayout, Scope } from "rp-harness/contract";
 import type { ActivatedEntry, LoreReceipt, LoreTurns } from "../lore";
 import { isRecord } from "../shared/json";
@@ -207,6 +208,7 @@ export function turnPrompts(db: Database, writes: Writes, now: () => number, wri
     },
 
     prune(into, user, chat, keep, going) {
+      if (retainedSources(into, user)) return;
       const old = into
         .query<{ turn: string }, [string, string, number]>("SELECT turn FROM turn_prompt WHERE user = ? AND chat = ? ORDER BY received DESC LIMIT -1 OFFSET ?")
         .all(user, chat, keep)

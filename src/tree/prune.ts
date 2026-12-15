@@ -24,6 +24,7 @@
 
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
+import { retainedSources } from "../app/retained";
 import { lstat, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { CompactView, EarlierStore, ForgetView, JobView, SessionView, StandingView } from "rp-harness/contract";
@@ -265,11 +266,16 @@ async function planSessionPrune(deps: PruneDeps, user: string, chat: string, ses
         if (res.refused === "working") {
           throw new RouteError(409, `Session ${id} could not be forgotten while work is under way (${res.sessions.join(", ") || "chat"}). Try again once it is over.`);
         }
+        if (res.refused === "unsupported") throw new RouteError(409, "unavailable");
         if (res.refused === "held" || (res.refused === "unwritten" && !res.kept)) {
           throw new RouteError(409, `Session ${id} could not be forgotten right now (${res.refused}).`);
         }
       }
-      for (const d of disk?.disks ?? []) await rm(d, { recursive: true, force: true });
+      if ("uncarried" in res && res.uncarried !== undefined) throw new RouteError(409, "unresolved");
+      for (const d of disk?.disks ?? []) {
+        allowPrune(deps.db, user);
+        await rm(d, { recursive: true, force: true });
+      }
       await removeIfEmpty(folder);
     },
   };
@@ -399,7 +405,10 @@ async function planChat(deps: PruneDeps, user: string, chat: string, what: Prune
           disks: [],
           run: async () => {
             await deps.dropStored?.(user, chat);
-            await deps.writes.run((db) => removeChatRows(db, user, chat), "removing a deleted chat's rows");
+            await deps.writes.run((db) => {
+              allowPrune(db, user);
+              removeChatRows(db, user, chat);
+            }, "removing a deleted chat's rows");
           },
         },
       ];
@@ -491,8 +500,16 @@ async function planEvery(deps: PruneDeps, user: string, kinds: readonly PruneWha
   return { planned, chats };
 }
 
+function allowPrune(db: Database, user: string): true {
+  if (retainedSources(db, user)) throw new RouteError(409, "unresolved");
+  return true;
+}
+
 /** The places `ask` would prune now. */
 export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): Promise<PrunePlan> {
+  const protectedKind = ask.what !== "backup" && ask.what !== "empty-folders" && ask.what !== "derived";
+  const mayTake = () => !protectedKind || allowPrune(deps.db, user);
+  if (ask.what !== "tidy") mayTake();
   let planned: Planned[] = [];
   let chats: string[] = [];
   let backup: { name: string; bytes: number } | null = null;
@@ -505,7 +522,7 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
   } else if (ask.what === "job-sessions") {
     planned = await planJobSessions(deps, user);
   } else if (ask.what === "tidy") {
-    ({ planned, chats } = await planEvery(deps, user, TIDIED, "all", tally));
+    if (!retainedSources(deps.db, user)) ({ planned, chats } = await planEvery(deps, user, TIDIED, "all", tally));
   } else if ((BY_SETTING.includes(ask.what) || ask.what === "earlier-stores") && (ask.chat === undefined || ask.chat === null)) {
     ({ planned, chats } = await planEvery(deps, user, [ask.what], ask.what === "empty-folders" ? "empty" : "none", tally));
   } else {
@@ -526,7 +543,7 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
     spared: tally.spared,
     take: async (by = "you") => {
       if (backup !== null) await rm(join(deps.backups, backup.name), { force: true });
-      else await takePlanned(planned);
+      else await takePlanned(planned, mayTake);
       if (by === "you") await deps.writes.run((db) => db.run("INSERT INTO tree_prune (user, at) VALUES (?, ?) ON CONFLICT (user) DO UPDATE SET at = excluded.at", [user, deps.now()]), "keeping when you last pruned");
     },
   };

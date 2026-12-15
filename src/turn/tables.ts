@@ -17,6 +17,8 @@
 // himself (`own_job`), the turns that stopped before they finished and can be gone on with (`turn_halted`), and the revisions of past
 // turns he asked for (`turn_revision`). A job's whole record is one row of the store area's `job`.
 
+import { EVIDENCE_STEP } from "./evidence-tables";
+
 export type TableStep = { readonly version: number; readonly name: string; readonly sql: string };
 
 export const PROMPT_MIGRATIONS: readonly TableStep[] = [
@@ -955,4 +957,5 @@ CREATE INDEX talk_change_call ON talk_change (user, talk, call, invocation, at, 
 CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
 `,
   },
+  EVIDENCE_STEP,
 ];

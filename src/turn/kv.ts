@@ -7,6 +7,7 @@
 // the turn that started the job and when the store recorded its end): RPH's record is its `value`, kept nowhere else.
 
 import type { Database } from "bun:sqlite";
+import { retainedSources } from "../app/retained";
 import type { JobPage, JobQuery, JobRecords, JobView, JsonValue, StorePort, UserScope } from "rp-harness/contract";
 
 /** How RPE's database takes a write: the application's write queue. */
@@ -116,13 +117,16 @@ function jobRecords(db: Database, writes: Writes): JobRecords {
     async prune(scope, before) {
       const user = userOf(scope);
       return await writes.run(
-        (into) => into.run("DELETE FROM job WHERE user = ? AND started < ? AND NOT EXISTS (SELECT 1 FROM change c WHERE c.user = job.user AND c.job = job.id)", [user, before]).changes,
+        (into) => retainedSources(into, user) ? 0 : into.run("DELETE FROM job WHERE user = ? AND started < ? AND NOT EXISTS (SELECT 1 FROM change c WHERE c.user = job.user AND c.job = job.id)", [user, before]).changes,
         "removing old job records",
       );
     },
     async delete(scope, id) {
       const user = userOf(scope);
-      await writes.run((into) => into.run("DELETE FROM job WHERE user = ? AND id = ?", [user, id]), "removing a forgotten job's record");
+      await writes.run((into) => {
+        if (retainedSources(into, user)) throw new Error("unresolved");
+        into.run("DELETE FROM job WHERE user = ? AND id = ?", [user, id]);
+      }, "removing a forgotten job's record");
     },
   };
 }

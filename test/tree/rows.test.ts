@@ -4,6 +4,7 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { chatRows, removeChatRows, rowShares } from "../../src/tree/rows";
 
 function laid(): Database {
@@ -50,6 +51,23 @@ test("a chat's rows are counted in every table that carries it, however each nam
   expect(chatRows(db, "u", "c2")).toHaveLength(6);
   expect(db.query("SELECT count(*) AS n FROM tree_chat WHERE chat = 'c1'").get()).toEqual({ n: 1 });
   expect(db.query("SELECT count(*) AS n FROM settings_row").get()).toEqual({ n: 1 });
+});
+
+test("an evidence digest equal to a path node stays private and is never pruned as a snapshot", () => {
+  const db = laid();
+  try {
+    const before = rowShares(db, "u", 1_000_000);
+    db.run(EVIDENCE_STEP.sql);
+    db.run("INSERT INTO evidence_stale(user,path,node,source) VALUES('u','path','c1-n1','source')");
+    db.run("INSERT INTO effect_refusal VALUES('u','key','op',0,'identity')");
+    const after = rowShares(db, "u", 1_010_000);
+    expect(after.chats).toEqual(before.chats);
+    expect(after.rest).toBe(before.rest + 10_000);
+    expect(chatRows(db, "u", "c1", ["evidence_stale", "effect_refusal"])).toEqual([]);
+    expect(removeChatRows(db, "u", "c1")).toBe(7);
+    expect(db.query("SELECT node FROM evidence_stale").get()).toEqual({ node: "c1-n1" });
+    expect(db.query("SELECT op FROM effect_refusal").get()).toEqual({ op: "op" });
+  } finally { db.close(); }
 });
 
 test("what each chat's rows take is shared among the chats by the length of its rows, and with the installation's own they add up to the file", () => {

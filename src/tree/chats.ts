@@ -6,6 +6,7 @@
 // (plan §5.1, `notes.ts`); the shipped defaults an update changed; and agents' suggestions.
 
 import type { Database } from "bun:sqlite";
+import { retainedSources } from "../app/retained";
 import { mkdir, readdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { RouteError } from "../app";
@@ -368,6 +369,10 @@ export class TreeChats {
     private readonly writes: TreeWrites,
     private readonly files: string,
   ) {}
+
+  retainsSources(user: string): boolean {
+    return retainedSources(this.db, user);
+  }
 
   /** The chat's folders; null for a chat not placed yet. */
   folders(user: string, chat: string): ChatFolders | null {
