@@ -3,6 +3,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { AuthorityUse, Ref, RunScope, TrustedRunScope } from "rp-harness/contract";
 import type { App } from "../../app";
+import type { CallAuth } from "../../app/routes";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
@@ -133,7 +134,34 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     if (session && !thread.get(user, session)) return resolve({ user, chat, session });
   }
 
+  function origin(auth: CallAuth, at: Catalog, opened: number, writer: string, signal: AbortSignal) {
+    const { scope: { user, chat, session } } = at;
+    requireEvidence(auth.credential, "forbidden");
+    const credential = sign(["credential", auth.credential.hash]);
+    return {
+      ...structuredClone(at), writer,
+      live() {
+        if (signal.aborted || app.builds.stopping.aborted || app.builds.barred || !authenticated(app, auth)) return false;
+        const view = inventory(user);
+        return view.state === "ready" && !view.barred && same(thread.get(user, session), { chat: chat ?? null, opened })
+          && same(at, resolve({ user, chat, session })) && address(at.scope)?.writer === writer;
+      },
+      seal: (value: unknown) => sign(["talk", credential, opened, writer, at, value]),
+    };
+  }
+
   return {
+    async receipt(auth, key, action, signal) {
+      if (!input.receipt || !authenticated(app, auth)) return false;
+      const { session } = key, { user } = auth;
+      const row = thread.get(user, session);
+      if (!row || row.chat !== key.chat) return false;
+      const at = resolve({ user, chat: row.chat ?? undefined, session });
+      const writer = address(at.scope)?.writer;
+      if (!writer) return false;
+      const ticket = origin(auth, at, row.opened, writer, signal);
+      return ticket.live() && await input.receipt(ticket, key, action, signal) && ticket.live();
+    },
     cursorKey, catalog, inventory, limits: () => input.limits(), registry: () => input.registry(),
     writer: owner => address(owner)?.writer, store: owner => address(owner)?.store, seat: owner => input.seat(owner),
     pending: (...args) => input.pending(...args), recover: (...args) => input.recover(...args),
@@ -239,13 +267,23 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         if (!agent || agent.definition !== lead) return;
         request = structuredClone({ ...at, writer, run: post.run, agent,
           inputDigest: digest([session, post.run, lead, post.message, null]) });
-        runner = await input.enroll?.(structuredClone(request), signal);
+        const pinned = request;
+        const acquire = async () => input.enroll?.(structuredClone(pinned), signal);
+        if (post.read && !input.submit) return;
+        runner = input.submit ? await input.submit(origin(auth, at, row.opened, writer, signal),
+          structuredClone(pinned), post.read, acquire) : await acquire();
         if (!runner) return;
         try {
+          requireEvidence(!input.submit || runner.issue && runner.dispatchTalk && runner.finishTalk, "unavailable");
           requireEvidence(typeof runner.provenance === "function" && lead === await definition(selection), "stale");
           const checked = current();
           requireEvidence(checked && same(row, thread.get(user, session)), "forbidden");
           initial = digest(checked);
+          if (runner.issue) {
+            requireEvidence(checked.enrollment?.authorization, "forbidden");
+            await runner.issue(checked.checkpoint, checked.enrollment.authorization);
+            requireEvidence(same(checked, current()), "stale");
+          }
           approved = structuredClone([checked.scope.grant, ...checked.catalog ? [checked.catalog.scope.grant] : []]);
         } catch (error) {
           runner.release();
@@ -270,6 +308,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           const proof = provenance.call(runner, db, scope, origin);
           if (!closed && runner.provenance === provenance) return proof;
         },
+        ...(runner?.dispatchTalk && { dispatchTalk: runner.dispatchTalk.bind(runner) }),
+        ...(runner?.finishTalk && { finishTalk: runner.finishTalk.bind(runner) }),
         ...(runner?.prepareRead && { prepareRead: runner.prepareRead.bind(runner) }),
         approved: (db, call) => runner?.approved?.(db, call),
         unit: (db, op, index) => runner?.unit?.(db, op, index),

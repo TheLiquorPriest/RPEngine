@@ -6,8 +6,10 @@ import { join } from "node:path";
 import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
 import { compose } from "../../src/app/compose";
-import type { LaneAuthority, ProducerCall, RunnerRequest } from "../../src/turn/authority";
-import { retentionAuthority, type OriginalTalk, type ReadBinding, type ReadTemplate } from "../../src/turn/authority/enrollment";
+import type { LaneAuthority, ProducerCall, RunnerRequest, TalkRead } from "../../src/turn/authority";
+import { retainedBackup, retainedLink, retainedSources } from "../../src/app/retained";
+import { originalAuthority } from "../../src/turn/authority/original";
+import { retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding, type ReadTemplate } from "../../src/turn/authority/enrollment";
 import { digest, same } from "../../src/turn/evidence/scope";
 import type { Turns } from "../../src/turn/lane";
 import type { RetentionAuthority, RetentionConnect } from "../../src/turn/retention-install";
@@ -28,7 +30,7 @@ const tool: HostTool = { name: "correction_preview", family: "revisions", tier: 
   parameters: { type: "object", properties: { ref: { type: "string" }, rev: { type: "string" } }, required: ["ref", "rev"] },
   description: "", async run() { throw Error("unexpected"); } };
 
-async function fixture(preview = false) {
+async function fixture(preview = false, production = false) {
   const bed = await makeBed();
   beds.push(bed);
   const config = { lumiverse: { url: null, user: OWNER } };
@@ -45,7 +47,7 @@ async function fixture(preview = false) {
   await base.harness.sessions.opensWith({ user: OWNER, chat, session }, chat);
   await initial.close();
   const { dev, ino } = await lstat(join(bed.paths.files, "chats", folder.character, folder.chat, "rph.sqlite"), { bigint: true });
-  if (preview) {
+  if (!production) {
     const dir = join(bed.paths.files, ".agents", "assistant");
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "tools.yml"), 'tools:\n  todo: "held"\n  correction_preview: "held"\n');
@@ -53,10 +55,10 @@ async function fixture(preview = false) {
   let placed = false, conversation: number | undefined, task: number | undefined;
   const bindings: ReadBinding[] = [];
   const owner: RetentionOwner = {
-    current: () => account, async close() {},
+    current: () => account, opened() {}, refresh() {}, refreshed() {}, async close() {},
     async resolve(location) {
       if (location.chat !== chat || location.session) return;
-      return { file: { dev, ino }, history: [], catalog: false,
+      return { file: { dev, ino }, origin: { kind: "talk", opened: 1 }, history: [], catalog: false,
         writer: {
           current: () => ({ user: OWNER, chat, session, store, writer, generation: account.scope.generation, attempt }),
           check(key) {
@@ -76,16 +78,17 @@ async function fixture(preview = false) {
   const state = { missing: false, revoked: false, follow: false, releases: 0, registered: true, policy: true,
     change: (_original: OriginalTalk) => {}, afterBind: async () => {} };
   let scope: TrustedRunScope, saved: OriginalTalk | undefined, issuer: RetentionAuthority;
-  const first: { call: string; args: JsonObject } = preview ? { call: tool.name, args: { ref: "log", rev: "1" } } : { call: "todo", args: { items: [] } };
+  const first: { call: string; args: JsonObject } = production ? { call: "tool_search", args: { guide: "todo" } }
+    : preview ? { call: tool.name, args: { ref: "log", rev: "1" } } : { call: "todo", args: { items: [] } };
   const model = scriptedModel([{ pieces: [first] }, { pieces: [{ text: "B" }] }],
     { contextWindow: 128_000, maxTokens: 4000 });
   let turns: Turns | undefined;
   const connect: RetentionConnect = async app => {
-    issuer = retentionAuthority(app, {
+    const input: Omit<EnrollmentOwner, "retain"> = {
       owner, turns: () => turns,
       limits: () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30,
         documentBytes: 262144, pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
-      registry: () => ({ rev: "list", actions: ["post"], roles: [], predicates: [] }),
+      registry: () => ({ rev: "list", actions: !production || state.policy ? ["post"] : [], roles: [], predicates: [] }),
       hold: async () => undefined, recover: async () => "unresolved",
       work: current => ({
         authorize: async () => ({ allowed: false, reason: "forbidden" }),
@@ -93,6 +96,9 @@ async function fixture(preview = false) {
         checkBasis: (s, basis) => current()!.evidence.validate(s, basis),
         record: (s, event) => current()!.evidence.publish(s, event),
       }),
+    };
+    issuer = production ? originalAuthority(app, input) : retentionAuthority(app, {
+      ...input,
       async retain({ run }) {
         if (state.missing) return;
         const space = scope.path.space;
@@ -147,24 +153,24 @@ async function fixture(preview = false) {
       if (proof) state.follow = true;
       return { content: [] };
     } };
-    spyOn(tools, "all").mockImplementation(async at => [...await all(at), ...state.registered ? [registered] : []]);
-    return { app, lane, authority, port, received };
+    if (!production) spyOn(tools, "all").mockImplementation(async at => [...await all(at), ...state.registered ? [registered] : []]);
+    return { app, lane, authority, port, received, harness: turns.harness, issuer };
   };
   const { app, lane, authority, port, received } = await open();
   const token = await app.auth.mintSession("web shell");
   const auth = app.auth.answer("page", token.token, "tcp")!;
   scope = await lane.read(auth, { kind: "talk", operation: "talk-page", id: session, session, chat, depth: "summary" },
     signal, async scope => structuredClone(scope));
-  const send = (message = "bay") => lane.post(auth, session, message, {
+  const send = (message = "bay", read?: TalkRead) => lane.post(auth, session, message, {
     progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
-  }, signal, () => { placed = true; });
+  }, signal, () => { placed = true; }, read);
   const resume = () => issuer.enroll!(structuredClone(saved!.request), signal);
   async function reopen() {
     await app.close();
     turns = undefined;
     return open();
   }
-  return { app, model, lane, authority, port, bindings, scope, state, send, resume, received, reopen };
+  return { app, auth, model, lane, authority, port, bindings, scope, state, send, resume, received, reopen };
 }
 
 test("the installed writer holds the original Assistant grant across the real stock task and re-entry", async () => {
@@ -339,4 +345,100 @@ test.each(["registration", "policy"])("a stale %s cannot dispatch the original s
   });
   await expect(send()).rejects.toThrow();
   expect(checked).toBeTrue();
+});
+
+test("the authenticated send seals its exact registered read and rechecks it after reopening both writers", async () => {
+  const { app, auth, lane, state, send, port, model, reopen } = await fixture(false, true);
+  const authorize = port.authorize.bind(port);
+  let observed = false;
+  spyOn(port, "authorize").mockImplementation(async (call, admission) => {
+    expect(await authorize({ ...call, args: { guide: "other" } }, admission)).toBeUndefined();
+    expect(await authorize({ ...call, gateArgs: {} }, admission)).toBeUndefined();
+    const plan = await authorize(call, admission);
+    expect(await authorize(call, admission)).toBeUndefined();
+    if (admission && plan) {
+      observed = true;
+      state.follow = true;
+    }
+    return plan;
+  });
+  const message = "bay-sample";
+  await expect(send(message, { kind: "guide", tool: "missing_tool" })).rejects.toThrow();
+  await expect(send(message, { kind: "correction", source: ref("other", "missing") })).rejects.toThrow();
+  expect(app.db.query("SELECT run FROM talk_authorization").get()).toBeNull();
+  await send(message, { kind: "guide", tool: "todo" });
+  expect(observed).toBeTrue();
+  expect(model.requests).toHaveLength(2);
+  const saved = app.db.query<{ run: string; original: string; binding: string; state: string }, [string]>(
+    "SELECT run,original,binding,state FROM talk_authorization WHERE user=?").get(OWNER)!;
+  expect(saved.state).toBe("closed");
+  expect(app.db.query<{ detail: string }, [string, string]>(
+    "EXPLAIN QUERY PLAN SELECT original FROM talk_authorization WHERE user=? AND run=?"
+  ).get(OWNER, saved.run)?.detail).toContain("SEARCH talk_authorization");
+  await expect(app.writes.run(db => db.run("UPDATE talk_authorization SET original='{}' WHERE user=?", [OWNER])))
+    .rejects.toThrow("conflict");
+  expect(saved.original.includes(message)).toBeFalse();
+  expect(saved.original.includes(auth.credential!.hash)).toBeFalse();
+  const memo: ReadBinding = JSON.parse(saved.binding);
+  const key = { run: saved.run, op: memo.op, invocation: memo.invocation, checkpoint: memo.checkpoint, session, chat };
+  expect(await lane.receipt!(auth, key, "verify", signal)).toBeTrue();
+  expect(retainedLink(app.db, OWNER, "session", session)).toBeTrue();
+  expect(retainedSources(app.db, OWNER, chat, "run", saved.run)).toBeTrue();
+  expect(retainedBackup(app.db, OWNER)).toBeTrue();
+  expect(() => retainedBackup(app.db, "other")).toThrow();
+  await expect(app.writes.run(db => {
+    db.run("DELETE FROM talk_authorization WHERE user=?", [OWNER]);
+    expect(() => retainedBackup(db, OWNER)).toThrow("unavailable");
+    throw Error("rollback");
+  })).rejects.toThrow("rollback");
+  const after = await reopen();
+  const prior: { original: OriginalTalk } = JSON.parse(saved.original);
+  expect(await after.issuer.enroll!(prior.original.request, signal)).toBeUndefined();
+  state.policy = false;
+  expect(await after.lane.receipt!(auth, key, "verify", signal)).toBeFalse();
+  state.policy = true;
+  expect(await after.lane.receipt!(auth, key, "verify", signal)).toBeTrue();
+  const rows = await after.lane.read(auth, { kind: "run", operation: "trace-page", depth: "summary", session,
+    chat, id: key.run, run: key.run, generation: account.scope.generation }, signal,
+  scope => after.harness.watches.tracePage!({ scope, run: key.run, generation: scope.generation }, {}));
+  expect(rows.items.length).toBeGreaterThan(0);
+  expect(after.app.db.query("SELECT through FROM trace_projection WHERE user=? AND run=?").get(OWNER, key.run)).toBeTruthy();
+  for (const change of [{ op: "other" }, { invocation: "other" }, { run: "other" }, { checkpoint: "other" }]) {
+    expect(await after.lane.receipt!(auth, { ...key, ...change }, "verify", signal)).toBeFalse();
+  }
+  const token = await after.app.auth.mintSession("web shell");
+  const other = after.app.auth.answer("page", token.token, "tcp")!;
+  expect(await after.lane.receipt!(other, key, "verify", signal)).toBeFalse();
+  expect(await after.lane.receipt!(auth, key, "withdraw", signal)).toBeTrue();
+  expect(await after.lane.receipt!(auth, key, "withdraw", signal)).toBeFalse();
+  await expect(after.app.writes.run(db => db.run("UPDATE talk_authorization SET state='closed' WHERE user=?", [OWNER])))
+    .rejects.toThrow("conflict");
+  expect(await after.lane.receipt!(auth, key, "verify", signal)).toBeFalse();
+  expect(model.requests).toHaveLength(2);
+});
+
+test("the authenticated writer refuses a lost page between planning and dispatch and a late receipt", async () => {
+  const { app, auth, send, port, reopen } = await fixture(false, true);
+  const authorize = port.authorize.bind(port);
+  let denied = false;
+  spyOn(port, "authorize").mockImplementation(async (call, admission) => {
+    if (admission) {
+      await app.auth.endSession(auth.credential!.hash);
+      denied = await authorize(call, admission) === undefined;
+      return;
+    }
+    return authorize(call);
+  });
+  await expect(send("bay", { kind: "guide", tool: "todo" })).rejects.toThrow();
+  expect(denied).toBeTrue();
+  const saved = app.db.query<{ run: string; state: string; binding: string }, [string]>(
+    "SELECT run,state,binding FROM talk_authorization WHERE user=?").get(OWNER)!;
+  expect(saved.state).toBe("bound");
+  const memo: ReadBinding = JSON.parse(saved.binding);
+  const key = { run: saved.run, op: memo.op, invocation: memo.invocation, checkpoint: memo.checkpoint, session, chat };
+  const after = await reopen();
+  const token = await after.app.auth.mintSession("web shell");
+  const other = after.app.auth.answer("page", token.token, "tcp")!;
+  expect(await after.lane.receipt!(other, key, "verify", signal)).toBeFalse();
+  await expect(after.lane.receipt!(auth, key, "verify", signal)).rejects.toThrow();
 });
