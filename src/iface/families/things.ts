@@ -267,8 +267,12 @@ const merge: WriteDef = {
   lane: "engine",
   properties: { keep: TEXT, drop: TEXT },
   required: ["keep", "drop"],
-  example: { keep: "knife", drop: "spare knife", source: { from: "prose", message: "m-0110" } },
+  example: { keep: "brass_lantern", drop: "dock_lantern", source: { from: "prose", message: "m-0110" } },
   run(o) {
+    // world_apply already validated exact ids. Never substitute a name or move a container to make a review fit.
+    if (o.op === "merge" && typeof o.args.keep === "string" && typeof o.args.drop === "string") {
+      return itemChange(o, { do: "merge", keep: o.args.keep, drop: o.args.drop }, "engine", o.args.keep);
+    }
     const keep = find(o, "keep", "thing");
     if (isUnread(keep)) return keep;
     const drop = find(o, "drop", "thing");

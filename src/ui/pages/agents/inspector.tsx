@@ -58,6 +58,7 @@ export const RIGHT_STATE_WORDS: Readonly<Record<string, string>> = {
   read: "open",
   no: "closed",
   lent: "lent",
+  merge: "merge only",
   own: "its own person's",
   perceive: "what reached a person",
   "own-table": "its own table",
@@ -84,7 +85,7 @@ export const RIGHT_LABELS: readonly { key: string; label: string; kind: "map" | 
   { key: "sessions.pause", label: "Pausing another session", kind: "scalar", values: ["yes", "no", "own-table"] },
   { key: "sessions.stop", label: "Stopping another session", kind: "scalar", values: ["yes", "no", "own-table"] },
   { key: "sessions.tidy", label: "Tidying another session", kind: "scalar", values: ["yes", "no"] },
-  { key: "records.world", label: "Writing the world's record", kind: "scalar", values: ["yes", "no"] },
+  { key: "records.world", label: "Writing the world's record", kind: "scalar", values: ["yes", "merge", "no"] },
   { key: "records.story", label: "Writing the story's record", kind: "scalar", values: ["yes", "no"] },
   { key: "records.cast", label: "Writing a person's record", kind: "scalar", values: ["yes", "no", "own", "perceive"] },
 ];
