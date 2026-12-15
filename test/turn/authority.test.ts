@@ -297,7 +297,7 @@ function liveInputs(input: AuthorityMount) {
       release() {},
     };
   };
-  return { saved, policy, lifetime };
+  return { saved, policy, lifetime, input };
 }
 
 function pressOf({ target, control }: Original) {
@@ -3341,8 +3341,9 @@ async function stopRun(owner: Mounted, item: Original, kind: "talk" | "turn") {
   return route.handle({ auth: owner.auth, user: OWNER, signal, params: { run: item.control.run! }, query: {}, body });
 }
 
-for (const chat of ["ship", null]) for (const parked of [false, true])
-test("the registered Stop and Close target one " + (parked ? "parked" : "active") + (chat ? " chat" : " chatless") + " Talk", async () => {
+for (const chat of ["ship", null]) for (const phase of ["active", "parked", "interrupted", "revoked"])
+test("the registered Stop and Close target one " + phase + (chat ? " chat" : " chatless") + " Talk", async () => {
+  const parked = phase === "parked" || phase === "interrupted";
   const b = await bed();
   const held = gate();
   const session = chat ? "thread" : "alone";
@@ -3394,9 +3395,13 @@ test("the registered Stop and Close target one " + (parked ? "parked" : "active"
   }, undefined, false, held);
   let owner = await open();
   const first = owner;
-  const post = first.authority.post(first.auth, session, "bay", {
+  const sending = first.authority.post(first.auth, session, "bay", {
     progress() {}, content() {}, finish() {}, error() {},
   }, signal, () => first.placed.set(session, null));
+  // Withdrawing the inventory first bars the shutdown checkpoint. The
+  // original task still has to be reconciled on the next open.
+  const post = phase === "interrupted" ? sending.then(() => { throw Error("accepted"); },
+    error => { expect(error).toMatchObject({ message: "forbidden" }); }) : sending;
   const head = () => owner.authority.read(owner.auth, { ...target, chat, session, id: session, operation: "talk-head" },
     signal, async scope => {
       const result = await owner.harness.talks!.head!(scope);
@@ -3408,6 +3413,8 @@ test("the registered Stop and Close target one " + (parked ? "parked" : "active"
     if (parked) {
       task = first.placed.get(session);
       expect(task).toBeString();
+      // Let Harness publish the parked checkpoint while the writer is still held.
+      if (phase === "parked") await first.harness.close();
       await first.app.close();
       await post;
       owner = await open();
@@ -3506,6 +3513,16 @@ test("the registered Stop and Close target one " + (parked ? "parked" : "active"
       const retried = await sendClose();
       expect(retried.receipt).toMatchObject({ state: "effective", event: pending.receipt.event });
     }
+    const installed = issuer.input.original!;
+    let redirected = false;
+    issuer.input.original = async (...args) => {
+      redirected = true;
+      return installed(...args);
+    };
+    await expect(receipt(call)).rejects.toThrow("forbidden");
+    await expect(sendClose()).rejects.toThrow("forbidden");
+    expect(redirected).toBeFalse();
+    issuer.input.original = installed;
     const recovered = await receipt(call);
     expect(recovered.receipt).toMatchObject({ state: "effective", requested: "closeTalk", target: session, observed: closeAt });
     expect((await sendClose()).receipt).toEqual(recovered.receipt);
@@ -3547,7 +3564,31 @@ test("the registered Stop and Close target one " + (parked ? "parked" : "active"
     issuer.policy.revoked = true;
     await expect(stopThread()).rejects.toThrow();
     issuer.policy.revoked = false;
-    if (!chat && !parked) {
+    if (phase === "interrupted") {
+      // A withdrawal before the checkpoint leaves an indexed hint, but
+      // cannot authorize a late Stop on a presumed parked task.
+      const denied = await stopThread();
+      expect(denied).toMatchObject({ stopped: false, receipt: { requested: "stopTalk", state: "refused", reason: "stale" } });
+      expect((await head()).result).toEqual(closed);
+      expect(await receipt(call)).toEqual(recovered);
+      expect(owner.model.requests).toHaveLength(0);
+      return;
+    }
+    if (phase === "revoked") {
+      let heads = 0;
+      owner.harness.talks = { ...api, async head(...args) {
+        const row = await api.head!(...args);
+        if (++heads === 2) issuer.policy.revoked = true;
+        return row;
+      } };
+      try {
+        await expect(stopThread()).rejects.toThrow("forbidden");
+        expect(heads).toBe(2);
+      } finally {
+        issuer.policy.revoked = false;
+        owner.harness.talks = api;
+      }
+    } else if (!chat && !parked) {
       const live = owner.harness.live;
       owner.harness.live = { ...live, async command(...args) {
         await live.command!(...args);

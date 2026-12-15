@@ -134,9 +134,11 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
   }
 
   const live = input.live;
+  const issue = input.original;
   const available = () => {
     const view = inventory(owner);
-    return live === input.live && !app.builds.barred && !app.builds.stopping.aborted && !view.barred && view.state === "ready";
+    return live === input.live && issue === input.original && !app.builds.barred && !app.builds.stopping.aborted
+      && !view.barred && view.state === "ready";
   };
   const jobCut = app.db.query<{ value: string; state: string }, [string, string, number]>(
     "SELECT value,state FROM job WHERE user=? AND id=? AND octet_length(value)<=? AND json_valid(value) AND json_extract(value,'$.state')=state");
@@ -148,7 +150,10 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       requireEvidence(valid() && nonblank(op), "forbidden");
       const held = await input.original?.({ user, auth: structuredClone(auth), signal, close: structuredClone(close) }, op);
       requireEvidence(held !== "ambiguous", "conflict");
-      if (!held) return;
+      if (!held) {
+        requireEvidence(valid(), "forbidden");
+        return;
+      }
       try {
         const original = held.current();
         requireEvidence(valid() && original?.close && !original.live && original.variant.kind === "closeTalk"
@@ -176,9 +181,11 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       requireEvidence(auth && authenticated(app, auth) && auth.credential, "forbidden");
       const credential = sign(["credential", auth.credential.hash]);
       const op = locator.kind === "page" ? locator.op : undefined;
+      if (op) requireEvidence(issue === input.original, "forbidden");
       const match = op ? await input.original?.({ user, auth: structuredClone(auth), signal }, op) : undefined;
       requireEvidence(match !== "ambiguous", "conflict");
       const press = match;
+      const read = press?.current;
       const witness = locator.kind === "page" ? locator.witness : undefined;
       const post = locator.kind === "post" ? locator : undefined;
       const target = locator.kind === "page" ? locator.target : undefined;
@@ -192,6 +199,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       let verified = false;
       function current(): Admission | undefined {
         if (closed || signal.aborted || !auth || !authenticated(app, auth)) return;
+        if (press && (issue !== input.original || press.current !== read)) return;
         const original = press?.current();
         if (op !== undefined && (!original || original.control.op !== op || !same(original.target, target))) return;
         const closing = original?.variant.kind === "closeTalk";

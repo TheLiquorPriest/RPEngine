@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
 import { compose } from "../../src/app/compose";
-import type { LaneAuthority, ProducerCall, RunnerRequest } from "../../src/turn/authority";
+import type { LaneAuthority, Original, ProducerCall, RunnerRequest } from "../../src/turn/authority";
 import { retentionAuthority, type OriginalTalk, type ReadBinding, type ReadTemplate } from "../../src/turn/authority/enrollment";
 import { digest, same } from "../../src/turn/evidence/scope";
 import type { Turns } from "../../src/turn/lane";
@@ -52,11 +52,15 @@ async function fixture(preview = false) {
   }
   let placed = false, conversation: number | undefined, task: number | undefined;
   const bindings: ReadBinding[] = [];
+  const presses = new Map<string, Original>();
+  const selections: boolean[] = [];
   const owner: RetentionOwner = {
-    current: () => account, async close() {},
+    current: () => account, opened() {}, async close() {},
+    refresh() { throw Error("unexpected"); },
+    refreshed() { throw Error("unexpected"); },
     async resolve(location) {
       if (location.chat !== chat || location.session) return;
-      return { file: { dev, ino }, history: [], catalog: false,
+      return { file: { dev, ino }, history: [], catalog: false, origin: { kind: "talk", opened: 1 },
         writer: {
           current: () => ({ user: OWNER, chat, session, store, writer, generation: account.scope.generation, attempt }),
           check(key) {
@@ -93,6 +97,15 @@ async function fixture(preview = false) {
         checkBasis: (s, basis) => current()!.evidence.validate(s, basis),
         record: (s, event) => current()!.evidence.publish(s, event),
       }),
+      async original(call, op) {
+        selections.push(!!call.close);
+        const intent = presses.get(op);
+        if (!intent || !saved || !same(saved.request.scope, scope)) return;
+        return {
+          current: () => !state.revoked && state.policy && presses.get(op) === intent ? intent : undefined,
+          release() {},
+        };
+      },
       async retain({ run }) {
         if (state.missing) return;
         const space = scope.path.space;
@@ -148,11 +161,12 @@ async function fixture(preview = false) {
       return { content: [] };
     } };
     spyOn(tools, "all").mockImplementation(async at => [...await all(at), ...state.registered ? [registered] : []]);
-    return { app, lane, authority, port, received };
+    const token = await app.auth.mintSession("web shell");
+    const auth = app.auth.answer("page", token.token, "tcp")!;
+    return { app, lane, authority, port, received, auth, harness: turns.harness };
   };
-  const { app, lane, authority, port, received } = await open();
-  const token = await app.auth.mintSession("web shell");
-  const auth = app.auth.answer("page", token.token, "tcp")!;
+  const firstOpen = await open();
+  const { app, lane, auth } = firstOpen;
   scope = await lane.read(auth, { kind: "talk", operation: "talk-page", id: session, session, chat, depth: "summary" },
     signal, async scope => structuredClone(scope));
   const send = (message = "bay") => lane.post(auth, session, message, {
@@ -164,7 +178,7 @@ async function fixture(preview = false) {
     turns = undefined;
     return open();
   }
-  return { app, model, lane, authority, port, bindings, scope, state, send, resume, received, reopen };
+  return { ...firstOpen, model, bindings, scope, state, send, resume, reopen, presses, selections };
 }
 
 test("the installed writer holds the original Assistant grant across the real stock task and re-entry", async () => {
@@ -208,6 +222,107 @@ test("the installed writer holds the original Assistant grant across the real st
   expect(await resume()).toBeUndefined();
   hold?.release();
   expect(port.capture()).toBeUndefined();
+});
+
+test("the enrolled Assistant recovers a lost Close only with the retained writer and a new authenticated read", async () => {
+  const first = await fixture(true);
+  const { presses, selections, state, model, scope } = first;
+  await first.send();
+  expect(first.received).toHaveLength(1);
+  expect(first.bindings).toHaveLength(1);
+  const { generation, path: { epoch } } = scope;
+  const op = "retire";
+  // Issue from the writer's own observation. No field from the page
+  // supplies the grant, destination, opening or authority to reissue it.
+  const rev = await first.lane.read(first.auth, { kind: "talk", operation: "talk-head", id: session,
+    session, chat, depth: "summary" }, signal, async current => {
+    expect(current).toEqual(scope);
+    const head = await first.harness.talks!.head!(current);
+    if ("unavailable" in head) throw Error(head.unavailable);
+    return head.rev;
+  });
+  const original = {
+    target: { kind: "talk", id: session, session, chat, generation, rev },
+    control: { op, epoch, attempt, expectedRev: rev },
+    variant: { kind: "closeTalk", target: { id: session, generation, rev, run: null } },
+    close: { scope, writer, store, opened: 1 },
+  } satisfies Original;
+  presses.set(op, original);
+  const selected = { op, epoch, generation, rev };
+  function routes({ app, auth }: Pick<typeof first, "app" | "auth">) {
+    const table = app.routes.fix();
+    const path = "/api/v1/talks/:talk/close";
+    const send = table.get(path)?.get("POST")?.route;
+    const lookup = table.get(path + "/:op")?.get("GET")?.route;
+    if (!send || !("handle" in send) || !lookup || !("handle" in lookup)) throw Error("missing");
+    const call = { auth, user: OWNER, signal, body: undefined };
+    return {
+      close: (query = selected) => send.handle({ ...call, query, params: { talk: session } }),
+      receipt: () => lookup.handle({ ...call, query: {}, params: { talk: session, op } }),
+    };
+  }
+  const api = first.harness.talks!;
+  let writes = 0;
+  first.harness.talks = { ...api, async closeThread(...args) {
+    writes++;
+    await api.closeThread!(...args);
+    throw Error("lost");
+  } };
+  await expect(routes(first).close()).rejects.toThrow("unavailable");
+  expect(writes).toBe(1);
+  expect(selections).toEqual([true, false]);
+  const next = await first.reopen();
+  expect(next.auth.credential?.hash).not.toBe(first.auth.credential?.hash);
+  const { close, receipt } = routes(next);
+  const restored = next.harness.talks!;
+  let reads = 0;
+  next.harness.talks = { ...restored, async closeReceipt(...args) {
+    reads++;
+    return restored.closeReceipt!(...args);
+  }, async closeThread(...args) {
+    writes++;
+    return restored.closeThread!(...args);
+  } };
+  const result = await receipt();
+  expect(result).toMatchObject({ receipt: { op, requested: "closeTalk", target: session, observed: rev, state: "effective" } });
+  expect(selections.slice(2)).toEqual([false, false]);
+  expect(reads).toBe(1);
+  state.revoked = true;
+  await expect(receipt()).rejects.toThrow("forbidden");
+  state.revoked = false;
+  for (const altered of [{ writer: "other" }, { opened: 2 }, { store: "other" },
+    { scope: { ...scope, grant: ref(scope.path.space, "other") } }]) {
+    presses.set(op, { ...original, close: { ...original.close, ...altered } });
+    await expect(receipt()).rejects.toThrow();
+    await expect(close()).rejects.toThrow();
+  }
+  expect(reads).toBe(1);
+  presses.clear();
+  await expect(receipt()).rejects.toThrow("absent");
+  presses.set(op, structuredClone(original));
+  await expect(close({ ...selected, rev: "other" })).rejects.toThrow("stale");
+  // Withdraw only after Harness has returned the receipt, while the
+  // refreshed head is in flight. Neither result may escape the lost hold.
+  const installed = next.harness.talks;
+  let heads = 0;
+  next.harness.talks = { ...installed, async head(...args) {
+    const head = await restored.head!(...args);
+    if (++heads === 2) state.revoked = true;
+    return head;
+  } };
+  await expect(close()).rejects.toThrow("stale");
+  expect(heads).toBe(2);
+  state.revoked = false;
+  next.harness.talks = installed;
+  const [a, b] = await Promise.all([close(), close()]);
+  expect(a).toMatchObject({ talk: { id: session, state: "closed" } });
+  if (!result || typeof result !== "object") throw Error("missing");
+  expect(a).toMatchObject(result);
+  expect(b).toEqual(a);
+  expect(await receipt()).toEqual(result);
+  expect(writes).toBe(1);
+  expect(model.requests).toHaveLength(2);
+  expect(first.bindings).toHaveLength(1);
 });
 
 test("missing, moved, withdrawn or ambiguous originals refuse the authenticated post before storage", async () => {
