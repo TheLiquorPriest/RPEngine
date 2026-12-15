@@ -12,12 +12,15 @@
 // organizations (`feed.ts`), the Plan (`agenda.ts`, assess-party §6.2) and its follow-through off
 // screen (`follow.ts`).
 
-import type { JsonValue } from "../../../shared/json";
+import { isRecord, type JsonValue } from "../../../shared/json";
+import { classesIn } from "../../../shared/finance";
+import { parseOrgOp } from "../../../shared/org-ops";
+import { isPlanStatus, PLAN_EFFECTS, PLAN_SOURCES } from "../../../shared/org-feed";
 import type { LedgerEvent } from "../../../shared/ledger";
 import { ACTS_FOR, type OrgAct } from "../../../shared/org";
 import { ORGS_LIST_PANEL, ORGS_ORG_PANEL, ORGS_SUMMARY_PANEL, type OrgGmView } from "../../../shared/org-view";
 import { strOf } from "../../../engine/pack-kit";
-import type { PackDef, ReadContext } from "../../../engine/registry";
+import type { CoreRegistry, PackDef, ReadContext } from "../../../engine/registry";
 import { registerAccess } from "./access";
 import { registerOrgActions } from "./actions";
 import { registerApprovals } from "./approvals";
@@ -48,13 +51,47 @@ declare module "../../../engine/registry" {
   }
 }
 
+/** Literal forms accepted by the organization controls. A plan keeps a null part and clears it with empty text. */
+function gmArg(type: string, key: string, value: JsonValue): boolean {
+  const word = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+  const list = Array.isArray(value) && value.every(word);
+  if (type === PLAN_EFFECTS.order || type === PLAN_EFFECTS.goal) {
+    if (key === "to") return value === null || typeof value === "string" || list;
+    if (key === "when") return value === null || typeof value === "string" || Number.isFinite(value);
+    if (["window", "lead", "goal", "where", "text"].includes(key)) return value === null || typeof value === "string";
+  }
+  switch (key) {
+    case "change": return parseOrgOp(value) !== null;
+    case "default": case "no_report": case "remove": case "revocable": case "keep": return typeof value === "boolean";
+    case "cash": case "ratio": case "payment": case "month": case "seats": case "cents": case "units": return Number.isFinite(value);
+    case "quorum": case "pass": case "days": case "approval_days": return value === "" || value === null || value === "default" || Number.isFinite(value);
+    case "vote_by": case "entry": return value === null || typeof value === "string";
+    case "until": return typeof value === "string" || (type === "orgs.delegate" && (value === null || Number.isFinite(value)));
+    case "names": return list;
+    case "keys": return value === null || typeof value === "string" || list;
+    case "powers": return (type === "orgs.position" && (value === null || value === "")) || word(value) || list;
+    case "status": return isPlanStatus(value);
+    case "source": return PLAN_SOURCES.some((source) => source === value);
+    case "classes":
+      return Array.isArray(value) && value.length > 0 && value.every((c) => isRecord(c) && word(c.id)
+        && (c.label === undefined || typeof c.label === "string") && (c.votes === undefined || (typeof c.votes === "number" && Number.isFinite(c.votes) && c.votes >= 0)))
+        && classesIn({ share_classes: value }).length === value.length;
+    case "said": case "why": case "note": case "purpose": case "title": return typeof value === "string";
+    default: return word(value);
+  }
+}
+
 export const orgsPack: PackDef = {
   id: "orgs",
   label: "Organizations",
   version: 1,
   domain: null,
   requires: ["space", "economy", "relationships"],
-  register(r) {
+  register(core) {
+    const r: CoreRegistry = {
+      ...core,
+      effect: (def) => core.effect(def.gm && !def.gmArg ? { ...def, gmArg: (key, value) => gmArg(def.type, key, value) } : def),
+    };
     // Someone acting for an organization (§3.5): the powers they hold by it, their limits, and who granted it; the link's `until` ends it.
     r.relation({
       id: ACTS_FOR,

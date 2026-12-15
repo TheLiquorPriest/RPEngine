@@ -163,12 +163,6 @@ const gmEditsList: AssistantSpec = {
   },
 };
 
-/** The operations a call names: a list of objects, each naming its `op`; none where it names none. */
-function opsOf(args: JsonObject): JsonValue[] | null {
-  const ops = args.ops;
-  return Array.isArray(ops) && ops.length > 0 && ops.every((o) => isRecord(o) && typeof o.op === "string") ? ops : null;
-}
-
 /** What an edit of his came to, said in the family's lines, with the receipt that names its Undo. */
 function edited(call: AssistantCall, done: { applied: boolean; undo: string | null; words: string; reports: string[]; units: number[] }, line: { done: string; not: string }, fields: Record<string, string | number | boolean>): Reply {
   const reply = call.reply();
@@ -186,11 +180,11 @@ function editing(name: "gm_edit" | "gm_routine_change", example: JsonObject): As
     required: ["ops"],
     example,
     async run(args, call) {
-      const ops = opsOf(args);
-      if (ops === null) return call.reply().line("needs_ops", { tool: name }).fail();
+      const ops = args.ops;
+      if (!Array.isArray(ops) || ops.length === 0) return call.reply().line("needs_ops", { tool: name }).fail();
       return await acting(call, async (desk, chat) => {
         const tell = typeof args.tell === "boolean" ? args.tell : undefined;
-        return edited(call, await desk.edit(call.scope.user, chat, ops, tell), { done: "edit_done", not: "edit_not_done" }, { n: ops.length, one: ops.length === 1 });
+        return edited(call, await desk.edit(call.scope.user, chat, ops, tell, name === "gm_routine_change"), { done: "edit_done", not: "edit_not_done" }, { n: ops.length, one: ops.length === 1 });
       });
     },
   };

@@ -228,6 +228,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
         // after it is handed on once its turn is under way, as when nothing waits, and waits for every change told before it too.
         turns: {
           play: async (turn, out, signal) => {
+            if (app?.builds.barred) throw new Error(app.stoppingWords);
+            app?.builds.admitted();
             const chat = turn.tag.chat;
             const before = told.get(chat);
             if (before === undefined && (preparer?.preparing(owner(), chat) ?? null) === null) return await made().lane.play(turn, out, signal);
@@ -428,6 +430,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
     stopping: async () => {
       turns?.lane.stopping();
       await preparer?.stop();
+      await turns?.lane.prepared();
       // RPE's own stop: the runs RPH stops say so, and their wrap-up lands before the app closes its writes and its database.
       await turns?.trace.close();
       await turns?.harness.close();

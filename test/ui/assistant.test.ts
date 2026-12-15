@@ -129,6 +129,291 @@ async function opened(running: boolean, work = emptyWork(running ? "run-1" : nul
 }
 
 describe("the Assistant page", () => {
+  test("slow detail and work drain one trailing refresh across a burst, without growing the page", async () => {
+    const t = await opened(true, writing("run-1"));
+    const read = "GET /api/v1/talks/:talk";
+    const counts = () => [read, WORK, "GET /api/v1/talks"].map((key) => t.asked.filter((a) => a.key === key).length);
+    const size = () => [elements(view(t.now()).tree).length, new TextEncoder().encode(JSON.stringify(t.now().thread?.entries)).length];
+    const lists = () => t.asked.filter((a) => a.key === "GET /api/v1/talks");
+    lists()[0]!.answer({ items: [talk({ run: "run-1" })], next: null });
+    await settle();
+    const initial = size();
+    expect(counts()).toEqual([1, 1, 2]);
+    const page = { talk: talk({ run: "run-1" }), entries: ENTRIES, before: null };
+    const burst = () => {
+      for (let i = 0; i < 200; i++) t.d.heard([], true);
+    };
+    burst();
+    expect(counts()).toEqual([2, 2, 4]);
+    t.ask(read).answer({ ...page, entries: [] });
+    t.ask(WORK).fail(new Error("disconnected"));
+    await settle();
+    expect(counts()).toEqual([3, 3, 4]);
+    lists()[2]!.answer({ items: [page.talk], next: null });
+    lists()[3]!.answer({ items: [], next: null });
+    await settle();
+    lists()[4]!.answer({ items: [page.talk], next: null });
+    lists()[5]!.answer({ items: [], next: null });
+    t.ask(read).answer(page);
+    t.ask(WORK).answer(writing("run-1"));
+    await settle();
+    expect(counts()).toEqual([3, 3, 6]);
+    expect(size()).toEqual(initial);
+    t.d.dispose();
+  });
+
+  test("hot tool and approval events keep live progress and coalesce both reads", async () => {
+    const t = await opened(true);
+    const read = "GET /api/v1/talks/:talk";
+    const counts = () => [read, WORK].map((key) => t.asked.filter((a) => a.key === key).length);
+    t.d.heard([record(1, { kind: "approval_asked", question: "ap", callId: "c", tool: "lookup" })], false);
+    const work = t.now().thread!.work;
+    for (let seq = 2; seq <= 202; seq++) {
+      t.d.heard([record(seq, { kind: "tool_ended", tool: "lookup", callId: "c", result: { content: [] } }),
+        { chat: CHAT, seq, kind: "state", key: "state", data: {}, at: seq }], false);
+    }
+    t.d.heard([piece("progress", "Checking")], false);
+    expect(t.now().thread?.tail.progress).toBe("Checking");
+    expect(counts()).toEqual([2, 2]);
+    const page = { talk: talk({ run: "run-1" }), entries: ENTRIES, before: null };
+    t.ask(read).answer(page);
+    t.ask(WORK).answer(work);
+    await settle();
+    expect(t.now().thread?.work.seq).toBe(202);
+    expect(counts()).toEqual([3, 3]);
+    t.ask(read).answer(page);
+    t.ask(WORK).answer(t.now().thread!.work);
+    await settle();
+    expect(counts()).toEqual([3, 3]);
+    t.d.dispose();
+  });
+
+  test("earlier pages and send acknowledgements cannot cross a reopen at the same cursor", async () => {
+    const t = desk();
+    const read = "GET /api/v1/talks/:talk";
+    const page = { talk: talk(), entries: ENTRIES.slice(2), before: "e3" };
+    const open = async () => {
+      t.d.open("talk-1");
+      t.ask(read).answer(page);
+      t.ask(WORK).answer(emptyWork(null));
+      await settle();
+    };
+    await open();
+    t.d.earlier();
+    const old = t.ask(read);
+    t.d.earlier();
+    expect(t.ask(read)).toBe(old);
+    let cleared = false;
+    t.d.say("Next", () => { cleared = true; });
+    const sent = t.ask("POST /api/v1/talks/:talk/messages");
+    t.d.open("talk-2");
+    await open();
+    old.answer({ talk: talk(), entries: ENTRIES.slice(0, 2), before: null });
+    sent.answer({ talk: talk({ run: "old" }) });
+    await settle();
+    expect(cleared).toBe(false);
+    expect(t.now().thread).toMatchObject(page);
+    t.d.earlier();
+    const stale = t.ask(read);
+    t.reset();
+    t.ask(read).answer({ ...page, before: "changed" });
+    stale.fail(new Error("stale"));
+    await settle();
+    expect(t.now().thread).toMatchObject({ before: "changed", said: null });
+    t.d.earlier();
+    t.ask(read).answer({ ...page, talk: talk({ run: "old" }), before: null });
+    await settle();
+    expect(t.now().thread?.before).toBe("changed");
+    t.d.dispose();
+  });
+
+  test("a replacement subscription can restart its sequence while a new write is in flight", async () => {
+    const { client, asked } = askingClient();
+    let live!: LiveListener;
+    let shown!: AssistantShown;
+    const d = openDesk({
+      ...client,
+      follow(channel, listener) {
+        if (channel === CHAT) live = listener;
+        return () => {};
+      },
+    }, CHAT, (next) => { shown = next; });
+    live.attached!();
+    d.open("talk-1");
+    asked.find((a) => a.key === "GET /api/v1/talks/:talk")!.answer({ talk: talk({ run: "run-1" }), entries: [], before: null });
+    await settle();
+    live.events([{ ...piece("progress", "first"), seq: 30 }], null);
+    expect(shown.thread?.tail.progress).toBe("first");
+    let taken = false;
+    d.say("Next", () => { taken = true; });
+    live.attached!();
+    live.events([piece("progress", "second")], null);
+    expect(shown.thread?.tail.progress).toBe("second");
+    asked.find((a) => a.key === "POST /api/v1/talks/:talk/messages")!.answer({ talk: talk({ run: "run-1" }) });
+    await settle();
+    expect(taken).toBe(true);
+    d.dispose();
+  });
+
+  test("a new thread belongs to the selected channel until it is accepted or dismissed", async () => {
+    const { client, asked } = askingClient();
+    const live = new Map<string, LiveListener>();
+    let shown!: AssistantShown;
+    const d = openDesk({
+      ...client,
+      follow(channel, listener) {
+        live.set(channel, listener);
+        return () => { live.delete(channel); };
+      },
+    }, CHAT, (next) => { shown = next; });
+    const opened: string[] = [];
+    const post = (inChat: boolean) => {
+      d.start("Next", inChat, (id) => opened.push(id));
+      return asked.filter((a) => a.key === "POST /api/v1/talks").at(-1)!;
+    };
+    const here = live.get(CHAT)!;
+    const other = [...live.values()].find((listener) => listener !== here)!;
+    const first = post(true);
+    other.reset();
+    expect(shown.sending).toBe(true);
+    first.answer({ talk: talk() });
+    await settle();
+    expect(opened).toEqual(["talk-1"]);
+    const second = post(false);
+    here.reset();
+    expect(shown.sending).toBe(true);
+    other.reset();
+    expect(shown.sendProblem).toBeTruthy();
+    second.answer({ talk: talk({ id: "talk-2", chat: null }) });
+    const dismissed = post(true);
+    d.open(null);
+    dismissed.answer({ talk: talk({ id: "talk-3" }) });
+    await settle();
+    expect(shown.sending).toBe(false);
+    expect(opened).toEqual(["talk-1"]);
+    d.dispose();
+  });
+
+  test("concurrent controls stay busy independently through late replies and refuse duplicate presses", async () => {
+    const t = await opened(true);
+    t.d.heard([record(1, { kind: "approval_asked", question: "stop", callId: "c9", tool: "world_apply", lane: "engine" })], false);
+    const work = t.now().thread!.work;
+    t.ask(WORK).answer({ ...work, asks: [{ ...work.asks[0]!, approval: "stop" }] });
+    await settle();
+    const disabled = (label: string) => elements(view(t.now()).tree)
+      .filter((e) => e.type === "button" && textOf(e.props.children).startsWith(label))
+      .map((e) => !!e.props.disabled);
+    const writes = () => t.asked.filter((a) => a.key.startsWith("POST"));
+    t.d.undo(7);
+    t.d.answer("stop", true);
+    t.d.close();
+    expect(disabled("Stop")).toEqual([false]);
+    t.d.stop();
+    expect(disabled("Undo")).toEqual([true, false]);
+    expect(disabled("Go ahead")).toEqual([true]);
+    expect(disabled("Close thread")).toEqual([true]);
+    expect(disabled("Stop")).toEqual([true]);
+    t.d.undo(7);
+    t.d.answer("stop", false);
+    t.d.stop();
+    t.d.close();
+    expect(writes()).toHaveLength(4);
+    writes()[2]!.fail(new Error("still open"));
+    writes()[1]!.answer({ state: "answered" });
+    await settle();
+    expect(disabled("Close thread")).toEqual([false]);
+    expect(disabled("Stop")).toEqual([true]);
+    t.d.stop();
+    t.d.undo(7);
+    expect(writes()).toHaveLength(4);
+    writes()[3]!.answer({ stopped: true, talk: talk() });
+    await settle();
+    expect(disabled("Undo")).toEqual([true, false]);
+    t.d.undo(7);
+    t.d.undo(8);
+    expect(writes()).toHaveLength(5);
+    writes()[4]!.answer({ recorded: [12], leftWords: [] });
+    await settle();
+    expect(disabled("Undo")).toEqual([true]);
+    t.d.undo(7);
+    expect(writes()).toHaveLength(5);
+    writes()[0]!.answer({ recorded: [11], leftWords: [] });
+    await settle();
+    expect(disabled("Undo")).toEqual([]);
+    expect(t.now().thread?.busy).toEqual([]);
+    t.d.dispose();
+  });
+
+  test("a reset invalidates an uncertain write and an earlier page never overwrites current rows", async () => {
+    const t = desk();
+    const read = "GET /api/v1/talks/:talk";
+    const page = { talk: talk(), entries: ENTRIES.slice(1), before: "e2" };
+    t.d.open("talk-1");
+    t.ask(read).answer(page);
+    await settle();
+    t.d.earlier();
+    t.ask(read).answer({ ...page, before: null, entries: [ENTRIES[0], { ...ENTRIES[1], text: "stale" }] });
+    await settle();
+    expect(t.now().thread?.entries).toEqual(ENTRIES);
+    let cleared = false;
+    t.d.say("Next", () => { cleared = true; });
+    t.reset();
+    const sent = t.ask("POST /api/v1/talks/:talk/messages");
+    sent.answer({ talk: talk({ run: "old" }) });
+    await settle();
+    expect(cleared).toBe(false);
+    expect(t.now().sending).toBe(false);
+    expect(t.now().sendProblem).toBeTruthy();
+    expect(t.asked.filter((a) => a.key === sent.key)).toHaveLength(1);
+    t.d.dispose();
+  });
+
+  test("hidden desks release both channels and ignore late callbacks after visibility returns", async () => {
+    const { client, asked } = askingClient();
+    const page = Object.assign(new EventTarget(), { hidden: true });
+    const live = new Map<string, LiveListener>();
+    let shown!: AssistantShown;
+    const d = openDesk({
+      ...client,
+      follow(channel, listener) {
+        live.set(channel, listener);
+        return () => { live.delete(channel); };
+      },
+    }, CHAT, (next) => { shown = next; }, undefined, page);
+    d.open("talk-1");
+    expect(asked).toHaveLength(0);
+    const toggle = () => {
+      page.hidden = !page.hidden;
+      page.dispatchEvent(new Event("visibilitychange"));
+    };
+    toggle();
+    expect(asked).toHaveLength(4);
+    const old = live.get(CHAT)!;
+    toggle();
+    old.reset();
+    expect(live.size).toBe(0);
+    expect(asked).toHaveLength(4);
+    toggle();
+    expect(asked).toHaveLength(8);
+    const read = asked.filter((a) => a.key === "GET /api/v1/talks/:talk");
+    read[1]!.answer({ talk: talk({ run: "run-1" }), entries: ENTRIES, before: null });
+    read[0]!.answer({ talk: talk(), entries: [], before: null });
+    await settle();
+    const wrong = [...live.values()].find((l) => l !== live.get(CHAT))!;
+    old.events([piece("content", "old")], null);
+    wrong.events([piece("content", "elsewhere")], null);
+    wrong.reset();
+    const current = piece("content", "current");
+    live.get(CHAT)!.events([current, current], null);
+    expect(shown.thread?.tail.content).toBe("current");
+    expect(shown.thread?.entries).toEqual(ENTRIES);
+    expect(asked.filter((a) => a.key === WORK)).toHaveLength(2);
+    d.dispose();
+    toggle();
+    toggle();
+    expect(live.size).toBe(0);
+  });
+
   test("lists the chat's threads and those of no chat, each with whether it is at work; with none, says what it is for", async () => {
     const t = desk();
     const lists = t.asked.filter((a) => a.key === "GET /api/v1/talks");

@@ -569,6 +569,50 @@ function sourceProblem(v: unknown, world: boolean, voice: Voice): string | null 
   return voice("fault_its_source_isn_t_one");
 }
 
+/** A GM schedule edit is read before a batch runs. Stored changes retain Cast life's replay rules. */
+export function validScheduleChange(v: unknown): boolean {
+  if (!isRecord(v)) return false;
+  if (v.off !== undefined) return v.off === true && (v.until === null || Number.isFinite(v.until)) && v.slots === undefined && v.recurrence === undefined;
+  if (!Array.isArray(v.slots) || v.slots.length === 0) return false;
+  const time = (t: unknown): t is string => t === "24:00" || isTime(t);
+  const weighted = (row: unknown): boolean => {
+    if (!Array.isArray(row)) return false;
+    let total = 0;
+    for (const x of row) {
+      if (!isRecord(x) || x.value === undefined || typeof x.weight !== "number" || x.weight < 0) return false;
+      total += x.weight;
+    }
+    return total > 0 && Number.isFinite(total);
+  };
+  // As in the schedule form, an end at or before the start wraps to the next day.
+  const spans: [string, string][] = [];
+  for (const slot of v.slots) {
+    if (!isRecord(slot) || !time(slot.start) || !time(slot.end)) return false;
+    if (slot.value === undefined && slot.weighted === undefined && slot.given === undefined) return false;
+    if (slot.weighted !== undefined && !weighted(slot.weighted)) return false;
+    if (slot.given !== undefined && (!isRecord(slot.given) || !Object.keys(slot.given).length || !Object.values(slot.given).every(weighted))) return false;
+    const source = slot.source;
+    if (sourceProblem(source, true, () => "") !== null) return false;
+    if (isRecord(source) && [source.entry, source.entity, source.field].some((id) => typeof id === "string" && id.trim() === "")) return false;
+    const start = slot.start === "24:00" ? "00:00" : slot.start;
+    if (slot.end > start) spans.push([start, slot.end]);
+    else {
+      spans.push([start, "24:00"]);
+      if (slot.end !== "00:00") spans.push(["00:00", slot.end]);
+    }
+  }
+  spans.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  if (spans.some(([start], i) => i > 0 && start < spans[i - 1]![1])) return false;
+
+  const r = v.recurrence;
+  if (r === undefined) return true;
+  if (!isRecord(r) || !["day", "week", "month", "year"].some((every) => r.every === every)) return false;
+  if (r.weekdays !== undefined && !(Array.isArray(r.weekdays) && r.weekdays.every((n) => Number.isInteger(n) && n >= 0 && n <= 6))) return false;
+  if (r.days !== undefined && !(Array.isArray(r.days) && r.days.every((n) => Number.isInteger(n) && n !== 0 && Math.abs(n) <= 31))) return false;
+  if (r.except !== undefined && !(Array.isArray(r.except) && r.except.every((id) => typeof id === "string" && id.trim() !== ""))) return false;
+  return [r.from, r.until].every((date) => date === undefined || (typeof date === "string" && /^-?\d{1,6}-\d{2}-\d{2}$/.test(date)));
+}
+
 function placeProblem(v: unknown, voice: Voice): string | null {
   if (v === undefined || v === "home" || v === "work" || v === "here" || v === "with") return null;
   if (isRecord(v) && typeof v.place === "string" && v.place !== "") return null;

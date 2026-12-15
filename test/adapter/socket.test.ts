@@ -45,7 +45,7 @@ describe("the event socket", () => {
     expect(socket.state().state).toBe("open");
     expect(states).toEqual(["opening", "open"]);
     expect(server.tickets).toHaveLength(1);
-    // Lumiverse's sweep closes a socket silent for two minutes, every minute.
+    // The stand-in sweeps for silent sockets every minute.
     await clock.advance(30 * MINUTE);
     expect(socket.state().state).toBe("open");
     expect(server.socketsOf(USER)).toHaveLength(1);
@@ -62,7 +62,7 @@ describe("the event socket", () => {
     const closes: string[] = [];
     quiet.onState((s) => closes.push(s.state === "waiting" ? s.why : s.state));
     await clock.advance(3 * MINUTE);
-    expect(closes[0]).toBe("Lumiverse closed the socket (1001 Timeout) after two minutes of silence (ping interval 600000 ms)");
+    expect(closes[0]).toBe("Lumiverse closed the socket (1001 Timeout, ping interval 600000 ms)");
   });
 
   test("a dropped socket is opened again after a wait, with a fresh ticket, and the turn lane hears it opened again", async () => {

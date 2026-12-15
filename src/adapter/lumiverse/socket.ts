@@ -10,8 +10,8 @@
 // `sendToFrontend` (`spindle/frontend-session.ts:14-34`), and `frontend_runtime=widget` keeps it from
 // taking the browser's place as the session that runs extension frontends (`ws/handler.ts:200`).
 //
-// Kept open: Lumiverse closes a socket that has sent nothing for 120 seconds (`ws/bus.ts:17-18`,
-// `:457-466`), so it pings every 30 seconds as Lumiverse's own page does, and takes a ping with no pong
+// Lumiverse sweeps silent sockets on a timer, allowing longer for hidden clients (`ws/bus.ts:17-23`,
+// `:457-466`). RPE pings every 30 seconds as Lumiverse's own page does, and takes a ping with no pong
 // within 15 seconds for a dead connection (`frontend/src/ws/client.ts:27`, `:37`). When it closes it is
 // opened again after a wait that grows. Two things stop it instead, each said in words: RPE's session
 // is lost (it opens again after a new sign-in), or Lumiverse refused the socket's own sign-in while the
@@ -229,7 +229,7 @@ export class LumiverseSocket {
         this.socket = null;
         if (code === 1008) void this.refused(this.authError ?? (reason || "no reason given"));
         else if (code === 1006) this.closed("The connection to Lumiverse ended without a close frame (1006)");
-        else if (code === 1001 && reason === "Timeout") this.closed(`Lumiverse closed the socket (1001 Timeout) after two minutes of silence (ping interval ${this.settings.pingMs} ms)`);
+        else if (code === 1001 && reason === "Timeout") this.closed(`Lumiverse closed the socket (1001 Timeout, ping interval ${this.settings.pingMs} ms)`);
         else this.closed(`Lumiverse closed the socket (${code}${reason ? ` ${reason}` : ""})`);
       },
     });

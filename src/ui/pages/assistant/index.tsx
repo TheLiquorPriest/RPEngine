@@ -13,7 +13,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useApp, useNow } from "../../app";
 import type { PageEntry } from "../../page-entry";
 import { useSelect } from "../../store";
-import { siteStorage } from "../../ui-settings";
+import { siteStorage, useUiSettings } from "../../ui-settings";
 import { draftKey, draftsOver, ENTER_MODES, type EnterMode, touchFirst } from "./composer";
 import { type AssistantShown, type Desk, openDesk } from "./desk";
 import { AssistantView } from "./view";
@@ -86,11 +86,13 @@ function measure(holder: HTMLElement, scroller: HTMLElement): void {
 
 export function AssistantPage(props: { chat: string | null; at?: readonly string[] }) {
   const app = useApp();
+  const settings = useUiSettings();
   const { chat } = props;
   const [shown, setShown] = useState<AssistantShown>({ ...NOTHING, chat });
   // Keep ticking during a wait, but sample the clock on each render: a new wait may have started after the last tick.
   useNow(shown.thread?.talk.run != null && !shown.thread.work.ended);
   const desk = useRef<Desk | null>(null);
+  const preferences = useRef<AbortController | null>(null);
   const [inChat, setInChat] = useState(chat !== null);
   const at = props.at?.[0] ?? null;
   const starting = at === NEW;
@@ -113,8 +115,8 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   const landed = useRef<string | null>(null);
   const seen = useRef("");
 
-  useEffect(() => {
-    const made = openDesk(app.client, chat, setShown);
+  useLayoutEffect(() => {
+    const made = openDesk(app.client, chat, setShown, { timers: app.timers, redrawMs: () => settings.values.get().redrawMs });
     desk.current = made;
     setInChat(chat !== null);
     return () => {
@@ -122,13 +124,13 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
       desk.current = null;
     };
   }, [chat]);
-  useEffect(() => desk.current?.open(open), [open, chat]);
+  useLayoutEffect(() => desk.current?.open(open), [open, chat, starting]);
   // The draft of the thread now shown: taken up where it was left.
   useEffect(() => setDraft(DRAFTS.get(key)), [key]);
   // A list read to its end lets go the drafts of its threads that are gone from it.
   useEffect(() => {
     for (const [of, list] of [[chat, shown.lists.chat], ["none", shown.lists.none]] as const) {
-      if (of !== null && !list.loading && list.next === null && list.problem === null) DRAFTS.sweep(of, new Set(list.items.map((t) => t.id)));
+      if (shown.chat === chat && of !== null && !list.loading && list.next === null && list.problem === null) DRAFTS.sweep(of, new Set(list.items.map((t) => t.id)));
     }
   }, [shown.lists]);
   // What waits to be written to storage is written when the page goes or the browser leaves it.
@@ -142,12 +144,13 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   }, []);
   // What Enter does, and how a message sent while it works joins that work: read for this chat.
   useEffect(() => {
-    let live = true;
-    const query = (under: string) => ({ query: chat === null ? { under } : { under, chat } });
+    const request = new AbortController();
+    preferences.current = request;
+    const query = (under: string) => ({ signal: request.signal, query: chat === null ? { under } : { under, chat } });
     app.client.call("GET /api/v1/settings/values", {}, query("assistant.enter")).then(
       (reply) => {
         const mode = reply.values["assistant.enter"];
-        if (live && ENTER_MODES.includes(mode as EnterMode)) setEnterMode(mode as EnterMode);
+        if (!request.signal.aborted && ENTER_MODES.includes(mode as EnterMode)) setEnterMode(mode as EnterMode);
       },
       // The device's own way stays until the next read.
       () => undefined,
@@ -155,12 +158,13 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
     app.client.call("GET /api/v1/settings/values", {}, query("talk.whileBusy")).then(
       (reply) => {
         const way = reply.values["talk.whileBusy"];
-        if (live) setWhileBusy(way === "follow-up" ? "follow-up" : "steer");
+        if (!request.signal.aborted) setWhileBusy(way === "follow-up" ? "follow-up" : "steer");
       },
       () => undefined,
     );
     return () => {
-      live = false;
+      request.abort();
+      preferences.current = null;
     };
   }, [chat]);
   /**
@@ -249,7 +253,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
     setDraft(text);
     // A thread's draft is kept with the list it is in, once the thread is read, so it goes when the thread is no longer listed.
     const thread = shown.thread?.talk;
-    DRAFTS.put(key, text, thread !== undefined && thread.id === open ? (thread.chat ?? "none") : null);
+    DRAFTS.put(key, text, thread !== undefined && thread.agent && thread.id === open ? (thread.chat ?? "none") : null);
   };
   return (
     <div ref={holder} class="rpe-talk-holder">
@@ -267,12 +271,14 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
         whileBusy={whileBusy}
         behind={behind}
         onEnterMode={(mode) => {
+          const signal = preferences.current?.signal;
           const was = enterMode;
           setEnterMode(mode);
           setEnterProblem(null);
-          app.client.call("PUT /api/v1/settings", {}, { body: { level: "global", key: "assistant.enter", value: mode } }).then(
+          app.client.call("PUT /api/v1/settings", {}, { signal, singleAttempt: true, body: { level: "global", key: "assistant.enter", value: mode } }).then(
             () => undefined,
             (error: unknown) => {
+              if (signal?.aborted) return;
               setEnterMode(was);
               setEnterProblem(`Not saved: ${error instanceof Error ? error.message : String(error)}`);
             },
@@ -296,6 +302,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
           // Kept until RPE took it, so a message refused is still there to send again.
           const from = key;
           const taken = (): void => {
+            if (DRAFTS.get(from) !== draft) return;
             DRAFTS.clear(from);
             if (shownKey.current === from) {
               setDraft("");
@@ -306,7 +313,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
           if (starting)
             desk.current?.start(text, inChat, (id) => {
               taken();
-              go(id);
+              if (shownKey.current === from) go(id);
             });
           else desk.current?.say(text, taken);
         }}

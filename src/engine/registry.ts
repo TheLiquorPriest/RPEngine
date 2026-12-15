@@ -186,6 +186,8 @@ export interface EffectDef {
    * something no entity field holds, such as an asset's price. Effects without it are never offered there.
    */
   gm?: true;
+  /** Pure check of a supplied GM literal before the batch runs. The registration already declares names and optionality. */
+  gmArg?(key: string, value: JsonValue): boolean;
   resolve(args: Record<string, JsonValue>, ctx: EffectContext): LedgerEvent[] | Rejection;
 }
 

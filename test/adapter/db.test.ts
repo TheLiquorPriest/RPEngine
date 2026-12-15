@@ -3,7 +3,10 @@
 // the reads go over HTTP instead), and finds the books a chat reads as Lumiverse finds them.
 // Every user, chat and book is invented.
 
-import { afterEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import { attachedBooks, loreBooks } from "../../src/adapter/lumiverse/books";
 import { createDbReader, type DbReader } from "../../src/adapter/lumiverse/db";
 import { preferDatabase, SourceOff } from "../../src/adapter/lumiverse/reads";
@@ -51,22 +54,34 @@ function rows(): Rows {
   };
 }
 
-const open: { db: StandInDb; reader: DbReader }[] = [];
+let open = new DisposableStack();
 afterEach(() => {
-  for (const { db, reader } of open.splice(0)) {
-    reader.close();
-    db.close();
-  }
+  open.dispose();
+  open = new DisposableStack();
 });
 
 function readerFor(user: string): { db: StandInDb; reader: DbReader; logs: string[] } {
   const db = new StandInDb();
+  open.defer(() => db.close());
   db.write(rows());
   const logs: string[] = [];
   const reader = createDbReader({ path: db.path, user, sleep: async () => undefined, log: (m) => logs.push(m) });
-  open.push({ db, reader });
+  open.defer(() => reader.close());
   return { db, reader, logs };
 }
+
+test("a schema failure closes the stand-in writer and removes its database and sidecars", () => {
+  const close = spyOn(Database.prototype, "close");
+  try {
+    expect(() => new StandInDb("CREATE TABLE sample(id); CREATE TABLE sample(id);")).toThrow(/already exists/);
+    expect(close).toHaveBeenCalledTimes(1);
+    const writer = close.mock.contexts[0] as Database;
+    expect(() => writer.run("SELECT 1")).toThrow(/closed/);
+    expect(existsSync(dirname(writer.filename))).toBe(false);
+  } finally {
+    close.mockRestore();
+  }
+});
 
 test("reads its user's rows and never another user's, even by their ids", async () => {
   const { reader } = readerFor("user-a");

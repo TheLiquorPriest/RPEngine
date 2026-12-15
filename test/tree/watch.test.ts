@@ -77,7 +77,7 @@ describe("RPE's file port on Pi's environment", () => {
     if ("status" in watcher) throw new Error(`watch refused: ${watcher.reason}`);
     cleanups.push(() => watcher.stop(BG_CTX));
 
-    // Turn 1 reads the initial guidance and establishes RPH's own watches.
+    // Turn 1 reads the initial guidance and requests RPH's own watches.
     b.host.send(CHAT, "First turn.");
     const first = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(first.error).toBeNull();
@@ -100,7 +100,7 @@ describe("RPE's file port on Pi's environment", () => {
       };
       waiters.add(wake);
     });
-    // Allow RPH's own FSEvents watch to settle before starting the next turn.
+    // Allow any watch RPH kept to settle before starting the next turn.
     await Bun.sleep(600);
 
     b.host.send(CHAT, "Second turn.");
@@ -108,6 +108,8 @@ describe("RPE's file port on Pi's environment", () => {
     expect(second.error).toBeNull();
     await settledTurn(b, second.generationId!);
 
+    // Without polling opt-in, RPH reports the fallback and rereads the shared guidance.
+    if (watcher.mode === "polling") expect(b.logged.some((line) => line.fields?.cause === "polling" && line.fields.scope === JSON.stringify({ user: USER }))).toBe(true);
     const lastMessage = JSON.stringify(b.model.requests[1]!.messages.at(-1));
     expect(lastMessage).toContain("@global/ALL-AGENTS.md was changed since this session opened");
     expect(lastMessage).toContain(SECOND);

@@ -6,7 +6,7 @@
 // finds them. Each turn the kit plays begins in RPE's store under the kit's id, after the turn its request follows, and is tied to a reply
 // at its place on the chat's path; a turn swiped away leaves the path as Lumiverse's chat shows it. Nothing reaches a network.
 
-import { access, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Log, PromptMessage } from "rp-harness/contract";
 import type { KitFactory, KitGives, KitSeed } from "rp-harness/testing/kit";
@@ -79,17 +79,22 @@ function shownTo(s: UserStore, turn: string | null) {
 export const rpeKitFactory: KitFactory = async (seed, place) => {
   const { user, chat } = seed.scope;
   const root = join(place, "rpe");
-  const first = await access(root).then(
-    () => false,
-    () => true,
-  );
+  await using setup = new AsyncDisposableStack();
   // Lumiverse's rows are Lumiverse's: the same for every RPE made over the place.
   const lumiverse = new StandInDb();
+  setup.defer(() => lumiverse.close());
   lumiverse.write(lumiverseRows(seed));
+  // The kit reopens a seeded place. Only roll back a new, unfinished one.
+  const first = (await mkdir(root, { recursive: true, mode: 0o700 })) !== undefined;
+  let ready = false;
+  if (first) setup.defer(async () => {
+    if (!ready) await rm(root, { recursive: true, force: true });
+  });
   const paths = dataPaths(root);
   const config = configOf({ port: 0, lumiverse: { url: "http://lumiverse.invalid", user, database: lumiverse.path, connection: "kit-connection" } }, {}, "the kit's config");
   const composition = compose({ fetch: async () => Promise.reject(new Error("The kit's RPE reaches no network.")), resumeOnStart: false });
   const app = await openApp({ paths, config, version: "kit", areas: composition.areas, ui: null, log: QUIET });
+  setup.defer(() => app.close());
   const turns = composition.turns();
   if (turns === null) throw new Error("The turn lane did not mount.");
   // The kit drives its own Harness over `turns.env`; close RPE's unused internal harness so background hooks (e.g. Presence) never trigger its job recovery against the kit's store.
@@ -130,12 +135,11 @@ export const rpeKitFactory: KitFactory = async (seed, place) => {
     await app.writes.run((db) => turns.prompts.keep(db, { user, turn, chat, layout, lore: [], cut: tag.cut, summarized: [], speaker: null, persona: null, at: Date.now() }), "the kit's prompt");
   };
 
+  ready = true;
+  const owners = setup.move();
   return {
     env: turns.env,
-    async close() {
-      await app.close();
-      lumiverse.close();
-    },
+    close: () => owners.disposeAsync(),
     plays: {
       async turn(scope, prompt, parent) {
         await app.writes.run(() => {
