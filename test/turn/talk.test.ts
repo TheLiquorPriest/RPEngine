@@ -340,8 +340,8 @@ describe("the Assistant's threads", () => {
     // Each change in its own words, as GM → Edits words it, with the other of its edit that one Undo takes with it: the time control is
     // his marker, worded; the pin has no line of its own.
     expect(call?.kind === "tool" ? call.worded : []).toEqual([
-      { change: changes[0] as number, op: "store.marker", words: "Paused the clock", with: changes },
-      { change: changes[1] as number, op: "engine.pause", words: null, with: [changes[1] as number, changes[0] as number] },
+      { change: changes[0] as number, op: "store.marker", words: "Paused the clock", unitSize: 2, with: changes },
+      { change: changes[1] as number, op: "engine.pause", words: null, unitSize: 2, with: [changes[1] as number, changes[0] as number] },
     ]);
     const store = b.turns.store.user(USER);
     expect(store.headState(CHAT).state.world.time.paused).toBe(true);
@@ -516,8 +516,8 @@ test("a synchronous Assistant admission failure releases the temporary live read
   }
 });
 
-async function reviewBed() {
-  const b = await bed();
+async function reviewBed(global = "") {
+  const b = await bed(global);
   const { talks, store } = b.turns;
   const s = store.user(USER);
   const scope = { user: USER, chat: CHAT, session: "talk-wharf" };
@@ -747,4 +747,94 @@ test("storage review effective Assistant and harness limits control projection",
     return change;
   });
   expect((await talks.undoThread(scope, id)).changes).toHaveLength(0);
+});
+
+test("storage review independent large records continue between units", async () => {
+  const { talks, scope, call, write } = await reviewBed();
+  const ids = await write([field("x".repeat(40000)), field("y".repeat(40000), "other")]);
+  expect(talks.changePage(scope, [call], 50).pages.get(call.id)).toMatchObject({ ids: [ids[0]], changeNext: ids[0] });
+  expect(talks.changePage(scope, [call], 50, ids[0]).pages.get(call.id)?.ids).toEqual([ids[1]!]);
+});
+
+test("storage review link metadata cannot fan out beyond the byte allowance", async () => {
+  const { b, talks, s, scope, call, write } = await reviewBed();
+  const ids = await write(Array.from({ length: 52 }, (_, i) => ({ ...field("C", "dock" + i), cite: { tap: "pier" } })));
+  await b.app.writes.run((db) => db.run("UPDATE talk_change SET tool = ? WHERE talk = ? AND change <> ?", ["x".repeat(1800), scope.session, ids[0]!]));
+  expect(talks.changePage(scope, [call], 1).pages.get(call.id)).toMatchObject({ ids: [], changeState: "oversize" });
+  expect((await talks.undoThread(scope, ids[0]!)).changes).toHaveLength(0);
+  expect(s.ownerChanges(CHAT)).toHaveLength(52);
+});
+
+test("storage review the page counts unlinked calls and receipt bytes, then continues a proven unit by display bytes", async () => {
+  const { b, scope, call, write } = await reviewBed("assistant:\n  changeBytes: 6500\ntalk:\n  entriesPage: 3\n");
+  const ids = await write(Array.from({ length: 50 }, (_, i) => ({ ...field("C", "k" + i), cite: { tap: "pier" } })));
+  const api = b.turns.harness.talks!;
+  const get = api.get;
+  const read = api.read;
+  let limit: number | undefined;
+  const entry = { kind: "tool" as const, at: 1, agent: { id: "assistant", definition: "assistant" }, arguments: {}, tool: call.tool };
+  api.get = async () => ({ session: scope.session, chat: CHAT, agent: "assistant", opened: 1, last: 1, first: "", state: "open" });
+  api.read = async (_, page) => {
+    limit = page?.limit;
+    return { entries: [
+      { ...entry, id: "long", call: "none", answer: "海".repeat(6500) },
+      { ...entry, id: call.id, call: call.call, answer: JSON.stringify({ receipt: { changes: ids } }) },
+    ] };
+  };
+  const page = async (query: string) => {
+    const { body } = await b.page<Read>("GET", "/api/v1/talks/" + scope.session + "?limit=99999" + query);
+    const shown = body.entries[1]!;
+    if (shown.kind !== "tool") throw new Error("tool");
+    return shown;
+  };
+  try {
+    expect((await page("")).changeState).toBe("pending");
+    expect(limit).toBe(3);
+    const first = await page("&changeEntry=" + call.id);
+    expect(first.worded[0]?.unitSize).toBe(50);
+    expect(first.changes.length).toBeLessThan(50);
+    expect(first.changeNext).toBe(first.changes.at(-1));
+    expect(Buffer.byteLength(JSON.stringify(first.worded))).toBeLessThan(6500);
+    const next = await page("&changeEntry=" + call.id + "&changeAfter=" + first.changeNext);
+    expect([...first.changes, ...next.changes]).toEqual(ids);
+    expect(next.worded[0]?.unitSize).toBe(50);
+  } finally {
+    api.get = get;
+    api.read = read;
+  }
+});
+
+test("storage review a single invocation with conflicting call evidence is unavailable", async () => {
+  const { b, talks, s, scope, call, write } = await reviewBed();
+  const ids = await write(payment(10));
+  await b.app.writes.run((db) => db.run("UPDATE talk_change SET call = 'other' WHERE change = ?", [ids[1]!]));
+  expect(talks.changePage(scope, [call], 50).pages.get(call.id)).toEqual({ ids: [], changeState: "uncertain" });
+  for (const id of ids) expect((await talks.undoThread(scope, id)).changes).toHaveLength(0);
+  expect(s.ownerChanges(CHAT)).toHaveLength(2);
+});
+
+test("storage review repeated writes to shared story fields conflict across realities", async () => {
+  const { b, talks, s, scope, write } = await reviewBed();
+  await b.app.writes.run(() => {
+    const root = play(s, CHAT, "m1", "First", 1, []);
+    play(s, CHAT, "m2", "Fork", 2, [{ lane: "engine", op: STORE_OPS.realityOpen, value: { name: "Other", from: { reality: FIRST_REALITY, turn: root.id } } }]);
+  });
+  const horizon: ChangeInput = { lane: "story", op: "story.horizon", value: { list: ["loft"] } };
+  const ids = await write([horizon]);
+  await write([{ ...horizon, reality: "r2" }], "two");
+  expect(await talks.undoThread(scope, ids[0]!)).toMatchObject({ changes: [], left: [{ code: "changed_since" }] });
+  expect(s.ownerChanges(CHAT)).toHaveLength(2);
+});
+
+test("storage review on an unchanged swipe the inverse includes the applied turn prefix", async () => {
+  const { b, talks, s, scope } = await reviewBed();
+  const id = await b.app.writes.run((db) => {
+    play(s, CHAT, "m1", "First", 1, [field("A")]);
+    const end = play(s, CHAT, "m2", "Second", 2, [field("B"), field("C")]);
+    const id = s.changes(end.id)[1]!.id;
+    talks.keepChanges(db, scope, "write", "call", "one", [id]);
+    return id;
+  });
+  expect((await talks.undoThread(scope, id)).changes).toHaveLength(1);
+  expect(s.headState(CHAT).state.values?.dock).toBe("B");
 });

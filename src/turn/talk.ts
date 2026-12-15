@@ -107,6 +107,9 @@ export interface DisplayedCall {
   unique?: boolean;
 }
 
+const linkBytes = `octet_length(user) + octet_length(talk) + octet_length(tool) + octet_length(call)
+  + coalesce(octet_length(invocation), 0) + coalesce(octet_length(target), 0)`;
+
 interface ChangeLink {
   change: number;
   tool: string;
@@ -306,11 +309,8 @@ export class Talks {
         JOIN chat h ON h.user = c.user AND h.id = coalesce(c.chat, t.chat) AND h.deleted IS NULL
         WHERE c.user = ? AND c.id = ? AND (c.chat IS NULL) = (c.turn <> '') AND (c.job IS NULL OR c.job = ?)`).get(scope.user, id, authority.job);
       if (!target?.chat || (scope.chat !== undefined && target.chat !== scope.chat)) throw new Error("talk_change.target");
-      const existing = this.#link(scope, id);
-      if (existing) {
-        if (existing.call !== call || existing.tool !== tool || existing.invocation !== invocation || existing.target !== target.chat) throw new Error("talk_change.invocation");
-        continue;
-      }
+      if (db.query(`SELECT 1 FROM talk_change WHERE user = ? AND talk = ? AND change = ?
+        AND tool = ? AND call = ? AND invocation = ? AND target = ?`).get(scope.user, scope.session, id, tool, call, invocation, target.chat)) continue;
       if (db.query("SELECT 1 FROM talk_change WHERE user = ? AND change = ? LIMIT 1").get(scope.user, id)) throw new Error("talk_change.origin");
       db.run("INSERT INTO talk_change (user, talk, change, tool, call, at, invocation, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [scope.user, scope.session, id, tool, call, at, invocation, target.chat]);
@@ -324,8 +324,11 @@ export class Talks {
     signal?.throwIfAborted();
   }
 
-  #link(scope: RunScope, change: number): ChangeLink | null {
-    return this.#d.db.query<ChangeLink, [string, string, number]>("SELECT * FROM talk_change WHERE user = ? AND talk = ? AND change = ?").get(scope.user, scope.session, change);
+  #link(scope: RunScope, change: number, bytes: number) {
+    return this.#d.db.query<ChangeLink & { bytes: number }, [string, string, number, number]>(
+      `SELECT change, tool, call, invocation, target, at, ${linkBytes} AS bytes
+       FROM talk_change WHERE user = ? AND talk = ? AND change = ? AND ${linkBytes} <= ?`
+    ).get(scope.user, scope.session, change, bytes);
   }
 
   /**
@@ -402,17 +405,28 @@ export class Talks {
   #units(scope: RunScope, ids: number[], limits: ChangeLimits) {
     const db = this.#d.db;
     const origins: ChangeLink[] = [];
+    let room = limits.bytes;
+    const seek = `FROM json_each(?2) AS selected CROSS JOIN talk_change AS origin INDEXED BY talk_change_origin
+      WHERE user = ?1 AND change = selected.value LIMIT ?3`;
     const result = changeUnits(db, scope.user, ids, limits, (row, members) => {
-      const links = db.query<ChangeLink & { talk: string }, [string, string, number]>(`SELECT origin.* FROM json_each(?2) AS selected
-        CROSS JOIN talk_change AS origin INDEXED BY talk_change_origin WHERE user = ?1 AND change = selected.value LIMIT ?3`
-      ).all(scope.user, JSON.stringify(members), members.length + 1);
-      const target = row.chat ?? db.query<{ chat: string }, [string, string]>("SELECT chat FROM turn WHERE user = ? AND id = ?").get(scope.user, row.turn)?.chat;
+      const params: [string, string, number] = [scope.user, JSON.stringify(members), members.length + 1];
+      const sizes = db.query<{ bytes: number }, typeof params>(`SELECT ${linkBytes} AS bytes ${seek}`).all(...params);
+      if (sizes.length !== members.length) return null;
+      room -= sizes.reduce((total, r) => total + r.bytes, 0);
+      if (room < 0) return "oversize";
+      const links = db.query<ChangeLink & { talk: string }, typeof params>(
+        `SELECT talk, change, tool, call, invocation, target, at ${seek}`).all(...params);
+      const target = links[0]?.target;
       if (!target || (scope.chat !== undefined && target !== scope.chat) ||
+          (row.chat !== null ? row.chat !== target : !db.query("SELECT 1 FROM turn WHERE user = ? AND id = ? AND chat = ?").get(scope.user, row.turn, target)) ||
           !db.query("SELECT 1 FROM chat WHERE user = ? AND id = ? AND deleted IS NULL").get(scope.user, target) ||
-          links.length !== members.length || links.some((r) => r.talk !== scope.session || !r.invocation || !r.tool || !r.call || r.target !== target)) return null;
+          links.some((r) => r.talk !== scope.session || !r.invocation || !r.tool || !r.call || r.target !== target)) return null;
+      const calls = Map.groupBy(links, (link) => link.invocation);
+      for (const call of calls.values()) {
+        if (call.some((link) => link.call !== call[0]!.call || link.tool !== call[0]!.tool)) return null;
+      }
       origins.push(...links);
       if (row.chat !== null && row.tap !== null) return [members];
-      const calls = Map.groupBy(links, (link) => JSON.stringify([link.invocation, link.tool, link.call]));
       // A turn group is also the fold's atomic unit. It cannot be subdivided.
       if (row.chat === null && calls.size !== 1) return null;
       return [...calls.values()].map((group) => group.map((link) => link.change));
@@ -429,60 +443,91 @@ export class Talks {
     const targets = new Map<number, string | null>();
     const current = this.scopeOf(scope.user, scope.session);
     if (!current || current.chat !== scope.chat) return { pages, targets, ...changeUnits(db, scope.user, [], limits) };
-    for (const entry of calls) {
+    let room = limits.bytes;
+    let keyRoom = limits.bytes;
+    const tools = new Map<number, string>();
+    for (const entry of calls.slice(0, limit)) {
       const page: CallPage = { ids: [] };
       pages.set(entry.id, page);
       if (ids.length >= limit) {
         page.changeState = "pending";
         continue;
       }
-      const anchor = entry.anchor === undefined ? null : this.#link(scope, entry.anchor);
+      const bytes = entry.id.length + entry.call.length + entry.tool.length + (entry.invocation?.length ?? 0);
+      if (bytes > room || (room -= Buffer.byteLength(entry.id) + Buffer.byteLength(entry.call) + Buffer.byteLength(entry.tool) +
+          Buffer.byteLength(entry.invocation ?? "")) < 0) {
+        page.changeState = bytes > limits.bytes ? "oversize" : "pending";
+        continue;
+      }
+      const anchor = entry.anchor === undefined ? null : this.#link(scope, entry.anchor, room);
+      room -= anchor?.bytes ?? 0;
       let invocation = entry.invocation;
       if (!invocation && anchor?.call === entry.call && anchor.tool === entry.tool && anchor.invocation) invocation = anchor.invocation;
+      if (!invocation && entry.anchor !== undefined) {
+        page.changeState = "uncertain";
+        continue;
+      }
       if (!invocation) {
         // DISTINCT LIMIT 2 still walks every link in a large one-invocation call.
-        const edge = (order: "ASC" | "DESC") => db.query<{ invocation: string | null }, [string, string, string]>(
-          `SELECT invocation FROM talk_change WHERE user = ? AND talk = ? AND call = ? ORDER BY invocation ${order} LIMIT 1`,
-        ).get(scope.user, scope.session, entry.call);
-        const first = edge("ASC");
+        const first = db.query<{ invocation: string | null; bytes: number }, [string, string, string, number]>(
+          `SELECT CASE WHEN octet_length(invocation) <= ?4 THEN invocation END AS invocation, coalesce(octet_length(invocation), 0) AS bytes
+           FROM talk_change WHERE user = ?1 AND talk = ?2 AND call = ?3 ORDER BY talk_change.invocation ASC LIMIT 1`,
+        ).get(scope.user, scope.session, entry.call, room);
         if (!first) continue;
-        if (!entry.unique || !first.invocation || entry.anchor !== undefined || first.invocation !== edge("DESC")?.invocation) {
+        if (first.bytes > room) {
+          page.changeState = first.bytes > limits.bytes ? "oversize" : "pending";
+          continue;
+        }
+        room -= first.bytes;
+        if (!entry.unique || !first.invocation ||
+            !db.query(`SELECT 1 FROM (SELECT invocation FROM talk_change WHERE user = ? AND talk = ? AND call = ?
+              ORDER BY invocation DESC LIMIT 1) WHERE invocation = ?`).get(scope.user, scope.session, entry.call, first.invocation)) {
           page.changeState = "uncertain";
           continue;
         }
         invocation = first.invocation;
       }
-      const cursor = after === undefined ? null : this.#link(scope, after);
+      const cursor = after === undefined ? null : this.#link(scope, after, room);
+      room -= cursor?.bytes ?? 0;
       if (after !== undefined && (cursor?.invocation !== invocation || cursor.call !== entry.call || cursor.tool !== entry.tool)) {
         page.changeState = "uncertain";
         continue;
       }
-      const remaining = limit - ids.length;
-      const links = db.query<ChangeLink, [string, string, string, string, number, number, number]>(`SELECT * FROM talk_change
-        WHERE user = ? AND talk = ? AND call = ? AND invocation = ? AND (at, change) > (?, ?) ORDER BY at, change LIMIT ?`
-      ).all(scope.user, scope.session, entry.call, invocation, cursor?.at ?? Number.MIN_SAFE_INTEGER, cursor?.change ?? 0, remaining + 1);
-      if (links.some((r) => r.tool !== entry.tool)) {
-        page.changeState = "uncertain";
+      const key = Buffer.byteLength(scope.session) + Buffer.byteLength(entry.call) + Buffer.byteLength(invocation);
+      const remaining = Math.min(limit - ids.length, Math.floor(keyRoom / Math.max(1, key)));
+      if (remaining <= 0) {
+        page.changeState = key > limits.bytes ? "oversize" : "pending";
         continue;
       }
+      const links = db.query<{ change: number }, [string, string, string, string, number, number, number]>(`SELECT change FROM talk_change
+        WHERE user = ? AND talk = ? AND call = ? AND invocation = ? AND (at, change) > (?, ?) ORDER BY at, change LIMIT ?`
+      ).all(scope.user, scope.session, entry.call, invocation, cursor?.at ?? Number.MIN_SAFE_INTEGER, cursor?.change ?? 0, remaining + 1);
+      keyRoom -= key * links.length;
       if (links.length > remaining) {
         links.pop();
         page.changeNext = links.at(-1)!.change;
       }
       for (const link of links) {
         ids.push(link.change);
-        targets.set(link.change, link.target);
+        tools.set(link.change, entry.tool);
         page.ids.push(link.change);
       }
     }
-    const { rows, units } = this.#units(scope, ids, limits);
-    const turnChat = db.query<{ chat: string }, [string, string]>("SELECT chat FROM turn WHERE user = ? AND id = ?");
+    const { rows, units, origins, deferred } = this.#units(scope, ids, limits);
+    for (const link of origins) if (tools.get(link.change) === link.tool) targets.set(link.change, link.target);
     for (const page of pages.values()) {
+      const split = page.ids.findIndex((id) => deferred.has(id));
+      if (split >= 0) {
+        page.ids.length = split;
+        if (split) page.changeNext = page.ids[split - 1]!;
+        else {
+          delete page.changeNext;
+          page.changeState = "pending";
+        }
+      }
       page.ids = page.ids.filter((id) => {
-        const row = rows.get(id);
         const unit = units.get(id);
-        const chat = row && (row.chat ?? turnChat.get(scope.user, row.turn)?.chat);
-        if (!chat || !unit || unit.issue || chat !== targets.get(id)) {
+        if (!targets.has(id) || !unit || unit.issue) {
           page.changeState = unit?.issue ?? "uncertain";
           return false;
         }
@@ -496,11 +541,14 @@ export class Talks {
    * lock. The worker's plan includes no state or unrequested history. */
   async undoThread(scope: RunScope, change: number, signal?: AbortSignal) {
     signal?.throwIfAborted();
+    if (this.#authority(scope)?.job !== null || !this.madeIn(scope.user, scope.session, change)) {
+      return { changes: [], left: [{ code: "not_reversible" }] };
+    }
     const limits = await this.limits(scope);
     signal?.throwIfAborted();
     const { store, writes } = this.#d;
     const check = () => {
-      const link = this.#link(scope, change);
+      const link = this.#link(scope, change, limits.bytes);
       if (this.#authority(scope)?.job !== null || !link?.invocation || !link.target) return null;
       const { rows, units, origins } = this.#units(scope, [change], limits);
       const unit = units.get(change);

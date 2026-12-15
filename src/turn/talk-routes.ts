@@ -28,7 +28,7 @@ const talkShape = shape.named(
 const wordedShape = shape.named(
   "TalkChangeWords",
   "One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM → Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first.",
-  shape.object({ change: N, op: T, words: nullable(T), with: shape.list(N) }),
+  shape.object({ change: N, op: T, words: nullable(T), with: shape.list(N), unitSize: opt(N) }),
 );
 
 const entryShape = shape.named(
@@ -78,13 +78,12 @@ function displayed(entry: Extract<TalkEntry, { kind: "tool" }>, unique: boolean,
   if (entry.id.length + entry.call.length + tool.length > room.bytes) return;
   room.bytes -= Buffer.byteLength(entry.id) + Buffer.byteLength(entry.call) + Buffer.byteLength(tool);
   if (room.bytes < 0) return;
-  const tail = entry.answer.slice(Math.max(0, entry.answer.length - room.bytes));
-  const bytes = Buffer.byteLength(tail);
-  if (bytes > room.bytes) {
+  let tail = entry.answer.slice(Math.max(0, entry.answer.length - room.bytes));
+  if (Buffer.byteLength(tail) > room.bytes) {
+    // A UTF-16 code unit accounts for at most three UTF-8 bytes.
+    tail = entry.answer.slice(entry.answer.length - Math.floor(room.bytes / 3));
     room.bytes = 0;
-    return;
-  }
-  room.bytes -= bytes;
+  } else room.bytes -= Buffer.byteLength(tail);
   const start = tail.lastIndexOf('{"receipt":');
   let anchor: number | undefined;
   if (start >= 0) {
@@ -186,20 +185,51 @@ export function talkRoutes(turns: Turns) {
         const descriptions = await changeDescriptions(turns.store, user, ids, limits.bytes).catch(() => null);
         signal.throwIfAborted();
         const stale = new Set([...stamps].filter(([chat, stamp]) => !stamp || current.undoStamp(chat) !== stamp).map(([chat]) => chat));
+        let displayRoom = limits.bytes;
         const entries = page.entries.map((e): Infer<typeof entryShape> => {
           if (e.kind !== "tool") return e;
           const part = pages.get(e.id);
           const changed = part?.ids.some((id) => stale.has(targets.get(id) ?? ""));
-          const made = changed ? [] : part?.ids ?? [];
-          const visible = new Set(made);
-          const worded = made.map((id) => ({
-            change: id, op: rows.get(id)!.op, words: descriptions?.words.get(id) ?? null,
-            with: [id, ...units.get(id)!.members.filter((m) => m !== id && visible.has(m))],
-          }));
-          const issue = made.some((id) => descriptions?.oversized.has(id)) ? "oversize" : undefined;
-          const changeState = part?.changeState ?? issue ?? (!part || changed || (descriptions === null && made.length) ? "pending" : undefined);
+          const made: number[] = [];
+          const worded: Infer<typeof wordedShape>[] = [];
+          const visible = new Map<readonly number[], { ids: number[]; bytes: number }>();
+          let changeState = part?.changeState;
+          let changeNext = part?.changeNext;
+          if (!part || changed || (!descriptions && part.ids.length)) {
+            changeState = "pending";
+            changeNext = undefined;
+          } else for (const id of part.ids) {
+            const unit = units.get(id)!;
+            const group = visible.get(unit.members) ?? { ids: [], bytes: 0 };
+            const item = { change: id, op: rows.get(id)!.op, words: descriptions?.words.get(id) ?? null, with: [id], unitSize: unit.members.length };
+            // Each new member also adds an id to all earlier visible siblings.
+            // Account for that expansion before constructing the repeated lists.
+            const token = String(id).length + 1;
+            const size = Buffer.byteLength(JSON.stringify(item)) + 1 + token * (1 + Number(unit.undone) + group.ids.length) + group.bytes;
+            if (size > displayRoom || descriptions?.oversized.has(id)) {
+              changeNext = made.at(-1);
+              if (!changeNext) {
+                if (displayRoom < limits.bytes) changeState = "pending";
+                else {
+                  changeState = "oversize";
+                  changeNext = id;
+                }
+              }
+              break;
+            }
+            displayRoom -= size;
+            group.ids.push(id);
+            group.bytes += token;
+            visible.set(unit.members, group);
+            worded.push(item);
+            made.push(id);
+          }
+          for (const item of worded) {
+            const group = visible.get(units.get(item.change)!.members)!;
+            for (const sibling of group.ids) if (sibling !== item.change) item.with.push(sibling);
+          }
           return { ...e, changes: made, undone: made.filter((id) => units.get(id)!.undone), worded,
-            ...(changeState ? { changeState } : {}), ...(!changed && part?.changeNext ? { changeNext: part.changeNext } : {}) };
+            ...(changeState ? { changeState } : {}), ...(changeNext ? { changeNext } : {}) };
         });
         return { talk: talkShown(view), entries, before: page.before ?? null };
       },

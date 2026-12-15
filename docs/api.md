@@ -14064,6 +14064,7 @@ export interface TalkChangeWords {
   op: string;
   words: string | null;
   with: number[];
+  unitSize?: number;
 }
 ```
 
