@@ -1,12 +1,13 @@
 // `rpe serve`: RPE in the foreground.
 
 import { acquire } from "../recovery/operation";
-import { managedSwap } from "../recovery/unit";
+import { verifyBuild } from "../build-statement";
+import { managedSwap, requireFact } from "../recovery/unit";
 import { unitFor } from "./up-service";
 import { loadConfig } from "../config";
 import { existsSync } from "node:fs";
 import { type App, lineLog, openApp } from "../app";
-import { copyUpdate, isInstalledCopy, recordedSource } from "../app-copy";
+import { appCopyPlaces, copyUpdate, isInstalledCopy, recordedSource } from "../app-copy";
 import { currentKeys, NO_OWNER } from "../auth";
 import type { CliIO, CliOptions } from "../cli";
 import { type AppConfig, CHECK_ENV, type DataPaths } from "../config";
@@ -72,14 +73,18 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
             maintenance: () => acquire(paths.root, "update"),
             copy: {
               ...copy,
-              async swapIn(from, to, keep) {
+              async swapIn(from, to, keep, hash) {
                 const service = await rpeServiceOf(paths.root, io.env, io.home);
                 if (!service) throw new Error("No managed runtime.");
                 const config = await loadConfig(paths, io.env);
                 const update = await updateSettingsOf(paths, log);
                 const text = unitFor({ config, bun: process.execPath, service, update, data: paths.root });
                 const ctl = accountSystemctl(io.env, process.getuid?.() ?? null);
-                await managedSwap(ctl, service, text, paths.root, process.execPath, () => copy.swapIn(from, to, keep));
+                await managedSwap(ctl, service, text, paths.root, process.execPath, async () => {
+                  const next = await verifyBuild(appCopyPlaces(paths.root).next, hash);
+                  requireFact("statement" in next && next.statement.build === to);
+                  await copy.swapIn(from, to, keep, hash);
+                });
               },
             },
           }),
@@ -124,10 +129,10 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
     shutdown = await acquire(paths.root, "shutdown").catch(() => undefined);
     try {
       await app.close();
-    // How this run ended, written for the next start before the process goes.
+      // How this run ended, written for the next start before the process goes.
       await endRun(paths.root, ending.is, io.now());
       if (after.run) {
-        if (!shutdown) throw new Error("Another service operation prevents the update.");
+        shutdown ??= await acquire(paths.root, "update");
         await after.run();
       }
     } finally {

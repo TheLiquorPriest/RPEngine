@@ -20,6 +20,7 @@
 // credential, so a request there is held to no Host, Origin or key, and is given no CORS answers, which
 // no browser can use there.
 
+import { controlPath } from "./recovery/runtime";
 import type { BunRequest, Server } from "bun";
 import { createHmac, randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, rmSync } from "node:fs";
@@ -50,6 +51,7 @@ function addressOf(server: Server<LiveSocketData> | null, request: Request): str
 }
 
 export interface ServerParts {
+  recovery?: (request: Request) => Promise<Response>;
   stopping?: () => boolean;
   /** An accepted long request may outlive its socket, but only until the stop deadline. */
   deadline?: AbortSignal;
@@ -545,6 +547,7 @@ export function startServer(parts: ServerParts): RunningServer {
     if (!access.has("command")) tcpRoutes[pattern] = (request, server) => answer("tcp", request, server, byMethod, request.params);
     if (!access.has("provider") && !access.has("extension")) socketRoutes[pattern] = (request) => onSocket(request, byMethod, request.params);
   }
+  if (parts.recovery) socketRoutes[controlPath] = request => parts.recovery!(request);
   const websocket = liveSockets(parts.live, {
     messageBytes: config.live.messageBytes,
     follows: config.live.follows,

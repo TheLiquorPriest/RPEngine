@@ -57,9 +57,9 @@ function seconds(value: string): number {
     total + Number(n) * (unit === "h" ? 3600 : unit === "min" ? 60 : 1), 0);
 }
 
-export async function inspect(ctl: Systemctl, service: RpeService) {
+export async function inspect(ctl: Systemctl, service: RpeService, mayBeAbsent = false) {
   const result = await ctl(["show", "--all", "--no-pager", "--property=" + properties.join(","), service.unit]);
-  requireFact(result.code === 0);
+  requireFact(result.code === 0 || (mayBeAbsent && result.code === 4 && field(result.out, "LoadState") === "not-found"));
   return (name: string) => field(result.out, name);
 }
 
@@ -99,18 +99,19 @@ export async function verifyRuntime(ctl: Systemctl, service: RpeService, text: s
   ]);
 }
 
-export async function replaceUnit(ctl: Systemctl, service: RpeService, text: string, verify: () => Promise<unknown>, install: boolean) {
+export async function replaceUnit(ctl: Systemctl, service: RpeService, text: string, verify: () => Promise<unknown>, install: boolean, createOnly = false) {
   await mkdir(dirname(service.file), { recursive: true, mode: 0o755 });
   const previous = await readText(service.file);
+  if (createOnly) requireFact(previous === null);
   if (previous === null) {
     requireFact(install && !lstatSync(service.file, { throwIfNoEntry: false }));
-    const get = await inspect(ctl, service);
+    const get = await inspect(ctl, service, true);
     requireFact(get("LoadState") === "not-found" && !get("DropInPaths"));
   }
   const undo = async () => {
     requireFact(await readText(service.file) === text);
     if (previous === null) {
-      await ctl(["disable", "--now", service.unit]);
+      await mustRun(ctl, ["disable", "--now", service.unit]);
       await rm(service.file);
     } else await writeWhole(service.file, previous, 0o644);
     await mustRun(ctl, ["daemon-reload"]);
@@ -162,6 +163,7 @@ export async function managedSwap(ctl: Systemctl, service: RpeService, text: str
   const loaded = await verifyRuntime(ctl, service, old, data, bun);
   requireFact(Number(loaded("MainPID")) === process.pid);
   const original = lstatSync(p.current);
+  requireFact(original.isDirectory() && lstatSync(p.next).isDirectory() && lstatSync(service.file).isFile());
   const fallback = await readText(p.fellBack);
   requireFact(!existsSync(p.swapped));
   const undo = await replaceUnit(ctl, service, text, () => verifyRuntime(ctl, service, text, data, bun), false);

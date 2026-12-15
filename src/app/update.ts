@@ -253,7 +253,7 @@ export interface CopyUpdate {
   /** Drops the copy fetched. */
   drop(): Promise<void>;
   /** Once the app has closed: the copy fetched takes the installed copy's place, the `keep` that it replaces kept as known-good, and the swap is marked until the new build comes up. */
-  swapIn(from: string, to: string, keep: number): Promise<void>;
+  swapIn(from: string, to: string, keep: number, hash: string): Promise<void>;
   /** What the unit's pre-start step did last when a swapped-in build did not come up, in words; null where it did nothing. */
   fellBack(): Promise<string | null>;
   /** This build has come up: the mark of a swap is let go. */
@@ -296,6 +296,7 @@ export interface BuildsDeps {
 const NOT_TOLD = "The extension's build is not the running one, and the extension has not told RPE that a new app file arrived with the hash stated for it, so RPE has taken none: an update of the extension that does not state its hash is not taken.";
 
 /** The app's file and builds: the start's hash, the file as read last, the extension's build, and a restart onto a new one. */
+export type RecoveryActivity = () => Promise<"busy" | "idle" | "unknown">;
 export class Builds {
   #started: string | null = null;
   /** The file as read last: its hash, and what it said of its build. */
@@ -307,6 +308,41 @@ export class Builds {
   readonly #stop = new AbortController();
   readonly #pending: (() => number)[] = [];
   #epoch = 0;
+  #barrier: { id: string; until: number } | null = null;
+  #recovery?: RecoveryActivity;
+
+  /** The paired owner supplies one cut including hidden work, effects and final delivery. */
+  recoveryActivity(read: RecoveryActivity): void {
+    this.#recovery = read;
+  }
+
+  get maintenance() {
+    return this.#arrivals > 0 || this.#restart === "waiting" || this.#restart === "restarting";
+  }
+
+  release(id: string): void {
+    if (this.#barrier?.id === id) this.#barrier = null;
+  }
+
+  async recoveryWork(hold?: { id: string; until: number }): Promise<"busy" | "idle" | "unknown"> {
+    if (this.maintenance || this.stopping.aborted) return "unknown";
+    if (hold) {
+      if (this.barred && this.#barrier?.id !== hold.id) return "unknown";
+      this.#barrier = hold;
+    }
+    const epoch = this.#epoch;
+    try {
+      const [counts, activity] = await Promise.all([
+        Promise.all(this.#running.map(count => count())),
+        this.#recovery?.(),
+      ]);
+      if (this.maintenance || this.stopping.aborted || (hold && (!this.barred || this.#barrier !== hold))) return "unknown";
+      if (this.#epoch !== epoch || [...counts, ...this.#pending.map(count => count())].some(n => n !== 0)) return "busy";
+      return activity ?? "unknown";
+    } catch {
+      return "unknown";
+    }
+  }
 
   /** What may be running, by area: each gives how many of its turns or jobs run now. */
   readonly #running: (() => number | Promise<number>)[] = [];
@@ -330,7 +366,7 @@ export class Builds {
 
   /** This gate closes synchronously with the last idle check, before the service is told. */
   get barred(): boolean {
-    return this.stopping.aborted || this.#restart === "restarting";
+    return this.stopping.aborted || this.#restart === "restarting" || (this.#barrier !== null && (this.deps.now ?? Date.now)() < this.#barrier.until);
   }
 
   admitted(): void {
@@ -697,7 +733,7 @@ export class Builds {
       file.restart(
         async () => {
           const settings = await file.settings();
-          await copy.swapIn(this.deps.version, ready.build, settings.keepCopies);
+          await copy.swapIn(this.deps.version, ready.build, settings.keepCopies, ready.hash);
         },
         { why: "update", to },
       );

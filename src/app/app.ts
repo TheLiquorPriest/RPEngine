@@ -3,6 +3,9 @@
 // data folder, migrating the database and mounting every area, and `start` makes it listen. An area
 // reaches the app through `App` and nothing else.
 
+import { RuntimeControl } from "./recovery/runtime";
+import { operationRoot } from "./recovery/operation";
+import { ownerOnlyFolder } from "./disk";
 import type { Database } from "bun:sqlite";
 import type { JsonValue, Log, ModelsPort } from "rp-harness/contract";
 import { Answers, answersRoute } from "./answers";
@@ -318,6 +321,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   let starting: Promise<RunningServer> | null = null;
   let closing: Promise<void> | null = null;
   const mounted: Area[] = [];
+  const recovery = options.check ? null : new RuntimeControl(paths.root, config, version, builds, secrets);
   /** Runs one area's `started` hook; a throw is logged, and the next goes on. */
   const hook = async (area: Area, moment: "started" | "stopping"): Promise<void> => {
     try {
@@ -356,6 +360,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
       const run = (async () => {
         // A chat a route names is waited for while it is prepared (a page told how far it is), and taken on, by the one area that fills each hook, before the route answers.
         const server = startServer({
+          recovery: recovery ? request => recovery.answer(request) : undefined,
           stopping: () => builds.stopping.aborted,
           deadline: deadlineReached.signal,
           restarting: () => builds.barred,
@@ -375,6 +380,10 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
         if (builds.stopping.aborted) return server;
         // This version has started: the copies taken before migrations are kept to the setting, the oldest let go.
         await pruneCopies(paths.backups, config.database.copiesKept, log);
+        if (recovery && process.env.INVOCATION_ID) {
+          await ownerOnlyFolder(operationRoot(paths.root));
+          await recovery.start();
+        }
         return server;
       })();
       starting = run;

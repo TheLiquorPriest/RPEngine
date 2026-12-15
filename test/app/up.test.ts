@@ -419,7 +419,7 @@ fi`);
       expect(waited.out).toContain("RPE has 1 turn(s) or job(s) under way: waiting up to 3 s");
       expect(waited.out).not.toContain("all the same");
       expect(performance.now() - began).toBeLessThan(2900);
-      // One that does not end is waited for as long as the setting says, and the service is restarted at its end all the same.
+      // One that does not end is waited for as long as the setting says, and the service is left alone on expiry.
       running = 1;
       await writeFile(bed.paths.globalConfig, "service:\n  drainWaitSeconds: 1\nupdate:\n  lookEverySeconds: 1\n");
       const held = await up(null, line, [], { env: m.env, options: m.options });

@@ -64,7 +64,7 @@ describe("RPE's own copy takes a new build", () => {
     const copy = copyUpdate(data, join(dist, "rpe.js"), async () => null);
     await copy.fetch(hash);
     await expect(managedSwap(ctl, service, text, data, bun, async () => {
-      await copy.swapIn("old1", "new2", 1);
+      await copy.swapIn("old1", "new2", 1, hash);
       drift = true;
     })).rejects.toThrow();
     expect(await current()).toContain("old1");
@@ -76,7 +76,7 @@ describe("RPE's own copy takes a new build", () => {
     })).rejects.toThrow("reload");
     expect(await current()).toContain("old1");
     drift = false;
-    await managedSwap(ctl, service, text, data, bun, () => copy.swapIn("old1", "new2", 1));
+    await managedSwap(ctl, service, text, data, bun, () => copy.swapIn("old1", "new2", 1, hash));
     expect(await current()).toContain("new2");
     expect(await readFile(service.file, "utf8")).toBe(text);
   });
