@@ -67,6 +67,7 @@ export interface AssistantDeps {
 
 /** One call of an Assistant tool. */
 export interface AssistantCall {
+  desk?: import("../turn/desk-effects").DeskWrite;
   /** The thread's scope: a chat's, or the user's own (no `chat`). */
   scope: RunScope;
   /** The chat it works on: its `chat` argument, else the thread's; null where neither names one. */
@@ -162,12 +163,14 @@ function isObject(value: JsonValue): value is JsonObject {
 
 /** One tool as RPH holds it: its spec with its file's words, the kit's `chat` and `level` added where it acts at one, run in the call's thread. */
 function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostTool {
+  const desk = (spec.family ?? made.family) === "gm_desk" && spec.tier === "write";
   const properties: Record<string, JsonObject> = { ...spec.properties, ...(spec.at !== undefined ? { chat: TEXT } : {}), ...(spec.at === "level" ? { level: oneOf(LEVELS) } : {}) };
   const kitWords = Object.fromEntries((["chat", "level"] as const).flatMap((arg) => (Object.hasOwn(properties, arg) ? [[arg, made.kit.line(`arg_${arg}`) ?? ""]] : [])));
   return {
     name: spec.name,
     family: spec.family ?? made.family,
     tier: spec.tier,
+    ...(desk ? { admission: { actions: [spec.name], recovery: "receipt" as const } } : {}),
     ...(spec.reading ?? spec.tier === "read" ? { reading: true as const } : {}),
     ...(spec.asks === true ? { lane: ASSISTANT_LANE } : {}),
     ...(spec.right !== undefined ? { right: spec.right } : {}),
@@ -176,7 +179,7 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
     dataSchema: spec.dataSchema ?? OBJECT,
     ...(spec.replay !== undefined ? { replay: spec.replay } : {}),
     async run(args: JsonValue, ctx): Promise<ToolResult> {
-      const given = isObject(args) ? args : {};
+      const given = isObject(args) ? desk ? structuredClone(args) : args : {};
       const { chat: named, level: asked, ...own } = given;
       const chat = spec.at !== undefined && typeof named === "string" && named.trim() !== "" ? named.trim() : (ctx.scope.chat ?? null);
       const level: LayerLevel | null = spec.at !== "level" ? null : (LEVELS as readonly JsonValue[]).includes(asked ?? null) ? (asked as LayerLevel) : chat !== null ? "chat" : "global";
@@ -184,9 +187,14 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
       if (chat === null && (spec.at === "chat" || level === "character" || level === "chat")) return new Reply(made.kit).line("needs_chat", { tool: spec.name }).fail().result();
       const call: AssistantCall = { scope: ctx.scope, chat, level, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, ...(ctx.right !== undefined ? { right: ctx.right } : {}), company: made.company, lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
       try {
+        if (desk) {
+          if (!chat || (named !== undefined && named !== chat)) return call.reply().line("unavailable").fail().result();
+          call.desk = made.deps.turns().talks.desk.call(ctx, spec.name, chat, given);
+        }
         return (await spec.run(spec.at === undefined ? given : own, call)).result();
       } catch (error) {
         if (ctx.signal.aborted) throw error;
+        if (desk) return call.reply().line("unavailable").fail().result();
         made.deps.app.log.error("An Assistant tool failed in RPE's own code.", { tool: spec.name, error: error instanceof Error ? error.message : String(error) });
         const reply = new Reply(made.kit).line("fault", { tool: spec.name }).fail();
         reply.details = { fault: { tool: spec.name, error: error instanceof Error ? error.message : String(error) } };

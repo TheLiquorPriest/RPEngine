@@ -13,11 +13,12 @@ import type { JobView } from "rp-harness/contract";
 import { route, RouteError, shape } from "../app";
 import { leftLines, playAnswers } from "../play/service";
 import { shownChange } from "../shared/cast-projection";
-import { UNDOES } from "../store/change-units";
-import type { ChangeRow } from "../store";
+import { type ChangeLimits, UNDOES } from "../store/change-units";
+import { requireEvidence } from "./evidence/scope";
 import { RPE_GUIDANCE } from "../tree";
 import { toldRows } from "./events";
 import type { Turns } from "./lane";
+import { deskTool } from "./desk-effects";
 import { report, undoAnswer, undoReply } from "./review";
 import { toldShown } from "./shapes";
 
@@ -69,18 +70,22 @@ export function ownerJobOps(turns: Turns) {
   // An owned job's tool links need both its persisted session and their target.
   const belongs = (user: string, job: JobView, id: number): boolean => {
     if (job.scope.user !== user) return false;
+    const candidate = turns.store.db.query<{ tool: string }, [string, string, number]>(
+      "SELECT tool FROM talk_change WHERE user=? AND talk=? AND change=? AND octet_length(tool)<=32"
+    ).get(user, job.scope.session, id);
+    const desk = candidate && deskTool(candidate.tool);
     return turns.store.db.query(`SELECT 1 FROM change c
       LEFT JOIN turn t ON t.user = c.user AND t.id = c.turn
       JOIN chat h ON h.user = c.user AND h.id = coalesce(c.chat, t.chat) AND h.deleted IS NULL
       JOIN job j ON j.user = c.user AND j.id = ?3 AND j.chat = ?4 AND j.turn IS ?5 AND j.value IS NOT NULL
       WHERE c.user = ?1 AND c.id = ?2 AND c.op <> 'cast.observe' AND
         ((c.job = j.id AND h.id = j.chat AND c.turn = coalesce(j.turn, '')) OR
-          ((c.job IS NULL OR c.job = j.id) AND (j.chat = '' OR j.chat = h.id) AND EXISTS (
+          ((c.job IS NULL OR c.job = j.id) AND (j.chat = '' OR j.chat = h.id OR ?7) AND EXISTS (
             SELECT 1 FROM talk_change l JOIN own_job o ON o.user = l.user AND o.session = l.talk
             WHERE l.user = c.user AND l.change = c.id AND l.talk = ?6 AND o.job = j.id
               AND l.target = h.id AND l.invocation IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM talk WHERE user = l.user AND id = l.talk)
-          )))`).get(user, id, job.id, job.scope.chat ?? "", job.scope.turn ?? null, job.scope.session) !== null;
+          )))`).get(user, id, job.id, job.scope.chat ?? "", job.scope.turn ?? null, job.scope.session, desk ? 1 : 0) !== null;
   };
 
   /**
@@ -88,31 +93,30 @@ export function ownerJobOps(turns: Turns) {
    * write's, kept with the job); and, for a job of his own, what the Assistant's tools changed in it (`talk_change`, by its session, as a
    * thread's are), of whichever chat. None but those for a job of no chat.
    */
-  const recorded = (user: string, job: JobView): ChangeRow[] => {
-    const { scope } = job;
-    const s = turns.store.user(user);
-    const engine = turns.store.db.query<{ id: number }, [string, string]>(
-      "SELECT id FROM change INDEXED BY change_job WHERE user = ? AND job = ?"
-    ).all(user, job.id).flatMap(({ id }) => belongs(user, job, id) ? s.change(id) ?? [] : []);
-    const seen = new Set(engine.map((c) => c.id));
-    const tools = [...turns.talks.changes(user, scope.session).values()].flat().flatMap((id) => {
-      if (seen.has(id) || !belongs(user, job, id)) return [];
-      seen.add(id);
-      const row = s.change(id);
-      return row === null ? [] : [row];
-    });
-    return [...engine, ...tools].filter((c) => c.op !== "cast.observe").map(shownChange).sort((a, b) => a.id - b.id);
+  const candidates = (user: string, job: JobView, limits: ChangeLimits) => {
+    const db = turns.store.db;
+    const native = db.query<{ id: number }, [string, string, number]>(
+      "SELECT id FROM change INDEXED BY change_job WHERE user=? AND job=? LIMIT ?"
+    ).all(user, job.id, limits.members + 1);
+    const linked = db.query<{ id: number }, [string, string, number]>(
+      "SELECT change AS id FROM talk_change WHERE user=? AND talk=? LIMIT ?"
+    ).all(user, job.scope.session, limits.members + 1);
+    const ids = [...new Set([...native, ...linked].map(r => r.id))].sort((a, b) => a - b);
+    if (ids.length > limits.members) return;
+    return ids.filter(id => belongs(user, job, id));
   };
 
   /** Each of `ids` with the changes of his that undid it (`cite.undoes`). */
-  const undoneBy = (user: string, ids: readonly number[]): Map<number, string[]> => {
+  const undoneBy = (user: string, ids: readonly number[], limit: number): Map<number, string[]> => {
     const by = new Map<number, string[]>();
     if (ids.length === 0) return by;
     const rows = turns.store.db
-      .query<{ id: number; undoes: number }, [string, string]>(
-        `SELECT id, ${UNDOES} AS undoes FROM change INDEXED BY change_undo WHERE user = ? AND ${UNDOES} IN (SELECT value FROM json_each(?)) ORDER BY id`,
+      .query<{ id: number; undoes: number }, [string, string, number]>(
+        `SELECT id, ${UNDOES} AS undoes FROM change INDEXED BY change_undo WHERE user = ? AND ${UNDOES} IN (SELECT value FROM json_each(?)) LIMIT ?`,
       )
-      .all(user, JSON.stringify(ids));
+      .all(user, JSON.stringify(ids), limit + 1);
+    requireEvidence(rows.length <= limit, "unavailable");
+    rows.sort((a, b) => a.id - b.id);
     for (const r of rows) by.set(r.undoes, [...(by.get(r.undoes) ?? []), String(r.id)]);
     return by;
   };
@@ -123,16 +127,45 @@ export function ownerJobOps(turns: Turns) {
       const job = await jobOf(user, id);
       const limits = await turns.talks.limits(job.scope);
       const words = await playAnswers(RPE_GUIDANCE);
-      const changes = recorded(user, job);
-      const ids = changes.map((c) => c.id);
-      const undone = undoneBy(user, ids);
-      const available = new Set(ids);
-      const units = turns.talks.unitsFor(user, ids, limits);
-      const tools = turns.talks.madeBy(user, job.scope.session);
+      const candidatesAtRead = candidates(user, job, limits);
+      requireEvidence(candidatesAtRead, "unavailable");
       const { db } = turns.store;
       const s = turns.store.user(user);
+      const { rows, units, deferred } = turns.talks.jobUnits(user, candidatesAtRead, limits);
+      requireEvidence(!deferred.size && candidatesAtRead.every(id => units.get(id)?.issue !== "oversize"), "unavailable");
+      const tools = new Map<number, string>();
+      const changes = candidatesAtRead.flatMap(id => {
+        const link = db.query<{ tool: string }, [string, string, number, number]>(
+          "SELECT tool FROM talk_change WHERE user=? AND talk=? AND change=? AND octet_length(tool)<=?"
+        ).get(user, job.scope.session, id, limits.bytes);
+        if (link) tools.set(id, link.tool);
+        // A mixed legacy tap may still show the job's own bounded rows, but
+        // cannot authorize a preview or reversal. Never infer a desk origin.
+        if (!rows.has(id) && (units.get(id)?.issue !== "uncertain" || !link || deskTool(link.tool))) return [];
+        const row = s.change(id);
+        return row ? [shownChange(row)] : [];
+      });
+      const ids = changes.map(c => c.id);
+      const undone = undoneBy(user, ids, limits.members);
+      const available = new Set(ids);
       const of = { job: job.id };
       const previews = new Map<number, ReturnType<typeof s.undoPreview>>();
+      const stamps = new Map<string, string>();
+      for (const c of changes) {
+        const unit = units.get(c.id);
+        if (!c.chat || !rows.get(c.id)?.tap?.startsWith("desk:") || !unit || unit.undone || unit.issue || unit.members[0] !== c.id) continue;
+        const stamp = stamps.get(c.chat) ?? s.undoStamp(c.chat);
+        stamps.set(c.chat, stamp);
+        const preview = await turns.store.readChanges(user, { kind: "undo", chat: c.chat, members: unit.members, limits });
+        requireEvidence(preview.kind === "undo" && preview.plan.stamp === stamp && s.undoStamp(c.chat) === stamp, "stale");
+        previews.set(c.id, { ops: preview.plan.inputs.map(i => i.op), left: preview.plan.left });
+      }
+      if (previews.size) {
+        requireEvidence([...stamps].every(([chat, stamp]) => s.undoStamp(chat) === stamp), "stale");
+        const current = turns.talks.jobUnits(user, ids, limits);
+        requireEvidence(ids.every(id => belongs(user, job, id) && !current.units.get(id)?.issue &&
+          JSON.stringify(units.get(id)) === JSON.stringify(current.units.get(id))), "stale");
+      }
       return {
         job: job.id,
         changes: changes.map((c) => {
@@ -176,14 +209,15 @@ export function ownerJobOps(turns: Turns) {
       const job = await jobOf(user, id);
       const changeId = Number(change);
       if (!Number.isSafeInteger(changeId) || !belongs(user, job, changeId)) throw new RouteError(404, `Job ${job.id} recorded no change ${change}.`);
-      return await undoAnswer(await turns.talks.undoAll(user, [changeId], (member) => belongs(user, job, member), await turns.talks.limits(job.scope), signal));
+      return await undoAnswer(await turns.talks.undoAll(user, [changeId], (member) => belongs(user, job, member), await turns.talks.limits(job.scope), signal, { kind: "job", job: job.id, scope: job.scope }));
     },
-    /** Undoes all a job recorded that is not taken back yet, the newest first, as the user's own, by the same road, in one write. */
+    /** Undoes all a job recorded that is not taken back yet, the newest first, as the user's own, by the same road, one whole group at a time. */
     async undoAll(user: string, id: string, signal?: AbortSignal) {
       const job = await jobOf(user, id);
-      const changes = recorded(user, job);
-      const ids = changes.map((c) => c.id).reverse();
-      return await undoAnswer(await turns.talks.undoAll(user, ids, (member) => belongs(user, job, member), await turns.talks.limits(job.scope), signal));
+      const limits = await turns.talks.limits(job.scope);
+      const ids = candidates(user, job, limits);
+      if (!ids) return await undoAnswer({ changes: [], left: [{ code: "not_reversible" }] });
+      return await undoAnswer(await turns.talks.undoAll(user, ids.reverse(), (member) => belongs(user, job, member), limits, signal, { kind: "job", job: job.id, scope: job.scope }));
     },
   };
 }

@@ -12,6 +12,7 @@
 // under a run going on; in a branch that has played no turn of its own, on the branch's own line; before a
 // chat's first turn, the same. Nothing about where the chat stands refuses it.
 
+import type { DeskWrite } from "../turn/desk-effects";
 import type { LiveHub, WriteQueue } from "../app";
 import { playedWorld } from "../engine/places-in-play";
 import type { Registry } from "../engine/registry-impl";
@@ -71,6 +72,7 @@ export interface Resolved {
 }
 
 export interface OwnerEditDeps {
+  desk?: DeskWrite;
   store: Store;
   writes: WriteQueue;
   live: Pick<LiveHub, "publish">;
@@ -112,14 +114,14 @@ export function headOf(store: Store, user: string, chat: string): Omit<Head, "se
 export async function recordOwnerEdit(deps: OwnerEditDeps, user: string, chat: string, request: JsonObject, tell: boolean | null, resolve: (head: Head) => Resolved, shown?: string | null): Promise<OwnerEdited> {
   const s = deps.store.user(user);
   const { env } = deps.store;
-  const edit = crypto.randomUUID();
+  const edit = deps.desk ? "desk:" + crypto.randomUUID() : crypto.randomUUID();
   // Prewarm the head state off-thread before acquiring the write transaction so cold or long folds never block writes.run or replay writes.
-  if (s.chat(chat)?.world != null) {
-    await deps.store.afar(() => {
+  const warm = async () => {
+    if (s.chat(chat)?.world != null) await deps.store.afar(() => {
       if (s.chat(chat)?.world != null) s.headState(chat);
     });
-  }
-  const out = await deps.writes.run((): OwnerEdited => {
+  };
+  const write = () => {
     const row = s.chat(chat);
     if (row === null || row.world === null) throw new Refused("not_world_chat", { line: "not_world" });
     const head = s.headState(chat).state;
@@ -132,17 +134,27 @@ export async function recordOwnerEdit(deps: OwnerEditDeps, user: string, chat: s
     const doc = env.worlds(state.revision);
     if (doc === undefined) throw new Refused("unavailable", { line: "no_revision" });
     const { opened, events, store = [], advised = [] } = resolve({ registry: env.registry, world: playedWorld(doc, state), state, seed: hashParts(SEED, chat, edit) });
-    if (events.length === 0 && store.length === 0) return { undo: null, advised };
+    if (events.length === 0 && store.length === 0) return { undo: null, advised, changes: [] };
     const group = events.length > 1 && events.every((e) => e.group === undefined) ? `tap:${edit}` : undefined;
     const cite = { tap: edit, request, ...(tell !== null ? { tell } : {}), ...(advised.length > 0 ? { advised } : {}) } as unknown as JsonValue;
-    s.record(s.writeTarget({ chat }), [
+    const { changes } = s.record(s.writeTarget({ chat }), [
       // What the world gave, opened: the owner set it in his world, so it stands established, from him (as the tools' `AUTHORED`, plan §6.6).
       ...opened.map((e): ChangeInput => ({ lane: "engine", op: e.type, value: e as unknown as JsonValue, by: PLAYER, source: PLAYER, standing: "established", precision: null, cite: { tap: edit }, reality })),
       ...events.map((e, i): ChangeInput => ({ lane: "engine", op: e.type, value: (group === undefined ? e : { ...e, group }) as unknown as JsonValue, by: PLAYER, ...(bookkeeping(events, i) ? { ...DEFAULTS, cite: { tap: edit } } : { source: PLAYER, cite }), reality })),
       ...store.map((c): ChangeInput => ({ lane: "engine", op: c.op, value: c.value, by: PLAYER, source: PLAYER, cite, precision: c.precision ?? null, standing: c.standing ?? null, reality })),
     ]);
-    return { undo: edit, advised };
-  }, "recording an edit of yours");
+    return { undo: edit, advised, changes };
+  };
+  if (deps.desk) {
+    const out = await deps.desk.record(user, chat, warm, write);
+    if (out.undo !== null && !deps.desk.replayed) {
+      try { stateChanged(deps.live, chat); } catch { /* Already durable. */ }
+    }
+    return out;
+  }
+  await warm();
+  const { undo, advised } = await deps.writes.run(write, "recording an edit of yours");
+  const out = { undo, advised };
   if (out.undo !== null) stateChanged(deps.live, chat);
   return out;
 }

@@ -7,6 +7,7 @@
 // `.tools/<tool>.md`, `.tools/gm_desk.md`, `.prompts/gm_desk-answers.md`.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { deskTool } from "../../turn/desk-effects";
 import { RouteError } from "../../app";
 import { TIME_CONTROLS } from "../../engine/events";
 import type { Reply } from "../../iface/kit";
@@ -52,7 +53,7 @@ function refused(call: AssistantCall, error: RouteError): Reply {
  */
 async function acting(call: AssistantCall, work: (desk: GmDesk, chat: string) => Promise<Reply>): Promise<Reply> {
   const desk = call.deps.services.gmdesk?.();
-  if (desk === undefined || call.chat === null) return call.reply().line("unavailable").fail();
+  if (desk === undefined || call.chat === null || (deskTool(call.tool) && !call.desk)) return call.reply().line("unavailable").fail();
   try {
     return await work(desk, call.chat);
   } catch (error) {
@@ -184,7 +185,7 @@ function editing(name: "gm_edit" | "gm_routine_change", example: JsonObject): As
       if (!Array.isArray(ops) || ops.length === 0) return call.reply().line("needs_ops", { tool: name }).fail();
       return await acting(call, async (desk, chat) => {
         const tell = typeof args.tell === "boolean" ? args.tell : undefined;
-        return edited(call, await desk.edit(call.scope.user, chat, ops, tell, name === "gm_routine_change"), { done: "edit_done", not: "edit_not_done" }, { n: ops.length, one: ops.length === 1 });
+        return edited(call, await desk.edit(call.desk!, call.scope.user, chat, ops, tell, name === "gm_routine_change"), { done: "edit_done", not: "edit_not_done" }, { n: ops.length, one: ops.length === 1 });
       });
     },
   };
@@ -201,10 +202,10 @@ const gmEditUndo: AssistantSpec = {
     const edit = textOf(args, "edit");
     if (edit === undefined) return call.reply().line("needs_edit").fail();
     return await acting(call, async (desk, chat) => {
-      const undone = await desk.undo(call.scope.user, chat, edit);
+      const undone = await desk.undo(call.desk!, call.scope.user, chat, edit);
       const reply = call.reply();
       if (!undone.applied) return reply.line("undo_not_done", { words: undone.words, has_words: undone.words !== "" }).fail();
-      return receipt(reply.line("edit_undone", { edit, words: undone.words, has_words: undone.words !== "" }).data({ edit }), { changed: [`edit ${edit}`], changes: [] });
+      return receipt(reply.line("edit_undone", { edit, words: undone.words, has_words: undone.words !== "" }).data({ edit }), { changed: [`edit ${edit}`], changes: call.desk!.ids });
     });
   },
 };
@@ -220,7 +221,7 @@ const gmTime: AssistantSpec = {
     const control = textOf(args, "control");
     if (control === undefined || args.to === undefined) return call.reply().line("needs_control").fail();
     const scope = isRecord(args.scope) ? args.scope : { all: true };
-    return await acting(call, async (desk, chat) => edited(call, await desk.time(call.scope.user, chat, { control, scope, to: args.to as JsonValue }), { done: "time_set", not: "time_not_set" }, { control }));
+    return await acting(call, async (desk, chat) => edited(call, await desk.time(call.desk!, call.scope.user, chat, { control, scope, to: args.to as JsonValue }), { done: "time_set", not: "time_not_set" }, { control }));
   },
 };
 
@@ -314,7 +315,7 @@ const gmMarker: AssistantSpec = {
   async run(args, call) {
     const change = changeOf(args);
     if ("wants" in change) return call.reply().line("marker_needs", { kind: textOf(args, "kind") ?? "", wants: change.wants }).fail();
-    return await acting(call, async (desk, chat) => edited(call, await desk.marker(call.scope.user, chat, change), { done: "marker_set", not: "marker_not_set" }, { kind: change.kind }));
+    return await acting(call, async (desk, chat) => edited(call, await desk.marker(call.desk!, call.scope.user, chat, change), { done: "marker_set", not: "marker_not_set" }, { kind: change.kind }));
   },
 };
 

@@ -13,6 +13,7 @@ import { replyProblems } from "../app/call";
 import { asUnit, posting } from "../../src/packs/economy/core/pay";
 import { ownerJobOps } from "../../src/turn/owner-jobs";
 import { engine, inventedWorld, make, play, shown } from "../store/fixtures";
+import { bindDesk } from "../assistant/talk";
 import { CHAT, openTurnBed, playsWorld, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -333,10 +334,16 @@ describe("the Assistant's threads", () => {
 
   test("an edit of two changes is one Undo: the first row's Undo takes the whole edit back, and the second says it is undone already", async () => {
     const b = await bed();
+    const desk = await bindDesk(b);
+    desk.state.nested = true;
     b.model.add({ pieces: [{ call: "tool_use", args: { name: "gm_time", args: { control: "pause", scope: { all: true }, to: true } } }] }, { pieces: [{ text: "The clock is paused." }], end: "stop" });
     const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Pause the clock." });
     const id = opened.body.talk.id;
-    const read = await answered(b, id, "The clock is paused.");
+    const unbound = await answered(b, id, "The clock is paused.");
+    const entry = unbound.entries.find(e => e.kind === "tool");
+    expect(entry).toMatchObject({ changes: [], changeState: "uncertain" });
+    desk.page.set(JSON.stringify([id, entry!.id]), desk.last().admission.invocation);
+    const read = (await b.page<Read>("GET", `/api/v1/talks/${id}`)).body;
     const call = read.entries.find((e) => e.kind === "tool");
     const changes = call?.kind === "tool" ? call.changes : [];
     // A pause is the time control and the pin that holds the clock in its scene: two changes of one edit.
@@ -772,9 +779,10 @@ test("storage review link metadata cannot fan out beyond the byte allowance", as
 test("storage review the page counts unlinked calls and receipt bytes, then continues a proven unit by display bytes", async () => {
   const { b, scope, call, write } = await reviewBed("assistant:\n  changeBytes: 6500\ntalk:\n  entriesPage: 3\n");
   const ids = await write(Array.from({ length: 50 }, (_, i) => ({ ...field("C", "k" + i), cite: { tap: "pier" } })));
-  const api = b.turns.harness.talks!;
-  const get = api.get;
-  const read = api.read;
+  const original = b.turns.harness.talks!;
+  // The public host caches bound methods. Install the fixture as a port.
+  const api = { ...original };
+  b.turns.harness.talks = api;
   let limit: number | undefined;
   const entry = { kind: "tool" as const, at: 1, agent: { id: "assistant", definition: "assistant" }, arguments: {}, tool: call.tool };
   api.get = async () => ({ session: scope.session, chat: CHAT, agent: "assistant", opened: 1, last: 1, first: "", state: "open" });
@@ -808,8 +816,7 @@ test("storage review the page counts unlinked calls and receipt bytes, then cont
     const continued = await b.page<Read>("GET", "/api/v1/talks/" + scope.session + "?changeEntry=oversized&changeAfter=" + ids[0]);
     expect(continued.body.entries[2]).toMatchObject({ changeState: "oversize", changes: [] });
   } finally {
-    api.get = get;
-    api.read = read;
+    b.turns.harness.talks = original;
   }
 });
 

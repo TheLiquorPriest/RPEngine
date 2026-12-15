@@ -12,6 +12,7 @@
 
 import type { Database } from "bun:sqlite";
 import type { AgentRef, FilesPort, Harness, JsonObject, JsonValue, Log, ReplyError, ReplySink, RunScope, TalkView, ToolResult, Usage } from "rp-harness/contract";
+import { DeskEffects, deskTool, type DeskSource } from "./desk-effects";
 import { changeUnits, type ChangeLimits, type ChangeUnit } from "../store/change-units";
 import { isRecord } from "../shared/json";
 import { harnessSettings } from "../app/setting-list";
@@ -86,15 +87,6 @@ export function talkShown(view: TalkView): TalkShown {
   return { id: view.session, chat: view.chat ?? null, agent: view.agent, opened: view.opened, last: view.last, state: view.state, run: view.run ?? null, first: view.first };
 }
 
-/** The ids of the store's changes a tool's answer names: the Assistant kit's receipt's, or an engine write's own (`details.changes`). */
-function changesOf(result: ToolResult): { ids: number[]; receipted: boolean } {
-  const details = result.details;
-  if (typeof details !== "object" || details === null || Array.isArray(details)) return { ids: [], receipted: false };
-  const receipt = details.receipt;
-  const kit = typeof receipt === "object" && receipt !== null && !Array.isArray(receipt) && Array.isArray(receipt.changes) ? receipt.changes : null;
-  const named = kit ?? details.changes;
-  return { ids: Array.isArray(named) ? named.filter((id): id is number => typeof id === "number" && Number.isInteger(id)) : [], receipted: kit !== null };
-}
 
 /** Invocation is supplied by the durable writer when available. A legacy page can
  * disambiguate two invocations by the exact change linked in its stored receipt. */
@@ -127,6 +119,7 @@ export interface CallPage {
 
 export class Talks {
   readonly #d: TalksDeps;
+  readonly desk: DeskEffects;
   /** Per thread, only until the last message is stored, not until its answer comes. */
   readonly #sending = new Map<string, Promise<unknown>>();
 
@@ -139,7 +132,17 @@ export class Talks {
 
   constructor(deps: TalksDeps) {
     this.#d = deps;
-    deps.store.ownerUnit = (user, id, limits = defaultLimits) => this.#units({ user }, [id], limits).units.get(id);
+    this.desk = new DeskEffects(deps.store, {
+      current: scope => this.#authority(scope),
+      keep: (db, origin, chat, ids, signal) => this.#keep(db, origin.scope, origin.tool, origin.call, origin.admission.invocation, ids, undefined, signal, chat),
+      unit: (user, id, limits) => this.#units({ user }, [id], limits).units.get(id),
+      limits: scope => this.limits(scope),
+    });
+    deps.store.ownerUnit = (user, id, limits = defaultLimits) => {
+      const { rows, units } = this.#units({ user }, [id], limits);
+      // The synchronous legacy writer cannot settle a journaled group.
+      return rows.get(id)?.tap?.startsWith("desk:") ? undefined : units.get(id);
+    };
   }
 
   /** The thread of that id of the user's, as RPH keeps it; null where he has none. */
@@ -298,6 +301,11 @@ export class Talks {
    * move to a new call on a duplicate id. Keep the target of an explicitly named
    * chat even for a thread of no chat. The receipt callback must be synchronous. */
   keepChanges(db: Database, scope: RunScope, tool: string, call: string, invocation: string, ids: readonly number[], receipt?: (db: Database) => undefined, signal?: AbortSignal): void {
+    if (deskTool(tool)) throw new Error("talk_change.scope");
+    this.#keep(db, scope, tool, call, invocation, ids, receipt, signal, scope.chat);
+  }
+
+  #keep(db: Database, scope: RunScope, tool: string, call: string, invocation: string, ids: readonly number[], receipt: ((db: Database) => undefined) | undefined, signal: AbortSignal | undefined, destination: string | undefined): void {
     signal?.throwIfAborted();
     if (!db.inTransaction || db !== this.#d.db || !invocation || !tool || !call) throw new Error("talk_change");
     const authority = this.#authority(scope);
@@ -309,7 +317,7 @@ export class Talks {
         LEFT JOIN turn t ON t.user = c.user AND t.id = c.turn
         JOIN chat h ON h.user = c.user AND h.id = coalesce(c.chat, t.chat) AND h.deleted IS NULL
         WHERE c.user = ? AND c.id = ? AND (c.chat IS NULL) = (c.turn <> '') AND (c.job IS NULL OR c.job = ?)`).get(scope.user, id, authority.job);
-      if (!target?.chat || (scope.chat !== undefined && target.chat !== scope.chat)) throw new Error("talk_change.target");
+      if (!target?.chat || (destination !== undefined && target.chat !== destination)) throw new Error("talk_change.target");
       if (db.query(`SELECT 1 FROM talk_change WHERE user = ? AND talk = ? AND change = ?
         AND tool = ? AND call = ? AND invocation = ? AND target = ?`).get(scope.user, scope.session, id, tool, call, invocation, target.chat)) continue;
       if (db.query("SELECT 1 FROM talk_change WHERE user = ? AND change = ? LIMIT 1").get(scope.user, id)) throw new Error("talk_change.origin");
@@ -332,28 +340,21 @@ export class Talks {
     ).get(scope.user, scope.session, change, bytes);
   }
 
-  /**
-   * What a tool call in a thread, or in a job of his, changed: the ids its answer names are kept with the run's session, and an answer
-   * that names them in its details alone (an engine write) carries them as its receipt too, which the agent reads, as the Assistant's own
-   * tools' answers do. A thread's Undo and a job's page read them back.
-   */
+  /** Links are writer evidence. An answer alone can never create one. */
   async made(scope: RunScope, tool: string, call: string, run: (keep: (db: Database, ids: readonly number[]) => void) => Promise<ToolResult>, invocation: string = crypto.randomUUID(), signal?: AbortSignal): Promise<ToolResult> {
     signal?.throwIfAborted();
-    // Area writes keep the link before COMMIT. A failed transaction rolls back both; losing
-    // the tool answer after COMMIT cannot lose the link. Desk tools name ids in their receipt.
-    let linked = false;
+    let linked: number[] = [];
     const keep = (db: Database, ids: readonly number[]): void => {
       this.keepChanges(db, scope, tool, call, invocation, ids, undefined, signal);
-      linked = true;
+      linked = [...ids];
     };
     const result = await run(keep);
-    const { ids, receipted } = changesOf(result);
-    if (ids.length === 0) return result;
-    if (!linked) await this.#d.writes.run((db) => keep(db, ids), "keeping what a tool of the Assistant changed");
-    if (receipted) return result;
+    if (!linked.length) return result;
+    const ids = linked;
     // An engine write's answer (whole, or its own receipt of where the whole is kept) gains the receipt the Assistant's tools give.
     const details = typeof result.details === "object" && result.details !== null && !Array.isArray(result.details) ? result.details : {};
     const kept = typeof details.receipt === "object" && details.receipt !== null && !Array.isArray(details.receipt) ? details.receipt : {};
+    if (Array.isArray(kept.changes)) return result;
     const receipt: JsonObject = { changed: [], changes: ids };
     const parts = Array.isArray(details.parts) ? [...details.parts, "data"] : undefined;
     return { ...result, content: [...result.content, { type: "text", text: JSON.stringify({ receipt }) }], details: { ...details, receipt: { ...kept, ...receipt }, ...(parts !== undefined ? { parts } : {}) } };
@@ -403,6 +404,10 @@ export class Talks {
     return units;
   }
 
+  jobUnits(user: string, ids: number[], limits: ChangeLimits) {
+    return this.#units({ user }, ids, limits);
+  }
+
   together(user: string, ids: readonly number[]): Map<number, number[]> {
     const units = this.unitsFor(user, ids);
     return new Map([...units].map(([id, unit]) => [id, unit.members]));
@@ -428,6 +433,7 @@ export class Talks {
       const params: [string, string, number] = [scope.user, JSON.stringify(members), members.length + 1];
       const sizes = db.query<{ bytes: number }, typeof params>(`SELECT ${linkBytes} AS bytes ${seek}`).all(...params);
       if (!sizes.length && scope.session === undefined) {
+        if (row.tap?.startsWith("desk:")) return null;
         // Native edits have an explicit tap. A turn group is atomic in the fold.
         // A recurring unlinked owner hash alone cannot prove an operation.
         if (row.chat !== null && row.tap === null && members.length > 1) return null;
@@ -440,11 +446,13 @@ export class Talks {
       const links = db.query<ChangeLink & { talk: string }, typeof params>(
         `SELECT talk, change, tool, call, invocation, target, at ${seek}`).all(...params);
       const target = links[0]?.target;
-      if (!target || (scope.chat !== undefined && target !== scope.chat) ||
+      const journal = row.tap?.startsWith("desk:");
+      if (!target || (!journal && scope.chat !== undefined && target !== scope.chat) ||
           (row.chat !== null ? row.chat !== target : !db.query("SELECT 1 FROM turn WHERE user = ? AND id = ? AND chat = ?").get(scope.user, row.turn, target)) ||
           !db.query("SELECT 1 FROM chat WHERE user = ? AND id = ? AND deleted IS NULL").get(scope.user, target) ||
           new Set(links.map((r) => r.change)).size !== members.length ||
           links.some((r) => !r.invocation || !r.tool || !r.call || r.target !== target)) return null;
+      if (journal ? !this.desk.proves(scope.user, target, row.tap!, stored, links) : links.some(l => deskTool(l.tool))) return null;
       const byId = new Map(stored.map((c) => [c.id, c]));
       const calls = Map.groupBy(links, (link) => JSON.stringify([link.talk, link.invocation]));
       for (const call of calls.values()) {
@@ -493,9 +501,17 @@ export class Talks {
         continue;
       }
       room -= bytes;
-      const anchor = entry.anchor === undefined ? null : this.#link(scope, entry.anchor, room);
-      room -= anchor?.bytes ?? 0;
       let invocation = entry.invocation;
+      if (deskTool(entry.tool) && !invocation) {
+        invocation = this.desk.displayed(scope, entry.id);
+        if (!invocation || invocation.length > room || Buffer.byteLength(invocation) > room) {
+          page.changeState = invocation ? "oversize" : "uncertain";
+          continue;
+        }
+        room -= Buffer.byteLength(invocation);
+      }
+      const anchor = invocation || entry.anchor === undefined ? null : this.#link(scope, entry.anchor, room);
+      room -= anchor?.bytes ?? 0;
       if (!invocation && anchor?.call === entry.call && anchor.tool === entry.tool && anchor.invocation) invocation = anchor.invocation;
       if (!invocation && entry.anchor !== undefined) {
         page.changeState = "uncertain";
@@ -588,13 +604,22 @@ export class Talks {
       const unit = units.get(change);
       const row = rows.get(change);
       if (!row || !unit || unit.issue || (row.chat !== null && row.chat !== link.target)) return null;
-      return { link, unit, origins, stamp: store.user(scope.user).undoStamp(link.target) };
+      return { link, unit, origins, tap: row.tap, stamp: store.user(scope.user).undoStamp(link.target) };
     };
     const stale = { changes: [], left: [{ code: "changed_since" }] };
     const initial = check();
     if (!initial) return { changes: [], left: [{ code: "not_reversible" }] };
     if (initial.unit.undone) return { changes: [], left: [] };
     signal?.throwIfAborted();
+    if (initial.tap?.startsWith("desk:")) {
+      try {
+        return await this.desk.reverse(scope.user, initial.link.target!, initial.tap, { kind: "thread", scope }, limits, signal,
+          id => this.#authority(scope)?.job === null && this.madeIn(scope.user, scope.session, id));
+      } catch {
+        signal?.throwIfAborted();
+        return stale;
+      }
+    }
     const result = await store.readChanges(scope.user, { kind: "undo", chat: initial.link.target!, members: initial.unit.members, limits }).catch(() => null);
     signal?.throwIfAborted();
     if (!result) return { changes: [], left: [{ code: "not_reversible" }] };
@@ -620,21 +645,46 @@ export class Talks {
   }
 
   /**
-   * Undoes changes in the order given, in one write, each as `undo` does: a change of an edit with the whole edit, and one taken back
+   * Journaled groups have their own atomic reversal. Native changes share the original write. A change taken back
    * already, by an earlier one of these or before, records nothing. A job's Undo and Undo all take this road.
    */
-  async undoAll(user: string, changes: readonly number[], authorize?: (id: number) => boolean, limits: ChangeLimits = defaultLimits, signal?: AbortSignal): Promise<{ changes: readonly { id: number }[]; left: readonly Report[] }> {
+  async undoAll(user: string, changes: readonly number[], authorize?: (id: number) => boolean, limits: ChangeLimits = defaultLimits, signal?: AbortSignal, source?: DeskSource): Promise<{ changes: readonly { id: number }[]; left: readonly Report[] }> {
     const s = this.#d.store.user(user);
     signal?.throwIfAborted();
+    if (changes.length > limits.members) return { changes: [], left: [{ code: "not_reversible" }] };
+    const visited = new Set<number>();
+    const recorded: { id: number }[] = [];
+    const left: Report[] = [];
+    const { rows, units, deferred } = this.#units({ user }, [...changes], limits);
+    if (deferred.size) return { changes: [], left: [{ code: "not_reversible" }] };
+    for (const id of changes) {
+      if (visited.has(id)) continue;
+      const row = rows.get(id);
+      if (!row?.tap?.startsWith("desk:")) continue;
+      const unit = units.get(id);
+      visited.add(id);
+      if (!row.chat || !unit || unit.issue || (authorize && !unit.members.every(authorize))) {
+        left.push({ code: "not_reversible" });
+        continue;
+      }
+      for (const member of unit.members) visited.add(member);
+      if (unit.undone) continue;
+      try {
+        const result = await this.desk.reverse(user, row.chat, row.tap, source ?? { kind: "change", change: id }, limits, signal, authorize);
+        recorded.push(...result.changes);
+      } catch {
+        signal?.throwIfAborted();
+        left.push({ code: "changed_since" });
+      }
+    }
+    if (changes.every(id => visited.has(id))) return { changes: recorded, left };
     return await this.#d.writes.run(() => {
       signal?.throwIfAborted();
-      const visited = new Set<number>();
-      const recorded: { id: number }[] = [];
-      const left: Report[] = [];
       for (const change of changes) {
         if (visited.has(change)) continue;
-        const unit = this.#units({ user }, [change], limits).units.get(change);
-        if (!unit || unit.issue || (authorize && !unit.members.every(authorize))) {
+        const { rows, units } = this.#units({ user }, [change], limits);
+        const unit = units.get(change);
+        if (rows.get(change)?.tap?.startsWith("desk:") || !unit || unit.issue || (authorize && !unit.members.every(authorize))) {
           left.push({ code: "not_reversible" });
           continue;
         }

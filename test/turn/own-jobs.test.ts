@@ -8,6 +8,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { JobView, JsonObject } from "rp-harness/contract";
 import type { RecordedRequest } from "rp-harness/testing/rig";
 import type { ApiRoutes } from "../../src/shared/api";
+import { bindDesk } from "../assistant/talk";
 import { inventedWorld } from "../store/fixtures";
 import { CHAT, openTurnBed, playsWorld, type TurnBed, USER } from "./bed";
 
@@ -49,6 +50,7 @@ test("a job of his own reaches the Assistant's families: its write is on its cha
   });
   beds.push(b);
   await playsWorld(b, inventedWorld());
+  (await bindDesk(b)).state.nested = true;
 
   const started = await b.page<{ job: JobView }>("POST", `/api/v1/chats/${CHAT}/jobs`, { definition: "assistant", brief: "Pause the clock of this chat." });
   expect(started.status).toBe(200);
@@ -86,6 +88,7 @@ test("a job's edit of two changes is one Undo: one press takes both back, the re
   const b = await openTurnBed({ answers: [using("gm_time", { control: "pause", to: true }), { pieces: [{ text: "Paused the clock." }], end: "stop" }], off: ["rules/unsourced"] });
   beds.push(b);
   await playsWorld(b, inventedWorld());
+  (await bindDesk(b)).state.nested = true;
   const started = await b.page<{ job: JobView }>("POST", `/api/v1/chats/${CHAT}/jobs`, { definition: "assistant", brief: "Pause the clock of this chat." });
   const id = started.body.job.id;
   await ended(b, id);
