@@ -8,7 +8,7 @@ import type { AuthoritySource, SeatOwner } from "../authority";
 import { authenticated } from "../authority/owner";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
-import { activeIndex } from "./active";
+import { boardLifecycle } from "./active";
 import type { BoardBinding, BoardProjection, BoardSelection } from "./binding";
 
 function selection(db: Database, user: string, q: BoardSelection) {
@@ -57,7 +57,7 @@ function kind(db: Database, scope: TrustedRunScope, run: string, bytes: number):
   if (piece && piece.turn === turn && piece.chat === chat && piece.session === session) return piece.operation === "stretch" ? "stretch" : "turn";
 }
 
-export function boardBinding(app: App, turns: Pick<Turns, "authority" | "harness">,
+export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace">,
   source?: AuthoritySource): BoardBinding | undefined {
   const lane = turns.authority;
   if (!lane || !source) return;
@@ -71,7 +71,8 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "harness
     boardReadBytes: Math.min(live.boardReadBytes, ceiling.bytes),
     traceShownChars: Math.min(live.traceShownChars, ceiling.preview),
   };
-  const active = activeIndex(turns.harness.live, user, ceiling.scan, app.builds.stopping);
+  const index = turns.trace[boardLifecycle];
+  requireEvidence(index, "unavailable");
   const db = app.db;
   return {
     limits, authority: lane,
@@ -97,12 +98,12 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "harness
       const root = { user, chat: account.scope.chat, session: account.root };
       const held = writer(root);
       const selected = selection(db, user, q);
-      const activeRev = q.run ? null : active.revision;
+      const active = q.generation ? undefined : index.snapshot(account.scope);
       const latest = () => q.run ? null : db.query<{ id: string; started: number }, [string]>(`
         SELECT id,started FROM job INDEXED BY job_by_start WHERE user=? AND started IS NOT NULL
         ORDER BY started DESC,id DESC LIMIT 1`).get(user);
       const job = latest();
-      const cut = digest([owner, account, held, selected, activeRev, job]);
+      const cut = digest([owner, account, held, selected, active?.revision ?? null, job]);
       const seats = new Map<string, { seat: SeatOwner; stamp: string }>();
       const stamp = (scope: SeatOwner) => {
         const seat = { user, chat: scope.chat, session: scope.session };
@@ -114,7 +115,7 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "harness
       };
       const check = () => {
         if (!admitted() || !same(account, source.catalog(user, root.chat)) || held !== writer(root)
-          || !same(selected, selection(db, user, q)) || !same(job, latest()) || !q.run && active.revision !== activeRev) return false;
+          || !same(selected, selection(db, user, q)) || !same(job, latest()) || active && !active.current()) return false;
         for (const { seat, stamp } of seats.values()) if (writer(seat) !== stamp) return false;
         return true;
       };
@@ -122,8 +123,7 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "harness
         path, asOf: cut, turn: selected.turn, waitingRev: null, current: check,
         callerGeneration: async () => owner.generation,
         writerRev: scope => stamp({ user, chat: scope.chat, session: scope.session }),
-        activeUnavailable: activeRev === null,
-        active: async after => active.next(q.chat, after),
+        active: async after => active?.next(after) ?? null,
         async project(scope, run, generation, head) {
           requireEvidence(scope.host === owner.host && scope.principal === owner.principal && scope.generation === owner.generation
             && scope.user === user && scope.chat === root.chat && scope.path.branch === path.branch
@@ -134,9 +134,9 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "harness
           const what = kind(db, scope, run, limits.boardReadBytes);
           if (!what) return null;
           if (!generation) return { what };
-          const hint = active.get(scope, run);
-          if (hint && head?.state === "active" && generation === owner.generation) {
-            return { what, live: { ...hint, what, generation, rev: head.rev } };
+          if (head?.state === "active" && generation === owner.generation) {
+            const hint = active?.get(scope, run);
+            if (hint?.what === what) return { what, live: { ...hint, rev: head.rev } };
           }
           return { what };
         },

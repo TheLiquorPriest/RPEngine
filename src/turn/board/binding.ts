@@ -2,7 +2,7 @@
 // supplied at composition. No field from a request is a TrustedRunScope.
 import type { Ref, RunHead, RunScope, RunView, ScopeRef, TrustedRunScope, Usage } from "rp-harness/contract";
 import type { CallAuth } from "../../app";
-import type { BoardStream } from "../../shared/board";
+import type { BoardMissing, BoardStream } from "../../shared/board";
 
 export interface BoardLimits {
   boardReadRows: number;
@@ -63,10 +63,11 @@ export interface BoardSnapshot {
   callerGeneration(scope: RunScope, run: string): Promise<string>;
   /** Additional writer custody where the host has independently held seats. */
   writerRev?(scope: RunScope): string;
-  /** A lost subscription cannot certify the absence of active work. */
-  activeUnavailable?: boolean;
   /** One indexed active target in key order. No-chat inventory includes jobs only. */
-  active(after?: string): Promise<{ view: Pick<RunView, "run" | "scope" | "what" | "generation">; key: string } | null>;
+  active(after?: string): Promise<
+    | { view: Pick<RunView, "run" | "scope" | "what" | "generation">; key: string }
+    | { reason: BoardMissing; key?: string }
+    | null>;
   /** Exact live or historic projection at this cut, inside the authority callback. */
   project(scope: TrustedRunScope, run: string, generation?: string, head?: RunHead): Promise<BoardProjection | null>;
   current(): boolean;

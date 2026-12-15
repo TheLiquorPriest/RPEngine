@@ -10,6 +10,7 @@ export interface Candidate {
   scope: RunScope;
   run: string;
   generation?: string;
+  activeGeneration?: string;
   turn?: string;
   kind?: BoardRun["kind"];
 }
@@ -67,17 +68,19 @@ export async function discover(db: Database, user: string, q: BoardSelection, pi
       return { target: exact(user, q) };
     case "active": {
       const following: Position = { source: chat !== null && pin.turn ? "turn" : "job" };
-      if (pin.activeUnavailable) return { next: following, reason: "unavailable" };
       const entry = await pin.active(pos.after);
       if (!entry) return { next: following };
+      if ("reason" in entry) return {
+        reason: entry.reason, next: entry.key ? { source: "active", after: entry.key } : following,
+      };
       const { view, key } = entry;
       if (!key || key === pos.after || view.scope.user !== user || (view.scope.chat ?? null) !== chat ||
           (chat === null && view.what !== "job")) throw new EvidenceError("forbidden");
       const next: Position = { source: "active", after: key };
-      if (!view.run || !view.scope.session) return { next, reason: "unknown" };
+      if (!view.run || !view.scope.session || !view.generation) return { next, reason: "unknown" };
       const { session, turn } = view.scope;
       const scope = chat === null ? { user, session } : { user, chat, session, turn };
-      return { next, target: { run: view.run, scope, generation: view.generation } };
+      return { next, target: { run: view.run, scope, activeGeneration: view.generation } };
     }
     case "turn": {
       if (!pin.turn || chat === null) throw new EvidenceError("stale");

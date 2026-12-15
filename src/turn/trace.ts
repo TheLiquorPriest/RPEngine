@@ -4,8 +4,9 @@
 
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentRef, AuthorityLease, JsonValue, Log, RunScope, StockTraceRecord, StreamPiece, TraceDelta, TracePort, TraceRecord, WatchesApi, WatchSubscription } from "rp-harness/contract";
+import type { AgentRef, JsonValue, Log, RunScope, StockTraceRecord, StreamPiece, TraceDelta, TracePort, TraceRecord, WatchesApi, WatchSubscription } from "rp-harness/contract";
 import type { TraceIntake } from "../app/live";
+import { activeIndex, boardLifecycle, type TraceOwner } from "./board/active";
 import { digest } from "./evidence/scope";
 import { LIVE_JOBS, type LiveHub } from "../app";
 import { isRecord } from "../shared/json";
@@ -120,17 +121,13 @@ export interface TraceDeps {
   log: Log;
 }
 
-interface TraceOwner {
-  readonly facts: Pick<AuthorityLease, "store" | "scope">;
-  current(): boolean;
-}
-
 /** Only the durable turn port opts into paired ingestion. */
 export interface TraceReceiver extends TracePort {
   bindTrace?(options: { queueEvents: number; follows: number }): (owner: TraceOwner, item: StockTraceRecord | StreamPiece) => ReturnType<TraceIntake>;
 }
 
 export interface TurnTrace extends TraceReceiver {
+  readonly [boardLifecycle]?: Pick<ReturnType<typeof activeIndex>, "snapshot">;
   /** Attaches the harness's `WatchesApi` so live trace/delta events flow through `watchTrace` and reads query durable seat storage. */
   attachWatches(watches: WatchesApi, owner?: string | null, findRuns?: (scope: RunScope) => Promise<string[]>): void;
   /** Stops all active `watchTrace` subscriptions. */
@@ -287,6 +284,7 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
   let resolveRuns: ((scope: RunScope) => Promise<string[]>) | null = null;
   let closed = false;
   let paired = false;
+  let board: ReturnType<typeof activeIndex> | undefined;
   const cursors = new Map<string, TraceCursor>();
   const userWatches = new Map<string, { sub: WatchSubscription | null; seenSeq: Map<string, number>; active: boolean }>();
   const attaching = new Set<Promise<unknown>>();
@@ -510,18 +508,24 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
   }
 
   return {
+    get [boardLifecycle]() { return board && { snapshot: board.snapshot }; },
     bindTrace({ queueEvents, follows }) {
       if (closed || paired || activeWatches || deps.durable === false) throw new Error("live.trace");
       paired = true;
+      board = activeIndex(queueEvents + follows);
       return (owner, item) => {
         if (closed) return "duplicate";
+        const report = (result: ReturnType<TraceIntake>) => {
+          board?.observe(owner, item, result);
+          return result;
+        };
         const { scope, path, generation, run } = item;
         const { store, scope: trusted } = owner.facts;
         const partition = digest([store, trusted.host, trusted.principal, keyOf(scope), path, generation]);
         const id = JSON.stringify([partition, run]);
         let cursor = cursors.get(id);
         if (!cursor) {
-          if (!("event" in item)) return "reset";
+          if (!("event" in item)) return report("reset");
           // Protect active producers from unrelated traffic. Keep only a
           // bounded history of high watermarks, never a lease or transcript.
           if (cursors.size >= queueEvents + follows) {
@@ -531,7 +535,7 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
                 break;
               }
             }
-            if (cursors.size >= queueEvents + follows) return "reset";
+            if (cursors.size >= queueEvents + follows) return report("reset");
           }
           cursor = { high: 0, owner: new WeakRef(owner), phase: "new", calls: new Map(), pieces: new Set() };
         } else if (cursor.owner.deref() !== owner) cursor.owner = new WeakRef(owner);
@@ -540,11 +544,11 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
         if (!("event" in item)) {
           const result = advance(cursor, item, queueEvents);
           if (result === "accept") deps.runs.delta(item, id);
-          return result;
+          return report(result);
         }
         const ended = cursor.phase === "ended";
         const result = observe(cursor, item, queueEvents);
-        if (result === "duplicate" || result === "reset") return result;
+        if (result === "duplicate" || result === "reset") return report(result);
         // Retain late durable events for readers without restarting activity.
         if (ended && cursor.phase === "ended") return result;
         const { event } = item;
@@ -554,7 +558,7 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
           const { agent, at, parent, seq } = item;
           account({ agent, at, parent, run, scope, seq, event }, id, partition);
         }
-        return result;
+        return report(result);
       };
     },
     attachWatches(watches, owner, findRuns) {
@@ -567,6 +571,8 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
     },
     async close() {
       closed = true;
+      board?.close();
+      board = undefined;
       for (const id of cursors.keys()) forget(id);
       resuming.clear();
       for (const entry of userWatches.values()) {

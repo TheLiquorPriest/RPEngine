@@ -9,7 +9,6 @@ import { createHarness } from "rp-harness";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
 import { createFolderHost, type FolderController, type FolderEnrollment } from "rp-harness/hosts/folder";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
-import { activeIndex } from "../../src/turn/board/active";
 import { boardRoutes } from "../../src/turn/board-routes";
 import type { BoardBinding } from "../../src/turn/board/binding";
 import { digest, requireEvidence } from "../../src/turn/evidence/scope";
@@ -52,8 +51,6 @@ test("signed stock pages recover the exact committed field and late stream on a 
     const h = createHarness(host, { fetch: offline, models: {
       agentModel: async () => model.agentModel("off"), models: () => rigModels([model]), ended() {},
     } });
-    const stop = new AbortController();
-    const index = activeIndex(h.live, USER, 8, stop.signal);
     const grant = async (access: FolderEnrollment["access"]) =>
       controller.enroll({ ...input, generation, access, grant: digest(access) });
     const catalog = await grant({ kind: "summary", target: { space, kind: "run-heads", id: RUN, rev: generation,
@@ -94,15 +91,9 @@ test("signed stock pages recover the exact committed field and late stream on a 
           access: { kind: "evidence", action: "record", target: { space, kind: "talk", id: SESSION, rev: RUN,
             digest: digest([SESSION, RUN, definition, message, null]) } } as const };
         const writer = await controller.enroll(sender);
-        let seen: string | undefined;
-        const unsubscribe = h.live.subscribe({ user: USER }, item => {
-          if (item.type === "event" && item.record.event.kind === "call_started") seen = index.next(CHAT)?.view.run;
-        });
         await writer.run(() => h.talk!(path, definition, message, {
           progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
-        })).finally(unsubscribe);
-        expect(seen).toBe(RUN);
-        expect(index.next(CHAT)).toBeNull();
+        }));
       },
       async check() {
         const where = { chat: CHAT, session: SESSION };
@@ -144,7 +135,7 @@ test("signed stock pages recover the exact committed field and late stream on a 
         expect(missing.gaps[0]?.reason).toBe("absent");
         return { seq, detail: end.detail };
       },
-      async close() { stop.abort(); try { await h.close(); } finally { await host.close(); } },
+      async close() { try { await h.close(); } finally { await host.close(); } },
     };
   }
   try {

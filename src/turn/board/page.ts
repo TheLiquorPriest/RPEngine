@@ -44,11 +44,10 @@ async function generation(
   const { pin, signal, sources, binding } = reader;
   const { run, scope } = candidate;
   return reader.read(candidate, { depth: "summary", operation: "trace-page" }, async trusted => {
-    if (cursor.position.source === "active" && head?.state === "ended") return;
     const projection = await pin.project(trusted, run, candidate.generation, head);
     reader.check();
     if (!projection || cursor.position.source === "active" && !projection.live) {
-      page.gaps.push({ run, scope, generation: candidate.generation, reason: "unknown" });
+      page.gaps.push(candidate.activeGeneration ? { reason: "unavailable" } : { run, scope, generation: candidate.generation, reason: "unknown" });
       return;
     }
     const generation = candidate.generation ?? projection.legacy?.generation;
@@ -92,11 +91,32 @@ async function visit(reader: BoardReader, q: BoardSelection, filter: Filter, cur
   reader.check();
   const following = found.next && { position: found.next };
   const candidate = found.target;
-  const identity = candidate && digest([candidate, pin.writerRev?.(candidate.scope) ?? null]);
-  if (cursor.candidate) requireEvidence(identity === cursor.candidate, "stale");
   if (found.reason) page.gaps.push({ reason: found.reason });
-  if (!candidate) return { page, next: following };
-  const { scope, run } = candidate;
+  if (!candidate) {
+    requireEvidence(!cursor.candidate, "stale");
+    return { page, next: following };
+  }
+  try {
+    return await selected(reader, candidate, filter, cursor, scan, page, following);
+  } catch (error) {
+    // A candidate alone grants no right to reveal even a run or session id.
+    // Do not swallow cancellation, a stale cut or revoked page access.
+    reader.check();
+    if (!candidate.activeGeneration || !(error instanceof EvidenceError)
+      || error.code !== "forbidden" && error.code !== "unavailable") throw error;
+    const denied = empty(reader);
+    denied.gaps.push({ reason: error.code });
+    return { page: denied, next: following, fetched: true };
+  }
+}
+
+async function selected(reader: BoardReader, candidate: Candidate, filter: Filter, cursor: Cursor, scan: number,
+  page: BoardRead, following?: Cursor) {
+  const { pin } = reader;
+  const { position } = cursor;
+  const { scope, run, activeGeneration } = candidate;
+  const identity = digest([candidate, pin.writerRev?.(scope) ?? null]);
+  if (cursor.candidate) requireEvidence(identity === cursor.candidate, "stale");
   const pinned = { position, candidate: identity };
   let head = cursor.head;
   let heads = cursor.heads;
@@ -107,18 +127,31 @@ async function visit(reader: BoardReader, q: BoardSelection, filter: Filter, cur
       requireEvidence(generation === trusted.generation, "stale");
       const info = await pin.project(trusted, run);
       reader.check();
-      if (info?.legacy) return { legacy: info.legacy };
+      if (!activeGeneration && info?.legacy) return { legacy: info.legacy };
       return { list: await reader.heads(trusted, run, heads) };
     });
     if (part.legacy) {
       candidate.generation = part.legacy.generation;
     } else if (part.list) {
       const list = part.list;
-      if (list.unavailable) page.gaps.push({ run, scope, reason: list.unavailable });
-      for (const gap of list.gaps) page.gaps.push({ run, scope, reason: gap.reason });
+      const label = activeGeneration ? {} : { run, scope };
+      if (list.unavailable) {
+        page.gaps.push({ ...label, reason: list.unavailable });
+        return { page, next: following, fetched: true };
+      }
+      for (const gap of list.gaps) page.gaps.push({ ...label, reason: gap.reason });
       head = list.items[0];
       if (list.more) requireEvidence(list.next && list.next !== heads, "stale");
       heads = list.next;
+      if (activeGeneration && head?.generation !== activeGeneration) {
+        if (!heads && !page.gaps.length) page.gaps.push({ reason: "unknown" });
+        return { page, next: heads ? { ...pinned, heads } : following, fetched: true };
+      }
+      if (activeGeneration && head?.state !== "active") {
+        page.gaps.push({ reason: "unavailable" });
+        return { page, next: following, fetched: true };
+      }
+      if (activeGeneration) heads = undefined;
       // Discovery consumed one slot. A one-row request can resume directly
       // at the verified head, without repeating the discovery read.
       if (head && --scan === 0) return { page, next: { ...pinned, heads, head }, fetched: true };
@@ -129,6 +162,10 @@ async function visit(reader: BoardReader, q: BoardSelection, filter: Filter, cur
   if (head) candidate.generation = head.generation;
   if (!candidate.generation) return { page, next, fetched: true };
   const continuation = await generation(reader, candidate, cursor, filter, page, scan, head);
+  if (activeGeneration) {
+    const refused = page.gaps.find(g => g.reason === "forbidden" || g.reason === "stale" || g.reason === "unavailable");
+    if (refused) return { page: { ...empty(reader), gaps: [{ reason: refused.reason }] }, next: following, fetched: true };
+  }
   return { page, fetched: true, next: continuation ? { ...pinned, heads, ...continuation } : next };
 }
 

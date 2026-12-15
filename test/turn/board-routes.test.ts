@@ -174,23 +174,26 @@ test("mounted boards seek tied runs and jobs, keeping active and historic genera
     queries.mockRestore();
     const plans = [...sql].flatMap(stmt => m.db.query<{ detail: string }, null[]>("EXPLAIN QUERY PLAN " + stmt)
       .all(...Array.from(stmt.matchAll(/\?/g), () => null)).map(row => row.detail));
-    expect(m.reads.filter(t => t.operation === "run-heads")).toHaveLength(5);
+    expect(m.reads.filter(t => t.operation === "run-heads")).toHaveLength(7);
     expect(plans.some(p => p.includes("turn_run_turn"))).toBeTrue();
     expect(plans.some(p => p.includes("job_by_start"))).toBeTrue();
     expect(plans.some(p => /SCAN |TEMP B-TREE/.test(p))).toBeFalse();
-    expect(chat[0]?.runs[0]).toMatchObject({ source: "live", held: true, holds: ["lane", "turn"], asking: [{ preview: "a", size: 3 }] });
-    expect(chat[0]?.streamHeads[0]).toMatchObject({ attempt: 2, textAt: 9, thinkingAt: 3 });
+    // The producer names the second generation. Discovery must pass the
+    // first head without publishing its identity as current.
+    expect(chat[0]).toMatchObject({ runs: [], rows: [], gaps: [], more: true });
+    expect(chat[1]?.runs[0]).toMatchObject({ source: "live", held: true, holds: ["lane", "turn"], asking: [{ preview: "a", size: 3 }] });
+    expect(chat[1]?.streamHeads[0]).toMatchObject({ attempt: 2, textAt: 9, thinkingAt: 3 });
     expect(chat[0]?.waitingRev).toBe("w3");
     expect(chat.flatMap(p => p.rows.map(r => [r.run, r.generation, r.seq]))).toEqual(
       [[RUN, "second"], [RUN, "first"], [other, "first"], [JOB, "first"]].flatMap(([run, generation]) => [[run, generation, 1], [run, generation, 3]]));
     expect(chat.flatMap(p => p.gaps)).toHaveLength(4);
-    expect(chat[0]?.watermarks[0]).toMatchObject({ high: 3, through: 2, generation: "second" });
+    expect(chat[1]?.watermarks[0]).toMatchObject({ high: 3, through: 1, generation: "second" });
     expect(chat.flatMap(p => p.runs).find(r => r.source === "history")).toMatchObject({ usage: LEAD_1, sessions: [], previousRun: old });
     expect(jobs.flatMap(p => p.rows.map(r => r.run))).toEqual(["solo", "solo"]);
     expect(JSON.stringify([chat, jobs])).not.toContain("hidden");
     expect(m.state.details).toBe(0);
     // A generation discovery leaves one slot for the first trace scan.
-    expect(m.state.calls).toBe(12);
+    expect(m.state.calls).toBe(13);
   } finally { await m.close(); }
 });
 
@@ -361,5 +364,22 @@ test("a one-slot scan separates head discovery and refuses unbounded omissions a
       field: "text", from: 1, to: 4 } });
     expect(part.unavailable).toBe("oversize");
     expect(part.cursor).toBeUndefined();
+  } finally { await m.close(); }
+});
+
+test("active discovery reveals no labels when the selected generation loses trace access", async () => {
+  const m = await mounted();
+  try {
+    const read = m.sources.watches.tracePage!;
+    m.sources.watches.tracePage = async (...args) => ({ ...await read(...args), items: [], gaps: [],
+      more: false, next: undefined, unavailable: "forbidden" });
+    const get = (cursor?: string) => callRoute(m.chat, { user: USER, params: { chat: CHAT }, query: cursor ? { cursor } : {} });
+    const first = await get();
+    expect(first.more).toBeTrue();
+    const denied = await get(first.next);
+    expect(denied.gaps).toEqual([{ reason: "forbidden" }]);
+    expect(denied).toMatchObject({ runs: [], rows: [], streamHeads: [], watermarks: [] });
+    expect(JSON.stringify(denied)).not.toContain(RUN);
+    expect(JSON.stringify(denied)).not.toContain(SESSION);
   } finally { await m.close(); }
 });
