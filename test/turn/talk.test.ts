@@ -601,3 +601,21 @@ test("storage review private writes in another reality do not conflict", async (
   await write([{ ...field("B"), reality: "r2" }], "two");
   expect((await talks.undoThread(scope, ids[0]!)).changes).toHaveLength(1);
 });
+
+for (const broken of ["reports", "told", "undoes"]) test("storage review invalid " + broken + " cannot authorize Undo", async () => {
+  const { b, talks, scope, write } = await reviewBed();
+  const [id] = await write([field("C")]);
+  await b.app.writes.run((db) => {
+    if (broken === "undoes") db.run("UPDATE change SET cite = ? WHERE id = ?", [JSON.stringify({ undoes: String(id) }), id!]);
+    else db.run(`UPDATE change SET ${broken} = ? WHERE id = ?`, [broken === "reports" ? "{" : "{}", id!]);
+  });
+  expect((await talks.undoThread(scope, id!)).changes).toHaveLength(0);
+});
+
+test("storage review a malformed reversal cannot be bypassed from its original", async () => {
+  const { b, talks, scope, write, s } = await reviewBed();
+  const [id] = await write([field("C")]);
+  await b.app.writes.run(() => s.addOwnerChanges(CHAT, [{ ...field("D", "other"), cite: { undoes: String(id) } }]));
+  expect((await talks.undoThread(scope, id!)).changes).toHaveLength(0);
+  expect(s.ownerChanges(CHAT)).toHaveLength(2);
+});

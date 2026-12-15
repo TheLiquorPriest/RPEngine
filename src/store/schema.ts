@@ -5,7 +5,7 @@
 // `migrateStore` brings up a database the store has to itself (one it opens from a path, a test's, a
 // script's), keeping how far it has gone in SQLite's `user_version` rather than in a table.
 
-import { BROKEN_UNIT, GROUP, TAP, UNDOES } from "./change-units";
+import { BROKEN_UNIT, GROUP, INVALID_UNDO, TAP, UNDOES } from "./change-units";
 import type { Database } from "bun:sqlite";
 import { keepWorldsOnce } from "./worlds";
 import { StoreSchemaError } from "./types";
@@ -424,6 +424,13 @@ CREATE INDEX chat_created ON chat (user, created);
     name: "ambiguous change membership",
     sql: `
 CREATE INDEX change_broken_unit ON change (user, chat, turn) WHERE ${BROKEN_UNIT};
+`,
+  },
+  {
+    version: 22,
+    name: "invalid reversal references",
+    sql: `
+CREATE INDEX change_invalid_undo ON change (user, ${INVALID_UNDO}) WHERE ${INVALID_UNDO} IS NOT NULL;
 `,
   },
 ];

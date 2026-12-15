@@ -7,6 +7,10 @@ export const TAP = "CASE WHEN json_valid(cite) THEN json_extract(cite, '$.tap') 
 export const GROUP = "CASE WHEN json_valid(value) THEN json_extract(value, '$.group') END";
 export const UNDOES = "CASE WHEN json_valid(cite) THEN json_extract(cite, '$.undoes') END";
 
+// Numeric strings and non-integral references must not evade the typed seek.
+export const INVALID_UNDO = `CASE WHEN json_valid(cite) THEN CASE WHEN json_type(cite, '$.undoes') <> 'integer'
+  THEN CAST(json_extract(cite, '$.undoes') AS INTEGER) END END`;
+
 export interface UnitRow {
   id: number;
   op: string;
@@ -26,8 +30,8 @@ export interface ChangeUnit {
 // The thread page (including all hidden siblings) shares one byte allowance.
 // octet_length on stored columns uses SQLite's record lengths without decoding JSON.
 export const CHANGE_BYTES = 64 * 1024;
-const sizes = `id, octet_length(value) + coalesce(octet_length(cite), 0) +
-  octet_length(op) + octet_length(turn) + coalesce(octet_length(chat), 0) AS bytes`;
+const sizes = "id, " + ["value", "cite", "op", "turn", "chat", "told", "reports", "by", "handle", "standing",
+  "precision", "source", "job", "reality", "lane"].map((field) => `coalesce(octet_length(${field}), 0)`).join(" + ") + " AS bytes";
 interface Size { id: number; bytes: number }
 
 // A broken citation can remove a sibling from the tap seek altogether. Index only
@@ -37,6 +41,10 @@ export const BROKEN_UNIT = `CASE WHEN json_valid(value) AND (cite IS NULL OR jso
     OR coalesce(json_type(value, '$.group'), 'text') <> 'text' OR json_extract(value, '$.group') = ''
   ELSE 1 END`;
 
+const metadata = `(CASE WHEN reports IS NULL THEN 1 WHEN json_valid(reports) THEN json_type(reports) = 'array' ELSE 0 END
+  AND CASE WHEN told IS NULL THEN 1 WHEN json_valid(told) THEN json_type(told) = 'array' ELSE 0 END
+  AND CASE WHEN cite IS NULL THEN 1 WHEN json_valid(cite) THEN json_type(cite, '$.undoes') IS NULL OR
+    (json_type(cite, '$.undoes') = 'integer' AND json_extract(cite, '$.undoes') BETWEEN 1 AND 9007199254740991) ELSE 0 END)`;
 const keys = `id, op, chat, turn, ${TAP} AS tap, ${GROUP} AS grp`;
 
 function invalid(r: UnitRow): boolean {
@@ -52,7 +60,7 @@ export function changeUnits(db: Database, user: string, ids: readonly number[], 
   if (ids.length === 0) return { rows, units };
   // The scoped partial index checks validity for bounded callers. Legacy job reads
   // validate individual records without requiring unrelated history to be healthy.
-  const fields = budget === undefined ? `${keys}, CASE WHEN ${BROKEN_UNIT} THEN 0 ELSE 1 END AS valid` : `${keys}, 1 AS valid`;
+  const fields = budget === undefined ? `${keys}, CASE WHEN ${BROKEN_UNIT} THEN 0 ELSE ${metadata} END AS valid` : `${keys}, ${metadata} AS valid`;
   let room = budget === undefined ? Infinity : CHANGE_BYTES;
   let keyRoom = room;
   let remaining = budget ?? Number.MAX_SAFE_INTEGER - 1;
@@ -78,8 +86,11 @@ export function changeUnits(db: Database, user: string, ids: readonly number[], 
   }
   const broken = db.query<{ id: number }, [string, string | null, string]>(`SELECT id FROM change INDEXED BY change_broken_unit
     WHERE user = ? AND chat IS ? AND turn = ? AND ${BROKEN_UNIT} LIMIT 1`);
-  const reversed = db.query<{ chat: string | null; applied: number }, [string, number]>(`SELECT chat, applied FROM change INDEXED BY change_undo
-    WHERE user = ? AND ${UNDOES} = ? LIMIT 1`);
+  const corrupt = db.query<{ id: number }, [string, number]>(`SELECT id FROM change INDEXED BY change_invalid_undo
+    WHERE user = ? AND ${INVALID_UNDO} = ? LIMIT 1`);
+  const reversed = db.query<{ valid: number }, [string, number, string | null, string]>(`SELECT
+    applied = 1 AND chat = coalesce(?3, (SELECT t.chat FROM turn t WHERE t.user = ?1 AND t.id = ?4)) AS valid
+    FROM change INDEXED BY change_undo WHERE user = ?1 AND ${UNDOES} = ?2 LIMIT 1`);
   for (const picked of selected) {
     const row = rows.get(picked.id);
     if (!row) continue;
@@ -119,9 +130,13 @@ export function changeUnits(db: Database, user: string, ids: readonly number[], 
         } else for (const group of groups) {
           const part: ChangeUnit = { members: group, undone: false };
           for (const id of group) {
-            const reversal = reversed.get(user, id);
+            if (corrupt.get(user, id)) {
+              part.issue = "malformed";
+              break;
+            }
+            const reversal = reversed.get(user, id, row.chat, row.turn);
             if (!reversal) continue;
-            if (!reversal.applied || (row.chat !== null && row.chat !== reversal.chat)) part.issue = "malformed";
+            if (!reversal.valid) part.issue = "malformed";
             else part.undone = true;
             break;
           }
