@@ -3,7 +3,7 @@
 import type { Database } from "bun:sqlite";
 import type {
   AgentRef, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
-  JsonValue, ReplySink, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
+  JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
 import type { CallAuth } from "../../app/routes";
 import type { EvidenceService } from "../evidence";
@@ -21,9 +21,18 @@ export type ReadTarget = Destination & {
 export type Press = Destination & { generation: string; rev: string };
 export type Producer = { store: string; checkpoint: string; submission: string; attempt: string; run: string };
 export type Recovery = { store: string; op: string; index: number };
+// A page can request one specific read with its send. It never supplies a
+// plan, work assignment, template, grant or invocation.
+export type TalkRead = { kind: "guide"; tool: string } | { kind: "correction"; source: Ref };
+export type TalkReceipt = { session: string; chat: string | null; run: string; op: string; invocation: string; checkpoint: string };
+export type TalkOrigin = Catalog & {
+  writer: string;
+  live(): boolean;
+  seal(value: unknown): string;
+};
 export type Lookup =
   | { kind: "page"; user: string; target: ReadTarget | Press; op?: string }
-  | { kind: "post"; user: string; session: string; run: string; message: string }
+  | { kind: "post"; user: string; session: string; run: string; message: string; read?: TalkRead }
   | { kind: "producer"; user: string; producer: Producer }
   | { kind: "recover"; user: string; key: Recovery };
 
@@ -50,20 +59,26 @@ export type ProducerCall = Parameters<ProducerPort["authorize"]>[0];
 export type ProducerPlan = NonNullable<Awaited<ReturnType<ProducerPort["authorize"]>>>;
 export type RunnerRequest = Catalog & { writer: string; run: string; agent: AgentRef; inputDigest: string };
 export type Enrollment = {
+  authorization?: string;
   request: RunnerRequest; origin: WorkRef; submission: string; checkpoint: string; basis: AuthorityLease["basis"];
   record: NonNullable<ReturnType<ProducerPort["record"]>>;
 };
-export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string };
+export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string };
+export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
 export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: ReadApproval };
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
 export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
+  dispatchTalk?(call: ProducerCall, live: () => boolean): Promise<boolean>;
+  finishTalk?(live: () => boolean): Promise<void>;
+  prepareRead?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean): Promise<boolean>;
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
   unit?(db: Database, op: string, index: number): Unit | undefined;
   delivery?(db: Database): boolean;
 }
 export interface RunnerHold extends Destinations, Pick<EvidenceHost, "visible" | "external"> {
+  issue?(checkpoint: string, authorization: string): Promise<void>;
   current(db: Database): Enrollment | undefined;
   destination?(db: Database, intent: EffectIntent): Ref | undefined;
   release(): void;
@@ -114,6 +129,9 @@ export interface AuthorityMount {
   original?(call: { user: string; auth: CallAuth; signal: AbortSignal }, op: string): Promise<{
     current(): Original | undefined; release(): void;
   } | undefined>;
+  submit?(origin: TalkOrigin, request: RunnerRequest, read: TalkRead | undefined,
+    enroll: () => Promise<RunnerHold | undefined>): Promise<RunnerHold | undefined>;
+  receipt?(origin: TalkOrigin, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
   enroll?(request: RunnerRequest, signal: AbortSignal): Promise<RunnerHold | undefined>;
   lead?(scope: TrustedRunScope, definition: string): AgentRef | undefined;
   open(): void;
@@ -122,6 +140,7 @@ export interface AuthorityMount {
 
 export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | "open" | "close" | "limits" | "registry"> {
   readonly cursorKey: Uint8Array;
+  receipt?(auth: CallAuth, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
   // Resolve through the same open writer inventory as seat(), including the
   // original root on recovery. No store allocation or guessed thread for reads.
   store(owner: SeatOwner): string | undefined;
@@ -147,9 +166,11 @@ export interface LaneAuthority extends LaneCalls {
   activate(): Promise<void>;
   current(): HostUserScope | undefined;
   post(auth: CallAuth, session: string, message: string, sink: ReplySink, signal: AbortSignal,
-    stored?: () => void): Promise<void>;
+    stored?: () => void, read?: TalkRead): Promise<void>;
+  receipt?(auth: CallAuth, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
   produce<T>(producer: Producer, signal: AbortSignal, call: (scope: TrustedRunScope,
     services: { evidence: EvidenceService; effects: EffectService }) => Promise<T>): Promise<T>;
+  correction?(admission: ToolAdmission): (CorrectionGrant & { call: ProducerCall; checkpoint: string }) | undefined;
   trace(target: TraceTarget): boolean;
   beatCount(scope: TrustedScope, work: WorkRef): { value: number; proof: Ref } | undefined;
 }

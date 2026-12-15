@@ -12,7 +12,7 @@ import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
 import { Operation } from "./operation";
 import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
-import { enrolled, producerPort, requestBasis } from "./producer";
+import { correction, enrolled, producerPort, requestBasis } from "./producer";
 import { validate } from "./proof";
 import { discover, observer, unsettled } from "./recovery";
 import type { AuthoritySource, Catalog, LaneAuthority, Lookup, Press, ReadTarget, Recovery, SeatOwner } from "./types";
@@ -307,14 +307,24 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         if (!ready) installation = undefined;
       }
     },
-    async post(auth, session, message, sink, signal, stored) {
-      const locator = { kind: "post", user: user(), session, run: crypto.randomUUID(), message } satisfies Lookup;
+    async receipt(auth, key, action, signal) {
+      const target = structuredClone(key);
+      const caller = structuredClone(auth);
+      // The page checks the destination. Only the signed original can be withdrawn.
+      const stopReceipt = AbortSignal.any([signal, stop.signal, app.builds.stopping]);
+      return lane.read(caller, { kind: "talk", operation: "talk-page", depth: "summary",
+        id: target.session, chat: target.chat, session: target.session }, stopReceipt,
+        async () => await source.receipt?.(caller, target, action, stopReceipt) === true);
+    },
+    async post(auth, session, message, sink, signal, stored, read) {
+      const locator = { kind: "post", user: user(), session, run: crypto.randomUUID(), message, read: structuredClone(read) } satisfies Lookup;
       await run(locator, signal, async op => {
         const api = harness();
         const { user, chat, session } = op.scope;
         requireEvidence(api.talk && op.facts.agent, "unavailable");
         await api.talk({ user, session, ...(chat && { chat }) }, op.facts.agent.definition, message, sink, signal,
           { stored: () => { requireEvidence(op.current(), "stale"); stored?.(); } });
+        await op.held.finishTalk?.(() => op.current());
       }, undefined, structuredClone(auth));
     },
     async read(auth, target, signal, call) {
@@ -371,6 +381,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       return run({ kind: "producer", user: user(), producer: structuredClone(producer) }, signal,
         op => call(structuredClone(op.scope), { evidence: op.evidence, effects: op.effects }));
     },
+    correction: admission => correction(local.getStore(), admission),
     trace: target => local.getStore()?.trace(target) === true,
     beatCount: (scope, work) => local.getStore()?.beatCount(scope, work),
   };
