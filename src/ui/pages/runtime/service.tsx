@@ -10,6 +10,7 @@ import { Badge, Banner, Button, Row, Section } from "../../../frontend/component
 import { bytesWords, counted, duration, when } from "../../words";
 import type { RpeClient } from "../../client";
 import type { Timers } from "../../roads";
+import { recoveryWords } from "../../recovery-words";
 import { SettingName } from "../settings/names";
 
 export interface RestartShown {
@@ -94,6 +95,8 @@ export interface ServiceViewProps {
   problem: string | null;
   restart: RestartShown;
   onRestart(): void;
+  onRecovery?(): void;
+  standalone?: boolean;
   /** "Free what can be freed now": where it stands, and the press. */
   freed?: FreedShown;
   onFree?(): void;
@@ -102,7 +105,8 @@ export interface ServiceViewProps {
 export function ServiceView(props: ServiceViewProps) {
   const { how, restart } = props;
   return (
-    <Section id="service" title="How RPE runs" aside={how !== null && canRestart(how) ? <Button size="sm" busy={restart.busy} onClick={props.onRestart}>Restart</Button> : undefined}>
+    <Section id="service" title="How RPE runs" aside={props.onRecovery ? <Button size="sm" onClick={props.onRecovery}>{recoveryWords.open}</Button> : how !== null && canRestart(how) ? <Button size="sm" busy={restart.busy} onClick={props.onRestart}>Restart</Button> : undefined}>
+      {props.standalone && <p class="rpe-meta">{recoveryWords.web}</p>}
       {props.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="How RPE runs could not be read">
           <span>{props.problem}</span>

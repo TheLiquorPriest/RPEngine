@@ -32,8 +32,12 @@ export function hex(raw: ArrayBuffer): string {
   return Array.from(new Uint8Array(raw), (v) => v.toString(16).padStart(2, "0")).join("");
 }
 
+export function recoverySubject({ base, user, installation }: Pick<RecoveryBinding, "base" | "user" | "installation">) {
+  return sha256Hex(JSON.stringify([base, user, installation]));
+}
+
 export async function recoveryPin({ base, user, installation, scope, publicKey }: RecoveryBinding) {
-  const subject = await sha256Hex(JSON.stringify([base, user, installation]));
+  const subject = await recoverySubject({ base, user, installation });
   return { subject, scope, publicKey };
 }
 

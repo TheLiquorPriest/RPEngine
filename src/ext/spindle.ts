@@ -50,6 +50,8 @@ export interface PermissionChange {
 export type ModalItem = { type: "text"; content: string; muted?: boolean } | { type: "heading"; content: string } | { type: "divider" };
 
 export interface ExtSpindle {
+  host?: { extensionInstallationId?: string; capabilities: Readonly<Record<string, number>> };
+  manifest?: { identifier: string; rpeRecovery?: unknown };
   /** One per extension; a second replaces the first (`worker-host.ts:4922`). Needs `generation` (`:4910-4919`). */
   registerWorldInfoInterceptor(handler: (ctx: unknown) => Promise<WorldInfoReturn>, priority?: number): void;
   /** One per extension; a second replaces the first (`worker-host.ts:3165`). Needs `interceptor` (`:3143-3153`). */
