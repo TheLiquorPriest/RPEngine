@@ -3,7 +3,7 @@ description: The lines a character meets when something it tried to do did not g
 format: lines
 ---
 failed: That did not work: {{tool}} failed.
-unfinished: You were stopped before {{tool}} was done. It may have been done, or not.
+unfinished: You were interrupted while trying to use {{tool}}. Look for what came of it. Do it again only if you know it never happened. If you cannot tell, leave it be and say what you are unsure of.
 not_started: You could not do that: {{tool}} did not start, since what you may spend was already spent.
 past_answer_count: You could not do that: you can do {{max}} things at once with your tools, and {{tool}} was one more.
 past_message_count: {{agent}} was not spoken to: it may be spoken to {{max}} times after its first answer, and this was one more.
