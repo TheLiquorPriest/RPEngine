@@ -12,16 +12,17 @@ import { digest, encode, requireEvidence, same, slot } from "../evidence/scope";
 import type { RetentionAuthority } from "../retention-install";
 import { registration, retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding,
   type ReadTemplate, type RetainedTalk } from "./enrollment";
+import { threadCommands } from "./thread-commands";
 import { sameScope } from "./owner";
-import type { RunnerRequest, TalkOrigin, TalkRead } from "./types";
+import type { Catalog, RunnerRequest, TalkOrigin, TalkRead, ThreadOwner } from "./types";
 
-type Inputs = Omit<EnrollmentOwner, "retain" | "submit" | "receipt">;
+type Inputs = Omit<EnrollmentOwner, "retain" | "submit" | "receipt" | "threads"> & { thread?: ThreadOwner["open"] };
 type Send = { claimed: boolean; page: TalkOrigin; request: RunnerRequest; read?: TalkRead };
 type Saved = { original: OriginalTalk; registryDigest: string; checkpoint: string; authorization: string };
 type State = "issued" | "bound" | "dispatched" | "closed" | "withdrawn";
 type Row = { original: string; state: State; op: string | null; invocation: string | null; binding: string | null; seal: string };
 
-function pathOf({ scope: { host, user, chat, principal, path } }: TalkOrigin) {
+function pathOf({ scope: { host, user, chat, principal, path } }: Pick<TalkOrigin, "scope">) {
   const space = digest([host, user, chat ?? null, path.space]);
   return digest([digest([space, principal]), path.branch, path.reality ?? null, path.epoch]);
 }
@@ -55,16 +56,22 @@ function template(page: TalkOrigin, read: TalkRead, id: string): ReadTemplate | 
     args: { ref: source.id, rev: source.rev } }, correction: { source, version: page.seal([id, source]) } };
 }
 
-function retain(db: Database, page: TalkOrigin, run: string, row: number | bigint) {
+function pin(db: Database, page: Pick<Catalog, "scope" | "store">, run?: string) {
   const { scope: { user, chat, session, generation }, store } = page;
   const insert = db.query("INSERT OR IGNORE INTO evidence_retention VALUES(?,?,?,?,?)");
   const path = pathOf(page);
-  for (const [kind, item] of [["placement", ""], ["session", session], ["run", run]]) {
-    insert.run(user, path, chat ?? "", kind, item);
-  }
+  insert.run(user, path, chat ?? "", "placement", "");
+  insert.run(user, path, chat ?? "", "session", session);
+  if (run) insert.run(user, path, chat ?? "", "run", run);
   db.run("INSERT OR IGNORE INTO evidence_peer VALUES(?,?,?)", [user, store, generation]);
+}
+
+function retain(db: Database, page: Pick<Catalog, "scope" | "store"> & { catalog?: Catalog },
+  run: string | undefined, row: number | bigint) {
+  pin(db, page, run);
+  if (page.catalog) pin(db, page.catalog);
   requireEvidence(db.run("DELETE FROM evidence_unplaced WHERE user=? AND source='talk_authorization' AND record=?",
-    [user, row]).changes === 1, "unavailable");
+    [page.scope.user, row]).changes === 1, "unavailable");
 }
 
 function signature(page: TalkOrigin, run: string, original: string, state: State, binding: string | null) {
@@ -102,7 +109,8 @@ function advance(db: Database, page: TalkOrigin, run: string, row: Row, state: S
 // A later locator, including a recovered call, cannot issue another original.
 export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
   const sending = new AsyncLocalStorage<Send>();
-  const { owner, turns } = input;
+  const { owner, turns, thread, ...ports } = input;
+  const commands = threadCommands(app, input, retain);
 
   function current(page: TalkOrigin, original: OriginalTalk, registryDigest: string) {
     const { request, account, registry, reads } = original;
@@ -152,7 +160,23 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
       stale = true;
       return false;
     };
+    const actor = input.live?.actor?.(structuredClone(request));
+    if (input.live && !actor) return;
     return {
+      liveActor: actor && {
+        member: () => live() ? actor.member() : undefined,
+        observe: (read, custody) => actor.observe(read, custody),
+        approval: actor.approval?.bind(actor),
+        retained(op) {
+          if (!live()) return;
+          const command = commands.retained(user, op);
+          if (command) return command.variant.kind === "stopTalk" && command.variant.run === run
+            && command.variant.session === session ? { original: command } : undefined;
+          const retained = actor.retained(op);
+          if (retained && retained.original.variant.kind !== "stopTalk" && retained.original.variant.kind !== "closeTalk")
+            return retained;
+        },
+      },
       async issue(checkpoint, authorization) {
         requireEvidence(!saved && authorization === digest([original, stamp]) && live(), "stale");
         const entry = { original, registryDigest, checkpoint, authorization };
@@ -218,7 +242,8 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
   }
 
   return retentionAuthority(app, {
-    ...input,
+    ...ports, owner, turns,
+    threads: commands.threads, original: commands.original,
     retain: retainTalk,
     submit: (page, request, read, enroll) => sending.run({ page, request, read, claimed: false }, enroll),
     async receipt(page, key, action, signal) {
