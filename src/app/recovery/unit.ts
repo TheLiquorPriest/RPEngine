@@ -1,12 +1,14 @@
 // §4.6, 5.resiliency. Only replace a complete generated unit. Verify both the
 // fragment and systemd's loaded commands and limits before relying on it.
-import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { mkdir, readFile, rename, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { appCopyPlaces, BEFORE_START, copiedFile } from "../app-copy";
-import { readText, writeWhole } from "../disk";
+import { lstatSync, realpathSync, readFileSync, linkSync, renameSync, unlinkSync, writeFileSync, fsyncSync, closeSync, openSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { basename, dirname } from "node:path";
+import { appCopyPlaces, BEFORE_START, LEGACY_START, copiedFile } from "../app-copy";
+import { randomUUID } from "node:crypto";
+import { sha256 } from "../build-statement";
+import { CONFIG_DEFAULTS } from "../config";
 import { memoryBytes, memoryRefusal } from "../service-memory";
-import { mustRun, type RpeService, rpeUnitText, type Systemctl, unitNameRefusal } from "../up";
+import { mustRun, type RpeService, rpeUnitText, type Systemctl, unitNameRefusal, unitWord } from "../up";
 
 export function requireFact(ok: unknown): asserts ok {
   if (!ok) throw new Error("Cannot verify the managed service.");
@@ -31,97 +33,247 @@ export function field(text: string, name: string): string {
 // Older generated units can lack a soft ceiling and explicit stop deadline.
 // Reconstruct the whole old unit, including its original, possibly different settings.
 export function generated(text: string, service: RpeService, data: string, bun: string): void {
-  requireFact(unitNameRefusal(service.name) === null && service.unit === `rpe-${service.name}.service`);
+  requireFact(!/^monitor-[a-f0-9]{32}$/.test(service.name) && unitNameRefusal(service.name) === null && service.unit === `rpe-${service.name}.service`);
   const memory = field(text, "MemoryMax");
   requireFact(memoryRefusal(memory) === null);
+  requireFact(memoryBytes(memory) !== 2n ** 64n - 1n);
   const tries = Number(field(text, "StartLimitBurst")) - 1;
   const windowMs = Number(field(text, "StartLimitIntervalSec")) * 1000;
   const restartWait = Number(field(text, "RestartSec"));
   const timeout = text.includes("\nTimeoutStopSec=") ? Number(field(text, "TimeoutStopSec")) : 30;
-  requireFact([tries, windowMs, restartWait, timeout].every(n => Number.isSafeInteger(n) && n > 0));
+  requireFact(tries < 0xffffffff && [tries, windowMs, restartWait, timeout].every(n => Number.isSafeInteger(n) && n > 0));
   let expected = rpeUnitText({ name: service.name, data, bun, memory, startLimit: { tries, windowMs }, restartWait, timeout });
   if (!text.includes("\nTimeoutStopSec=")) expected = expected.replace("TimeoutStopSec=30\n", "");
   if (!text.includes("\nMemoryHigh=")) expected = expected.replace(/^MemoryHigh=.*\n/m, "");
   requireFact(text === expected);
 }
 
+const commands = ["ExecCondition", "ExecStartPre", "ExecStart", "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost"];
 const properties = [
-  "Id", "FragmentPath", "LoadState", "DropInPaths", "NeedDaemonReload", "ExecStart", "ExecStartPre",
-  "ExecStartPost", "ExecStop", "ExecStopPost", "MemoryMax", "MemoryHigh", "TimeoutStopUSec", "Restart",
+  "Id", "FragmentPath", "LoadState", "DropInPaths", "NeedDaemonReload", "Type", ...commands,
+  "MemoryMax", "MemoryHigh", "TimeoutStopUSec", "Restart", "RestartUSec", "StartLimitIntervalUSec",
   "MainPID", "InvocationID", "ActiveState", "SubState", "Result", "Job", "StartLimitBurst", "UnitFileState",
+  "NoNewPrivileges", "UMask", "LimitCORE", "ActiveEnterTimestampMonotonic", "InactiveEnterTimestampMonotonic",
 ];
 
-function seconds(value: string): number {
-  if (!/^(?:\d+(?:h|min|s) ?)+$/.test(value)) return NaN;
-  return Array.from(value.matchAll(/(\d+)(h|min|s)/g)).reduce((total, [, n, unit]) =>
-    total + Number(n) * (unit === "h" ? 3600 : unit === "min" ? 60 : 1), 0);
+// systemctl show formats durations, including composite and fractional seconds.
+// Compare integer microseconds without rounding a partial second into agreement.
+export function micros(value: string): bigint {
+  const scales: Record<string, bigint> = {
+    y: 31557600000000n, month: 2629800000000n, w: 604800000000n, d: 86400000000n,
+    h: 3600000000n, min: 60000000n, s: 1000000n, ms: 1000n, us: 1n, "µs": 1n,
+  };
+  let sum = 0n;
+  let prior: bigint | undefined;
+  for (const part of value.split(" ")) {
+    const m = /^(\d+)(?:\.(\d{1,6}))?(month|min|ms|us|µs|[ywdhs])$/.exec(part);
+    requireFact(m);
+    const scale = scales[m[3]!]!;
+    requireFact((prior === undefined || prior > scale) && (!m[2] || scale === 1000000n));
+    sum += BigInt(m[1]!) * scale + BigInt((m[2] ?? "").padEnd(6, "0"));
+    prior = scale;
+  }
+  return sum;
 }
 
-export async function inspect(ctl: Systemctl, service: RpeService, mayBeAbsent = false) {
-  const result = await ctl(["show", "--all", "--no-pager", "--property=" + properties.join(","), service.unit]);
-  requireFact(result.code === 0 || (mayBeAbsent && result.code === 4 && field(result.out, "LoadState") === "not-found"));
-  return (name: string) => field(result.out, name);
+export type Loaded = (name: string) => string;
+
+export async function inspect(ctl: Systemctl, service: RpeService, mayBeAbsent = false): Promise<Loaded> {
+  requireFact(!unitNameRefusal(service.name) && service.unit === "rpe-" + service.name + ".service" && basename(service.file) === service.unit);
+  return readUnit(ctl, service.unit, mayBeAbsent);
 }
 
-export type Loaded = Awaited<ReturnType<typeof inspect>>;
+export function inspectPriorRuntime(ctl: Systemctl, name: string) {
+  requireFact(/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name));
+  return readUnit(ctl, "lumiah-" + name + ".service", false);
+}
 
-export async function effective(ctl: Systemctl, service: RpeService, text: string, commands: string[][]): Promise<Loaded> {
-  requireFact(await readFile(service.file, "utf8") === text);
-  const get = await inspect(ctl, service);
-  requireFact(get("Id") === service.unit && get("FragmentPath") === service.file && get("LoadState") === "loaded");
-  requireFact(get("NeedDaemonReload") === "no" && get("DropInPaths") === "" && get("Restart") === "always");
-  requireFact(get("UnitFileState") === "enabled" && get("StartLimitBurst") === field(text, "StartLimitBurst"));
-  for (const name of ["ExecStartPost", "ExecStop", "ExecStopPost"]) requireFact(!get(name));
-  for (const [index, name] of ["ExecStart", "ExecStartPre"].entries()) {
-    const cmd = commands[index];
-    const actual = get(name);
-    if (!cmd) requireFact(!actual);
-    else {
-      requireFact(actual.startsWith(`{ path=${cmd[0]} ; argv[]=${cmd.join(" ")} ; ignore_errors=no ;`));
-      requireFact(actual.split("argv[]=").length === 2);
-    }
+async function readUnit(ctl: Systemctl, unit: string, mayBeAbsent: boolean): Promise<Loaded> {
+  const result = await ctl(["show", "--all", "--no-pager", "--property=" + properties.join(","), unit]);
+  const values = new Map<string, string>();
+  for (const line of result.out.replace(/\n$/, "").split("\n")) {
+    const index = line.indexOf("=");
+    const key = line.slice(0, index);
+    requireFact(index > 0 && properties.includes(key) && !values.has(key));
+    values.set(key, line.slice(index + 1));
   }
-  for (const name of ["MemoryMax", "MemoryHigh"]) {
-    const value = text.includes("\n" + name + "=") ? field(text, name) : "infinity";
-    requireFact(get(name) === (memoryBytes(value)?.toString() ?? "infinity"));
-  }
-  if (text.includes("\nTimeoutStopSec=")) requireFact(seconds(get("TimeoutStopUSec")) === Number(field(text, "TimeoutStopSec")));
+  // systemd's structured Exec* printer emits one row per command, including
+  // zero rows for an empty list. Scalars and string arrays must be present.
+  const get: Loaded = key => {
+    const value = values.get(key);
+    if (value === undefined && commands.includes(key)) return "";
+    requireFact(value !== undefined && value !== "[unprintable]");
+    return value;
+  };
+  requireFact(get("Id") === unit);
+  requireFact(result.code === 0 || (mayBeAbsent && result.code === 4 && get("LoadState") === "not-found"));
   return get;
 }
 
-export async function verifyRuntime(ctl: Systemctl, service: RpeService, text: string, data: string, bun: string) {
-  generated(text, service, data, bun);
-  const pre = appCopyPlaces(data).beforeStart;
-  requireFact(await readFile(pre, "utf8") === BEFORE_START);
-  return effective(ctl, service, text, [
-    [bun, copiedFile(data), "serve", "--data", data],
-    [bun, pre, data, String(Number(field(text, "StartLimitBurst")) - 1)],
-  ]);
+export function quiet(get: Loaded) {
+  requireFact(["", "0"].includes(get("Job")) && get("Result") !== "start-limit-hit");
 }
 
-export async function replaceUnit(ctl: Systemctl, service: RpeService, text: string, verify: () => Promise<unknown>, install: boolean, createOnly = false) {
-  await mkdir(dirname(service.file), { recursive: true, mode: 0o755 });
-  const previous = await readText(service.file);
-  if (createOnly) requireFact(previous === null);
-  if (previous === null) {
-    requireFact(install && !lstatSync(service.file, { throwIfNoEntry: false }));
-    const get = await inspect(ctl, service, true);
-    requireFact(get("LoadState") === "not-found" && !get("DropInPaths"));
+export async function vacant(ctl: Systemctl, service: RpeService) {
+  const get = await inspect(ctl, service, true);
+  requireFact(get("LoadState") === "not-found" && get("ActiveState") === "inactive" && !get("FragmentPath") &&
+    !get("DropInPaths") && ["", "0"].includes(get("Job")) && !fragment(service.file));
+}
+
+export function commandMatches(actual: string, command: string[]) {
+  const start = "{ path=" + command[0] + " ; argv[]=" + command.map(unitWord).join(" ") + " ; ignore_errors=no ; ";
+  requireFact(actual.startsWith(start) &&
+    /^start_time=\[[^\[\]\n]*\] ; stop_time=\[[^\[\]\n]*\] ; pid=\d+ ; code=[\w()-]+ ; status=\d+(?:\/[\w+-]*)? \}$/.test(actual.slice(start.length)));
+}
+
+function limit(text: string, name: string) {
+  const value = text.includes("\n" + name + "=") ? field(text, name) : "infinity";
+  const bytes = memoryBytes(value);
+  requireFact(bytes !== undefined && bytes !== 2n ** 64n - 1n);
+  return bytes?.toString() ?? "infinity";
+}
+
+export async function effective(ctl: Systemctl, service: RpeService, text: string, expected: string[][], enabled = true): Promise<Loaded> {
+  const before = fragment(service.file);
+  requireFact(before?.text === text);
+  const get = await inspect(ctl, service);
+  requireFact(get("FragmentPath") === service.file && get("LoadState") === "loaded" && get("Type") === "simple");
+  requireFact(get("NeedDaemonReload") === "no" && !get("DropInPaths") && get("Restart") === "always");
+  requireFact(get("UnitFileState") === (enabled ? "enabled" : "disabled") && get("StartLimitBurst") === field(text, "StartLimitBurst"));
+  for (const name of commands) {
+    const command = name === "ExecStart" ? expected[0] : name === "ExecStartPre" ? expected[1] : undefined;
+    if (command) commandMatches(get(name), command);
+    else requireFact(!get(name));
   }
-  const undo = async () => {
-    requireFact(await readText(service.file) === text);
-    if (previous === null) {
-      await mustRun(ctl, ["disable", "--now", service.unit]);
-      await rm(service.file);
-    } else await writeWhole(service.file, previous, 0o644);
-    await mustRun(ctl, ["daemon-reload"]);
+  if (expected.length === 1) requireFact(get("NoNewPrivileges") === "yes" && get("UMask") === "0077" && get("LimitCORE") === "0");
+  for (const name of ["MemoryMax", "MemoryHigh"]) requireFact(get(name) === limit(text, name));
+  for (const [property, key] of [["RestartUSec", "RestartSec"], ["StartLimitIntervalUSec", "StartLimitIntervalSec"], ["TimeoutStopUSec", "TimeoutStopSec"]] as const) {
+    const actual = micros(get(property));
+    if (text.includes("\n" + key + "=")) requireFact(actual === BigInt(field(text, key)) * 1000000n);
+    else requireFact(key === "TimeoutStopSec" && actual > 0n);
+  }
+  unchanged(service.file, before);
+  return get;
+}
+
+export async function verifyRuntime(ctl: Systemctl, service: RpeService, text: string, data: string, bun: string, enabled = true) {
+  generated(text, service, data, bun);
+  const pre = appCopyPlaces(data).beforeStart;
+  const script = fragment(pre);
+  requireFact(script && (script.text === BEFORE_START || script.text === LEGACY_START && !text.includes("\nTimeoutStopSec=")));
+  const get = await effective(ctl, service, text, [
+    [bun, copiedFile(data), "serve", "--data", data],
+    [bun, pre, data, String(Number(field(text, "StartLimitBurst")) - 1)],
+  ], enabled);
+  unchanged(pre, script);
+  return get;
+}
+
+export type Fragment = { text: string; stamp: string; mode: number };
+
+export function fragment(file: string): Fragment | null {
+  const info = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!info) return null;
+  safePath(file, process.getuid?.() ?? -1);
+  const bytes = readFileSync(file);
+  const text = bytes.toString();
+  requireFact(bytes.equals(Buffer.from(text)));
+  return { text, stamp: [info.dev, info.ino, info.ctimeNs].join("/"), mode: Number(info.mode & 0o777n) };
+}
+
+export function unchanged(file: string, expected: Fragment | null) {
+  const now = fragment(file);
+  requireFact(now?.stamp === expected?.stamp && now?.text === expected?.text);
+}
+
+// No asynchronous gap between the last identity check and publication. For
+// a fresh install link(2) also refuses a competing creator atomically.
+export function publish(file: string, previous: Fragment | null, text: string, mode = 0o644, prepared?: (identity: string) => void) {
+  const temp = file + "." + randomUUID();
+  writeFileSync(temp, text, { mode, flag: "wx" });
+  try {
+    const fd = openSync(temp, "r");
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+    if (prepared) {
+      const s = lstatSync(temp, { bigint: true });
+      prepared([s.dev, s.ino].join("/"));
+    }
+    unchanged(file, previous);
+    if (previous) renameSync(temp, file);
+    else linkSync(temp, file);
+  } finally {
+    if (lstatSync(temp, { throwIfNoEntry: false })) unlinkSync(temp);
+  }
+  const result = fragment(file);
+  requireFact(result?.text === text);
+  return result;
+}
+
+// Only the monitor still uses this creation path. Its caller checks the
+// actual invocation and registration before completing enrollment.
+export async function replaceUnit(ctl: Systemctl, service: RpeService, text: string, verify: () => Promise<unknown>, install: boolean, createOnly = false) {
+  requireFact(install && createOnly && /^monitor-[a-f0-9]{32}$/.test(service.name));
+  const command = field(text, "ExecStart").split(" ");
+  const { monitorFile, monitorUnit } = await import("./manager");
+  requireFact(command.length === 6 && command[1] === monitorFile(command[5]!) && command.slice(2, 5).join(" ") === "serve --monitor --data");
+  const data = command[5]!;
+  requireFact(service.name === "monitor-" + sha256(data).slice(0, 32));
+  const burst = Number(field(text, "StartLimitBurst"));
+  const windowMs = Number(field(text, "StartLimitIntervalSec")) * 1000;
+  const restartWait = Number(field(text, "RestartSec"));
+  const managerStopMs = Number(field(text, "TimeoutStopSec")) * 1000;
+  const monitorMemory = field(text, "MemoryMax");
+  requireFact(burst <= 0xffffffff && [burst, windowMs, restartWait, managerStopMs].every(n => Number.isSafeInteger(n) && n > 0));
+  const config = { ...CONFIG_DEFAULTS, service: { ...CONFIG_DEFAULTS.service, restartWait, managerStopMs, monitorMemory } };
+  requireFact(monitorUnit(data, command[0]!, config, burst, windowMs).text === text);
+  const uid = process.getuid?.();
+  requireFact(uid && uid > 0);
+  safePath(command[0]!, uid);
+  safePath(command[1], uid);
+  const inactive = async () => {
+    const get = await effective(ctl, service, text, [command], false);
+    quiet(get);
+    requireFact(get("ActiveState") === "inactive" && get("SubState") === "dead" && get("MainPID") === "0");
   };
-  await writeWhole(service.file, text, 0o644);
+  await mkdir(dirname(service.file), { recursive: true, mode: 0o755 });
+  safePath(dirname(service.file), process.getuid?.() ?? -1, true);
+  await vacant(ctl, service);
+  const written = publish(service.file, null, text);
+  const undo = async () => {
+    unchanged(service.file, written);
+    const get = await inspect(ctl, service);
+    if (get("LoadState") !== "not-found") {
+      requireFact(get("FragmentPath") === service.file && !get("DropInPaths") && get("NeedDaemonReload") === "no");
+      if (get("UnitFileState") === "enabled") {
+        await verify();
+        unchanged(service.file, written);
+        const enabled = await effective(ctl, service, text, [command]);
+        quiet(enabled);
+        if (enabled("ActiveState") === "active") {
+          const { runningProcess } = await import("./manager");
+          await runningProcess(enabled, uid, command);
+        } else requireFact(["failed", "inactive"].includes(enabled("ActiveState")) && enabled("MainPID") === "0");
+        unchanged(service.file, written);
+        await mustRun(ctl, ["disable", "--now", service.unit]);
+      }
+      await inactive();
+    }
+    unchanged(service.file, written);
+    unlinkSync(service.file);
+    await mustRun(ctl, ["daemon-reload"]);
+    await vacant(ctl, service);
+  };
   try {
     await mustRun(ctl, ["daemon-reload"]);
-    if (install) await mustRun(ctl, ["enable", service.unit]);
+    await inactive();
+    unchanged(service.file, written);
+    await mustRun(ctl, ["enable", service.unit]);
     await verify();
-    if (install) await mustRun(ctl, ["restart", service.unit]);
+    const enabled = await effective(ctl, service, text, [command]);
+    quiet(enabled);
+    requireFact(enabled("ActiveState") === "inactive" && enabled("MainPID") === "0");
+    unchanged(service.file, written);
+    await mustRun(ctl, ["start", service.unit]);
     return undo;
   } catch (error) {
     await undo();
@@ -129,62 +281,4 @@ export async function replaceUnit(ctl: Systemctl, service: RpeService, text: str
   }
 }
 
-// On re-install retain the original tree by rename until readback succeeds.
-export async function installTransaction<T>(data: string, replace: boolean, work: (restore: () => Promise<void>) => Promise<T>): Promise<T> {
-  const p = appCopyPlaces(data);
-  const old = join(p.root, "install-previous");
-  requireFact(!existsSync(old));
-  const saved = await Promise.all([p.source, p.beforeStart, p.swapped, p.fellBack].map(async path => [path, await readText(path)] as const));
-  const hadCopy = existsSync(p.current);
-  if (replace && hadCopy) await rename(p.current, old);
-  let restoring: Promise<void> | undefined;
-  const restore = () => restoring ??= (async () => {
-    if (replace) {
-      await rm(p.current, { recursive: true, force: true });
-      if (hadCopy) await rename(old, p.current);
-    }
-    for (const [path, value] of saved) {
-      if (value === null) await rm(path, { force: true });
-      else await writeWhole(path, value);
-    }
-  })();
-  let result: T;
-  try {
-    result = await work(restore);
-  } catch (error) {
-    await restore();
-    throw error;
-  }
-  if (!restoring && replace && hadCopy) await rm(old, { recursive: true });
-  return result;
-}
-
-// Update runs after close while the process still holds the writer and operation locks.
-// A failed swap may have completed either rename. Recover only the copy we observed.
-export async function managedSwap(ctl: Systemctl, service: RpeService, text: string, data: string, bun: string, swap: () => Promise<void>) {
-  const p = appCopyPlaces(data);
-  const old = await readFile(service.file, "utf8");
-  const loaded = await verifyRuntime(ctl, service, old, data, bun);
-  requireFact(Number(loaded("MainPID")) === process.pid);
-  const original = lstatSync(p.current);
-  requireFact(original.isDirectory() && lstatSync(p.next).isDirectory() && lstatSync(service.file).isFile());
-  const fallback = await readText(p.fellBack);
-  requireFact(!existsSync(p.swapped));
-  const undo = await replaceUnit(ctl, service, text, () => verifyRuntime(ctl, service, text, data, bun), false);
-  try {
-    await swap();
-    await verifyRuntime(ctl, service, text, data, bun);
-  } catch (error) {
-    try {
-      if (lstatSync(p.knownGood, { throwIfNoEntry: false })?.ino === original.ino) {
-        if (existsSync(p.current)) await rename(p.current, p.next);
-        await rename(p.knownGood, p.current);
-        await rm(p.swapped, { force: true });
-        if (fallback !== null) await writeWhole(p.fellBack, fallback);
-      }
-    } finally {
-      await undo();
-    }
-    throw error;
-  }
-}
+export { checkManagedSwap, managedSwap } from "./unit-install";

@@ -4,14 +4,18 @@
 // before a running RPE is restarted, and the copy and the unit written.
 
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { control, newId } from "../recovery/runtime";
+import { driver, install, type Driver } from "../recovery/unit-install";
+import { managerPath } from "../recovery/manager";
 import { exclusive } from "../recovery/operation";
-import { installTransaction, replaceUnit, requireFact, verifyRuntime } from "../recovery/unit";
+import { transition } from "../recovery/unit-transition";
+import { requireFact, generated, fragment, quiet, safePath, vacant, verifyRuntime } from "../recovery/unit";
 import { dirname, resolve } from "node:path";
-import { appCopyPlaces, copiedFile, installCopy, isInstalledCopy } from "../app-copy";
+import { appCopyPlaces, checkedTree, copiedFile, isInstalledCopy, LEGACY_START, recordedSource } from "../app-copy";
 import type { CliIO } from "../cli";
-import type { AppConfig, DataPaths } from "../config";
+import { lineLog } from "../app";
+import { target } from "../recovery/runtime";
+import { updateSettingsOf } from "./update-settings";
+import { loadConfig, type AppConfig, type DataPaths } from "../config";
 import { COMMAND_PATHS } from "../command-routes";
 import { accountProgram, accountSystemctl, lingering, type RpeService, rpeUnitText } from "../up";
 import type { UpdateSettings } from "../update";
@@ -19,12 +23,14 @@ import { isRecord } from "../../shared/json";
 import { lumiverseFolderOf } from "./lumiverse-folder";
 import { changeableRefusal } from "./safety";
 import { shellWord } from "../../migrate/going-back";
+import { writeGlobalSetting } from "./global-setting";
 import { runLine } from "./run-line";
 import { runningServer, type WriterContext } from "./writer";
 
 /** The machine, as the command line reads it. */
 export interface Host {
   platform: string;
+  driver?: Driver;
   uid: number | null;
   bun: string;
 }
@@ -49,8 +55,8 @@ function nearestExisting(path: string): string {
 export async function managerOf(io: CliIO, host: Host, appFile: string | undefined, bun: string, paths: DataPaths): Promise<Manager> {
   if (host.platform !== "linux") return { systemd: false, why: `this is ${host.platform === "darwin" ? "macOS" : host.platform === "win32" ? "Windows" : host.platform}` };
   if (host.uid === 0) throw new Error("--systemd installs a service of your own account, and root's account has none on most systems. Run RPE as the account Lumiverse runs as (sudo -u <account> …): it needs no more rights than that. Nothing was changed.");
-  if (existsSync("/.dockerenv") || existsSync("/run/.containerenv")) return { systemd: false, why: "this is a container, where there is no systemd and 127.0.0.1 is the container's own" };
-  if (Bun.which("systemctl", { PATH: io.env.PATH ?? "" }) === null) return { systemd: false, why: "there is no systemctl on this machine's PATH" };
+  if (!host.driver && (existsSync("/.dockerenv") || existsSync("/run/.containerenv"))) return { systemd: false, why: "this is a container, where there is no systemd and 127.0.0.1 is the container's own" };
+  if (!host.driver && !existsSync(managerPath)) return { systemd: false, why: "there is no systemctl at the supported location" };
   if (appFile === undefined || /\.ts$/.test(appFile)) throw new Error(`The service runs a built RPE, and this runs from source${appFile === undefined ? "" : ` (${appFile})`}. Build first (bun run build), then run dist/rpe.js. Nothing was changed.`);
   if (host.uid !== null) {
     const refusal = await changeableRefusal([appFile, bun, nearestExisting(paths.root)], host.uid, io.env);
@@ -111,9 +117,10 @@ export interface ServiceInstall {
   /** The file this `rpe up` ran from: copied, and recorded as the one source of updates. */
   appFile: string;
   service: RpeService;
-  /** The service already there for this data folder, if any: removed where it has another name. */
+  /** The service already there for this data folder, if any. A different name is a conflict. */
   existing: RpeService | null;
   update: UpdateSettings;
+  memory?: { before: string; next: string };
 }
 
 /**
@@ -123,7 +130,56 @@ export interface ServiceInstall {
 export function unitFor(i: Pick<ServiceInstall, "config" | "bun" | "service" | "update"> & { data: string }): string {
   const timeout = i.config.service.managerStopMs / 1000;
   requireFact(Number.isSafeInteger(timeout) && timeout * 1000 > i.config.service.stopWaitMs);
-  return rpeUnitText({ timeout, name: i.service.name, bun: i.bun, data: i.data, startLimit: { tries: i.update.startTries, windowMs: i.update.startWindowMs }, memory: i.config.service.memory, restartWait: i.config.service.restartWait });
+  requireFact(Number.isSafeInteger(i.update.startTries) && i.update.startTries > 0 && i.update.startTries < 0xffffffff &&
+    Number.isSafeInteger(i.update.startWindowMs / 1000) && i.update.startWindowMs > 0);
+  const text = rpeUnitText({ timeout, name: i.service.name, bun: i.bun, data: i.data, startLimit: { tries: i.update.startTries, windowMs: i.update.startWindowMs }, memory: i.config.service.memory, restartWait: i.config.service.restartWait });
+  generated(text, i.service, i.data, i.bun);
+  return text;
+}
+
+// Refuse an ambiguous installation before sign-in, changing account
+// settings or enabling lingering. Install repeats the checks under lock.
+export async function preflightService(io: CliIO, host: Host, paths: DataPaths, config: AppConfig, service: RpeService,
+  existing: RpeService | null, appFile: string | undefined, version: string, bun: string) {
+  const data = resolve(paths.root);
+  const uid = process.getuid?.();
+  requireFact(uid && uid === host.uid && appFile && (!existing || existing.file === service.file));
+  safePath(bun, uid);
+  safePath(nearestExisting(dirname(service.file)), uid, true);
+  const p = appCopyPlaces(data);
+  if (transition(data)) return;
+  const source = resolve(appFile);
+  safePath(source, uid);
+  requireFact((await checkedTree(dirname(source), undefined, true)).build === version);
+  requireFact(!fragment(p.swapped));
+  const recorded = await recordedSource(data);
+  requireFact(!fragment(p.source) || recorded && (recorded === source || isInstalledCopy(source, data)));
+  const d = host.driver ?? driver(accountSystemctl(io.env, uid, config.commandLine.waitMs));
+  if (!existing) return vacant(d.ctl, service);
+  const previous = fragment(service.file);
+  requireFact(previous);
+  const state = await verifyRuntime(d.ctl, service, previous.text, data, bun);
+  quiet(state);
+  await checkedTree(p.current);
+  if (state("ActiveState") === "active") {
+    await d.process(state, uid, [bun, copiedFile(data), "serve", "--data", data]);
+    if (fragment(p.beforeStart)?.text === LEGACY_START) throw new Error("Stop the earlier service locally before installing. It cannot hold new work.");
+  }
+}
+
+export function verifySettings(paths: DataPaths, io: CliIO, bun: string, service: RpeService, text: string, keep: number, memory?: ServiceInstall["memory"]) {
+  return async (expected: AppConfig, commit = false) => {
+    const read = await loadConfig(paths, io.env);
+    requireFact(!memory || read.service.memory === memory.before);
+    const config = memory ? { ...read, service: { ...read.service, memory: memory.next } } : read;
+    const update = await updateSettingsOf(paths, lineLog(io.err, io.now));
+    requireFact(update.keepCopies === keep && target(config) === target(expected) &&
+      unitFor({ data: resolve(paths.root), service, config, bun, update }) === text);
+    if (commit && memory) {
+      await writeGlobalSetting(paths, "service.memory", memory.next);
+      requireFact((await loadConfig(paths, io.env)).service.memory === memory.next);
+    }
+  };
 }
 
 /**
@@ -136,6 +192,7 @@ export async function installService(i: ServiceInstall): Promise<void> {
   const { ctx, config, host, service, existing, update } = i;
   const { io, paths } = ctx;
   const data = resolve(paths.root);
+  const text = unitFor({ config, bun: i.bun, service, update, data });
   const program = accountProgram(io.env, host.uid);
   const account = (await program("id", ["-nu"])).out.trim();
   if (account !== "") {
@@ -143,36 +200,10 @@ export async function installService(i: ServiceInstall): Promise<void> {
     if (linger.turnedOn) io.out(`Turned lingering on for ${account}, so RPE's service starts at boot and keeps running after you log out.`);
     if (linger.why !== null) io.err(linger.why);
   }
-  const systemctl = accountSystemctl(io.env, host.uid);
+  const d = host.driver ?? driver(accountSystemctl(io.env, host.uid, config.service.managerStopMs + config.commandLine.waitMs));
   await waitForTurns({ ...ctx, config }, config.service.drainWaitMs, update.lookEveryMs);
-  const text = unitFor({ config, bun: i.bun, service, update, data });
   await exclusive(data, "update", async () => {
-    requireFact(existing === null || existing.unit === service.unit);
-    const id = newId();
-    let held = false;
-    let until = 0;
-    try {
-      if (existing) {
-        requireFact(host.uid !== null && !await changeableRefusal([existing.file, copiedFile(data), appCopyPlaces(data).beforeStart], host.uid, io.env));
-        const old = await verifyRuntime(systemctl, service, await readFile(service.file, "utf8"), data, i.bun);
-        if (old("ActiveState") === "active") {
-          held = true;
-          until = Date.now() + config.service.managerStopMs;
-          const ready = await control(data, config.commandLine.waitMs, "hold", id, until);
-          requireFact(isRecord(ready) && ready.id === id && ready.work === "idle" && ready.updating === false &&
-            ready.pid === Number(old("MainPID")) && ready.invocation === old("InvocationID"));
-        } else requireFact(old("ActiveState") === "inactive" || old("ActiveState") === "failed");
-      } else requireFact(!existsSync(service.file));
-      await installTransaction(data, !isInstalledCopy(i.appFile, data), async () => {
-        await installCopy(data, i.appFile, io.now());
-        await replaceUnit(systemctl, service, text, async () => {
-          await verifyRuntime(systemctl, service, text, data, i.bun);
-          requireFact(!held || Date.now() < until);
-        }, true, existing === null);
-      });
-    } finally {
-      if (held) await control(data, config.commandLine.waitMs, "release", id).catch(() => {});
-    }
+    await install({ ...i, data, text, verifySettings: verifySettings(paths, io, i.bun, service, text, update.keepCopies, i.memory), version: ctx.version, now: io.now(), keep: update.keepCopies }, d);
   });
   if (!isInstalledCopy(i.appFile, data) && lumiverseFolderOf(i.appFile) === null) io.out(`RPE was set up from ${i.appFile}, which is not the extension's own folder in Lumiverse: updates will come only from that copy, so update that copy to update RPE (${runLine(io, paths, "status")} names the file).`);
   io.out(`Installed RPE's own copy in ${appCopyPlaces(data).current} and ${service.unit}, which runs it (memory cap ${config.service.memory}); started.`);

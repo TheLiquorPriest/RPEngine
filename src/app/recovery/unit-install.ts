@@ -1,0 +1,419 @@
+// §4.6 and §15.3. Install, migration and Update share one transition under
+// the caller's operation lock. Only a verified boot may retire its journal.
+import { lstatSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { basename, dirname, resolve } from "node:path";
+import { APP_FILE, appCopyPlaces, BEFORE_START, checkedTree, copiedFile, isInstalledCopy, LEGACY_START, recordedSource, stageCopy } from "../app-copy";
+import { type AppConfig, dataPaths, loadConfig } from "../config";
+import { mustRun, rpeServiceOf, type RpeService, type Systemctl } from "../up";
+import { matches, type Sample } from "./health";
+import { localManager, runningProcess, sampleRuntime } from "./manager";
+import { exclusive } from "./operation";
+import { control, newId, pulseFile, target, type Pulse } from "./runtime";
+import { field, fragment, generated, inspect, micros, quiet, requireFact, safePath, unchanged, vacant, verifyRuntime, type Loaded } from "./unit";
+import { applyUnit, commitReturn, finish, prepare, restore, returning, swapTrees, testing, transition, type Transition } from "./unit-transition";
+
+export interface Driver {
+  ctl: Systemctl;
+  sample: typeof sampleRuntime;
+  clearWindow: (ms: number) => Promise<void>;
+  process: typeof runningProcess;
+  release: (data: string, wait: number, id: string) => Promise<unknown>;
+}
+
+export function driver(ctl: Systemctl): Driver {
+  return { ctl, clearWindow: async ms => {
+    const since = performance.now();
+    while (performance.now() - since <= ms) await Bun.sleep(Math.max(1, ms - (performance.now() - since)));
+  }, sample: sampleRuntime, process: runningProcess, release: (data, wait, id) => control(data, wait, "release", id) };
+}
+
+export interface Install {
+  service: RpeService;
+  data: string;
+  bun: string;
+  text: string;
+  config: AppConfig;
+  appFile: string;
+  version: string;
+  existing: RpeService | null;
+  keep: number;
+  now: number;
+  verifySettings?: (config: AppConfig, commit?: boolean) => Promise<void>;
+}
+
+function owner() {
+  const uid = process.getuid?.();
+  requireFact(uid && uid > 0);
+  return uid;
+}
+
+function limits(get?: Loaded) {
+  return get ? Object.fromEntries(["MemoryMax", "MemoryHigh", "TimeoutStopUSec", "StartLimitBurst", "StartLimitIntervalUSec", "RestartUSec", "Restart", "Type"].map(k => [k, get(k)])) : {};
+}
+
+function stopped(get: Loaded) {
+  requireFact((get("ActiveState") === "inactive" && get("SubState") === "dead" ||
+    get("ActiveState") === "failed" && get("SubState") === "failed") && get("MainPID") === "0");
+}
+
+// systemd doesn't expose a remaining token count. A full quiet interval
+// since entry into the current state proves earlier starts cannot take the
+// slot reserved for fallback. Never reset the user's limiter.
+function windowMs(get: Loaded, text: string) {
+  return Math.max(Number(micros(get("StartLimitIntervalUSec")) / 1000n), Number(field(text, "StartLimitIntervalSec")) * 1000);
+}
+
+export function reserveStarts(get: Loaded, text: string, elapsed = process.uptime() * 1000) {
+  if (!(elapsed > windowMs(get, text)))
+    throw new Error("The start window has not cleared. Leave room for the previous build to start.");
+}
+
+function ready(sample: Sample, config: AppConfig, build: string) {
+  return /^[0-9a-f]{32}$/.test(sample.invocation) && sample.pid > 1 && sample.state === "running" && sample.maintenance === "none" && sample.target === target(config) &&
+    sample.build === build && matches(sample, sample.ready) && ["idle", "busy"].includes(sample.ready.work) && !sample.ready.updating &&
+    matches(sample, sample.pulse) && sample.ready.boot === sample.pulse.boot;
+}
+
+type Boot = Pick<Transition, "kind" | "service" | "bun" | "candidate" | "original" | "text" | "previous" | "invocation" | "boot">;
+
+async function healthy(d: Driver, data: string, t: Boot, config: AppConfig, rollback = false, same = false) {
+  const { startMs, askEveryMs } = config.commandLine;
+  const end = performance.now() + startMs;
+  const tree = rollback ? t.original! : t.candidate;
+  const text = rollback ? t.previous!.text : t.text;
+  let last: Sample | undefined;
+  while (performance.now() < end) {
+    const s = await d.sample(d.ctl, t.service, text, config, data, t.bun, owner()).catch(() => undefined);
+    if (!rollback && t.kind !== "update" && s && (s.state === "failed" || s.state === "starting")) {
+      const state = await verifyRuntime(d.ctl, t.service, text, data, t.bun);
+      if (state("ActiveState") === "failed" || state("SubState") === "auto-restart") break;
+    }
+    if (s && ready(s, config, tree.build) && (s.invocation === t.invocation) === same && (s.ready!.boot === t.boot) === same) {
+      if (last && s.pid === last.pid && s.invocation === last.invocation && s.ready!.boot === last.ready!.boot &&
+          s.pulse!.sequence > last.pulse!.sequence && s.ready!.sequence > last.ready!.sequence) {
+        await checkedTree(appCopyPlaces(data).current, tree.hash);
+        const get = await verifyRuntime(d.ctl, t.service, text, data, t.bun);
+        quiet(get);
+        const proc = await d.process(get, owner(), [t.bun, copiedFile(data), "serve", "--data", data]);
+        requireFact(proc.pid === s.pid && proc.invocation === s.invocation && get("ActiveState") === "active" && get("SubState") === "running" && performance.now() < end);
+        return;
+      }
+      last = s;
+    } else last = undefined;
+    await Bun.sleep(Math.max(0, Math.min(askEveryMs, end - performance.now())));
+  }
+  throw new Error("No verified return from the managed service.");
+}
+
+async function stopCandidate(d: Driver, data: string, t: Transition) {
+  const { service, text, bun } = t;
+  if (!t.written && !t.previous) return;
+  unchanged(service.file, t.written ?? t.previous);
+  const state = await inspect(d.ctl, service, true);
+  if (!t.previous && state("LoadState") === "not-found") return;
+  const enabled = state("UnitFileState") === "enabled";
+  const get = await verifyRuntime(d.ctl, service, text, data, bun, enabled);
+  requireFact(["", "0"].includes(get("Job")));
+  const restarting = get("ActiveState") === "activating" && get("SubState") === "auto-restart" && get("MainPID") === "0";
+  if (get("ActiveState") === "active" || restarting) {
+    if (!restarting) await d.process(get, owner(), [bun, copiedFile(data), "serve", "--data", data]);
+    unchanged(service.file, t.written ?? t.previous);
+    await mustRun(d.ctl, ["stop", service.unit]);
+    stopped(await verifyRuntime(d.ctl, service, text, data, bun, enabled));
+  } else stopped(get);
+  if (!t.previous && enabled) {
+    unchanged(service.file, t.written!);
+    await mustRun(d.ctl, ["disable", service.unit]);
+    stopped(await verifyRuntime(d.ctl, service, text, data, bun, false));
+  }
+}
+
+async function unwind(d: Driver, data: string, t: Transition, config: AppConfig) {
+  if (t.phase === "confirmed") return commitReturn(data, t);
+  if (t.phase === "returning") {
+    await healthy(d, data, t, config, true);
+    finish(data);
+    return;
+  }
+  if (t.phase === "testing" || !t.previous && t.written) await stopCandidate(d, data, t);
+  await restore(data, d.ctl, t);
+  if (t.previous) {
+    const old = await verifyRuntime(d.ctl, t.service, t.previous.text, data, t.bun);
+    quiet(old);
+    unchanged(t.service.file, t.restored ?? t.previous);
+    if (old("ActiveState") === "active") {
+      requireFact(t.running && old("InvocationID") === t.invocation);
+      await d.process(old, owner(), [t.bun, copiedFile(data), "serve", "--data", data]);
+    } else {
+      stopped(old);
+      if (t.running) {
+        returning(data, t);
+        await mustRun(d.ctl, ["start", t.service.unit]);
+        await healthy(d, data, t, config, true);
+      }
+    }
+  } else await vacant(d.ctl, t.service);
+  finish(data);
+}
+
+// The migration takes its own data and connection undo steps between these
+// lifecycle calls. It never writes a unit itself.
+export interface Lifecycle {
+  stop(): Promise<void>;
+  start(config: AppConfig): Promise<void>;
+  stopNew(): Promise<void>;
+  undo(): Promise<void>;
+}
+
+export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecycle) => Promise<T | null>): Promise<T | null> {
+  const { service, data, bun, text, appFile, config } = i;
+  const p = appCopyPlaces(data);
+  const uid = owner();
+  generated(text, service, data, bun);
+  safePath(data, uid, true);
+  safePath(bun, uid);
+  safePath(resolve(appFile), uid);
+  requireFact(i.existing === null || i.existing.file === service.file && i.existing.unit === service.unit);
+  await mkdir(p.root, { recursive: true, mode: 0o700 });
+  safePath(p.root, uid, true);
+  const interrupted = transition(data);
+  if (interrupted) {
+    requireFact(interrupted.service.file === service.file && interrupted.service.unit === service.unit && interrupted.bun === bun);
+    if (interrupted.phase === "testing" && (await inspect(d.ctl, service))("ActiveState") === "active") {
+      // A dead installer may have left a working process. Do not interrupt
+      // that process or silently replay an unfinished migration.
+      requireFact(interrupted.kind !== "migration" && interrupted.target === target(config) && interrupted.text === text);
+      await i.verifySettings?.(config);
+      await healthy(d, data, interrupted, config);
+      await commitReturn(data, interrupted);
+    } else await unwind(d, data, interrupted, config);
+    throw new Error("Reconciled the interrupted installation. Check service status before trying again.");
+  }
+  await i.verifySettings?.(config);
+  const previous = fragment(service.file);
+  requireFact(Boolean(previous) === Boolean(i.existing));
+  const old = previous ? await verifyRuntime(d.ctl, service, previous.text, data, bun) : undefined;
+  if (!old) await vacant(d.ctl, service);
+  else quiet(old);
+  const original = lstatSync(p.current, { throwIfNoEntry: false }) ? await checkedTree(p.current) : null;
+  requireFact(!old || original);
+  const running = old?.("ActiveState") === "active";
+  const id = newId();
+  let boot: string | undefined;
+  if (running) {
+    requireFact(original && old("SubState") === "running");
+    await d.process(old, uid, [bun, copiedFile(data), "serve", "--data", data]);
+    if (fragment(p.beforeStart)?.text === LEGACY_START) throw new Error("Stop the earlier service locally before installing. It cannot hold new work.");
+    const s = await d.sample(d.ctl, service, previous!.text, config, data, bun, uid);
+    requireFact(ready(s, config, original.build) && s.invocation === old("InvocationID"));
+    boot = s.ready!.boot;
+  } else if (old) stopped(old);
+  const savedSource = fragment(p.source);
+  const source = await recordedSource(data);
+  requireFact(!savedSource || source);
+  requireFact(!fragment(p.swapped));
+  const external = !isInstalledCopy(appFile, data);
+  requireFact(external || source);
+  const file = external ? resolve(appFile) : source!;
+  requireFact(!source || source === file);
+  safePath(file, uid);
+  const candidate = await stageCopy(data, appFile, i.version, original?.hash);
+  const replace = original?.hash !== candidate.hash;
+  if (running && !migrate && !replace && previous!.text === text && source === file) {
+    unchanged(service.file, previous);
+    unchanged(p.source, savedSource);
+    await healthy(d, data, { kind: "install", service, bun, text, previous, original, candidate, invocation: old("InvocationID"), boot }, config, false, true);
+    const after = await verifyRuntime(d.ctl, service, text, data, bun);
+    quiet(after);
+    requireFact(after("InvocationID") === old("InvocationID") && after("ActiveState") === "active");
+    await i.verifySettings?.(config, true);
+    return null;
+  }
+  if (old) {
+    // The CLI has no common clock origin with the manager. Observe a whole
+    // interval while the old service remains undisturbed, before taking a hold.
+    await d.clearWindow(windowMs(old, text));
+    const after = await verifyRuntime(d.ctl, service, previous!.text, data, bun);
+    quiet(after);
+    for (const key of ["ActiveState", "MainPID", "InvocationID", "ActiveEnterTimestampMonotonic", "InactiveEnterTimestampMonotonic"])
+      requireFact(after(key) === old(key));
+  }
+  await mkdir(dirname(service.file), { recursive: true, mode: 0o755 });
+  unchanged(p.source, savedSource);
+  await i.verifySettings?.(config);
+  const t = await prepare(data, {
+    kind: migrate ? "migration" : "install", service, bun, text, previous, original, candidate, replace, keep: i.keep,
+    running, invocation: old?.("InvocationID") ?? "", boot, limits: limits(old), wait: config.commandLine.waitMs,
+    nextSource: source ? fragment(p.source)!.text : JSON.stringify({ file, recorded: i.now }, null, 2) + "\n",
+  });
+  let held = false;
+  let done = false;
+  let started: AppConfig | undefined;
+  const steps: Lifecycle = {
+    async stop() {
+      if (!running) return;
+      const until = Date.now() + Math.min(config.service.managerStopMs, Number(micros(old!("TimeoutStopUSec")) / 1000n));
+      held = true;
+      const s = await d.sample(d.ctl, service, previous!.text, config, data, bun, uid, { id, until });
+      requireFact(ready(s, config, original!.build) && s.ready!.work === "idle" && s.invocation === t.invocation && s.ready!.boot === boot);
+      const get = await verifyRuntime(d.ctl, service, previous!.text, data, bun);
+      quiet(get);
+      const process = await d.process(get, uid, [bun, copiedFile(data), "serve", "--data", data]);
+      requireFact(process.invocation === s.invocation && process.pid === s.pid && Date.now() < until);
+      unchanged(service.file, previous);
+      await mustRun(d.ctl, ["stop", service.unit]);
+      stopped(await verifyRuntime(d.ctl, service, previous!.text, data, bun));
+      held = false;
+    },
+    async start(nextConfig) {
+      await i.verifySettings?.(nextConfig);
+      if (old) {
+        const get = await verifyRuntime(d.ctl, service, previous!.text, data, bun);
+        quiet(get);
+        stopped(get);
+      } else await vacant(d.ctl, service);
+      unchanged(service.file, previous);
+      const checked = await checkedTree(dirname(file), undefined, true);
+      requireFact(!external || checked.hash === candidate.hash);
+      await swapTrees(data, original?.build ?? "", candidate.build, i.keep, candidate.hash);
+      const loaded = await applyUnit(data, d.ctl, t);
+      quiet(loaded);
+      stopped(loaded);
+      Object.assign(t, await testing(data, limits(loaded), target(nextConfig)));
+      await i.verifySettings?.(nextConfig);
+      unchanged(service.file, t.written ?? previous);
+      await mustRun(d.ctl, ["start", service.unit]);
+      await healthy(d, data, t, nextConfig);
+      await i.verifySettings?.(nextConfig);
+      started = nextConfig;
+    },
+    async stopNew() {
+      if (t.phase === "testing") {
+        await stopCandidate(d, data, t);
+        t.phase = "restoring";
+      }
+    },
+    async undo() {
+      if (done) return;
+      done = true;
+      if (transition(data)) await unwind(d, data, t, config);
+    },
+  };
+  try {
+    let result: T | null = null;
+    if (migrate) {
+      result = await migrate(steps);
+      if (result === null) {
+        await steps.undo();
+        return null;
+      }
+    } else {
+      await steps.stop();
+      await steps.start(config);
+    }
+    requireFact(started);
+    await i.verifySettings?.(started, true);
+    await commitReturn(data, t);
+    done = true;
+    return result;
+  } catch (error) {
+    if (!done && transition(data)) await steps.undo();
+    throw error;
+  } finally {
+    if (held) await d.release(data, config.commandLine.waitMs, id).catch(() => {});
+  }
+}
+
+async function managedSettings(service: RpeService, text: string, data: string, bun: string) {
+  const paths = dataPaths(data);
+  const config = await loadConfig(paths, process.env);
+  const { updateSettingsOf } = await import("../commands/update-settings");
+  const { lineLog } = await import("../app");
+  const { unitFor } = await import("../commands/up-service");
+  const update = await updateSettingsOf(paths, lineLog(() => {}));
+  requireFact(text === unitFor({ config, bun, data, service, update }));
+  return { config, update };
+}
+
+// The caller can run this check while the old process still admits work.
+// Repeat under the operation lock at handoff because the unit can change.
+export async function checkManagedSwap(ctl: Systemctl, service: RpeService, text: string, data: string, bun: string,
+  processOf = runningProcess, elapsed?: number) {
+  const p = appCopyPlaces(data);
+  const uid = owner();
+  safePath(bun, uid);
+  const { config, update } = await managedSettings(service, text, data, bun);
+  const previous = fragment(service.file);
+  requireFact(previous && fragment(p.beforeStart)?.text === BEFORE_START);
+  const old = await verifyRuntime(ctl, service, previous.text, data, bun);
+  quiet(old);
+  requireFact(old("ActiveState") === "active" && old("SubState") === "running");
+  const proc = await processOf(old, uid, [bun, copiedFile(data), "serve", "--data", data]);
+  requireFact(proc.pid === process.pid && proc.invocation === old("InvocationID"));
+  reserveStarts(old, text, elapsed);
+  return { config, previous, old, proc, update };
+}
+
+export interface SwapFacts { from: string; to: string; hash: string; keep: number }
+
+export async function managedSwap(ctl: Systemctl, service: RpeService, text: string, data: string, bun: string,
+  swap: () => Promise<void>, facts?: SwapFacts, processOf = runningProcess, elapsed?: number) {
+  const p = appCopyPlaces(data);
+  const uid = owner();
+  const { config, previous, old, proc, update } = await checkManagedSwap(ctl, service, text, data, bun, processOf, elapsed);
+  const original = await checkedTree(p.current);
+  const pulse: Pulse = JSON.parse(fragment(pulseFile(data))?.text ?? "null");
+  requireFact(matches({ ...proc, build: original.build, target: target(config), state: "running", maintenance: "none" }, pulse));
+  const candidate = await checkedTree(p.next, facts?.hash);
+  if (facts) requireFact(original.build === facts.from && candidate.build === facts.to && facts.keep === update.keepCopies);
+  const file = await recordedSource(data);
+  requireFact(file && basename(file) === APP_FILE && !isInstalledCopy(file, data));
+  safePath(file, uid);
+  await checkedTree(dirname(file), candidate.hash, true);
+  const t = await prepare(data, {
+    kind: "update", service, bun, text, previous, original, candidate, replace: true, keep: facts?.keep ?? 1,
+    running: true, invocation: proc.invocation, boot: pulse.boot, limits: limits(old), wait: config.commandLine.waitMs,
+    nextSource: fragment(p.source)!.text,
+  });
+  try {
+    await swap();
+    t.keep = transition(data)!.keep;
+    requireFact(t.keep === update.keepCopies);
+    const fresh = await checkManagedSwap(ctl, service, text, data, bun, processOf, elapsed);
+    requireFact(fresh.proc.invocation === proc.invocation && fresh.update.keepCopies === t.keep);
+    const get = await applyUnit(data, ctl, t);
+    quiet(get);
+    requireFact(get("InvocationID") === proc.invocation && get("MainPID") === String(process.pid));
+    await testing(data, limits(get), target(config));
+    await checkedTree(dirname(file), candidate.hash, true);
+  } catch (error) {
+    await restore(data, ctl, t);
+    finish(data);
+    throw error;
+  }
+}
+
+// Called from copy.cameUp after the private socket opens. External installs
+// keep the operation lock and are verified by the CLI, never by this call.
+export async function confirmManagedReturn(data: string) {
+  const pending = transition(data);
+  if (!pending || pending.kind !== "update" || pending.phase === "returning") return;
+  await exclusive(data, "update", async () => {
+    const t = transition(data);
+    requireFact(t && t.kind === "update" && t.bun === process.execPath && process.env.INVOCATION_ID);
+    const service = await rpeServiceOf(data, process.env, process.env.HOME ?? "");
+    requireFact(service?.file === t.service.file && service.unit === t.service.unit);
+    const config = await loadConfig(dataPaths(data), process.env);
+    const d = driver(localManager(owner(), config.commandLine.waitMs));
+    if (t.phase !== "confirmed") {
+      requireFact(t.phase === "testing" && t.target === target(config));
+      const settings = await managedSettings(service, t.text, data, t.bun);
+      requireFact(settings.update.keepCopies === t.keep && target(settings.config) === t.target);
+      const get = await verifyRuntime(d.ctl, service, t.text, data, t.bun);
+      requireFact(get("MainPID") === String(process.pid) && get("InvocationID") === process.env.INVOCATION_ID);
+      await healthy(d, data, t, config);
+    }
+    await commitReturn(data, t);
+  });
+}

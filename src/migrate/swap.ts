@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { loopbackModel, loopsBack, runtimeBase } from "./today/lumiah/link/contract";
 import { STATUS_PATH } from "../app/app";
 import { dataPaths } from "../app/config";
-import { localUrl, mustRun, removeRpeService, type RpeService, startRpeService, type Systemctl } from "../app/up";
+import { localUrl, type RpeService, type Systemctl } from "../app/up";
 import { isRecord } from "../shared/json";
 import { readText } from "./files";
 import { dropSwap, keepSwap, LIGHT_PERMISSIONS, NEW_BUILD_BRANCH, PREVIOUS_PERMISSIONS, previousBranch, stopAfterSwitch, type SwapRecord } from "./going-back";
@@ -41,6 +41,13 @@ export interface SwapIo {
   now(): number;
   sleep(ms: number): Promise<void>;
   systemctl: Systemctl;
+  prior(runtime: SavedRuntime): Promise<{
+    active: boolean;
+    enabled: boolean;
+    stop(): Promise<void>;
+    resume(): Promise<void>;
+    disable(): Promise<void>;
+  }>;
   /** Calls `stop` with the signal's name whenever the process is told to stop (Ctrl-C, a closed terminal, a kill), in place of ending it; returns what lets go of that. */
   onStop(stop: (signal: string) => void): () => void;
 }
@@ -95,7 +102,12 @@ export interface SwapPlan {
 export interface RpeStart {
   /** RPE's service: its unit and the unit's text. */
   service: RpeService;
-  text: string;
+  lifecycle: {
+    stop(): Promise<void>;
+    start(): Promise<void>;
+    stopNew(): Promise<void>;
+    undo(): Promise<void>;
+  };
   /** Whether that unit was there before this swap: it is then stopped while the run writes, the run being the data folder's one writer. */
   installed: boolean;
   /** Writes into RPE's own config and keys what RPE takes of today's; resolves to what puts them back as they were. */
@@ -301,7 +313,10 @@ export async function swapStands(input: { sources: Sources; data: string; rpe: P
   if ((await answering(at, input.waitMs, io)) !== "rpe" || (await io.systemctl(["is-active", "--quiet", rpe.unit])).code !== 0) return null;
   // Today's unit, where it has one: running, or started at the next boot (`is-enabled` says 0), it is on.
   const todays = config.service?.unit ?? null;
-  if (todays !== null && ((await io.systemctl(["is-active", "--quiet", todays])).code === 0 || (await io.systemctl(["is-enabled", "--quiet", todays])).code === 0)) return null;
+  if (todays !== null) {
+    const previous = await io.prior(config);
+    if (previous.active || previous.enabled) return null;
+  }
   return { unit: rpe.unit, at, runtime: taken.name, todays, since: previous.at };
 }
 
@@ -377,6 +392,7 @@ export async function swapCheck(input: { sources: Sources; options: MigrateOptio
  */
 export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promise<MigrationReport | null> {
   const { took } = plan;
+  const prior = took?.unit ? await io.prior(took.config) : null;
   const { identifier } = plan.sources;
   const mark = rpe.mark;
   if (plan.connections.length > 0 && mark === undefined) throw new Error("the switch was given connections to take and no way to mark them as RPE's");
@@ -403,15 +419,13 @@ export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promis
   let ran: MigrationReport | null = null;
   io.out(`${took === null ? "The switch starts now, and RPE answers" : `The previous runtime ${took.name} stops now, and RPE answers in its place`} once the migration has run again: do not interrupt the switch. Interrupted all the same, it puts back what it did before it ends.`);
   try {
-    // Only a unit that runs is stopped, and started again on a failure: one stopped already (today's, after an earlier swap) stays so. systemctl says 3 for a unit that doesn't run.
-    for (const unit of [rpe.installed ? rpe.service.unit : null, took?.unit ?? null]) {
-      if (unit === null) continue;
-      const active = await io.systemctl(["is-active", "--quiet", unit]);
-      if (active.code === 3) continue;
-      if (active.code !== 0) throw new Error(`systemctl --user is-active ${unit} failed (${active.code})${active.err.trim() === "" ? "" : `: ${active.err.trim()}`}`);
-      // Its undo is recorded first: a terminal's Ctrl-C or hang-up reaches the systemctl under way as well as the swap, and the manager finishes a stop whose client was killed. Starting a unit that runs changes nothing.
-      undo.push({ what: `${unit} runs again`, run: () => mustRun(io.systemctl, ["start", unit]) });
-      await mustRun(io.systemctl, ["stop", unit]);
+    // Only a running service is stopped and resumed on failure.
+    undo.push({ what: "RPE's prior installation is restored", run: rpe.lifecycle.undo });
+    await rpe.lifecycle.stop();
+    going();
+    if (prior?.active) {
+      undo.push({ what: `${took!.unit} runs again`, run: prior.resume });
+      await prior.stop();
       going();
     }
     let run: MigrateResult;
@@ -443,11 +457,11 @@ export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promis
       if (mark !== undefined && (await mark(connection.id, true))) undo.push({ what: `the mark on "${connection.name}" (${connection.id}) is taken off`, run: async () => void (await mark(connection.id, false)) });
     }
     // Stopped again before the marks come off and the units stopped above start again: RPE's own, with its config put back, and today's.
-    undo.push(rpe.installed ? { what: `${rpe.service.unit} is stopped`, run: () => mustRun(io.systemctl, ["stop", rpe.service.unit]) } : { what: `${rpe.service.unit} is removed`, run: () => removeRpeService(rpe.service, io.systemctl) });
+    undo.push({ what: `${rpe.service.unit} is stopped`, run: rpe.lifecycle.stopNew });
     going();
     // RPE has `startMs` from here to answer and for the extension to register with it.
     const until = performance.now() + rpe.startMs;
-    await startRpeService(rpe.service, rpe.text, io.systemctl);
+    await rpe.lifecycle.start();
     const answered = await cameUp(base, rpe, io, until, () => told !== null);
     going();
     if (!answered) throw new Error(`RPE did not answer at ${base} within ${Math.round(rpe.startMs / 1000)} seconds of its service starting (its log: journalctl --user -u ${rpe.service.unit})`);
@@ -458,7 +472,7 @@ export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promis
       if (runs === null) throw new Error(`the new build of the extension did not register with RPE within ${Math.round(rpe.startMs / 1000)} seconds of RPE's service starting, so RPE could not play`);
       if (runs !== rpe.extension.build) throw new Error(`the extension Lumiverse runs is build ${runs}, not this build (${rpe.extension.build}): Lumiverse loads the backend when the extension starts, and it started another`);
     }
-    if (took?.unit) await mustRun(io.systemctl, ["disable", took.unit]);
+    if (prior?.enabled) await prior.disable();
   } catch (error) {
     // Told to stop, the step under way may fail of the same signal, its systemctl being in the terminal's process group: the signal is why the swap ended.
     io.out(`The switch did not go through: ${told !== null ? `it was told to stop (${told})` : error instanceof Error ? error.message : String(error)}.`);
