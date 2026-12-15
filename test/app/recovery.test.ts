@@ -227,6 +227,7 @@ test("a stationary pulse and failed readiness need continuous loss after startup
   current.ready!.work = "busy";
   expect(at(3000).action).toBeNull();
   current.ready = undefined;
+  current.issue = "timeout";
   expect(at(4000).action).toBeNull();
   for (let n = 1; n <= 3; n++) expect(at(4000 + n * 9000).action).toBeNull();
   expect(at(35000).action).toBe("interrupt");
@@ -240,6 +241,24 @@ test("a stationary pulse and failed readiness need continuous loss after startup
   expect(unit.text).toContain("MemoryMax=512M");
   expect(unit.text).not.toContain("Watchdog");
   expect(unit.command).toContain("--monitor");
+});
+
+test("outages without a prior advancing and answering boot never offer interruption", () => {
+  for (const cause of ["pulse", "control", "startup", "timeout"] as const) {
+    const history = new HealthHistory(bed.config());
+    const sample = running();
+    sample.ready = undefined;
+    sample.issue = cause;
+    if (cause === "pulse" || cause === "startup") {
+      sample.pulse = undefined;
+      sample.state = "starting";
+    }
+    for (let t = 0; t <= 60000; t += 3000) {
+      const view = history.observe(sample, false, t, t);
+      expect(view.action).toBeNull();
+      expect(view.issue).toBe(cause === "timeout" ? "unverified" : cause);
+    }
+  }
 });
 
 const burst = { startTries: 2, startWindowMs: 60000 };

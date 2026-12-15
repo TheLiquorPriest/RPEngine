@@ -13,7 +13,7 @@ const error = (reason: RecoveryFault): RecoveryResult => ({ kind: "error", reaso
 
 /** Time of observation can advance. A change in any other fact needs a new confirmation. */
 function matchesObservation(before: RecoveryObservation, now: RecoveryObservation): boolean {
-  return before.revision === now.revision && before.action === now.action && before.boot === now.boot &&
+  return before.issue === now.issue && before.revision === now.revision && before.action === now.action && before.boot === now.boot &&
     before.service === now.service && before.maintenance === now.maintenance && before.work === now.work &&
     before.heartbeat === now.heartbeat && before.readiness === now.readiness && now.checkedAt >= before.checkedAt;
 }
@@ -45,8 +45,8 @@ export class RecoveryProtocol {
 
   /** Project only wire fields, even when a service returns a richer internal observation. */
   private async observe(): Promise<RecoveryObservation> {
-    const { revision, boot, service, heartbeat, readiness, work, maintenance, checkedAt, action } = await this.service.observe();
-    return { revision, boot, service, heartbeat, readiness, work, maintenance, checkedAt, action };
+    const { revision, boot, service, heartbeat, readiness, work, maintenance, issue, checkedAt, action } = await this.service.observe();
+    return { revision, boot, service, heartbeat, readiness, work, maintenance, issue, checkedAt, action };
   }
 
   private fresh(state: RecoveryObservation) {

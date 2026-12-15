@@ -86,12 +86,13 @@ export async function sampleRuntime(ctl: Systemctl, service: RpeService, text: s
   data: string, bun: string, uid: number, hold?: { id: string; until: number }): Promise<Sample> {
   const get = await verifyRuntime(ctl, service, text, data, bun);
   const { build } = await runtimeBuild(data, uid);
-  const sample: Sample = { build, target: target(config), state: "unknown", maintenance: "none", pid: 0, invocation: get("InvocationID") };
+  const sample: Sample = { build, target: target(config), state: "unknown", maintenance: "none", pid: 0, invocation: "" };
   const state = get("ActiveState");
-  if (get("Job") && get("Job") !== "0") return { ...sample, maintenance: "unknown" };
+  if (get("Job") && get("Job") !== "0") return { ...sample, maintenance: "unknown", issue: "job" };
+  if (get("Result") === "start-limit-hit") return { ...sample, state: "failed", issue: "limit" };
   if (state === "inactive" && get("SubState") === "dead" && get("MainPID") === "0") return { ...sample, state: "stopped" };
   if (state === "failed") return { ...sample, state: "failed" };
-  if (state === "activating") return { ...sample, state: "starting" };
+  if (state === "activating") return { ...sample, state: "starting", issue: "startup" };
   if (state !== "active" || get("SubState") !== "running") return sample;
   const proc = await runningProcess(get, uid, [bun, copiedFile(data), "serve", "--data", data]);
   Object.assign(sample, proc, { state: "running" });
@@ -100,15 +101,20 @@ export async function sampleRuntime(ctl: Systemctl, service: RpeService, text: s
   try {
     answer = await control(data, config.commandLine.waitMs, hold ? "hold" : "ready", id, hold?.until);
   } catch (error) {
-    if (!(error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"))) return { ...sample, maintenance: "unknown" };
+    sample.issue = error instanceof Error && error.name === "TimeoutError" ? "timeout" : "control";
   }
-  const pulse = JSON.parse(await readFile(pulseFile(data), "utf8")) as Pulse;
-  if (!matches(sample, pulse)) return { ...sample, state: "starting" };
+  let pulse: Pulse;
+  try {
+    pulse = JSON.parse(await readFile(pulseFile(data), "utf8"));
+  } catch {
+    return { ...sample, issue: "pulse", state: "starting" };
+  }
+  if (!matches(sample, pulse)) return { ...sample, state: "starting", issue: "startup" };
   sample.pulse = pulse;
   if (answer !== undefined) {
-    requireFact(isRecord(answer) && answer.id === id && typeof answer.updating === "boolean");
+    if (!isRecord(answer) || answer.id !== id || typeof answer.updating !== "boolean") return { ...sample, issue: "control" };
     const ready = answer as unknown as Health;
-    requireFact(matches(sample, ready) && ready.boot === pulse.boot);
+    if (!matches(sample, ready) || ready.boot !== pulse.boot) return { ...sample, issue: "control" };
     sample.ready = ready;
   }
   return sample;

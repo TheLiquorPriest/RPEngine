@@ -146,8 +146,18 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
     requireFact(!existsSync(monitor.file) && !existsSync(consentFile(data)) && !existsSync(deniedFile(data)) && !existsSync(stagingFile(data)));
     requireFact(device === await identity(data, uid) && target(await loadConfig(paths, io.env)) === target(config));
     for (const file of [runtime.file, appCopyPlaces(data).beforeStart, paths.secrets, bun, source]) safePath(file, uid);
-    const sample = await sampleRuntime(ctl, runtime, text, config, data, bun, uid);
-    requireFact(sample.ready && !sample.ready.updating && sample.state === "running");
+    const read = () => sampleRuntime(ctl, runtime, text, config, data, bun, uid);
+    const first = await read();
+    requireFact(first.ready && !first.ready.updating && first.pulse && first.state === "running");
+    const end = performance.now() + config.commandLine.startMs;
+    let sample = first;
+    while (sample.pulse?.sequence === first.pulse.sequence && performance.now() < end) {
+      await Bun.sleep(config.commandLine.askEveryMs);
+      sample = await read();
+    }
+    requireFact(sample.ready && !sample.ready.updating && sample.state === "running" &&
+      sample.pulse && sample.pulse.sequence > first.pulse.sequence && sample.pulse.boot === first.pulse.boot &&
+      sample.invocation === first.invocation && performance.now() < end);
     requireFact(sessionState(config.lumiverse.database, user, user, Date.now(), config.service.sessionRows) !== "inactive");
     return sample;
   };

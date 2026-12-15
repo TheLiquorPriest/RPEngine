@@ -21,6 +21,7 @@ export interface RecoveryObservation {
   readiness: "ready" | "missed" | "lost" | "unknown";
   work: "idle" | "busy" | "unknown";
   maintenance: "update" | "migration" | "backup" | "none" | "unknown";
+  issue?: "pulse" | "control" | "startup" | "job" | "timeout" | "unverified" | "limit";
   checkedAt: number;
   /** Local policy permits a particular operation only after all required checks and grace periods. */
   action: RecoveryAction | null;
@@ -49,7 +50,7 @@ export async function pinned(manifest: unknown, binding: RecoveryBinding): Promi
 }
 
 export function permitted(state: RecoveryObservation): RecoveryAction | null {
-  if (state.maintenance !== "none") return null;
+  if (state.maintenance !== "none" || (state.issue && state.issue !== "timeout")) return null;
   if (state.service === "stopped" && state.action === "start" && state.work !== "busy") return "start";
   if (state.service !== "running" || !state.boot) return null;
   if (state.action === "restart" && state.heartbeat === "advancing" && state.readiness === "ready" && state.work === "idle") return "restart";
