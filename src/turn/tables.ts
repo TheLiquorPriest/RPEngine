@@ -962,4 +962,9 @@ CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
   EVIDENCE_STEP,
   WORK_STEP,
   DEPENDENCY_STEP,
+  {
+    version: 38,
+    name: "job_by_state",
+    sql: "CREATE INDEX job_by_state ON job(user,state);",
+  },
 ];

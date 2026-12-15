@@ -101,7 +101,7 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     db.run("RELEASE incomplete");
     const joined = { ...options, version: "joined" };
     const current = migrate(db, registry(), joined);
-    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37]]);
+    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38]]);
     expect(await readdir(options.backups)).toHaveLength(2);
     db.close();
     db = openDatabase(file, 2000);
@@ -119,6 +119,36 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     expect(retainedSources(db, USER, "unknown")).toBe(true);
     expect(retainedSources(db, "other", "unknown")).toBe(false);
   } finally { db.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("fresh and upgraded recovery lookups seek only the owner's queued and running jobs", () => {
+  const sql = "SELECT 1 FROM job INDEXED BY job_by_state WHERE user=? AND state IN ('queued','running') LIMIT 1";
+  const options = { user: USER, version: "current", backups: null, now: () => 1 };
+  for (const upgrade of [false, true]) {
+    const db = openDatabase(":memory:", 2000);
+    try {
+      migrate(db, upgrade ? registry(37) : registry(), options);
+      db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<512)
+        INSERT INTO job(user,id,state) SELECT ?,i,'done' FROM n`, [USER]);
+      db.run("INSERT INTO job(user,id,state) VALUES('other','one','running'),('other','two','queued')");
+      if (upgrade) {
+        expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='job_by_state'").get()).toBeNull();
+        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38]]);
+      }
+      expect(migrate(db, registry(), options)).toEqual({ applied: [], backup: null });
+      expect(db.query<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + sql).all(USER).map(r => r.detail))
+        .toEqual(["SEARCH job USING COVERING INDEX job_by_state (user=? AND state=?)"]);
+      const active = db.query(sql);
+      expect(active.get(USER)).toBeNull();
+      expect(active.get("other")).not.toBeNull();
+      for (const state of ["queued", "running"]) {
+        db.run("UPDATE job SET state=? WHERE user=? AND id='1'", [state, USER]);
+        expect(active.get(USER)).not.toBeNull();
+      }
+      db.run("UPDATE job SET state='done' WHERE user=? AND id='1'", [USER]);
+      expect(active.get(USER)).toBeNull();
+    } finally { db.close(); }
+  }
 });
 
 test("a collision rolls back all of step 35 and leaves the prior step and the backup intact", async () => {
