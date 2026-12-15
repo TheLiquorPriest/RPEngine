@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import type { WorkEvent } from "rp-harness/contract";
+import type { Delivery, WorkEvent } from "rp-harness/contract";
 import { problemsOf } from "../../src/app/routes";
 import type { DependencyEdit } from "../../src/shared/api/dependencies";
 import { DependencyWaits, type DependencyCheckpoint, type DependencySignal } from "../../src/turn/dependencies/wait";
 import { USER } from "../store/fixtures";
-import { fixture, edge, work, ref, signal, target } from "./dependencies-fixture";
+import { fixture, protectedReference, edge, work, ref, signal, target } from "./dependencies-fixture";
 
 test("page press, recorded reason, CAS and receipt survive migration and restart", async () => {
   const f = await fixture();
@@ -66,16 +66,19 @@ test("a private witness gates only the chosen doorway beat at the chosen stage",
   receipt.incarnation = f.cut.incarnation;
   delete receipt.delivery.responseSeq;
   expect(service.gate(target, "reply.release").ready).toBeFalse();
-  receipt.delivery.responseSeq = "6";
+  receipt.delivery.responseSeq = "9";
+  receipt.reader = "other";
+  expect(service.gate(target, "reply.release").ready).toBeFalse();
+  receipt.reader = f.cut.reader;
   const ready = service.gate(target, "reply.release");
   expect(ready.ready).toBeTrue();
   expect(ready.pins).toContainEqual(ref("observation"));
-  expect(ready.pins).toContainEqual(ref("received"));
+  expect(ready.pins).toContainEqual(ref("received-observation"));
   await f.writes.run(db => service.atWriter(db, target, "reply.release", ready.stamp));
   await expect(f.writes.run(db => service.atWriter(db, target, "reply.release", early.stamp))).rejects.toThrow("stale");
   receipt.receipt = ref("new-delivery");
   await expect(f.writes.run(db => service.atWriter(db, target, "reply.release", ready.stamp))).rejects.toThrow("stale");
-  receipt.receipt = ref("received");
+  receipt.receipt = ref("received-observation");
   f.facts.stale.add("hint");
   await expect(f.writes.run(db => service.atWriter(db, target, "reply.release", ready.stamp))).rejects.toThrow("stale");
   expect(service.gate(target, "reply.release").blocked[0].state).toBe("stale");
@@ -88,8 +91,12 @@ test("a private witness gates only the chosen doorway beat at the chosen stage",
 test("loss and replacement never satisfy an old result or delivery, a later correction requires an explicit choice", async () => {
   const f = await fixture();
   const received = await f.complete();
+  f.facts.stale.add("hint");
+  await expect(f.save({ ...edge, stage: "draft" })).rejects.toThrow("stale");
+  expect(f.db.query("SELECT count(*) n FROM dependency_choice").get()).toEqual({ n: 0 });
+  f.facts.stale.delete("hint");
   const first = await f.save({ ...edge, stage: "draft" });
-  expect(first.request).toBe("seen");
+  expect(first.request).toBe("seen-observation");
   received.delivery.form = "missing";
   expect(f.service.gate(target, "draft.edit").blocked[0].state).toBe("stale");
   await f.complete("replacement");
@@ -103,6 +110,10 @@ test("loss and replacement never satisfy an old result or delivery, a later corr
   const revise: DependencyEdit = { ...edge, ...corrected, action: "reconsider", choice: "change", expectedRev: first.decisionRev,
     version: "v2", reasonRef: "corrected-sight", sourceRefs: ["updated"] };
   f.facts.stale.add("hint");
+  f.facts.stale.add("updated");
+  await expect(f.save(revise, "second")).rejects.toThrow("stale");
+  expect(f.service.list({ ...corrected, action: "list" }, signal).items[0].decisionRev).toBe(first.decisionRev);
+  f.facts.stale.delete("updated");
   const second = await f.save(revise, "second");
   expect(second.result).toBe("corrected");
   expect(second.decisionRev).not.toBe(first.decisionRev);
@@ -158,13 +169,16 @@ test("a committed receiving observation survives reopen, rechecks rights and ref
   await f.restart();
   expect(await f.save()).toEqual(saved);
   expect(f.facts.wakes).toEqual([saved.decisionRev]);
-  for (const table of ["dependency", "dependency_choice", "evidence_revision", "delivery"]) {
+  for (const table of ["dependency", "dependency_choice", "evidence_revision"]) {
     expect(f.db.query("SELECT count(*) n FROM " + table).get()).toEqual({ n: 1 });
   }
   const observed = f.events.get(read.event)!;
-  expect((await f.bridge.port.record(f.cut.scope, observed.event)).status).toBe("duplicate");
-  expect(f.db.query("SELECT count(*) n FROM work_link").get()).toEqual({ n: 3 });
-  expect(f.db.query("SELECT count(*) n FROM event_inbox").get()).toEqual({ n: 3 });
+  for (const read of f.requests.values()) {
+    expect((await f.receiver.port.record(f.cut.scope, f.events.get(read.event)!.event)).status).toBe("duplicate");
+  }
+  expect(f.db.query("SELECT count(*) n FROM delivery").get()).toEqual({ n: 5 });
+  expect(f.db.query("SELECT count(*) n FROM work_link").get()).toEqual({ n: 7 });
+  expect(f.db.query("SELECT count(*) n FROM event_inbox").get()).toEqual({ n: 7 });
   const service = f.service;
   const gate = service.gate(target, "reply.release");
   expect(gate.ready).toBeTrue();
@@ -188,6 +202,13 @@ test("a committed receiving observation survives reopen, rechecks rights and ref
   expect(service.list({ ...target, action: "list" }, signal).items).toEqual([]);
   await expect(f.save()).rejects.toThrow("forbidden");
   f.facts.visible = true;
+  await release();
+  f.facts.target = false;
+  await expect(release()).rejects.toThrow("stale");
+  f.facts.target = true;
+  f.proof.basis = { ...f.proof.basis, sources: [ref("another")] };
+  await expect(release()).rejects.toThrow("stale");
+  f.proof.basis = { ...f.proof.basis, sources: [] };
   await release();
   f.placement.generation = "replaced";
   await expect(release()).rejects.toThrow("stale");
@@ -240,6 +261,26 @@ test("a changed submission is not proved by the same piece and attempt", async (
   expect(f.service.gate(target, "reply.release").ready).toBeFalse();
 });
 
+test("a newer material revision blocks release, first use and reconsideration against the old source", async () => {
+  const f = await fixture();
+  const { delivery: { source } } = await f.complete();
+  const saved = await f.save();
+  const ready = f.service.gate(target, "reply.release");
+  expect(ready.ready).toBeTrue();
+  const replacement = { ...source, rev: "two", digest: ref("replacement").digest };
+  await f.writes.run(db => f.evidence.append(db, {
+    origin: "newer", author: "witness", type: "observation", producer: work, audience: [f.cut.reader],
+    fields: [], basis: f.proof.basis, material: { source: replacement, size: "replacement".length, unit: "utf16", mode: "required" },
+  }, source));
+  await expect(f.writes.run(db => f.service.atWriter(db, target, "reply.release", ready.stamp))).rejects.toThrow("stale");
+  await f.restart();
+  expect(f.service.gate(target, "reply.release").blocked[0].state).toBe("stale");
+  await expect(f.save({ ...edge, id: "new" }, "first-use")).rejects.toThrow("stale");
+  await expect(f.save({ ...edge, action: "reconsider", choice: "change", expectedRev: saved.decisionRev,
+    reasonRef: "new-hint" }, "correction")).rejects.toThrow("stale");
+  expect(f.db.query("SELECT count(*) n FROM dependency_choice").get()).toEqual({ n: 1 });
+});
+
 test("a forged whole observation cannot satisfy the receiving minimum", async () => {
   const f = await fixture();
   const read = await f.complete();
@@ -249,15 +290,103 @@ test("a forged whole observation cannot satisfy the receiving minimum", async ()
   expect(f.service.gate(target, "reply.release").ready).toBeFalse();
 });
 
-test("even a durable whole claim needs matching source length and an exact span digest", async () => {
+test("whole claims with a changed source, digest, recipient or size fail at intake without partial writes", async () => {
   const f = await fixture();
-  await f.complete("short", { size: 2, span: { from: 1, to: 3, digest: ref("short").digest, part: "body" } });
-  expect((await f.save()).state).toBe("pending");
-  await f.complete("digest", { span: { from: 0, to: 10, digest: "wrong", part: "body" } });
-  const second = await f.save({ ...edge, id: "second" }, "second");
-  expect(second.state).toBe("pending");
-  expect(f.service.gate(target, "reply.release").ready).toBeFalse();
+  const { offered, admitted, visible, transport, response } = await f.result();
+  await f.receive(offered);
+  await f.receive(admitted);
+  for (const change of [
+    { source: ref("other") }, { recipient: "other" }, { source: { ...visible.source, rev: "two" } },
+    { size: 1, span: { ...visible.span!, to: 6 } }, { span: { ...visible.span!, digest: "other" } }, { placedSeq: "4" },
+  ] satisfies Partial<Delivery>[]) await expect(f.receive({ ...visible, ...change })).rejects.toThrow();
   expect(f.db.query("SELECT count(*) n FROM delivery").get()).toEqual({ n: 2 });
+  expect(f.db.query("SELECT count(*) n FROM event_inbox").get()).toEqual({ n: 4 });
+  await f.receive(visible);
+  await expect(f.receive(response)).rejects.toThrow("conflict");
+  await expect(f.receive({ ...transport, span: { ...transport.span!, part: "other" } })).rejects.toThrow("conflict");
+  expect((await f.save()).state).toBe("pending");
+  expect(f.service.gate(target, "reply.release").ready).toBeFalse();
+  expect(f.db.query("SELECT count(*) n FROM delivery").get()).toEqual({ n: 3 });
+});
+
+test("each minimum uses its own event and span, including after a shifted wire mapping and restart", async () => {
+  const f = await fixture();
+  const id = "door-🔑";
+  const { material, history, recipient, role, body } = await protectedReference(id);
+  expect(role).toBe("user");
+  expect(body === id).toBeTrue();
+  expect(material).toMatchObject({ size: 9, unit: "bytes", source: { digest: ref(id).digest } });
+  expect(history.items.map(row => row.status)).toEqual(["offered", "unknown"]);
+  const { offered, admitted, visible, transport, response } = await f.result(id, material);
+  // This other actor's signed history grants neither visibility nor a receipt.
+  for (const item of history.items) {
+    expect(item).toMatchObject({ source: material.source, form: "unknown", recipient });
+    await expect(f.writes.run(db => f.evidence.delivery(db, item))).rejects.toThrow("forbidden");
+  }
+  expect(f.db.query("SELECT count(*) n FROM delivery").get()).toEqual({ n: 0 });
+  // A distinct authenticated receiving request for the same immutable source.
+  const stages = [offered, admitted, visible, transport, response];
+  const minima = ["request-visible", "transport", "response"] as const;
+  for (const minimum of minima) {
+    await f.save({ ...edge, minimum, id: minimum }, minimum);
+  }
+  const gate = () => f.service.gate(target, "reply.release");
+  for (const [index, step] of stages.entries()) {
+    await f.receive(step);
+    expect(gate().blocked.map(item => item.minimum)).toEqual(minima.slice(Math.max(index - 1, 0)));
+  }
+  const ready = gate();
+  expect(ready.ready).toBeTrue();
+  expect(ready.pins).toContainEqual(material.source);
+  expect(offered.size).toBe(9);
+  expect(visible.size).toBe(7);
+  await f.restart();
+  const rows = f.db.query<{ body: string }, []>("SELECT body FROM delivery ORDER BY seq").all();
+  expect(rows.map(r => JSON.parse(r.body))).toEqual(stages);
+  await f.writes.run(db => f.service.atWriter(db, target, "reply.release", ready.stamp));
+  const { pageRows } = f.facts.limits;
+  f.facts.limits.pageRows = 1;
+  const ask = { ...target, action: "list" } as const;
+  let page = f.service.list(ask, signal);
+  for (const stage of stages.slice(2)) {
+    expect(page.items).toMatchObject([{ version: "v1", minimum: stage.status, request: stage.request, result: id, state: "satisfied" }]);
+    if (page.next) page = f.service.list({ ...ask, cursor: page.next }, signal);
+  }
+  expect(page.next).toBeNull();
+  f.facts.limits.pageRows = pageRows;
+  const view = f.requests.get("request-visible")!;
+  view.delivery.span = transport.span;
+  expect(gate().blocked.map(i => i.minimum)).toEqual(["request-visible"]);
+  await expect(f.writes.run(db => f.service.atWriter(db, target, "reply.release", ready.stamp))).rejects.toThrow("stale");
+  view.delivery.span = visible.span;
+  const sent = f.requests.get("transport")!;
+  sent.reader = "other";
+  expect(gate().blocked.map(i => i.minimum)).toEqual(["transport"]);
+  sent.reader = f.cut.reader;
+  // A retained response cannot reconstruct a missing wire observation.
+  await f.writes.run(db => {
+    db.run("DELETE FROM delivery WHERE id=? AND json_extract(body,'$.status')='transport'", [transport.id]);
+  });
+  await f.restart();
+  expect(gate().blocked.map(i => i.minimum)).toEqual(["transport", "response"]);
+  await expect(f.writes.run(db => f.service.atWriter(db, target, "reply.release", ready.stamp))).rejects.toThrow("stale");
+});
+
+test("an unproved transport and answer cannot upgrade the proved request", async () => {
+  const f = await fixture();
+  const { offered, admitted, visible, response } = await f.result("reference", {
+    source: ref("reference"), size: 9, unit: "utf16", mode: "reference",
+  });
+  for (const d of [offered, admitted, visible]) await f.receive(d);
+  const wire: Delivery = { ...offered, status: "transport", placedSeq: admitted.placedSeq, visibleSeq: visible.visibleSeq };
+  await f.receive(wire);
+  await expect(f.receive(response)).rejects.toThrow("conflict");
+  await f.receive({ ...wire, status: "response", responseSeq: "11" });
+  expect((await f.save({ ...edge, minimum: "request-visible" })).state).toBe("satisfied");
+  for (const minimum of ["transport", "response"] as const) {
+    expect((await f.save({ ...edge, minimum, id: minimum }, minimum)).state).toBe("pending");
+  }
+  expect(f.service.gate(target, "reply.release").blocked.map(i => i.minimum)).toEqual(["transport", "response"]);
 });
 
 test("independent visit, payload and reader caps with cut-bound cursors", async () => {

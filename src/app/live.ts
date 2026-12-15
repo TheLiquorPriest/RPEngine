@@ -1062,7 +1062,7 @@ function project(s: AnyShape, value: unknown, stock: boolean): JsonValue | undef
   }
 }
 
-type TraceTarget = Pick<StockTraceRecord, "scope" | "path" | "generation" | "run" | "attempt"> & { agent?: string };
+type TraceTarget = Pick<StockTraceRecord, "scope" | "path" | "generation" | "run" | "attempt"> & { agent?: string; kind?: StockTraceRecord["event"]["kind"] };
 type Authorize = (target: TraceTarget) => boolean;
 
 function positioned(piece: StreamPiece): boolean {
@@ -1072,13 +1072,18 @@ function positioned(piece: StreamPiece): boolean {
     (piece.text !== undefined || piece.thinking !== undefined) && field(piece.text, piece.textAt) && field(piece.thinking, piece.thinkingAt);
 }
 
-/** The assembler binds this predicate to the original producer, current
- * grant, path and generation. Historic callbacks continue through the
- * existing persistence and watch path. Stock items bypass the old watch. */
-export function liveTrace(hub: LiveHub, legacy: TracePort, authorize: Authorize): Required<TracePort> {
+export type TraceIntake = (item: StockTraceRecord | StreamPiece) => "accept" | "duplicate" | "gap" | "reset";
+
+/** Capture the publisher once. A completed producer may still authorize
+ * delivery of prior events, never publication of new ones. Historic callers
+ * with a single predicate must still pass it at every delivery. */
+export function liveTrace(hub: LiveHub, legacy: TracePort, publisher: Authorize | { trace: Authorize; delivery?: Authorize }, ingest?: TraceIntake): Required<TracePort> {
+  const authorize = typeof publisher === "function" ? publisher : publisher.trace.bind(publisher);
+  const deliver = typeof publisher === "function" ? publisher : publisher.delivery?.bind(publisher) ?? authorize;
   function send(item: StockTraceRecord | StreamPiece): void {
     const { run, generation, attempt, agent, scope, path } = item;
     const target: TraceTarget = {
+      ...("event" in item && { kind: item.event.kind }),
       run, generation, attempt, agent: typeof agent === "string" ? agent : agent?.id,
       scope: scope.chat === undefined ? { user: scope.user, session: scope.session } :
         { user: scope.user, session: scope.session, chat: scope.chat, turn: scope.turn },
@@ -1093,7 +1098,11 @@ export function liveTrace(hub: LiveHub, legacy: TracePort, authorize: Authorize)
         ("event" in item ? !Number.isSafeInteger(item.seq) || item.seq < 1 : !positioned(item))) {
       throw new Error("live.trace");
     }
-    hub.publishKind(chat, kind, data, { authorize, target });
+    const result = ingest?.(item);
+    if (result === "duplicate") return;
+    const fence = { authorize: deliver, target };
+    if (result === "gap" || result === "reset") hub.publishKind(chat, kind, data, fence, true);
+    if (result !== "reset") hub.publishKind(chat, kind, data, fence);
   }
   return {
     event: (record) => legacy.event(record),
@@ -1218,7 +1227,10 @@ function joined(tail: Held, next: LiveEvent) {
         b.toSeq === a.toSeq && text === "" && thinking === "") {
       return appended(tail, { ...next, data: { ...a, at: b.at } }, "");
     }
-    if (a.toSeq + 1 !== b.fromSeq || text === undefined || thinking === undefined) return "gap";
+    // The durable Talk producer stamps every piece with call_started.seq.
+    // Accept progress within that sequence when both offsets still agree.
+    const sameCall = a.toSeq === b.fromSeq && b.fromSeq === b.toSeq;
+    if ((!sameCall && a.toSeq + 1 !== b.fromSeq) || text === undefined || thinking === undefined) return "gap";
     const data = {
       ...a, ...b, fromSeq: a.fromSeq,
       ...(typeof a.text === "string" && { text: a.text + text, textAt: a.textAt }),
@@ -1272,11 +1284,17 @@ export class Following {
   }
 
   /** @internal The hub's: one event of the chat. */
-  give(event: LiveEvent, json: string, check?: Fence): void {
+  give(event: LiveEvent, json: string, check?: Fence, lost = false): void {
     if (this.stopped || this.reader.active?.() === false) return;
+    if (lost) {
+      this.tail = undefined;
+      this.loss(event.seq, event, check);
+      if (this.notify) this.notify();
+      else if (!this.full) this.ready();
+      return;
+    }
     if (!this.full && !this.notify && !this.held.size && !this.missed && this.reader.writable?.() !== false) {
-      if (check && !current(check)) return;
-      if (!this.budget.fits(Buffer.byteLength(json))) {
+      if ((check && !current(check)) || !this.budget.fits(Buffer.byteLength(json))) {
         this.loss(event.seq, event, check);
         this.ready();
         return;
@@ -1454,7 +1472,7 @@ export class LiveHub {
   }
 
   /** @internal `publish` for any declared kind: an area's own publishes through its kind's handle (`liveKind`). */
-  publishKind(chat: string, kind: string, data: JsonValue, check?: Fence): LiveEvent {
+  publishKind(chat: string, kind: string, data: JsonValue, check?: Fence, lost = false): LiveEvent {
     const declared = Object.hasOwn(this.kinds, kind) ? this.kinds[kind] : undefined;
     if (declared === undefined) throw new Error(`The live socket carries no "${kind}" events: the kinds it carries are declared in src/app/live.ts and in the areas' files (${Object.keys(this.kinds).join(", ")}).`);
     if (kind === "trace" || kind === "delta") {
@@ -1470,8 +1488,8 @@ export class LiveHub {
     const out: LiveEvent = { chat, seq, kind, ...(declared.key === undefined ? {} : { key: declared.key }), at: this.options.now(), data };
     const followers = this.followers.get(chat);
     if (followers === undefined) return out;
-    const json = JSON.stringify(out);
-    for (const following of followers) following.give(out, json, check);
+    const json = lost ? "" : JSON.stringify(out);
+    for (const following of followers) following.give(out, json, check, lost);
     return out;
   }
 

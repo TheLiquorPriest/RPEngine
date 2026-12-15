@@ -176,6 +176,11 @@ describe("turn ledger end-to-end rig turn (4.56 (a), (b), (e))", () => {
     const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     const turn = await settledTurn(b, gen.generationId!);
 
+    // The turn settles on release. The standing lead's final scripted call
+    // belongs to its own stretch and can still be in flight at that point.
+    await b.until("the standing lead to finish", () => !b.turns.harness.live.running(USER).some(run =>
+      run.what === "stretch" && run.scope.turn === turn.id && run.agents.some(agent => agent.definition === "author")));
+
     // Record beat and table spots through 4.65 / 4.68 seams, plus understudy user-character play seam (4.73).
     await b.turns.ledger.setSpot(USER, turn.id, "beat", "b01", "quay");
     await b.turns.ledger.setSpot(USER, turn.id, "table", "play/lantern", "lantern-room", "b02");
@@ -509,6 +514,10 @@ describe("kill make-up deduplication and cut-short estimate handling (4.87)", ()
     b.turns.ledger.record({ seq: 2, at: 1420, run: "run-survive", scope: { user: USER, chat: CHAT, session: "s", turn: turn.id }, agent: keeperRef, event: dupEvent });
     b.turns.ledger.record({ seq: 3, at: 1421, run: "run-survive", scope: { user: USER, chat: CHAT, session: "s", turn: turn.id }, agent: keeperRef, event: dupEvent });
 
+    // A different producer can reuse the run id on a Talk with no turn.
+    b.turns.ledger.record({ seq: 4, at: 1422, run: "run-survive", scope: { user: USER, chat: CHAT, session: "other" },
+      agent: keeperRef, event: { kind: "run_ended", outcome: { status: "released", released: true, usage: pricedUsage } } }, "separate");
+
     // Record a run ended by a kill arriving as a finished (`stopped`) run under its own id, with a cut-short call whose spend is unknown.
     const cutShortUsage: Usage = {
       calls: 1,
@@ -541,6 +550,8 @@ describe("kill make-up deduplication and cut-short estimate handling (4.87)", ()
 
     const ledger = await b.turns.ledger.read(USER, CHAT, turn.id);
     const survivePiece = ledger.pieces.find((p) => p.run === "run-survive" && p.agent === "agent-k")!;
+    expect(survivePiece.state).toBe("working");
+    expect(survivePiece.ended).toBeNull();
     expect(survivePiece.usage.calls).toBe(1);
     expect(survivePiece.usage.input).toBe(1000);
     expect(survivePiece.usage.output).toBe(250);
