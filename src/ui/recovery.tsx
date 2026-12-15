@@ -5,9 +5,11 @@ import { permitted } from "../shared/recovery";
 import { RECOVERY_LIFE_MS, type RecoveryIntent, type RecoveryLink, type RecoveryResult } from "../shared/recovery-wire";
 import { useApp } from "./app";
 import { recoveryWords as words } from "./recovery-words";
-import { type Store, useSelect } from "./store";
+import { createStore, type Store, useSelect } from "./store";
 import { useUiSetting } from "./ui-settings";
 import { duration } from "./words";
+
+const noSubscriptions = createStore("attached" as const);
 
 export const RecoveryOpen = createContext<{ open(): void; ordinary?(timeout: number): Promise<boolean> } | null>(null);
 export const RECOVERY_CSS = `
@@ -30,7 +32,10 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
   onOrdinary?(available: boolean): void;
 }) {
   const { client, timers } = useApp();
-  const connection = useSelect(client.state, (s) => s.phase);
+  const phaseOfRoad = useSelect(client.state, (s) => s.phase);
+  const follows = useSelect(client.subscriptions ?? noSubscriptions, (s) => s);
+  const connection = phaseOfRoad !== "direct" && phaseOfRoad !== "relay" ? phaseOfRoad :
+    follows === "attached" ? phaseOfRoad : follows === "failed" ? "failed" : "connecting";
   const connected = connection === "direct" || connection === "relay";
   const timeout = useUiSetting("startMs");
   const poll = useUiSetting("probeMs");

@@ -40,7 +40,7 @@ export const NOT_FREED: FreedShown = { busy: false, answer: null, problem: null 
  * process that answers started after `since` (the one the press was made against) says which build it runs and how long it took from the press.
  * The returned function stops the waiting.
  */
-export function watchRestart(client: Pick<RpeClient, "call">, since: number, pressed: number, poll: { every: number; timers: Timers }, onBack: (back: { build: string; tookMs: number }) => void): () => void {
+export function watchRestart(client: Pick<RpeClient, "call">, since: number, pressed: number, poll: { every: number; timers: Timers; unit?: string | null; stopped?: () => void }, onBack: (back: { build: string; tookMs: number }) => void): () => void {
   let alive = true;
   let timer: unknown = null;
   const later = (): void => {
@@ -52,7 +52,12 @@ export function watchRestart(client: Pick<RpeClient, "call">, since: number, pre
       (how) => {
         if (!alive) return;
         // The process pressed against answers for as long as it waits for the turns and jobs running: only one that started later is the restarted one.
-        if (how.since > since + 1000) onBack({ build: how.build, tookMs: poll.timers.now() - pressed });
+        if ((poll.unit !== undefined && how.unit !== poll.unit) || how.runs !== "service") {
+          poll.stopped?.();
+          return;
+        }
+        if (how.since > since) onBack({ build: how.build, tookMs: poll.timers.now() - pressed });
+        else if (poll.stopped && how.restart !== "waiting" && how.restart !== "restarting") poll.stopped();
         else later();
       },
       later,
@@ -113,7 +118,7 @@ export function ServiceView(props: ServiceViewProps) {
         </Banner>
       )}
       {restart.problem === null ? null : (
-        <Banner tone="neg" icon="alert" title="Not restarted">
+        <Banner tone="neg" icon="alert" title="Restart unconfirmed">
           <span>{restart.problem}</span>
         </Banner>
       )}
@@ -126,7 +131,7 @@ export function ServiceView(props: ServiceViewProps) {
       {restart.back === undefined ? null : (
         <Banner tone="info" icon="check" title="RPE is back">
           <span data-restart-back>
-            RPE is back on build {restart.back.build}; the restart took {duration(restart.back.tookMs)}.
+            RPE answered on build {restart.back.build} {duration(restart.back.tookMs)} after the request.
           </span>
         </Banner>
       )}
