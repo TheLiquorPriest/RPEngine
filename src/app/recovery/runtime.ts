@@ -11,6 +11,8 @@ import { writeWhole } from "../disk";
 import { RECOVERY_KEY, rotateRecovery, type SecretsFile } from "../secrets";
 import type { Builds } from "../update";
 import { activeOwner, operationRoot, sameOwner } from "./operation";
+import { deniedFile, eraseId } from "./lease";
+import { existsSync } from "node:fs";
 import { requireFact } from "./unit";
 
 export const controlPath = "/_local/recovery";
@@ -129,6 +131,11 @@ export class RuntimeControl {
           return Response.json({ publicKey: await rotateRecovery(this.secrets) });
         }
         if (!owner || !["enroll", "deny", "remove"].includes(owner.what)) return no();
+        const part = await this.secrets.read(RECOVERY_KEY);
+        if (!isRecord(part) || typeof part.publicKey !== "string" || !this.active ||
+            !sameOwner(owner, await activeOwner(this.data)) ||
+            (owner.what !== "enroll" && !existsSync(deniedFile(this.data))) ||
+            eraseId(this.data, part.publicKey) !== id) return no();
         await this.secrets.write(RECOVERY_KEY, null);
         return Response.json(true);
       };

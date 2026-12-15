@@ -10,7 +10,8 @@ import { approvedRuntime, consentFile, initializeInstallation, manifestShape, re
 import { sha256, STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
 import { SIGN_IN_PART } from "../../src/app/command-routes";
 import { inspect } from "../../src/app/recovery/unit";
-import { removeManaged, revoke } from "../../src/app/commands/recovery";
+import { deniedFile, eraseId } from "../../src/app/recovery/lease";
+import { removeManaged, revoke, withdraw, stillWithdrawn } from "../../src/app/commands/recovery";
 import { startRecoveryTransport } from "../../src/adapter/lumiverse/recovery";
 import { recoveryPage } from "../../src/adapter/lumiverse/recovery-page";
 import { KEEP_EVERY_MS } from "../../src/adapter/lumiverse/session";
@@ -107,8 +108,12 @@ test("two public pins coexist, a changed key conflicts and extension replacement
   const io = { ...cliIo(), home: bed.root };
   const monitor = rpeService("monitor-" + sha256(data).slice(0, 32), io.env, io.home);
   const fileOfConsent = join(operationRoot(data), "allowed.json");
-  await writeFile(fileOfConsent, JSON.stringify({ data, binding: a, uid, source, runtime: rpeService("example", io.env, io.home), monitor }));
-  const deny = (user: string) => exclusive(data, "deny", () => revoke(bed.paths, bed.config(), io, user));
+  await writeFile(fileOfConsent, JSON.stringify({ data, binding: a, uid, source, runtime: rpeService("example", io.env, io.home), monitor,
+    journal: initializeJournal(data, publicKey) }));
+  const deny = async (user: string) => {
+    const selected = withdraw(bed.paths, io, user);
+    return selected ? exclusive(data, "deny", () => revoke(bed.paths, bed.config(), io, selected)) : false;
+  };
   await expect(deny("two")).rejects.toThrow();
   expect(await present(a)).toBeTrue();
   await secrets.write(RECOVERY_KEY, firstKey);
@@ -118,6 +123,7 @@ test("two public pins coexist, a changed key conflicts and extension replacement
     expect(await Bun.file(fileOfConsent).exists()).toBeFalse();
     expect(await Bun.file(join(operationRoot(data), "revoked.json")).exists()).toBeTrue();
   });
+  const originalSelection = withdraw(bed.paths, io, "one")!;
   const wedged = await takeFolderLock(data, "serve", { waitMs: 0 });
   try {
     expect(await run()).toBe(1);
@@ -133,7 +139,26 @@ test("two public pins coexist, a changed key conflicts and extension replacement
   expect(await secrets.read(RECOVERY_KEY)).toBeNull();
   expect(await present(a)).toBeFalse();
   expect(await present(b)).toBeTrue();
-  await secrets.write(RECOVERY_KEY, null);
+  const fresh = { ...a, publicKey: await rotateRecovery(secrets) };
+  await change(fresh);
+  const replacement = { ...originalSelection, binding: fresh, journal: initializeJournal(data, fresh.publicKey) };
+  await writeFile(fileOfConsent, JSON.stringify(replacement));
+  const stale = () => exclusive(data, "deny", () => revoke(bed.paths, bed.config(), io, originalSelection));
+  await expect(stale()).rejects.toThrow();
+  expect(() => stillWithdrawn(data, originalSelection)).toThrow();
+  expect(() => stillWithdrawn(data, null)).toThrow();
+  expect(await present(fresh)).toBeTrue();
+  expect(await present(b)).toBeTrue();
+  expect(await secrets.read(RECOVERY_KEY)).toMatchObject({ publicKey: fresh.publicKey });
+  const retry = withdraw(bed.paths, io, "one")!;
+  await expect(stale()).rejects.toThrow();
+  await expect(exclusive(data, "remove", () => revoke(bed.paths, bed.config(), io,
+    { ...retry, journal: originalSelection.journal }))).rejects.toThrow();
+  expect(await present(fresh)).toBeTrue();
+  expect(await secrets.read(RECOVERY_KEY)).toMatchObject({ publicKey: fresh.publicKey });
+  expect(await deny("one")).toBeTrue();
+  expect(await present(fresh)).toBeFalse();
+  expect(await present(b)).toBeTrue();
   await expect(signingKey(secrets, b.publicKey)).rejects.toThrow();
   await writeFile(file, original);
   expect(await present(b)).toBeFalse();
@@ -204,7 +229,19 @@ test("the owner socket verifies the main-loop pulse and the TCP listener cannot 
       const { publicKey } = await control(bed.paths.root, 3000, "rotate") as { publicKey: string };
       expect((await signingKey(secrets, publicKey)).extractable).toBeFalse();
     });
-    await exclusive(bed.paths.root, "deny", () => control(bed.paths.root, 3000, "erase"));
+    const data = bed.paths.root;
+    const part = await secrets.read(RECOVERY_KEY) as { publicKey: string };
+    const revoked = { data, binding: { publicKey: part.publicKey }, journal: initializeJournal(data, part.publicKey) };
+    await writeFile(deniedFile(data), JSON.stringify(revoked));
+    const stale = await exclusive(data, "deny", async () => eraseId(data, part.publicKey));
+    await exclusive(data, "deny", async () => {
+      await expect(control(data, 3000, "erase", stale)).rejects.toThrow();
+      const token = eraseId(data, part.publicKey);
+      await writeFile(deniedFile(data), JSON.stringify({ ...revoked, journal: initializeJournal(data, part.publicKey) }));
+      await expect(control(data, 3000, "erase", token)).rejects.toThrow();
+      expect(await secrets.read(RECOVERY_KEY)).toMatchObject({ publicKey: part.publicKey });
+      await control(data, 3000, "erase", eraseId(data, part.publicKey));
+    });
     expect(await secrets.read(RECOVERY_KEY)).toBeNull();
     await app.close();
     await expect(control(bed.paths.root, 3000, "ready", id)).rejects.toThrow();

@@ -121,9 +121,10 @@ export async function runCli(argv: readonly string[], io: CliIO, options: CliOpt
             await enroll(paths, config, io, flags.name, flags.user);
             io.out("Monitor started. Check the recovery connection in Lumiverse.");
           } else {
-            if (!withdraw(paths, io, flags.user)) throw new Error("There is no recovery enrollment for this folder.");
+            const selected = withdraw(paths, io, flags.user);
+            if (!selected) throw new Error("There is no recovery enrollment for this folder.");
             try {
-              await exclusive(paths.root, "deny", () => revoke(paths, config, io, flags.user));
+              await exclusive(paths.root, "deny", () => revoke(paths, config, io, selected));
             } catch {
               throw new Error("Recovery permission withdrawn. Cleanup pending. Retry deny --recovery after maintenance or use down to remove a stalled service.");
             }
