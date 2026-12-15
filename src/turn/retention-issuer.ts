@@ -52,7 +52,7 @@ async function entry(path: string) {
   }
 }
 
-async function* locations(app: App, user: string, size: number, bytes: number, signal: AbortSignal) {
+export async function* locations(app: App, user: string, size: number, bytes: number, signal: AbortSignal) {
   const { files } = app.paths;
   async function directory(path: string) {
     const found = await entry(path);

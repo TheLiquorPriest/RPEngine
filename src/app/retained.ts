@@ -56,6 +56,15 @@ function layout(db: Database): Layout {
     result.state = "complete";
     result.tables.push(...tables);
   }
+  const inventory = ["retention_owner", "retention_store", "retention_alias", "retention_original"];
+  const found = db.query<{ n: number }, []>(
+    `SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('${inventory.join("','")}')`,
+  ).get()?.n;
+  const issued = recorded && db.query("SELECT 1 FROM migration WHERE area='retention' AND version=1").get();
+  if (issued || found) {
+    if (ended || !issued || found !== inventory.length) result.state = "partial";
+    else result.tables.push(...inventory);
+  }
   if (!db.inTransaction) layouts.set(db, result);
   return result;
 }

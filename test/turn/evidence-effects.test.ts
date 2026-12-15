@@ -20,7 +20,9 @@ import { digest, same } from "../../src/turn/evidence/scope";
 import type { RetentionOwner } from "../../src/turn/retention-issuer";
 import { physicalOwner, type FileEnrollment, type OriginalApproval } from "../../src/turn/retention-physical";
 import { takeFolderLock } from "../../src/app/data-folder";
-import { piRetention, type RetentionConnect, type RetentionControl } from "../../src/turn/retention-install";
+import { createdRetention, createRetainedThread, type CreatedControl } from "../../src/turn/retention-creator";
+import { RETENTION_MIGRATIONS } from "../../src/turn/retention-tables";
+import { piRetention, type RetentionAuthority, type RetentionConnect, type RetentionControl } from "../../src/turn/retention-install";
 import { Auth } from "../../src/app/auth";
 import { makeBackup, type StoreCopier } from "../../src/app/backup";
 import { backupOps } from "../../src/app/backups-route";
@@ -64,6 +66,7 @@ function registry(harness = Infinity, store = Infinity) {
   migrations.add("prompt", PROMPT_MIGRATIONS);
   migrations.add("files", TREE_MIGRATIONS);
   migrations.add("harness", HARNESS_MIGRATIONS.filter(s => s.version <= harness));
+  if (harness === Infinity) migrations.add("retention", RETENTION_MIGRATIONS);
   return migrations;
 }
 
@@ -110,14 +113,15 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     db.run("RELEASE incomplete");
     const joined = { ...options, version: "joined" };
     const current = migrate(db, registry(), joined);
-    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38], ["harness", 39]]);
+    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38], ["harness", 39], ["retention", 1]]);
     expect(await readdir(options.backups)).toHaveLength(2);
     db.close();
     db = openDatabase(file, 2000);
     expect(migrate(db, registry(), joined)).toEqual({ applied: [], backup: null });
     expect(db.query("SELECT value FROM kv WHERE user=? AND key='original'").get(USER)).toEqual({ value: '{ "amount":25 }' });
     for (const object of ["INDEX work_high", "TRIGGER reclaim_work", "TABLE work_link", "INDEX dependency_required",
-      "TRIGGER retain_dependency_choice", "TABLE dependency_choice"]) {
+      "TRIGGER retain_dependency_choice", "TABLE dependency_choice", "TABLE retention_alias", "TABLE retention_original",
+      "TABLE retention_store", "TABLE retention_owner"]) {
       db.run("SAVEPOINT damaged");
       db.run("DROP " + object);
       expect(() => migrate(db, registry(), joined)).toThrow("unavailable");
@@ -142,7 +146,7 @@ test("fresh and upgraded recovery lookups seek only the owner's queued and runni
       db.run("INSERT INTO job(user,id,state) VALUES('other','one','running'),('other','two','queued')");
       if (upgrade) {
         expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='job_by_state'").get()).toBeNull();
-        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38], ["harness", 39]]);
+        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38], ["harness", 39], ["retention", 1]]);
       }
       expect(migrate(db, registry(), options)).toEqual({ applied: [], backup: null });
       expect(db.query<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + sql).all(USER).map(r => r.detail))
@@ -1130,12 +1134,60 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
   } finally { lock.release(); await fixtures.close(); await bed.remove(); }
 });
 
-test("installed Pi inspection requires the original approved writer across restart", async () => {
+test("issued roots require the installed page and leave interrupted creation unclaimed", async () => {
   const bed = await makeBed();
   const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
   const config = { lumiverse: { url: null, user: USER } };
   const local = { resumeOnStart: false, fetch: async () => { throw Error("offline"); } } as const;
-  const chat = "c", session = "desk", store = "dock";
+  try {
+    const seed = compose(local);
+    const app = await bed.open({ areas: seed.areas, config });
+    try {
+      const turns = seed.turns()!;
+      const token = await app.auth.mintSession("web shell");
+      const auth = app.auth.answer("page", token.token, "tcp")!;
+      for (const chat of ["c", "d", "e"]) {
+        await turns.chats.place(USER, chat, { character: null, chat: { name: chat } });
+        await app.writes.run(() => turns.store.user(USER).createChat({ id: chat }));
+      }
+      const add = (chat: string | null) => createRetainedThread(app, turns, auth, chat);
+      await expect(createRetainedThread(app, turns, { ...auth, user: "other" }, "c")).rejects.toThrow();
+      const placing = add("c");
+      await expect(add("c")).rejects.toThrow("conflict");
+      const a = await placing, b = await add("c");
+      expect(a.store).toBe(b.store);
+      expect(a.session).not.toBe(b.session);
+      const alone = await add(null);
+      expect(alone.store).not.toBe(a.store);
+      expect(app.db.query("SELECT stores FROM retention_owner").get()).toEqual({ stores: 3 });
+      const path = await turns.env.durable!.file({ user: USER, chat: "d" });
+      await mkdir(dirname(path), { recursive: true });
+      await Bun.write(path, "interrupted");
+      await expect(add("d")).rejects.toThrow();
+      expect(await Bun.file(path).text()).toBe("interrupted");
+      await app.writes.run(db => db.run(`CREATE TEMP TRIGGER interrupt_setup AFTER INSERT ON retention_store
+        BEGIN SELECT RAISE(ABORT,'interrupted'); END`));
+      await expect(add("e")).rejects.toThrow("interrupted");
+      await app.writes.run(db => db.run("DROP TRIGGER interrupt_setup"));
+      const orphan = await turns.env.durable!.file({ user: USER, chat: "e" });
+      expect((await stat(orphan)).size).toBeGreaterThan(0);
+      await expect(add("e")).rejects.toThrow("conflict");
+      expect(app.db.query("SELECT 1 FROM talk WHERE chat='e'").get()).toBeNull();
+      await app.auth.endSession(auth.credential!.hash);
+      await expect(add("c")).rejects.toThrow("forbidden");
+      expect(app.db.query("SELECT stores FROM retention_owner").get()).toEqual({ stores: 3 });
+    } finally { await app.close(); }
+  } finally { lock.release(); await bed.remove(); }
+});
+
+test.each(["held", "issued"])("installed Pi inspection requires the original approved writer across restart (%s)", async mode => {
+  const issued = mode === "issued";
+  const bed = await makeBed();
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const config = { lumiverse: { url: null, user: USER } };
+  const local = { resumeOnStart: false, fetch: async () => { throw Error("offline"); } } as const;
+  const chat = "c";
+  let session = "desk", store = "dock";
   const root = { user: USER, chat, session };
   const alone = { user: USER, chat: undefined, session: "alone" };
   const first = { host: "rpe", user: USER, principal: "pilot", generation: "prior", grant: ref("writer") };
@@ -1153,7 +1205,48 @@ test("installed Pi inspection requires the original approved writer across resta
   let active: Admission | undefined, approval: OriginalApproval | undefined;
   let bound: RetentionOwner | undefined;
   const reads: string[] = [], attempts: string[] = [];
-  const connect = piRetention(async app => ({
+  const scoped = (id: string) => ({ ...ref(id), space: path.space });
+  let control: CreatedControl | undefined;
+  const authority = (owner: RetentionOwner): RetentionAuthority => {
+    bound = owner;
+    return {
+      limits: () => limits, registry: () => registry,
+      work: current => ({
+        authorize: async () => ({ allowed: false, reason: "forbidden" }),
+        resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
+        checkBasis: (scope, basis) => current()!.evidence.validate(scope, basis),
+        record: (scope, event) => current()!.evidence.publish(scope, event),
+      }),
+      async recover() { return "unresolved"; },
+      async hold(locator) {
+        if (locator.kind === "recover") {
+          attempts.push(JSON.stringify([locator.key.store, locator.key.op, locator.key.index]));
+          if (!settle || !same(locator.key, { store, op: "cross", index: 0 })) return;
+        } else if (locator.kind !== "producer" || !same(locator.producer, producer)) return;
+        if (!active || locator.user !== USER) return;
+        const current = active;
+        return {
+          current: () => current === active ? current : undefined,
+          provenance(db, who, record) {
+            if (!db.inTransaction || !same(who, signed) || !current.binding ||
+              record.table !== "effect_intent" && record.table !== "effect_receipt" ||
+              !same(record.value, current.binding.request)) return;
+            return { complete: true, sources: [{ chat, kind: "scope" }],
+              peers: [{ chat, session, store, generation: signed.generation }] };
+          },
+          visible: (_, who, to, r) => same(who, signed) && to === signed.principal && r.space === path.space,
+          external: () => "current", attest: () => false, observed: () => false,
+          intake() { throw Error("unexpected"); },
+          destination(db) {
+            if ((db.inTransaction || settle) && db.query("SELECT 1 FROM kv WHERE user=? AND key='dock' AND value='1'").get(USER))
+              return scoped("port");
+          },
+          release() {},
+        };
+      },
+    };
+  };
+  const connect = issued ? createdRetention((_, owner) => authority(owner), value => { control = value; }) : piRetention(async app => ({
     account: auth => auth === app.auth ? account : undefined,
     inventory: {
       current: () => ({ scope: account, stamp: account.generation, stores: files.length }),
@@ -1164,49 +1257,13 @@ test("installed Pi inspection requires the original approved writer across resta
       },
       async close() { closed++; },
     },
-    authority(owner) {
-      bound = owner;
-      return {
-        limits: () => limits, registry: () => registry,
-        work: current => ({
-          authorize: async () => ({ allowed: false, reason: "forbidden" }),
-          resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
-          checkBasis: (scope, basis) => current()!.evidence.validate(scope, basis),
-          record: (scope, event) => current()!.evidence.publish(scope, event),
-        }),
-        async recover() { return "unresolved"; },
-        async hold(locator) {
-          if (locator.kind === "recover") {
-            attempts.push(JSON.stringify([locator.key.store, locator.key.op, locator.key.index]));
-            if (!settle || !same(locator.key, { store, op: "cross", index: 0 })) return;
-          } else if (locator.kind !== "producer" || !same(locator.producer, producer)) return;
-          if (!active || locator.user !== USER) return;
-          const current = active;
-          return {
-            current: () => current === active ? current : undefined,
-            provenance(db, who, record) {
-              if (!db.inTransaction || !same(who, signed) || !current.binding ||
-                record.table !== "effect_intent" && record.table !== "effect_receipt" ||
-                !same(record.value, current.binding.request)) return;
-              return { complete: true, sources: [{ chat, kind: "scope" }],
-                peers: [{ chat, session, store, generation: signed.generation }] };
-            },
-            visible: (_, who, to, r) => same(who, signed) && to === signed.principal && r.space === path.space,
-            external: () => "current", attest: () => false, observed: () => false,
-            intake() { throw Error("unexpected"); },
-            destination(db) {
-              if ((db.inTransaction || settle) && db.query("SELECT 1 FROM kv WHERE user=? AND key='dock' AND value='1'").get(USER))
-                return ref("port");
-            },
-            release() {},
-          };
-        },
-      };
-    },
+    authority,
   }));
   async function start() {
     const composition = compose({ ...local, retention: connect });
-    const app = await bed.open({ areas: composition.areas, config });
+    const base = bed.config(config);
+    const app = await openApp({ areas: composition.areas, config: { ...base, workers: { ...base.workers, readSources: 4 } },
+      paths: bed.paths, version: "1.0.0", now: () => bed.clock.now, log: lineLog(() => {}) });
     return { app, turns: composition.turns()! };
   }
   try {
@@ -1216,29 +1273,67 @@ test("installed Pi inspection requires the original approved writer across resta
       const turns = seed.turns()!;
       expect(retainedDurable(initial.db)).toBeUndefined();
       const folders = await turns.chats.place(USER, chat, { character: null, chat: { name: chat } });
-      const { created, seed: source } = await initial.writes.run(db => {
-        for (const name of [session, signed.session]) db.run("INSERT INTO talk VALUES(?,?,?,1)", [USER, name, chat]);
-        db.run("INSERT INTO talk VALUES(?,?,NULL,1)", [USER, alone.session]);
-        return turns.store.user(USER).createChat({ id: chat });
-      });
-      await turns.harness.sessions.opensWith(root, chat);
-      const disk = turns.env.durable!;
-      const single = await disk.file({ user: USER, session: alone.session });
-      await mkdir(dirname(single), { recursive: true });
-      expect((await turns.harness.sessions.copyStore({ user: USER, chat }, single)).copied).toBeTrue();
-      const common = { scope: first, members: 1, origin: { kind: "talk", opened: 1 }, history: [], earlier: false,
-        aliases: async () => ({ items: [], done: true }) } satisfies Partial<FileEnrollment>;
-      files.push({ ...common, chat, session, store, attempt: path.attempt, members: 2,
-        aliases: async () => ({ items: [{ session: signed.session, origin: common.origin }], done: true }),
-        placement: { character: folders.character, folder: folders.chat, created, seed: source },
-        file: await identity(await disk.file(root)) },
-      { ...common, chat: undefined, session: alone.session, store: "solo", placement: null, file: await identity(single) });
+      if (issued) {
+        await initial.writes.run(() => turns.store.user(USER).createChat({ id: chat }));
+        const token = await initial.auth.mintSession("web shell");
+        const auth = initial.auth.answer("page", token.token, "tcp")!;
+        const fresh = await createRetainedThread(initial, turns, auth, chat);
+        session = root.session = signed.session = origin.session = fresh.session;
+        store = producer.store = fresh.store;
+        alone.session = (await createRetainedThread(initial, turns, auth, null)).session;
+        for (let i = 0; i < 4; i++) await createRetainedThread(initial, turns, auth, chat);
+      } else {
+        const { created, seed: source } = await initial.writes.run(db => {
+          for (const name of [session, signed.session]) db.run("INSERT INTO talk VALUES(?,?,?,1)", [USER, name, chat]);
+          db.run("INSERT INTO talk VALUES(?,?,NULL,1)", [USER, alone.session]);
+          return turns.store.user(USER).createChat({ id: chat });
+        });
+        await turns.harness.sessions.opensWith(root, chat);
+        const disk = turns.env.durable!;
+        const single = await disk.file({ user: USER, session: alone.session });
+        await mkdir(dirname(single), { recursive: true });
+        expect((await turns.harness.sessions.copyStore({ user: USER, chat }, single)).copied).toBeTrue();
+        const common = { scope: first, members: 1, origin: { kind: "talk", opened: 1 }, history: [], earlier: false,
+          aliases: async () => ({ items: [], done: true }) } satisfies Partial<FileEnrollment>;
+        files.push({ ...common, chat, session, store, attempt: path.attempt, members: 2,
+          aliases: async () => ({ items: [{ session: signed.session, origin: common.origin }], done: true }),
+          placement: { character: folders.character, folder: folders.chat, created, seed: source },
+          file: await identity(await disk.file(root)) },
+        { ...common, chat: undefined, session: alone.session, store: "solo", placement: null, file: await identity(single) });
+      }
     } finally { await initial.close(); }
     const { app, turns } = await start();
     const owner = bound!;
     try {
       const { harness, env } = turns;
       expect(owner.durable).toBe(env.durable);
+      if (issued) {
+        Object.assign(first, turns.authority!.current()!);
+        const token = await app.auth.mintSession("web shell");
+        const auth = app.auth.answer("page", token.token, "tcp")!;
+        const read = (id: string, chat: string | null) => turns.authority!.read(auth,
+          { kind: "talk", operation: "talk-page", id, chat, session: id, depth: "summary" }, signal, async s => s);
+        expect((await read(alone.session, null)).session).toBe(alone.session);
+        const catalog = (chat: string | null) => turns.authority!.read(auth,
+          { kind: "talks", operation: "talk-heads", id: chat ?? USER, chat, depth: "summary" }, signal, async s => s);
+        const chatCatalog = await catalog(chat), aloneCatalog = await catalog(null);
+        expect(chatCatalog.session).not.toBe(session);
+        expect(aloneCatalog.session).not.toBe(alone.session);
+        expect(chatCatalog.session).not.toBe(aloneCatalog.session);
+        expect(aloneCatalog.chat).toBeUndefined();
+        await expect(control!.thread(auth, "elsewhere")).rejects.toThrow();
+        await expect(createRetainedThread(app, turns, auth, chat)).rejects.toThrow();
+        const extra = await control!.thread(auth, chat);
+        expect(extra.store).toBe(store);
+        expect((await read(extra.session, chat)).session).toBe(extra.session);
+        Object.assign(signed, await read(session, chat));
+        Object.assign(path, signed.path);
+        origin.attempt = producer.attempt = path.attempt;
+        agent.id = signed.principal;
+        producer.checkpoint = digest(["absent", path, origin]);
+        await app.auth.endSession(auth.credential!.hash);
+        await expect(control!.thread(auth, chat)).rejects.toThrow("forbidden");
+      }
       expect(turns.authority!.current()).toEqual(first);
       const seat = env.authority!.seat!;
       expect(seat({ ...root, session: signed.session })).toBeDefined();
@@ -1250,7 +1345,7 @@ test("installed Pi inspection requires the original approved writer across resta
       if (file.status !== "bytes" || file.data.length !== file.size) throw Error("unresolved");
       const workflow = { space: path.space, kind: "workflow", id: declared.name, rev: file.hash,
         digest: digest({ path: declared.path, level: declared.level, hash: file.hash }) };
-      const empty = ref("empty"), policy = ref("policy");
+      const empty = scoped("empty"), policy = scoped("policy");
       const basis = { scope: path, contracts: [workflow], sources: [empty], reads: [] };
       const common = { scope: signed, root: session, store, agent, actor: signed.principal, recipient: signed.principal,
         origin, run: origin.run, basis, producer, checkpoint: producer.checkpoint, limits, registry };
@@ -1278,7 +1373,7 @@ test("installed Pi inspection requires the original approved writer across resta
         expect((await effects.reserveIntent(command)).reserved).toBeTrue();
         await effects.commitEffect(command, db => {
           db.run("INSERT INTO kv VALUES(?,?,?)", [USER, "dock", "1"]);
-          return { state: "committed", changes: [ref("port")], prior: [], resultRefs: [], original: null, result: true };
+          return { state: "committed", changes: [scoped("port")], prior: [], resultRefs: [], original: null, result: true };
         });
       });
       expect(app.db.query("SELECT 1 FROM effect_fence WHERE settled=0").get()).toBeTruthy();
@@ -1286,12 +1381,60 @@ test("installed Pi inspection requires the original approved writer across resta
       approval = { scope: signed, root: session, store, account, work: origin, grant: signed.grant, intent, agent };
     } finally { await app.close(); }
     expect(owner.current()).toBeUndefined();
-    expect(closed).toBe(1);
+    if (!issued) expect(closed).toBe(1);
     // Engine discovers its own pin first. The independent Pi page supplies
     // the same key again, then scans strictly beyond it for completion.
     const key = JSON.stringify([store, "cross", 0]);
     await expect(start()).rejects.toThrow("unresolved");
     expect(attempts.splice(0)).toEqual([key, key]);
+    if (issued) {
+      const alter = (part: "receipt" | "decision", value: string) => {
+        const db = openDatabase(bed.paths.database, 2000);
+        try {
+          if (part === "decision") {
+            const old = db.query<{ decision: string }, []>("SELECT decision FROM effect_fence").get()!;
+            db.run("UPDATE effect_fence SET decision=?", [value]);
+            return old.decision;
+          }
+          const old = db.query<{ body: string }, []>("SELECT body FROM effect_receipt ORDER BY seq DESC LIMIT 1").get()!;
+          db.run("UPDATE effect_receipt SET body=? WHERE seq=(SELECT seq FROM retention_original)", [value]);
+          return old.body;
+        } finally { db.close(); }
+      };
+      settle = true;
+      for (const part of ["receipt", "decision"] as const) {
+        const saved = alter(part, "{}");
+        const changed = JSON.parse(saved);
+        changed.receipt.seq = "808";
+        alter(part, JSON.stringify(changed));
+        await expect(start()).rejects.toThrow();
+        expect(attempts).toEqual([]);
+        alter(part, saved);
+      }
+      const resumed = await start();
+      try {
+        const { app, turns } = resumed;
+        expect(app.db.query("SELECT 1 FROM effect_fence WHERE settled=0").get()).toBeNull();
+        expect(attempts).toEqual([key]);
+        expect(app.db.query("SELECT value FROM kv WHERE user=? AND key='dock'").get(USER)).toEqual({ value: "1" });
+        const saved = await app.hooks.assistant.backups!().make();
+        const archive = await new Bun.Archive(await readFile(saved.path)).files();
+        expect([...archive.keys()].filter(k => k.endsWith("/rph.sqlite"))).toHaveLength(3);
+        const path = join(bed.root, "restored");
+        await Bun.write(path, archive.get("rpe.db")!);
+        const db = new Database(path, { readonly: true });
+        try {
+          expect(db.query("SELECT count(*) AS n FROM retention_alias").get()).toEqual({ n: 6 });
+          expect(db.query("SELECT seq FROM retention_original").get()).toEqual(db.query("SELECT max(seq) AS seq FROM effect_receipt").get());
+        } finally { db.close(); }
+        expect(turns.env.authority!.seat!(root)).toBeDefined();
+        await app.writes.run(db => db.run("UPDATE retention_owner SET seal='withdrawn'"));
+        expect(turns.env.authority!.seat!(root)).toBeUndefined();
+        await expect(admitBackup(app)).rejects.toThrow();
+      } finally { await resumed.app.close(); }
+      await expect(start()).rejects.toThrow();
+      return;
+    }
     expect(reads.splice(0)).toEqual([key, key]);
     account = { ...first, generation: "now", principal: "reader", grant: ref("current") };
     for (const entry of files) { entry.scope = account; entry.history = [first.generation]; }

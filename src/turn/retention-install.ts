@@ -9,9 +9,11 @@ import { retentionIssuer, type RetentionOwner } from "./retention-issuer";
 
 export type RetentionAuthority = Omit<AuthorityMount, "inventory" | "seat" | "store" | "catalog" | "pending" | "open" | "close">;
 export type RetentionControl = Pick<Awaited<ReturnType<typeof mountRetention>>, "refresh" | "provenance">;
+type ReceiptHook = (held: Admission | Enrollment, origin: Parameters<EvidenceHost["provenance"]>[2]) => void;
 export type RetentionConnect = (app: App, signal: AbortSignal) => Promise<{
   owner: RetentionOwner;
   authority: RetentionAuthority;
+  record?: ReceiptHook;
   installed?(control: RetentionControl): void;
 }>;
 
@@ -21,13 +23,14 @@ export function piRetention(connect: (app: App, signal: AbortSignal) => Promise<
   account: AccountReader;
   inventory: CreatorInventory;
   authority(owner: RetentionOwner): RetentionAuthority;
+  record?: ReceiptHook;
   installed?(control: RetentionControl): void;
 }>): RetentionConnect {
   return async (app, signal) => {
     const input = await connect(app, signal);
     const owner = await piPhysicalOwner(app, input.account, input.inventory, signal);
     try {
-      return { owner, authority: input.authority(owner), installed: input.installed?.bind(input) };
+      return { owner, authority: input.authority(owner), record: input.record, installed: input.installed?.bind(input) };
     } catch (error) {
       await owner.close();
       throw error;
@@ -84,7 +87,10 @@ export async function installRetention(app: App, connect: RetentionConnect) {
           });
           const checked: EvidenceHost["provenance"] = (db, who, origin) => {
             const proof = retained(db, who, origin);
-            if (proof && current(db)) return proof;
+            if (proof && current(db)) {
+              input.record?.(original, origin);
+              if (current(db)) return proof;
+            }
           };
           return { current, provenance: checked, release };
         } catch (error) {

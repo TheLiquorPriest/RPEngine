@@ -1,0 +1,268 @@
+// Private placement attestations. The file id selects one signed birth.
+// A selector, a matching path or an unsigned database never confers ownership.
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
+import { join, relative } from "node:path";
+import type { HostUserScope } from "rp-harness/contract";
+import type { App } from "../app/app";
+import { removing, retainedBackup } from "../app/retained";
+import type { CallAuth } from "../app/routes";
+import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "../tree/layout";
+import { SESSION_DATABASE } from "../tree/session-database";
+import { authenticated } from "./authority/owner";
+import { digest, encode, requireEvidence, same } from "./evidence/scope";
+import type { Turns } from "./lane";
+import { alias, provision } from "./retention-create";
+import { piRetention, type RetentionAuthority, type RetentionConnect } from "./retention-install";
+import { locations, type RetentionOwner } from "./retention-issuer";
+import { approvals } from "./retention-original";
+import type { FileEnrollment } from "./retention-physical";
+import { exclusive, stamp } from "./retention-placement";
+
+type Account = { generation: string; stamp: string; stores: number };
+export type Birth = {
+  store: string; session: string; chat: string | null; catalog: boolean;
+  attempt: string; placement: FileEnrollment["placement"]; members: number;
+  device: string; inode: string; created: string; opened?: number;
+};
+type StoreRow = { store: string; device: string; inode: string; catalog: string | null; body: string; seal: string };
+type Sign = (value: unknown) => string;
+export type Creator = Awaited<ReturnType<typeof creator>>;
+
+function fileOf(app: App, item: Birth) {
+  return item.placement ? join(app.paths.files, CHATS_FOLDER, item.placement.character, item.placement.folder, SESSION_DATABASE)
+    : join(app.paths.files, JOBS_FOLDER, SESSIONS_FOLDER, item.session, SESSION_DATABASE);
+}
+
+function principal(user: string, generation: string, sign: Sign): HostUserScope {
+  const id = sign(["retention", user]);
+  return { user, host: "rpe", principal: id, generation, grant: {
+    space: sign(["account", user]), kind: "owner", id, rev: generation, digest: sign(["grant", user, id, generation]),
+  } };
+}
+
+async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
+  const { db, auth, secrets, config, builds } = app;
+  const { readBytes: bytes, readSources: rows } = config.workers;
+  const user = auth.owner;
+  const locked = await exclusive(app.paths.root);
+  const live = () => locked() && !signal.aborted && !builds.stopping.aborted &&
+    app.db === db && app.auth === auth && app.secrets === secrets && app.builds === builds &&
+    !!user && auth.owner === user && app.config.lumiverse.user === user &&
+    (!setup || !removing(db, user) && app.listening() === null && builds.inventoryStartup === "open" && authenticated(app, setup));
+  requireEvidence(live(), "forbidden");
+  const retained = retainedBackup(db, user);
+  const read = db.query<Account & { seal: string }, [string]>(
+    "SELECT generation,stamp,stores,seal FROM retention_owner WHERE user=? AND octet_length(generation)=36 AND octet_length(stamp)=36 AND octet_length(seal)=64");
+  const existing = read.get(user);
+  if (!existing) {
+    requireEvidence(setup && !retained, "unavailable");
+    for await (const _ of locations(app, user, rows, bytes, signal)) requireEvidence(false, "unavailable");
+  }
+  const part = "turn.authority";
+  let secret = await secrets.read(part);
+  if (secret === null && !existing) {
+    requireEvidence(live(), "forbidden");
+    secret = randomBytes(32).toString("hex");
+    await secrets.write(part, secret);
+  }
+  const identity = stamp(secrets.path);
+  requireEvidence(identity && live() && typeof secret === "string" && /^[a-f0-9]{64}$/.test(secret) &&
+    await secrets.read(part) === secret && identity === stamp(secrets.path), "unavailable");
+  const key = Buffer.from(secret, "hex");
+  const sign: Sign = value => createHmac("sha256", key).update(encode(value)).digest("hex");
+  const generation = existing?.generation ?? randomUUID();
+  const scope = principal(user, generation, sign);
+  let closed = false;
+  const close = async () => { closed = true; key.fill(0); };
+  const valid = () => !closed && live() && stamp(secrets.path) === identity;
+  function current() {
+    if (!valid()) { void close(); return; }
+    const row = read.get(user);
+    if (row && row.generation === generation && Number.isSafeInteger(row.stores) && row.stores >= 0 &&
+      row.seal === sign(["inventory", scope, row.stamp, row.stores])) {
+      return { scope: structuredClone(scope), stamp: row.stamp, stores: row.stores };
+    }
+    void close();
+  }
+
+  const fields = `store,device,inode,catalog,body,seal FROM retention_store
+    WHERE user=? AND octet_length(body)+octet_length(store)+octet_length(device)+octet_length(inode)
+      +coalesce(octet_length(catalog),0)+octet_length(seal)<=?`;
+  function verify(row: StoreRow | null): Birth | undefined {
+    if (!row) return;
+    requireEvidence(valid() && row.seal === sign(["birth", scope, row.body]), "forbidden");
+    const item: Birth = JSON.parse(row.body);
+    requireEvidence(item.store === row.store && item.device === row.device && item.inode === row.inode &&
+      row.catalog === (item.catalog ? digest(item.chat) : null), "conflict");
+    const path = fileOf(app, item);
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    requireEvidence(stat?.isFile() && stat.nlink === 1n && stat.dev.toString() === item.device &&
+      realpathSync(path) === join(realpathSync(app.paths.files), relative(app.paths.files, path)) &&
+      stat.ino.toString() === item.inode && stat.birthtimeNs.toString() === item.created, "stale");
+    return item;
+  }
+  const byStore = (store: string) => verify(db.query<StoreRow, [string, number, string]>(
+    "SELECT " + fields + " AND store=?").get(user, bytes, store));
+  const catalog = (chat: string | null) => verify(db.query<StoreRow, [string, number, string]>(
+    "SELECT " + fields + " AND catalog=?").get(user, bytes, digest(chat)));
+  function enrolled(file: FileEnrollment["file"]): FileEnrollment | undefined {
+    if (!current()) return;
+    const item = verify(db.query<StoreRow, [string, number, string, string]>(
+      "SELECT " + fields + " AND device=? AND inode=?").get(user, bytes, String(file.dev), String(file.ino)));
+    if (!item) return;
+    const { session, store, attempt, placement, members } = item;
+    return { scope: structuredClone(scope), chat: item.chat ?? undefined, file, session, store,
+      attempt, placement, members, earlier: false, history: [],
+      origin: item.catalog ? { kind: "catalog" } : { kind: "talk", opened: item.opened! },
+      async aliases(after, size, budget, stop) {
+        const items = [];
+        type Row = { session: string; opened: number; seal: string };
+        const next = db.query<Row, [string, string, string]>(
+          `SELECT CASE WHEN octet_length(session)<=128 THEN session END AS session,opened,
+            CASE WHEN octet_length(seal)=64 THEN seal END AS seal FROM retention_alias
+            WHERE user=? AND store=? AND session>? ORDER BY retention_alias.session LIMIT 1`);
+        while (items.length < size) {
+          stop.throwIfAborted();
+          const row = next.get(user, store, after ?? "");
+          if (!row) return { items, done: true };
+          requireEvidence(row.session && row.seal === sign(["alias", scope, store, row.session, row.opened]) &&
+            (budget -= Buffer.byteLength(row.session) + 64) >= 0, "unavailable");
+          items.push({ session: row.session, origin: { kind: "talk" as const, opened: row.opened } });
+          after = row.session;
+        }
+        return { items, done: false };
+      },
+    };
+  }
+
+  function publish(at: ReturnType<typeof current>, added: Birth[], alias?: { catalog: Birth; session: string; opened: number }) {
+    requireEvidence(db.inTransaction && !removing(db, user) && valid() && (at ? same(at, current()) : !existing && !read.get(user)), "stale");
+    const save = (item: Birth, update: boolean) => {
+      const body = encode(item);
+      requireEvidence(Buffer.byteLength(body) + 256 <= bytes, "unavailable");
+      const seal = sign(["birth", scope, body]);
+      if (update) db.run("UPDATE retention_store SET body=?,seal=? WHERE user=? AND store=?", [body, seal, user, item.store]);
+      else db.run("INSERT INTO retention_store VALUES(?,?,?,?,?,?,?)",
+        [user, item.store, item.device, item.inode, item.catalog ? digest(item.chat) : null, body, seal]);
+      requireEvidence(same(byStore(item.store), item), "conflict");
+    };
+    const pin = (item: Birth, session: string) => db.run("INSERT INTO evidence_retention VALUES(?,?,?,?,?)",
+      [user, item.store, item.chat ?? "", "session", session]);
+    for (const item of added) {
+      save(item, false);
+      pin(item, item.session);
+      db.run("INSERT INTO evidence_peer VALUES(?,?,?)", [user, item.store, generation]);
+    }
+    if (alias) {
+      const { catalog: root, session, opened } = alias;
+      requireEvidence(same(byStore(root.store), root), "conflict");
+      db.run("INSERT INTO retention_alias VALUES(?,?,?,?,?)",
+        [user, root.store, session, opened, sign(["alias", scope, root.store, session, opened])]);
+      save({ ...root, members: root.members + 1 }, true);
+      pin(root, session);
+    }
+    const revision = randomUUID(), stores = (at?.stores ?? 0) + added.length;
+    db.run(`INSERT INTO retention_owner VALUES(?,?,?,?,?) ON CONFLICT(user) DO UPDATE SET
+      stamp=excluded.stamp,stores=excluded.stores,seal=excluded.seal`,
+      [user, generation, revision, stores, sign(["inventory", scope, revision, stores])]);
+    requireEvidence(current(), "unavailable");
+  }
+  const initial = existing ? current() : undefined;
+  requireEvidence(!existing || initial, "forbidden");
+  return { initial, current, enrolled, catalog, publish, sign, scope, byStore, close, valid };
+}
+
+// Owner-only placement on the original lane before listening. On this
+// Harness pin a protected lane cannot initialize an empty chatless store.
+// Reopen through createdRetention for guarded admission and later aliases.
+const creating = new WeakSet<App>();
+export async function createRetainedThread(app: App, turns: Turns, credential: CallAuth, chat: string | null) {
+  requireEvidence(!creating.has(app), "conflict");
+  creating.add(app);
+  try { return await setup(app, turns, credential, chat); }
+  finally { creating.delete(app); }
+}
+
+async function setup(app: App, turns: Turns, credential: CallAuth, chat: string | null) {
+  const auth = structuredClone(credential);
+  const allowed = () => !turns.authority && !turns.env.authority && turns.writes === app.writes &&
+    app.listening() === null && app.builds.inventoryStartup === "open" && authenticated(app, auth);
+  requireEvidence(allowed(), "forbidden");
+  const owner = await creator(app, app.builds.stopping, auth);
+  try { return await provision(app, turns, owner, auth, chat, allowed); }
+  finally { await owner.close(); }
+}
+
+// Private composition seam. The destination still owns policy, runner
+// enrollment, provenance and settlement. No page can supply these inputs.
+export type CreatedControl = {
+  thread(auth: CallAuth, chat: string): ReturnType<typeof alias>;
+};
+
+export function createdRetention(authority: (app: App, owner: RetentionOwner) => RetentionAuthority,
+  installed?: (control: CreatedControl) => void): RetentionConnect {
+  return piRetention(async (app, signal) => {
+    const source = await creator(app, signal);
+    try {
+      const { lookup, record } = approvals(app, source);
+      return {
+        account: auth => app.auth === auth ? source.current()?.scope : undefined,
+        inventory: {
+          current: source.current, enrolled: source.enrolled, close: source.close,
+          original: (store, op, index) => lookup(store, op, index)?.approval,
+        },
+        record,
+        authority(owner) {
+          const inputs = authority(app, owner);
+          return {
+            ...inputs,
+            async hold(locator, stop) {
+              if (locator.kind !== "recover") return inputs.hold(locator, stop);
+              const { store, op, index } = locator.key;
+              const approved = lookup(store, op, index);
+              if (!approved || locator.user !== source.scope.user) return;
+              const held = await inputs.hold(locator, stop);
+              if (!held) return;
+              const current = held.current;
+              try {
+                requireEvidence(same(lookup(store, op, index), approved), "unresolved");
+              } catch (error) {
+                held.release();
+                throw error;
+              }
+              return {
+                ...held,
+                current(db) {
+                  if (db !== app.db || held.current !== current) return;
+                  const facts = current.call(held, db);
+                  if (facts && facts.store === store && same(facts.scope, approved.approval.scope) &&
+                      facts.binding?.approval.bindingRev === approved.bindingRev && facts.recipient === approved.recipient &&
+                      same(facts.binding?.request, approved.request) && same(facts.origin, approved.approval.work) &&
+                      same({ root: facts.root, agent: facts.agent }, approved.actor) && source.current()) return facts;
+                },
+              };
+            },
+          };
+        },
+        installed(control) {
+          installed?.({
+            async thread(credential, chat) {
+              const auth = structuredClone(credential);
+              requireEvidence(source.current() && chat && authenticated(app, auth) && source.catalog(chat), "forbidden");
+              let result: Awaited<ReturnType<typeof alias>> | undefined;
+              await control.refresh(async () => {
+                result = await alias(app, source, auth, chat, () => app.builds.barred);
+              });
+              requireEvidence(result, "unavailable");
+              return result;
+            },
+          });
+        },
+      };
+    } catch (error) {
+      await source.close();
+      throw error;
+    }
+  });
+}
