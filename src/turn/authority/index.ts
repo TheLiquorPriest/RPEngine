@@ -12,6 +12,7 @@ import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
 import { Operation } from "./operation";
 import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
+import { enrolled, producerPort, requestBasis } from "./producer";
 import { validate } from "./proof";
 import { discover, observer, unsettled } from "./recovery";
 import type { AuthoritySource, Catalog, LaneAuthority, Lookup, Press, ReadTarget, Recovery, SeatOwner } from "./types";
@@ -72,6 +73,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   }
 
   const port = {
+    producer: producerPort(app, clock, local, () => peer),
     async acquire() {
       const op = local.getStore();
       if (op?.current()) return op.lease(cursorKey);
@@ -119,7 +121,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   env.evidence = {
     async validate(scope, basis) {
       const op = bound(scope);
-      requireEvidence(op.facts.use.kind !== "recover" && same(op.facts.basis, basis), "forbidden");
+      requireEvidence(op.facts.use.kind !== "recover" && requestBasis(op.facts, basis), "forbidden");
       return op.evidence.validate(scope, basis);
     },
     async resolve(scope, refs, recipient) {
@@ -171,6 +173,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       const held = await resolver.hold(structuredClone(locator), AbortSignal.any(interrupts), auth, definition);
       requireEvidence(held, "forbidden");
       let op: Operation | undefined;
+      let completed = false;
       try {
         requireEvidence(!draining && (recovery || !app.builds.barred) && allowed(), "forbidden");
         const facts = structuredClone(held.current(app.db));
@@ -181,6 +184,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const owner = writer(facts);
         const aggregate = facts.catalog && writer(facts.catalog);
         requireEvidence(owner && (!facts.catalog || aggregate), "unavailable");
+        enrolled(facts, owner);
         const stamp = digest(facts);
         const original = recovery ? undefined : chatStamp(store, facts.scope);
         const check = () => {
@@ -203,16 +207,21 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         };
         const candidate = page && "control" in page ? press(facts, page.target, page.control, page.variant) : undefined;
         if (page && !("control" in page)) readDestination(facts, page.target);
-        op = new Operation(app, clock, facts, held, handle, check, candidate);
+        const retained = () => peer === handle && writer(facts) === owner && address(resolver, facts)
+          && same(installation, resolver.inventory(locator.user).scope);
+        const deliver = () => !draining && allowed() && retained()
+          && chatStamp(store, facts.scope) === original && held.delivery?.(app.db) === true;
+        op = new Operation(app, clock, facts, held, handle, check, retained, candidate, deliver);
         requireEvidence(op.current(), "forbidden");
         active.add(op);
         const result = await local.run(op, call, op);
         if (auth) requireEvidence(op.current(), "stale");
+        completed = true;
         return result;
       } finally {
         if (op) {
           active.delete(op);
-          op.close();
+          op.close(completed);
         }
         held.release();
       }
@@ -298,23 +307,44 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       const page = structuredClone({ auth, target });
       const selected = page.target;
       if (selected.kind === "run" && selected.operation !== "run-heads") {
-        const { chat, session, turn, run, id, generation } = selected;
-        requireEvidence(run && run === id && generation && authenticated(app, page.auth), "forbidden");
-        const heads: ReadTarget = { chat, session, turn, run, kind: "run", id, depth: "summary",
+        const { chat, session, turn, run: trace, id, generation } = selected;
+        requireEvidence(trace && trace === id && authenticated(app, page.auth), "forbidden");
+        requireEvidence(generation, "unavailable");
+        const heads: ReadTarget = { chat, session, turn, run: trace, kind: "run", id, depth: "summary",
           operation: "run-heads", generation: source.inventory(user()).scope.generation };
-        const found = await lane.read(page.auth, heads, signal, async scope => {
-          const rows = await harness().watches.runHeads?.(scope, run, { signal });
-          return rows && !rows.unavailable && rows.items.some(row => row.run === run && row.generation === generation)
-            ? scope : undefined;
-        });
-        requireEvidence(found, "forbidden");
-        return runRead(scope => { requireEvidence(sameScope(scope, found), "stale"); return call(scope); });
+        const found = await run({ kind: "page", user: user(), target: heads }, signal, async op => {
+          const scope = structuredClone(op.scope);
+          let cursor: string | undefined;
+          let cut: string | undefined;
+          const limit = op.facts.limits.scan;
+          for (let page = 0; page < limit; page++) {
+            signal.throwIfAborted();
+            const rows = await harness().watches.runHeads?.(scope, trace, { cursor, signal });
+            requireEvidence(rows && !rows.unavailable && !rows.gaps.length, "unavailable");
+            requireEvidence(op.current() && same(rows.scope, scope.path) && rows.epoch === scope.path.epoch
+              && rows.generation === scope.generation && (cut === undefined || cut === rows.asOf), "stale");
+            if (rows.items.some(row => row.run === trace && row.generation === generation)) return op.facts;
+            requireEvidence(rows.more && rows.next && rows.next !== cursor, "unavailable");
+            cut = rows.asOf;
+            cursor = rows.next;
+          }
+          throw new EvidenceError("unavailable");
+        }, { auth: page.auth, target: heads });
+        return run({ kind: "page", user: user(), target: selected }, signal, op => {
+          requireEvidence(sameScope(op.scope, found.scope) && same(op.facts.origin, found.origin), "stale");
+          return call(structuredClone(op.scope));
+        }, page);
       }
-      return runRead(call);
-
-      function runRead(read: typeof call) {
-        return run({ kind: "page", user: user(), target: selected }, signal, op => read(structuredClone(op.scope)), page);
-      }
+      return run({ kind: "page", user: user(), target: selected }, signal, async op => {
+        const scope = structuredClone(op.scope);
+        if (op.facts.threadRun) {
+          const rows = await harness().watches.runHeads?.(scope, selected.id, { limit: 1, signal });
+          requireEvidence(rows && !rows.unavailable && rows.items[0]?.run === selected.id, "unavailable");
+          requireEvidence(op.current() && same(rows.scope, scope.path) && rows.epoch === scope.path.epoch
+            && rows.generation === scope.generation, "stale");
+        }
+        return call(scope);
+      }, page);
     },
     async command(auth, target, control, variant, signal, call) {
       const page = structuredClone({ auth, target, control, variant });
