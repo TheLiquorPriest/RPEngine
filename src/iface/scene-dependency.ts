@@ -32,7 +32,8 @@ export async function sceneDependency(files: GuidanceFiles, call: SceneDependenc
     "assignment", "piece", "attempt", "version", "stage", "mode", "minimum", "choice", "expectedRev"]) {
     const value: JsonObject = key === "sourceRefs" ? { type: "array", items: { type: "string" }, minItems: 1 } : { type: "string" };
     if (choices[key]) value.enum = choices[key];
-    if (parsed.arguments[key]) value.description = parsed.arguments[key];
+    if (!parsed.arguments[key]) return undefined;
+    value.description = parsed.arguments[key];
     properties[key] = value;
   }
   return {
