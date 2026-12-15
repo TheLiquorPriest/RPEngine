@@ -9,7 +9,9 @@ import type { Database } from "bun:sqlite";
 import type { Answer, Reply } from "rp-harness/testing/rig";
 import type { Control, LiveCommand, OwnerScope, RunScope, TalkEntrySummary, TalkHead, TraceSummary, TrustedRunScope } from "rp-harness/contract";
 import { digest, EvidenceError } from "../../src/turn/evidence/scope";
-import type { TalkReadBinding, TalkTurns } from "../../src/turn/talk-reads";
+import type { LaneCalls, LaneAuthority } from "../../src/turn/authority";
+import type { Turns } from "../../src/turn/lane";
+import type { TalkReadBinding } from "../../src/turn/talk-reads";
 import type { ApiRoutes, TraceRecord } from "../../src/shared/api";
 import { FIRST_REALITY, STORE_OPS, type ChangeInput } from "../../src/store/types";
 import { replyProblems } from "../app/call";
@@ -800,7 +802,7 @@ test("storage review link metadata cannot fan out beyond the byte allowance", as
 // Invented owner and public Stock ports on the mounted turn bed. The lane
 // authorizes only the bed page and its exact stored thread or catalog.
 function bindReaders(b: TurnBed, thread: RunScope, head: TalkHead) {
-  const turns: TalkTurns = b.turns;
+  const turns: Pick<Turns, "harness" | "trace" | "talkRead"> & { authority?: LaneCalls & Pick<LaneAuthority, "steering"> } = b.turns;
   const api = turns.harness.talks!;
   const path = { space: "dock", branch: "west", epoch: "spring" };
   const grant = { space: path.space, kind: "read", id: "ferry", rev: "posted", digest: "ring" };
@@ -815,6 +817,16 @@ function bindReaders(b: TurnBed, thread: RunScope, head: TalkHead) {
   const grants = new WeakMap<TrustedRunScope, { kind: string; id: string; rev?: string; field?: string; parts?: string }>();
   turns.talkRead = binding;
   turns.authority = {
+    steering: {
+      async choice(_, action) {
+        if (action.kind !== "stopTalk" || action.run !== head.stoppable?.run || action.session !== thread.session) return;
+        return { user: USER, session: scope.session, witness: "approved", observed: {
+          generation: scope.generation, chat: scope.chat ?? null, rev: head.rev, run: action.run, epoch: path.epoch,
+        } };
+      },
+      async original() { throw Error("unexpected lookup"); },
+      async mandate() { throw Error("unexpected mandate"); },
+    },
     async read(auth, target, signal, call) {
       if (auth.user !== USER || auth.access !== "page" || !auth.credential || target.chat !== (thread.chat ?? null) ||
           (target.kind !== "talks" && target.session !== thread.session)) throw new Error("unexpected target");
@@ -832,12 +844,13 @@ function bindReaders(b: TurnBed, thread: RunScope, head: TalkHead) {
       try { return await call(held); }
       finally { grants.delete(held); }
     },
-    async command(auth, target, control, variant, signal, call) {
+    async command(auth, target, control, variant, signal, call, witness) {
       signal.throwIfAborted();
+      expect(witness).toBe("approved");
       if (auth.user !== USER || !auth.credential || target.id !== thread.session || variant.kind !== "stopTalk" ||
           target.generation !== scope.generation || target.rev !== head.rev || control.expectedRev !== head.rev ||
           control.epoch !== path.epoch || variant.run !== head.stoppable?.run) throw new Error("stale");
-      return call({ ...scope, intent: { ...grant, kind: "command", id: control.op, rev: head.rev } });
+      return call({ ...scope, intent: { ...grant, kind: "command", id: control.op, rev: head.rev } }, () => { throw Error("unexpected adapter"); });
     },
   };
   const broad = async (): Promise<never> => { counts.broad++; throw new Error("unbounded"); };

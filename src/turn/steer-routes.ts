@@ -14,7 +14,7 @@ export const pressShape = shape.named("SteerPress", "The observation and operati
   op: id, generation: id, rev: id, epoch: id, chat: shape.nullable(id), ...pins,
 }));
 export const receiptShape = shape.named("CommandReceipt", "The recorded outcome of an owner control.", shape.object({
-  op: id, requested: shape.oneOf("answerJob", "cancelJob", "stopTalk", "letGoItems", "handoff",
+  op: id, requested: shape.oneOf("answerJob", "cancelJob", "stopTalk", "closeTalk", "letGoItems", "handoff",
     "pauseLane", "letGoLane", "stopLane", "pauseSession", "letGoSession", "stopSession",
     "pause", "letGo", "pauseTurn", "letGoTurn", "stopTurn", "pauseJob", "letGoJob",
     "say", "tell", "answer", "retry", "runOn", "approval", "forgetStanding"),

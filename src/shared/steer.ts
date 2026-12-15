@@ -16,7 +16,7 @@ export interface SteerPress {
 export interface SteerReply {
   receipt: {
     op: string;
-    requested: "answerJob" | "cancelJob" | "stopTalk" | "letGoItems" | "handoff"
+    requested: "answerJob" | "cancelJob" | "stopTalk" | "closeTalk" | "letGoItems" | "handoff"
       | "pauseLane" | "letGoLane" | "stopLane" | "pauseSession" | "letGoSession" | "stopSession"
       | "pause" | "letGo" | "pauseTurn" | "letGoTurn" | "stopTurn" | "pauseJob" | "letGoJob"
       | "say" | "tell" | "answer" | "retry" | "runOn" | "approval" | "forgetStanding";

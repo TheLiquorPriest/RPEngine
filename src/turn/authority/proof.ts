@@ -34,8 +34,18 @@ export function validate(a: Admission, locator: Lookup) {
     && bounds.every(k => Number.isSafeInteger(limits[k]) && limits[k] > 0)
     && limits.minCheckMs <= limits.maxCheckMs, "forbidden");
   if ("target" in use) requireEvidence(reference(use.target, path.space), "forbidden");
+  const thread = use.kind === "command" && (use.action === "stopTalk" || use.action === "closeTalk");
+  if (catalog) {
+    const c = catalog.scope;
+    requireEvidence((thread || use.kind === "evidence" && use.action === "record" && use.target.kind === "talk")
+      && scope.chat === undefined && valid(c) && c.chat === undefined && c.user === user && c.principal === principal
+      && c.generation === generation && c.session === catalog.root && catalog.root !== a.root && nonblank(catalog.store)
+      && catalog.store !== a.store && !same(c.grant, scope.grant), "forbidden");
+  }
   if (locator.kind === "page") {
-    requireEvidence(!catalog && !producer && !agent && !a.binding && (locator.op === undefined
+    if (thread) requireEvidence(use.target.kind === "talk" && use.target.id === scope.session && a.root === scope.session
+      && !!catalog === (scope.chat === undefined) && (use.action === "stopTalk" ? !!a.live?.custody : !a.live && !a.run && !scope.turn), "forbidden");
+    requireEvidence((thread || !catalog) && !producer && !agent && !a.binding && (locator.op === undefined
       ? use.kind === "summary" || use.kind === "detail" : use.kind === "command" && use.op === locator.op), "forbidden");
     return;
   }
@@ -53,13 +63,6 @@ export function validate(a: Admission, locator: Lookup) {
       && producer.checkpoint === a.checkpoint && producer.attempt === path.attempt && nonblank(producer.submission)
       && nonblank(a.run) && nonblank(path.attempt) && (use.kind === "work" || use.kind === "evidence"
         || use.kind === "effect" || use.kind === "artifact"), "forbidden");
-    if (catalog) {
-      const c = catalog.scope;
-      requireEvidence(use.kind === "evidence" && use.action === "record" && use.target.kind === "talk"
-        && scope.chat === undefined && valid(c) && c.chat === undefined && c.user === user && c.principal === principal
-        && c.generation === generation && c.session === catalog.root && catalog.root !== a.root && nonblank(catalog.store)
-        && catalog.store !== a.store && !same(c.grant, scope.grant), "forbidden");
-    }
     if (use.kind === "artifact") {
       requireEvidence(use.target.kind === "artifact-call" && use.target.id === use.action && use.target.rev === generation
         && (!use.target.part || registry.roles.includes(use.target.part)), "forbidden");

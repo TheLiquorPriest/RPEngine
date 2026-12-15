@@ -142,6 +142,21 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     "SELECT value,state FROM job WHERE user=? AND id=? AND octet_length(value)<=? AND json_valid(value) AND json_extract(value,'$.state')=state");
   return {
     steering: live && steering(app, input, available),
+    async closeIntent(call, op, close) {
+      const { user, auth, signal } = call;
+      const valid = () => !signal.aborted && available() && user === auth.user && authenticated(app, auth);
+      requireEvidence(valid() && nonblank(op), "forbidden");
+      const held = await input.original?.({ user, auth: structuredClone(auth), signal, close: structuredClone(close) }, op);
+      requireEvidence(held !== "ambiguous", "conflict");
+      if (!held) return;
+      try {
+        const original = held.current();
+        requireEvidence(valid() && original?.close && !original.live && original.variant.kind === "closeTalk"
+          && original.control.op === op && original.close.scope.user === user
+          && Buffer.byteLength(encode(original)) <= input.limits().bytes, "forbidden");
+        return structuredClone(original);
+      } finally { held.release(); }
+    },
     activation: live && ((scope, selector) => {
       if (!available() || !("session" in scope) || typeof scope.session !== "string") return;
       const { user, chat, session } = scope;
@@ -179,9 +194,12 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         if (closed || signal.aborted || !auth || !authenticated(app, auth)) return;
         const original = press?.current();
         if (op !== undefined && (!original || original.control.op !== op || !same(original.target, target))) return;
-        if (witness !== undefined && (!live || !original?.live)) return;
-        if (original && !!original.live !== !!live) return;
-        if (original && live) {
+        const closing = original?.variant.kind === "closeTalk";
+        if (closing) {
+          if (original.live || !original.close || !available() || !witness || witness !== digest(original)) return;
+        } else if (original?.close || witness !== undefined && (!live || !original?.live)
+          || original && !!original.live !== !!live) return;
+        if (original && live && !closing) {
           if (!witness || !available()) return;
           if (!verified) {
             const limits = input.limits();
@@ -238,10 +256,29 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         if (!writer) return;
         if (original?.live && (!same(original.live.scope, scope) || original.live.writer !== writer.writer
           || original.live.store !== selected.store)) return;
+        const threadCommand = closing || original?.variant.kind === "stopTalk";
+        const aggregate = threadCommand && scope.chat === undefined ? catalog(user, undefined) : undefined;
+        if (threadCommand && (scope.chat === undefined && !aggregate || scope.turn || target?.kind !== "talk"
+          || target.session !== scope.session || target.id !== scope.session)) return;
+        if (closing) {
+          const { session, generation, path } = scope;
+          const rev = original.target.rev;
+          const row = thread.get(user, session);
+          const proof = original.close;
+          if (!row || !proof || !Object.hasOwn(proof.scope, "chat")
+            || proof.catalog && !Object.hasOwn(proof.catalog.scope, "chat") || !same(proof, {
+            scope, store: selected.store, writer: writer.writer, opened: row.opened,
+            ...(aggregate && { catalog: { ...aggregate, writer: address(aggregate.scope)?.writer } }),
+          }) || !same(original.target, { kind: "talk", id: session, session, chat: scope.chat ?? null, generation, rev })
+            || !same(original.control, { op, expectedRev: rev, epoch: path.epoch, attempt: path.attempt })
+            || !same(original.variant, { kind: "closeTalk", target: { id: session, generation, rev, run: null } })) return;
+        }
         const run = post?.run ?? target?.run;
         const principal = scope.principal;
+        // Close reauthenticates each page but keeps the writer's original
+        // press as the stable receipt identity across a credential refresh.
         const root = { space: scope.path.space, kind: "page", id: scope.session, rev: scope.generation,
-          digest: sign([credential, scope.grant, record, writer.writer, run ?? null]) };
+          digest: sign([closing ? witness : credential, scope.grant, record, writer.writer, run ?? null]) };
         const common = { ...selected, recipient: principal, actor: principal, origin: { root }, run,
           basis: { scope: scope.path, reads: [], contracts: [], sources: [] },
           limits: input.limits(), registry: input.registry() };
@@ -267,7 +304,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         // Stop receipts also pin the original selection and R adapter generation.
         const stop = original?.live && (original.variant.kind === "stopTurn" || original.variant.kind === "stopLane"
           || original.variant.kind === "stopSession");
-        return { ...common, ...action, basis: original?.live?.custody?.basis ?? common.basis, live: original?.live,
+        return { ...common, ...action, catalog: aggregate, basis: original?.live?.custody?.basis ?? common.basis, live: original?.live,
           checkpoint: sign(stop ? [root, action, witness] : [root, action]),
           threadRun: target.kind === "run" && !saved && !target.turn };
       }

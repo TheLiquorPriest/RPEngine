@@ -8,10 +8,12 @@ import type { CallAuth } from "../app";
 import { type Infer, route, RouteError, shape } from "../app";
 import { agentRef } from "../app/live";
 import { isRecord } from "../shared/json";
-import { shown, talkReader, type TalkTurns } from "./talk-reads";
+import type { Turns } from "./lane";
+import { shown, talkReader } from "./talk-reads";
 import { undoAnswer, undoReply } from "./review";
 import { changeDescriptions } from "../play/gm-read";
 import { talkShown, type DisplayedCall } from "./talk";
+import { receiptShape } from "./steer-routes";
 import { NO_SESSION } from "./turns";
 
 const T = shape.text();
@@ -73,9 +75,9 @@ const workShape = shape.named(
 );
 const opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat) and his first message.", shape.object({ chat: nullable(T), message: shape.text({ blank: false }) }));
 const message = shape.named("TalkMessage", "A message to a thread.", shape.object({ message: shape.text({ blank: false }) }));
-const stopped = shape.named("TalkStopped", "Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.", shape.object({ stopped: shape.yesNo(), talk: talkShape, op: T, state: T }));
+const stopped = shape.named("TalkStopped", "Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.", shape.object({ stopped: shape.yesNo(), talk: talkShape, op: T, state: T, receipt: receiptShape }));
 
-export function talkRoutes(turns: TalkTurns) {
+export function talkRoutes(turns: Turns) {
   const thread = (user: string, id: string) => {
     const scope = turns.talks.scopeOf(user, id);
     if (!scope) throw new RouteError(404, `There is no thread ${id} of yours.`);
@@ -284,20 +286,32 @@ export function talkRoutes(turns: TalkTurns) {
       access: "page",
       group: "talks",
       does: "Closes one of his threads and its session, as his own close: it stays listed, and his next message to it opens it again. A run going on in it goes on.",
-      reply: talkReply,
+      query: { op: opt(T), generation: opt(T), rev: opt(T), epoch: opt(T) },
+      reply: shape.object({ talk: talkShape, receipt: opt(receiptShape) }),
       handle: async call => {
+        call.signal.throwIfAborted();
         const scope = thread(call.user, call.params.talk);
+        const { op, generation, rev, epoch } = call.query;
         if (turns.authority) {
-          await talkReader(turns, call).view(scope.session);
-          // Stock refuses the legacy close and has no closeTalk command.
-          throw new RouteError(503, "unavailable");
+          if (!op || !generation || !rev || !epoch) throw new RouteError(400, "invalid");
+          return talkReader(turns, call).close(scope.session, op, { generation, rev, epoch });
         }
+        if (Object.keys(call.query).length) throw new RouteError(503, "unavailable");
         const api = turns.harness.talks;
         if (!api) throw new RouteError(503, "unavailable");
         const talk = talkShown(await api.close(scope));
         turns.talks.recent?.closed(call.user, talk);
         return { talk };
       },
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/talks/:talk/close/:op",
+      access: "page",
+      group: "talks",
+      does: "Reads one control receipt without sending the command again.",
+      reply: shape.object({ receipt: receiptShape }),
+      handle: call => talkReader(turns, call).receipt(call.params.talk, call.params.op),
     }),
     route({
       method: "POST",

@@ -257,7 +257,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     return { facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
   });
   const lane: LaneAuthority = {
-    steering: source.steering,
+    steering: source.steering, closeIntent: source.closeIntent,
     current() {
       if (!ready || draining) return;
       try {

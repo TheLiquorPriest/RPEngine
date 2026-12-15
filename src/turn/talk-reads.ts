@@ -2,15 +2,16 @@
 // thread or run at a time. Stock owns the durable cut and the opaque cursors.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import type {
-  LiveCommand, ReadBudget, ReadRange, ScopeRef,
+  CommandReceipt, ReadBudget, ReadRange, ScopeRef,
   TalkEntrySummary, TalkField, TalkHead, Target, TracePage, TrustedRunScope, Unavailable,
 } from "rp-harness/contract";
 import { type CallAuth, problemsOf, RouteError, traceRecord } from "../app";
 import type { TalkWork, TraceRecord } from "../shared/api";
 import { advanceWork, emptyWork } from "../shared/talk-work";
-import type { Destination, LaneCalls, ReadTarget } from "./authority";
+import type { Destination, ReadTarget } from "./authority";
 import { digest, EvidenceError, same } from "./evidence/scope";
 import type { Turns } from "./lane";
+import { steerOps } from "./steer";
 import { talkShown } from "./talk";
 
 type WorkRow = TraceRecord & {
@@ -27,7 +28,6 @@ export interface TalkReadBinding {
   } | undefined>;
   project?(target: Target, page: TracePage, budget: ReadBudget): Promise<WorkRow[] | undefined>;
 }
-export type TalkTurns = Omit<Turns, "authority"> & { authority?: LaneCalls };
 type PageCall = { user: string; auth: CallAuth; signal: AbortSignal };
 type EntryRequest = { field: TalkField; revision: string; generation: string; epoch: string; from: number; to: number; after?: string };
 type Position = { generation: string; scope: ScopeRef; epoch: string };
@@ -71,7 +71,7 @@ export function shown(head: TalkHead, epoch: string) {
   };
 }
 
-export function talkReader(turns: TalkTurns, call: PageCall) {
+export function talkReader(turns: Turns, call: PageCall) {
   const { auth, user, signal } = call;
   signal.throwIfAborted();
   const authority = turns.authority;
@@ -80,7 +80,7 @@ export function talkReader(turns: TalkTurns, call: PageCall) {
   const { boardReadBytes: bytes, boardReadRows: scan } = binding.limits;
   if (![bytes, scan].every(n => Number.isSafeInteger(n) && n > 0)) refuse("overloaded");
   const budget = { bytes, scan, signal };
-  const { talks, watches, live } = turns.harness;
+  const { talks, watches } = turns.harness;
   function bounded<T>(value: T): T {
     signal.throwIfAborted();
     if (size(value) > bytes) refuse("overloaded");
@@ -246,14 +246,62 @@ export function talkReader(turns: TalkTurns, call: PageCall) {
     return rows;
   }
 
+  async function observe(id: string) {
+    const dest = destination(id);
+    return read({ ...dest, operation: "talk-head", depth: "summary" }, async scope => {
+      const value = await head(scope);
+      if ("unavailable" in value) return refuse(value.unavailable);
+      return { scope, talk: shown(value, scope.path.epoch) };
+    });
+  }
+
+  async function closeReceipt(id: string, op: string, press?: Omit<Press, "run" | "op">) {
+    if (!authority?.closeIntent || !talks?.closeReceipt || !talks.closeThread) return refuse("unavailable");
+    if (size([id, op, press]) > bytes) return refuse("overloaded");
+    if (!op?.trim()) return refuse("stale");
+    const { talk, scope } = await observe(id);
+    const { generation, path: { epoch, attempt } } = scope;
+    if (press && (press.epoch !== epoch || press.generation !== generation || !press.rev?.trim())) return refuse("stale");
+    const fresh = press && press.rev === talk.rev && talk.generation === generation;
+    // A later head can only reconcile an existing receipt. The issuer gets
+    // no new selection on lookup or when the observed cut has changed.
+    const selected = fresh ? { session: id, chat: talk.chat, generation, epoch, rev: press.rev, attempt } : undefined;
+    const original = await authorized(authority.closeIntent(call, op, selected));
+    signal.throwIfAborted();
+    if (!original) return refuse(press ? "stale" : "absent");
+    const { target, control, variant } = original;
+    if (variant.kind !== "closeTalk" || !original.close || !sameReader(scope, original.close.scope)
+      || target.id !== id || control.op !== op || press && press.rev !== control.expectedRev) return refuse("stale");
+    return authorized(authority.command(auth, target, control, variant, signal, async owner => {
+      check(owner, call, target);
+      if (!sameReader(owner, scope)) return refuse("stale");
+      const verify = (receipt: CommandReceipt) => {
+        if (receipt.requested !== "closeTalk" || receipt.op !== op || receipt.target !== id ||
+          receipt.generation !== generation || receipt.observed !== control.expectedRev ||
+          receipt.argsDigest !== digest({ scope: owner, control, variant })) return refuse("stale");
+        return bounded(receipt);
+      };
+      const prior = await talks.closeReceipt!(owner, op);
+      signal.throwIfAborted();
+      if (prior) {
+        verify(prior);
+        if (!press || prior.state !== "pending") return prior;
+      } else if (!fresh) return refuse(press ? "stale" : "absent");
+      return verify(await talks.closeThread!(owner, control, variant.target));
+    }, digest(original)));
+  }
+
   return {
     read, destination, head, entries, entry, authorized,
+    async close(id: string, op: string, press: Omit<Press, "run" | "op">) {
+      const receipt = await closeReceipt(id, op, press);
+      return bounded({ talk: (await observe(id)).talk, receipt });
+    },
+    async receipt(id: string, op: string) {
+      return bounded({ receipt: await closeReceipt(id, op) });
+    },
     async view(id: string) {
-      return read({ ...destination(id), operation: "talk-head", depth: "summary" }, async scope => {
-        const value = await head(scope);
-        if ("unavailable" in value) return refuse(value.unavailable);
-        return shown(value, scope.path.epoch);
-      });
+      return (await observe(id)).talk;
     },
     async list(chat: string | null, after?: string, limit?: number) {
       return read({ kind: "talks", id: chat ?? user, chat, operation: "talk-heads", depth: "summary" }, async scope => {
@@ -274,36 +322,16 @@ export function talkReader(turns: TalkTurns, call: PageCall) {
       });
     },
     async stop(id: string, press: Press) {
-      const dest = destination(id);
-      const before = await read({ ...dest, operation: "talk-head", depth: "summary" }, async scope => {
-        const value = await head(scope);
-        if ("unavailable" in value) return refuse(value.unavailable);
-        const talk = shown(value, scope.path.epoch);
-        if (!talk.stoppable || !same(talk.stoppable, { run: press.run, generation: press.generation, rev: press.rev, epoch: press.epoch })) refuse("stale");
-        return { talk, scope };
-      });
+      if (size([id, press]) > bytes) return refuse("overloaded");
+      const { talk, scope } = await observe(id);
       const { run, generation, rev, epoch, op } = press;
-      const control = { op, run, epoch, expectedRev: rev,
-        ...(before.scope.path.attempt ? { attempt: before.scope.path.attempt } : {}) };
-      const variant: LiveCommand = { kind: "stopTalk", session: id, run, generation, rev };
+      if (!talk.stoppable || !same(talk.stoppable, { run, generation, rev, epoch }) || scope.generation !== generation)
+        return refuse("stale");
       signal.throwIfAborted();
-      return authorized(authority.command(auth, { ...dest, run, generation, rev }, control, variant, signal, async scope => {
-        check(scope, call, dest);
-        const own = turns.talks.scopeOf(user, id);
-        if (!own || own.chat !== scope.chat) return refuse("removed");
-        if (!sameReader(before.scope, scope) || scope.generation !== generation || scope.path.epoch !== epoch ||
-            scope.intent.id !== op || scope.intent.rev !== rev || scope.intent.space !== scope.path.space ||
-            scope.intent.kind !== "command" || !scope.intent.digest) return refuse("stale");
-        if (!live.command || !live.receipt) return refuse("unavailable");
-        const { receipt, value } = await live.command(scope, control, variant);
-        const valid = receipt.op === op && receipt.requested === variant.kind && receipt.generation === generation &&
-          receipt.target === id && receipt.observed === rev && receipt.argsDigest === digest({ scope, control, variant });
-        const stopped = valid && receipt.state === "effective" && value === true;
-        // This is the observed head, never the replacement's. A pending
-        // command must be reconciled by op, even after the page disconnects.
-        const { stoppable, ...talk } = before.talk;
-        return { stopped, talk: stopped ? { ...talk, run: null } : talk, op, state: valid ? receipt.state : "uncertain" as const };
-      }));
+      const { receipt, done } = await authorized(steerOps(turns).page(call, { kind: "stopTalk", session: id, run },
+        { op, chat: talk.chat, generation, rev, epoch, run, attempt: scope.path.attempt }));
+      const stopped = receipt.state === "effective" && done === true;
+      return bounded({ stopped, talk: (await observe(id)).talk, op, state: receipt.state, receipt });
     },
     async work(id: string, after?: string, limit = scan) {
       const dest = destination(id);
@@ -365,7 +393,7 @@ function missing(run: string | null, reason: string) {
 
 // A checkpoint includes any verified restart prefix. Never join two exchanges
 // on the basis of TalkHead.previousRun, agent handles or provider call IDs.
-async function workAt(turns: TalkTurns, binding: TalkReadBinding, target: Target, head: TalkHead,
+async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, head: TalkHead,
   budget: { bytes: number; scan: number; signal: AbortSignal }, auth: CallAuth, token: string | undefined, limit: number) {
   const { scope, generation, run } = target;
   const { signal, bytes, scan } = budget;

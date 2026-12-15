@@ -100,7 +100,12 @@ export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "exte
 }
 
 type Background = Extract<Lookup, { kind: "producer" | "recover" }>;
-export type Original = { target: Press; control: Control; variant: OwnerCommand; live?: LiveRecord };
+export type CloseSelection = { session: string; chat: string | null; generation: string; rev: string; epoch: string; attempt?: string };
+export type Original = {
+  target: Press; control: Control; variant: OwnerCommand; live?: LiveRecord;
+  close?: { scope: TrustedRunScope; store: string; writer: string; opened: number; catalog?: Catalog & { writer: string } };
+};
+export type CloseIntent = (call: SteerCall, op: string, close?: CloseSelection) => Promise<Original | undefined>;
 // Writer-owned, supplied only at the existing bindAuthority installation.
 export interface LiveRecord {
   scope: TrustedRunScope;
@@ -136,7 +141,7 @@ export interface LiveInputs {
   activation: LiveAuthority["activation"];
   mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
 }
-export type PressRequest = SteerCall & { selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
+export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
 
 export interface AuthorityMount {
   limits(): AuthorityLimits;
@@ -163,6 +168,7 @@ export interface AuthorityMount {
 export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | "open" | "close" | "limits" | "registry"> {
   readonly cursorKey: Uint8Array;
   steering?: SteerSource;
+  closeIntent?: CloseIntent;
   activation?: LiveAuthority["activation"];
   // Resolve through the same open writer inventory as seat(), including the
   // original root on recovery. No store allocation or guessed thread for reads.
@@ -189,6 +195,7 @@ export interface LaneCalls {
 
 export interface LaneAuthority extends LaneCalls {
   steering?: SteerSource;
+  closeIntent?: CloseIntent;
   activate(): Promise<void>;
   current(): HostUserScope | undefined;
   post(auth: CallAuth, session: string, message: string, sink: ReplySink, signal: AbortSignal,
