@@ -19,7 +19,8 @@ import { treeSums } from "../migrate/fixture";
 import { control, newId } from "../../src/app/recovery/runtime";
 import { acquire, operationRoot, expectReturn, finishReturn } from "../../src/app/recovery/operation";
 import { bindHostActivity, type HostActivity } from "../../src/turn/area";
-import { serviceRoutes } from "../../src/app/service-routes";
+import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
+import { USER_HEADER } from "../../src/adapter/lumiverse/pipe-wire";
 import { CHAT, USER, openTurnBed, type TurnBed } from "../turn/bed";
 import { bearer, type Bed, cliIo, freePort, LUMIVERSE, makeBed, makeKey, OWNER, writeConfig } from "./helpers";
 
@@ -422,6 +423,41 @@ test("Restart from HTTP waits for other admissions, refuses competing operations
   }
 });
 
+test("only an authenticated extension digest gets an untaken receipt at the return gate", async () => {
+  let returning = true;
+  let afterRead: boolean | undefined;
+  const running = await rpe(undefined, { returning() {
+    const held = returning;
+    if (afterRead !== undefined) returning = afterRead;
+    return held;
+  } });
+  const hash = "a".repeat(64);
+  const extension = bearer(await makeKey(running, "extension"));
+  const ask = async (headers: Record<string, string>, body = { hash }, path = ARRIVED_PATH) => {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  };
+  expect(await ask(extension)).toMatchObject({ status: 503, body: { taken: false, hash, user: OWNER, retryAfterMs: running.config.service.heartbeatMs } });
+  for (const answer of [
+    await ask({}), await ask(bearer(await makeKey(running, "web"))),
+    await ask({ ...extension, [USER_HEADER]: "another" }),
+    await ask(extension, { hash: "invalid" }),
+    await ask(extension, { hash }, "/api/v1/update"),
+  ]) {
+    expect(answer.status).toBeGreaterThanOrEqual(400);
+    expect(answer.body).not.toHaveProperty("taken");
+  }
+  // The decision holds if the gate closes or opens between authentication and dispatch.
+  afterRead = false;
+  expect(await ask(extension)).toMatchObject({ status: 503, body: { taken: false, hash } });
+  afterRead = true;
+  expect(await ask(extension)).toMatchObject({ status: 503, body: { taken: false, hash } });
+  afterRead = undefined;
+  returning = false;
+  expect((await ask({ ...extension, [USER_HEADER]: "another" })).status).toBe(403);
+  expect((await ask({})).status).toBe(401);
+});
+
 test("an arrival refused during backup is durable before acknowledgement and Update now shares the reservation", async () => {
   const hash = "a".repeat(64);
   const checking = Promise.withResolvers<void>();
@@ -449,6 +485,22 @@ test("an arrival refused during backup is durable before acknowledgement and Upd
   await until("one explicit update", () => stand.restarts);
   expect(stand.restarts).toBe(1);
   await expect(acquire(bed.paths.root, "backup")).rejects.toThrow();
+});
+
+test("an inbox write error never invites another dispatch", async () => {
+  const running = await rpe({
+    source: file, installed: async () => null, fetch: async () => { throw new Error("unexpected fetch"); },
+    tryStart: async () => null, drop: async () => {}, cameUp: async () => {}, fellBack: async () => null, swapIn: async () => {},
+  });
+  await mkdir(join(operationRoot(bed.paths.root), "arrival"), { recursive: true });
+  const response = await fetch(`http://127.0.0.1:${port}${ARRIVED_PATH}`, {
+    method: "POST", headers: { ...bearer(await makeKey(running, "extension")), "content-type": "application/json" },
+    body: JSON.stringify({ hash: "a".repeat(64) }),
+  });
+  expect(response.status).toBe(500);
+  expect(await response.json()).not.toHaveProperty("taken");
+  await running.builds.drained();
+  (await acquire(bed.paths.root, "backup")).release();
 });
 
 test("only a different advancing boot with the expected identity can finish the local handoff", async () => {

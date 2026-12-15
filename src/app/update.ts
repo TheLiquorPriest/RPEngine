@@ -642,6 +642,10 @@ export class Builds {
       const result = await this.#arrive(hash, now);
       if (path && hash && !result.taken && !this.stopping.aborted && await readText(path) === hash) await rm(path);
       return result;
+    }).catch(error => {
+      // A storage failure is not a temporary refusal to admit the digest.
+      accepted?.reject(error);
+      throw error;
     }).finally(() => {
       accepted?.resolve(false);
       this.#arrivals--;
