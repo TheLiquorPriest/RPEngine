@@ -12,6 +12,8 @@ import { type CallAuth, migrate, Migrations, problemsOf, RouteTable } from "../.
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { STORE_MIGRATIONS } from "../../src/store/schema";
 import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
+import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
+import { EvidenceService } from "../../src/turn/evidence";
 import { WORK_STEP } from "../../src/turn/work-tables";
 import { WorkBridge, type WorkBinding, type WorkHost, type WorkPermit, type WorkTarget } from "../../src/turn/work";
 import { workRoutes } from "../../src/turn/work-routes";
@@ -37,12 +39,13 @@ function fixture(file = ":memory:", kind: "talk" | "turn" | "chatless" = "talk",
   try {
     const migrations = new Migrations();
     migrations.add("store", STORE_MIGRATIONS);
-    migrations.add("harness", HARNESS_MIGRATIONS.filter(m => m.version < WORK_STEP.version));
+    const prior = [...HARNESS_MIGRATIONS.filter(m => m.version < EVIDENCE_STEP.version), EVIDENCE_STEP];
+    migrations.add("harness", prior);
     const options = { user: USER, version: "old", backups: null, now: () => 1 };
     if (backups) migrate(db, migrations, options);
     const upgrade = new Migrations();
     upgrade.add("store", STORE_MIGRATIONS);
-    upgrade.add("harness", [...HARNESS_MIGRATIONS.filter(m => m.version < WORK_STEP.version), WORK_STEP]);
+    upgrade.add("harness", [...prior, WORK_STEP]);
     const migrated = migrate(db, upgrade, { ...options, version: "new", backups });
     const { s, revision } = testStore({ db });
     const chat = kind === "chatless" ? undefined : "shore";
@@ -75,10 +78,14 @@ function fixture(file = ":memory:", kind: "talk" | "turn" | "chatless" = "talk",
     const state = { binding: structuredClone(binding), target: structuredClone(target), allow: true, stale: false,
       live: "worker-1", hidden: false, sends: 0, reads: 0, lose: false, held: false, failed: false,
       bytes: 8192, scan: 8, rows: 4, polling: false, continuation: false, otherReader: false };
+    let evidence!: EvidenceService;
+    const observed = new Map<string, Delivery>();
     const source = new Map<string, { event: WorkEvent; delivery: Delivery | null }>();
     const event = (seq: Sequence, delivery: Delivery | null = null): WorkEvent => {
       const value: WorkEvent = { work, seq, sourceStore: "seat", generation: scope.generation, scope: scope.path,
-        id: "event-" + seq, rev: "rev-" + seq, kind: delivery ? "delivery" : "waiting", at: 5, audience: ["child"] };
+        id: "event-" + seq, at: 5, audience: ["child"], ...(delivery
+          ? { kind: "delivery", rev: delivery.source.rev, causeId: delivery.id, payloadRef: delivery.source }
+          : { kind: "waiting", rev: "rev-" + seq }) };
       source.set(value.id, { event: structuredClone(value), delivery });
       return value;
     };
@@ -172,27 +179,28 @@ function fixture(file = ":memory:", kind: "talk" | "turn" | "chatless" = "talk",
         db.run("INSERT INTO kv VALUES(?,?,?)", [USER, "seen-" + e.id, through]);
         if (state.failed) throw Error("rollback");
       },
-      evidence: projection => ({
-        compare: () => state.stale ? { status: "conflict", changed: [] } : { status: "current" },
-        delivery(db, observation) {
-          db.run("INSERT INTO kv VALUES(?,?,?)", [USER, observation.id, observation.status]);
-        },
-        // Script the owner's publish boundary. Only its committed first delivery
-        // reaches intake. The work tables must reject conflicting source reuse.
-        publish: (_, e) => writes.run(db => {
-          expect(projection.producer(db, e)).toBe(true);
-          const duplicate = db.query("SELECT 1 FROM kv WHERE user=? AND key=?").get(USER, "seen-" + e.id);
-          if (!duplicate) projection.intake(db, e);
-          return { id: e.id, generation: e.generation, sourceStore: e.sourceStore, seq: e.seq,
-            status: duplicate ? "duplicate" : "recorded" };
-        }),
-      }),
+      evidence: projection => {
+        evidence = new EvidenceService({
+          ...projection, db, writes, scope, recipient: binding.reader, store: binding.store, rows: 12, bytes: 8192,
+          now: () => 1, authorize: () => state.allow, visible: (_, __, to) => !state.hidden && to === binding.reader,
+          attest: () => true, external: () => "unknown",
+          observed: (_, row) => "recipient" in row && Bun.deepEquals(row, observed.get(row.id + "/" + row.status)),
+        });
+        return {
+          compare: () => state.stale ? { status: "conflict", changed: [] } : { status: "current" },
+          delivery: evidence.delivery.bind(evidence), publish: evidence.publish.bind(evidence),
+        };
+      },
     };
     bridge = new WorkBridge(host, binding);
     const routes = workRoutes({ inputBytes: () => 8192, resolve: a => a === auth ? bridge : null });
     new RouteTable().add("turn", routes);
     const send = () => routes[5].handle({ ...call, body: press });
-    return { api, bridge, db, s, writes, binding, scope, state, source, event, permit, press, basis, routes, call, send, entered, release,
+    const append = (item: Delivery) => writes.run(db => evidence.append(db, {
+      origin: item.source.id, author: "witness", type: "observation", producer: work, audience: [binding.reader],
+      material: { source: item.source, size: item.size, unit: item.unit, mode: item.mode }, basis, fields: [],
+    }, null));
+    return { api, bridge, observed, append, db, s, writes, binding, scope, state, source, event, permit, press, basis, routes, call, send, entered, release,
       migrated, async close() { await writes.close(); db.close(); } };
   } catch (error) {
     db.close();
@@ -226,8 +234,9 @@ test("backup, reordered verified events, gap repair across reopen and actual del
     const b = fixture(file);
     try {
       const observation: Delivery = { id: "actual", source: ref("word"), size: 4, unit: "utf16", mode: "required",
-        recipient: "child", request: "sent", conversation: "thread", status: "admitted", form: "whole",
-        offeredSeq: "1", placedSeq: "2" };
+        recipient: "child", request: "sent", conversation: "thread", status: "offered", form: "unknown", offeredSeq: "1" };
+      await b.append(observation);
+      b.observed.set("actual/offered", observation);
       const second = b.event("2", observation);
       b.state.failed = true;
       await expect(b.bridge.port.record(b.scope, second)).rejects.toThrow();
@@ -236,10 +245,12 @@ test("backup, reordered verified events, gap repair across reopen and actual del
       await b.bridge.port.record(b.scope, second);
       expect((await b.bridge.port.record(b.scope, second)).status).toBe("duplicate");
       expect(b.bridge.watermark()).toEqual({ through: "3", high: "3" });
-      expect(b.db.query("SELECT value FROM kv WHERE key='actual'").get()).toEqual({ value: "admitted" });
+      expect(b.db.query("SELECT count(*) AS n FROM delivery WHERE id='actual'").get()).toEqual({ n: 1 });
       b.event("3");
       expect(b.bridge.status(work)?.revision).toBe("rev-3");
-      await b.bridge.port.record(b.scope, b.event("4", { ...observation, id: "next-request" }));
+      const admitted: Delivery = { ...observation, status: "admitted", form: "whole", placedSeq: "3" };
+      b.observed.set("actual/admitted", admitted);
+      await b.bridge.port.record(b.scope, b.event("4", admitted));
       expect(b.bridge.status(work)?.revision).toBe("rev-3");
       const later = () => b.routes[3].handle({ ...b.call, query: { ...b.call.query, after: "event-3" }, body: undefined });
       expect((await later()).items[0]?.id).toBe("event-14");
@@ -448,4 +459,79 @@ test("subscription preserves the absent interval and checks configured limits", 
     expect((await f.routes[5].handle({ ...f.call, body: press })).subscription).toBe("sub");
     expect(f.state.polling).toBe(false);
   } finally { await f.close(); }
+});
+
+test("committed coverage follows the exact event and preserves request and wire positions across restart", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "work-delivery-"));
+  const file = join(dir, "data");
+  let b = fixture(file);
+  const source = ref("parcel");
+  const offered: Delivery = { id: "sail", source, size: 6, unit: "bytes", mode: "required", recipient: "child",
+    request: "first", conversation: "room", status: "offered", form: "unknown", offeredSeq: "1" };
+  const admitted: Delivery = { ...offered, status: "admitted", form: "whole", entry: "17", placedSeq: "3" };
+  const view: Delivery = { ...admitted, status: "request-visible", size: 4, unit: "utf16", visibleSeq: "5",
+    span: { from: 2, to: 6, part: "body", digest: source.digest } };
+  const sent: Delivery = { ...view, status: "transport", sentSeq: "7",
+    span: { from: 9, to: 13, part: "body", digest: source.digest } };
+  const response: Delivery = { ...sent, status: "response", responseSeq: "9" };
+  const publish = (seq: Sequence, row: Delivery) => {
+    b.observed.set(row.id + "/" + row.status, structuredClone(row));
+    return b.bridge.port.record(b.scope, b.event(seq, row));
+  };
+  const bodies = () => b.db.query<{ body: string }, []>("SELECT body FROM delivery ORDER BY seq").all()
+    .map(r => JSON.parse(r.body));
+  try {
+    await b.append(offered);
+    await expect(publish("6", view)).rejects.toThrow();
+    for (const forged of [{ kind: "completed" }, { rev: "other" }, { audience: ["other"] },
+      { audience: ["child", "other"] }, { payloadRef: ref("unrelated") }, { causeId: "other" }] satisfies Partial<WorkEvent>[]) {
+      const event: WorkEvent = { ...b.event("2", offered), ...forged };
+      b.observed.set("sail/offered", offered);
+      b.source.set(event.id, { event, delivery: offered });
+      await expect(b.bridge.port.record(b.scope, event)).rejects.toThrow();
+    }
+    expect(bodies()).toEqual([]);
+    expect(b.bridge.watermark().high).toBe("0");
+    expect((await publish("2", offered)).status).toBe("recorded");
+    // The same offered event cannot carry a newly valid unknown stage.
+    await expect(publish("2", { ...offered, status: "unknown" })).rejects.toThrow("conflict");
+    expect(bodies()).toEqual([offered]);
+    await publish("4", admitted);
+    b.observed.set("sail/request-visible", view);
+    const event = b.event("6", view);
+    await expect(b.bridge.port.record(b.scope, { ...event, work: { ...work, attempt: "other" } })).rejects.toThrow();
+    b.source.set(event.id, { event, delivery: { ...view, span: { from: 0, to: 4, part: "body", digest: source.digest } } });
+    await expect(b.bridge.port.record(b.scope, event)).rejects.toThrow();
+    await expect(publish("5", view)).rejects.toThrow();
+    b.state.failed = true;
+    await expect(publish("6", view)).rejects.toThrow("rollback");
+    expect(bodies()).toEqual([offered, admitted]);
+    b.state.failed = false;
+    await publish("6", view);
+    await b.close();
+    b = fixture(file);
+    b.state.binding.scope = { ...b.scope, grant: { ...b.scope.grant, rev: "later" } };
+    await expect(publish("2", offered)).rejects.toThrow();
+    await expect(publish("8", sent)).rejects.toThrow();
+    b.state.binding = structuredClone(b.binding);
+    expect((await publish("2", offered)).status).toBe("duplicate");
+    await expect(publish("2", { ...offered, request: "elsewhere" })).rejects.toThrow();
+    await expect(publish("10", response)).rejects.toThrow();
+    b.state.hidden = true;
+    await expect(publish("6", view)).rejects.toThrow();
+    await expect(publish("8", sent)).rejects.toThrow();
+    b.state.hidden = false;
+    await publish("8", sent);
+    await publish("10", response);
+    expect((await publish("8", sent)).status).toBe("duplicate");
+    const ack: Delivery = { ...response, status: "acknowledged", acknowledgedSeq: "11" };
+    await expect(publish("12", { ...ack, span: view.span })).rejects.toThrow();
+    await publish("12", ack);
+    expect(bodies()).toEqual([offered, admitted, view, sent, response, ack]);
+    expect(b.db.query("SELECT count(*) AS n FROM event_inbox").get()).toEqual({ n: 6 });
+    expect(b.db.query("SELECT count(*) AS n FROM work_link").get()).toEqual({ n: 6 });
+  } finally {
+    await b.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
