@@ -5,6 +5,7 @@
 // name is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
 import type { Answer, Reply } from "rp-harness/testing/rig";
 import type { ApiRoutes } from "../../src/shared/api";
 import { FIRST_REALITY, STORE_OPS, type ChangeInput } from "../../src/store/types";
@@ -618,4 +619,108 @@ test("storage review a malformed reversal cannot be bypassed from its original",
   await b.app.writes.run(() => s.addOwnerChanges(CHAT, [{ ...field("D", "other"), cite: { undoes: String(id) } }]));
   expect((await talks.undoThread(scope, id!)).changes).toHaveLength(0);
   expect(s.ownerChanges(CHAT)).toHaveLength(2);
+});
+
+test("storage review late link cannot recreate forgotten origins or receipts", async () => {
+  const { b, s, talks, scope } = await reviewBed();
+  const id = await b.app.writes.run((db) => {
+    db.run("DELETE FROM talk WHERE user = ? AND id = ?", [USER, scope.session]);
+    return s.addOwnerChanges(CHAT, [field("x")]).changes[0]!.id;
+  });
+  let kept = false;
+  await expect(b.app.writes.run((db) => talks.keepChanges(db, scope, "write", "same", "late", [id], () => { kept = true; }))).rejects.toThrow();
+  expect(kept).toBe(false);
+  expect(talks.madeIn(USER, scope.session, id)).toBe(false);
+});
+
+test("storage review abort after preparation prevents Undo", async () => {
+  const { talks, store, scope, write, s } = await reviewBed();
+  const [id] = await write([field("C")]);
+  const controller = new AbortController();
+  const read = store.readChanges.bind(store);
+  store.readChanges = async (user, request) => {
+    const plan = await read(user, request);
+    controller.abort();
+    return plan;
+  };
+  try {
+    await expect(talks.undoThread(scope, id!, controller.signal)).rejects.toThrow();
+    expect(s.ownerChanges(CHAT)).toHaveLength(1);
+  } finally {
+    store.readChanges = read;
+  }
+});
+
+test("storage review only the live scope can link its target, including explicit chatless writes", async () => {
+  const { b, talks, s, scope } = await reviewBed();
+  const free = { user: USER, session: "free" };
+  const id = await b.app.writes.run((db) => {
+    s.branchChat({ id: "bay", from: CHAT, map: {} });
+    db.run("INSERT INTO talk (user,id,opened) VALUES (?,?,1)", [USER, free.session]);
+    return s.addOwnerChanges("bay", [field("D")]).changes[0]!.id;
+  });
+  for (const bad of [scope, { ...free, chat: "bay" }, { ...scope, turn: "stale" }]) {
+    await expect(b.app.writes.run((db) => talks.keepChanges(db, bad, "write", "same", "one", [id]))).rejects.toThrow();
+  }
+  const controller = new AbortController();
+  await expect(b.app.writes.run((db) => talks.keepChanges(db, free, "write", "same", "one", [id], () => {
+    controller.abort();
+  }, controller.signal))).rejects.toThrow();
+  expect(talks.madeIn(USER, free.session, id)).toBe(false);
+  await b.app.writes.run((db) => talks.keepChanges(db, free, "write", "same", "one", [id]));
+  expect((await talks.undoThread(free, id)).changes).toHaveLength(1);
+});
+
+test("storage review cancellation before handoff or in the queue refuses, cancellation after commit keeps its result", async () => {
+  const { b, talks, scope, write, s, store } = await reviewBed();
+  const [id] = await write([field("C")]);
+  const queue = b.app.writes;
+  const run = queue.run.bind(queue);
+  const read = store.readChanges.bind(store);
+  let reads = 0;
+  store.readChanges = async (user, request) => {
+    reads++;
+    return read(user, request);
+  };
+  try {
+    await expect(talks.undoThread(scope, id!, AbortSignal.abort())).rejects.toThrow();
+    expect(reads).toBe(0);
+    for (const after of [false, true]) {
+      const controller = new AbortController();
+      queue.run = async <T>(work: (db: Database) => T, label?: string) => {
+        const result = await run((db) => {
+          if (!after) controller.abort();
+          return work(db);
+        }, label);
+        if (after) controller.abort();
+        return result;
+      };
+      const answer = talks.undoThread(scope, id!, controller.signal);
+      if (after) expect((await answer).changes).toHaveLength(1);
+      else await expect(answer).rejects.toThrow();
+      expect(s.ownerChanges(CHAT)).toHaveLength(after ? 2 : 1);
+    }
+  } finally {
+    queue.run = run;
+    store.readChanges = read;
+  }
+});
+
+test("storage review an ended job and a colliding thread cannot claim a receipt", async () => {
+  const { b, talks, scope, s } = await reviewBed();
+  const id = await b.app.writes.run((db) => {
+    db.run("INSERT INTO own_job (user, session, job, gate, started) VALUES (?, ?, 'ferry', 1, 1)", [USER, scope.session]);
+    db.run("INSERT INTO job (user,id,chat,state,value) VALUES (?, 'ferry', ?, 'running', '{}')", [USER, CHAT]);
+    return s.addOwnerChanges(CHAT, [field("C")]).changes[0]!.id;
+  });
+  let kept = false;
+  const attach = () => b.app.writes.run((db) => talks.keepChanges(db, scope, "write", "same", "one", [id], () => { kept = true; }));
+  await expect(attach()).rejects.toThrow();
+  await b.app.writes.run((db) => {
+    db.run("DELETE FROM talk WHERE user = ? AND id = ?", [USER, scope.session]);
+    db.run("UPDATE job SET ended = 3 WHERE user = ? AND id = 'ferry'", [USER]);
+  });
+  await expect(attach()).rejects.toThrow();
+  expect(kept).toBe(false);
+  expect(talks.madeIn(USER, scope.session, id)).toBe(false);
 });

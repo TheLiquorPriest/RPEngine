@@ -260,16 +260,37 @@ export class Talks {
     return lines.line(scope.session.startsWith(TALK_SESSION) ? "thread" : "job") ?? null;
   }
 
+  /** Check the persisted owner inside the write, including a job which has
+   * already outlived the in-memory claim made while it was starting. */
+  #authority(scope: RunScope): { job: string | null } | null {
+    const db = this.#d.db;
+    if (scope.turn !== undefined || (scope.chat !== undefined &&
+        !db.query("SELECT 1 FROM chat WHERE user = ? AND id = ? AND deleted IS NULL").get(scope.user, scope.chat))) return null;
+    const thread = this.scopeOf(scope.user, scope.session);
+    const owned = db.query<{ job: string; live: number }, [string, string, string]>(`SELECT o.job,
+      j.chat = ?3 AND j.turn IS NULL AND j.ended IS NULL AND j.state IN ('running', 'asking') AND j.value IS NOT NULL AS live
+      FROM own_job o LEFT JOIN job j ON j.user = o.user AND j.id = o.job WHERE o.user = ?1 AND o.session = ?2`
+    ).get(scope.user, scope.session, scope.chat ?? "");
+    if (thread) return !owned && thread.chat === scope.chat ? { job: null } : null;
+    return owned?.live ? { job: owned.job } : null;
+  }
+
   /** The writer calls this in its existing transaction. A change cannot silently
    * move to a new call on a duplicate id. Keep the target of an explicitly named
    * chat even for a thread of no chat. The receipt callback must be synchronous. */
-  keepChanges(db: Database, scope: RunScope, tool: string, call: string, invocation: string, ids: readonly number[], receipt?: (db: Database) => undefined): void {
-    if (!db.inTransaction || db !== this.#d.db || !invocation) throw new Error("talk_change");
+  keepChanges(db: Database, scope: RunScope, tool: string, call: string, invocation: string, ids: readonly number[], receipt?: (db: Database) => undefined, signal?: AbortSignal): void {
+    signal?.throwIfAborted();
+    if (!db.inTransaction || db !== this.#d.db || !invocation || !tool || !call) throw new Error("talk_change");
+    const authority = this.#authority(scope);
+    if (!authority) throw new Error("talk_change.scope");
     const at = this.#d.now();
     for (const id of new Set(ids)) {
-      const target = db.query<{ chat: string }, [string, number]>(`SELECT coalesce(c.chat, t.chat) AS chat FROM change c
-        LEFT JOIN turn t ON t.user = c.user AND t.id = c.turn WHERE c.user = ? AND c.id = ?`).get(scope.user, id);
-      if (!target?.chat) throw new Error("talk_change.target");
+      if (!Number.isSafeInteger(id) || id <= 0) throw new Error("talk_change.id");
+      const target = db.query<{ chat: string }, [string, number, string | null]>(`SELECT h.id AS chat FROM change c
+        LEFT JOIN turn t ON t.user = c.user AND t.id = c.turn
+        JOIN chat h ON h.user = c.user AND h.id = coalesce(c.chat, t.chat) AND h.deleted IS NULL
+        WHERE c.user = ? AND c.id = ? AND (c.chat IS NULL) = (c.turn <> '') AND (c.job IS NULL OR c.job = ?)`).get(scope.user, id, authority.job);
+      if (!target?.chat || (scope.chat !== undefined && target.chat !== scope.chat)) throw new Error("talk_change.target");
       const existing = this.#link(scope, id);
       if (existing) {
         if (existing.call !== call || existing.tool !== tool || existing.invocation !== invocation || existing.target !== target.chat) throw new Error("talk_change.invocation");
@@ -279,11 +300,13 @@ export class Talks {
       db.run("INSERT INTO talk_change (user, talk, change, tool, call, at, invocation, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [scope.user, scope.session, id, tool, call, at, invocation, target.chat]);
     }
+    signal?.throwIfAborted();
     const result: unknown = receipt?.(db);
     if (result instanceof Promise) {
       void result.catch(() => undefined);
       throw new Error("talk_change.receipt");
     }
+    signal?.throwIfAborted();
   }
 
   #link(scope: RunScope, change: number): ChangeLink | null {
@@ -295,12 +318,13 @@ export class Talks {
    * that names them in its details alone (an engine write) carries them as its receipt too, which the agent reads, as the Assistant's own
    * tools' answers do. A thread's Undo and a job's page read them back.
    */
-  async made(scope: RunScope, tool: string, call: string, run: (keep: (db: Database, ids: readonly number[]) => void) => Promise<ToolResult>, invocation: string = crypto.randomUUID()): Promise<ToolResult> {
+  async made(scope: RunScope, tool: string, call: string, run: (keep: (db: Database, ids: readonly number[]) => void) => Promise<ToolResult>, invocation: string = crypto.randomUUID(), signal?: AbortSignal): Promise<ToolResult> {
+    signal?.throwIfAborted();
     // Area writes keep the link before COMMIT. A failed transaction rolls back both; losing
     // the tool answer after COMMIT cannot lose the link. Desk tools name ids in their receipt.
     let linked = false;
     const keep = (db: Database, ids: readonly number[]): void => {
-      this.keepChanges(db, scope, tool, call, invocation, ids);
+      this.keepChanges(db, scope, tool, call, invocation, ids, undefined, signal);
       linked = true;
     };
     const result = await run(keep);
@@ -367,7 +391,10 @@ export class Talks {
       const links = db.query<ChangeLink & { talk: string }, [string, string, number]>(`SELECT origin.* FROM json_each(?2) AS selected
         CROSS JOIN talk_change AS origin INDEXED BY talk_change_origin WHERE user = ?1 AND change = selected.value LIMIT ?3`
       ).all(scope.user, JSON.stringify(members), members.length + 1);
-      if (links.length !== members.length || links.some((r) => r.talk !== scope.session || !r.invocation || !r.target || r.target !== (row.chat ?? scope.chat))) return null;
+      const target = row.chat ?? db.query<{ chat: string }, [string, string]>("SELECT chat FROM turn WHERE user = ? AND id = ?").get(scope.user, row.turn)?.chat;
+      if (!target || (scope.chat !== undefined && target !== scope.chat) ||
+          !db.query("SELECT 1 FROM chat WHERE user = ? AND id = ? AND deleted IS NULL").get(scope.user, target) ||
+          links.length !== members.length || links.some((r) => r.talk !== scope.session || !r.invocation || !r.tool || !r.call || r.target !== target)) return null;
       origins.push(...links);
       if (row.chat !== null && row.tap !== null) return [members];
       const calls = Map.groupBy(links, (link) => JSON.stringify([link.invocation, link.tool, link.call]));
@@ -452,12 +479,12 @@ export class Talks {
 
   /** Membership, scope, prior reversal and head are checked again under the writer
    * lock. The worker's plan includes no state or unrequested history. */
-  async undoThread(scope: RunScope, change: number) {
+  async undoThread(scope: RunScope, change: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const { db, store, writes } = this.#d;
     const check = () => {
       const link = this.#link(scope, change);
-      const current = this.scopeOf(scope.user, scope.session);
-      if (!current || current.chat !== scope.chat || !link?.invocation || !link.target) return null;
+      if (this.#authority(scope)?.job !== null || !link?.invocation || !link.target) return null;
       const { rows, units, origins } = this.#units(scope, [change]);
       const unit = units.get(change);
       const row = rows.get(change);
@@ -468,12 +495,19 @@ export class Talks {
     const initial = check();
     if (!initial) return { changes: [], left: [{ code: "not_reversible" }] };
     if (initial.unit.undone) return { changes: [], left: [] };
-    const result = await store.readChanges(scope.user, { kind: "undo", chat: initial.link.target!, members: initial.unit.members });
+    signal?.throwIfAborted();
+    const result = await store.readChanges(scope.user, { kind: "undo", chat: initial.link.target!, members: initial.unit.members }).catch(() => null);
+    signal?.throwIfAborted();
+    if (!result) return { changes: [], left: [{ code: "not_reversible" }] };
     if (result.kind !== "undo" || initial.stamp !== result.plan.stamp) return stale;
     return await writes.run(() => {
+      signal?.throwIfAborted();
       const locked = check();
       if (!locked || JSON.stringify(locked) !== JSON.stringify(initial)) return stale;
-      return store.user(scope.user).commitUndo(result.plan);
+      signal?.throwIfAborted();
+      const committed = store.user(scope.user).commitUndo(result.plan);
+      signal?.throwIfAborted();
+      return committed;
     }, "undoing changes an agent of his made");
   }
 
