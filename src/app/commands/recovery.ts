@@ -57,24 +57,32 @@ function checkOwner(data: string, uid: number, c: Consent, io: CliIO) {
   requireFact(JSON.stringify(pair.runtime) === JSON.stringify(c.runtime) && JSON.stringify(pair.monitor) === JSON.stringify(c.monitor));
 }
 
-async function verifyLocal(paths: DataPaths, io: CliIO, config: AppConfig, c: Consent) {
-  const { data, uid, runtime, monitor, source, binding } = c;
+async function verifyMonitor(paths: DataPaths, io: CliIO, config: AppConfig, c: Consent) {
+  const { data, uid, monitor } = c;
   checkOwner(resolve(paths.root), process.getuid?.() ?? 0, c, io);
-  requireFact(c.bun === process.execPath && c.device === await identity(data, uid) && c.target === target(config) && binding.base === config.lumiverse.url &&
-    binding.user === config.lumiverse.user && await recordedSource(data) === source);
-  requireFact((await rpeServiceOf(data, io.env, io.home))?.file === runtime.file);
+  requireFact(c.bun === process.execPath && c.device === await identity(data, uid));
   const update = await settings(paths);
-  const copy = await approvedRuntime(c);
-  requireFact(Number(field(copy.text, "TimeoutStopSec")) * 1000 > config.service.stopWaitMs);
   const command = monitorUnit(data, c.bun, config, update.startTries, update.startWindowMs);
   requireFact(c.monitorText === command.text);
-  for (const file of [runtime.file, monitor.file, appCopyPlaces(data).beforeStart, paths.secrets]) safePath(file, uid);
+  safePath(monitor.file, uid);
   requireFact(c.manager === await digest(managerPath, 0) && c.executable === await digest(c.bun, uid));
   requireFact(c.program === await digest(monitorFile(data), uid));
   const ctl = localManager(uid, config.commandLine.waitMs);
   const loaded = await effective(ctl, monitor, command.text, [command.command]);
   const proc = await runningProcess(loaded, uid, command.command);
   requireFact(proc.pid === process.pid && proc.invocation === io.env.INVOCATION_ID);
+  return ctl;
+}
+
+async function verifyLocal(paths: DataPaths, io: CliIO, config: AppConfig, c: Consent) {
+  const { data, uid, runtime, source, binding } = c;
+  const ctl = await verifyMonitor(paths, io, config, c);
+  requireFact(c.target === target(config) && binding.base === config.lumiverse.url &&
+    binding.user === config.lumiverse.user && await recordedSource(data) === source);
+  requireFact((await rpeServiceOf(data, io.env, io.home))?.file === runtime.file);
+  const copy = await approvedRuntime(c);
+  requireFact(Number(field(copy.text, "TimeoutStopSec")) * 1000 > config.service.stopWaitMs);
+  for (const file of [runtime.file, appCopyPlaces(data).beforeStart, paths.secrets]) safePath(file, uid);
   const live = await verifyRuntime(ctl, runtime, copy.text, data, c.bun);
   if (live("ActiveState") === "active") await runningProcess(live, uid, [c.bun, copiedFile(data), "serve", "--data", data]);
 }
@@ -187,6 +195,7 @@ export function withdraw(paths: DataPaths, io: CliIO, user?: string) {
   if (!files.length) return null;
   const file = files[0]!;
   requireFact(files.length === 1);
+  safePath(file, process.getuid?.() ?? 0);
   const c = JSON.parse(readFileSync(file, "utf8")) as Consent;
   checkOwner(data, process.getuid?.() ?? 0, c, io);
   requireFact(user === undefined || c.binding.user === user);
@@ -259,15 +268,19 @@ export async function revoke(paths: DataPaths, config: AppConfig, io: CliIO, use
 }
 
 export async function monitorCommand(paths: DataPaths, config: AppConfig, io: CliIO, start: RecoveryFactory) {
-  const lock = await takeFolderLock(join(operationRoot(resolve(paths.root)), "instance"), "monitor", { waitMs: 0 });
-  try { return await runMonitor(paths, config, io, start); }
+  const data = resolve(paths.root);
+  const raw = await readFile(consentFile(data), "utf8");
+  safePath(consentFile(data), process.getuid?.() ?? 0);
+  const c = JSON.parse(raw) as Consent;
+  // A manually invoked or stale command must never take the lifetime lock.
+  await verifyMonitor(paths, io, config, c);
+  const lock = await takeFolderLock(join(operationRoot(data), "instance"), "monitor", { waitMs: 0 });
+  try { return await runMonitor(paths, config, io, start, raw, c); }
   finally { lock.release(); }
 }
 
-async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start: RecoveryFactory) {
+async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start: RecoveryFactory, raw: string, c: Consent) {
   const data = resolve(paths.root);
-  const raw = await readFile(consentFile(data), "utf8");
-  const c = JSON.parse(raw) as Consent;
   const { uid, binding, runtime, bun } = c;
   checkOwner(data, process.getuid?.() ?? 0, c, io);
   const secrets = new SecretsFile(paths.secrets);

@@ -345,6 +345,26 @@ test("an interrupted intent is ambiguous, never replayed even after the lock rel
   await service.close();
 });
 
+test("withdrawal after dispatch closes admissions but leaves the verified result durable", async () => {
+  const { manager, state } = fixture();
+  const service = new LocalRecovery(manager, burst);
+  const execute = manager.execute;
+  manager.execute = async action => {
+    const completed = await execute(action);
+    state.allowed = false;
+    return completed;
+  };
+  manager.returning = async () => true;
+  const id = newId();
+  const observed = await service.observe();
+  expect(await service.perform({ id, observed, action: "start", expires: Date.now() + 10000, admit: async () => true })).toBe("pending");
+  await service.close();
+  const next = new LocalRecovery(manager, burst);
+  expect(await next.outcome(id)).toBe("recovered");
+  expect(state.executions).toBe(1);
+  await next.close();
+});
+
 test("a manager timeout cannot count as a new boot or be retried", async () => {
   const { manager, state } = fixture();
   manager.execute = async () => { state.executions++; return "unknown"; };

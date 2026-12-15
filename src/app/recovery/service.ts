@@ -181,7 +181,8 @@ export class LocalRecovery implements RecoveryService {
     const m = this.manager;
     const { service, commandLine } = m.config;
     // Only the invocation witnessed at completion of our blocking job can return.
-    while (!this.stopped && performance.now() < end) {
+    // Closing the channel cancels admission, not a submitted manager job.
+    while (performance.now() < end) {
       const next = await m.sample().catch(() => null);
       if (!next) {
         await Bun.sleep(commandLine.askEveryMs);
@@ -195,6 +196,6 @@ export class LocalRecovery implements RecoveryService {
       if (next.invocation && next.invocation !== before.returned) break;
       await Bun.sleep(Math.min(service.heartbeatMs, Math.max(1, end - performance.now())));
     }
-    if (!this.stopped) this.journal.done(id, "unknown");
+    this.journal.done(id, "unknown");
   }
 }
