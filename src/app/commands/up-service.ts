@@ -4,10 +4,9 @@
 // before a running RPE is restarted, and the copy and the unit written.
 
 import { existsSync } from "node:fs";
-import { driver, install, type Driver } from "../recovery/unit-install";
+import { driver, install, repairInstallation, type Driver } from "../recovery/unit-install";
 import { managerPath } from "../recovery/manager";
-import { exclusive } from "../recovery/operation";
-import { transition } from "../recovery/unit-transition";
+import { exclusive, pendingOperation } from "../recovery/operation";
 import { requireFact, generated, fragment, quiet, safePath, vacant, verifyRuntime } from "../recovery/unit";
 import { dirname, resolve } from "node:path";
 import { appCopyPlaces, checkedTree, copiedFile, isInstalledCopy, LEGACY_START, recordedSource } from "../app-copy";
@@ -147,14 +146,14 @@ export async function preflightService(io: CliIO, host: Host, paths: DataPaths, 
   safePath(bun, uid);
   safePath(nearestExisting(dirname(service.file)), uid, true);
   const p = appCopyPlaces(data);
-  if (transition(data)) return;
   const source = resolve(appFile);
   safePath(source, uid);
   requireFact((await checkedTree(dirname(source), undefined, true)).build === version);
-  requireFact(!fragment(p.swapped));
   const recorded = await recordedSource(data);
   requireFact(!fragment(p.source) || recorded && (recorded === source || isInstalledCopy(source, data)));
-  const d = host.driver ?? driver(accountSystemctl(io.env, uid, config.commandLine.waitMs));
+  const d = host.driver ?? driver(accountSystemctl(io.env, uid, config.service.managerStopMs + config.commandLine.waitMs));
+  if (pendingOperation(data)) return repairInstallation(data, d, service, bun, config);
+  requireFact(!fragment(p.swapped));
   if (!existing) return vacant(d.ctl, service);
   const previous = fragment(service.file);
   requireFact(previous);

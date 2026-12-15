@@ -4,6 +4,9 @@
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { appCopyPlaces, BEFORE_START, checkedTree, LEGACY_START } from "../app-copy";
+import { dataPaths, loadConfig } from "../config";
+import { writeGlobalSetting } from "../commands/global-setting";
+import { memoryRefusal } from "../service-memory";
 import { restoreRecoverySwap, type Approval } from "./enrollment";
 import type { RpeService, Systemctl } from "../up";
 import { mustRun } from "../up";
@@ -33,6 +36,7 @@ export interface Transition {
   candidate: Tree;
   replace: boolean;
   keep: number;
+  memory?: { before: string; next: string };
   approval?: Approval;
   failedStarts?: number;
   damaged?: boolean;
@@ -71,6 +75,8 @@ export function transition(data: string): Transition | null {
     ["prepared", "testing", "restoring", "returning", "confirmed"].includes(t.phase) && Number.isSafeInteger(t.keep) && t.keep > 0 &&
     t.copies.every(copy => Number.isSafeInteger(copy.index) && copy.index > 0));
   generated(t.text, t.service, data, t.bun);
+  if (t.memory) requireFact(!memoryRefusal(t.memory.before) && !memoryRefusal(t.memory.next) &&
+    t.text.includes("\nMemoryMax=" + t.memory.next + "\n"));
   if (t.previous) generated(t.previous.text, t.service, data, t.bun);
   requireFact(t.pre === null || t.pre === LEGACY_START || t.pre === BEFORE_START);
   if (t.publishing && !t.written) {
@@ -178,6 +184,20 @@ export async function testing(data: string, candidateLimits: Record<string, stri
   return t;
 }
 
+// The only global setting the installer publishes is the requested memory
+// cap. Preserve all unrelated lines and refuse to undo a subsequent edit.
+export async function settleMemory(data: string, t: Transition, commit: boolean) {
+  if (!t.memory) return;
+  const paths = dataPaths(data);
+  const expected = commit ? t.memory.before : t.memory.next;
+  const wanted = commit ? t.memory.next : t.memory.before;
+  const current = (await loadConfig(paths, process.env)).service.memory;
+  if (current === wanted) return;
+  requireFact(current === expected);
+  await writeGlobalSetting(paths, "service.memory", wanted);
+  requireFact((await loadConfig(paths, process.env)).service.memory === wanted);
+}
+
 export async function restore(data: string, ctl: Systemctl, t: Transition) {
   const p = appCopyPlaces(data);
   requireFact(t.phase !== "confirmed");
@@ -235,7 +255,19 @@ export async function restore(data: string, ctl: Systemctl, t: Transition) {
   if (t.written) await mustRun(ctl, ["daemon-reload"]);
   if (t.previous) await verifyRuntime(ctl, t.service, t.previous.text, data, t.bun);
   unchanged(file, t.restored ?? t.previous);
+  await settleMemory(data, t, false);
   if (t.original && t.previous && t.approval) await restoreRecoverySwap(data, t.original.hash, t.previous.text, t.approval);
+}
+
+export async function verifyRestored(data: string, t: Transition) {
+  const p = appCopyPlaces(data);
+  requireFact(t.phase === "returning" && t.original && t.previous && stamp(p.current) === t.originalStamp &&
+    !fragment(p.swapped) && fragment(p.source)?.text === t.source && fragment(p.beforeStart)?.text === t.pre);
+  unchanged(t.service.file, t.restored ?? t.previous);
+  await checkedTree(p.current, t.original.hash);
+  await settleMemory(data, t, false);
+  if (t.approval) await restoreRecoverySwap(data, t.original.hash, t.previous.text, t.approval,
+    t.damaged || t.failedStarts ? t.candidate.build : undefined);
 }
 
 export function returning(data: string, t: Transition) {
@@ -260,6 +292,7 @@ export async function commitReturn(data: string, t: Transition) {
   }
   unchanged(t.service.file, t.written ?? t.previous);
   requireFact(fragment(p.source)?.text === t.nextSource && fragment(p.beforeStart)?.text === BEFORE_START);
+  await settleMemory(data, t, true);
   t.phase = "confirmed";
   save(data, t);
   if (t.replace && t.original) {

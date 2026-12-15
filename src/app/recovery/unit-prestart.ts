@@ -199,7 +199,7 @@ if (t) {
   if (read(join(app, "before-start.mjs")) !== t.pre) write(join(app, "before-start.mjs"), t.pre);
   // Retain authoritative rollback facts until the returning runtime has
   // proved its own invocation and restored any enrolled generation.
-  if (t.approval || stat(join(data, ".service", "return"))) {
+  if (t.approval || t.memory || stat(join(data, ".service", "return"))) {
     const restored = stat(t.service.file);
     write(journal, JSON.stringify({ ...t, phase: "returning", failedStarts: starts, damaged: damaged || t.damaged,
       restored: { ...t.previous, stamp: [restored.dev, restored.ino, restored.ctimeNs].join("/") } }));

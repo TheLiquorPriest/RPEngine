@@ -231,7 +231,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
   const d = line.driver ?? driver(accountSystemctl(io.env, process.getuid?.() ?? null, current.service.managerStopMs + current.commandLine.waitMs));
   const installation = {
     service, data: resolve(paths.root), bun: line.bun, text: line.unitText, config: current,
-    appFile: line.appFile, version, existing, keep: line.keep, now: io.now(),
+    appFile: line.appFile, version, existing, memory: line.memory, keep: line.keep, now: io.now(),
     verifySettings: verifySettings(paths, io, line.bun, service, line.unitText, line.keep, line.memory),
   };
   const prior = (runtime: SavedRuntime) => priorRuntime(d, runtime, line.bun,

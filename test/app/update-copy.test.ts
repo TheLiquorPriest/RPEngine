@@ -6,10 +6,10 @@
 import { approvedRuntime, consentFile, initializeInstallation, repository, type Consent } from "../../src/app/recovery/enrollment";
 import { initializeJournal } from "../../src/app/recovery/enrollment-journal";
 import { monitorFile, monitorUnit } from "../../src/app/recovery/manager";
-import { exclusive, expectReturn, finishReturn, acquire } from "../../src/app/recovery/operation";
+import { exclusive, expectReturn, finishReturn, acquire, returning } from "../../src/app/recovery/operation";
 import { journal, transition } from "../../src/app/recovery/unit-transition";
 import { target, pulseFile } from "../../src/app/recovery/runtime";
-import { install, type Driver, reserveStarts, planSwap, type PlannedSwap } from "../../src/app/recovery/unit-install";
+import { install, type Driver, reserveStarts, planSwap, repairInstallation, type PlannedSwap } from "../../src/app/recovery/unit-install";
 import { loadConfig, dataPaths } from "../../src/app/config";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { lstat, chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -390,6 +390,77 @@ describe("RPE's own copy takes a new build", () => {
     expect(now.journal).toEqual(c.journal);
     await exclusive(data, "update", () => install(request, d));
     expect(await approvedRuntime(c)).toMatchObject({ build: "new2", failed: null });
+  });
+
+  test("a torn return reservation requires a stopped verified unit and an explicit installer", async () => {
+    const { d, service, request, fields, actions, bun, overrides } = await replacement();
+    const repair = () => repairInstallation(data, d, service, bun, request.config);
+    await writeFile(returning(data), "{");
+    await expect(acquire(data, "recovery")).rejects.toThrow();
+    await expect(repair()).rejects.toThrow("Cannot verify");
+    expect(await Bun.file(returning(data)).exists()).toBeTrue();
+    Object.assign(fields, { ActiveState: "inactive", SubState: "dead", MainPID: "0", InvocationID: "" });
+    overrides.Id = "rpe-elsewhere.service";
+    await expect(repair()).rejects.toThrow("Cannot verify");
+    delete overrides.Id;
+    await expect(repair()).rejects.toThrow("Reconciled");
+    expect(await Bun.file(returning(data) + ".interrupted").text()).toBe("{");
+    expect(actions).toEqual([]);
+    (await acquire(data, "backup")).release();
+  });
+
+  test("the installer repairs a no-start promotion under one reservation and can resume a denied fallback", async () => {
+    const m = await replacement();
+    const c = await enrolled(m);
+    const { d, service, request, fields, actions, bun, swap, hash } = m;
+    await exclusive(data, "update", async () => {
+      await expectReturn(data, await Bun.file(pulseFile(data)).json(), "new2", hash, c.statement);
+      await swap();
+    });
+    Object.assign(fields, { ActiveState: "inactive", SubState: "dead", MainPID: "0", InvocationID: "" });
+    const ctl = d.ctl;
+    let denied = true;
+    d.ctl = async args => {
+      if (args[0] === "start") {
+        await expect(acquire(data, "recovery")).rejects.toThrow();
+        expect((await approvedRuntime(c)).build).toBe("old1");
+        expect(await Bun.file(returning(data)).exists()).toBeFalse();
+        if (denied) return { code: 1, out: "", err: "denied" };
+      }
+      return ctl(args);
+    };
+    const repair = () => repairInstallation(data, d, service, bun, request.config);
+    await expect(repair()).rejects.toThrow();
+    expect(transition(data)?.phase).toBe("returning");
+    await expect(acquire(data, "update")).rejects.toThrow();
+    denied = false;
+    await expect(repair()).rejects.toThrow("Reconciled");
+    expect(transition(data)).toBeNull();
+    expect(actions).toEqual(["daemon-reload", "daemon-reload", "start rpe-reader.service"]);
+    expect(await current()).toContain("old1");
+  });
+
+  test("a late settings failure restores the effective cap, both copies and enrollment", async () => {
+    const m = await replacement();
+    const c = await enrolled(m);
+    const { request, d, p, old } = m;
+    const paths = dataPaths(data);
+    const prior = "service:\n  memory: 768M\n  managerStopSeconds: 45\n";
+    await writeFile(paths.globalConfig, prior);
+    await expect(exclusive(data, "update", () => install({
+      ...request, memory: { before: "768M", next: "infinity" },
+      async verifySettings(_config, commit) {
+        if (commit) {
+          await writeFile(paths.globalConfig, prior.replace("768M", "infinity"));
+          throw new Error("readback failed");
+        }
+      },
+    }, d))).rejects.toThrow("readback failed");
+    expect((await loadConfig(paths, {})).service.memory).toBe("768M");
+    expect((await approvedRuntime(c)).text).toBe(old);
+    expect(await current()).toContain("old1");
+    expect(await readFile(join(p.knownGood, "rpe.js"), "utf8")).toContain("earlier");
+    expect(transition(data)).toBeNull();
   });
 
   test("a staged explicit Update refuses unsafe budgets or windows before giving up its process and checks the pulse again", async () => {

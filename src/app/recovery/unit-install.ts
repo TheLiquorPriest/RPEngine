@@ -1,18 +1,18 @@
 // §4.6 and §15.3. Install, migration and Update share one transition under
 // the caller's operation lock. Only a verified boot may retire its journal.
-import { lstatSync } from "node:fs";
+import { lstatSync, renameSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { APP_FILE, appCopyPlaces, BEFORE_START, checkedTree, copiedFile, isInstalledCopy, LEGACY_START, recordedSource, stageCopy } from "../app-copy";
 import { type AppConfig, dataPaths, loadConfig } from "../config";
 import { mustRun, type RpeService, type Systemctl } from "../up";
-import { recordRecoverySwap, recoverySnapshot, restoreRecoverySwap } from "./enrollment";
+import { recordRecoverySwap, recoverySnapshot } from "./enrollment";
 import { matches, type Sample } from "./health";
 import { runningProcess, sampleRuntime } from "./manager";
-import { exclusive, type Handoff } from "./operation";
+import { activeOwner, exclusive, returning as returnPath, type Handoff } from "./operation";
 import { control, newId, pulseFile, target, type Pulse } from "./runtime";
 import { field, fragment, generated, inspect, micros, quiet, requireFact, safePath, unchanged, vacant, verifyRuntime, type Loaded } from "./unit";
-import { applyUnit, commitReturn, finish, prepare, restore, returning, swapTrees, testing, transition, type Transition } from "./unit-transition";
+import { applyUnit, commitReturn, finish, prepare, restore, returning, swapTrees, testing, transition, verifyRestored, type Transition } from "./unit-transition";
 
 export interface Driver {
   ctl: Systemctl;
@@ -40,6 +40,7 @@ export interface Install {
   existing: RpeService | null;
   keep: number;
   now: number;
+  memory?: Transition["memory"];
   verifySettings?: (config: AppConfig, commit?: boolean) => Promise<void>;
 }
 
@@ -138,7 +139,16 @@ async function stopCandidate(d: Driver, data: string, t: Transition) {
 async function unwind(d: Driver, data: string, t: Transition, config: AppConfig) {
   if (t.phase === "confirmed") return commitReturn(data, t);
   if (t.phase === "returning") {
+    requireFact(t.previous && t.original);
+    const old = await verifyRuntime(d.ctl, t.service, t.previous.text, data, t.bun);
+    quiet(old);
+    if (old("ActiveState") !== "active") {
+      stopped(old);
+      await verifyRestored(data, t);
+      await mustRun(d.ctl, ["start", t.service.unit]);
+    }
     await healthy(d, data, t, config, true);
+    await verifyRestored(data, t);
     finish(data);
     return;
   }
@@ -157,6 +167,7 @@ async function unwind(d: Driver, data: string, t: Transition, config: AppConfig)
         returning(data, t);
         await mustRun(d.ctl, ["start", t.service.unit]);
         await healthy(d, data, t, config, true);
+        await verifyRestored(data, t);
       }
     }
   } else await vacant(d.ctl, t.service);
@@ -170,6 +181,55 @@ export interface Lifecycle {
   start(config: AppConfig): Promise<void>;
   stopNew(): Promise<void>;
   undo(): Promise<void>;
+}
+
+// An explicit installer may reconcile an abandoned reservation, even if
+// its descriptive marker was torn. Never dispatch from that marker. Verify
+// the selected unit, loaded state and the private journal independently.
+export async function repairInstallation(data: string, d: Driver, service: RpeService, bun: string, config: AppConfig) {
+  await exclusive(data, "repair", async () => {
+    const t = transition(data);
+    const path = returnPath(data);
+    const pending = fragment(path);
+    const archive = () => {
+      if (pending) {
+        unchanged(path, pending);
+        renameSync(path, path + ".interrupted");
+      }
+    };
+    if (!t) {
+      requireFact(pending && !fragment(appCopyPlaces(data).swapped));
+      const file = fragment(service.file);
+      requireFact(file);
+      const state = await verifyRuntime(d.ctl, service, file.text, data, bun);
+      requireFact(["", "0"].includes(state("Job")));
+      stopped(state);
+      const tree = await checkedTree(appCopyPlaces(data).current);
+      await recoverySnapshot(data, service, file.text, tree, target(config));
+      unchanged(service.file, file);
+      archive();
+      return;
+    }
+    requireFact(t.service.file === service.file && t.service.unit === service.unit && t.bun === bun &&
+      t.kind !== "migration");
+    const state = await inspect(d.ctl, service, true);
+    if (state("ActiveState") === "active" && t.phase === "testing") {
+      requireFact(t.target === target(config));
+      const { update } = await managedSettings(service, t.text, data, bun, t.memory);
+      requireFact(update.keepCopies === t.keep);
+      await healthy(d, data, t, config);
+      await commitReturn(data, t);
+      archive();
+      return;
+    }
+    // The journal itself keeps the reservation while a previous process
+    // comes back. It must see the CLI as the owner and never take this lock.
+    requireFact(["", "0"].includes(state("Job")));
+    if (pending) stopped(state);
+    archive();
+    await unwind(d, data, t, config);
+  });
+  throw new Error("Reconciled the interrupted installation. Check service status before trying again.");
 }
 
 export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecycle) => Promise<T | null>): Promise<T | null> {
@@ -254,7 +314,7 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
   unchanged(p.source, savedSource);
   await i.verifySettings?.(config);
   const t = await prepare(data, {
-    approval, kind: migrate ? "migration" : "install", service, bun, text, previous, original, candidate, replace, keep: i.keep,
+    approval, memory: i.memory, kind: migrate ? "migration" : "install", service, bun, text, previous, original, candidate, replace, keep: i.keep,
     running, invocation: old?.("InvocationID") ?? "", boot, limits: limits(old), wait: config.commandLine.waitMs,
     nextSource: source ? fragment(p.source)!.text : JSON.stringify({ file, recorded: i.now }, null, 2) + "\n",
   });
@@ -332,16 +392,23 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
     done = true;
     return result;
   } catch (error) {
-    if (!done && transition(data)) await steps.undo();
+    if (!done && transition(data)) {
+      try { await steps.undo(); }
+      catch (undo) { throw new AggregateError([error, undo], "Installation failed and rollback is incomplete.", { cause: error }); }
+    }
     throw error;
   } finally {
     if (held) await d.release(data, config.commandLine.waitMs, id).catch(() => {});
   }
 }
 
-async function managedSettings(service: RpeService, text: string, data: string, bun: string) {
+async function managedSettings(service: RpeService, text: string, data: string, bun: string, memory?: Transition["memory"]) {
   const paths = dataPaths(data);
   const config = await loadConfig(paths, process.env);
+  if (memory) {
+    requireFact([memory.before, memory.next].includes(config.service.memory));
+    config.service.memory = memory.next;
+  }
   const { updateSettingsOf } = await import("../commands/update-settings");
   const { lineLog } = await import("../app");
   const { unitFor } = await import("../commands/up-service");
@@ -478,7 +545,7 @@ export async function confirmManagedReturn(data: string, arrival?: Arrival) {
   const { d, service, config, pulse, hash, handoff, signal } = arrival;
   requireFact(pending.service.file === service.file && pending.service.unit === service.unit &&
     pending.bun === process.execPath && pulse.pid === process.pid && pulse.target === target(config));
-  if (pending.kind !== "update") {
+  if (pending.kind !== "update" || !handoff && (await activeOwner(data))?.what === "repair") {
     const tree = pending.phase === "returning" ? pending.original : pending.candidate;
     requireFact(tree?.hash === hash && tree.build === pulse.build);
     const end = performance.now() + config.commandLine.startMs;
@@ -515,8 +582,7 @@ export async function confirmManagedReturn(data: string, arrival?: Arrival) {
     await handoff?.check();
     signal.throwIfAborted();
     if (rollback) {
-      await restoreRecoverySwap(data, t.original.hash, t.previous.text, t.approval,
-        t.damaged || t.failedStarts ? t.candidate.build : undefined);
+      await verifyRestored(data, t);
       finish(data);
     }
     else await commitReturn(data, t);
