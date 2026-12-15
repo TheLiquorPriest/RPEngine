@@ -1,0 +1,137 @@
+// §5.revisions. The lane owns identity and writer custody. The private
+// reader additionally owns the specific evidence grant and receiving index.
+import type { Database } from "bun:sqlite";
+import type { AuthorityLease, Ref, TrustedRunScope } from "rp-harness/contract";
+import type { App } from "../app";
+import type { AuthoritySource, ProducerCall } from "./authority";
+import { authenticated, chatStamp, sameScope } from "./authority/owner";
+import { CorrectionPreview, type CorrectionCaller, type CorrectionQuery, type CorrectionReader } from "./correction-preview";
+import { digest, encode, requireEvidence, same } from "./evidence/scope";
+import type { Turns } from "./lane";
+
+export type CorrectionRequest = { caller: CorrectionCaller; chat: string; query: CorrectionQuery };
+export interface CorrectionHold extends Pick<CorrectionReader, "evidence" | "coverage"> {
+  // Resolve independently from the retained credential or admitted tool
+  // dispatch, including its effective arguments. Reject ambiguous handles.
+  // The version pins reader visibility, continuation lineage and coverage.
+  current(db: Database): {
+    request: CorrectionRequest;
+    scope: TrustedRunScope;
+    store: string;
+    writer: string;
+    recipient: string;
+    checkpoint?: string;
+    call?: ProducerCall;
+    firstInvocation?: string;
+    source: Ref;
+    version: string;
+  } | undefined;
+  release(): void;
+}
+
+type Acquire = (request: CorrectionRequest, signal: AbortSignal) => Promise<CorrectionHold | undefined>;
+const readers = new WeakMap<App, Acquire | null>();
+
+// Install before mounting the turn area, alongside the corresponding inventory.
+export function bindCorrection(app: App, acquire: Acquire) {
+  requireEvidence(!readers.has(app), "conflict");
+  readers.set(app, acquire);
+}
+
+function invocation(lease: AuthorityLease | undefined, caller: Extract<CorrectionCaller, { kind: "assistant" }>, chat: string) {
+  const { admission, scope, agent, run } = caller;
+  requireEvidence(lease?.current() && admission?.invocation && admission.op && caller.callId && run
+    && lease.use.kind === "evidence" && lease.use.action === "record" && lease.run === run
+    && lease.actor === agent.id && same(lease.agent, agent) && sameScope(admission.scope, lease.scope)
+    && scope.chat === chat && lease.scope.chat === chat && scope.user === lease.scope.user
+    && scope.session === lease.scope.session && scope.turn === lease.scope.turn
+    && admission.work.run === run && admission.work.session === scope.session
+    && same(admission.work, lease.origin) && same(admission.basis, lease.basis)
+    && !admission.intents.length && !admission.fences.length, "forbidden");
+  return lease;
+}
+
+export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySource) {
+  const acquire = readers.get(app);
+  readers.set(app, null);
+  return new CorrectionPreview(async (input, chat, signal, query) => {
+    const lane = turns.authority;
+    if (!acquire || !authority || !lane || app.builds.barred) return;
+    const limits = structuredClone(authority.limits());
+    requireEvidence([chat, query.ref, query.rev].every(s => s && s.length <= limits.inputBytes && s.trim() === s)
+      && (query.cursor?.length ?? 0) <= limits.bytes && Buffer.byteLength(encode(query)) <= limits.bytes, "invalid");
+    const request = structuredClone({ caller: input, chat, query });
+    const { caller } = request;
+    const user = caller.kind === "page" ? caller.auth.user : caller.scope.user;
+    const stop = AbortSignal.any([signal, app.builds.stopping]);
+    const lease = caller.kind === "assistant" ? await turns.env.authority?.acquire() : undefined;
+    let held: CorrectionHold | undefined;
+    function release() {
+      try { held?.release(); } finally { lease?.release(); }
+    }
+    try {
+      const account = lane.current();
+      requireEvidence(account && account.user === user, "forbidden");
+      const selection = caller.kind === "page"
+        ? authenticated(app, caller.auth) && authority.catalog(user, chat)
+        : invocation(lease, caller, chat);
+      requireEvidence(selection && selection.scope.chat === chat && selection.scope.principal === account.principal
+        && selection.scope.generation === account.generation && selection.scope.host === account.host, "forbidden");
+      const { scope, store, root } = selection;
+      const seat = { user, chat, session: root };
+      const writer = authority.writer(seat);
+      const stamp = chatStamp(turns.store, scope);
+      const recipient = caller.kind === "page" ? scope.principal : caller.agent.id;
+      function live() {
+        requireEvidence(!stop.aborted && !app.builds.barred && !authority?.inventory(user).barred && same(account, lane?.current())
+          && same(limits, authority?.limits()) && writer && authority?.writer(seat) === writer
+          && authority.store(seat) === store && stamp === chatStamp(turns.store, scope), "forbidden");
+        if (caller.kind === "page") {
+          requireEvidence(authenticated(app, caller.auth) && same(selection, authority.catalog(user, chat)), "forbidden");
+        } else invocation(lease, caller, chat);
+      }
+      live();
+      const pin = held = await acquire(structuredClone(request), stop);
+      live();
+      requireEvidence(pin, "forbidden");
+      const e = pin.evidence;
+      requireEvidence(e.db === app.db && sameScope(e.scope, scope) && e.host.recipient === recipient
+        && e.host.store === store && e.host.rows <= Math.min(limits.rows, limits.scan)
+        && e.host.bytes <= limits.bytes, "forbidden");
+      const approved = pin.current(app.db);
+      requireEvidence(approved && same(approved.request, request) && sameScope(approved.scope, scope)
+        && approved.store === store && approved.writer === writer && approved.recipient === recipient
+        && approved.checkpoint === lease?.checkpoint && approved.version && approved.source.space === scope.path.space
+        && approved.source.id === query.ref && approved.source.rev === query.rev, "forbidden");
+      const call = approved.call;
+      if (caller.kind === "assistant") {
+        const { admission } = caller;
+        requireEvidence(admission && call?.name === "correction_preview" && call.tier === "read" && call.from === "host"
+          && call.op === admission.op && call.invocation === admission.invocation && call.parent === admission.parent
+          && approved.firstInvocation && (query.cursor !== undefined || approved.firstInvocation === admission.invocation)
+          && !call.actions && !call.switchable && !call.permission && !call.permissions && !call.requiredRight && !call.right
+          && (same(call.args, query) || same(call.args, { ...query, chat }))
+          && (call.gateArgs === undefined || same(call.gateArgs, call.args)), "forbidden");
+      } else requireEvidence(!call && !approved.firstInvocation, "forbidden");
+      const original = digest(approved);
+      const version = digest([approved.version, writer, stamp, lease?.checkpoint ?? null, approved.firstInvocation ?? null]);
+      const source = structuredClone(approved.source);
+      return {
+        evidence: e,
+        version() {
+          live();
+          const now = pin.current(app.db);
+          requireEvidence(now && digest(now) === original, "forbidden");
+          live();
+          return version;
+        },
+        revision: () => source,
+        coverage: (ref, bounds, signal) => pin.coverage(structuredClone(ref), bounds, signal),
+        release,
+      };
+    } catch (error) {
+      release();
+      throw error;
+    }
+  });
+}

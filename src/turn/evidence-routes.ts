@@ -17,7 +17,6 @@ const writer = shape.object({
   delivery: shape.optional(shape.object({
     form: shape.oneOf("whole", "range", "outline", "pointer", "missing", "superseded", "unknown"),
     status: shape.oneOf("offered", "admitted", "request-visible", "transport", "response", "acknowledged", "unknown"),
-    span: shape.optional(shape.object({ part: text, from: shape.whole({ least: 0 }), to: shape.whole({ least: 0 }) })),
   })),
 });
 const edge = shape.object({

@@ -1,20 +1,22 @@
 // §5.revisions. Only the authenticated adapter resolves an opaque id to a
 // revision, a reader and an indexed view of that reader's writer coverage.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import type { AgentRef, Delivery, Ref, RunScope } from "rp-harness/contract";
+import type { Delivery, Ref, ToolCtx } from "rp-harness/contract";
 import type { CallAuth } from "../app/routes";
-import type { EvidenceService } from "./evidence";
+import type { EvidenceService, RevisionRecord } from "./evidence";
+import { preview } from "./evidence/preview";
 import type { CorrectionImpact } from "./evidence-routes";
-import { digest, EvidenceError, requireEvidence, same } from "./evidence/scope";
+import { digest, encode, EvidenceError, ReadBudget, requireEvidence, same, slot } from "./evidence/scope";
 
-type Caller = { kind: "page"; auth: CallAuth }
-  | { kind: "assistant"; scope: RunScope; agent: AgentRef; callId: string };
-type Query = { ref: string; rev: string; cursor?: string };
-type Writer = { id: string; source: Ref; delivery?: Pick<Delivery, "source" | "form" | "status" | "span"> };
+export type CorrectionCaller = { kind: "page"; auth: CallAuth }
+  | ({ kind: "assistant" } & Pick<ToolCtx, "scope" | "agent" | "callId" | "admission"> & { run?: string });
+export type CorrectionQuery = { ref: string; rev: string; cursor?: string };
+type Writer = { id: string; source: Ref; recipient: string; delivery?: Delivery };
 type Coverage = { active: Writer[]; owed: Writer[]; unknown: boolean };
 
 export interface CorrectionReader {
   evidence: EvidenceService;
+  release?(): void;
   // Recheck the authenticated binding on every call. Change this scoped
   // stamp on any change to grants, projection, resolution or writer coverage.
   version(): string | undefined;
@@ -24,7 +26,7 @@ export interface CorrectionReader {
   coverage(source: Ref, bounds: { rows: number; bytes: number }, signal: AbortSignal): Coverage | undefined;
 }
 
-type Authenticate = (caller: Caller, chat: string, signal: AbortSignal) =>
+type Authenticate = (caller: CorrectionCaller, chat: string, signal: AbortSignal, query: CorrectionQuery) =>
   CorrectionReader | undefined | Promise<CorrectionReader | undefined>;
 type Answer = { items: [CorrectionImpact]; next: string | null }
   | { code: "correction_invalid" | "correction_stale" | "correction_unavailable" };
@@ -68,25 +70,99 @@ function category({ relation, strength, related }: Link): CorrectionImpact["edge
   return "context";
 }
 
-function writers(reader: CorrectionReader, source: Ref, signal: AbortSignal) {
+// Use the same indexed adjacency reader as EvidenceService.previewCorrection.
+// Share one budget and cache across the root, both directions and coverage.
+function snapshot(e: EvidenceService) {
+  const budget = new ReadBudget(e.host);
+  const cache = new Map<string, RevisionRecord | undefined>();
+  const lookup = e.db.query<{ body: string | null }, (string | number)[]>(`
+    SELECT CASE WHEN octet_length(body)<=? THEN body END AS body FROM evidence_revision
+    WHERE user=? AND path=? AND slot=? AND rev=?`);
+  function record(ref: Ref) {
+    const key = digest(ref);
+    if (!cache.has(key)) {
+      requireEvidence(budget.rows > 0, "unavailable");
+      const row = e.visible(ref) && lookup.get(budget.bytes, e.user, e.path, slot(ref), ref.rev);
+      const r: RevisionRecord | undefined = row ? JSON.parse(budget.take(row.body)) : undefined;
+      if (!row) budget.take("");
+      cache.set(key, r && same(ref, r.material.source) && r.audience.includes(e.host.recipient) ? r : undefined);
+    }
+    return cache.get(key);
+  }
+  function describe(ref: Ref) {
+    const r = record(ref);
+    if (r) return { type: r.type, unavailable: !!r.unavailable || r.type === "unknown" };
+  }
+  function node(ref: Ref) {
+    const info = describe(ref);
+    requireEvidence(info, "unavailable");
+    return { ref: reference(ref), ...info };
+  }
+  return { budget, describe, node, record };
+}
+
+type Snapshot = ReturnType<typeof snapshot>;
+
+function writers(reader: CorrectionReader, source: Ref, signal: AbortSignal, view: Snapshot) {
   const e = reader.evidence;
-  const { rows, bytes } = e.host;
+  const { budget } = view;
+  const { rows, bytes } = budget;
   const coverage = reader.coverage(source, { rows, bytes }, signal);
   if (!coverage) return { active: [], owed: [], coverageUnknown: true };
-  e.bounded(coverage, coverage.active.length + coverage.owed.length);
+  const count = coverage.active.length + coverage.owed.length;
+  requireEvidence(count <= rows, "unavailable");
+  budget.take(encode(coverage), count);
+  const seen = new Set<string>();
   let coverageUnknown = coverage.unknown;
-  function project({ id, source: basis, delivery }: Writer) {
-    requireEvidence(id && same(basis, source) && (!delivery || same(delivery.source, source)), "unavailable");
+  function project({ id, source: basis, recipient, delivery }: Writer) {
+    signal.throwIfAborted();
+    requireEvidence(id.trim() && !seen.has(id) && recipient.trim() && same(basis, source), "unavailable");
+    seen.add(id);
+    const record = view.record(source);
+    requireEvidence(record && record.audience.includes(recipient) && e.visible(source, recipient), "unavailable");
     if (!delivery) {
       coverageUnknown = true;
       return { id };
     }
-    const { form, status, span } = delivery;
-    requireEvidence(form !== "range" || span, "unavailable");
-    if (span) requireEvidence(span.part && span.digest && Number.isSafeInteger(span.from) && Number.isSafeInteger(span.to)
-      && span.from >= 0 && span.from < span.to, "unavailable");
-    if (form === "unknown" || form === "missing" || status === "unknown") coverageUnknown = true;
-    return { id, delivery: { form, status, ...(span ? { span: { part: span.part, from: span.from, to: span.to } } : {}) } };
+    requireEvidence(same(delivery.source, source) && delivery.recipient === recipient, "unavailable");
+    // An observation is useful only at its exact request and latest stage.
+    // Intake validates the sequence. Check the retained prefix too in case
+    // an earlier stage has been pruned since the producer issued its proof.
+    const history = e.db.query<{ seq: number; body: string | null }, (string | number)[]>(`
+      SELECT seq,CASE WHEN octet_length(body)<=? THEN body END AS body FROM delivery
+      WHERE user=? AND path=? AND id=? AND seq>? ORDER BY seq LIMIT 1`);
+    const stages: Delivery[] = [];
+    let after = 0;
+    for (;;) {
+      requireEvidence(budget.rows > 0, "unavailable");
+      const row = history.get(budget.bytes, e.user, e.path, delivery.id, after);
+      if (!row) break;
+      requireEvidence(stages.length < 6 && row.seq > after, "unavailable");
+      after = row.seq;
+      const item: Delivery = JSON.parse(budget.take(row.body));
+      requireEvidence(item.id === delivery.id && item.recipient === recipient && item.request === delivery.request
+        && item.conversation === delivery.conversation && same(item.source, source)
+        && item.offeredSeq === delivery.offeredSeq, "unavailable");
+      stages.push(item);
+    }
+    const { status, form, span } = delivery;
+    const [offer, admission, request, wire] = stages;
+    if (!offer || offer.status !== "offered" || !same(stages.at(-1), delivery) || !e.host.observed(e.db, delivery)) {
+      coverageUnknown = true;
+      return { id };
+    }
+    requireEvidence(offer.form === "unknown" && offer.size === record.material.size && offer.unit === record.material.unit
+      && offer.mode === record.material.mode, "unavailable");
+    if (delivery.sentSeq) {
+      requireEvidence(admission?.status === "admitted" && admission.form === form && admission.placedSeq === delivery.placedSeq
+        && request?.status === "request-visible" && request.form === form && request.visibleSeq === delivery.visibleSeq
+        && wire?.status === "transport" && wire.sentSeq === delivery.sentSeq && wire.form === form
+        && span && same(wire.span, span) && request.span?.digest === span.digest && request.span.part === span.part
+        && request.size === delivery.size && wire.size === delivery.size && span.to - span.from === delivery.size
+        && (form === "whole") === (span.digest === source.digest), "unavailable");
+    } else coverageUnknown = true;
+    if (form !== "whole") coverageUnknown = true;
+    return { id, delivery: { form, status } };
   }
   return { active: coverage.active.map(project), owed: coverage.owed.map(project), coverageUnknown };
 }
@@ -96,10 +172,11 @@ export class CorrectionPreview {
 
   constructor(private readonly authenticate: Authenticate) {}
 
-  async read(caller: Caller, chat: string, query: Query, signal: AbortSignal): Promise<Answer> {
+  async read(caller: CorrectionCaller, chat: string, query: CorrectionQuery, signal: AbortSignal): Promise<Answer> {
+    let held: CorrectionReader | undefined;
     try {
       signal.throwIfAborted();
-      const reader = await this.authenticate(caller, chat, signal);
+      const reader = held = await this.authenticate(caller, chat, signal, query);
       const user = caller.kind === "page" ? caller.auth.user : caller.scope.user;
       if (!reader || reader.evidence.user !== user || reader.evidence.scope.chat !== chat) return { code: "correction_unavailable" };
       const e = reader.evidence;
@@ -116,15 +193,16 @@ export class CorrectionPreview {
         e.bounded(source);
         // Check audience before distinguishing a bad position from an
         // unavailable source, including on pages focused on a child.
-        const root = { ref: reference(source), ...e.describe(source) };
-        const identity = caller.kind === "page" ? caller.auth : [caller.scope, caller.agent];
+        const view = snapshot(e);
+        const root = view.node(source);
+        const identity = caller.kind === "page" ? caller.auth : [caller.scope, caller.agent, caller.run ?? null];
         const { recipient, store, rows, bytes } = e.host;
         const binding = digest([caller.kind, identity, e.scope, recipient, store, source, version, rows, bytes]);
         const walk: Walk = cursor ? resume(this.key, binding, cursor) : {
           queue: [{ index: 0, ref: source }], seen: [{ hash: digest(source), parent: -1, edge: "" }], truncated: false,
         };
         const firstNew = walk.seen.length;
-        const item = this.slice(reader, root, walk, signal);
+        const item = this.slice(reader, root, walk, signal, view);
         // Keep the links themselves even when a wide fan-out cannot fit
         // every child position. Prune only newly queued branches and say so.
         // Account for GCM framing and both unpadded base64url encodings,
@@ -145,14 +223,19 @@ export class CorrectionPreview {
       })();
     } catch (error) {
       signal.throwIfAborted();
-      return { code: error instanceof EvidenceError && error.code === "stale" ? "correction_stale" : "correction_unavailable" };
+      if (error instanceof EvidenceError && error.code === "stale") return { code: "correction_stale" };
+      if (error instanceof EvidenceError && error.code === "invalid") return { code: "correction_invalid" };
+      return { code: "correction_unavailable" };
+    } finally {
+      held?.release?.();
     }
   }
 
-  private slice(reader: CorrectionReader, root: CorrectionImpact["source"], walk: Walk, signal: AbortSignal): CorrectionImpact {
+  private slice(reader: CorrectionReader, root: CorrectionImpact["source"], walk: Walk, signal: AbortSignal, view: Snapshot): CorrectionImpact {
     const e = reader.evidence;
     const focus = walk.queue.shift()!;
-    const node = focus.index === 0 ? root : { ref: reference(focus.ref), ...e.describe(focus.ref) };
+    const node = focus.index === 0 ? root : view.node(focus.ref);
+    const coverage = writers(reader, focus.ref, signal, view);
     const path: string[] = [];
     for (let i = focus.index; i > 0; i = walk.seen[i].parent) path.push(walk.seen[i].edge);
     path.reverse();
@@ -163,7 +246,17 @@ export class CorrectionPreview {
     function visit(direction: "from" | "to") {
       const cursor = focus[direction];
       if (cursor === null) return;
-      const page = e.previewCorrection({ source: focus.ref, direction, cursor, signal });
+      const { budget } = view;
+      // Pin both directions on the initial snapshot. Leave room for one
+      // incoming edge with an endpoint and a reason, even on a wide fan-out.
+      const reserve = direction === "from" && focus.to !== null;
+      const rows = reserve ? Math.min(3, Math.floor(budget.rows / 2)) : 0;
+      const bytes = reserve ? Math.floor(budget.bytes / 2) : 0;
+      budget.rows -= rows;
+      budget.bytes -= bytes;
+      const page = preview(e, { source: focus.ref, direction, cursor, signal }, budget, view.describe);
+      budget.rows += rows;
+      budget.bytes += bytes;
       focus[direction] = page.next ?? null;
       for (const link of page.items) {
         const { id, from, to, related, reasonRef, relation, strength } = link;
@@ -186,7 +279,6 @@ export class CorrectionPreview {
     visit("from");
     visit("to");
     if (focus.from || focus.to) walk.queue.unshift(focus);
-    const coverage = writers(reader, focus.ref, signal);
     const uncertain = walk.truncated || root.unavailable || node.unavailable || coverage.coverageUnknown
       || edges.some(edge => edge.related.unavailable || edge.strength === "unknown");
     return { source: root, focus: node, path, edges, ...coverage, truncated: walk.truncated, uncertain };

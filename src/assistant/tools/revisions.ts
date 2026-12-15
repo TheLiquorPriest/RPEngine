@@ -17,7 +17,7 @@ import { plain } from "../plain";
 
 declare module "../../app/hooks" {
   interface AssistantServices {
-    correctionPreview: () => CorrectionPreview;
+    correctionPreview: () => CorrectionPreview | undefined;
     /** The revisions of past turns over the turn lane, which the turn area gives once it is mounted; throws before then. */
     revise: () => RevisionOps;
   }
@@ -79,7 +79,7 @@ export const family: AssistantFamily = {
       properties: { ref: TEXT, rev: TEXT, cursor: TEXT },
       required: ["ref", "rev"],
       example: { ref: "hint-7", rev: "2" },
-      async run(args, call) {
+      async run(args, call, origin) {
         const fail = (code: string) => call.reply().line(code).refusedWith({ code }).fail();
         const { ref, rev, cursor } = args;
         if (typeof ref !== "string" || typeof rev !== "string" || (cursor !== undefined && typeof cursor !== "string")
@@ -88,7 +88,8 @@ export const family: AssistantFamily = {
         const { scope, agent, callId, signal } = call;
         try {
           const preview = call.deps.services.correctionPreview();
-          const page = await preview.read({ kind: "assistant", scope, agent, callId }, chatOf(call), { ref, rev, cursor }, signal);
+          if (!preview) return fail("correction_unavailable");
+          const page = await preview.read({ kind: "assistant", scope, agent, callId, ...origin }, chatOf(call), { ref, rev, cursor }, signal);
           if ("code" in page) return fail(page.code);
           const { edges, uncertain } = page.items[0];
           return call.reply().line("correction_preview", {

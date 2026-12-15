@@ -2,7 +2,7 @@
 // lane without listening. The inventory holds the test writers through startup and drain.
 import { afterEach, expect, test } from "bun:test";
 import type {
-  AuthorityLease, Control, OwnerCommand, Ref, TrustedRunScope, WorkEvent,
+  AuthorityLease, Control, Delivery, OwnerCommand, Ref, ToolAdmission, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { compose } from "../../src/app/compose";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
@@ -10,6 +10,11 @@ import type { App } from "../../src/app";
 import { bindAuthority, type Admission, type AuthorityMount, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
+import { bindCorrection, type CorrectionHold } from "../../src/turn/correction-reader";
+import { EvidenceService } from "../../src/turn/evidence";
+import { family } from "../../src/assistant/tools/revisions";
+import { isRecord } from "../../src/shared/json";
+import { replyProblems } from "../app/call";
 import { digest } from "../../src/turn/evidence/scope";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
 
@@ -39,7 +44,8 @@ function facts(principal = account.principal): Admission {
   };
 }
 
-async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, tool = false) {
+async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, tool = false,
+  correction?: Parameters<typeof bindCorrection>[1]) {
   const model = scriptedModel(tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
   ] : [{ pieces: [{ text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }],
@@ -131,11 +137,13 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, to
     },
   };
   configure?.(input);
+  if (correction) roots.set("talk-preview", "ship");
   const areas = composition.areas.map(area => area.name !== "turn" ? area : { ...area, async mount(at: App) {
     await at.writes.run(db => {
       if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
     });
     bindAuthority(at, input);
+    if (correction) bindCorrection(at, correction);
     await area.mount!(at);
   } });
   const app = await bed.open({ areas, config: { lumiverse: { url: null, user: OWNER } } });
@@ -143,7 +151,7 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, to
   await app.writes.run(db => {
     const store = turns.store.user(OWNER);
     if (!store.chat("ship")) store.createChat({ id: "ship" });
-    for (const id of ["thread", "second", "alone"]) db.run(
+    for (const id of ["thread", "second", "alone", ...(correction ? ["talk-preview"] : [])]) db.run(
       "INSERT OR IGNORE INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [OWNER, id, roots.get(id) ?? null, 30]);
   });
   await turns.chats.place(OWNER, "ship", { character: null, chat: { name: "Ship" } });
@@ -744,4 +752,188 @@ test("a partial inventory, changed writer or unverified pending item cannot open
     await app.writes.run(db => { db.run("UPDATE talk SET chat=NULL WHERE user=? AND id=?", [OWNER, target.id]); });
     expect(held.current()).toBe(false);
   })).rejects.toThrow("stale");
+});
+
+test("mounted correction reads hold the page or admitted Assistant through projection and reopen", async () => {
+  const b = await bed();
+  const example = family.tools.find(t => t.name === "correction_preview")!.example;
+  const { ref: id, rev } = example;
+  if (typeof id !== "string" || typeof rev !== "string") throw Error();
+  const chat = "ship";
+  const session = "talk-preview";
+  const agent = { id: "assistant-1", definition: "assistant" };
+  const origin = { ...work, session, talk: session };
+  const selector = { ref: id, rev };
+  const path = "/api/v1/chats/:chat/evidence/:id/impact";
+  async function open() {
+    let admission: ReturnType<CorrectionHold["current"]>;
+    let evidence: EvidenceService;
+    let released = 0;
+    let acquired = 0;
+    let onAcquire: (() => Promise<void>) | undefined;
+    let onRead: (() => void) | undefined;
+    let observed: Delivery | undefined;
+    const owner = await mounted(b, input => {
+      const hold = input.hold;
+      input.hold = async (locator, abort) => {
+        const held = await hold(locator, abort);
+        if (held) held.visible = (_, scope, to, item) => to === agent.id && digest(item) === digest(scope.grant);
+        return held;
+      };
+    }, false, async () => {
+      acquired++;
+      await onAcquire?.();
+      return {
+        evidence, current: () => admission, release: () => { released++; },
+        coverage(source) {
+          onRead?.();
+          if (source.id !== id) return;
+          return { unknown: false,
+            active: [{ id: "caller", source, recipient: "reader", delivery: observed }],
+            owed: [{ id: "clerk", source, recipient: "reader" }] };
+        },
+      };
+    });
+    const { app, auth, authority } = owner;
+    const catalog = await authority.read(auth, { kind: "talks", operation: "talk-heads", id: chat, chat, depth: "summary" }, signal, async s => s);
+    const thread = await authority.read(auth, { ...target, session, id: session }, signal, async s => s);
+    const source = { ...ref(selector.ref), rev: selector.rev, space: catalog.path.space };
+    const child = { ...ref("copy"), space: source.space };
+    const material = { source, size: 20, mode: "reference", unit: "utf16" } satisfies Pick<Delivery, "source" | "size" | "mode" | "unit">;
+    const offered: Delivery = { ...material, recipient: "reader", request: "request-origin", id: "submission-part",
+      conversation: "private-seat", status: "offered", form: "unknown", offeredSeq: "1" };
+    const admitted: Delivery = { ...offered, status: "admitted", form: "range", placedSeq: "2" };
+    const visible: Delivery = { ...admitted, status: "request-visible", visibleSeq: "3", size: 3,
+      span: { part: "private-position", from: 12, to: 15, digest: "slice-hash" } };
+    const sent: Delivery = { ...visible, status: "transport", sentSeq: "4" };
+    observed = sent;
+    function records(scope: TrustedRunScope, recipient: string) {
+      return new EvidenceService({
+        db: app.db, writes: app.writes, now: () => 1, store: producer.store, scope, recipient,
+        rows: 40, bytes: 60000, authorize: () => !owner.state.revoked, visible: (_, s, to, r) =>
+          s.path.space === source.space && [account.principal, agent.id].includes(to) && r.space === source.space,
+        external: () => "unknown", attest: () => true, producer: () => false, intake() { throw Error(); },
+        observed: (_, row) => [offered, admitted, visible, sent].some(d => digest(d) === digest(row)),
+      });
+    }
+    function page(after?: string) {
+      evidence = records(catalog, account.principal);
+      admission = { scope: catalog, store: producer.store, writer: "first", recipient: account.principal, source, version: "one",
+        request: { chat, caller: { kind: "page", auth }, query: { ...selector, cursor: after } } };
+    }
+    page();
+    const e = records(catalog, account.principal);
+    const audience = [account.principal, agent.id];
+    await app.writes.run(db => {
+      for (const record of [source, child]) e.append(db, { origin: record.digest, type: "observation", author: "keeper",
+        producer: origin, material: { ...material, source: record }, fields: [], audience,
+        basis: { scope: catalog.path, sources: [], reads: [], contracts: [] } }, null);
+      e.link(db, { id: "used", from: source, to: child, producer: origin, relation: "use", strength: "direct", audience });
+      for (const row of [offered, admitted, visible, sent]) e.delivery(db, row);
+    });
+    const route = app.routes.fix().get(path)!.get("GET")!.route;
+    async function read(after?: string, revision = selector.rev, selected = chat) {
+      if (!("handle" in route)) throw Error();
+      const reply = await route.handle({ auth, user: OWNER, params: { id: selector.ref, chat: selected }, query: { rev: revision, after },
+        signal, body: undefined });
+      const value: unknown = JSON.parse(JSON.stringify(reply));
+      expect(replyProblems(app, "GET " + path, value)).toEqual([]);
+      if (!isRecord(value) || !Array.isArray(value.items)) throw Error();
+      return { item: value.items[0], next: value.next };
+    }
+    const tool = (await owner.env.tools.all({ user: OWNER, session, chat })).find(t => t.name === "correction_preview");
+    if (!tool) throw Error();
+    expect(tool.description.length).toBeGreaterThan(0);
+    const scope = { user: OWNER, session, chat };
+    const basis = { scope: thread.path, sources: [], reads: [], contracts: [] };
+    const approved: ToolAdmission = { scope: thread, op: "preview", invocation: "invocation", work: origin,
+      basis, approvals: [], intents: [], fences: [] };
+    const { run, checkpoint, submission } = producer;
+    const caller = { scope, agent, run, callId: "call", admission: approved };
+    function arm(change: Partial<ProducerCall> = {}, cursor?: string, firstInvocation = approved.invocation) {
+      const request = { scope: thread, root: session, store: producer.store, writer: "first", run, agent, inputDigest: "opening" };
+      owner.state.admitted = { ...facts(), ...request, actor: agent.id, agent, origin, basis, recipient: agent.id, checkpoint, producer,
+        enrollment: { request, origin, basis, submission, checkpoint, record: { session, role: "lead", parts: [], withdrawn: [] } },
+        use: { kind: "evidence", action: "record", target: { ...source, kind: "talk", id: session, rev: run, digest: request.inputDigest } } };
+      evidence = records(thread, agent.id);
+      const next = cursor ? { ...approved, op: "following", invocation: "continued" } : approved;
+      const query = cursor ? { ...selector, cursor } : selector;
+      admission = { scope: thread, store: producer.store, writer: "first", recipient: agent.id, source, version: "one", checkpoint,
+        firstInvocation, call: { name: "correction_preview", tier: "read", from: "host", args: query, op: next.op,
+          invocation: next.invocation, ...change },
+        request: { chat, caller: { kind: "assistant", ...caller, admission: next }, query } };
+      return next;
+    }
+    const call = (change: Partial<typeof caller> = {}, args = example) =>
+      tool.run(args, { ...caller, ...change, signal, onUpdate() {} });
+    return { app, auth, authority, state: owner.state, read, page, arm, approved, call,
+      balanced: () => acquired === released, change: (change: Partial<Delivery>) => { observed = { ...sent, ...change }; },
+      during: (fn?: () => void) => { onRead = fn; }, before: (fn: () => Promise<void>) => { onAcquire = fn; } };
+  }
+
+  const first = await open();
+  const changed = () => first.app.db.query("SELECT total_changes() AS n").get();
+  const before = changed();
+  const head = await first.read();
+  if (typeof head.next !== "string") throw Error();
+  const cursor = head.next;
+  expect(head.item).toMatchObject({ coverageUnknown: true,
+    active: [{ id: "caller", delivery: { status: "transport", form: "range" } }], owed: [{ id: "clerk" }] });
+  expect(JSON.stringify(head)).not.toMatch(/request-origin|private-position|private-seat|slice-hash|submission-part|digest|checkpoint/);
+  first.page(cursor);
+  expect((await first.read(cursor)).item).toMatchObject({ path: ["used"] });
+  first.page();
+  first.change({ form: "whole" });
+  expect((await first.read()).item.active).toEqual([{ id: "caller" }]);
+  first.change({ request: "different" });
+  await expect(first.read()).rejects.toThrow("correction_unavailable");
+  first.change({});
+  await expect(first.read(undefined, "other")).rejects.toThrow("correction_unavailable");
+  await expect(first.read(undefined, rev, "elsewhere")).rejects.toThrow("correction_unavailable");
+  first.during(() => { first.state.writer = "replaced"; });
+  await expect(first.read()).rejects.toThrow("correction_unavailable");
+  first.state.writer = "first";
+  first.during();
+  first.arm();
+  expect((await first.call()).error).toBe(true);
+  await first.authority.produce(producer, signal, async () => {
+    const reply = await first.call();
+    expect(reply.error).toBeUndefined();
+    expect(reply.content[0]).toMatchObject({ type: "text" });
+    expect(reply.data).toMatchObject({ items: [head.item] });
+    expect((await first.call()).data).toMatchObject({ items: [head.item] });
+    expect((await first.call({ admission: { ...first.approved, invocation: "other" } })).error).toBe(true);
+    expect((await first.call({ admission: { ...first.approved, op: "other" } })).error).toBe(true);
+    expect((await first.call({ run: "other" })).error).toBe(true);
+    expect((await first.call({}, { ...example, chat: "elsewhere" })).error).toBe(true);
+    if (!isRecord(reply.data) || typeof reply.data.next !== "string") throw Error();
+    const after = reply.data.next;
+    const nextArgs = { ...example, cursor: after };
+    const other = first.arm({}, after, "unrelated");
+    expect((await first.call({ admission: other }, nextArgs)).error).toBe(true);
+    const next = first.arm({}, after);
+    expect((await first.call({ admission: next }, nextArgs)).data).toMatchObject({ items: [{ path: ["used"] }] });
+    first.arm({ name: "turn_revision_read" });
+    expect((await first.call()).error).toBe(true);
+    first.arm({ args: { ...example, rev: "different" } });
+    expect((await first.call()).error).toBe(true);
+    first.arm();
+    first.during(() => { first.state.revoked = true; });
+    expect((await first.call()).error).toBe(true);
+  });
+  expect((await first.call()).error).toBe(true);
+  expect(changed()).toEqual(before);
+  first.state.revoked = false;
+  first.during();
+  first.page();
+  first.before(() => first.app.auth.endSession(first.auth.credential!.hash));
+  await expect(first.read()).rejects.toThrow("correction_unavailable");
+  expect(first.balanced()).toBe(true);
+  await first.app.close();
+  const reopened = await open();
+  reopened.page(cursor);
+  await expect(reopened.read(cursor)).rejects.toThrow("correction_stale");
+  reopened.page();
+  expect((await reopened.read()).item).toEqual(head.item);
+  expect(reopened.balanced()).toBe(true);
 });
