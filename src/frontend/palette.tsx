@@ -15,7 +15,7 @@ import type { TimelapseTarget } from "../shared/ledger";
 import type { JsonObject, JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
 import { formatMoneyInput, parseMoneyInput } from "../shared/money";
-import type { OutcomeOdds, PaletteEncounter, PaletteEntry, PaletteOption, PaletteView, StateView, TimelapseView } from "../shared/state-view";
+import type { OutcomeOdds, PaletteEncounter, PaletteEntry, PaletteOption, PaletteView, StateView, TimelapseStep, TimelapseView } from "../shared/state-view";
 import { DEFAULT_CURRENCY, formatMoney } from "../shared/world";
 import type { PaletteEdit, PaletteTab } from "./app";
 import { useApp, useView } from "./app";
@@ -477,25 +477,66 @@ export function FollowRoutineChoice(props: { value: boolean; disabled: boolean; 
   );
 }
 
+function editedTarget(value: JsonValue | undefined): TimelapseTarget | null {
+  if (!isRecord(value)) return null;
+  switch (value.type) {
+    case "duration":
+      return typeof value.minutes === "number" && Number.isFinite(value.minutes) && value.minutes > 0 ? { type: "duration", minutes: value.minutes } : null;
+    case "at":
+      return typeof value.at === "number" && Number.isFinite(value.at) ? { type: "at", at: value.at } : null;
+    case "day_part":
+      return typeof value.dayPart === "string" && value.dayPart ? { type: "day_part", dayPart: value.dayPart } : null;
+    case "shift":
+    case "arrival":
+    case "commitment":
+    case "interrupt":
+      return { type: value.type };
+    default:
+      return null;
+  }
+}
+
+const STEP_OPTIONS = [
+  { value: "books", label: humanize("books") },
+  { value: "world", label: humanize("world") },
+] as const;
+
 function TimelapsePanel(props: { view: StateView; timelapse: TimelapseView; edit?: PaletteEdit; panel: TabPanelProps; onSent(): void }) {
   const app = useApp();
   const { timelapse, edit } = props;
   // From an intent gate's Edit (DESIGN §5.1): the skip as the message was read, chosen already, and
   // whether the player character follows their routine through it.
-  const read = edit && isRecord(edit.params.target) && typeof edit.params.target.type === "string" ? (edit.params.target as TimelapseTarget) : null;
-  const [target, setTarget] = useState<TimelapseTarget | null>(read);
+  const [target, setTarget] = useState(() => editedTarget(edit?.params.target));
+  // Undefined preserves an omitted default. A malformed edit has no selection until corrected.
+  const [step, setStep] = useState<TimelapseStep | null | undefined>(() => {
+    const value = edit?.params.step;
+    if (value === undefined || value === null || value === "") return undefined;
+    return value === "books" || value === "world" ? value : null;
+  });
   const [custom, setCustom] = useState("");
   const [unit, setUnit] = useState<"min" | "h" | "d" | "w">("h");
-  const [overrides, setOverrides] = useState<Partial<Record<InterruptClass, InterruptPolicy>>>({});
+  const [overrides, setOverrides] = useState<Partial<Record<InterruptClass, InterruptPolicy>>>(() => {
+    const initial: Partial<Record<InterruptClass, InterruptPolicy>> = {};
+    const values = edit?.params.overrides;
+    if (isRecord(values)) {
+      for (const cls of INTERRUPT_CLASSES) {
+        const policy = values[cls];
+        if (policy === "stop" || policy === "note" || policy === "ignore") initial[cls] = policy;
+      }
+    }
+    return initial;
+  });
   const [follow, setFollow] = useState(typeof edit?.params.followRoutine === "boolean" ? edit.params.followRoutine : timelapse.followRoutine);
   const [busy, run] = useBusy();
   const customMinutes = /^\d+(\.\d+)?$/.test(custom.trim()) ? Number(custom) * UNIT_MINUTES[unit] : null;
-  const chosen: TimelapseTarget | null = customMinutes !== null && customMinutes > 0 ? { type: "duration", minutes: customMinutes } : target;
+  const chosen: TimelapseTarget | null = custom.trim() === "" ? target : customMinutes !== null && Number.isFinite(customMinutes) && customMinutes > 0 ? { type: "duration", minutes: customMinutes } : null;
   const sameTarget = (a: TimelapseTarget | null, b: TimelapseTarget) => a !== null && JSON.stringify(a) === JSON.stringify(b);
   const changed = Object.entries(overrides).filter(([cls, policy]) => timelapse.interrupts[cls as InterruptClass] !== policy).length;
   // The sheet's words for the skip, which RPE keeps as what was pressed; the skip that waits for the next message shows so, and the same press again takes it back.
   const named = chosen ? `Timelapse ${chosen.type === "duration" ? formatMinutes(chosen.minutes) : (timelapse.until.find((entry) => sameTarget(chosen, entry.target))?.label ?? (chosen.type === "at" ? "to the time you said" : "")).toLowerCase()}` : null;
-  const asking = chosen && named !== null ? timelapseRequest(timelapse, chosen, overrides, props.view.chatId, follow, named) : null;
+  const asking = chosen && named !== null && step !== null ? timelapseRequest(timelapse, chosen, overrides, props.view.chatId, follow, named, step) : null;
+  const selected = step === undefined ? "books" : step;
+  const preview = named && selected ? `${named} · ${humanize(selected)}` : named;
   const waits = !edit && asking !== null && isStaged(props.view.staged, asking.action, asking.params, props.view.currency);
   return (
     <>
@@ -561,7 +602,7 @@ function TimelapsePanel(props: { view: StateView; timelapse: TimelapseView; edit
                   key={JSON.stringify(entry.target)}
                   type="button"
                   class="lre-item"
-                  aria-current={customMinutes === null && sameTarget(target, entry.target)}
+                  aria-current={sameTarget(chosen, entry.target)}
                   onClick={() => {
                     setCustom("");
                     setTarget(entry.target);
@@ -577,6 +618,19 @@ function TimelapsePanel(props: { view: StateView; timelapse: TimelapseView; edit
             </div>
           </Section>
         ) : null}
+        <Section title={humanize("step")}>
+          <div data-lre-timelapse-step onKeyDown={(event) => {
+            if (busy || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+            event.preventDefault();
+            const buttons = event.currentTarget.querySelectorAll("button");
+            const next = event.target === buttons[0] ? 1 : 0;
+            buttons[next]?.focus();
+            buttons[next]?.click();
+          }}>
+            <Seg<TimelapseStep> label={humanize("step")} value={selected} options={STEP_OPTIONS} disabled={busy}
+              onChange={(next) => setStep(next === "books" && edit?.params.step !== "books" ? undefined : next)} />
+          </div>
+        </Section>
         <FollowRoutineChoice value={follow} disabled={busy} onChange={setFollow} />
         <Section>
           <Disclosure summary={`Interrupts for this run${changed > 0 ? ` · ${changed} changed` : ""}`}>
@@ -619,7 +673,7 @@ function TimelapsePanel(props: { view: StateView; timelapse: TimelapseView; edit
           type="button"
           class="lre-btn primary block"
           data-lre-go
-          disabled={!chosen || timelapse.blocked !== null || busy}
+          disabled={!asking || timelapse.blocked !== null || busy}
           aria-busy={busy || undefined}
           onClick={() => {
             if (asking === null) return;
@@ -630,7 +684,7 @@ function TimelapsePanel(props: { view: StateView; timelapse: TimelapseView; edit
           }}
         >
           <Icon name={waits ? "close" : "fast-forward"} />
-          {named === null ? "Choose how long" : edit ? `Play ${named}` : waits ? `Take back ${named}` : named}
+          {preview === null ? "Choose how long" : edit ? `Play ${preview}` : waits ? `Take back ${preview}` : preview}
         </button>
       </footer>
     </>
