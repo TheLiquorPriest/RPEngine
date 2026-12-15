@@ -8,11 +8,11 @@ import type { JsonValue, Log, ModelsPort } from "rp-harness/contract";
 import { Answers, answersRoute } from "./answers";
 import { Auth, currentKeys, NO_OWNER } from "./auth";
 import type { AppConfig, DataPaths } from "./config";
-import { moveLimits, prepareDataFolder } from "./config";
+import { CONFIG_DEFAULTS, moveLimits, prepareDataFolder } from "./config";
 import { commandRoutes } from "./command-routes";
 import { commandSocketPath } from "./data-folder";
 import { modelsPort, ownModels } from "./connections";
-import { openDatabase, WriteQueue } from "./database";
+import { closedErrorsOf, openDatabase, WriteQueue } from "./database";
 import { type Fills, gatherHooks, gatherSettings, type Hooks } from "./hooks";
 import { IndexFile } from "./index-file/index-file";
 import { type AreaLiveKind, gatherLiveKinds, LiveHub, liveRoute } from "./live";
@@ -23,7 +23,7 @@ import { APP_MIGRATIONS } from "./schema";
 import { SecretsFile } from "./secrets";
 import type { Setting } from "./setting-list";
 import type { RunningServer } from "./server";
-import { startServer } from "./server";
+import { closedByStop, startServer } from "./server";
 import { guardSwitches, Switches } from "./switches";
 import { RPE_UI, uiRoute } from "./ui";
 import { ServiceLog } from "./service-log";
@@ -105,6 +105,8 @@ export interface App {
   readonly now: () => number;
   /** The builds that meet at RPE (its own, its app file's on disk, the extension's), and a restart onto a new app file. */
   readonly builds: Builds;
+  /** Refusal from the installed turn-errors part, loaded before listening. */
+  stoppingWords?: string;
   /** The worker threads heavy work runs on (plan §4.1): a task of the one list (`workers/tasks.ts`), its answer back. */
   readonly workers: Workers;
   /** What each part keeps in memory that can grow with play, counted by name when the Runtime page asks: an area adds its own when it mounts. */
@@ -117,15 +119,15 @@ export interface App {
   start(): Promise<RunningServer>;
   /** The server once it listens (its port and address, for the addresses a page is handed); null before. */
   listening(): RunningServer | null;
-  /** Runs each mounted area's `stopping`, in reverse order (bounded per area by `stopTimeoutMs`, default 15 s), then stops listening, lets the writes already queued land, closes the index file, stops the worker threads and closes the database. */
+  /** Runs each mounted area's `stopping`, in reverse order (sharing one deadline with the remaining shutdown work), then stops listening, lets the writes already queued land, closes the index file, stops the worker threads and closes the database. */
   close(options?: CloseAppOptions): Promise<void>;
 }
 
-/** Default upper bound (ms) for waiting on each area's `stopping` hook before warning and continuing shutdown. */
-export const DEFAULT_STOP_TIMEOUT_MS = 15_000;
+/** Default upper bound (ms) for the entire shutdown. */
+export const DEFAULT_STOP_TIMEOUT_MS = CONFIG_DEFAULTS.service.stopWaitMs;
 
 export interface CloseAppOptions {
-  /** Maximum time in milliseconds to wait for each area's `stopping` hook before warning and proceeding (default `15_000`). */
+  /** Override the configured overall shutdown budget in milliseconds. */
   readonly stopTimeoutMs?: number;
 }
 
@@ -280,7 +282,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   const workers = new Workers({ threads: config.workers.threads ?? defaultThreads(), name: "RPE's worker threads", log, idleMs: config.workers.idleSeconds === null ? null : config.workers.idleSeconds * 1000 });
   let index: IndexFile;
   try {
-    index = await IndexFile.open({ path: paths.index, workers, batch: config.index.batch, log });
+    index = await IndexFile.open({ path: paths.index, busyMs: config.database.busyMs, workers, batch: config.index.batch, log });
   } catch (error) {
     await workers.close();
     await writes.close();
@@ -300,7 +302,8 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   const secrets = new SecretsFile(paths.secrets);
   // The model layer's documents written before they were kept by user are the install's user's, moved under him before anything reads them.
   await ownModels(paths, secrets, user, log);
-  const builds = new Builds({ version, file: options.appFile ?? null, log, now });
+  let closedDatabase: ((error: unknown) => boolean) | undefined;
+  const builds = new Builds({ version, file: options.appFile ?? null, log, now, closed: (error) => closedByStop(error, closedDatabase) });
   await builds.start();
   routes.add(
     "app",
@@ -323,30 +326,8 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
       log.error(moment === "started" ? "an area failed once RPE was listening; RPE goes on serving" : "an area failed as RPE was stopping; RPE goes on stopping", { area: area.name, error: error instanceof Error ? error.message : String(error) });
     }
   };
-  /** Runs one area's `stopping` hook bounded by `timeoutMs`; logs a warning and continues if it does not settle in time. */
-  const stopHook = async (area: Area, timeoutMs: number): Promise<void> => {
-    if (area.stopping === undefined) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let timedOut = false;
-    const work = hook(area, "stopping");
-    const bounded =
-      timeoutMs > 0 && Number.isFinite(timeoutMs)
-        ? new Promise<void>((resolve) => {
-            timer = setTimeout(() => {
-              timedOut = true;
-              resolve();
-            }, timeoutMs);
-          })
-        : null;
-    try {
-      await (bounded === null ? work : Promise.race([work, bounded]));
-    } finally {
-      if (timer !== null) clearTimeout(timer);
-    }
-    if (timedOut) {
-      log.warn("an area's stopping hook did not settle in time; RPE goes on stopping", { area: area.name, timeoutMs });
-    }
-  };
+  const deadlineReached = new AbortController();
+  builds.pending(() => writes.waiting + index.pending + (running?.presses ?? 0));
   const app: App = {
     version,
     config,
@@ -374,9 +355,24 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
       if (starting !== null) throw new Error("RPE's server is already started.");
       const run = (async () => {
         // A chat a route names is waited for while it is prepared (a page told how far it is), and taken on, by the one area that fills each hook, before the route answers.
-        const server = startServer({ config, routes, auth, live, log, now, workers, answers, commandSocket: commandSocketPath(paths.root), ...(hooks.chatNamed === undefined ? {} : { chatNamed: hooks.chatNamed }), ...(hooks.chatReady === undefined ? {} : { chatReady: hooks.chatReady }), ...(hooks.chatPreparing === undefined ? {} : { chatPreparing: hooks.chatPreparing }) });
+        const server = startServer({
+          stopping: () => builds.stopping.aborted,
+          deadline: deadlineReached.signal,
+          restarting: () => builds.barred,
+          admitted: () => builds.admitted(),
+          closedDatabase: (error) => closedDatabase?.(error) ?? false,
+          ...(app.stoppingWords === undefined ? {} : { stoppingWords: app.stoppingWords }),
+          config, routes, auth, live, log, now, workers, answers, commandSocket: commandSocketPath(paths.root),
+          ...(hooks.chatNamed === undefined ? {} : { chatNamed: hooks.chatNamed }),
+          ...(hooks.chatReady === undefined ? {} : { chatReady: hooks.chatReady }),
+          ...(hooks.chatPreparing === undefined ? {} : { chatPreparing: hooks.chatPreparing }),
+        });
         running = server;
-        for (const area of mounted) await hook(area, "started");
+        for (const area of mounted) {
+          if (builds.stopping.aborted) return server;
+          await hook(area, "started");
+        }
+        if (builds.stopping.aborted) return server;
         // This version has started: the copies taken before migrations are kept to the setting, the oldest let go.
         await pruneCopies(paths.backups, config.database.copiesKept, log);
         return server;
@@ -392,20 +388,68 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     },
     listening: () => running,
     close(options?: CloseAppOptions) {
-      const timeoutMs = options?.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
-      closing ??= (async () => {
-        // A start under way finishes its areas' `started` first, so each `stopping` comes after.
-        await starting?.catch(() => undefined);
-        for (const area of [...mounted].reverse()) await stopHook(area, timeoutMs);
-        const server = running;
-        running = null;
-        await server?.stop();
-        await writes.close();
-        answers.close();
-        await index.close().catch((error: unknown) => log.error("the index file did not close cleanly", { error: error instanceof Error ? error.message : String(error) }));
-        await workers.close();
-        db.close();
-      })();
+      if (closing !== null) return closing;
+      const timeoutMs = options?.stopTimeoutMs ?? config.service.stopWaitMs;
+      const done = Promise.withResolvers<void>();
+      closing = done.promise;
+      const stop = async () => {
+        const deadline = performance.now() + timeoutMs;
+        const expired = Promise.withResolvers<false>();
+        let elapsed = false;
+        const expire = () => {
+          if (elapsed) return;
+          elapsed = true;
+          index.expire();
+          writes.expire();
+          deadlineReached.abort();
+          expired.resolve(false);
+        };
+        const timer = setTimeout(expire, timeoutMs);
+        writes.stopping(deadline, config.database.busyMs);
+        builds.close();
+        if (timeoutMs <= 0) expire();
+        const wait = async (work: Promise<unknown>, phase: string, area?: string): Promise<void> => {
+          const ended = work.then(() => true, (error: unknown) => {
+            log.error("RPE could not finish a shutdown step", { phase, error: error instanceof Error ? error.message : String(error) });
+            return true;
+          });
+          if (performance.now() >= deadline) expire();
+          if (!(await Promise.race([ended, expired.promise]))) {
+            log.warn("RPE reached its shutdown deadline", { phase, timeoutMs, ...(area === undefined ? {} : { area }) });
+          }
+        };
+        try {
+          if (starting !== null) await wait(starting, "start");
+          for (const area of [...mounted].reverse()) {
+            if (area.stopping !== undefined) await wait(hook(area, "stopping"), "stopping", area.name);
+          }
+          const server = running;
+          running = null;
+          if (server !== null) {
+            await wait(server.stop(), "listeners");
+            await wait(server.drained(), "requests");
+          }
+          await wait(builds.drained(), "update");
+          answers.close();
+          // Even after expiry, fence both writers now. A queued write may still need the pool for a
+          // fold. Only the queue's own settlement releases its database and the pool.
+          const database = writes.close().then(async () => {
+            const statement = db.query("SELECT 1");
+            try {
+              db.run("PRAGMA query_only = OFF");
+              db.run("PRAGMA wal_checkpoint(PASSIVE)");
+            } finally {
+              db.close();
+              closedDatabase = closedErrorsOf(db, statement);
+              await workers.close();
+            }
+          });
+          await Promise.all([wait(database, "database and workers"), wait(index.close(), "index")]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      void stop().then(done.resolve, done.reject);
       return closing;
     },
   };

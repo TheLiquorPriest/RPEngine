@@ -1,6 +1,7 @@
 // A worker thread with nothing to do ends after the pool's idle time and lets its memory go; the next task starts another, and the
 // index file's writer opens the file again on its new thread.
 
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +31,7 @@ test("a thread with no task ends after the idle time, and the next task starts a
   closing.push(async () => rmSync(dir, { recursive: true, force: true }));
   const workers = new Workers({ threads: 2, name: "the idle test's pool", log, idleMs: 20 });
   closing.push(() => workers.close());
-  const index = await IndexFile.open({ path: join(dir, "index.db"), workers, batch: 50, log });
+  const index = await IndexFile.open({ path: join(dir, "index.db"), workers, batch: 50, busyMs: 5000, log });
   closing.push(() => index.close());
 
   expect(await workers.run("parseJson", new TextEncoder().encode('{"a":1}'))).toEqual({ a: 1 });
@@ -40,7 +41,20 @@ test("a thread with no task ends after the idle time, and the next task starts a
 
   await index.put("messages", "user-ann", [{ id: "m1", revision: "r1", scope: "chat-a", text: "the lamp turns" }]);
   await until("the writer's thread to end", () => index.threads === 0);
-  await index.put("messages", "user-ann", [{ id: "m2", revision: "r1", scope: "chat-a", text: "the lamp is lit" }]);
+  const other = new Database(join(dir, "index.db"));
+  try {
+    other.run("BEGIN IMMEDIATE");
+    const writing = index.put("messages", "user-ann", [{ id: "m2", revision: "r1", scope: "chat-a", text: "the lamp is lit" }]);
+    // A reopened writer must still wait for the other connection. Release it on the main thread.
+    const release = setTimeout(() => other.run("COMMIT"), 250);
+    try {
+      expect(await writing).toEqual({ written: 1 });
+    } finally {
+      clearTimeout(release);
+    }
+  } finally {
+    other.close();
+  }
   expect((await index.search("messages", "user-ann", "lamp", { limit: 10 })).map((hit) => hit.id).sort()).toEqual(["m1", "m2"]);
 });
 

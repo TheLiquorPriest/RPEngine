@@ -8,6 +8,7 @@
 // through the app's hook (`App.hooks.views`), not from one area's alone.
 
 import type { Clock, CreateHarnessOptions } from "rp-harness";
+import { HarnessClosed } from "rp-harness/helpers";
 import type { PromptMessage, RunScope } from "rp-harness/contract";
 import type { WindowStep } from "../adapter/lumiverse/answer";
 import { type Fields, loadGuidance } from "../app/guidance";
@@ -102,7 +103,10 @@ export function turnArea(takes: TurnTakes): TurnArea {
    * handed to the lane after the one before it, in the order told, so none is folded on RPE's thread meanwhile and none overtakes another.
    */
   const told = new Map<string, Promise<void>>();
+  const talks = new Set<Promise<void>>();
+  let finishing: Promise<void> | undefined;
   const changed = (change: ChatChange): void => {
+    if (app?.builds.barred) return;
     const before = told.get(change.chat);
     if (before === undefined && (preparer?.preparing(owner(), change.chat) ?? null) === null) {
       made().lane.changed(change);
@@ -224,6 +228,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
         // after it is handed on once its turn is under way, as when nothing waits, and waits for every change told before it too.
         turns: {
           play: async (turn, out, signal) => {
+            if (app?.builds.barred) throw new Error(app.stoppingWords);
+            app?.builds.admitted();
             const chat = turn.tag.chat;
             const before = told.get(chat);
             if (before === undefined && (preparer?.preparing(owner(), chat) ?? null) === null) return await made().lane.play(turn, out, signal);
@@ -359,8 +365,30 @@ export function turnArea(takes: TurnTakes): TurnArea {
       at.routes.add("connections", connectionRoutes(turns.harness.models, turns.harness.jobs, owner, at.log));
       at.routes.add("external", externalRoutes({ external: turns.harness.external, owner, scope: (user, chat) => ({ user, chat: chat ?? NO_CHAT, session: NO_SESSION }), log: at.log }));
       const { harness, lane, runs } = turns;
-      // A restart onto a new app file waits for the turns and the jobs that run, and for a request whose turn is still being taken in.
-      at.builds.counts(async () => runs.chatsGoing().length + lane.intakesGoing() + (await harness.jobs.list({ user: owner(), states: ["running", "queued"] })).jobs.length);
+      at.stoppingWords = await turnErrorWords(turns.files, { user: owner(), chat: NO_CHAT }, "rpe_stopping");
+      at.builds.stopping.addEventListener("abort", () => lane.stopping(), { once: true });
+      // A talk may give its caller a storage receipt before the work and final save end. Follow the
+      // host's actual talk promise, even when it is no longer listed as a live run.
+      const talk = harness.talk;
+      if (talk !== undefined) {
+        harness.talk = async (...args) => {
+          if (at.builds.barred) throw new HarnessClosed("talk", at.stoppingWords ?? "");
+          at.builds.admitted();
+          const work = talk(...args);
+          talks.add(work);
+          try {
+            await work;
+          } finally {
+            talks.delete(work);
+          }
+        };
+      }
+      at.builds.counts(async () => (await harness.jobs.list({ user: owner(), states: ["running", "queued"] })).jobs.length);
+      at.builds.pending(() => {
+        const known = runs.going + lane.pending + told.size + talks.size + (finishing === undefined ? 0 : 1);
+        // A standing session can still be working after its original caller has settled.
+        return known || harness.live.running(owner()).length;
+      });
       const shared = () => globalConfig(at.paths.files, at.log);
       // The weights of the weighted figure, read as a page asks. The connections are listed only where one is given weights of its own, to find by its id the name its calls carry; where they cannot be listed, the weights set under a name still hold.
       const weights = async (user: string) => {
@@ -397,14 +425,16 @@ export function turnArea(takes: TurnTakes): TurnArea {
     // Lumiverse added before RPE stopped is finished, each chat once it is ready, beside the rest of the start and never holding it.
     started: () => {
       preparer?.start();
-      void turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat));
+      finishing = turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat)).finally(() => { finishing = undefined; });
     },
     stopping: async () => {
-      await preparer?.stop();
-      // RPE's own stop: the runs RPH stops say so, and their wrap-up lands before the app closes its writes and its database.
       turns?.lane.stopping();
+      await preparer?.stop();
+      await turns?.lane.prepared();
+      // RPE's own stop: the runs RPH stops say so, and their wrap-up lands before the app closes its writes and its database.
       await turns?.trace.close();
       await turns?.harness.close();
+      await Promise.allSettled([finishing, ...told.values(), ...talks]);
       await turns?.lane.wound();
     },
   };

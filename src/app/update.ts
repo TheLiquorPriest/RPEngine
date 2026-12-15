@@ -285,6 +285,8 @@ export interface BuildsDeps {
   /** Null where the process runs from no single file: it then reads none, and never restarts. */
   file: AppFile | null;
   log: Log;
+  /** A known handle closed by the stop while a count was in flight. */
+  closed?: (error: unknown) => boolean;
   /** The clock an update's stages are timed by; the system's where absent. */
   now?: () => number;
 }
@@ -300,7 +302,11 @@ export class Builds {
   #extension: string | null = null;
   #restart: RestartState = "none";
   #checking: Promise<BuildsStatus> | null = null;
-  #waiting = false;
+  #waiting: PromiseWithResolvers<void> | null = null;
+  readonly #stop = new AbortController();
+  readonly #pending: (() => number)[] = [];
+  #epoch = 0;
+
   /** What may be running, by area: each gives how many of its turns or jobs run now. */
   readonly #running: (() => number | Promise<number>)[] = [];
   /** For an installed copy: the build of the source last told of, why it was not taken, the build checked and waiting, and what the pre-start step did. */
@@ -316,6 +322,54 @@ export class Builds {
   #update: UpdateProgress | null = null;
 
   constructor(private readonly deps: BuildsDeps) {}
+
+  get stopping(): AbortSignal {
+    return this.#stop.signal;
+  }
+
+  /** This gate closes synchronously with the last idle check, before the service is told. */
+  get barred(): boolean {
+    return this.stopping.aborted || this.#restart === "restarting";
+  }
+
+  admitted(): void {
+    this.#epoch++;
+  }
+
+  /** Live counts are read after the asynchronous job listing, in the same turn as the restart decision. */
+  pending(count: () => number): void {
+    this.#pending.push(count);
+  }
+
+  close(): void {
+    this.#stop.abort();
+    this.#pressed = false;
+    if (this.#restart === "waiting") this.#restart = "none";
+  }
+
+  async drained(): Promise<void> {
+    await Promise.allSettled([this.#arriving, this.#checking, this.#waiting?.promise]);
+  }
+
+  /** A stalled count or timer cannot keep a restart alive after close. Remove the listener on
+   * every normal poll, even during a long wait for work to settle. */
+  async #whileOpen<T>(read: () => Promise<T>): Promise<T | null> {
+    if (this.barred) return null;
+    const end = Promise.withResolvers<null>();
+    const wake = () => end.resolve(null);
+    this.stopping.addEventListener("abort", wake, { once: true });
+    try {
+      const result = read().catch((error: unknown) => {
+        if (!this.stopping.aborted) throw error;
+        // The race may already be over. A real failure must still reach the log.
+        if (!this.deps.closed?.(error)) this.deps.log.error("A restart check failed while RPE stopped.", { error: error instanceof Error ? error.message : String(error) });
+        return null;
+      });
+      return await Promise.race([result, end.promise]);
+    } finally {
+      this.stopping.removeEventListener("abort", wake);
+    }
+  }
 
   /** A new update has arrived: its stages start again from its arrival, which `why` says was refused at once. */
   #arrivedNow(why: string | null = null): void {
@@ -358,11 +412,21 @@ export class Builds {
 
   /** How many turns and jobs run now, over every area that counts them: what a restart of RPE's service waits to be none. */
   async busy(): Promise<number> {
-    return (await Promise.all(this.#running.map(async (count) => await count()))).reduce((sum, n) => sum + n, 0);
+    if (this.barred) return 1;
+    const epoch = this.#epoch;
+    const counts = await Promise.all(this.#running.map((count) => count()));
+    return this.#busy(epoch, counts);
+  }
+
+  #busy(epoch: number, counts: number[]): number {
+    // A press may have both started and queued new work during the listing. Take another look.
+    if (this.barred || this.#epoch !== epoch) return 1;
+    return [...counts, ...this.#pending.map((count) => count())].reduce((sum, n) => sum + (Number.isSafeInteger(n) && n >= 0 ? n : 1), 0);
   }
 
   /** The extension registered, as `build`; null where it did not say. A file that is its own source reads the file again where it is another build; an installed copy takes nothing on a registration, which states no hash. */
   registered(build: string | null): void {
+    if (this.barred) return;
     this.#extension = build;
     if (this.deps.file?.copy !== undefined) return;
     if (build !== null && build !== this.deps.version) void this.check().catch((error: unknown) => this.deps.log.error("RPE's app file could not be read again", { error: error instanceof Error ? error.message : String(error) }));
@@ -370,7 +434,7 @@ export class Builds {
 
   /** Reads the app file again, and restarts onto a new build where its settings let it; what it found. An installed copy reads nothing: it takes a build only on the extension's word (`arrived`). */
   check(): Promise<BuildsStatus> {
-    if (this.deps.file?.copy !== undefined) return Promise.resolve(this.status());
+    if (this.barred || this.deps.file?.copy !== undefined) return Promise.resolve(this.status());
     this.#checking ??= this.#read(false).finally(() => {
       this.#checking = null;
     });
@@ -401,6 +465,7 @@ export class Builds {
    * any other is taken in hand, and `arrived` checks it after the answer, its stages kept for the Runtime page and how it ended in RPE's log.
    */
   told(hash: string | null): { taken: boolean; words: string } {
+    if (this.barred) return { taken: false, words: this.status().words };
     const refused = this.#refusal(hash);
     void this.arrived(hash).catch((error: unknown) => this.deps.log.error("RPE could not take the app file the extension brought", { error: error instanceof Error ? error.message : String(error) }));
     if (refused !== null) return { taken: false, words: `RPE takes no app file: ${refused}.` };
@@ -429,6 +494,7 @@ export class Builds {
       if (!taken) this.#unpress();
       return { taken, words: this.status().words };
     };
+    if (this.barred) return { taken: false, words: this.status().words };
     const refused = this.#refusal(hash);
     if (file === null || copy === undefined || hash === null || refused !== null) {
       this.#refused = refused;
@@ -437,15 +503,18 @@ export class Builds {
       return answer(false);
     }
     const settings = await file.settings();
+    if (this.barred) return answer(false);
     const stated = hash.toLowerCase();
     if ((await copy.installed()) === stated && this.#ready === null) {
       this.#refused = null;
       this.#sourceBuild = null;
       return answer(false);
     }
+    if (this.barred) return answer(false);
     this.#arrivedNow();
     this.#enter("checked");
     const fetched = await copy.fetch(stated);
+    if (this.barred) return answer(false);
     if ("refused" in fetched) {
       await copy.drop();
       this.#refused = fetched.refused;
@@ -459,6 +528,7 @@ export class Builds {
     this.#leave();
     this.#enter("started");
     const why = await copy.tryStart(settings.checkWaitMs);
+    if (this.barred) return answer(false);
     if (why !== null) {
       await copy.drop();
       this.#refused = why;
@@ -478,6 +548,7 @@ export class Builds {
     else log.info(`RPE has a new build that starts, and waits for you to press Update now: "${DEFS.restart.name}" is off, so RPE does not restart onto it by itself.`, { running: version, build: fetched.build });
     if (!settings.restart && !pressed) this.#restart = "off";
     else if (!(await file.service())) this.#restart = "by hand";
+    else if (this.barred) return answer(false);
     else {
       this.#restart = "waiting";
       void this.#waitThenRestart(file, copy, pressed).catch((error: unknown) => {
@@ -496,9 +567,11 @@ export class Builds {
    * restarts as soon as the build is ready (`#arrive`), the answer saying so. Run by hand, it cannot.
    */
   async now(): Promise<BuildsStatus> {
+    if (this.barred) return this.status();
     const { file } = this.deps;
     if (file?.copy !== undefined) {
       const service = await file.service();
+      if (this.barred) return this.status();
       // The build is not ready yet: where one is arriving or being checked, the press is remembered and carried out when it is (`#arrive`).
       if (this.#ready === null) {
         if (service && this.#arrivals > 0) {
@@ -548,9 +621,10 @@ export class Builds {
 
   async #read(asked: boolean): Promise<BuildsStatus> {
     const { file, version } = this.deps;
-    if (file === null) return this.status();
+    if (file === null || this.barred) return this.status();
     const settings = await file.settings();
     await this.#readFile(file, settings);
+    if (this.barred) return this.status();
     const status = this.status();
     if (status.disk === null || status.disk === version) {
       this.#restart = "none";
@@ -560,6 +634,7 @@ export class Builds {
     if (this.#update !== null && this.#update.stages.at(-1)?.stage !== "restart") this.#enter("restart");
     if (!asked && !settings.restart) this.#restart = "off";
     else if (!(await file.service())) this.#restart = "by hand";
+    else if (this.barred) return this.status();
     else {
       this.#restart = "waiting";
       void this.#waitThenRestart(file, undefined, false).catch((error: unknown) => {
@@ -574,7 +649,9 @@ export class Builds {
   /** The file's hash now and, for a file other than the one at the start, what it says of its build: asked once for each file. */
   async #readFile(file: AppFile, settings: UpdateSettings): Promise<void> {
     const { version, log } = this.deps;
+    if (this.barred) return;
     const hash = await hashOf(file.path);
+    if (this.barred) return;
     if (hash !== null && hash === this.#started) {
       this.#seen = null;
       return;
@@ -584,6 +661,7 @@ export class Builds {
     this.#arrivedNow();
     this.#enter("checked");
     let result: BuildOf = hash === null ? { failed: "the file is not there" } : await file.buildOf(file.path, settings.versionWaitMs);
+    if (this.barred) return;
     if ("failed" in result) this.#leave(result.failed);
     else if (result.build === version) this.#update = null;
     else {
@@ -592,6 +670,7 @@ export class Builds {
       // Another build is restarted onto only once it is known to start on this RPE's data: its config read, its migrations applied to a copy of the database.
       this.#enter("started");
       const why = await file.startsOn(file.path, settings.checkWaitMs);
+      if (this.barred) return;
       this.#leave(why);
       if (why !== null) result = { failed: why };
     }
@@ -618,13 +697,15 @@ export class Builds {
 
   /** Waits until no turn or job runs (at once where `now`), then restarts; a file read again first, and given up where it is the running build again, or does not start. */
   async #waitThenRestart(file: AppFile, copy: CopyUpdate | undefined, now: boolean): Promise<void> {
-    if (this.#waiting) return;
-    this.#waiting = true;
+    if (this.#waiting || this.barred) return;
+    this.#waiting = Promise.withResolvers<void>();
     try {
       for (;;) {
-        const settings = await file.settings();
+        const settings = await this.#whileOpen(() => file.settings());
+        if (settings === null || this.barred) return;
         if (copy === undefined) {
           await this.#readFile(file, settings);
+          if (this.barred) return;
           const disk = this.status().disk;
           if (disk === null || disk === this.deps.version) {
             this.#restart = "none";
@@ -636,14 +717,18 @@ export class Builds {
           return;
         }
         if (now) break;
-        const counts = await Promise.all(this.#running.map(async (count) => await count()));
-        if (counts.every((n) => n === 0)) break;
-        await file.sleep(settings.lookEveryMs);
+        const epoch = this.#epoch;
+        const counts = await this.#whileOpen(() => Promise.all(this.#running.map((count) => count())));
+        if (counts === null || this.barred) return;
+        if (this.#busy(epoch, counts) === 0) break;
+        await this.#whileOpen(() => file.sleep(settings.lookEveryMs));
+        if (this.barred) return;
       }
       this.#restart = "restarting";
       this.#swap(file, copy);
     } finally {
-      this.#waiting = false;
+      this.#waiting.resolve();
+      this.#waiting = null;
     }
   }
 
@@ -659,12 +744,13 @@ export class Builds {
    * hand, it cannot, and says so; while one is waiting or under way it is not asked twice.
    */
   async restartHere(): Promise<BuildsStatus> {
+    if (this.barred) return this.status();
     const { file, log } = this.deps;
     if (file === null || !(await file.service())) {
       this.#restart = "by hand";
       return this.status();
     }
-    if (this.#restart === "waiting" || this.#restart === "restarting") return this.status();
+    if (this.barred || this.#restart === "waiting") return this.status();
     this.#restart = "waiting";
     void this.#waitIdle(file).catch((error: unknown) => {
       this.#restart = "none";
@@ -675,19 +761,25 @@ export class Builds {
 
   /** Waits until no turn or job runs, then restarts onto the same files. */
   async #waitIdle(file: AppFile): Promise<void> {
-    if (this.#waiting) return;
-    this.#waiting = true;
+    if (this.#waiting || this.barred) return;
+    this.#waiting = Promise.withResolvers<void>();
     try {
       for (;;) {
-        const counts = await Promise.all(this.#running.map(async (count) => await count()));
-        if (counts.every((n) => n === 0)) break;
-        await file.sleep((await file.settings()).lookEveryMs);
+        const epoch = this.#epoch;
+        const counts = await this.#whileOpen(() => Promise.all(this.#running.map((count) => count())));
+        if (counts === null || this.barred) return;
+        if (this.#busy(epoch, counts) === 0) break;
+        const settings = await this.#whileOpen(() => file.settings());
+        if (settings === null) return;
+        await this.#whileOpen(() => file.sleep(settings.lookEveryMs));
+        if (this.barred) return;
       }
       this.#restart = "restarting";
       this.deps.log.info("RPE restarts, as it was asked from a page.", { running: this.deps.version });
       file.restart(undefined, { why: "restart" });
     } finally {
-      this.#waiting = false;
+      this.#waiting.resolve();
+      this.#waiting = null;
     }
   }
 }

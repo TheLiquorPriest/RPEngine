@@ -59,8 +59,8 @@ describe("RPE's own copy takes a new build", () => {
   });
 
   /** RPE running as its installed copy, with a start test that answers `starts`, and a restart that runs what the app does after it has closed. */
-  function running(starts: { why: string | null }, over: { gate?: Promise<void>; checking?: () => void; restart?: boolean } = {}) {
-    const state = { busy: 0, restarted: Promise.withResolvers<void>(), restarts: 0 };
+  function running(starts: { why: string | null }, over: { gate?: Promise<void>; checking?: () => void; restart?: boolean; log?: (line: string) => void; sleep?: (ms: number) => Promise<void> } = {}) {
+    const state = { busy: 0, closed: false, restarted: Promise.withResolvers<void>(), restarts: 0 };
     const copy = copyUpdate(data, join(dist, "rpe.js"), async () => {
       over.checking?.();
       await over.gate;
@@ -76,11 +76,15 @@ describe("RPE's own copy takes a new build", () => {
         state.restarts++;
         void (after?.() ?? Promise.resolve()).then(() => state.restarted.resolve());
       },
-      sleep: (ms) => Bun.sleep(ms),
+      sleep: over.sleep ?? ((ms) => Bun.sleep(ms)),
       copy,
     };
-    const builds = new Builds({ version: "old1", file, log: lineLog(() => undefined) });
-    builds.counts(() => state.busy);
+    const builds = new Builds({ version: "old1", file, log: lineLog(over.log ?? (() => undefined)) });
+    // A count read from parts the app has closed fails, as a closed database does.
+    builds.counts(() => {
+      if (state.closed) throw new RangeError("Cannot use a closed database");
+      return state.busy;
+    });
     return { builds, state, copy };
   }
 
@@ -169,6 +173,83 @@ describe("RPE's own copy takes a new build", () => {
     await again.builds.now();
     await again.state.restarted.promise;
     expect(again.state.restarts).toBe(1);
+  });
+
+  test("a restart waiting for a turn lets its wait go once RPE closes under it, and says no restart failed as the parts it counts from close", async () => {
+    const lines: string[] = [];
+    const sleeping = Promise.withResolvers<void>();
+    const woken = Promise.withResolvers<void>();
+    const { builds, state } = running({ why: null }, { log: (line) => lines.push(line), sleep: () => (sleeping.resolve(), woken.promise) });
+    await builds.start();
+    state.busy = 1;
+    expect(await builds.arrived(await build("new2"), false)).toMatchObject({ taken: true });
+    await sleeping.promise;
+    expect(builds.status().restart).toBe("waiting");
+    // Update now restarts at once, though the turn runs: the app closes, and what the wait counted from closes with it.
+    await builds.now();
+    builds.close();
+    state.closed = true;
+    woken.resolve();
+    await state.restarted.promise;
+    const turned = Promise.withResolvers<void>();
+    setImmediate(turned.resolve);
+    await turned.promise;
+    expect(state.restarts).toBe(1);
+    expect(lines.filter((line) => / error /.test(line))).toEqual([]);
+  });
+
+  test("a same-file restart rechecks work admitted during a job count and close releases the wait", async () => {
+    const counted = Promise.withResolvers<number>();
+    const waiting = Promise.withResolvers<void>();
+    const { builds, state } = running({ why: null }, { sleep: () => { waiting.resolve(); return new Promise<void>(() => undefined); } });
+    builds.counts(() => counted.promise);
+    await builds.restartHere();
+    builds.admitted();
+    counted.resolve(0);
+    await waiting.promise;
+    expect(state.restarts).toBe(0);
+    builds.close();
+    await builds.drained();
+    expect(builds.status().restart).toBe("none");
+    expect(await builds.busy()).toBeGreaterThan(0);
+    expect(state.restarts).toBe(0);
+  });
+
+  test("an unreadable count fails the restart and is never mistaken for idle", async () => {
+    const error = Promise.withResolvers<string>();
+    const { builds, state } = running({ why: null }, { log: (line) => { if (line.includes(" error ")) error.resolve(line); } });
+    builds.counts(async () => { throw new Error("broken ledger"); });
+    await builds.restartHere();
+    expect(await error.promise).toContain("broken ledger");
+    expect(state.restarts).toBe(0);
+    expect(builds.status().restart).toBe("none");
+  });
+
+  test("a genuine failure on a late count remains visible after the restart wait ends", async () => {
+    const count = Promise.withResolvers<number>();
+    const error = Promise.withResolvers<string>();
+    const { builds, state } = running({ why: null }, { log: (line) => { if (line.includes(" error ")) error.resolve(line); } });
+    builds.counts(() => count.promise);
+    await builds.restartHere();
+    builds.close();
+    await builds.drained();
+    count.reject(new Error("unrelated failure"));
+    expect(await error.promise).toContain("unrelated failure");
+    expect(state.restarts).toBe(0);
+  });
+
+  test("an automatic update cannot restart after close wins a pending count", async () => {
+    const count = Promise.withResolvers<number>();
+    const counting = Promise.withResolvers<void>();
+    const { builds, state } = running({ why: null });
+    builds.counts(() => { counting.resolve(); return count.promise; });
+    await builds.arrived(await build("new2"));
+    await counting.promise;
+    builds.close();
+    await builds.drained();
+    count.resolve(0);
+    expect(state.restarts).toBe(0);
+    expect(builds.status().restart).toBe("none");
   });
 
   test("Update now pressed while a new build is being checked is remembered and carried out when it is ready, though update.restart is off; the answer says so, and a press while it restarts changes nothing", async () => {

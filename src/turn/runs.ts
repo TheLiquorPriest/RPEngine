@@ -384,6 +384,8 @@ export function playedUnder(turn: string, runs: readonly Pick<RunRecord, "held">
 export class Runs {
   /** Runs going on now, by turn. */
   readonly #running = new Map<string, Run>();
+  /** A replacement owns the turn key, but its predecessor can still be writing its final record. */
+  readonly #live = new Set<Run>();
 
   constructor(
     private readonly db: Database,
@@ -392,7 +394,7 @@ export class Runs {
 
   /** How many runs are going on now: what is held in memory of runs, the rest being in the database. */
   get going(): number {
-    return this.#running.size;
+    return this.#live.size;
   }
 
   /**
@@ -553,9 +555,12 @@ export class Runs {
   /** A run going on now joins the ones held in memory. */
   hold(run: Run): void {
     this.#running.set(key(run.user, run.turn), run);
-    void run.over.finally(() => {
+    this.#live.add(run);
+    const ended = (): void => {
+      this.#live.delete(run);
       if (this.#running.get(key(run.user, run.turn)) === run) this.#running.delete(key(run.user, run.turn));
-    });
+    };
+    void run.over.then(ended, ended);
   }
 
   /** The run of a turn going on now. */
@@ -570,12 +575,12 @@ export class Runs {
 
   /** The chats with a run going on now. */
   chatsGoing(): string[] {
-    return [...new Set([...this.#running.values()].map((r) => r.chat))];
+    return [...new Set([...this.#live].map((r) => r.chat))];
   }
 
   /** Once every run going on now is over, its record kept and its turn's wrap-up done. */
   async settled(): Promise<void> {
-    await Promise.allSettled([...this.#running.values()].map((r) => r.over));
+    await Promise.allSettled([...this.#live].map((r) => r.over));
   }
 
   /** A turn's run began in RPH: the run of the turn going on now takes RPH's own id for it, from the lead's `run_started` (either `run: "turn"` or a standing lead's `run: "stretch"`; another session's or a job's is none of RPE's runs). */

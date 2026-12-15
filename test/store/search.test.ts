@@ -22,7 +22,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "rpe-state-search-"));
   const log = lineLog(() => undefined);
   workers = new Workers({ threads: 1, name: "the state search test's pool", log });
-  index = await IndexFile.open({ path: join(dir, "index.db"), workers, batch: 500, log });
+  index = await IndexFile.open({ path: join(dir, "index.db"), workers, batch: 500, busyMs: 5000, log });
 });
 
 afterEach(async () => {
