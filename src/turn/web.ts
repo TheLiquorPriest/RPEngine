@@ -4,11 +4,13 @@
 // is off, and nothing leaves the machine. A search asks `<address>?q=<words>&limit=<n>&format=json` (a `format` the address already
 // names stands) and reads a JSON list of `{ url, title, snippet }` or one under `results`, a result's excerpt from its `snippet`, else
 // its `content` (a SearXNG instance's), else its `description`; no redirect is followed, and the provider's answer is waited for as long
-// as `web.timeoutSeconds` says. A search that fails rejects with an error whose `cause` is one of the contract's (`WebSearchCause`) and
+// as `web.timeoutSeconds` or the operation allows. Both tools.maxAnswerBytes and the operation bound the raw response.
+// A search that fails rejects with an error whose `cause` is one of the contract's (`WebSearchCause`) and
 // whose words hold neither the address nor the key; the harness logs it. His press of Test on the Connections page makes one search for
 // the word "test" on the saved provider and answers in the words of `.prompts/connections-answers.md` (`web_works`, `web_fails`).
 
-import type { SearchHit, WebSearchCause, WebSearchPort } from "rp-harness/contract";
+import type { SearchHit, WebQuery, WebSearchCause, WebSearchPort } from "rp-harness/contract";
+import { SETTINGS } from "rp-harness/helpers";
 import { type App, route, RouteError, shape } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import type { Fields } from "../app/guidance";
@@ -49,8 +51,8 @@ function failure(cause: WebSearchCause): Error {
 /** Why a search that got no answer did not: the wait ran out, a redirect was met and not followed, or no server was reached. The fetch's own words are never kept. */
 function unanswered(error: unknown, seconds: number): WebSearchCause {
   if (error instanceof Error && error.name === "TimeoutError") return { kind: "late", seconds };
-  const said = error instanceof Error ? `${error.name} ${error.message} ${"code" in error ? String(error.code) : ""}` : String(error);
-  return REDIRECT_REFUSED.test(said) ? { kind: "moved" } : { kind: "unreachable" };
+  const details = error instanceof Error ? [error.name, error.message, "code" in error && error.code] : [error];
+  return details.some((value) => typeof value === "string" && REDIRECT_REFUSED.test(value)) ? { kind: "moved" } : { kind: "unreachable" };
 }
 
 /** A result's excerpt: its `snippet`, else its `content`, else its `description`; none where it has no text in any. */
@@ -68,34 +70,103 @@ export interface WebDeps {
   config(): ConfigRead;
 }
 
-/** One search on `set`: its hits, or why it was not answered. */
-async function ask(deps: WebDeps, set: WebProvider, text: string, limit?: number): Promise<{ hits: SearchHit[] } | { cause: WebSearchCause }> {
-  const config = deps.config();
-  const most = limit ?? (config.value(WEB_SETTING_DEFS.hits) as number);
-  const seconds = config.value(WEB_SETTING_DEFS.timeout) as number;
-  let url: URL;
+const ANSWER_MAX = SETTINGS.find((setting) => setting.key === "tools.maxAnswerBytes");
+
+/** Stop the stream itself on cancellation. A response can outlive fetch, and its
+ * source need not settle cancellation. Never forward the caller's reason. */
+async function readResults(body: ReadableStream<Uint8Array>, signal: AbortSignal, remaining: number, expires: number): Promise<unknown> {
+  const reader = body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  let complete = false;
   try {
-    url = new URL(set.address);
-  } catch {
+    const decoder = new TextDecoder();
+    let text = "";
+    // Bound non-progress separately, without charging empty chunks as bytes.
+    let empty = remaining;
+    for (;;) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      // A continuously ready stream can starve the timer.
+      if (performance.now() >= expires) throw new DOMException("", "TimeoutError");
+      if (done) {
+        complete = true;
+        return JSON.parse(text + decoder.decode());
+      }
+      if (value.byteLength === 0) empty--;
+      if (empty < 0 || value.byteLength > remaining) throw new SyntaxError();
+      remaining -= value.byteLength;
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    if (!complete && !signal.aborted) cancel();
+    reader.releaseLock();
+  }
+}
+
+function discard(response: Response): void {
+  void response.body?.cancel().catch(() => {});
+}
+
+/** One search on `set`: its hits, or why it was not answered. */
+async function ask(deps: WebDeps, set: WebProvider, { text, limit, signal: caller, maxBytes }: WebQuery): Promise<{ hits: SearchHit[] } | { cause: WebSearchCause }> {
+  const config = deps.config();
+  const { hits, timeout: seconds } = config.numbers(WEB_SETTING_DEFS);
+  const most = limit ?? hits;
+  const local = ANSWER_MAX && config.value(ANSWER_MAX);
+  const budget = maxBytes === undefined ? local : maxBytes;
+  if (typeof local !== "number" || !Number.isSafeInteger(local) || local < 1 ||
+      typeof budget !== "number" || !Number.isSafeInteger(budget) || budget < 1) return { cause: { kind: "page" } };
+  const url = URL.parse(set.address);
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) {
     return { cause: { kind: "other", words: "the provider's address is not a web address" } };
   }
   url.searchParams.set("q", text);
   url.searchParams.set("limit", String(most));
   if (!url.searchParams.has("format")) url.searchParams.set("format", "json");
   const headers: Record<string, string> = { accept: "application/json", ...(set.key !== null ? { authorization: `Bearer ${set.key}` } : {}) };
-  let response: Response;
-  try {
-    response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(seconds * 1000) });
-  } catch (error) {
-    return { cause: unanswered(error, seconds) };
-  }
-  if (!response.ok) return { cause: { kind: "status", status: response.status } };
+  if (caller?.aborted) return { cause: { kind: "unreachable" } };
+  const controller = new AbortController();
+  const { signal } = controller;
+  const stopped = Promise.withResolvers<void>();
+  const stop = () => {
+    stopped.resolve();
+    controller.abort();
+  };
+  const expires = performance.now() + seconds * 1000;
+  const timer = setTimeout(stop, seconds * 1000);
+  caller?.addEventListener("abort", stop, { once: true });
   let body: unknown;
   try {
-    body = await response.json();
+    // Settle even if the transport ignores abort, disposing any late response.
+    const pending = fetch(url, { headers, redirect: "error", signal });
+    const response = await Promise.race([pending, stopped.promise]);
+    if (!response) {
+      void pending.then(discard, () => {});
+      return { cause: caller?.aborted ? { kind: "unreachable" } : { kind: "late", seconds } };
+    }
+    if (performance.now() >= expires) stop();
+    if (signal.aborted || response.redirected || !response.ok) {
+      discard(response);
+      signal.throwIfAborted();
+      const { status } = response;
+      if (response.redirected || (status >= 300 && status < 400)) return { cause: { kind: "moved" } };
+      if (!Number.isInteger(status) || status < 100 || status > 599) return { cause: { kind: "unreachable" } };
+      return { cause: { kind: "status", status } };
+    }
+    if (!response.body) return { cause: { kind: "page" } };
+    body = await readResults(response.body, signal, Math.min(local, budget), expires);
+    signal.throwIfAborted();
+    if (performance.now() >= expires) return { cause: { kind: "late", seconds } };
   } catch (error) {
-    // An answer that is no JSON is a page; one that stopped coming is one of the others.
+    if (caller?.aborted) return { cause: { kind: "unreachable" } };
+    if (signal.aborted) return { cause: { kind: "late", seconds } };
     return { cause: error instanceof SyntaxError ? { kind: "page" } : unanswered(error, seconds) };
+  } finally {
+    clearTimeout(timer);
+    caller?.removeEventListener("abort", stop);
   }
   const list = Array.isArray(body) ? body : isRecord(body) && Array.isArray(body.results) ? body.results : [];
   return { hits: list.slice(0, most).flatMap((r): SearchHit[] => (isRecord(r) && typeof r.url === "string" ? [{ ref: r.url, title: typeof r.title === "string" ? r.title : r.url, snippet: excerptOf(r), how: "words" }] : [])) };
@@ -106,9 +177,11 @@ export function webSearcher(deps: WebDeps): WebSearchPort {
   return {
     enabled: async () => (await provider()) !== null,
     async search(_scope, query) {
+      if (query.signal?.aborted) throw failure({ kind: "unreachable" });
       const set = await provider();
+      if (query.signal?.aborted) throw failure({ kind: "unreachable" });
       if (set === null) return [];
-      const found = await ask(deps, set, query.text, query.limit);
+      const found = await ask(deps, set, query);
       if ("cause" in found) throw failure(found.cause);
       return found.hits;
     },
@@ -144,7 +217,7 @@ async function tested(deps: WebTestDeps): Promise<{ ok: boolean; ms: number; sai
   const set = providerOf(await deps.secrets.read(WEB_PART));
   if (set === null) return { ok: false, ms: 0, said: (await deps.words("web_none", {})) ?? null };
   const began = performance.now();
-  const found = await ask(deps, set, "test");
+  const found = await ask(deps, set, { text: "test" });
   const ms = Math.round(performance.now() - began);
   if ("cause" in found) return { ok: false, ms, said: (await deps.words("web_fails", failsFields(found.cause))) ?? null };
   const count = found.hits.length;

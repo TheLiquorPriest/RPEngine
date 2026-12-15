@@ -61,6 +61,12 @@ export class WorkersClosed extends Error {
   override name = "WorkersClosed";
 }
 
+/** The bounded waiting list was full before this task could start. */
+export class WorkersBusy extends Error {
+  override name = "WorkersBusy";
+  readonly retryable = true;
+}
+
 /** What a thread answers for one task. */
 type Answer = { ok: true; output: unknown } | { ok: false; name: string; message: string };
 
@@ -70,6 +76,7 @@ interface Job {
   transfer: readonly Transferable[];
   timeoutMs?: number;
   timer?: Timer;
+  release?: () => void;
   thread: Thread | null;
   resolve: (output: unknown) => void;
   reject: (error: unknown) => void;
@@ -85,6 +92,8 @@ interface Thread {
 export interface WorkersOptions {
   /** The most threads it runs at once. */
   threads: number;
+  /** Waiting reads in addition to running tasks. Defaults to two batches of threads. */
+  backlog?: number;
   /** What these threads are, as the log names them. */
   name: string;
   log: Log;
@@ -104,10 +113,45 @@ export class Workers {
   readonly #queue: Job[] = [];
   readonly #shared = new Map<SharedName, unknown>();
   #closed = false;
+  readonly #stop = new AbortController();
+  readonly #reads = new Map<string, number>();
+  #admitted = 0;
+
+  get closed(): AbortSignal {
+    return this.#stop.signal;
+  }
+
+  #full(fold = false): boolean {
+    return !this.#idle.length && this.#all.size + this.#ending.size >= this.#threads &&
+      this.#queue.length >= this.#backlog + (fold ? 1 : 0);
+  }
+
+  /** Bound preparation too, including time spent awaiting host sources between worker reads. */
+  admitRead(user: string): () => void {
+    if (this.#closed) throw new WorkersClosed();
+    const count = this.#reads.get(user) ?? 0;
+    if (this.#full() || count >= this.#threads + Math.ceil(this.#backlog / 2) || this.#admitted >= this.#threads + this.#backlog) throw new WorkersBusy();
+    this.#admitted++;
+    this.#reads.set(user, count + 1);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.#admitted--;
+      const left = this.#reads.get(user)! - 1;
+      if (left) this.#reads.set(user, left);
+      else this.#reads.delete(user);
+    };
+  }
+
+  readonly #backlog: number;
+  readonly #ending = new Set<Promise<number>>();
 
   constructor(options: WorkersOptions) {
     if (!Number.isInteger(options.threads) || options.threads < 1) throw new Error(`A pool runs at least one thread, not ${options.threads}.`);
     this.#threads = options.threads;
+    this.#backlog = options.backlog ?? 2 * options.threads;
+    if (!Number.isSafeInteger(this.#backlog) || this.#backlog < 0) throw new RangeError("backlog");
     this.#name = options.name;
     this.#log = options.log;
     this.idleMs = options.idleMs ?? null;
@@ -123,8 +167,14 @@ export class Workers {
    * `timeoutMs`, the deadline starts at enqueue: a task still queued past `timeoutMs` is cancelled from the queue without disturbing
    * running threads, and one already running on a thread is stopped by ending its thread; either fails as `TaskTimedOut`.
    */
-  run<N extends TaskName>(task: N, input: TaskInput<N>, transfer: readonly Transferable[] = [], options: { timeoutMs?: number } = {}): Promise<TaskOutput<N>> {
+  run<N extends TaskName>(task: N, input: TaskInput<N>, transfer: readonly Transferable[] = [], options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<TaskOutput<N>> {
     if (this.#closed) return Promise.reject(new WorkersClosed(`RPE is stopping, so ${this.#name} ran no ${task}.`));
+    const signal = options.signal;
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    // The separate index writer drains every admitted change, including its close checkpoint.
+    // Reserve one extra waiting place for the store's serialized fold.
+    const writer = task.startsWith("index") && task !== "indexSearch" && task !== "indexHeld" && task !== "indexRows";
+    if (!writer && this.#full(task === "fold")) return Promise.reject(new WorkersBusy());
     const done = Promise.withResolvers<TaskOutput<N>>();
     const job: Job = {
       task,
@@ -135,7 +185,12 @@ export class Workers {
       resolve: done.resolve as (output: unknown) => void,
       reject: done.reject,
     };
-    if (job.timeoutMs !== undefined) job.timer = setTimeout(() => this.#timedOut(job), job.timeoutMs);
+    if (!writer && signal) {
+      const cancel = () => this.#cancel(job, signal.reason);
+      signal.addEventListener("abort", cancel, { once: true });
+      job.release = () => signal.removeEventListener("abort", cancel);
+    }
+    if (job.timeoutMs !== undefined) job.timer = setTimeout(() => this.#cancel(job, new TaskTimedOut(job.task, job.timeoutMs!)), job.timeoutMs);
     this.#queue.push(job);
     this.#next();
     return done.promise;
@@ -155,8 +210,9 @@ export class Workers {
   /** Stops every thread; a task under way or waiting fails. */
   async close(): Promise<void> {
     this.#closed = true;
+    this.#stop.abort(new WorkersClosed());
     for (const job of this.#queue.splice(0)) {
-      clearTimeout(job.timer);
+      this.#release(job);
       job.reject(new WorkersClosed(`RPE is stopping, so ${this.#name} ran no ${job.task}.`));
     }
     const threads = [...this.#all];
@@ -165,35 +221,53 @@ export class Workers {
     for (const thread of threads) {
       clearTimeout(thread.idle);
       if (thread.job !== null) {
-        clearTimeout(thread.job.timer);
+        this.#release(thread.job);
         thread.job.thread = null;
         thread.job.reject(new WorkersClosed(`RPE is stopping, so ${this.#name} did not finish ${thread.job.task}.`));
       }
       thread.job = null;
     }
-    await Promise.all(threads.map((thread) => thread.worker.terminate()));
+    for (const thread of threads) this.#retire(thread);
+    await Promise.all([...this.#ending]);
+  }
+
+  #release(job: Job): void {
+    clearTimeout(job.timer);
+    job.release?.();
+  }
+
+  /** Capacity is returned only on actual exit, even in a burst of cancellations. */
+  #retire(thread: Thread): void {
+    const exited = thread.worker.terminate();
+    this.#ending.add(exited);
+    const done = () => {
+      this.#ending.delete(exited);
+      this.#next();
+    };
+    void exited.then(done, done);
   }
 
   /**
    * A task that ran past its time: if still queued, it is removed from the queue and fails as `TaskTimedOut` without touching busy
    * threads; if already dispatched, its thread is ended (a pattern in a line may never return) and the next task starts another.
    */
-  #timedOut(job: Job): void {
+  #cancel(job: Job, reason: unknown): void {
     const thread = job.thread;
     if (thread === null) {
       const at = this.#queue.indexOf(job);
       if (at < 0) return;
       this.#queue.splice(at, 1);
-      job.reject(new TaskTimedOut(job.task, job.timeoutMs ?? 0));
+      this.#release(job);
+      job.reject(reason);
       return;
     }
     if (thread.job !== job) return;
     this.#all.delete(thread);
     thread.job = null;
     job.thread = null;
-    void thread.worker.terminate();
-    job.reject(new TaskTimedOut(job.task, job.timeoutMs ?? 0));
-    this.#next();
+    this.#retire(thread);
+    this.#release(job);
+    job.reject(reason);
   }
 
   /** A thread with no task waits for the next among the idle ones, and ends once it has waited the pool's idle time. */
@@ -207,12 +281,20 @@ export class Workers {
     if (thread.job !== null || !this.#all.delete(thread)) return;
     const at = this.#idle.indexOf(thread);
     if (at >= 0) this.#idle.splice(at, 1);
-    void thread.worker.terminate();
+    this.#retire(thread);
   }
 
   #next(): void {
-    while (this.#queue.length > 0) {
-      const thread = this.#idle.pop() ?? (this.#all.size < this.#threads ? this.#start() : null);
+    while (!this.#closed && this.#queue.length > 0) {
+      let thread: Thread | null;
+      try {
+        thread = this.#idle.pop() ?? (this.#all.size + this.#ending.size < this.#threads ? this.#start() : null);
+      } catch (error) {
+        const job = this.#queue.shift()!;
+        this.#release(job);
+        this.#failed(job, error);
+        continue;
+      }
       if (thread === null) return;
       clearTimeout(thread.idle);
       const job = this.#queue.shift() as Job;
@@ -223,7 +305,7 @@ export class Workers {
         thread.worker.postMessage({ task: job.task, input: job.input }, [...job.transfer]);
       } catch (error) {
         // An input that cannot be sent to a thread fails its task alone.
-        clearTimeout(job.timer);
+        this.#release(job);
         thread.job = null;
         job.thread = null;
         thread.worker.unref();
@@ -240,12 +322,13 @@ export class Workers {
     // What the pool shares comes first, so a thread holds it before its first task.
     for (const [name, value] of this.#shared) worker.postMessage({ share: name, value });
     worker.on("message", (answer: Answer) => {
+      if (!this.#all.has(thread)) return;
       const job = thread.job;
       thread.job = null;
       worker.unref();
       if (this.#all.has(thread)) this.#rest(thread);
       if (job !== null) {
-        clearTimeout(job.timer);
+        this.#release(job);
         job.thread = null;
         if (answer.ok) job.resolve(answer.output);
         else this.#failed(job, new TaskFailed(job.task, answer.name, answer.message));
@@ -260,7 +343,7 @@ export class Workers {
       const job = thread.job;
       thread.job = null;
       if (job !== null) {
-        clearTimeout(job.timer);
+        this.#release(job);
         job.thread = null;
         this.#failed(job, new Error(`${this.#name} lost the thread running ${job.task}: ${why}`));
       } else this.#log.warn("a worker thread ended", { workers: this.#name, why });
@@ -272,7 +355,8 @@ export class Workers {
   }
 
   #failed(job: Job, error: unknown): void {
-    this.#log.warn("a task failed on a worker thread", { workers: this.#name, task: job.task, error: error instanceof Error ? error.message : String(error) });
+    const privateRead = job.task === "bookPage" || job.task === "loreRead" || job.task === "loreSearch" || job.task === "worldQuery" || job.task === "parseJson";
+    this.#log.warn("a task failed on a worker thread", { workers: this.#name, task: job.task, error: privateRead ? "unavailable" : error instanceof Error ? error.message : String(error) });
     job.reject(error);
   }
 }

@@ -13,6 +13,7 @@ import type { JobView } from "rp-harness/contract";
 import { route, RouteError, shape } from "../app";
 import { leftLines, playAnswers } from "../play/service";
 import { shownChange } from "../shared/cast-projection";
+import { UNDOES } from "../store/change-units";
 import type { ChangeRow } from "../store";
 import { RPE_GUIDANCE } from "../tree";
 import { toldRows } from "./events";
@@ -64,6 +65,24 @@ export function ownerJobOps(turns: Turns) {
     return job;
   };
 
+  // The single-row seek is repeated under the writer lock for every member.
+  // An owned job's tool links need both its persisted session and their target.
+  const belongs = (user: string, job: JobView, id: number): boolean => {
+    if (job.scope.user !== user) return false;
+    return turns.store.db.query(`SELECT 1 FROM change c
+      LEFT JOIN turn t ON t.user = c.user AND t.id = c.turn
+      JOIN chat h ON h.user = c.user AND h.id = coalesce(c.chat, t.chat) AND h.deleted IS NULL
+      JOIN job j ON j.user = c.user AND j.id = ?3 AND j.chat = ?4 AND j.turn IS ?5 AND j.value IS NOT NULL
+      WHERE c.user = ?1 AND c.id = ?2 AND c.op <> 'cast.observe' AND
+        ((c.job = j.id AND h.id = j.chat AND c.turn = coalesce(j.turn, '')) OR
+          ((c.job IS NULL OR c.job = j.id) AND (j.chat = '' OR j.chat = h.id) AND EXISTS (
+            SELECT 1 FROM talk_change l JOIN own_job o ON o.user = l.user AND o.session = l.talk
+            WHERE l.user = c.user AND l.change = c.id AND l.talk = ?6 AND o.job = j.id
+              AND l.target = h.id AND l.invocation IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM talk WHERE user = l.user AND id = l.talk)
+          )))`).get(user, id, job.id, job.scope.chat ?? "", job.scope.turn ?? null, job.scope.session) !== null;
+  };
+
   /**
    * What the job recorded, in the order recorded: with the turn that started it, or among his own changes of its chat (an engine
    * write's, kept with the job); and, for a job of his own, what the Assistant's tools changed in it (`talk_change`, by its session, as a
@@ -72,10 +91,12 @@ export function ownerJobOps(turns: Turns) {
   const recorded = (user: string, job: JobView): ChangeRow[] => {
     const { scope } = job;
     const s = turns.store.user(user);
-    const engine = scope.chat === undefined ? [] : (scope.turn !== undefined ? s.changes(scope.turn) : s.ownerChanges(scope.chat)).filter((c) => c.job === job.id);
+    const engine = turns.store.db.query<{ id: number }, [string, string]>(
+      "SELECT id FROM change INDEXED BY change_job WHERE user = ? AND job = ?"
+    ).all(user, job.id).flatMap(({ id }) => belongs(user, job, id) ? s.change(id) ?? [] : []);
     const seen = new Set(engine.map((c) => c.id));
     const tools = [...turns.talks.changes(user, scope.session).values()].flat().flatMap((id) => {
-      if (seen.has(id)) return [];
+      if (seen.has(id) || !belongs(user, job, id)) return [];
       seen.add(id);
       const row = s.change(id);
       return row === null ? [] : [row];
@@ -89,7 +110,7 @@ export function ownerJobOps(turns: Turns) {
     if (ids.length === 0) return by;
     const rows = turns.store.db
       .query<{ id: number; undoes: number }, [string, string]>(
-        "SELECT id, json_extract(cite, '$.undoes') AS undoes FROM change WHERE user = ? AND json_extract(cite, '$.undoes') IN (SELECT value FROM json_each(?)) ORDER BY id",
+        `SELECT id, ${UNDOES} AS undoes FROM change INDEXED BY change_undo WHERE user = ? AND ${UNDOES} IN (SELECT value FROM json_each(?)) ORDER BY id`,
       )
       .all(user, JSON.stringify(ids));
     for (const r of rows) by.set(r.undoes, [...(by.get(r.undoes) ?? []), String(r.id)]);
@@ -100,22 +121,28 @@ export function ownerJobOps(turns: Turns) {
     /** What a job recorded, change by change, with what undid each and what an Undo of it would do now, beside the gap checks, consents and rules the job was told. */
     async changes(user: string, id: string) {
       const job = await jobOf(user, id);
+      const limits = await turns.talks.limits(job.scope);
+      const words = await playAnswers(RPE_GUIDANCE);
       const changes = recorded(user, job);
       const ids = changes.map((c) => c.id);
       const undone = undoneBy(user, ids);
-      // Taken back already: by its own Undo, or with the rest of its edit or unit, as a thread's rows say it.
-      const gone = turns.talks.undone(user, ids);
-      const groups = turns.talks.together(user, ids);
+      const available = new Set(ids);
+      const units = turns.talks.unitsFor(user, ids, limits);
       const tools = turns.talks.madeBy(user, job.scope.session);
       const { db } = turns.store;
       const s = turns.store.user(user);
-      const words = await playAnswers(RPE_GUIDANCE);
       const of = { job: job.id };
+      const previews = new Map<number, ReturnType<typeof s.undoPreview>>();
       return {
         job: job.id,
         changes: changes.map((c) => {
           // What an Undo of it would do now, as the undo route would find it: a change whose turn left the chat's story is taken back by nothing.
-          const undo = c.applied && !gone.has(c.id) ? s.undoPreview(c.id) : { ops: [], left: [] };
+          const unit = units.get(c.id);
+          const proven = unit && !unit.issue && unit.members.every((member) => available.has(member));
+          const first = unit?.members[0] ?? c.id;
+          const undo = !proven ? { ops: [], left: [{ code: "not_reversible" }] } :
+            c.applied && !unit.undone ? previews.get(first) ?? s.undoPreview(c.id, limits) : { ops: [], left: [] };
+          if (proven && c.applied) previews.set(first, undo);
           return {
             id: String(c.id),
             lane: c.lane,
@@ -130,8 +157,8 @@ export function ownerJobOps(turns: Turns) {
             reports: c.reports,
             tool: tools.get(c.id) ?? null,
             undoneBy: undone.get(c.id) ?? [],
-            together: (groups.get(c.id) ?? []).filter((other) => other !== c.id).map(String),
-            undone: gone.has(c.id),
+            together: (proven ? unit.members : []).filter((other) => other !== c.id).map(String),
+            undone: proven ? unit.undone : false,
             undo: { ...undo, leftWords: leftLines(words, undo.left) },
           };
         }),
@@ -145,25 +172,18 @@ export function ownerJobOps(turns: Turns) {
       };
     },
     /** Undoes one change a job recorded, as the user's own, by the thread's road: a change made in an edit with the whole edit. */
-    async undoChange(user: string, id: string, change: string) {
+    async undoChange(user: string, id: string, change: string, signal?: AbortSignal) {
       const job = await jobOf(user, id);
       const changeId = Number(change);
-      if (!Number.isInteger(changeId) || !recorded(user, job).some((c) => c.id === changeId)) throw new RouteError(404, `Job ${job.id} recorded no change ${change}.`);
-      return await undoAnswer(await turns.talks.undo(user, changeId));
+      if (!Number.isSafeInteger(changeId) || !belongs(user, job, changeId)) throw new RouteError(404, `Job ${job.id} recorded no change ${change}.`);
+      return await undoAnswer(await turns.talks.undoAll(user, [changeId], (member) => belongs(user, job, member), await turns.talks.limits(job.scope), signal));
     },
     /** Undoes all a job recorded that is not taken back yet, the newest first, as the user's own, by the same road, in one write. */
-    async undoAll(user: string, id: string) {
+    async undoAll(user: string, id: string, signal?: AbortSignal) {
       const job = await jobOf(user, id);
       const changes = recorded(user, job);
-      const gone = turns.talks.undone(
-        user,
-        changes.map((c) => c.id),
-      );
-      const ids = changes
-        .filter((c) => !gone.has(c.id))
-        .map((c) => c.id)
-        .reverse();
-      return await undoAnswer(await turns.talks.undoAll(user, ids));
+      const ids = changes.map((c) => c.id).reverse();
+      return await undoAnswer(await turns.talks.undoAll(user, ids, (member) => belongs(user, job, member), await turns.talks.limits(job.scope), signal));
     },
   };
 }
@@ -187,7 +207,7 @@ export function ownerJobRoutes(turns: Turns) {
       group: "jobs",
       does: "Undoes one change a job recorded, as his own: the changes reversing it are recorded at the chat's head, citing it. Says what was recorded and what is left, as report codes and in the play answers' words.",
       reply: undoReply,
-      handle: ({ user, params }) => ops.undoChange(user, params.job, params.change),
+      handle: ({ user, params, signal }) => ops.undoChange(user, params.job, params.change, signal),
     }),
     route({
       method: "POST",
@@ -196,7 +216,7 @@ export function ownerJobRoutes(turns: Turns) {
       group: "jobs",
       does: "Undoes all a job recorded that no change of his undid yet, the newest first, as his own. Says what was recorded and what is left, as report codes and in the play answers' words.",
       reply: undoReply,
-      handle: ({ user, params }) => ops.undoAll(user, params.job),
+      handle: ({ user, params, signal }) => ops.undoAll(user, params.job, signal),
     }),
   ] as const;
 }

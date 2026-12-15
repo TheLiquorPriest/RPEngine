@@ -5,6 +5,9 @@
 // belongs to. Nothing is copied or written down: each read asks the source as it stands, or holds what
 // it read for a few seconds, and lets it go the moment the rows change (`memo.ts`).
 
+import type { HttpBooks } from "./http-books";
+import type { Workers } from "../../app/workers/pool";
+import type { BookFile, ReadBrief } from "../../app/workers/reads";
 import type { JsonValue } from "../../shared/json";
 import type { LvBook, LvCharacter, LvChat, LvEntry, LvMessage, LvPersona, LvPreset, LvSetting } from "./rows";
 
@@ -18,6 +21,8 @@ export interface Places {
 }
 
 export interface LumiverseReads {
+  httpBooks?(user: string, brief: ReadBrief, workers: Workers, signal: AbortSignal, mounted: () => boolean): HttpBooks | null;
+  bookFile?(user: string): { file: BookFile; current(): boolean } | null;
   /** Which source answers now. */
   readonly kind: "database" | "http";
   chat(chat: string): Promise<LvChat | null>;
@@ -80,6 +85,29 @@ export function preferDatabase(database: LumiverseReads & { state(): { off: stri
   return {
     get kind() {
       return database.state().off === null ? database.kind : http.kind;
+    },
+    bookFile(user) {
+      try {
+        const local = database.bookFile?.(user);
+        if (!local) return null;
+        return {
+          file: local.file,
+          current() {
+            try { return local.current(); }
+            catch (error) {
+              if (error instanceof SourceOff) return false;
+              throw error;
+            }
+          },
+        };
+      } catch (error) {
+        if (error instanceof SourceOff) return null;
+        throw error;
+      }
+    },
+    httpBooks(user, brief, workers, signal, mounted) {
+      if (database.state().off === null) return null;
+      return http.httpBooks?.(user, brief, workers, signal, () => mounted() && database.state().off !== null) ?? null;
     },
     chat: (chat) => ask((s) => s.chat(chat)),
     chats: () => ask((s) => s.chats()),

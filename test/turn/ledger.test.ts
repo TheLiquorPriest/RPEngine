@@ -22,6 +22,10 @@ import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { AgentRef, JsonObject, TraceEvent, TraceRecord, Usage } from "rp-harness/contract";
 import type { Answer } from "rp-harness/testing/rig";
+import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
+import { WORK_STEP } from "../../src/turn/work-tables";
+import { DEPENDENCY_STEP } from "../../src/turn/dependency-tables";
+import { TRACE_STEP } from "../../src/turn/trace-tables";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { landedItem } from "../../src/cast/perceive";
 import { addCharacter } from "../../src/cast/record";
@@ -78,7 +82,7 @@ describe("turn ledger parsers, settings, and migration (4.56 (a), (f))", () => {
     }
   });
 
-  test("HARNESS_MIGRATIONS upgrades from v30 to v31 creating all ledger tables", () => {
+  test("HARNESS_MIGRATIONS creates the v31 ledger and scopes its populated history in v39", () => {
     const db = new Database(":memory:");
     try {
       const m30 = new Migrations();
@@ -87,7 +91,11 @@ describe("turn ledger parsers, settings, and migration (4.56 (a), (f))", () => {
       migrate(db, m30, { user: USER, version: "test", backups: null, now: () => 1000 });
       const m31 = new Migrations();
       m31.add("store", STORE_MIGRATIONS);
-      m31.add("harness", HARNESS_MIGRATIONS);
+      const historySteps = HARNESS_MIGRATIONS.filter(m => m.version < TRACE_STEP.version);
+      for (const step of [EVIDENCE_STEP, WORK_STEP, DEPENDENCY_STEP]) {
+        if (!historySteps.some(m => m.version === step.version)) historySteps.push(step);
+      }
+      m31.add("harness", historySteps);
       migrate(db, m31, { user: USER, version: "test", backups: null, now: () => 2000 });
       const tables = db
         .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'turn_ledger%' ORDER BY name")
@@ -103,6 +111,31 @@ describe("turn ledger parsers, settings, and migration (4.56 (a), (f))", () => {
         "turn_ledger_piece",
         "turn_ledger_speech",
       ]);
+      db.exec(`
+        INSERT INTO call (rowid,user,run,agent,n,started,ended,definition,model,connection,input,cache_read,cache_write,output,stop,is_save,cost_known)
+          VALUES (42,'u','r','a',1,2,3,'d','m','c',7,0,0,4,'end',1,1);
+        INSERT INTO agent_sent (user,run,agent,started,ord,definition,name,tokens,chosen)
+          VALUES ('u','r','a',1,0,'d','notes',8,'pin');
+        INSERT INTO turn_ledger_piece (user,turn,id,run,agent,definition,state,started,ended)
+          VALUES ('u','t','r::a','r','a','d','done',1,3);
+        INSERT INTO turn_ledger_call (user,turn,run,agent,call,input,at)
+          VALUES ('u','t','r','a',1,7,3);
+        INSERT INTO turn_ledger_speech (seq,user,turn,run,"from","to",text,at)
+          VALUES (13,'u','t','r','a','b','wave',3);
+      `);
+      const history = ["call", "agent_sent", "turn_ledger_piece", "turn_ledger_call", "turn_ledger_speech"];
+      const before = history.map(table => db.query<Record<string, unknown>, []>(`SELECT rowid AS original, * FROM ${table}`).get());
+      const m39 = new Migrations();
+      m39.add("store", STORE_MIGRATIONS);
+      m39.add("harness", [...historySteps, TRACE_STEP]);
+      migrate(db, m39, { user: USER, version: "test", backups: null, now: () => 3000 });
+      for (const [index, table] of history.entries()) {
+        expect(db.query(`SELECT rowid AS original, * FROM ${table}`).all()).toEqual([
+          { ...before[index], trace_scope: "", ...(table === "turn_ledger_speech" && { source_seq: null }) },
+        ]);
+      }
+      expect(db.query("SELECT * FROM trace_projection").all()).toEqual([]);
+      expect(db.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
     } finally {
       db.close();
     }
@@ -175,6 +208,11 @@ describe("turn ledger end-to-end rig turn (4.56 (a), (b), (e))", () => {
     b.host.send(CHAT, "I step into the lantern room and ask who holds the key.");
     const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     const turn = await settledTurn(b, gen.generationId!);
+
+    // The turn settles on release. The standing lead's final scripted call
+    // belongs to its own stretch and can still be in flight at that point.
+    await b.until("the standing lead to finish", () => !b.turns.harness.live.running(USER).some(run =>
+      run.what === "stretch" && run.scope.turn === turn.id && run.agents.some(agent => agent.definition === "author")));
 
     // Record beat and table spots through 4.65 / 4.68 seams, plus understudy user-character play seam (4.73).
     await b.turns.ledger.setSpot(USER, turn.id, "beat", "b01", "quay");
@@ -509,6 +547,10 @@ describe("kill make-up deduplication and cut-short estimate handling (4.87)", ()
     b.turns.ledger.record({ seq: 2, at: 1420, run: "run-survive", scope: { user: USER, chat: CHAT, session: "s", turn: turn.id }, agent: keeperRef, event: dupEvent });
     b.turns.ledger.record({ seq: 3, at: 1421, run: "run-survive", scope: { user: USER, chat: CHAT, session: "s", turn: turn.id }, agent: keeperRef, event: dupEvent });
 
+    // A different producer can reuse the run id on a Talk with no turn.
+    b.turns.ledger.record({ seq: 4, at: 1422, run: "run-survive", scope: { user: USER, chat: CHAT, session: "other" },
+      agent: keeperRef, event: { kind: "run_ended", outcome: { status: "released", released: true, usage: pricedUsage } } }, "separate");
+
     // Record a run ended by a kill arriving as a finished (`stopped`) run under its own id, with a cut-short call whose spend is unknown.
     const cutShortUsage: Usage = {
       calls: 1,
@@ -541,6 +583,8 @@ describe("kill make-up deduplication and cut-short estimate handling (4.87)", ()
 
     const ledger = await b.turns.ledger.read(USER, CHAT, turn.id);
     const survivePiece = ledger.pieces.find((p) => p.run === "run-survive" && p.agent === "agent-k")!;
+    expect(survivePiece.state).toBe("working");
+    expect(survivePiece.ended).toBeNull();
     expect(survivePiece.usage.calls).toBe(1);
     expect(survivePiece.usage.input).toBe(1000);
     expect(survivePiece.usage.output).toBe(250);

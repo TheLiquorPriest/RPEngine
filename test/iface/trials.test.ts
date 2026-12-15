@@ -203,6 +203,7 @@ function callTool(
     signal: new AbortController().signal,
     ...(opts.wakingWindow !== undefined ? { wakingWindow: opts.wakingWindow } : {}),
     ...(opts.permissions !== undefined ? { permissions: opts.permissions } : {}),
+    right: "yes",
     onUpdate: () => undefined,
   };
   return tool.run(args, ctx);
@@ -216,7 +217,7 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     const applyTool = r.tools.get("world_apply")!;
     const dryLanes = await applyTool.lanes!(
       { operations: [{ op: "set", at: "bram", key: "mood", value: "furious", source: SRC }], trial: true },
-      { scope: { user: USER, chat: CHAT, session: "s-1", turn: r.turn.id }, agent: { id: "gm-1", definition: "gm", key: "gm" }, run: "run-1", callId: "c-lanes", signal: new AbortController().signal, onUpdate: () => undefined },
+      { scope: { user: USER, chat: CHAT, session: "s-1", turn: r.turn.id }, agent: { id: "gm-1", definition: "gm", key: "gm" }, run: "run-1", callId: "c-lanes", signal: new AbortController().signal, right: "yes", onUpdate: () => undefined },
     );
     expect(dryLanes).toEqual([]);
 
@@ -695,6 +696,7 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
         run: "run-bed-1",
         callId: `c-${Math.random()}`,
         signal: new AbortController().signal,
+        right: "yes",
         onUpdate: () => undefined,
       });
 

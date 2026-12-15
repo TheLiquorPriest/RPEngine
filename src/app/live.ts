@@ -2,9 +2,8 @@
 // `/api/v1/live`. Whatever runs a chat publishes to it by chat; a chat's events are numbered from 1,
 // and every reader gets them in that order. Publishing never waits. A reader that keeps up gets each
 // event as it is published; one that falls behind gets what it missed in one batch when it is ready
-// again, with state pushes coalesced (a push with a key replaces an older one with the same key that
-// the reader has not taken yet), and, past a limit, the oldest of the other events dropped and named,
-// so the page can read again what it needs. A slow reader never holds up a turn.
+// again. Keyed pushes replace older ones. Adjacent compatible slices join. Each stream has a limit,
+// and all the streams on one connection share a byte budget. A loss names what needs a fresh read.
 //
 // Each kind the socket carries is declared once, with what its data is and the key it is coalesced by: the
 // app's below (`LIVE_KINDS`), and an area's own in its area file (`liveKind`, `Area.liveKinds`); a kind
@@ -27,8 +26,9 @@
 // `liveSocket.maxChatIdChars` is refused.
 
 import type { ServerWebSocket, WebSocketHandler } from "bun";
-import type { JobRefusal, RunView, RunWait, SessionAtWork, TraceDelta, TraceRecord, WaitOn, WaitView } from "rp-harness/contract";
-import type { JsonValue } from "../shared/json";
+import type { JobRefusal, RunView, RunWait, SessionAtWork, StockTraceRecord, StreamPiece, TraceDelta, TracePort, TraceRecord, WaitOn, WaitView } from "rp-harness/contract";
+import { CONFIG_DEFAULTS } from "./config";
+import { isRecord, type JsonObject, type JsonValue } from "../shared/json";
 import { type AnyShape, type CallAuth, type Exactly, type Holds, type Infer, type Mutually, problemsOf, rawRoute, shape } from "./routes";
 
 export const LIVE_PATH = "/api/v1/live";
@@ -222,22 +222,6 @@ export const sessionAtWorkShape = shape.named(
 );
 type SessionAtWorkMirrored = Holds<Exactly<Infer<typeof sessionAtWorkShape>, SessionAtWork>>;
 
-export const runViewShape = shape.named(
-  "RunView",
-  "A run currently live in RPH: its scope, kind, agents, start time, hold state, working standing sessions, and what it waits on while carry or database access settles.",
-  shape.object({
-    run: T,
-    scope: runScope,
-    what: shape.oneOf("turn", "job", "talk", "stretch"),
-    agents: shape.list(agentRef),
-    started: N,
-    held: shape.yesNo(),
-    sessions: shape.list(sessionAtWorkShape),
-    waiting: opt(runWaitShape),
-  }),
-);
-type RunViewMirrored = Holds<Mutually<Infer<typeof runViewShape>, RunView>>;
-
 export const waitOnShape = shape.named(
   "WaitOn",
   "What a run or call waits on before its next step: restart recovery (`taken-up`), pause/job hold (`hold`), chat concurrency slot (`place`), tool or helper answer (`answer`), or user approval (`approval`).",
@@ -250,6 +234,42 @@ export const waitOnShape = shape.named(
   ),
 );
 type WaitOnMirrored = Holds<Exactly<Infer<typeof waitOnShape>, WaitOn>>;
+
+export const scopeRef = shape.named("ScopeRef", "The path and epoch of one execution.",
+  shape.object({ space: T, branch: T, epoch: T, reality: opt(T), scene: opt(T), input: opt(T), turn: opt(T), attempt: opt(T), take: opt(T) }));
+export const workRef = shape.named("WorkRef", "The assignment and attempt that produced this work.",
+  shape.object({ assignment: T, attempt: T, piece: opt(T), parentPiece: opt(T), run: opt(T), conversation: opt(T), job: opt(T), session: opt(T), talk: opt(T) }));
+export const ref = shape.named("Ref", "An immutable reference to authorized detail.",
+  shape.object({ space: T, kind: T, id: T, rev: T, part: opt(T), digest: T }));
+const playerAsk = shape.named("PlayerAsk", "An open question for the player.",
+  shape.object({ agent: agentRef, call: T, text: T, attach: opt(shape.list(T)), at: N, id: T, run: T, work: opt(workRef), rev: T, state: shape.literal("open") }));
+const holdReason = shape.named("HoldReason", "One reason work is on hold.", shape.oneOf("run", "turn", "session", "lane", "user", "job", "settlement"));
+const waitFields = { id: T, scope: runScope, run: T, what: shape.oneOf("turn", "job", "talk", "stretch"), work: opt(workRef), parent: opt(T), since: N, ended: opt(N), rev: T };
+const waitRecord = shape.named("WaitRecord", "A wait and its revision. Database waits have no agent.", shape.union(
+  shape.object({ ...waitFields, reason: shape.union(shape.object({ on: shape.literal("carry"), ...carryProgressFields }), shape.object({ on: shape.literal("held") })) }),
+  shape.object({ ...waitFields, agent: agentRef, reason: shape.union(waitOnShape, shape.object({ on: shape.literal("player"), call: T, question: T }), shape.object({ on: shape.literal("join"), join: T, pieces: shape.list(T) })) }),
+));
+
+export const runViewShape = shape.named(
+  "RunView",
+  "A run currently live in RPH: its scope, kind, agents, start time, hold state, working standing sessions, and what it waits on while carry or database access settles.",
+  shape.object({
+    run: T,
+    scope: runScope,
+    what: shape.oneOf("turn", "job", "talk", "stretch"),
+    agents: shape.list(agentRef),
+    started: N,
+    held: shape.yesNo(),
+    sessions: shape.list(sessionAtWorkShape),
+    waiting: opt(runWaitShape),
+    generation: opt(T),
+    rev: opt(T),
+    asking: opt(shape.list(playerAsk)),
+    holds: opt(shape.list(holdReason)),
+    waits: opt(shape.list(waitRecord)),
+  }),
+);
+type RunViewMirrored = Holds<Mutually<Infer<typeof runViewShape>, RunView>>;
 
 export const waitViewShape = shape.named(
   "WaitView",
@@ -649,9 +669,9 @@ const traceEvent = shape.named(
     shape.object({ kind: shape.literal("warm_unmade"), why: shape.oneOf("unreplayable") }),
     shape.object({ kind: shape.literal("warm_judged"), made: shape.yesNo(), tokens: N, counted: shape.oneOf("reported", "estimated"), warmCost: N, missCost: N, savings: N, least: N }),
     shape.object({ kind: shape.literal("warm_unjudged"), why: shape.literal("unpriced") }),
-    shape.object({ kind: shape.literal("tool_started"), callId: T, tool: T, args: shape.json(), via: opt(shape.oneOf("tool_use", "codemode")) }),
-    shape.object({ kind: shape.literal("tool_update"), callId: T, tool: T, partial: toolResult }),
-    shape.object({ kind: shape.literal("tool_ended"), callId: T, tool: T, result: toolResult, clean: shape.yesNo(), endedRun: shape.yesNo(), ms: N, permission: opt(callPermission), permissions: opt(shape.list(callPermission)), refused: opt(callRefusal) }),
+    shape.object({ kind: shape.literal("tool_started"), invocation: opt(shape.nullable(T)), callId: T, tool: T, args: shape.json(), via: opt(shape.oneOf("tool_use", "codemode")) }),
+    shape.object({ kind: shape.literal("tool_update"), invocation: opt(shape.nullable(T)), callId: T, tool: T, partial: toolResult }),
+    shape.object({ kind: shape.literal("tool_ended"), invocation: opt(shape.nullable(T)), resultRef: opt(shape.nullable(ref)), callId: T, tool: T, result: toolResult, clean: shape.yesNo(), endedRun: shape.yesNo(), ms: N, permission: opt(callPermission), permissions: opt(shape.list(callPermission)), refused: opt(callRefusal) }),
     shape.object({ kind: shape.literal("rule_fired"), firing: ruleFiring }),
     shape.object({ kind: shape.literal("rule_failed"), rule: T, path: T, why: shape.literal("time"), length: N }),
     shape.object({ kind: shape.literal("rule_failed"), rule: T, path: T, why: shape.literal("command"), detail: T }),
@@ -674,6 +694,9 @@ const traceEvent = shape.named(
     shape.object({ kind: shape.literal("todo"), items: shape.list(shape.object({ text: T, done: shape.yesNo() })) }),
     shape.object({ kind: shape.literal("workflow"), workflow: T, by: shape.oneOf("chosen", "situation"), phase: opt(T), situations: opt(shape.list(T)), skills: opt(shape.list(T)) }),
     shape.object({ kind: shape.literal("limit"), hit: limitHit }),
+    shape.object({ kind: shape.literal("player_answered"), call: T, text: T }),
+    shape.object({ kind: shape.literal("tried_again"), call: N, how: shape.oneOf("now", "again") }),
+    shape.object({ kind: shape.literal("runs_on"), call: N, connection: opt(T), model: opt(T), effort: opt(effort) }),
     shape.object({ kind: shape.literal("paused"), call: N }),
     shape.object({ kind: shape.literal("resumed"), call: N, ms: N }),
     shape.object({ kind: shape.literal("said"), call: N, text: T }),
@@ -781,18 +804,23 @@ const traceEvent = shape.named(
     shape.object({ kind: shape.literal("run_ended"), outcome: runOutcome }),
   ),
 );
+const traceFields = { seq: N, run: T, scope: runScope, at: N, agent: opt(agentRef), parent: opt(shape.object({ agent: T, run: T, call: T })) };
 export const traceRecord = shape.named(
   "TraceRecord",
   "An event of RPH's, numbered within its run, with who did it and where; for a sub-agent or a job, the agent, run and tool call that started it. No agent for a record of the host's word outside any agent's work (a session opened, closed, forked or opened again by a call of the sessions API).",
-  shape.object({ seq: N, run: T, scope: runScope, at: N, agent: opt(agentRef), parent: opt(shape.object({ agent: T, run: T, call: T })), event: traceEvent }),
+  shape.object({ ...traceFields, event: traceEvent,
+    path: opt(scopeRef), generation: opt(T), attempt: opt(N), work: opt(workRef), revision: opt(T) }),
 );
 const traceDelta = shape.named(
   "TraceDelta",
-  "Text of a model call as it streams: what arrived since the last piece, never numbered; the key of the agent whose piece it is, where it has one.",
-  shape.object({ run: T, agent: T, call: N, text: opt(T), thinking: opt(T), at: N, key: opt(T) }),
+  "A call's streaming text or thinking. Positioned pieces carry inclusive sequence bounds and independent UTF-16 start offsets.",
+  shape.object({ run: T, agent: T, call: N, text: opt(T), thinking: opt(T), at: N, key: opt(T),
+    scope: opt(runScope), path: opt(scopeRef), generation: opt(T), attempt: opt(N), fromSeq: opt(N), toSeq: opt(N), textAt: opt(N), thinkingAt: opt(N) }),
 );
-type TraceMirrored = Holds<Mutually<Infer<typeof traceRecord>, TraceRecord>>;
-type DeltaMirrored = Holds<Exactly<Infer<typeof traceDelta>, TraceDelta>>;
+type WireTrace = Omit<TraceRecord, "event"> & { event: StockTraceRecord["event"] | TraceRecord["event"] }
+  & Partial<Omit<StockTraceRecord, keyof TraceRecord | "sources">>;
+type TraceMirrored = Holds<Mutually<Infer<typeof traceRecord>, WireTrace>>;
+type DeltaMirrored = Holds<Mutually<Infer<typeof traceDelta>, TraceDelta & Partial<Omit<StreamPiece, keyof TraceDelta>>>>;
 
 /** A kind the live socket carries: what its data is, what it says, and the key a newer event of it replaces an older one by, for a reader that fell behind. */
 export interface LiveKindDeclaration {
@@ -872,8 +900,8 @@ export function gatherLiveKinds(areas: readonly { readonly name: string; readonl
 
 const missedRange = shape.named(
   "LiveMissed",
-  "The first and the last number of the events the hub dropped before a batch, for a page that fell behind further than liveSocket.queueEvents holds for it.",
-  shape.object({ from: N, to: N }),
+  "Inclusive bounds of possible loss. Refresh the named stream or the whole follow when no stream is named.",
+  shape.object({ from: N, to: N, run: opt(T), agent: opt(T), talk: opt(T), generation: opt(T) }),
 );
 
 /** The live socket as a page meets it. */
@@ -955,7 +983,7 @@ export interface LivePublish<K extends LiveKind = LiveKind> {
 export interface LiveBatch {
   chat: string;
   events: LiveEvent[];
-  missed?: { from: number; to: number };
+  missed?: Infer<typeof missedRange>;
 }
 
 export interface LiveReader {
@@ -966,100 +994,447 @@ export interface LiveReader {
   take(batch: LiveBatch, message: string): boolean;
   /** A reader of RPE's own, no page: it is not counted among the pages that follow a chat (`LiveHub.presence`). */
   readonly own?: true;
+  readonly budget?: LiveBudget;
+  writable?(): boolean;
+  /** Recheck authority while blocked too, before retaining an event. */
+  active?(): boolean;
+}
+
+/** §5.3. Walk only the public declaration, including nested tool results,
+ * release records and agent references. Stock traffic details are separate
+ * authorized reads. Never forward opaque tool arguments or result objects. */
+function project(s: AnyShape, value: unknown, stock: boolean): JsonValue | undefined {
+  if (value === undefined) return;
+  switch (s.kind) {
+    case "object": {
+      if (!isRecord(value)) return;
+      const out: JsonObject = {};
+      for (const [key, field] of Object.entries(s.fields)) {
+        if (key === "members" || (stock && s === toolResult && (key === "details" || key === "data"))) continue;
+        if (!Object.hasOwn(value, key)) {
+          if (field.kind === "field" && field.optional) continue;
+          return;
+        }
+        const v = project(field.kind === "field" ? field.of : field, value[key], stock);
+        if (v !== undefined) out[key] = v;
+        else if (field.kind !== "field" || !field.optional) return;
+      }
+      return out;
+    }
+    case "union":
+      for (const option of s.of) {
+        const v = project(option, value, stock);
+        if (v !== undefined) return v;
+      }
+      return;
+    case "list":
+      if (Array.isArray(value)) {
+        const out: JsonValue[] = [];
+        for (const item of value) {
+          const v = project(s.of, item, stock);
+          if (v === undefined) return;
+          out.push(v);
+        }
+        return out;
+      }
+      return;
+    case "record":
+      if (isRecord(value)) {
+        const out: JsonObject = {};
+        for (const [key, item] of Object.entries(value)) {
+          const v = project(s.of, item, stock);
+          if (v === undefined) return;
+          Object.defineProperty(out, key, { value: v, enumerable: true });
+        }
+        return out;
+      }
+      return;
+    case "json":
+      if (stock) return null;
+      return JSON.parse(JSON.stringify(value, (key, v) =>
+        ["sources", "receipts", "admission", "boundary", "membershipRev", "members"].includes(key) ? undefined : v));
+    case "text": return typeof value === "string" ? value : undefined;
+    case "literal": return s.value === value ? s.value : undefined;
+    case "oneOf": return typeof value === "string" && s.values.includes(value) ? value : undefined;
+    case "yesNo": return typeof value === "boolean" ? value : undefined;
+    case "number": return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+    default: return;
+  }
+}
+
+type TraceTarget = Pick<StockTraceRecord, "scope" | "path" | "generation" | "run" | "attempt"> & { agent?: string; kind?: StockTraceRecord["event"]["kind"] };
+type Authorize = (target: TraceTarget) => boolean;
+
+function positioned(piece: StreamPiece): boolean {
+  const index = (n: number | undefined) => n !== undefined && Number.isSafeInteger(n) && n >= 0;
+  const field = (s?: string, at?: number) => s === undefined ? at === undefined : index(at) && Number.isSafeInteger(at! + s.length);
+  return index(piece.attempt) && index(piece.fromSeq) && index(piece.toSeq) && piece.fromSeq <= piece.toSeq &&
+    (piece.text !== undefined || piece.thinking !== undefined) && field(piece.text, piece.textAt) && field(piece.thinking, piece.thinkingAt);
+}
+
+export type TraceIntake = (item: StockTraceRecord | StreamPiece) => "accept" | "duplicate" | "gap" | "reset";
+
+/** Capture the publisher once. A completed producer may still authorize
+ * delivery of prior events, never publication of new ones. Historic callers
+ * with a single predicate must still pass it at every delivery. */
+export function liveTrace(hub: LiveHub, legacy: TracePort, publisher: Authorize | { trace: Authorize; delivery?: Authorize }, ingest?: TraceIntake): Required<TracePort> {
+  const authorize = typeof publisher === "function" ? publisher : publisher.trace.bind(publisher);
+  const deliver = typeof publisher === "function" ? publisher : publisher.delivery?.bind(publisher) ?? authorize;
+  function send(item: StockTraceRecord | StreamPiece): void {
+    const { run, generation, attempt, agent, scope, path } = item;
+    const target: TraceTarget = {
+      ...("event" in item && { kind: item.event.kind }),
+      run, generation, attempt, agent: typeof agent === "string" ? agent : agent?.id,
+      scope: scope.chat === undefined ? { user: scope.user, session: scope.session } :
+        { user: scope.user, session: scope.session, chat: scope.chat, turn: scope.turn },
+      path: { space: path.space, branch: path.branch, epoch: path.epoch, reality: path.reality, scene: path.scene,
+        input: path.input, turn: path.turn, attempt: path.attempt, take: path.take },
+    };
+    if (!authorize(target)) return;
+    const chat = scope.chat ?? LIVE_JOBS;
+    const kind = "event" in item ? "trace" : "delta";
+    const data = project(LIVE_KINDS[kind].data, item, true);
+    if (!isRecord(data) || !data.path || !data.scope || !data.generation ||
+        ("event" in item ? !Number.isSafeInteger(item.seq) || item.seq < 1 : !positioned(item))) {
+      throw new Error("live.trace");
+    }
+    const result = ingest?.(item);
+    if (result === "duplicate") return;
+    const fence = { authorize: deliver, target };
+    if (result === "gap" || result === "reset") hub.publishKind(chat, kind, data, fence, true);
+    if (result !== "reset") hub.publishKind(chat, kind, data, fence);
+  }
+  return {
+    event: (record) => legacy.event(record),
+    delta: (delta) => legacy.delta(delta),
+    flush: () => legacy.flush(),
+    record: send,
+    stream: send,
+  };
+}
+
+type Missed = Infer<typeof missedRange>;
+type Check = () => boolean;
+interface Fence { authorize: Authorize; target: TraceTarget }
+function current(fence: Fence): boolean {
+  return fence.authorize(fence.target);
 }
 
 interface Held {
   event: LiveEvent;
-  json: string;
+  first: number;
+  bytes: number;
+  check?: Fence;
+  lane: Lane;
 }
 
-function messageOf(chat: string, held: readonly Held[], missed: { from: number; to: number } | null): string {
-  return `{"type":"events","chat":${JSON.stringify(chat)},"events":[${held.map((h) => h.json).join(",")}]${missed === null ? "" : `,"missed":${JSON.stringify(missed)}`}}`;
+interface Lane {
+  items: Set<Held>;
+  bytes: number;
+  evict(): void;
 }
 
-/** One reader following one chat. */
+/** Shared across a socket or relay page. Charge actual serialized bytes and
+ * evict from the largest backlog first. Ties go to the oldest lane. */
+export class LiveBudget {
+  private lanes = new Set<Lane>();
+  private used = 0;
+  constructor(private readonly limit: () => number) {}
+
+  fits(bytes: number): boolean {
+    return bytes <= this.limit();
+  }
+
+  move(lane: Lane, budget: LiveBudget): void {
+    if (!this.lanes.delete(lane)) return;
+    this.used -= lane.bytes;
+    budget.lanes.add(lane);
+    budget.used += lane.bytes;
+  }
+
+  charge(lane: Lane, change: number): void {
+    this.used += change;
+    lane.bytes += change;
+    if (lane.items.size === 0) this.lanes.delete(lane);
+    else this.lanes.add(lane);
+  }
+
+  trim(reserve?: () => number): void {
+    const max = this.limit();
+    while (this.used + (reserve?.() ?? 0) > max) {
+      let largest: Lane | undefined;
+      for (const lane of this.lanes) if (!largest || lane.bytes > largest.bytes) largest = lane;
+      if (!largest) break;
+      largest.evict();
+    }
+  }
+}
+
+function streamOf({ kind, data }: LiveEvent): Omit<Missed, "from" | "to"> {
+  if (!isRecord(data)) return {};
+  const agent = typeof data.agent === "string" ? data.agent : isRecord(data.agent) ? data.agent.id : undefined;
+  const who = typeof agent === "string" ? { agent } : {};
+  if (kind === "talk" && typeof data.talk === "string") return { talk: data.talk, ...who };
+  if (typeof data.run !== "string") return {};
+  const lifecycle = isRecord(data.event) && (data.event.kind === "run_started" || data.event.kind === "run_ended" ||
+    (data.event.kind === "resumed" && "run" in data.event));
+  return { run: data.run, ...(!lifecycle && who), ...(typeof data.generation === "string" && { generation: data.generation }) };
+}
+
+/** Return the new suffix only if every shared code unit agrees.
+ * An overlap must not put the join inside a surrogate pair. */
+function suffix(a: JsonValue | undefined, start: JsonValue | undefined, b: JsonValue | undefined, next: JsonValue | undefined): string | undefined {
+  if (b === undefined) return "";
+  if (typeof b !== "string") return;
+  if (a === undefined) return b;
+  if (typeof a !== "string" || typeof start !== "number" || typeof next !== "number") return;
+  const overlap = start + a.length - next;
+  if (overlap === 0) return b;
+  if (overlap < 0 || next < start || overlap > b.length || !a.endsWith(b.slice(0, overlap))) return;
+  if (overlap < b.length && b.charCodeAt(overlap) >= 0xdc00 && b.charCodeAt(overlap) <= 0xdfff) return;
+  return b.slice(overlap);
+}
+
+/** Measure only new text and changed header bytes. Re-encoding the entire
+ * accumulated call at every append would make long generations quadratic. */
+function header(event: LiveEvent): number {
+  if (!isRecord(event.data)) return 0;
+  const data = { ...event.data };
+  if (typeof data.text === "string") data.text = "";
+  if (typeof data.thinking === "string") data.thinking = "";
+  return Buffer.byteLength(JSON.stringify({ ...event, data }));
+}
+
+function appended(tail: Held, event: LiveEvent, text: string, thinking = "") {
+  const added = Buffer.byteLength(JSON.stringify(text)) + Buffer.byteLength(JSON.stringify(thinking)) - 4;
+  return { event, bytes: tail.bytes + header(event) - header(tail.event) + added };
+}
+
+/** Only adjacent transport events can join. The paired sequence is
+ * inclusive. Offsets, unlike sequences, are independent for the two fields. */
+function joined(tail: Held, next: LiveEvent) {
+  const previous = tail.event;
+  const a = previous.data;
+  const b = next.data;
+  if (previous.seq + 1 !== next.seq || previous.kind !== next.kind || !isRecord(a) || !isRecord(b)) return;
+  if (a.run !== b.run || a.generation !== b.generation || a.attempt !== b.attempt || a.agent !== b.agent || a.call !== b.call) return;
+  if (next.kind === "delta") {
+    if (typeof a.toSeq !== "number" || a.key !== b.key || JSON.stringify(a.path) !== JSON.stringify(b.path) ||
+        JSON.stringify(a.scope) !== JSON.stringify(b.scope)) return;
+    const text = suffix(a.text, a.textAt, b.text, b.textAt);
+    const thinking = suffix(a.thinking, a.thinkingAt, b.thinking, b.thinkingAt);
+    if (typeof b.fromSeq === "number" && typeof a.fromSeq === "number" && b.fromSeq >= a.fromSeq &&
+        b.toSeq === a.toSeq && text === "" && thinking === "") {
+      return appended(tail, { ...next, data: { ...a, at: b.at } }, "");
+    }
+    // The durable Talk producer stamps every piece with call_started.seq.
+    // Accept progress within that sequence when both offsets still agree.
+    const sameCall = a.toSeq === b.fromSeq && b.fromSeq === b.toSeq;
+    if ((!sameCall && a.toSeq + 1 !== b.fromSeq) || text === undefined || thinking === undefined) return "gap";
+    const data = {
+      ...a, ...b, fromSeq: a.fromSeq,
+      ...(typeof a.text === "string" && { text: a.text + text, textAt: a.textAt }),
+      ...(typeof a.thinking === "string" && { thinking: a.thinking + thinking, thinkingAt: a.thinkingAt }),
+    };
+    return appended(tail, { ...next, data }, text, thinking);
+  }
+  if (typeof a.text !== "string" || typeof b.text !== "string") return;
+  const reply = next.kind === "reply" && typeof a.from === "number" && a.from + a.text.length === b.from;
+  const talk = next.kind === "talk" && a.talk === b.talk && a.say === b.say && (a.say === "thinking" || a.say === "content");
+  if (reply || talk) return appended(tail, { ...next, data: { ...a, text: a.text + b.text } }, b.text);
+}
+
+/** One reader following one chat. Both sets are insertion ordered and
+ * delete in place, even during a long stall with millions of replacements. */
 export class Following {
-  /** In number order; a hole where a newer push with the same key replaced the one held there. */
-  private held: (Held | undefined)[] = [];
-  private readonly heldByKey = new Map<string, number>();
-  private plain = 0;
-  private firstPlain = 0;
-  private missed: { from: number; to: number } | null = null;
+  private readonly held = new Set<Held>();
+  private readonly keyed = new Map<string, Held>();
+  private readonly lanes = new Map<string, Lane>();
+  private tail?: Held;
+  private missed?: Missed;
+  private missedFence?: Fence;
   private full = false;
   private stopped = false;
+  private notify?: () => void;
+  private budget: LiveBudget;
 
   constructor(
     readonly chat: string,
     private readonly reader: LiveReader,
     private readonly limit: number,
     private readonly onStop: (following: Following) => void,
-  ) {}
+    private readonly initial: number,
+  ) {
+    this.budget = reader.budget ?? new LiveBudget(() => limit * CONFIG_DEFAULTS.live.messageBytes);
+  }
+
+  /** The relay pulls once per flush. Share its page budget from subscription. */
+  buffer(budget: LiveBudget, notify: () => void): void {
+    // Gaining presence can itself publish during follow(), just before
+    // this relay attaches. Move those charges with the subscription.
+    for (const lane of this.lanes.values()) this.budget.move(lane, budget);
+    this.budget = budget;
+    this.notify = notify;
+    // A new relay subscription has no socket "following" watermark. After
+    // expiry or reconnect the page must recover everything before it.
+    const through = Math.max(this.initial + Number(this.full), this.missed?.to ?? 0);
+    if (through) this.missed = { from: 1, to: through };
+    budget.trim();
+    if (this.missed || this.held.size) notify();
+  }
 
   /** @internal The hub's: one event of the chat. */
-  give(event: LiveEvent, json: string): void {
-    if (this.stopped) return;
-    if (!this.full && this.held.length === 0 && this.missed === null) {
-      if (!this.reader.take({ chat: this.chat, events: [event] }, messageOf(this.chat, [{ event, json }], null))) this.full = true;
+  give(event: LiveEvent, json: string, check?: Fence, lost = false): void {
+    if (this.stopped || this.reader.active?.() === false) return;
+    if (lost) {
+      this.tail = undefined;
+      this.loss(event.seq, event, check);
+      if (this.notify) this.notify();
+      else if (!this.full) this.ready();
       return;
     }
-    if (event.key !== undefined) {
-      const older = this.heldByKey.get(event.key);
-      if (older !== undefined) this.held[older] = undefined;
-      this.heldByKey.set(event.key, this.held.length);
-    } else this.plain++;
-    this.held.push({ event, json });
-    while (this.plain > this.limit) this.dropOldestPlain();
-  }
-
-  private dropOldestPlain(): void {
-    for (; this.firstPlain < this.held.length; this.firstPlain++) {
-      const held = this.held[this.firstPlain];
-      if (held === undefined || held.event.key !== undefined) continue;
-      this.held[this.firstPlain] = undefined;
-      this.plain--;
-      const seq = held.event.seq;
-      this.missed = this.missed === null ? { from: seq, to: seq } : { from: Math.min(this.missed.from, seq), to: Math.max(this.missed.to, seq) };
+    if (!this.full && !this.notify && !this.held.size && !this.missed && this.reader.writable?.() !== false) {
+      if ((check && !current(check)) || !this.budget.fits(Buffer.byteLength(json))) {
+        this.loss(event.seq, event, check);
+        this.ready();
+        return;
+      }
+      this.full = !this.reader.take({ chat: this.chat, events: [event] },
+        `{"type":"events","chat":${JSON.stringify(this.chat)},"events":[${json}]}`);
       return;
     }
+    if (!this.notify) this.full = true;
+    const key = event.key;
+    if (key !== undefined) {
+      const older = this.keyed.get(key);
+      if (older) this.remove(older);
+    }
+    const name = key === undefined ? JSON.stringify(streamOf(event)) : JSON.stringify(["key", key]);
+    const lane = this.lanes.get(name) ?? this.newLane();
+    let bytes = Buffer.byteLength(json);
+    let first = event.seq;
+    const tail = this.tail;
+    if (tail && tail.lane === lane && tail.check?.authorize === check?.authorize && (!tail.check || current(tail.check))) {
+      const merged = joined(tail, event);
+      if (merged === "gap") this.loss(tail.first, event, check);
+      else if (merged) {
+        first = tail.first;
+        event = merged.event;
+        bytes = merged.bytes;
+        this.remove(tail);
+      }
+    }
+    const item = { event, first, bytes, check, lane };
+    this.lanes.set(name, lane);
+    lane.items.add(item);
+    this.held.add(item);
+    this.tail = item;
+    if (key !== undefined) this.keyed.set(key, item);
+    this.budget.charge(lane, bytes);
+    if (lane.items.size > this.limit) lane.evict();
+    this.budget.trim();
+    this.notify?.();
   }
 
-  /** The reader has room again: it is given everything held, in one batch. */
+  private newLane(): Lane {
+    const lane: Lane = {
+      items: new Set(), bytes: 0,
+      evict: () => {
+        const oldest = lane.items.values().next().value;
+        if (oldest) this.remove(oldest, true);
+      },
+    };
+    return lane;
+  }
+
+  private remove(item: Held, lost = false): void {
+    const { lane, event, first, bytes } = item;
+    const stream = streamOf(event);
+    this.held.delete(item);
+    if (item === this.tail) this.tail = undefined;
+    if (event.key !== undefined) this.keyed.delete(event.key);
+    lane.items.delete(item);
+    if (!lane.items.size) this.lanes.delete(event.key === undefined ? JSON.stringify(stream) : JSON.stringify(["key", event.key]));
+    this.budget.charge(lane, -bytes);
+    if (!lost) return;
+    this.loss(first, event, item.check);
+  }
+
+  private loss(first: number, event: LiveEvent, fence?: Fence): void {
+    const stream = streamOf(event);
+    const old = this.missed;
+    const same = !old || (old.run === stream.run && old.agent === stream.agent && old.talk === stream.talk && old.generation === stream.generation);
+    const scoped = same && this.budget.fits(Buffer.byteLength(JSON.stringify(stream))) && (stream.generation !== undefined || stream.talk !== undefined || event.kind !== "delta") && (!old || this.missedFence?.authorize === fence?.authorize);
+    this.missedFence = scoped ? fence : undefined;
+    this.missed = { from: Math.min(old?.from ?? first, first), to: Math.max(old?.to ?? event.seq, event.seq), ...(scoped && stream) };
+  }
+
+  private drain(): { text: string; valid: Check; batch: LiveBatch; first: number } | undefined {
+    if (this.stopped || (!this.held.size && !this.missed)) return;
+    const first = this.held.values().next().value?.first ?? Infinity;
+    const events: LiveEvent[] = [];
+    const checks: Fence[] = [];
+    for (const item of this.held) {
+      const valid = !item.check || current(item.check);
+      if (valid) {
+        events.push(item.event);
+        if (item.check) checks.push(item.check);
+      }
+      this.remove(item, !valid);
+    }
+    if (this.missed && this.missedFence) {
+      if (current(this.missedFence)) checks.push(this.missedFence);
+      else this.missed = { from: this.missed.from, to: this.missed.to };
+    }
+    this.missedFence = undefined;
+    const batch = { chat: this.chat, events, ...(this.missed && { missed: this.missed }) };
+    this.missed = undefined;
+    return { batch, first, text: JSON.stringify({ type: "events", ...batch }), valid: () => !this.stopped && checks.every(current) };
+  }
+
+  /** Pull a single batch with its grant fence for every part of a relay frame. */
+  pull(): { text: string; valid: Check; missed: string } | undefined {
+    // Reserve the wrapper before detaching any lane. Otherwise a large
+    // list moves out of contention and its overhead evicts a quiet slot.
+    this.budget.trim(() => Buffer.byteLength(JSON.stringify([{
+      type: "events", chat: this.chat, events: [], missed: this.missed,
+    }])) + Math.max(0, this.held.size - 1));
+    const item = this.drain();
+    if (!item) return;
+    const { events, missed } = item.batch;
+    const from = Math.min(item.first, missed?.from ?? Infinity);
+    const to = Math.max(events.at(-1)?.seq ?? 0, missed?.to ?? 0);
+    return { text: item.text, valid: item.valid, missed: JSON.stringify({ type: "events", chat: this.chat, events: [], missed: { from, to } }) };
+  }
+
   ready(): void {
-    if (this.stopped) return;
+    if (this.stopped || this.notify || this.reader.active?.() === false || this.reader.writable?.() === false) return;
     this.full = false;
-    const held = this.held.filter((h): h is Held => h !== undefined);
-    if (held.length === 0 && this.missed === null) return;
-    const missed = this.missed;
-    this.held = [];
-    this.heldByKey.clear();
-    this.plain = 0;
-    this.firstPlain = 0;
-    this.missed = null;
-    const batch: LiveBatch = { chat: this.chat, events: held.map((h) => h.event), ...(missed === null ? {} : { missed }) };
-    if (!this.reader.take(batch, messageOf(this.chat, held, missed))) this.full = true;
+    const next = this.drain();
+    if (next) this.full = !this.reader.take(next.batch, next.text);
   }
 
-  /** Whether the reader fell behind: the chat's events are held for it until it is ready again. */
   get behind(): boolean {
-    return this.full && !this.stopped;
+    return !this.stopped && (this.full || this.held.size > 0 || this.missed !== undefined);
   }
 
-  /** How many events are held for the reader now, waiting for it to be ready. */
   get waiting(): number {
-    return this.held.reduce((n, h) => (h === undefined ? n : n + 1), 0);
+    return this.held.size;
   }
 
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
-    this.held = [];
-    this.heldByKey.clear();
+    for (const item of this.held) this.remove(item);
+    this.missed = undefined;
+    this.missedFence = undefined;
+    this.notify = undefined;
     this.onStop(this);
   }
 }
 
 export interface LiveHubOptions {
-  /** Events without a key held for one reader of one chat before the oldest are dropped. */
+  /** Plain events held per stream for one reader. */
   queueEvents: number;
   now: () => number;
   /** Every kind the hub carries (`gatherLiveKinds`); the app's alone where absent. */
@@ -1097,16 +1472,24 @@ export class LiveHub {
   }
 
   /** @internal `publish` for any declared kind: an area's own publishes through its kind's handle (`liveKind`). */
-  publishKind(chat: string, kind: string, data: JsonValue): LiveEvent {
+  publishKind(chat: string, kind: string, data: JsonValue, check?: Fence, lost = false): LiveEvent {
     const declared = Object.hasOwn(this.kinds, kind) ? this.kinds[kind] : undefined;
     if (declared === undefined) throw new Error(`The live socket carries no "${kind}" events: the kinds it carries are declared in src/app/live.ts and in the areas' files (${Object.keys(this.kinds).join(", ")}).`);
+    if (kind === "trace" || kind === "delta") {
+      const paired = isRecord(data) && data.generation !== undefined;
+      if (paired && !check) throw new Error("live.scope");
+      if (!check) data = project(declared.data, data, false) ?? null;
+      if (!isRecord(data) || (isRecord(data.scope) && (data.scope.chat ?? LIVE_JOBS) !== chat)) {
+        throw new Error("live.scope");
+      }
+    }
     const seq = (this.seqs.get(chat) ?? 0) + 1;
     this.seqs.set(chat, seq);
     const out: LiveEvent = { chat, seq, kind, ...(declared.key === undefined ? {} : { key: declared.key }), at: this.options.now(), data };
     const followers = this.followers.get(chat);
     if (followers === undefined) return out;
-    const json = JSON.stringify(out);
-    for (const following of followers) following.give(out, json);
+    const json = lost ? "" : JSON.stringify(out);
+    for (const following of followers) following.give(out, json, check, lost);
     return out;
   }
 
@@ -1118,6 +1501,10 @@ export class LiveHub {
   /** Whether `caller` holds `address`: an area that gave it says so. */
   holdsAddress(address: string, caller: CallAuth): boolean {
     return this.holders.some((holds) => holds(address, caller));
+  }
+
+  get queueEvents(): number {
+    return this.options.queueEvents;
   }
 
   /** The number of `chat`'s last event; 0 before any. */
@@ -1135,7 +1522,7 @@ export class LiveHub {
       set?.delete(done);
       if (set?.size === 0) this.followers.delete(chat);
       if (page) this.paged(chat, -1);
-    });
+    }, this.seq(chat));
     followers.add(following);
     if (page) this.paged(chat, 1);
     return following;
@@ -1230,6 +1617,9 @@ function refuse(ws: ServerWebSocket<LiveSocketData>, message: string): void {
  */
 export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocketHandler<LiveSocketData> {
   let open = 0;
+  const budgets = new WeakMap<LiveSocketData, LiveBudget>();
+  const backedUp = new WeakSet<LiveSocketData>();
+  const capacity = Math.min(0xffff_ffff, options.messageBytes * hub.queueEvents);
   /** Whether the socket's credential still holds; else the socket is closed. A credential's end does not move, so one timer looks again then. */
   const holding = (ws: ServerWebSocket<LiveSocketData>): boolean => {
     const credential = ws.data.auth.credential;
@@ -1260,6 +1650,7 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
   return {
     maxPayloadLength: options.messageBytes,
     // A page that falls behind is held to its batch by the hub, never cut off.
+    backpressureLimit: capacity,
     closeOnBackpressureLimit: false,
     // Bun pings a socket that has been quiet, inside this bound; a page that answers stays open (0: no bound).
     idleTimeout: options.idleSeconds,
@@ -1270,6 +1661,7 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
         return;
       }
       open++;
+      budgets.set(ws.data, new LiveBudget(() => capacity));
       ws.data.counted = true;
       holding(ws);
     },
@@ -1307,7 +1699,25 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
       }
       sendTo(ws, { type: "following", chat, seq: hub.seq(chat) });
       // Bun takes a message it cannot write at once and says so (-1); 0 means the socket is going.
-      follows.set(chat, hub.follow(chat, { take: (_batch, text) => holding(ws) && ws.send(text) > 0 }));
+      follows.set(chat, hub.follow(chat, {
+        budget: budgets.get(ws.data),
+        writable: () => !backedUp.has(ws.data),
+        active: () => {
+          if (!holding(ws)) return false;
+          const refusal = refusalOf(ws, chat);
+          if (refusal === null) return true;
+          follows.get(chat)?.stop();
+          follows.delete(chat);
+          refuse(ws, refusal);
+          return false;
+        },
+        take: (_batch, text) => {
+          const sent = ws.send(text);
+          if (sent === 0) ws.close(TOO_MANY_SOCKETS);
+          if (sent < 0) backedUp.add(ws.data);
+          return sent > 0;
+        },
+      }));
     },
     drain(ws) {
       // A page that fell behind is caught up once its socket has sent everything it held, so the hub, not the
@@ -1318,7 +1728,18 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
       if (ws.data.catchUp !== undefined || ws.getBufferedAmount() > 0) return;
       ws.data.catchUp = setImmediate(() => {
         ws.data.catchUp = undefined;
-        for (const following of ws.data.follows.values()) following.ready();
+        if (!ws.data.counted || !holding(ws)) return;
+        backedUp.delete(ws.data);
+        const follows = ws.data.follows;
+        for (const [chat, following] of follows) {
+          following.ready();
+          if (backedUp.has(ws.data)) {
+            // Begin the next drain with another chat.
+            follows.delete(chat);
+            follows.set(chat, following);
+            break;
+          }
+        }
       });
     },
     close(ws) {

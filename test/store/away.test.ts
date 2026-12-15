@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lineLog, route, shape } from "../../src/app";
-import { WriteQueue } from "../../src/app/database";
+import { WriteQueue, WriteRefused, WritesClosed } from "../../src/app/database";
 import { JOINED_STATUS } from "../../src/app/routes";
 import { Workers } from "../../src/app/workers/pool";
 import { awayAgain, barred, FoldAway, FoldAwayFailed, type FoldJob, type StoreBrief } from "../../src/store/away";
@@ -1322,5 +1322,104 @@ test("real Workers pool never installs a pre-rebase head fold under a post-rebas
   } finally {
     ts.store.close();
     await workers.close();
+  }
+});
+
+test("a missing, failed or repeatedly refused fold leaves no writes and releases the next writer", async () => {
+  const db = new Database(":memory:");
+  db.run("CREATE TABLE marks (n INTEGER)");
+  const queue = new WriteQueue(db, 10);
+  try {
+    for (const reason of ["unavailable", "worker_failed", "repeated_refusal"] as const) {
+      let attempts = 0;
+      const refused = queue.run(() => {
+        attempts++;
+        db.run("INSERT INTO marks VALUES (1)");
+        throw new FoldAway({ user: USER, node: "pier" }, null, {
+          awayFor: () => reason === "unavailable" ? null : reason === "worker_failed" ? Promise.reject(new Error("failed")) : Promise.resolve(),
+        });
+      }).catch((error: unknown) => error);
+      const next = queue.run(() => db.run("INSERT INTO marks VALUES (2)"));
+      const error = await refused;
+      expect(error).toBeInstanceOf(WriteRefused);
+      expect(error).toMatchObject({ reason, retryable: true });
+      expect(attempts).toBe(reason === "repeated_refusal" ? 4 : 1);
+      await next;
+    }
+    expect(db.query("SELECT n FROM marks").values()).toEqual([[2], [2], [2]]);
+  } finally {
+    await queue.close();
+    db.close();
+  }
+});
+
+test("changed input, Stop and close fence a completed worker before any replay", async () => {
+  for (const action of ["change", "abort", "close"] as const) {
+    const file = join(folder, action + ".db");
+    const db = new Database(file, { create: true });
+    db.run("CREATE TABLE marks (n INTEGER)");
+    const other = new Database(file);
+    const queue = new WriteQueue(db, 10);
+    const began = Promise.withResolvers<void>();
+    const fold = Promise.withResolvers<void>();
+    const stop = new AbortController();
+    let attempts = 0;
+    try {
+      const refused = queue.run(() => {
+        db.run("INSERT INTO marks VALUES (1)");
+        if (++attempts === 1) throw new FoldAway({ user: USER, node: "pier" }, null, {
+          awayFor: () => { began.resolve(); return fold.promise; },
+        });
+      }, "mark", stop.signal).catch((error: unknown) => error);
+      const next = queue.run(() => db.run("INSERT INTO marks VALUES (2)"));
+      await began.promise;
+      expect(db.inTransaction).toBe(false);
+      if (action === "change") other.run("INSERT INTO marks VALUES (3)");
+      if (action === "abort") {
+        stop.abort();
+        await next;
+      }
+      if (action === "close") void queue.close();
+      fold.resolve();
+      const error = await refused;
+      if (action === "change") expect(error).toMatchObject({ reason: "stale" });
+      if (action === "abort") expect(error).toBe(stop.signal.reason);
+      if (action === "close") expect(error).toBeInstanceOf(WritesClosed);
+      await next;
+      expect(attempts).toBe(1);
+      expect(db.query("SELECT n FROM marks").values()).toEqual(action === "change" ? [[3], [2]] : [[2]]);
+    } finally {
+      fold.resolve();
+      await queue.close();
+      other.close();
+      db.close();
+    }
+  }
+});
+
+test("a write that queued another effect is not replayed and the next cheap write still lands once", async () => {
+  const db = new Database(":memory:");
+  db.run("CREATE TABLE marks (n INTEGER)");
+  const queue = new WriteQueue(db, 10);
+  let attempts = 0;
+  let folded = false;
+  let nested: Promise<unknown> | undefined;
+  try {
+    const result = queue.run(() => {
+      attempts++;
+      db.run("INSERT INTO marks VALUES (1)");
+      nested = queue.run(() => db.run("INSERT INTO marks VALUES (3)")).catch((error: unknown) => error);
+      throw new FoldAway({ user: USER, node: "pier" }, null, { awayFor: async () => { folded = true; } });
+    }).catch((error: unknown) => error);
+    const later = queue.run(() => db.run("INSERT INTO marks VALUES (2)"));
+    expect(await result).toBeInstanceOf(WriteRefused);
+    expect(await nested).toBeInstanceOf(WriteRefused);
+    await later;
+    expect(folded).toBe(false);
+    expect(attempts).toBe(1);
+    expect(db.query("SELECT n FROM marks").values()).toEqual([[2]]);
+  } finally {
+    await queue.close();
+    db.close();
   }
 });

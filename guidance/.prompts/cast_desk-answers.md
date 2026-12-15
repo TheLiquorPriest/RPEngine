@@ -1,5 +1,5 @@
 ---
-description: The sentences the Assistant's cast_desk tools answer with (cast_read, cast_perceptions, cast_strike, cast_perception_write, cast_pin, cast_redraw, cast_bind, cast_name). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
+description: The sentences the Assistant's cast_desk tools answer with (cast_read, cast_perceptions, cast_reword, cast_strike, cast_perception_write, cast_pin, cast_redraw, cast_bind, cast_name). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
 format: lines
 ---
 cast_read: The cast of the chat {{chat}}{{#at}} (at {{at}}){{/at}} is in the data.
@@ -9,6 +9,9 @@ read_piece: Characters {{from}} to {{to}} of {{size}}; the data gives where to r
 read_bad_pointer: The pointer {{at}} cannot be read: {{why}}
 read_nothing_at: The answer holds nothing at {{at}}.
 perceptions_read: The perception record of {{n}} {{#one}}turn{{/one}}{{^one}}turns{{/one}} is in the data.
+reword_needs_entry: Give the character's id, the entry's id and rev from cast_read, and the complete new text. Nothing changed.
+reworded: The words of entry {{id}} on {{who}}'s record have changed. Read it again to see the new revision.
+reword_unchanged: Entry {{id}} on {{who}}'s record already has those words. Its revision stayed the same.
 strike_needs_entry: Nothing was changed: give who, the character, and id, the entry to strike, as cast_read shows it.
 struck: The entry {{id}} on {{who}}'s record is struck; cast_strike with struck false takes it back. The data says what went with it.
 strike_taken_back: The strike of the entry {{id}} on {{who}}'s record is taken back. The data says what stood again with it and what stayed struck.

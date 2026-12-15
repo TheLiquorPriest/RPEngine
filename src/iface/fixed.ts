@@ -6,6 +6,7 @@
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { readList } from "rp-harness/helpers";
+import { readLimits, ReadRefused } from "../app/workers/reads";
 import { hashParts } from "../shared/hash";
 import { isRecord } from "../shared/json";
 import type { CheckDef } from "../shared/world";
@@ -275,6 +276,23 @@ function queryVehicle(reading: Reading, reply: Reply, at: Found, tier: "summary"
   reply.data({ vehicle: data });
 }
 
+/** Validate every selector before any ledger lookup. Never silently drop a malformed target. */
+export function spotsOf(args: JsonObject, most: number): string[] | null {
+  const spot = args.spot;
+  if (spot === undefined || spot === null || spot === "") return [];
+  if (args.at !== undefined && args.at !== null && args.at !== "") return null;
+  const parsed = readList(spot);
+  if (parsed === undefined && typeof spot === "string" && spot.trimStart().startsWith("[")) return null;
+  const list = parsed ?? (typeof spot === "string" ? spot.split(",", most + 1) : []);
+  if (list.length > most) throw new ReadRefused("oversized");
+  const keys: string[] = [];
+  for (const key of list) {
+    if (typeof key !== "string" || !key.trim()) return null;
+    keys.push(key.trim());
+  }
+  return keys.length ? keys : null;
+}
+
 export const WORLD_QUERY: ToolSpec = {
   name: "world_query",
   family: "state",
@@ -284,19 +302,15 @@ export const WORLD_QUERY: ToolSpec = {
   required: [],
   example: { at: "thornbury", depth: 2, due: "six hours" },
   async run(args, call) {
+    call.signal.throwIfAborted();
     const reply = call.reply();
+    const rawSpots = spotsOf(args, call.deps.readLimits?.perCall ?? readLimits().perCall);
+    if (rawSpots === null) return reply.line("needs_one_field", { fields: ["at", "spot"] }).fail();
     const trial = typeof args.trial === "string" && args.trial.trim() !== "" ? args.trial.trim() : undefined;
     const reading = await readingOrOffThread(trial !== undefined ? { ...call, trial } : call, reply);
     if (reading === null) return reply;
     // (4.68 (a)) `spot`: render the spot view for one or more beats, tables, places, or vehicles.
-    if (args.spot !== undefined && args.spot !== null && args.spot !== "") {
-      const parsedSpots = readList(args.spot);
-      const rawSpots: string[] = parsedSpots !== undefined
-        ? parsedSpots.filter((s): s is string => typeof s === "string").map((s) => s.trim()).filter((s) => s !== "")
-        : typeof args.spot === "string"
-          ? args.spot.split(",").map((s) => s.trim()).filter((s) => s !== "")
-          : [];
-      if (rawSpots.length === 0) return reply.line("needs_field", { field: "spot" }).fail();
+    if (rawSpots.length) {
       let dueMinutes: number | undefined;
       if (typeof args.due === "string" && args.due.trim() !== "") {
         const to = timeFrom(reading, reading.state.world, args.due);
@@ -304,22 +318,23 @@ export const WORLD_QUERY: ToolSpec = {
         dueMinutes = Math.max(0, to - reading.state.world.clock);
       }
       const turnId = reading.turn?.id ?? null;
-      const targets: SpotTarget[] = await Promise.all(
-        rawSpots.map(async (key) => {
-          let ref = turnId !== null && call.deps.spotOf !== undefined ? await call.deps.spotOf(call.scope.user, turnId, key) : null;
-          if (ref === null) {
-            const found = reading.find(key, "point");
-            if (isFound(found)) {
-              if (found.ref.startsWith("place:")) ref = found.ref;
-              else if (found.ref.startsWith("entity:")) {
-                const e = own(reading.state.world.entities, found.id);
-                if (e !== undefined && kindIs(reading.registry, reading.ctx.world, e.kind, "vehicle")) ref = found.ref;
-              }
+      const targets: SpotTarget[] = [];
+      for (const key of rawSpots) {
+        call.signal.throwIfAborted();
+        let ref = turnId !== null && call.deps.spotOf !== undefined ? await call.deps.spotOf(call.scope.user, turnId, key) : null;
+        if (ref === null) {
+          const found = reading.find(key, "point");
+          if (isFound(found)) {
+            if (found.ref.startsWith("place:")) ref = found.ref;
+            else if (found.ref.startsWith("entity:")) {
+              const e = own(reading.state.world.entities, found.id);
+              if (e !== undefined && kindIs(reading.registry, reading.ctx.world, e.kind, "vehicle")) ref = found.ref;
             }
           }
-          return { ref, for: key };
-        }),
-      );
+        }
+        targets.push({ ref, for: key });
+      }
+      call.signal.throwIfAborted();
       const times = new Map<string, string | null>();
       const placeLines = (ref: string, lines: readonly ViewLine[]): ViewLine[] =>
         withPlaceLines(lines, {
@@ -336,7 +351,7 @@ export const WORLD_QUERY: ToolSpec = {
           due: call.deps.due,
           ...(dueMinutes !== undefined ? { dueMinutes } : {}),
           settings: { ...WORLD_STATE_DEFAULTS, ...(call.deps.worldState ?? {}), ...(call.deps.dueAhead !== undefined ? { dueAhead: call.deps.dueAhead } : {}) },
-          charsPerToken: 4,
+          charsPerToken: call.deps.readLimits?.charsPerToken ?? 4,
           placeLines,
         }),
       );
@@ -388,7 +403,18 @@ export const WORLD_QUERY: ToolSpec = {
     const part = typeof args.part === "string" && isPlaceFactPart(args.part) ? args.part : undefined;
     if (part !== undefined && !at.ref.startsWith("place:")) return reply.line("part_needs_place", { at: `${at.name} [${at.id}]`, choices: textOf(PLACE_FACT_PARTS) }).fail();
     // Its sources are read live, as Lumiverse holds the entries now, and set against its base.
-    const sources = call.deps.placeSources !== undefined && at.ref.startsWith("place:") && part === undefined ? await sourcesNow(call.deps.placeSources, { user: call.scope.user, chat: call.scope.chat }, at.id, baseOf(placeSliceOf(reading.state), at.id), sourcesOf(placeSliceOf(reading.state), at.id)) : undefined;
+    let sources: Awaited<ReturnType<typeof sourcesNow>> | undefined;
+    if (call.deps.placeSources !== undefined && at.ref.startsWith("place:") && part === undefined) {
+      const slice = placeSliceOf(reading.state);
+      const held = sourcesOf(slice, at.id);
+      const most = call.deps.readLimits?.readSources ?? readLimits().readSources;
+      if (held.length > most) throw new ReadRefused("oversized");
+      const bound = call.deps.placeSources.bindings(call.scope.user, at.id);
+      if (bound.length > most || new Set([...bound, ...held].map((row) => row.entry)).size > most) throw new ReadRefused("oversized");
+      const reader = call.deps.placeSources;
+      sources = await sourcesNow({ bindings: () => bound, entry: (scope, id) => reader.entry(scope, id) },
+        { user: call.scope.user, chat: call.scope.chat }, at.id, baseOf(slice, at.id), held);
+    }
     // A place's own lines carry its record; the levels below it are worded as the tree keeps them.
     const times = new Map<string, string | null>();
     const placeRecord = at.ref.startsWith("place:")

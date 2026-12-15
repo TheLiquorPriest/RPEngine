@@ -74,6 +74,8 @@ export interface TurnBed {
 export interface TurnBedOptions {
   /** Every model call's answer, in order, whichever agent makes it. */
   answers: Answer[];
+  /** Exercise the server and the mounted turn lane with the same bounded worker pool. */
+  workers?: { threads: number; backlog: number; workerParseBytes: number };
   /** RPE's clock, for turns whose marks must remain ordered even across a clock tick. */
   clock?: Clock;
   /** The user's own `RPE-global.yml`, over the shipped one. */
@@ -223,6 +225,11 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
     const model = scriptedModel(options.answers, { contextWindow: options.contextWindow ?? AUTHOR_WINDOW, maxTokens: 4_000, ...(options.cost !== undefined ? { cost: options.cost } : {}) });
     const logged: Logged[] = [];
     const config = configOf({ port: 0, lumiverse: { url: server.base, user: USER, database: db.path, connection: CONNECTION } }, {}, "the test's config");
+    if (options.workers) {
+      config.workers.threads = options.workers.threads;
+      config.workers.backlog = options.workers.backlog;
+      config.server.workerParseBytes = options.workers.workerParseBytes;
+    }
     // What the harness is told of turns that left the path, and what it is asked to answer, recorded on the way to it.
     const left: Scope[] = [];
     const requests: TurnRequest[] = [];

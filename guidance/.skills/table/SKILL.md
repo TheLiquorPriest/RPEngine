@@ -21,7 +21,7 @@ The table's window is the record of the play. Nobody copies it out: the narrator
 - **The room stands to the depth the table needs.** A table is somewhere the world holds. For a `tabletop` beat that turns on spatial position, sight, reach or combat, see that its room's grid, ways in, fixtures and placements stand before the first move (delivering an earlier Promise only when that spatial play depends on it). For a `campfire` or conversation table where spatial geometry does not decide the play, a staged or promised place with who is present is enough: seat the table at once and leave full floorplans, furniture and vehicle layouts promised for the Clerk after the reply.
 - **The table has its own time.** Open a trial for it (`trial`), at the beat's hour. Everything read at the table (where people are, what a person sees, the weather, what is due) is then read at that hour, and everything ruled at it stands on the ruling before. The time you count is your table's own. The turn's clock is Simulation's to move.
 - **Whoever was in an earlier told beat is told first what they did in it,** as they would know it, in the words that seat them.
-- **Hold the outline open** while you play: an amendment the Author makes to your beat reaches you at your next call.
+- **Check the beat before you seat the table.** Use the locked revision the Author chose. Hold the outline open while you play. If the Author amends your beat, check the new lock and what changed before you rule or go on.
 
 ## The full form: tabletop
 
@@ -57,7 +57,7 @@ When someone meets a hard question with a promise for later, turn them back to i
 
 ## Where the play goes otherwise
 
-It goes otherwise. Do not bend anyone back to a beat. Tell the Author in a line; the Author amends the outline, and you play on from it. Where the Author or the director asks for another take of a beat, tell the people at the table that the take is being played again: another take replaces what was recorded of the first.
+When a person chooses otherwise, keep their choice. Tell the Author what happened. Pick up the affected beat when the Author has amended the plan and bound the new lock. Where the Author or the director asks for another take of a beat, tell the people at the table that the take is being played again: another take replaces what was recorded of the first.
 
 ## When it ends
 

@@ -24,6 +24,8 @@ import { MEANING_TABLE } from "../search/meaning";
 import { Preparer, type Store } from "../store";
 import { storyCoverage } from "../story";
 import { firstHeld, historyWindowWithTokens, type WindowCut, type WindowSettings } from "../story/window";
+import { takeAuthority } from "./authority";
+import { boardBinding } from "./board/mount";
 import { buildTurns, MACHINE_CLOCK, openAppStore, type Turns, type TurnsOptions } from "./lane";
 import { promptOf } from "./request";
 import { FOLDER_KIND } from "./live-routes";
@@ -345,7 +347,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
       // The index file's table of vectors for search by meaning (`src/search/meaning.ts`), made by the index's own writer.
       await at.index.table(MEANING_TABLE);
       const store = openAppStore(at);
-      turns = buildTurns(at, {
+      const options: TurnsOptions = {
         store,
         lumiverse: takes.lumiverse,
         books,
@@ -361,7 +363,16 @@ export function turnArea(takes: TurnTakes): TurnArea {
         ...(takes.resumes !== undefined ? { resumes: takes.resumes } : {}),
         ...(takes.carried !== undefined ? { carried: takes.carried(at) } : {}),
         ...(takes.worlds !== undefined ? { worlds: takes.worlds(at) } : {}),
-      });
+      };
+      const authority = await takeAuthority(at, store);
+      try {
+        turns = buildTurns(at, { ...options, authority });
+        await turns.authority?.activate();
+      } catch (error) {
+        if (turns) await turns.harness.close();
+        else await authority?.close();
+        throw error;
+      }
       at.routes.add("connections", connectionRoutes(turns.harness.models, turns.harness.jobs, owner, at.log));
       at.routes.add("external", externalRoutes({ external: turns.harness.external, owner, scope: (user, chat) => ({ user, chat: chat ?? NO_CHAT, session: NO_SESSION }), log: at.log }));
       const { harness, lane, runs } = turns;
@@ -400,7 +411,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
         });
         return usageWeights(read, listed.connections);
       };
-      const turnDeps = { turns, chatName: async (chat: string) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
+      const turnDeps = { turns, board: boardBinding(at, turns, authority),
+        chatName: async (chat: string) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
       // What the models were used for, from the rows kept of each call: one turn's use, a span of his calls, and the reading in of what was played before the rows were kept.
       const usageDeps = { calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope, run?: string) => made().trace.kept(scope, run), shared, weights, embeddings: (user: string) => harness.usage.day(user, "embeddings"), log: at.log };
       reads = { turns: turnOps(turnDeps), usage: usageOps(usageDeps) };

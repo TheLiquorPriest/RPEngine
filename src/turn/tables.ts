@@ -945,4 +945,14 @@ CREATE TABLE world_build_further (
 CREATE INDEX world_build_further_chat ON world_build_further (user, chat, status);
 `,
   },
+  {
+    version: 34,
+    name: "Assistant change invocation links",
+    sql: `
+ALTER TABLE talk_change ADD COLUMN invocation TEXT;
+ALTER TABLE talk_change ADD COLUMN target TEXT;
+CREATE INDEX talk_change_call ON talk_change (user, talk, call, invocation, at, change);
+CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
+`,
+  },
 ];

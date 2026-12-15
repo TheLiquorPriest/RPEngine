@@ -143,12 +143,14 @@ describe("app.close() bounded stopping hook timeout", () => {
   test("an expired stop refuses late writes and never closes under a fold held outside its transaction", async () => {
     const app = await bed.open();
     const held = Promise.withResolvers<void>();
+    const began = Promise.withResolvers<void>();
     let attempt = 0;
     const write = app.writes.run((db) => {
-      if (++attempt === 1) throw new FoldAway({ user: "crew", node: "dock" }, null, { awayFor: () => held.promise });
+      if (++attempt === 1) throw new FoldAway({ user: "crew", node: "dock" }, null, { awayFor: () => { began.resolve(); return held.promise; } });
       return db.query("SELECT 1 AS value").get();
     });
     const failed = write.catch((error: unknown) => error);
+    await began.promise;
     await app.close({ stopTimeoutMs: 20 });
     expect(await failed).toMatchObject({ message: expect.stringContaining("deadline") });
     expect(bed.logs.some((line) => line.includes("deadline") && line.includes("database"))).toBe(true);
