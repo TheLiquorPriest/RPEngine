@@ -1,0 +1,279 @@
+// §4.6, 5.resiliency. Keep every displaced generation until the new process
+// proves readiness. The journal precedes both renames and the unit change.
+// The manager's independent pre-start step can unwind a dead writer.
+import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { appCopyPlaces, BEFORE_START, checkedTree, LEGACY_START } from "../app-copy";
+import type { RpeService, Systemctl } from "../up";
+import { mustRun } from "../up";
+import { fragment, generated, publish, requireFact, safePath, unchanged, verifyRuntime, type Fragment } from "./unit";
+
+export interface Tree { hash: string; build: string }
+export interface Transition {
+  kind: "install" | "update" | "migration";
+  phase: "prepared" | "testing" | "restoring" | "returning" | "confirmed";
+  service: RpeService;
+  bun: string;
+  text: string;
+  previous: Fragment | null;
+  limits: Record<string, string>;
+  candidateLimits?: Record<string, string>;
+  target?: string;
+  publishing?: string;
+  written?: Fragment;
+  restored?: Fragment;
+  pre: string | null;
+  source: string | null;
+  nextSource: string;
+  fallback: string | null;
+  original: Tree | null;
+  originalStamp: string | null;
+  candidateStamp: string;
+  candidate: Tree;
+  replace: boolean;
+  keep: number;
+  running: boolean;
+  wait: number;
+  invocation: string;
+  boot?: string;
+  copies: { index: number; stamp: string }[];
+}
+
+export const journal = (data: string) => join(appCopyPlaces(data).root, "transition.json");
+const prior = (data: string) => join(appCopyPlaces(data).root, "previous-good");
+function stamp(file: string) {
+  const s = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!s) return null;
+  requireFact(s.isDirectory());
+  return s.dev + "/" + s.ino;
+}
+
+function sync(dir: string) {
+  const fd = openSync(dir, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+function save(data: string, t: Transition, first = false) {
+  const file = journal(data);
+  publish(file, first ? null : fragment(file), JSON.stringify(t), 0o600);
+  sync(dirname(file));
+}
+
+export function transition(data: string): Transition | null {
+  const entry = fragment(journal(data));
+  if (!entry) return null;
+  const t: Transition = JSON.parse(entry.text);
+  requireFact(t.bun.startsWith("/") && ["update", "install", "migration"].includes(t.kind) &&
+    ["prepared", "testing", "restoring", "returning", "confirmed"].includes(t.phase) && Number.isSafeInteger(t.keep) && t.keep > 0 &&
+    t.copies.every(copy => Number.isSafeInteger(copy.index) && copy.index > 0));
+  generated(t.text, t.service, data, t.bun);
+  if (t.previous) generated(t.previous.text, t.service, data, t.bun);
+  requireFact(t.pre === null || t.pre === LEGACY_START || t.pre === BEFORE_START);
+  if (t.publishing && !t.written) {
+    const current = fragment(t.service.file);
+    if (current?.text === t.text && current.stamp.startsWith(t.publishing + "/")) t.written = current;
+  }
+  return t;
+}
+
+export async function prepare(data: string, facts: Omit<Transition, "phase" | "copies" | "originalStamp" | "candidateStamp" | "pre" | "source" | "fallback">) {
+  const p = appCopyPlaces(data);
+  const copies = readdirSync(p.root).flatMap(name => {
+    const item = /^known-good(?:-([1-9]\d*))?$/.exec(name);
+    return item ? [{ index: Number(item[1] ?? 1), stamp: stamp(join(p.root, name))! }] : [];
+  }).sort((a, b) => b.index - a.index);
+  requireFact(!stamp(prior(data)) && !fragment(p.swapped) && !transition(data));
+  const candidateStamp = stamp(facts.replace ? p.next : p.current);
+  requireFact(candidateStamp);
+  const t: Transition = { ...facts, phase: "prepared", copies, originalStamp: stamp(p.current), candidateStamp,
+    source: fragment(p.source)?.text ?? null, pre: fragment(p.beforeStart)?.text ?? null,
+    fallback: fragment(p.fellBack)?.text ?? null };
+  requireFact(t.pre === null || t.pre === BEFORE_START || t.pre === LEGACY_START);
+  if (t.original) await checkedTree(p.current, t.original.hash);
+  else requireFact(!stamp(p.current));
+  if (t.replace) await checkedTree(p.next, t.candidate.hash);
+  if (stamp(p.knownGood)) await checkedTree(p.knownGood);
+  requireFact(!t.previous || t.pre);
+  requireFact(!t.source || JSON.parse(t.source).file === JSON.parse(t.nextSource).file);
+  unchanged(t.service.file, t.previous);
+  save(data, t, true);
+  return t;
+}
+
+function metadata(file: string, before: string | null, after: string | null) {
+  const current = fragment(file);
+  if ((current?.text ?? null) === after) return;
+  requireFact((current?.text ?? null) === before);
+  if (after === null) unlinkSync(file);
+  else publish(file, current, after, 0o600);
+}
+
+export async function swapTrees(data: string, from: string, to: string, keep: number, hash: string) {
+  const p = appCopyPlaces(data);
+  const t = transition(data);
+  requireFact(t?.phase === "prepared" && (t.original?.build ?? "") === from && t.candidate.build === to &&
+    t.candidate.hash === hash && Number.isSafeInteger(keep) && keep >= 1);
+  t.keep = keep;
+  save(data, t);
+  // Install the recovery step before displacing a .13 tree. A power loss
+  // between the renames must not leave the legacy step handling this journal.
+  metadata(p.beforeStart, t.pre, BEFORE_START);
+  sync(p.root);
+  if (t.replace) {
+    await checkedTree(p.next, hash);
+    if (t.original) await checkedTree(p.current, t.original.hash);
+    requireFact(stamp(p.current) === t.originalStamp && stamp(p.next) === t.candidateStamp);
+    if (t.original && stamp(p.knownGood)) {
+      requireFact(stamp(p.knownGood) === t.copies.find(copy => copy.index === 1)?.stamp && !stamp(prior(data)));
+      renameSync(p.knownGood, prior(data));
+    }
+    if (t.original) renameSync(p.current, p.knownGood);
+    renameSync(p.next, p.current);
+  }
+  metadata(p.source, t.source, t.nextSource);
+  metadata(p.fellBack, t.fallback, null);
+  metadata(p.swapped, null, JSON.stringify({ from, to, starts: 0, at: Date.now() }));
+  sync(p.root);
+}
+
+export async function applyUnit(data: string, ctl: Systemctl, t: Transition) {
+  const p = appCopyPlaces(data);
+  requireFact(fragment(p.beforeStart)?.text === BEFORE_START);
+  const file = t.service.file;
+  safePath(dirname(file), process.getuid?.() ?? -1, true);
+  unchanged(file, t.previous);
+  if (t.previous?.text !== t.text) {
+    t.written = publish(file, t.previous, t.text, t.previous?.mode, identity => {
+      t.publishing = identity;
+      save(data, t);
+    });
+    sync(dirname(file));
+    save(data, t);
+    await mustRun(ctl, ["daemon-reload"]);
+  }
+  if (!t.previous) {
+    const get = await verifyRuntime(ctl, t.service, t.text, data, t.bun, false);
+    requireFact(get("ActiveState") === "inactive" && !get("DropInPaths") && ["", "0"].includes(get("Job")));
+    unchanged(file, t.written!);
+    await mustRun(ctl, ["enable", t.service.unit]);
+  }
+  return verifyRuntime(ctl, t.service, t.text, data, t.bun);
+}
+
+export async function testing(data: string, candidateLimits: Record<string, string>, target: string) {
+  const t = transition(data);
+  requireFact(t?.phase === "prepared");
+  requireFact(stamp(appCopyPlaces(data).current) === t.candidateStamp);
+  await checkedTree(appCopyPlaces(data).current, t.candidate.hash);
+  unchanged(t.service.file, t.written ?? t.previous);
+  requireFact(fragment(appCopyPlaces(data).source)?.text === t.nextSource);
+  t.candidateLimits = candidateLimits;
+  t.target = target;
+  t.phase = "testing";
+  save(data, t);
+  return t;
+}
+
+export async function restore(data: string, ctl: Systemctl, t: Transition) {
+  const p = appCopyPlaces(data);
+  requireFact(t.phase !== "confirmed");
+  t.phase = "restoring";
+  save(data, t);
+  const file = t.service.file;
+  const restoreUnit = () => {
+    const current = fragment(file);
+    if (current?.text === t.previous?.text) {
+      unchanged(file, t.restored ?? t.previous);
+      return;
+    }
+    requireFact(current?.text === t.text && t.written);
+    unchanged(file, t.written);
+    if (t.previous) {
+      t.restored = publish(file, current, t.previous.text, t.previous.mode);
+      save(data, t);
+    } else {
+      // A fresh install has no earlier unit. Remove only after the caller
+      // has verified it stopped and disabled or never loaded.
+      unlinkSync(file);
+    }
+    sync(dirname(file));
+  };
+  if (t.replace) {
+    if (stamp(p.current) && !stamp(p.next)) {
+      // Even a damaged candidate can be moved back to staging, but
+      // never move another directory substituted in its place.
+      requireFact(stamp(p.current) === t.candidateStamp);
+      renameSync(p.current, p.next);
+    }
+    if (t.original && !stamp(p.current)) {
+      requireFact(stamp(p.knownGood) === t.originalStamp);
+      await checkedTree(p.knownGood, t.original.hash);
+      renameSync(p.knownGood, p.current);
+    }
+    if (stamp(prior(data))) {
+      requireFact(!stamp(p.knownGood) && stamp(prior(data)) === t.copies.find(copy => copy.index === 1)?.stamp);
+      renameSync(prior(data), p.knownGood);
+    }
+  }
+  requireFact(stamp(p.current) === t.originalStamp);
+  if (t.original) await checkedTree(p.current, t.original.hash);
+  metadata(p.source, t.nextSource, t.source);
+  metadata(p.fellBack, null, t.fallback);
+  const marker = fragment(p.swapped);
+  if (marker) {
+    const record = JSON.parse(marker.text);
+    requireFact(record.to === t.candidate.build && record.from === (t.original?.build ?? ""));
+    unlinkSync(p.swapped);
+  }
+  restoreUnit();
+  metadata(p.beforeStart, BEFORE_START, t.pre);
+  sync(p.root);
+  if (t.written) await mustRun(ctl, ["daemon-reload"]);
+  if (t.previous) await verifyRuntime(ctl, t.service, t.previous.text, data, t.bun);
+  unchanged(file, t.restored ?? t.previous);
+}
+
+export function returning(data: string, t: Transition) {
+  requireFact(t.phase === "restoring" && t.running && t.previous);
+  t.phase = "returning";
+  save(data, t);
+}
+
+export function finish(data: string) {
+  unlinkSync(journal(data));
+  sync(appCopyPlaces(data).root);
+}
+
+export async function commitReturn(data: string, t: Transition) {
+  const p = appCopyPlaces(data);
+  requireFact(t.phase === "testing" || t.phase === "confirmed");
+  requireFact(stamp(p.current) === t.candidateStamp);
+  await checkedTree(p.current, t.candidate.hash);
+  if (t.replace && t.original) {
+    requireFact(stamp(p.knownGood) === t.originalStamp);
+    await checkedTree(p.knownGood, t.original.hash);
+  }
+  unchanged(t.service.file, t.written ?? t.previous);
+  requireFact(fragment(p.source)?.text === t.nextSource && fragment(p.beforeStart)?.text === BEFORE_START);
+  t.phase = "confirmed";
+  save(data, t);
+  if (t.replace && t.original) {
+    // Descending and idempotent. A later attempt sees each moved inode at
+    // its destination and never shifts a newer generation a second time.
+    for (const { index, stamp: expected } of t.copies) {
+      const from = index === 1 ? prior(data) : p.knownGood + "-" + index;
+      const to = p.knownGood + "-" + (index + 1);
+      if (stamp(from) !== expected) {
+        requireFact(index >= t.keep || stamp(to) === expected);
+        continue;
+      }
+      if (index >= t.keep) rmSync(from, { recursive: true });
+      else {
+        requireFact(!stamp(to));
+        renameSync(from, to);
+      }
+    }
+  }
+  rmSync(p.swapped, { force: true });
+  finish(data);
+}

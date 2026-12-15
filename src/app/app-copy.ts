@@ -13,12 +13,13 @@
 //   <data>/app/fell-back.json  what the pre-start step did when it did not come up: { from, to, starts, at }
 //   <data>/app/before-start.mjs  the pre-start step
 
-import { existsSync } from "node:fs";
-import { cp, mkdir, readFile, rename, rm } from "node:fs/promises";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { cp, mkdir, readFile, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { isRecord } from "../shared/json";
 import { readStatement, statedHash, statedNames, STATEMENT_FILE, verifyBuild } from "./build-statement";
 import { ownerOnlyFolder, readText, writeWhole } from "./disk";
+import { preStart } from "./recovery/unit-prestart";
 import type { CopyUpdate } from "./update";
 
 /** The app file in a build's folder. */
@@ -56,7 +57,7 @@ export function isInstalledCopy(file: string, data: string): boolean {
  * in `current/` is: while a swapped-in build has not come up, each start counts, and the start after
  * the `tries`th puts the known-good copy back in `current/` and says so in `fell-back.json`.
  */
-export const BEFORE_START = `// Written by \`rpe up --systemd\`; an update of RPE does not replace it. It runs before each start of RPE's service.
+export const LEGACY_START = `// Written by \`rpe up --systemd\`; an update of RPE does not replace it. It runs before each start of RPE's service.
 // A swapped-in build (swapped.json) that has not come up within the starts allowed is put back to the known-good copy.
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -82,6 +83,55 @@ if (existsSync(marker)) {
   }
 }
 `;
+
+export const BEFORE_START = preStart(statedHash(LEGACY_START));
+
+// Validate names before verifyBuild reads anything named by the statement.
+// Links, special files and writable inputs cannot become service programs.
+export async function checkedTree(root: string, hash?: string, source = false) {
+  const check = (path: string) => {
+    const s = lstatSync(path);
+    if (s.uid !== 0 && s.uid !== process.getuid?.() || s.mode & 0o022 ||
+        !(s.isDirectory() || (s.isFile() && s.nlink === 1))) throw new Error("Unsafe build entry.");
+  };
+  check(root);
+  if (realpathSync(root) !== root) throw new Error("Unsafe build path.");
+  const file = join(root, STATEMENT_FILE);
+  check(file);
+  const raw = await readFile(file, "utf8");
+  const statement = readStatement(raw);
+  const names = new Set(statedNames(statement));
+  if (!statement?.build || Object.keys(statement.files).some(path =>
+    path.includes("\\") || path.split("/").some(part => !part || part === "." || part === "..") ||
+    !names.has(path.split("/")[0]!))) throw new Error("Invalid build statement.");
+  for (const name of await readdir(root)) {
+    if (name === STATEMENT_FILE || source && !names.has(name)) continue;
+    if (!names.has(name)) throw new Error("Unexpected installed file.");
+    const entry = join(root, name);
+    check(entry);
+    if (lstatSync(entry).isDirectory()) {
+      for (const inside of await readdir(entry, { recursive: true })) check(join(entry, inside));
+    }
+  }
+  const why = buildRefusal(join(root, APP_FILE));
+  if (why) throw new Error(why);
+  const result = await verifyBuild(root, hash ?? statedHash(raw));
+  if ("refused" in result) throw new Error(result.refused);
+  return { hash: result.hash, build: result.statement.build };
+}
+
+export async function stageCopy(data: string, appFile: string, version: string, installedHash?: string) {
+  const places = appCopyPlaces(data);
+  const source = resolve(appFile);
+  if (basename(source) !== APP_FILE || realpathSync(source) !== source) throw new Error("Unexpected service program.");
+  const checked = await checkedTree(dirname(source), undefined, true);
+  if (checked.build !== version) throw new Error("The running build and its statement disagree.");
+  if (!isInstalledCopy(source, data) && checked.hash !== installedHash) {
+    await copyBuild(source, places.next);
+    await checkedTree(places.next, checked.hash);
+  }
+  return checked;
+}
 
 /** Why a folder holds no build RPE can run: its app file or a folder it reads is not there; null where it does. */
 export function buildRefusal(appFile: string): string | null {
@@ -177,19 +227,31 @@ export function copyUpdate(data: string, source: string, startsOn: (file: string
       return text === null ? null : statedHash(text);
     },
     async fetch(hash) {
+      if (existsSync(join(places.root, "transition.json"))) return { refused: "An installation is still pending." };
       const why = buildRefusal(source);
       if (why !== null) return { refused: "the folder the extension updates holds no whole build beside its app file (its guidance folders are not there), so there is nothing to take" };
       try {
+        const { safePath } = await import("./recovery/unit");
+        safePath(source, process.getuid?.() ?? -1);
+        if (await recordedSource(data) !== source || basename(source) !== APP_FILE) throw new Error("Unexpected update source.");
+        await checkedTree(dirname(source), hash, true);
         await copyBuild(source, places.next);
+        await checkedTree(places.next, hash);
       } catch (error) {
-        return { refused: `the build could not be copied beside RPE's own copy (${error instanceof Error ? error.message.replace(/\s\S*\/\S+/g, "") : String(error)})` };
+        return { refused: `the build could not be copied beside RPE's own copy (${error instanceof Error ? error.message.replace(/\s\/\S+/g, "") : String(error)})` };
       }
       const verified = await verifyBuild(places.next, hash);
       return "refused" in verified ? verified : { build: verified.statement.build };
     },
     tryStart: (waitMs) => startsOn(join(places.next, APP_FILE), waitMs),
-    drop: () => rm(places.next, { recursive: true, force: true }),
-    async swapIn(from, to, keep) {
+    drop: async () => { if (!existsSync(join(places.root, "transition.json"))) await rm(places.next, { recursive: true, force: true }); },
+    async swapIn(from, to, keep, hash) {
+      const journal = join(places.root, "transition.json");
+      if (existsSync(journal)) {
+        const { swapTrees } = await import("./recovery/unit-transition");
+        await swapTrees(data, from, to, keep, hash);
+        return;
+      }
       await makeRoomForKnownGood(places, keep);
       await rename(places.current, places.knownGood);
       await rename(places.next, places.current);
@@ -197,6 +259,11 @@ export function copyUpdate(data: string, source: string, startsOn: (file: string
       await writeWhole(places.swapped, `${JSON.stringify({ from, to, starts: 0, at: Date.now() })}\n`);
     },
     fellBack: () => fellBackWords(places),
-    cameUp: () => rm(places.swapped, { force: true }),
+    async cameUp() {
+      if (existsSync(join(places.root, "transition.json"))) {
+        const { confirmManagedReturn } = await import("./recovery/unit-install");
+        await confirmManagedReturn(data);
+      } else await rm(places.swapped, { force: true });
+    },
   };
 }

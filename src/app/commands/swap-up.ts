@@ -1,17 +1,17 @@
 // The swap by `rpe up`, once the extension runs the new build: with today's build there for this user,
 // plain `rpe up` is the swap (§15.3 step 10; R-83).
 
-import { resolve } from "node:path";
-import { lstatSync } from "node:fs";
-import { inspect, installTransaction, requireFact, verifyRuntime } from "../recovery/unit";
-import { control, newId } from "../recovery/runtime";
+import { join, resolve } from "node:path";
+import { verifySettings, type ServiceInstall } from "./up-service";
+import { driver, install, type Driver } from "../recovery/unit-install";
+import { loadConfig } from "../config";
 import { rm } from "node:fs/promises";
 import { connectionsWhere, installedExtension, type LumiverseCall, markConnection } from "../../adapter/lumiverse/install-calls";
 import { EXTENSION_IDENTIFIER } from "../../adapter/lumiverse/pipe-wire";
 import { grantedPermissions } from "../../adapter/lumiverse/swap-reads";
 import { stopAfterSwitch, swapSteps } from "../../migrate/going-back";
 import { notCarriedEnd, notCarriedOf } from "../../migrate/not-carried";
-import { runtimeFoldersOf } from "../../migrate/runtime-folders";
+import { runtimeFoldersOf, type SavedRuntime } from "../../migrate/runtime-folders";
 import { type Loopback, otherBuildInstalled, swapCheck, swapRun, swapStands, type TakenConnection, todaysBuildInstalled } from "../../migrate/swap";
 import { carryJob, HARNESS_MIGRATIONS, keepCarriedRun } from "../../turn";
 import { isRecord } from "../../shared/json";
@@ -20,7 +20,9 @@ import type { CliIO } from "../cli";
 import type { AppConfig, DataPaths } from "../config";
 import { CONNECTIONS_PATH } from "../connections";
 import { readText, writeWhole } from "../disk";
-import { accountSystemctl, localUrl, mustRun, type RpeService, type Systemctl } from "../up";
+import { configPathOf, installedPath } from "../../migrate/today/lumiah/runtime/config";
+import { commandMatches, field, fragment, inspectPriorRuntime, quiet, requireFact, safePath, unchanged } from "../recovery/unit";
+import { accountSystemctl, localUrl, mustRun, type RpeService, unitFolder, unitWord } from "../up";
 import type { Flags } from "./args";
 import { extensionLeft, sayLeft } from "./left";
 import { readyToMigrate } from "./migrate";
@@ -73,11 +75,12 @@ export interface SwapLine {
   existing: RpeService | null;
   unitText: string;
   bun: string;
-  replace: boolean;
+  keep: number;
+  driver?: Driver;
+  memory?: ServiceInstall["memory"];
+  appFile: string;
   /** Lumiverse's data folder: the one the extension sits in, or the one `--lumiverse` names. */
   lumiverse: string;
-  /** Makes RPE's own copy, which the unit runs: called once the swap's checks have passed, before anything of today's is stopped. */
-  prepare(): Promise<void>;
 }
 
 /** The signals that end the process (Ctrl-C, a closed terminal, a kill): while the swap runs, each is told to it instead, so that it puts back what it did before it ends. */
@@ -132,6 +135,68 @@ async function connectionsWithoutLimits(paths: DataPaths, config: AppConfig, io:
   }
 }
 
+// Migration can retire only the account's selected runtime. The older
+// config names a unit and a script, neither of which is an instruction.
+export async function priorRuntime(d: Driver, runtime: Pick<SavedRuntime, "service" | "extension" | "name">, bun: string,
+  folder: string, configs: string, data: string, identifier: string) {
+  const { name, service } = runtime;
+  const uid = process.getuid?.();
+  requireFact(uid && uid > 0 && runtime.extension === identifier && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(name));
+  const unit = "lumiah-" + name + ".service";
+  const file = join(folder, unit);
+  const script = installedPath(data, identifier);
+  const config = configPathOf(configs, name);
+  requireFact(service?.unit === unit && service.file === file && service.script === script);
+  const command = [bun, script, "serve", "--config", config].map(unitWord);
+  const before = fragment(file);
+  requireFact(before && field(before.text, "ExecStart") === command.join(" "));
+  for (const line of before.text.split("\n")) {
+    if (!line || line.startsWith("#") || /^\[(Unit|Service|Install)\]$/.test(line)) continue;
+    requireFact(/^(Description|After|StartLimitIntervalSec|StartLimitBurst|Type|ExecStart|Restart|RestartSec|TimeoutStopSec|MemoryMax|MemoryHigh|WantedBy)=/.test(line) && !line.endsWith("\\"));
+  }
+  const check = async () => {
+    for (const path of [bun, script, config]) safePath(path, uid);
+    const get = await inspectPriorRuntime(d.ctl, name);
+    quiet(get);
+    requireFact(get("LoadState") === "loaded" && get("FragmentPath") === file && !get("DropInPaths") &&
+      get("NeedDaemonReload") === "no" && get("Type") === "simple" && ["enabled", "disabled"].includes(get("UnitFileState")));
+    for (const hook of ["ExecCondition", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost"]) requireFact(!get(hook));
+    commandMatches(get("ExecStart"), command);
+    const active = get("ActiveState") === "active";
+    if (active) {
+      requireFact(get("SubState") === "running");
+      await d.process(get, uid, command);
+    } else requireFact(get("MainPID") === "0" && get("ActiveState") === "inactive" && get("SubState") === "dead");
+    unchanged(file, before);
+    return { active, enabled: get("UnitFileState") === "enabled", invocation: get("InvocationID") };
+  };
+  const initial = await check();
+  return {
+    ...initial,
+    async stop() {
+      const state = await check();
+      requireFact(initial.active && state.active && state.invocation === initial.invocation && state.enabled === initial.enabled);
+      await mustRun(d.ctl, ["stop", unit]);
+      requireFact(!(await check()).active);
+    },
+    async resume() {
+      const state = await check();
+      requireFact(initial.active && state.enabled === initial.enabled);
+      if (state.active) return;
+      await mustRun(d.ctl, ["start", unit]);
+      const after = await check();
+      requireFact(after.active && after.invocation !== initial.invocation);
+    },
+    async disable() {
+      const state = await check();
+      requireFact(!state.active && initial.enabled && state.enabled);
+      await mustRun(d.ctl, ["disable", unit]);
+      const after = await check();
+      requireFact(!after.active && !after.enabled);
+    },
+  };
+}
+
 /**
  * The swap (src/migrate/swap.ts), from the command line: it checks before stopping anything, takes every
  * connection in Lumiverse that reached today's runtime as RPE's own (R-109), kept as it is, or makes RPE's
@@ -163,7 +228,15 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
   const folderPair = { configDir: flags["runtime-config"] ?? found.configDir, dataDir: flags["runtime-data"] ?? found.dataDir };
   const none = switches.has("no-runtime");
   const runtime = none ? null : folderPair;
-  const swapIo = { out: io.out, fetch: io.fetch, now: io.now, sleep: (ms: number) => Bun.sleep(ms), systemctl: accountSystemctl(io.env, process.getuid?.() ?? null), onStop: stopSignals };
+  const d = line.driver ?? driver(accountSystemctl(io.env, process.getuid?.() ?? null, current.service.managerStopMs + current.commandLine.waitMs));
+  const installation = {
+    service, data: resolve(paths.root), bun: line.bun, text: line.unitText, config: current,
+    appFile: line.appFile, version, existing, keep: line.keep, now: io.now(),
+    verifySettings: verifySettings(paths, io, line.bun, service, line.unitText, line.keep, line.memory),
+  };
+  const prior = (runtime: SavedRuntime) => priorRuntime(d, runtime, line.bun,
+    unitFolder(io.env, io.home), resolve(folderPair.configDir), resolve(folderPair.dataDir), identifier);
+  const swapIo = { prior, out: io.out, fetch: io.fetch, now: io.now, sleep: (ms: number) => Bun.sleep(ms), systemctl: d.ctl, onStop: stopSignals };
   // Told there is none, the switch reads none; where this user's is found all the same, what it leaves out is said (src/migrate/no-runtime.ts).
   const sources = { lumiverse, identifier, userId: user, runtime, ...(none ? { ignored: folderPair } : {}), ...(flags.runtime !== undefined ? { runtimeName: flags.runtime } : {}) };
   // The line that makes the migration's run again, with the folders this switch was given.
@@ -172,7 +245,8 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
   // A swap that stands already is left as it is: making the migration's run again is `rpe migrate`'s, with RPE's service stopped meanwhile.
   const standing = existing === null ? null : await swapStands({ sources, data: paths.root, rpe: { address: current.address, port: current.port, unit: existing.unit }, waitMs: current.commandLine.waitMs }, swapIo);
   if (standing !== null) {
-    io.out(`The switch stands: RPE's service ${standing.unit} runs, and RPE answers at ${standing.at}, where the previous runtime ${standing.runtime} answered${standing.todays === null ? "" : `; the previous build's service ${standing.todays} is switched off`}; the extension Lumiverse has installed is this build (${version}). Nothing was stopped or changed, and the migration was not made again.`);
+    await install(installation, d);
+    io.out(`The switch stands: RPE's service ${standing.unit} runs, and RPE answers at ${standing.at}, where the previous runtime ${standing.runtime} answered${standing.todays === null ? "" : `; the previous build's service ${standing.todays} is switched off`}; the extension Lumiverse has installed is this build (${version}). The migration was not made again.`);
     io.out(`${runLine(io, paths, "migrate")} carries what changed on the previous build's side since the last run (read at ${standing.since}): stop RPE's service (systemctl --user stop ${standing.unit}), run ${migrateLine}, then start it again (systemctl --user start ${standing.unit}).`);
     const left = await extensionLeft(call);
     if (left.length > 0) sayLeft(left, io);
@@ -193,11 +267,11 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
   for (const id of earlier) io.out(`The connection ${id} in Lumiverse, RPE's own until now, is played no longer once RPE answers in the previous runtime's place: the chats on it belong on ${taken.length === 1 ? `"${taken[0]?.name}"` : "one of the connections above"}.`);
 
   const ctx = { paths, config: current, io, version, what: "rpe up" };
-  const ran = await managedSwitch(line, swapIo.systemctl, async systemctl => swapRun(
+  const ran = await install(installation, d, async steps => swapRun(
     plan,
     {
       service,
-      text: line.unitText,
+      lifecycle: { ...steps, start: async () => steps.start(await loadConfig(paths, io.env)) },
       installed: existing !== null,
       startMs: current.commandLine.startMs,
       waitMs: current.commandLine.waitMs,
@@ -209,7 +283,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
       earlier,
       notCarried: { again: migrateLine, one: (chat) => runLine(io, paths, "migrate", "--lumiverse", lumiverse, "--user", user, ...runtimeFlags, "--chat", chat), back: runLine(io, paths, "down") },
     },
-    { ...swapIo, systemctl },
+    swapIo,
   ));
   if (ran === null) return 1;
   // RPE answers where the previous runtime did from here on, so what is said next names that address, not the one the config held before the switch.
@@ -225,68 +299,4 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
   if (missing.length === 0) return 0;
   io.out(notCarriedEnd(missing, true));
   return 1;
-}
-
-// The migration's own undo starts a previously running service. Restore the
-// old tree and unit before handing that start back to the user manager.
-export async function managedSwitch<T>(line: Pick<SwapLine, "service" | "current" | "bun" | "unitText" | "paths" | "existing" | "replace" | "prepare">, ctl: Systemctl, run: (ctl: Systemctl) => Promise<T | null>) {
-  const { service, current, bun, unitText } = line;
-  const data = resolve(line.paths.root);
-  const old = await readText(service.file);
-  const id = newId();
-  const failed = new Error("Migration rolled back.");
-  let held = false;
-  let until = 0;
-  try {
-    if (old !== null) {
-      requireFact(line.existing && lstatSync(service.file).isFile());
-      const loaded = await verifyRuntime(ctl, service, old, data, bun);
-      if (loaded("ActiveState") === "active") {
-        held = true;
-        until = Date.now() + current.service.managerStopMs;
-        const ready = await control(data, current.commandLine.waitMs, "hold", id, until);
-        requireFact(isRecord(ready) && ready.id === id && ready.work === "idle" && ready.updating === false &&
-          ready.pid === Number(loaded("MainPID")) && ready.invocation === loaded("InvocationID"));
-      } else requireFact(loaded("ActiveState") === "inactive" || loaded("ActiveState") === "failed");
-    } else {
-      requireFact(!line.existing && !lstatSync(service.file, { throwIfNoEntry: false }));
-      const loaded = await inspect(ctl, service, true);
-      requireFact(loaded("LoadState") === "not-found" && !loaded("DropInPaths"));
-    }
-    return await installTransaction(data, line.replace, async restore => {
-      const rollback = async () => {
-        await restore();
-        if (old !== null && await readText(service.file) !== old) {
-          requireFact(await readText(service.file) === unitText);
-          await writeWhole(service.file, old, 0o644);
-          await mustRun(ctl, ["daemon-reload"]);
-          await verifyRuntime(ctl, service, old, data, bun);
-        }
-      };
-      await line.prepare();
-      try {
-        const ran = await run(async args => {
-          if (args[1] === service.unit) {
-            if (args[0] === "stop" && held) {
-              requireFact(Date.now() < until);
-              held = false;
-            }
-            if (args[0] === "restart") await verifyRuntime(ctl, service, unitText, data, bun);
-            if (args[0] === "start" && old !== null) await rollback();
-          }
-          return ctl(args);
-        });
-        if (ran === null) throw failed;
-        return ran;
-      } catch (error) {
-        await rollback();
-        throw error;
-      }
-    });
-  } catch (error) {
-    if (error === failed) return null;
-    throw error;
-  } finally {
-    if (held) await control(data, current.commandLine.waitMs, "release", id).catch(() => {});
-  }
 }

@@ -1,5 +1,6 @@
 // `rpe migrate`: the migration's own command line, into RPE's data folder.
 
+import { transition } from "../recovery/unit-transition";
 import { exclusive } from "../recovery/operation";
 import { resolve } from "node:path";
 import { installHistoryLines, shippedTexts } from "../../iface";
@@ -58,7 +59,10 @@ export async function migrateCommand(rest: readonly string[], io: CliIO, version
   if (config.lumiverse.user === null) return await migrate();
   const lock = await takeLock({ paths, config, io, version, what: "rpe migrate" });
   try {
-    return await exclusive(paths.root, "migration", migrate);
+    return await exclusive(paths.root, "migration", async () => {
+      if (transition(paths.root)) throw new Error("Finish the interrupted installation before migrating.");
+      return migrate();
+    });
   } finally {
     lock.release();
   }
