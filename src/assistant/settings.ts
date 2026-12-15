@@ -135,4 +135,4 @@ export const ASSISTANT_ENTER: Setting = {
 };
 
 /** Every setting of the Assistant, as a config file writes it. */
-export const ASSISTANT_SETTINGS: readonly Setting[] = [ASSISTANT_AGENT, ASSISTANT_ENTER, ASSISTANT_TRY_FIRST, ASSISTANT_TRY_FIRST_EVENTS, ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];
+export const ASSISTANT_SETTINGS: readonly Setting[] = [ASSISTANT_AGENT, ASSISTANT_ENTER, ASSISTANT_TRY_FIRST, ASSISTANT_TRY_FIRST_EVENTS, ...Object.values(CHANGE_SETTINGS), ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];
