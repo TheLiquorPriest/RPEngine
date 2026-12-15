@@ -11,7 +11,7 @@
 import type { CallLane, JsonObject, JsonValue } from "rp-harness/contract";
 import { placeOfEntity } from "../engine/scope";
 import type { PathEvent } from "../engine/thing-gm";
-import { exactThingName, tidyFindings } from "../engine/thing-tidy";
+import { exactThingName, itemAdviceFits, tidyFindings } from "../engine/thing-tidy";
 import { isThing } from "../engine/things";
 import { PLACE_EVENT } from "../engine/places-in-play";
 import type { Rejection } from "../engine/registry";
@@ -569,27 +569,41 @@ async function runWorldNear(call: Call, reading: Reading, a: Asked): Promise<Nea
   return localNearSearch(ask.state ?? reading.state, call.deps.env, ask, { nearDistance: call.settings.nearDistance });
 }
 
-/** Read only the applied changes of this turn and reality. Never send GM fixes, hidden matches or totals. */
+/** Only this write's applied rows can seed advice. Never send GM fixes, hidden matches or totals. */
 function adviseThings(call: Call, reading: Reading, rows: readonly ChangeRow[], reply: Reply): void {
   const { ctx, turn } = reading;
+  const { worldListed, searchHits, nearMatches, worldChars } = call.settings;
+  const limit = Math.min(worldListed, searchHits, 64);
   const things = new Set<string>();
   const path: PathEvent[] = [];
-  const last = rows.at(-1)?.id;
-  for (const row of turn ? call.deps.store.changes(turn.id) : rows) {
-    if (!row.applied || row.reality !== reading.reality || (last !== undefined && row.id > last) || (row.job !== null && row.job !== call.agent.job)) continue;
+  for (const row of rows) {
+    if (!row.applied || row.reality !== reading.reality || row.job !== (call.agent.job ?? null) || row.handle !== call.agent.id) continue;
     for (const ref of aboutOf(call.deps.env, row.op, row.value)) {
       if (!ref.startsWith("entity:")) continue;
       const id = ref.slice(7);
       if (isThing(ctx, id) && visibleEntity(reading, id)) things.add(id);
+      if (things.size > limit) return;
     }
     const event = eventOf(row.op, row.value);
-    if (event?.type === "spawn") path.push({ turn: turn?.depth ?? 0, origin: "agent", unit: String(row.id), event });
+    if (event?.type === "spawn" && things.has(event.entity.id)) path.push({ turn: turn?.depth ?? 0, origin: "agent", unit: String(row.id), event });
   }
-  if (things.size === 0) return;
-  const findings = tidyFindings(ctx, path, { things, viewer: ctx.world.pov, kinds: ["duplicate", "too_big", "two_places", "worn_elsewhere", "size_unknown"] });
+  if (things.size === 0 || call.signal.aborted || !itemAdviceFits(ctx.state)) return;
+  const findings = tidyFindings(ctx, path, { things, viewer: ctx.world.pov, pairLimit: Math.min(limit, nearMatches), kinds: ["duplicate", "too_big", "two_places", "worn_elsewhere", "size_unknown"] });
   const tidy: JsonObject[] = [];
+  const lines: string[] = [];
+  let room = worldChars - JSON.stringify({ tidy }).length;
+  const add = (item: JsonObject, key: string, fields: Fields): void => {
+    const line = call.lines.line(key, fields) ?? "";
+    const cost = JSON.stringify(item).length + (tidy.length ? 1 : 0) + line.length;
+    if (cost > room) return;
+    room -= cost;
+    tidy.push(item);
+    if (line.trim()) lines.push(line);
+  };
   let review: ReturnType<typeof reviewItemPairs> | undefined;
   for (const finding of findings) {
+    if (call.signal.aborted) return;
+    if (tidy.length >= limit || room <= 0) break;
     if (finding.kind === "duplicate") {
       const fix = finding.fix?.ops[0];
       if (fix?.op !== "item" || fix.change.do !== "merge") continue;
@@ -601,31 +615,52 @@ function adviseThings(call: Call, reading: Reading, rows: readonly ChangeRow[], 
       const drop_name = reading.nameOf(drop);
       const merge = { op: "merge", keep, drop, ...basis };
       const fields = { keep, drop, keep_name, drop_name, exact: exactThingName(keep_name) === exactThingName(drop_name) };
-      tidy.push({ kind: finding.kind, ...fields, merge });
-      reply.line("tidy_duplicate", { ...fields, merge: JSON.stringify(merge) });
+      add({ kind: finding.kind, ...fields, merge }, "tidy_duplicate", { ...fields, merge: JSON.stringify(merge) });
     } else {
       const item = finding.things[0];
       if (!item) continue;
       const fields = { kind: finding.kind, item, name: reading.nameOf(item) };
-      tidy.push(fields);
-      reply.line("tidy_item", fields);
+      add(fields, "tidy_item", fields);
     }
   }
-  if (tidy.length === 0) return;
-  reply.data({ tidy });
+  if (tidy.length === 0 || call.signal.aborted) return;
+  for (const text of lines) {
+    reply.parts.push({ type: "text", text });
+    reply.kinds.push("line");
+  }
+  reply.data({ tidy }, { pretty: false });
   if (reply.wrote) reply.receipt({ ...reply.wrote.lists, tidy }, reply.wrote.rest);
+}
+
+/** Check the entire batch before lookups, preparation or lane probes. Older probes carry no resolved right. */
+async function mergeRestriction(call: Call, asked: readonly Asked[], probe: boolean): Promise<Unread | undefined> {
+  call.signal.throwIfAborted();
+  const narrow = call.right === "merge";
+  const first = asked.find((a) => a.def.name === "merge") ?? asked[0]!;
+  const refuse = (a: Asked, code = "not_held"): Unread => ({ line: "not_applicable", fields: { n: a.n, op: a.def.name, code }, data: { code } });
+  if (call.tool !== "world_apply" || !isItemReviewer(call) || typeof call.trial === "string") return refuse(first);
+  if (!narrow && call.right !== "yes" && !(probe && call.right === undefined)) return refuse(first);
+  if (narrow) {
+    const other = asked.find((a) => a.def.name !== "merge" || a.args.near !== undefined || (a.args.lane !== undefined && a.args.lane !== "engine"));
+    if (other) return refuse(other);
+    if ((await call.deps.files.read("tools", "world_apply")) === undefined) return refuse(first);
+    if (call.trial !== true) {
+      const unreviewed = asked.find((a) => typeof a.args.expected !== "string" || a.args.expected === "");
+      if (unreviewed) return refuse(unreviewed, "stale");
+    }
+  }
+  if ((await call.deps.files.read("tools", "item_merge")) === undefined) return refuse(first);
 }
 
 export async function runOperations(call: Call, asked: readonly Asked[], explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Promise<Reply> {
   const nearOps = asked.filter((a) => isWorldNearLook(a.def.name, a.args));
   const writeOps = asked.filter((a) => !isWorldNearLook(a.def.name, a.args));
   const merge = writeOps.find((a) => a.def.name === "merge");
-  if (merge) call.signal.throwIfAborted();
-  const reviewer = call.tool === "world_apply" && isItemReviewer(call) && call.right === "yes";
-  const canMerge = reviewer && writeOps.length > 0 && (await call.deps.files.read("tools", "item_merge")) !== undefined;
-  const denied = (a: Asked) => call.reply().line("not_applicable", { n: a.n, op: a.def.name, code: "not_held" }).line("nothing_recorded", {}).fail();
-  // Named trials can later stage raw events without rechecking the review.
-  if (merge && (!canMerge || typeof call.trial === "string")) return denied(merge);
+  if (merge || call.right === "merge") {
+    const denied = await mergeRestriction(call, asked, false);
+    if (denied) return tellUnread(call.reply(), denied).line("nothing_recorded", {}).fail();
+  }
+  const reviewer = call.tool === "world_apply" && isItemReviewer(call) && (call.right === "yes" || call.right === "merge");
 
   // Pure look-before-making call (`near: true`): writes nothing, declares no lanes, searches all four sources (`4.01-means.md` §4.2, task 4.66 (a)).
   if (nearOps.length > 0 && writeOps.length === 0) {
@@ -698,13 +733,15 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   // A failed lane probe may have yielded no permissions. Never apply a merge that became readable since then.
   if (merge) {
     const gate = call.permissions?.engine;
-    if (gate?.lane !== "engine" || (gate.setting !== "auto" && gate.setting !== "never" && !(gate.setting === "confirm" && gate.answer))) return denied(merge);
+    if (gate?.lane !== "engine" || (gate.setting !== "auto" && gate.setting !== "never" && !(gate.setting === "confirm" && typeof gate.answer?.go === "boolean"))) {
+      return call.reply().line("not_applicable", { n: merge.n, op: "merge", code: "not_held" }).line("nothing_recorded", {}).fail();
+    }
   }
   const held = heldOf(stagedCall, writeOps);
   const skip = new Set(held.keys());
   // Pin even a direct pair of ids to what was just checked. Queue contention must not silently change a review.
   const reviewed = merge ? writeOps.map((a) => {
-    if (a.def.name !== "merge") return a;
+    if (a.def.name !== "merge" || a.args.expected !== undefined) return a;
     const expected = tried.afters.get(a.n)!.add(base.state).expected;
     return { ...a, args: { ...a.args, expected } };
   }) : writeOps;
@@ -814,9 +851,22 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
     }
   }
   await answerDraftOffThread(run.draft, done, reply, { operations: left, added, short, sent: writeOps.map((a) => a.args) });
-  if (canMerge && !isBuildFurther && done.rows.some((row) => row.applied)) {
-    const doc = call.deps.env.worlds(done.state.world.revision);
-    if (doc) adviseThings(call, run.draft.base.over(done.state, call.deps.env.registry.context(doc, done.state.world)), done.rows, reply);
+  if (reviewer && !isBuildFurther && !call.signal.aborted && done.rows.length <= Math.min(call.settings.editOps, 512) && done.rows.some((row) => row.applied)) {
+    // Optional reads must never replace a committed result with a fault or interrupt its receipt.
+    try {
+      if (!merge && (await call.deps.files.read("tools", "item_merge")) === undefined) return reply;
+      if (call.signal.aborted) return reply;
+      const doc = call.deps.env.worlds(done.state.world.revision);
+      if (doc) adviseThings(call, run.draft.base.over(done.state, call.deps.env.registry.context(doc, done.state.world)), done.rows, reply);
+    } catch (error) {
+      if (call.signal.aborted) return reply;
+      try {
+        call.deps.env.failed?.({ op: "thing-tidy", error, turn: call.scope.turn ?? "", change: null });
+      } catch {
+        // Even a reporting failure cannot revoke the committed receipt.
+        return reply;
+      }
+    }
   }
   return reply;
 }
@@ -827,9 +877,9 @@ async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLa
   const first = stagedCall.reply();
   const asked = readCall(args, stagedCall, first);
   if (asked === null) return [];
+  if ((call.right === "merge" || asked.some((a) => a.def.name === "merge")) && await mergeRestriction(stagedCall, asked, true)) return [];
   const writing = asked.filter((a) => !isWorldNearLook(a.def.name, a.args));
   if (writing.length === 0) return [];
-  if (writing.some((a) => a.def.name === "merge") && (await call.deps.files.read("tools", "item_merge")) === undefined) return [];
   const base = await readingOrOffThread(stagedCall, first);
   if (base === null) return [];
   await prepareBases(stagedCall, writing);

@@ -794,8 +794,12 @@ const merge: OpDef = {
     if (protectedOp) return protectedOp;
     const { keep, drop, expected } = o.args;
     if (typeof keep !== "string" || typeof drop !== "string") return refuse("missing_entity");
+    // The lane probe predates the answer. A positive confirmation only covers the caller's original fingerprint.
+    const gate = o.call.permissions?.engine;
+    const confirmed = o.call.trial !== true && gate?.setting === "confirm" && gate.answer?.go === true;
+    if (confirmed && typeof expected !== "string") return refuse("stale");
     const review = reviewItemPairs(o.call, o.reading)(keep, drop);
-    if ("code" in review) return refuse(review.code);
+    if ("code" in review) return refuse(confirmed ? "stale" : review.code);
     if (expected !== undefined && expected !== review.expected) return refuse("stale");
     o.after(() => ({ keep, drop, expected: review.expected }));
     return writer.run(o);
