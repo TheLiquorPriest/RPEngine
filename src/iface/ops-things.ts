@@ -735,21 +735,33 @@ function kindChoices(o: OpContext): string[] {
 }
 
 export function isItemReviewer({ agent }: OpContext["call"]): boolean {
-  return agent.plays === undefined && agent.key === agent.definition && (agent.definition === "author" || agent.definition === "keeper");
+  return agent.job === undefined && agent.parent === undefined && agent.plays === undefined && agent.key === agent.definition && (agent.definition === "author" || agent.definition === "keeper");
 }
 
 export function visibleEntity({ ctx }: Reading, id: string): boolean {
   return canSeeEntity(ctx.registry, ctx.world, ctx.state, ctx.world.pov, id);
 }
 
+/** A review cannot be moved to a sibling reply or a session other than the one being served. */
+export function reviewHead(call: OpContext["call"], turn: Reading["turn"]): string | null | undefined {
+  const { scope, deps } = call;
+  const served = deps.reads?.scope?.();
+  if (scope.user !== deps.store.id || !turn || scope.turn !== turn.id || scope.chat !== turn.chat || turn.joined || turn.status === "dropped") return;
+  if (served && (served.user !== scope.user || served.chat !== scope.chat || served.session !== scope.session || served.turn !== scope.turn)) return;
+  const chat = deps.store.chat(scope.chat);
+  if (!chat || chat.deleted !== null) return;
+  const head = chat.head;
+  // An open swipe can intentionally start before the head. A new turn cannot follow an abandoned parent.
+  if (turn.status === "open") {
+    if (turn.kind === "new" && (turn.parent === null ? null : deps.store.turn(turn.parent)?.node) !== head) return;
+  } else if (turn.node !== head) return;
+  return head;
+}
+
 /** Bind a review to the selected state and the records the item writer would redirect. */
 export function reviewItemPairs(call: OpContext["call"], reading: Reading) {
   const { ctx, turn } = reading;
-  const head = call.deps.store.chat(call.scope.chat)?.head ?? null;
-  // An open swipe can intentionally start before the head. A new turn cannot follow an abandoned parent.
-  const stale = turn !== null && (turn.status === "open"
-    ? turn.kind === "new" && (turn.parent === null ? null : call.deps.store.turn(turn.parent)?.node) !== head
-    : turn.node !== head);
+  const head = reviewHead(call, turn);
   const incoming = new Map<string, Set<string>>();
   for (const [id, e] of Object.entries(ctx.state.entities)) {
     for (const r of e.relations) {
@@ -760,7 +772,7 @@ export function reviewItemPairs(call: OpContext["call"], reading: Reading) {
     }
   }
   return (keep: string, drop: string): { code: string } | { expected: string } => {
-    if (stale) return { code: "stale" };
+    if (head === undefined) return { code: "stale" };
     for (const id of [keep, drop]) {
       if (!isThing(ctx, id) || isGone(ctx.state, id) || !visibleEntity(reading, id)) return { code: "missing_entity" };
     }

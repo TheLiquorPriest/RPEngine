@@ -306,7 +306,7 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
           },
         ],
       },
-      { scope, run: "run-p1", agent: { id: "gm:1", definition: "gm", key: "gm" }, callId: "c-promise-1", signal: new AbortController().signal, onUpdate: () => undefined },
+      { scope, run: "run-p1", agent: { id: "gm:1", definition: "gm", key: "gm" }, callId: "c-promise-1", signal: new AbortController().signal, right: "yes", onUpdate: () => undefined },
     );
     expect(promised.error).toBeUndefined();
 
@@ -378,7 +378,7 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
           },
         ],
       },
-      { scope, run: "run-p2", agent: { id: "gm:1", definition: "gm", key: "gm" }, callId: "c-promise-2", signal: new AbortController().signal, onUpdate: () => undefined },
+      { scope, run: "run-p2", agent: { id: "gm:1", definition: "gm", key: "gm" }, callId: "c-promise-2", signal: new AbortController().signal, right: "yes", onUpdate: () => undefined },
     );
     const offer = await talkOffer(b, TALK_OF_CHAT);
     expect(offer.family("promise_deliver")).toBe("world_pages");
@@ -552,7 +552,7 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
           },
         ],
       },
-      { scope: scopeLeave, run: "run-leave", agent: { id: "gm:1", definition: "gm", key: "gm" }, callId: "c-make-bakery", signal: new AbortController().signal, onUpdate: () => undefined },
+      { scope: scopeLeave, run: "run-leave", agent: { id: "gm:1", definition: "gm", key: "gm" }, callId: "c-make-bakery", signal: new AbortController().signal, right: "yes", onUpdate: () => undefined },
     );
     expect(madeSpot.error).toBeUndefined();
 

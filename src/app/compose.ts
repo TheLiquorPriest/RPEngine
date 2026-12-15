@@ -15,6 +15,7 @@
 // install's database holds them at this build's version whether or not a migration ever ran there. The
 // turn lane reads no migration: what one carried of a chat is handed to it from here.
 
+import type { HostTool } from "rp-harness/contract";
 import type { Clock, CreateHarnessOptions } from "rp-harness";
 import { doorArea } from "../adapter/lumiverse/area";
 import { loreBooks } from "../adapter/lumiverse/books";
@@ -476,8 +477,8 @@ export function compose(options: ComposeOptions = {}): Composition {
       toolRights: async (user, chat) => {
         const at = scope(user, chat ?? NO_CHAT);
         const tools = await made().env.tools.all(at);
-        const map = new Map<string, string>();
-        for (const t of tools) if (t.right !== undefined) map.set(t.name, t.right);
+        const map = new Map<string, Pick<HostTool, "right" | "rightStates">>();
+        for (const { name, right, rightStates } of tools) if (right !== undefined) map.set(name, { right, ...(rightStates && { rightStates }) });
         return map;
       },
       beforeFirstTurnAfterUpdate: (user, chat) => {

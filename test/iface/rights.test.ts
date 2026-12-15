@@ -9,7 +9,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject, ToolCtx } from "rp-harness/contract";
 import type { Answer, RecordedRequest, Reply } from "rp-harness/testing/rig";
 import { TALK_SESSION } from "../../src/assistant";
 import { addCharacter, CastRecord, chatLine, findCharacter, pinCasting } from "../../src/cast";
@@ -23,6 +23,7 @@ import { STORY_TOOLS } from "../../src/story/tools";
 import { storyAt } from "../../src/story/path";
 import { StoryRecord } from "../../src/story/record";
 import { REVISE_TOOLS } from "../../src/turn/revise";
+import { turnSettings } from "../../src/turn/settings";
 import { inventedWorld } from "../store/fixtures";
 import { acceptWholeFiles, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
 
@@ -141,6 +142,76 @@ describe("tool rights declarations and enforcement (4.63)", () => {
     expect(carriedSpec.right).toBe("reply.release");
     await carriedSpec.run({}, { scope: { user: USER, chat: CHAT, session: "turn-session" }, agent: { id: "a1", definition: "author" }, run: "r1", callId: "c1", signal: new AbortController().signal, right: "yes", onUpdate: () => undefined });
     expect(seenRight).toBe("yes");
+  });
+
+  test("the served turn gives both standing reviewers a bounded finding from another writer through the host reader", async () => {
+    const b = await openTurnBed({ answers: [], global: "engine:\n  itemAdviceEntities: 700\n  itemAdviceChanges: 800\n  itemAdviceLinks: 6000\n  itemAdviceNameChars: 90000\n  itemAdviceGroup: 80\n  worldListItems: 80\n  searchHits: 80\n  nearMatches: 70\n  worldChars: 120000\n" });
+    beds.push(b);
+    const doc = inventedWorld();
+    for (let i = 0; i < 520; i++) {
+      const id = "barrel_" + i;
+      doc.entities[id] = { ...doc.entities.cask!, id, name: i < 65 ? "Cask of cider" : "Barrel " + i };
+    }
+    doc.entities.hidden_barrel = { ...doc.entities.cask!, id: "hidden_barrel", visibility: "secret" };
+    await playsWorld(b, doc);
+    const store = b.turns.store.user(USER);
+    const turn = await b.app.writes.run(() => store.beginTurn({ chat: CHAT, kind: "new" }));
+    const scope = { user: USER, chat: CHAT, session: "turn-session", turn: turn.id };
+    const { env } = b.turns;
+    expect((await turnSettings(env.files, scope, env.log)).engine).toMatchObject({
+      itemAdviceEntities: 700, itemAdviceChanges: 800, itemAdviceLinks: 6000, itemAdviceNameChars: 90000, itemAdviceGroup: 80,
+    });
+    const tools = await env.tools.all(scope);
+    expect(tools.filter((t) => t.rightStates).map((t) => [t.name, t.right, t.rightStates])).toEqual([["world_apply", "records.world", ["merge"]]]);
+    const write = tools.find((t) => t.name === "world_apply")!;
+    const read = tools.find((t) => t.name === "world_query")!;
+    const ctx = (definition: string): ToolCtx => ({
+      scope, agent: { id: definition + "-1", definition, key: definition }, run: "r", callId: "item-" + definition,
+      signal: new AbortController().signal, onUpdate() {},
+    });
+    const source = { from: "prose", message: "m-11" };
+    const writer = { ...ctx("gm"), right: "yes" };
+    const spawned = await write.run({ operations: [{ op: "spawn", name: "Cask of cider", at: "cellar", source }] }, writer);
+    expect(spawned.error).toBeUndefined();
+    expect(spawned.data).not.toHaveProperty("tidy");
+    await b.app.writes.run(() => store.addChanges(turn.id, Array.from({ length: 515 }, () => ({
+      lane: "engine", op: "set", value: { type: "set", entity: "bram", field: "mood", value: "busy" },
+    }))));
+    await b.app.writes.run(() => store.tieTurn(turn.id, { message: source.message, hash: "first" }));
+    const before = store.changes(turn.id);
+    const args = { at: "world", depth: 0 };
+    const keeper = ctx("keeper");
+    const author = ctx("author");
+    const query = async (who: ToolCtx) => {
+      const result = await read.run(args, who);
+      expect(result.error).toBeUndefined();
+      return result.data;
+    };
+    const data = await query(keeper);
+    expect(data).toHaveProperty("tidy");
+    if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.tidy)) throw new Error("missing finding");
+    const pair = data.tidy.find((f) => f && typeof f === "object" && !Array.isArray(f) && f.kind === "duplicate");
+    if (!pair || typeof pair !== "object" || Array.isArray(pair) || !pair.merge || typeof pair.merge !== "object" || Array.isArray(pair.merge)) throw new Error("missing review");
+    expect(data.tidy.filter((f) => f && typeof f === "object" && !Array.isArray(f) && f.kind === "duplicate")).toHaveLength(66);
+    expect(pair.exact).toBe(true);
+    expect(pair.merge.expected).toBeString();
+    expect(JSON.stringify(data.tidy)).not.toContain("hidden_barrel");
+    expect(await query(author)).toMatchObject({ tidy: data.tidy });
+    for (const who of [writer, { ...keeper, agent: { ...keeper.agent, parent: "other" } }, { ...author, agent: { ...author.agent, key: "keeper" } }]) {
+      expect(await query(who)).not.toHaveProperty("tidy");
+    }
+    const other = { ...keeper, scope: { ...scope, session: "different" } };
+    expect((await read.run(args, other)).error).toBe(true);
+    const review = { operations: [{ ...pair.merge, source }] };
+    const approved: ToolCtx = { ...keeper, right: "merge", permissions: { engine: { lane: "engine", setting: "confirm", answer: { go: true } } } };
+    expect((await write.run(review, { ...approved, scope: other.scope })).error).toBe(true);
+    expect((await write.run({ ...review, operations: [...review.operations, { op: "place", what: "knife", at: "cellar", source }] }, approved)).error).toBe(true);
+    expect(store.changes(turn.id)).toEqual(before);
+    const result = await write.run(review, approved);
+    expect(result.error).toBeUndefined();
+    expect(store.changes(turn.id).slice(before.length)).toContainEqual(expect.objectContaining({ handle: keeper.agent.id, source: "prose", cite: { message: source.message } }));
+    expect((await write.run(review, approved)).error).toBe(true);
+    expect(await query(keeper)).not.toHaveProperty("tidy");
   });
 
   test("with records.world: no on a folder definition, world_apply and other records.world tools are neither declared to the model nor returned by tool_search", async () => {

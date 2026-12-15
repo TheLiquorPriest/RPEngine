@@ -145,13 +145,14 @@ export interface TidyOptions {
   things?: ReadonlySet<EntityId>;
   viewer?: EntityId;
   pairLimit?: number;
+  groupLimit?: number;
 }
 
-/** Optional synchronous advice only. Stop before indexing, sorting or hashing an oversized world. */
-export function itemAdviceFits(state: ReadContext["state"]): boolean {
-  let records = 512;
-  let links = 4096;
-  let chars = 65536;
+/** Stop before indexing, sorting or hashing an oversized world for optional advice. */
+export function itemAdviceFits(state: ReadContext["state"], limits: { itemAdviceEntities: number; itemAdviceLinks: number; itemAdviceNameChars: number }): boolean {
+  let records = limits.itemAdviceEntities;
+  let links = limits.itemAdviceLinks;
+  let chars = limits.itemAdviceNameChars;
   for (const id in state.entities) {
     if (--records < 0) return false;
     const e = own(state.entities, id);
@@ -250,6 +251,7 @@ export function tidyFindings(ctx: ReadContext, path: readonly PathEvent[], opts:
     }
     // 5. Likely duplicates.
     const pairLimit = opts.pairLimit ?? Infinity;
+    const groupLimit = opts.groupLimit ?? PAIR_LIMIT;
     const heads = new Map<string, EntityId[]>();
     // Only index names relevant to this turn, filtering before the common-noun cap.
     const keys = (id: EntityId): Set<string> => {
@@ -262,7 +264,7 @@ export function tidyFindings(ctx: ReadContext, path: readonly PathEvent[], opts:
         const ids = heads.get(head);
         if (ids === undefined) {
           if (!opts.things) heads.set(head, [id]);
-        } else if (ids.length <= PAIR_LIMIT) ids.push(id);
+        } else if (ids.length <= groupLimit) ids.push(id);
       }
     }
     const typeOf = (id: EntityId): string | null => {
@@ -271,7 +273,7 @@ export function tidyFindings(ctx: ReadContext, path: readonly PathEvent[], opts:
     };
     const pairs = new Map<string, { a: EntityId; b: EntityId; why: string }>();
     buckets: for (const ids of heads.values()) {
-      if (ids.length < 2 || ids.length > PAIR_LIMIT) continue;
+      if (ids.length < 2 || ids.length > groupLimit) continue;
       for (const a of ids) {
         if (opts.things && !opts.things.has(a)) continue;
         for (const b of ids) {
