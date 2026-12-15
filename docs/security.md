@@ -43,6 +43,16 @@ The extension takes RPE's registration only at a bare address on this machine (a
 
 **One RPE serves one Lumiverse user.** A sign-in as another user is refused before anything is written.
 
+## Recovery permissions
+
+[Local enrollment](install.md#recover-a-managed-runtime-from-lumiverse) permits the named Lumiverse account to request a confirmed start or restart of one verified service. The monitor runs separately under the same non-root account. It opens an outbound connection using the saved sign-in. The owner-only Unix socket checks readiness against a heartbeat from the same running process. The extension receives no shell, paths, process IDs or choice of unit. The monitor refuses changed commands, overrides, pending maintenance or an unverified installation.
+
+Only enrollment and revocation edit the installed extension manifest. Its `rpeRecovery` list holds a digest of the origin, account and installation, the installation scope and a public key per pairing. The signing key stays in RPE's secrets file. Reload the extension after changing a pin. Revocation invalidates local consent before cleanup.
+
+When the configured local Lumiverse database is readable, the monitor checks up to `service.sessionRows` expirations for the exact account, read-only. It reads no session tokens there. No valid unexpired row means refusal. An absent or unreadable database adds no assurance and the other checks still apply. Another login, including the monitor's own, can satisfy this account check even after the browser signs out. Only the host can revoke its sockets and tickets. These checks cannot prove that a specific browser session is still signed in or that a person pressed a button.
+
+RPE records intent before dispatch, then checks the new invocation, boot, build, readiness and advancing heartbeat. A lost acknowledgment never causes an automatic retry. A recorded unknown outcome or a full ledger (`service.recoveryReceipts`) requires local inspection and fresh enrollment. The cooldown and the service start limits also apply.
+
 ## Secrets
 
 Your model providers' keys, sign-ins to providers, and RPE's sign-in to Lumiverse are in `secrets.json` in RPE's data folder, which only your account can read. They are never in the files agents see, never in a transcript or a turn's folder, and never sent to a page. Your Lumiverse password is asked for when RPE signs in, and is not kept.

@@ -102,6 +102,20 @@ By default RPE listens on `127.0.0.1`, port `7871`.
 
 `rpe status` names the file updates come from. Run from a copy that is not the extension's own folder in Lumiverse's data folder, `rpe up` says that updates will come only from that copy.
 
+For a finite memory cap the unit also sets `MemoryHigh` to 80% of the cap, rounded down to whole MiB. With `infinity` the unit omits that soft limit. The manager's `service.managerStopSeconds` (30 by default) must exceed the whole application stop budget, `service.stopWaitSeconds` (20 by default). Check both with `rpe status`. Install and update check the loaded unit and restore the previous files if verification fails. Custom units and drop-ins need manual management. If work remains, the wait expires, or the running version cannot verify that it is idle, the install stops. Finish the work and shut down the service locally before upgrading an older version that cannot answer the check.
+
+### Recover a managed runtime from Lumiverse
+
+This optional monitor runs as a separate Linux user service with its own finite memory cap (`service.monitorMemory`, initially 512M). It needs a running managed RPE installed from the local extension, the same Bun executable, a saved sign-in, and an enabled extension with its permissions granted. Use the same origin as the browser, with HTTPS or loopback HTTP. A foreground process, a container without a user manager, launchd and Task Scheduler use the instructions below.
+
+1. Run `rpe status` as the service account. Check the data folder, update source, Lumiverse origin, account ID and service name. For `rpe-<name>.service`, use just `<name>`.
+2. On the server, run `rpe allow recovery --name <name> --user <account-id>`. Give the exact ID from status. Add `--data <folder>` to each command for a separate data folder. Only this explicit command enrolls an account. A build without the recovery transport refuses enrollment.
+3. Reload the extension in Lumiverse so it reads its new public key. Check the runtime status there. Repeat separately for another installation and its own account.
+
+Confirm a start only for a stopped service. A graceful restart requires verified idle work and both health checks. Wait if work is busy or unknown. Only sustained loss of both checks after startup can offer a separate interruption. Interrupted work may be lost. A recovered service still needs its connection and any interrupted work checked separately. If a reply was lost, reopen the operation to check its result. An unknown result blocks further actions. Inspect the service locally before re-enrolling.
+
+Run `rpe deny recovery` on the server to revoke, then reload the extension. `rpe down` also revokes recovery. If cleanup fails, finish any ongoing operation, check the managed files and run deny again. After a change of installation, build, executable, account, unit or key, deny the old binding, verify the new installation locally and repeat setup. An extension update can replace the public key list. See [Recovery permissions](security.md#recovery-permissions).
+
 ### Keep it running on macOS, Windows and in a container
 
 Without systemd, `rpe up` starts RPE itself and stays in the foreground. Asked for `--systemd` where there is none, it says so, installs RPE's own copy in the data folder all the same (`<data>/app/current/rpe.js`, with its folders; `<data>` is RPE's data folder, `~/.local/share/rpe` unless `--data` or `RPE_DATA` names another), prints the line that runs that copy, and serves in the foreground. You keep RPE running across logouts and reboots with your system's own service manager, running that line as your account: `<bun> <data>/app/current/rpe.js serve --data <data>`. Nothing restarts RPE onto an update there: after you update the extension, run `rpe up --systemd` again, which puts the new build in RPE's copy, then restart RPE (below, for each system).
