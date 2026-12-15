@@ -27,7 +27,7 @@ import type { Holding, MindEditOp, MindLengths } from "../shared/minds";
 import type { EditOp } from "../shared/edit-ops";
 import { isBlobHash, isWorkspacePath } from "../shared/stores";
 import type { ChatScheduleChange, RoutineEntry } from "../shared/routines";
-import { ROUTINE_AWARENESS, ROUTINE_MODES, ROUTINE_ROLES, SKIP_LIVES } from "../shared/routines";
+import { blockShapeProblems, validScheduleChange, ROUTINE_AWARENESS, ROUTINE_MODES, ROUTINE_ROLES, SKIP_LIVES } from "../shared/routines";
 import { isBand, tierOf } from "../shared/tiers";
 import type { EffectSpec, FieldDef, FieldType, WorldDoc } from "../shared/world";
 import { BUILTIN_RELATIONS, formatMoney, readSectionFeed, spanRecords } from "../shared/world";
@@ -788,16 +788,41 @@ export interface TooMany {
 }
 
 /** Operations from a request, each read by `one`: null when any is malformed or there are none; more than `most` (when a most is given) are told as such. */
-function parseOps<T>(raw: unknown, one: (o: Record<string, unknown>) => T | null, most?: number): T[] | TooMany | null {
+function parseOps<T>(raw: unknown, one: (o: Record<string, unknown>) => T | null, most?: number, unread?: (n: number) => void): T[] | TooMany | null {
   if (!Array.isArray(raw) || raw.length === 0) return null;
   if (most !== undefined && raw.length > most) return { tooMany: { count: raw.length, most } };
   const out: T[] = [];
   for (const o of raw) {
     const op = isRecord(o) ? one(o) : null;
-    if (op === null) return null;
+    if (op === null) {
+      unread?.(out.length + 1);
+      return null;
+    }
     out.push(op);
   }
   return out;
+}
+
+interface EditIngress {
+  registry: Registry;
+  routineOnly: boolean;
+  unread(n: number): void;
+}
+
+const nonblank = (v: unknown): v is string => str(v) && v.trim() !== "";
+
+/** Check the GM registration before any earlier operation runs. The effect keeps its world-dependent checks. */
+function allowedEffect(reg: Registry, op: Extract<EditOp, { op: "effect" }>): boolean {
+  const def = reg.effects.get(op.effect);
+  if (def?.gm !== true) return false;
+  if (Object.keys(op.args).some((key) => key.endsWith("?") || (!def.args.includes(key) && !def.args.includes(`${key}?`)))) return false;
+  return def.args.every((key) => {
+    const optional = key.endsWith("?");
+    if (optional) key = key.slice(0, -1);
+    if (!hasOwn(op.args, key)) return optional;
+    const value = op.args[key];
+    return value !== undefined && (def.gmArg?.(key, value) ?? true);
+  });
 }
 
 /**
@@ -805,9 +830,29 @@ function parseOps<T>(raw: unknown, one: (o: Record<string, unknown>) => T | null
  * malformed or there are none, and more than `most` told as too many (`TooMany`). What they name is checked when they resolve.
  */
 export function parseEditOps(raw: unknown): EditOp[] | null;
-export function parseEditOps(raw: unknown, most: number): EditOp[] | TooMany | null;
-export function parseEditOps(raw: unknown, most?: number): EditOp[] | TooMany | null {
-  return parseOps(raw, parseEditOp, most);
+export function parseEditOps(raw: unknown, most: number, ingress?: EditIngress): EditOp[] | TooMany | null;
+export function parseEditOps(raw: unknown, most?: number, ingress?: EditIngress): EditOp[] | TooMany | null {
+  return parseOps(raw, (o) => {
+    const op = parseEditOp(o, nonblank);
+    if (!op) return null;
+    if (ingress?.routineOnly && op.op !== "routine_follow" && op.op !== "routine_block" && op.op !== "schedule_override") return null;
+    if (op.op === "effect" && ingress && !allowedEffect(ingress.registry, op)) return null;
+    if (op.op === "routine_block" && op.value !== null) {
+      const value = { ...op.value, id: op.block };
+      if (blockShapeProblems(value, false).length) return null;
+      return { ...op, value };
+    }
+    if (op.op === "schedule_override" && op.value !== null && !validScheduleChange(op.value)) return null;
+    if (op.op === "item" || op.op === "place") {
+      const c = op.change;
+      for (const [key, value] of Object.entries(c)) {
+        if (["item", "place", "parent", "owner", "who", "from", "to", "by", "slot", "set", "keep", "drop", "type", "class", "category"].includes(key) && str(value) && !nonblank(value)) return null;
+        if (["at", "to", "home"].includes(key) && isRecord(value) && !Object.values(value).every(nonblank)) return null;
+      }
+      if (c.do === "set_save" && c.pieces?.some((p) => !nonblank(p.item) || (p.slot !== undefined && !nonblank(p.slot)))) return null;
+    }
+    return op;
+  }, most, ingress?.unread);
 }
 
 /**
@@ -845,7 +890,7 @@ export function parseFixOps(raw: unknown, most?: number): FixOp[] | TooMany | nu
       case "mind_knowledge":
         return parseMindOp(o);
       default:
-        return parseEditOp(o);
+        return parseEditOp(o, str);
     }
   }, most);
 }
@@ -877,14 +922,14 @@ function parseMindOp(o: Record<string, unknown>): MindEditOp | null {
 }
 
 /** One GM editor operation, checked for shape: null when malformed. */
-function parseEditOp(o: Record<string, unknown>): EditOp | null {
+function parseEditOp(o: Record<string, unknown>, str: typeof nonblank): EditOp | null {
   switch (o.op) {
     case "set":
       return str(o.entity) && str(o.field) && o.value !== undefined ? { op: "set", entity: o.entity, field: o.field, value: o.value as JsonValue } : null;
     case "add":
-      return str(o.entity) && str(o.field) && typeof o.delta === "number" ? { op: "add", entity: o.entity, field: o.field, delta: o.delta } : null;
+      return str(o.entity) && str(o.field) && typeof o.delta === "number" && Number.isFinite(o.delta) ? { op: "add", entity: o.entity, field: o.field, delta: o.delta } : null;
     case "link":
-      if (!str(o.rel) || !str(o.from) || !str(o.to) || (o.fields !== undefined && !isRecord(o.fields)) || (o.until !== undefined && typeof o.until !== "number")) return null;
+      if (!str(o.rel) || !str(o.from) || !str(o.to) || (o.fields !== undefined && !isRecord(o.fields)) || (o.until !== undefined && !Number.isFinite(o.until))) return null;
       return { op: "link", rel: o.rel, from: o.from, to: o.to, ...(isRecord(o.fields) ? { fields: o.fields as JsonObject } : {}), ...(typeof o.until === "number" ? { until: o.until } : {}) };
     case "unlink":
       return str(o.rel) && str(o.from) && str(o.to) ? { op: "unlink", rel: o.rel, from: o.from, to: o.to } : null;
@@ -893,12 +938,12 @@ function parseEditOp(o: Record<string, unknown>): EditOp | null {
     case "put":
       return str(o.entity) && (o.into === null || str(o.into)) ? { op: "put", entity: o.entity, into: o.into } : null;
     case "adjust":
-      return str(o.account) && typeof o.cents === "number" ? { op: "adjust", account: o.account, cents: o.cents } : null;
+      return str(o.account) && typeof o.cents === "number" && Number.isFinite(o.cents) ? { op: "adjust", account: o.account, cents: o.cents } : null;
     case "stage":
       return str(o.track) && str(o.to) ? { op: "stage", track: o.track, to: o.to } : null;
     case "entity": {
       if (!str(o.entity) || (o.tier !== undefined && !str(o.tier)) || (o.agent !== undefined && typeof o.agent !== "boolean")) return null;
-      if (o.levels !== undefined && !(isRecord(o.levels) && Object.values(o.levels).every((v) => v === null || typeof v === "number"))) return null;
+      if (o.levels !== undefined && !(isRecord(o.levels) && Object.keys(o.levels).every(str) && Object.values(o.levels).every((v) => v === null || Number.isFinite(v)))) return null;
       const levels: Record<string, number | null> = isRecord(o.levels) ? Object.fromEntries(Object.entries(o.levels).map(([d, v]) => [d, typeof v === "number" ? v : null])) : {};
       return { op: "entity", entity: o.entity, ...(str(o.tier) ? { tier: o.tier } : {}), ...(typeof o.agent === "boolean" ? { agent: o.agent } : {}), ...(isRecord(o.levels) ? { levels } : {}) };
     }
@@ -906,7 +951,7 @@ function parseEditOp(o: Record<string, unknown>): EditOp | null {
       if (!str(o.entity) || !isRecord(o.class) || !Array.isArray(o.tags) || !o.tags.every(str)) return null;
       const classes: Record<string, string[]> = {};
       for (const [facet, values] of Object.entries(o.class)) {
-        if (!safeKey(facet) || !Array.isArray(values) || !values.every(str)) return null;
+        if (!safeKey(facet) || !str(facet) || !Array.isArray(values) || !values.every(str)) return null;
         classes[facet] = values.filter(str);
       }
       return { op: "classify", entity: o.entity, class: classes, tags: o.tags.filter(str) };

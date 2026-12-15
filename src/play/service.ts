@@ -24,7 +24,8 @@ import { join } from "node:path";
 import type { Log } from "rp-harness/contract";
 import { type LiveHub, RouteError, type WriteQueue, WritesClosed } from "../app";
 import { calendarOf, clockOfStamp, placeOffset } from "../engine/calendar";
-import { resolveEdit } from "../engine/edits";
+import type { EditOp } from "../shared/edit-ops";
+import { parseEditOps, resolveEdit } from "../engine/edits";
 import { ENGINE_EVENTS } from "../engine/engine-pack";
 import { materializeIfNeeded } from "../engine/materialize";
 import { optionalQuery, own } from "../engine/pack-kit";
@@ -198,7 +199,7 @@ export type TapAsk =
   | ({ kind: "action" } & ActionAsk & { tell?: boolean })
   | { kind: "fix"; fix: FixAsk; tell?: boolean }
   | { kind: "edit"; ops: EditOpAsk[]; tell?: boolean }
-  | { kind: "ops"; ops: JsonValue[]; tell?: boolean };
+  | { kind: "ops"; ops: JsonValue[]; routineOnly?: boolean; tell?: boolean };
 
 /**
  * What a tap on the typed route came to: applied or not, what the world's rules reported, the id its Undo takes, and the answer's words;
@@ -473,17 +474,19 @@ export class PlayService {
       }
       const settings = await this.deps.settings(user, chat);
       const tell = ask.tell ?? null;
-      const { kind: _kind, tell: _tell, ...request } = ask;
+      // Parse before recordOwnerEdit warms the head or queues a write. Cite exactly what resolves.
+      const prepared = ask.kind === "ops" ? { kind: ask.kind, ops: this.readOps(ask, settings), tell } : ask;
+      const { kind: _kind, tell: _tell, ...request } = prepared;
       const resolve = (head: Head): Resolved => {
-        switch (ask.kind) {
+        switch (prepared.kind) {
           case "action":
-            return this.action(head, ask, settings);
+            return this.action(head, prepared, settings);
           case "fix":
-            return this.fix(head, ask.fix, settings);
+            return this.fix(head, prepared.fix, settings);
           case "edit":
-            return this.edit(head, ask.ops);
+            return this.edit(head, prepared.ops);
           case "ops":
-            return this.ops(head, ask.ops, settings);
+            return this.ops(head, prepared.ops);
         }
       };
       // What a tap of one of the world's actions did, in the words its press is shown in (`pressedLine`), read before it is recorded; kept
@@ -782,14 +785,26 @@ export class PlayService {
     return { opened, events: w.events.filter((e) => !opened.includes(e)), store };
   }
 
-  /** An edit of operations, as the economy's "Make this a property" sends it: all or none, locked fields writable, as many as `engine.maxEditOps` allows. */
-  private ops({ registry, world, state, seed }: Head, ops: readonly JsonValue[], settings: PlaySettings): Resolved {
-    if (ops.length === 0 || ops.length > settings.editOps) throw new Refused("bad_request", { line: "edit_ops_count", fields: { most: settings.editOps } });
+  private readOps(ask: Extract<TapAsk, { kind: "ops" }>, settings: PlaySettings): EditOp[] {
+    const ops = parseEditOps(ask.ops, settings.editOps, {
+      registry: this.deps.store.env.registry,
+      routineOnly: ask.routineOnly === true,
+      unread: (n) => {
+        this.deps.log.debug("edit_op_unread", { stage: "parse", n, category: "bad_request" });
+        throw new Refused("bad_request", { line: "edit_op_unread", fields: { n } });
+      },
+    });
+    if (!Array.isArray(ops)) throw new Refused("bad_request", { line: "edit_ops_count", fields: { most: settings.editOps } });
+    return ops;
+  }
+
+  /** One GM edit, all or none, locked fields writable. */
+  private ops({ registry, world, state, seed }: Head, ops: readonly EditOp[]): Resolved {
     // Each holder whose cash an op sets has what the world gave them opened first, as the world's own, so the sum starts from it.
     const w = new Working(registry, world, state);
-    const holders = ops.flatMap((o) => (isRecord(o) && o.op === "set" && o.field === "cash" && typeof o.entity === "string" ? [o.entity] : []));
+    const holders = ops.flatMap((o) => (o.op === "set" && o.field === "cash" ? [o.entity] : []));
     const opened = openGiven(registry, w, holders, seed);
-    const edit = resolveEdit(registry, world, w.state, ops as unknown as FixOp[], { gm: true, runSeed: seed, opened: true });
+    const edit = resolveEdit(registry, world, w.state, ops, { gm: true, runSeed: seed, opened: true });
     if ("rejection" in edit) throw new Refused("validation", { words: edit.rejection.reason });
     return { opened, events: edit.events };
   }

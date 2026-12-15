@@ -223,7 +223,7 @@ async function dueView(r: Reading, agent: AgentRef): Promise<string | null> {
     const out: ViewLine[] = [];
     const u = store.user(user);
     if (u.chat(chat) === null) return out;
-    const turn = r.scope.turn ?? world.turn;
+    const turn = r.scope.turn ?? null;
     const state = (turn === null ? u.headFor(chat, agent.job ?? null) : agent.job === undefined ? u.stateAt(turn) : u.stateFor(turn, agent.job)).state;
     const realities = realitiesOf(state, store.env.worlds);
     if (realities.length <= 1) return out;
@@ -514,6 +514,7 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
             .filter((s) => s !== "");
     if (spotMatch[1] !== undefined && targets.length === 0) return null;
     const block = await compiledSpot(r.deps, r.scope, r.guidance(), targets, {
+      head: true,
       ...(r.deps.spotOf !== undefined ? { spotOf: r.deps.spotOf } : {}),
     });
     return block === null ? null : block.text;
@@ -528,6 +529,7 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
             .map((s) => s.trim())
             .filter((s) => s !== "");
     return await compiledPromises(r.deps, r.scope, r.guidance(), where, {
+      head: true,
       ...(r.deps.spotOf !== undefined ? { spotOf: r.deps.spotOf } : {}),
     });
   }
@@ -882,7 +884,7 @@ export async function givenViews(deps: EventsDeps, scope: Scope, agent: AgentRef
     scope,
     guidance: inForce,
     world: (maps) => {
-      const world = compiled.get(maps) ?? compiledWorld(deps, scope, inForce(), maps);
+      const world = compiled.get(maps) ?? compiledWorld(deps, scope, inForce(), maps, { head: true });
       compiled.set(maps, world);
       return world;
     },

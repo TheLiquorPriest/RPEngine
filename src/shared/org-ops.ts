@@ -235,7 +235,7 @@ export function parseOrgOp(o: unknown): OrgOp | null {
   if (!isRecord(o)) return null;
   switch (o.do) {
     case "found":
-      if (!["company", "group", "trust", "nonprofit"].includes(String(o.type)) || !str(o.name) || !str(o.founder) || !opt(str, o.kind) || !opt(str, o.structure) || !opt(num, o.capital) || !opt(str, o.from) || !opt(num, o.units) || !opt(str, o.trustee) || !opt(str, o.beneficiary) || !(o.revocable === undefined || typeof o.revocable === "boolean") || !opt(str, o.purpose) || !opt(str, o.until)) return null;
+      if (!str(o.type) || !["company", "group", "trust", "nonprofit"].includes(o.type) || !str(o.name) || !str(o.founder) || !opt(str, o.kind) || !opt(str, o.structure) || !opt(num, o.capital) || !opt(str, o.from) || !opt(num, o.units) || !opt(str, o.trustee) || !opt(str, o.beneficiary) || !(o.revocable === undefined || typeof o.revocable === "boolean") || !opt(str, o.purpose) || !opt(str, o.until)) return null;
       return {
         do: "found",
         type: o.type as "company" | "group" | "trust" | "nonprofit",

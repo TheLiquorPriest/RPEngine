@@ -279,6 +279,30 @@ export function stepsIn(v: JsonValue | undefined): ProjectStep[] {
   return out;
 }
 
+/** The stored reader drops invalid parts. A GM submission must supply whole steps instead. */
+export function validProjectSteps(value: JsonValue): boolean {
+  if (!Array.isArray(value) || !value.length) return false;
+  const steps = stepsIn(value);
+  if (steps.length !== value.length) return false;
+  const ids = (xs: unknown) => Array.isArray(xs) && xs.every((id) => typeof id === "string" && id.trim() !== "");
+  const numeric = (x: unknown) => x === undefined || Number.isFinite(x);
+  const text = (x: unknown) => x === undefined || typeof x === "string";
+  return value.every((raw, i) => {
+    const step = steps[i];
+    if (!step || !isRecord(raw) || !text(raw.name) || ![raw.days, raw.business_days, raw.cost].every(numeric)) return false;
+    if (raw.paid !== undefined && step.paid === undefined) return false;
+    if (raw.after !== undefined && !ids(raw.after)) return false;
+    if ([raw.capitalize, raw.done].some((x) => x !== undefined && typeof x !== "boolean")) return false;
+    if (raw.crew !== undefined && (!isRecord(raw.crew) || !step.crew || !numeric(raw.crew.size) || !text(raw.crew.role) || (raw.crew.who !== undefined && !ids(raw.crew.who)))) return false;
+    if (raw.inputs !== undefined && (!Array.isArray(raw.inputs) || raw.inputs.length !== (step.inputs?.length ?? 0)
+      || !raw.inputs.every((x) => isRecord(x) && numeric(x.qty) && numeric(x.cents) && text(x.unit)))) return false;
+    if (raw.unlocks !== undefined && (!Array.isArray(raw.unlocks) || raw.unlocks.length !== (step.unlocks?.length ?? 0)
+      || !raw.unlocks.every((x) => isRecord(x) && text(x.name) && (x.make === undefined || (isRecord(x.make) && text(x.make.kind)
+        && (x.make.fields === undefined || isRecord(x.make.fields)) && numeric(x.make.life_months) && numeric(x.make.salvage) && (x.make.value === "cost" || numeric(x.make.value))))))) return false;
+    return true;
+  });
+}
+
 /** A step's cost in all: its own and its inputs', minor units. */
 export function stepCost(step: ProjectStep): number {
   return (step.cost ?? 0) + (step.inputs ?? []).reduce((sum, i) => sum + Math.round(i.qty * (i.cents ?? 0)), 0);

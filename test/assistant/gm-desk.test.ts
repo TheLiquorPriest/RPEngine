@@ -158,3 +158,28 @@ test("the edit of a routine goes through the same one edit with its Undo, and a 
   expect(JSON.stringify(await changed())).not.toContain("bram");
   expect(((dataOf(await offer.call("gm_edits_list"))[0]) as { edits: unknown[] }).edits).toHaveLength(0);
 });
+
+test("the GM tools refuse a malformed tail through a chat or an explicitly named chat without a receipt", async () => {
+  const b = await bed();
+  const route = await b.page<{ applied: boolean; words: string; undo: string | null }>("POST", `/api/v1/chats/${CHAT}/taps`, {
+    kind: "ops", ops: [{ op: "set", entity: "bram", field: "description", value: "Innkeeper" }, { op: "set", field: "description", value: "Cook" }],
+  });
+  expect(route.status).toBe(200);
+  expect(route.body).toMatchObject({ applied: false, undo: null });
+  expect(route.body.words).toStartWith("Operation 2 of this edit cannot be read");
+  for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
+    const offer = await talkOffer(b, scope);
+    const named: Record<string, string> = scope === TALK_OF_NONE ? { chat: CHAT } : {};
+    const follow = { op: "routine_follow", entity: "bram", mode: "off" };
+    for (const tool of ["gm_edit", "gm_routine_change"]) {
+      const reply = await offer.call(tool, { ...named, ops: [follow, { op: "routine_block", entity: "bram", block: "day", value: { minutes: 1 } }] });
+      expect(reply?.error).toBeDefined();
+      expect(linesOf(reply)[0]).toContain("Operation 2 of this edit cannot be read");
+      expect(reply?.details).not.toHaveProperty("fault");
+      expect(reply?.details).not.toHaveProperty("receipt");
+    }
+    const other = await offer.call("gm_routine_change", { ...named, ops: [{ op: "despawn", entity: "bram" }] });
+    expect(linesOf(other)[0]).toContain("Operation 1 of this edit cannot be read");
+    expect(dataOf(await offer.call("gm_edits_list", named))[0]).toEqual({ edits: [] });
+  }
+});

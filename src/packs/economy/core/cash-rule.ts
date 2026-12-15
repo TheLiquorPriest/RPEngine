@@ -72,6 +72,7 @@ export function registerCashRule(r: CoreRegistry): void {
     type: CASH_RULE_EFFECT,
     args: ["atm"],
     gm: true,
+    gmArg: (_key, value) => ruleOf(value) !== undefined,
     resolve: (a) => {
       const atm = ruleOf(a.atm);
       if (atm === undefined) return { code: "bad_args", reason: say("why_the_cash_rule_is_on_off_or") };

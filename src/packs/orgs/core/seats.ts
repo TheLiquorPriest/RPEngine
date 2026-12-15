@@ -170,5 +170,6 @@ export const SUCCESSION_EFFECT: EffectDef = {
   type: "orgs.succession",
   args: ["on?"],
   gm: true,
+  gmArg: (_key, value) => value === null || typeof value === "boolean",
   resolve: (a) => [{ type: ORGS_CONFIG, data: { key: "succession", value: typeof a.on === "boolean" ? a.on : null, visibility: "secret" } }],
 };

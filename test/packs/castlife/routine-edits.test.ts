@@ -8,7 +8,7 @@ import { hashJson } from "../../../src/shared/hash";
 import type { EventRef, LedgerEvent } from "../../../src/shared/ledger";
 import type { RoutineEditOp } from "../../../src/shared/routines";
 import type { WorldDoc } from "../../../src/shared/world";
-import { resolveEdit } from "../../../src/engine/edits";
+import { parseEditOps, parseFixOps, resolveEdit } from "../../../src/engine/edits";
 import type { ReadContext } from "../../../src/engine/registry";
 import type { WorldState } from "../../../src/engine/state";
 import type { Working } from "../../../src/engine/working";
@@ -28,6 +28,27 @@ function mayaWorld(): WorldDoc {
 }
 
 describe("the GM's routine controls in a chat", () => {
+  test("schedule edits require complete slots, distributions and sources before resolution", () => {
+    const edit = (value: unknown) => [{ op: "schedule_override", entity: "maya", schedule: "maya_shift", value }];
+    const hours = { start: "22:00", end: "06:00" };
+    const row = [{ weight: 0, value: null }, { weight: 2, value: "work_shift" }];
+    const fixed = { ...hours, value: null };
+    for (const value of [
+      null, { off: true, until: null }, { off: true, until: 30 }, { slots: [fixed] },
+      { slots: [{ ...hours, weighted: row, source: { type: "sheet", entity: "maya", field: "hours" } }] },
+      { slots: [{ start: "06:00", end: "24:00", given: { idle: row }, source: { type: "lore", entry: "hours" } }], recurrence: { every: "month", days: [-1] } },
+    ]) expect<unknown>(parseEditOps(edit(value))).toEqual(edit(value));
+    for (const slot of [
+      hours, { ...hours, weighted: [] }, { ...hours, given: {} }, { ...hours, given: { idle: [{ weight: 1 }] } },
+      { ...hours, weighted: [{ weight: 0, value: null }] }, { ...hours, given: { idle: [...row, { weight: -1, value: 0 }] } },
+      { ...fixed, weighted: [{ weight: Infinity, value: 1 }] }, { ...fixed, end: "24:01" },
+      { ...fixed, source: { type: "sheet", field: "hours" } }, { ...fixed, source: { type: "lore", entry: " " } }, { ...fixed, source: { type: "gm", at: 1 } },
+    ]) expect(parseEditOps(edit({ slots: [slot] }))).toBeNull();
+    expect(parseEditOps(edit({ slots: [fixed, { start: "05:30", end: "08:00", value: "work" }] }))).toBeNull();
+    expect(parseEditOps(edit({ slots: [fixed], recurrence: { every: "week", weekdays: [7] } }))).toBeNull();
+    expect<unknown>(parseFixOps(edit({ slots: [hours] }))).toEqual(edit({ slots: [hours] }));
+  });
+
   test("each folds the same in both folds, changes her day, is listed as changed, and Undo lands exactly back", () => {
     const world = mayaWorld();
     const fixes: LedgerEvent[][] = [];
