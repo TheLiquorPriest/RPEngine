@@ -80,7 +80,8 @@ export class WorkReads {
     const stamp = digest([binding, query]);
     return {
       cap: b, stamp,
-      request: { signal, bytes: b.bytes, scan: b.scan, limit: Math.min(limit ?? b.rows, b.rows, b.scan),
+      request: { signal: signal === host.lost ? signal : AbortSignal.any([signal, host.lost]),
+        bytes: b.bytes, scan: b.scan, limit: Math.min(limit ?? b.rows, b.rows, b.scan),
         cursor: open(host.cursorKey, stamp, cursor) },
     };
   }
@@ -156,7 +157,7 @@ export class WorkReads {
       target.work.attempt === attempt && target.result.rev === revision &&
       target.result.space === scope.path.space && host.visible(host.db, "result", target) === true);
     const result = await host.harness.work.result(scope, { work: target.work, result: target.result },
-      { from, to, cursor: request.cursor, bytes: cap.bytes, scan: cap.scan, signal });
+      { from, to, cursor: request.cursor, bytes: cap.bytes, scan: cap.scan, signal: request.signal });
     requireWork(!signal.aborted, "cancelled");
     const b = current(host, binding, "result");
     requireWork(cap.scan <= b.scan && fits(result, Math.min(cap.bytes, b.bytes)), "overloaded");

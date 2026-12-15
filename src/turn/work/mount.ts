@@ -1,0 +1,332 @@
+// §5.delegation, §5.delivery. Re-enter the lane's operation for each public
+// call. A route can select a record but cannot supply any part of its proof.
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { Database } from "bun:sqlite";
+import type {
+  AgentRef, AuthorityLimits, Delivery, Harness, Ref, ResultTarget, TrustedScope, WorkAction, WorkEdge,
+  WorkEvent, WorkLimits, WorkOrigin, WorkPort,
+} from "rp-harness/contract";
+import type { App, CallAuth } from "../../app";
+import type { WorkAddress } from "../../shared/api/work";
+import type { Admission, AuthoritySource, LaneAuthority, Producer, SeatOwner, TaskKey, Writer } from "../authority";
+import { authenticated, sameScope } from "../authority/owner";
+import { observer } from "../authority/recovery";
+import type { EffectService } from "../effects";
+import { EvidenceService } from "../evidence";
+import { nonblank } from "../evidence/journal";
+import { digest, same, validSequence } from "../evidence/scope";
+import { WorkBridge } from "../work";
+import { workRoutes, type WorkPageRequest } from "../work-routes";
+import { source as eventSource } from "./intake";
+import {
+  fits, requireWork, type WorkBinding, type WorkHost, type WorkInvocation, type WorkOutcome,
+  type WorkPermit, type WorkTarget,
+} from "./authority";
+
+type Operation = { facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean };
+export type WorkCurrent = () => Operation | undefined;
+type Queue = { writer: string; generation: string; task: TaskKey };
+type Page = { auth: CallAuth; address: WorkAddress; request: WorkPageRequest; signal: AbortSignal;
+  active?: { evidence: EvidenceService; bridge: WorkBridge } };
+
+// Point reads from the held producer, roster and command journal. These values
+// describe the original admission, independently of the current lane callback.
+export interface WorkRecord {
+  producer: Producer;
+  binding: WorkBinding;
+  root: string;
+  actor: string;
+  agent?: AgentRef;
+  queue: Queue;
+  use: Admission["use"];
+  grant: { edge: WorkEdge; limits: WorkLimits; assignment?: string } | null;
+  permit: WorkPermit | null;
+  publication: { event: WorkEvent; delivery: Delivery | null } | null;
+}
+
+export interface WorkMount extends Pick<AuthoritySource, "inventory"> {
+  limits(): AuthorityLimits;
+  lane(): LaneAuthority;
+  harness(): Required<Pick<Harness, "work">>;
+  cursorKey: Uint8Array;
+  seat(owner: SeatOwner): Writer | undefined;
+  // Loss includes credential, membership and inventory replacement. A new
+  // lookup must still match even if notification has not yet been delivered.
+  page(auth: CallAuth, address: WorkAddress, request: WorkPageRequest): Producer | undefined;
+  record(producer: Producer): { record: WorkRecord; lost: AbortSignal } | undefined;
+  member(producer: Producer, id: string): { recipient: string; generation: string; grant: Ref; agent?: AgentRef } | undefined;
+  target(producer: Producer, assignment: string, piece?: string): { target: WorkTarget; queue: Queue } | undefined;
+  result(producer: Producer, assignment: string, piece: string, attempt: string, revision: string): ResultTarget | undefined;
+  disclosure(producer: Producer, action: WorkAction, itemDigest: string): Ref | undefined;
+  memo(producer: Producer, op: string): "pending" | {
+    producer: Producer; permitDigest: string; assignment: string; outcome: WorkOutcome; proof: Ref;
+  } | undefined;
+  changed(db: Database, event: WorkEvent, through: string): undefined;
+}
+
+export interface MountedWork {
+  work(current: WorkCurrent): WorkPort;
+  routes: ReturnType<typeof workRoutes>;
+  bridge(): WorkBridge;
+  atEffect(scope: TrustedScope, action: WorkAction, input: WorkInvocation): {
+    control: boolean; session: string; parent: WorkOrigin;
+  };
+}
+
+function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
+  const { facts, evidence, effects } = op;
+  const { scope, producer, use, origin, limits, recipient, store, root, actor } = facts;
+  requireWork(op.current() && producer && (use.kind === "work" || use.kind === "evidence" && use.action === "record")
+    && evidence.db === app.db && evidence.host.writes === app.writes && effects.evidence === evidence
+    && sameScope(evidence.scope, scope) && evidence.host.store === store && evidence.host.recipient === recipient
+    && producer.attempt === scope.path.attempt && producer.run === facts.run && producer.store === store
+    && producer.checkpoint === facts.checkpoint && nonblank(producer.submission));
+  const held = source.record(producer);
+  requireWork(held && fits(held.record, limits.documentBytes));
+  const original = structuredClone(held.record);
+  const { binding, queue, publication, permit } = original;
+  const { seat, session } = binding;
+  requireWork(original.actor === actor && same(original.agent, facts.agent) && original.root === root &&
+    same(original.producer, producer) && same(original.use, use) && same(binding.origin, origin) &&
+    binding.session === scope.session && binding.reader === recipient && binding.store === store &&
+    sameScope(binding.scope, scope) && (facts.incarnation === undefined || binding.incarnation === facts.incarnation) &&
+    (!facts.agent?.job || seat.kind === "job" && seat.job === facts.agent.job));
+  if (!("root" in origin)) {
+    requireWork(origin.session === session && origin.run === producer.run && origin.attempt === producer.attempt &&
+      origin.talk === (seat.kind === "talk" ? session : undefined) &&
+      origin.job === (seat.kind === "job" ? seat.job : undefined) &&
+      (!facts.agent || facts.agent.job === origin.job) && (!facts.agent?.parent || nonblank(origin.piece)));
+  } else requireWork(use.kind === "work" && use.action === "start" && !facts.agent?.parent);
+  if (page) {
+    requireWork(use.kind === "work" && !facts.agent && actor === scope.principal && recipient === actor &&
+      use.action === (page.request.action === "command" ? page.request.press.action : page.request.action));
+    if (page.request.action === "command") requireWork(permit?.authority.kind === "owner" &&
+      permit.op === page.request.press.op && permit.observed?.assignment === page.request.assignment);
+    else requireWork(use.target.digest === digest(page.request));
+  }
+  if (use.kind === "evidence") {
+    requireWork(publication && !permit);
+    const { event } = publication;
+    requireWork(same(event.work, origin) && event.id === use.target.id && event.rev === use.target.rev &&
+      event.sourceStore === store && event.generation === scope.generation && same(scope.path, event.scope) &&
+      event.audience.includes(scope.principal) && event.audience.includes(recipient) &&
+      digest(event) === use.target.digest && use.target.digest === facts.eventDigest);
+  } else {
+    requireWork(!publication);
+    if (permit) requireWork(sameScope(permit.binding.scope, scope) && same(permit.binding, binding) &&
+      same(permit.basis, facts.basis) && permit.order.action === use.action &&
+      digest(permit) === use.target.digest && facts.commandDigest === use.target.digest &&
+      (!permit.observed || permit.observed.revision === use.target.rev && permit.observed.assignment === use.target.id));
+  }
+  const owner = { user: scope.user, chat: scope.chat, session: root };
+  const writer = source.seat(owner);
+  const initial = structuredClone(writer?.current());
+  const account = structuredClone(source.inventory(scope.user).scope);
+  requireWork(writer && initial && initial.store === store && initial.writer === queue.writer &&
+    initial.generation === queue.generation && initial.generation === account.generation &&
+    account.user === scope.user && account.host === scope.host && source.cursorKey.length === 32);
+  if (page) requireWork(account.principal === actor && account.generation === scope.generation);
+  const key = Uint8Array.from(source.cursorKey);
+  const lost = held.lost;
+  const signal = AbortSignal.any([app.builds.stopping, lost, ...(page ? [page.signal] : [])]);
+  const live = () => {
+    if (signal.aborted || app.builds.barred || !op.current() || !same(limits, source.limits()) ||
+        Buffer.compare(key, source.cursorKey) !== 0) return false;
+    const inventory = source.inventory(scope.user);
+    if (inventory.barred || inventory.state !== "ready" || !same(inventory.scope, account)) return false;
+    if (page && (!authenticated(app, page.auth) ||
+      !same(source.page(page.auth, page.address, page.request), producer))) return false;
+    const now = source.record(producer);
+    const stamp = source.seat(owner)?.current();
+    return !!now && now.lost === lost && fits(now.record, limits.documentBytes) &&
+      Object.hasOwn(now.record.binding.scope, "chat") && same(original, now.record) &&
+      !!stamp && Object.hasOwn(stamp, "chat") && same(initial, stamp);
+  };
+  const watch = observer(owner, writer, live);
+  const owned = (q: Queue) => q.writer === queue.writer && q.generation === queue.generation &&
+    watch?.check(q.task) === "owned";
+  requireWork(owned(queue));
+  const verified = (ref: Ref) => evidence.compare({ ...facts.basis, sources: [ref] }).status === "current";
+  const host: WorkHost = {
+    db: app.db, writes: app.writes, cursorKey: key, lost: signal,
+    get harness() { return source.harness(); },
+    settings: source.limits.bind(source),
+    current(db, action) {
+      if (db !== app.db || !owned(queue)) return null;
+      if (use.kind === "evidence") return action === "record" ? binding : null;
+      if (facts.agent?.parent) {
+        if ("root" in origin || !origin.piece) return null;
+        const parent = host.target(db, origin.assignment, origin.piece);
+        const attempt = parent?.current;
+        if (!attempt || parent.executor !== actor || attempt.piece !== origin.piece ||
+          attempt.attempt !== origin.attempt || attempt.submission !== producer.submission ||
+          attempt.generation !== scope.generation) return null;
+      }
+      return action === use.action || action === "recipient" || action === "basis" ? binding : null;
+    },
+    evidence(projection) {
+      // Stock's WorkPort.record has its own original event commitment. Preserve
+      // the lane's complete writer policy and its synchronous intake callback.
+      return new EvidenceService({
+        ...evidence.host,
+        producer: (db, event) => use.kind === "evidence" && !!publication &&
+          same(event, publication.event) && projection.producer(db, event),
+        intake(db, event) {
+          requireWork(evidence.host.intake(db, event) === undefined);
+          return projection.intake(db, event);
+        },
+      });
+    },
+    producer(db, id) {
+      if (publication) return publication.event.id === id ? publication : null;
+      return retained(db, evidence, binding, id, limits.inputBytes);
+    },
+    changed: source.changed.bind(source),
+    recipient(_, id) {
+      const member = source.member(producer, id);
+      if (!member || !fits(member, limits.inputBytes) || !nonblank(member.recipient) || !nonblank(member.generation)
+        || member.agent && member.recipient !== member.agent.id || !verified(member.grant)) {
+        return { resolved: false, reason: "unavailable" };
+      }
+      return { resolved: true, recipient: member.recipient, generation: member.generation, agent: member.agent };
+    },
+    edge(_, edge, action) {
+      const grant = original.grant;
+      if (use.kind !== "work" || use.action !== action || !grant || !same(edge, grant.edge) ||
+        !same(edge.basis, facts.basis) || !same(edge.origin, origin)) return null;
+      if (edge.submission) {
+        // The origin is the delegator. The submission belongs to its child.
+        if (!nonblank(grant.assignment) || !nonblank(edge.submission.piece)) return null;
+        const observed = host.target(app.db, grant.assignment, edge.submission.piece);
+        if (!observed || !same(observed.parent, origin) || !same(observed.current, edge.submission) ||
+          observed.executor !== edge.target) return null;
+      }
+      return grant.limits;
+    },
+    permit: (_, id) => permit?.op === id ? permit : null,
+    target(_, assignment, piece) {
+      const found = source.target(producer, assignment, piece);
+      if (!found || !fits(found, limits.inputBytes) || !owned(found.queue)) return null;
+      const { target } = found;
+      return target.assignment === assignment && target.piece === piece && verified(target.custody) ? target : null;
+    },
+    approved(db, p) {
+      if (!permit || !same(permit, p) || !owned(queue) || writer.interrupted(producer.run) !== false) return false;
+      if (p.observed) {
+        const { assignment, piece } = p.observed;
+        const resources = (piece ? [assignment, piece] : [assignment]).map(id => digest(["target", id]));
+        if (db.inTransaction) evidence.guard(db, resources);
+        else {
+          const pin = db.query("SELECT 1 FROM effect_pin WHERE user=? AND space=? AND resource=? LIMIT 1");
+          if (resources.some(key => pin.get(evidence.user, evidence.space, key))) return false;
+        }
+      }
+      if (p.authority.kind === "owner") return !!page && authenticated(app, page.auth);
+      return !page && !!facts.agent && actor === facts.agent.id;
+    },
+    receipt(_, claim) {
+      requireWork(permit && claim.op === permit.op && owned(queue));
+      const memo = source.memo(producer, claim.op);
+      if (!memo || memo === "pending") return memo ?? "uncertain";
+      requireWork(fits(memo, limits.bytes) && same(memo.producer, producer) &&
+        memo.permitDigest === digest(permit) && memo.assignment === (permit.observed?.assignment ?? memo.outcome.assignment)
+        && memo.proof.digest === digest(memo.outcome) && verified(memo.proof), "conflict");
+      return memo.outcome;
+    },
+    visible(_, action, item) {
+      if (!owned(queue) || !fits(item, limits.bytes)) return false;
+      if ("audience" in item && !item.audience.includes(recipient)) return false;
+      const hash = digest(item);
+      const ref = source.disclosure(producer, action, hash);
+      return !!ref && ref.digest === hash && evidence.visible(ref) && owned(queue);
+    },
+    result(_, assignment, piece, attempt, revision) {
+      const target = source.result(producer, assignment, piece, attempt, revision);
+      return target && fits(target, limits.inputBytes) && evidence.visible(target.result) ? target : null;
+    },
+  };
+  return { host, binding, signal };
+}
+
+function retained(db: Database, evidence: EvidenceService, binding: WorkBinding, id: string, bytes: number) {
+  const { scope, store, session, reader } = binding;
+  const row = db.query<{ body: string | null; position: string; work: string }, (string | number)[]>(`
+    SELECT CASE WHEN octet_length(i.body)<=? THEN i.body END AS body,i.position,i.work
+    FROM event_inbox i JOIN work_link l ON l.user=i.user AND l.store=i.store AND l.event=i.id AND l.position=i.position
+    WHERE i.user=? AND i.owner=? AND i.store=? AND i.id=? AND i.generation=? AND l.generation=i.generation
+      AND l.seat=? AND l.session=? AND l.reader=?`).get(bytes, scope.user, evidence.owner, store, id, scope.generation,
+        eventSource(binding)[1], session, reader);
+  if (!row?.body) return null;
+  const event: WorkEvent = JSON.parse(row.body);
+  if (event.id !== id || event.sourceStore !== store || event.generation !== scope.generation ||
+    !validSequence(row.position) || event.seq !== row.position || digest(event.work) !== row.work ||
+    !same(event.scope, scope.path) || !event.audience.includes(reader)) return null;
+  return { event, delivery: null };
+}
+
+// Capture each operation, never the ambient request of a later writer. The
+// page context is additional proof for owner presses, never producer authority.
+export function mountWork(app: App, source: WorkMount): MountedWork {
+  let acquire: WorkCurrent | undefined;
+  const pages = new AsyncLocalStorage<Page>();
+  function open() {
+    const operation = acquire?.();
+    requireWork(operation, "unavailable");
+    const { host, binding, signal } = admitted(app, source, operation, pages.getStore());
+    return { bridge: new WorkBridge(host, binding), signal, operation };
+  }
+  const bridge = () => open().bridge;
+  return {
+    work(get) {
+      requireWork(!acquire, "conflict");
+      acquire = get;
+      return {
+        async authorize(scope, edge, action, requested) {
+          try { return await bridge().port.authorize(scope, edge, action, requested); }
+          catch { return { allowed: false, reason: "forbidden" }; }
+        },
+        async resolveRecipient(scope, id) {
+          try { return await bridge().port.resolveRecipient(scope, id); }
+          catch { return { resolved: false, reason: "unavailable" }; }
+        },
+        async checkBasis(scope, basis) {
+          try {
+            const active = open();
+            requireWork(fits(basis, active.operation.facts.limits.inputBytes) && same(basis, active.operation.facts.basis));
+            return await active.bridge.port.checkBasis(scope, basis);
+          }
+          catch { return { status: "forbidden", cause: "scope" }; }
+        },
+        async record(scope, event) { return bridge().port.record(scope, event); },
+      };
+    },
+    bridge,
+    atEffect(scope, action, input) {
+      const page = pages.getStore();
+      if (!page) return bridge().commands.atEffect(scope, action, input);
+      const active = page.active;
+      requireWork(active && acquire?.()?.evidence === active.evidence);
+      return active.bridge.commands.atEffect(scope, action, input);
+    },
+    routes: workRoutes({
+      inputBytes: () => source.limits().inputBytes,
+      async run(auth, address, request, signal, call) {
+        const page: Page = { ...structuredClone({ auth, address, request }), signal };
+        requireWork(authenticated(app, page.auth));
+        const producer = source.page(page.auth, page.address, page.request);
+        requireWork(producer);
+        return pages.run(page, () => source.lane().produce(producer, signal, async (scope, services) => {
+          const active = open();
+          requireWork(sameScope(scope, active.operation.facts.scope) && services.evidence === active.operation.evidence &&
+            services.effects === active.operation.effects && same(producer, active.operation.facts.producer));
+          page.active = { evidence: services.evidence, bridge: active.bridge };
+          try {
+            const result = await call(active.bridge, active.signal);
+            requireWork(!active.signal.aborted && active.operation.current() && authenticated(app, page.auth));
+            return result;
+          } finally { delete page.active; }
+        }));
+      },
+    }),
+  };
+}

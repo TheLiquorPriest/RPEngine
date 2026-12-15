@@ -4,7 +4,7 @@ import type { Database } from "bun:sqlite";
 import type { PieceState, Sequence, WorkEvent, WorkRef } from "rp-harness/contract";
 import { current, digest, fits, requireWork, workKey, type WorkBinding, type WorkEvidence, type WorkHost } from "./authority";
 
-function source(binding: WorkBinding) {
+export function source(binding: WorkBinding) {
   const { scope: { user, host, chat, path }, store } = binding;
   return [user, digest([host, chat, path.space]), store];
 }
