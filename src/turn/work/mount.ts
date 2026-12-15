@@ -3,7 +3,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Database } from "bun:sqlite";
 import type {
-  AgentRef, AuthorityLimits, Delivery, Harness, Ref, ResultTarget, TrustedScope, WorkAction, WorkEdge,
+  AgentRef, AssignmentLocator, AssignmentMember, AuthorityLimits, Delivery, Harness, Ref, ResultTarget, TrustedScope, WorkAction, WorkEdge,
   WorkEvent, WorkLimits, WorkOrigin, WorkPort,
 } from "rp-harness/contract";
 import type { App, CallAuth } from "../../app";
@@ -18,8 +18,9 @@ import { digest, same, validSequence } from "../evidence/scope";
 import { WorkBridge } from "../work";
 import { workRoutes, type WorkPageRequest } from "../work-routes";
 import { source as eventSource } from "./intake";
+import { assignments, physical } from "./assignments";
 import {
-  fits, requireWork, type WorkBinding, type WorkHost, type WorkInvocation, type WorkOutcome,
+  current, fits, requireWork, type WorkBinding, type WorkHost, type WorkInvocation, type WorkOutcome,
   type WorkPermit, type WorkTarget,
 } from "./authority";
 
@@ -38,6 +39,10 @@ export interface WorkRecord {
   actor: string;
   agent?: AgentRef;
   queue: Queue;
+  caller: { node: string; tool?: number };
+  assignment?: Admission["assignment"];
+  // Supervisor phases that do not replace the native work origin.
+  phase?: AssignmentLocator;
   use: Admission["use"];
   grant: { edge: WorkEdge; limits: WorkLimits; assignment?: string } | null;
   permit: WorkPermit | null;
@@ -50,6 +55,14 @@ export interface WorkMount extends Pick<AuthoritySource, "inventory"> {
   harness(): Required<Pick<Harness, "work">>;
   cursorKey: Uint8Array;
   seat(owner: SeatOwner): Writer | undefined;
+  file(owner: SeatOwner): { path: string; dev: bigint; ino: bigint; store: string; writer: string; generation: string } | undefined;
+  scheduled(locator: AssignmentLocator): Producer | undefined;
+  secondary(producer: Producer, scope: TrustedScope, action: WorkAction): Producer | undefined;
+  invocation(producer: Producer, action: WorkAction, writing: boolean, hash: string): Ref | undefined;
+  enrollment(producer: Producer, id: string, by?: "node"): AssignmentMember | undefined;
+  material(producer: Producer, recipient: string, refs: readonly Ref[], bytes: number):
+    { name: string; text: string }[] | undefined;
+  observation(producer: Producer, event: string): Delivery | undefined;
   // Loss includes credential, membership and inventory replacement. A new
   // lookup must still match even if notification has not yet been delivered.
   page(auth: CallAuth, address: WorkAddress, request: WorkPageRequest): Producer | undefined;
@@ -68,6 +81,7 @@ export interface MountedWork {
   work(current: WorkCurrent): WorkPort;
   routes: ReturnType<typeof workRoutes>;
   bridge(): WorkBridge;
+  dependencies(): { bridge: WorkBridge; work: Pick<WorkHost, "current" | "producer" | "target" | "result" | "visible"> };
   atEffect(scope: TrustedScope, action: WorkAction, input: WorkInvocation): {
     control: boolean; session: string; parent: WorkOrigin;
   };
@@ -75,7 +89,8 @@ export interface MountedWork {
 
 function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   const { facts, evidence, effects } = op;
-  const { scope, producer, use, origin, limits, recipient, store, root, actor } = facts;
+  const { scope, producer, use, limits, recipient, store, root, actor, assignment } = facts;
+  const origin = assignment?.original ?? facts.origin;
   requireWork(op.current() && producer && (use.kind === "work" || use.kind === "evidence" && use.action === "record")
     && evidence.db === app.db && evidence.host.writes === app.writes && effects.evidence === evidence
     && sameScope(evidence.scope, scope) && evidence.host.store === store && evidence.host.recipient === recipient
@@ -88,6 +103,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   const { seat, session } = binding;
   requireWork(original.actor === actor && same(original.agent, facts.agent) && original.root === root &&
     same(original.producer, producer) && same(original.use, use) && same(binding.origin, origin) &&
+    same(original.assignment, assignment) && nonblank(original.caller.node) &&
     binding.session === scope.session && binding.reader === recipient && binding.store === store &&
     sameScope(binding.scope, scope) && (facts.incarnation === undefined || binding.incarnation === facts.incarnation) &&
     (!facts.agent?.job || seat.kind === "job" && seat.job === facts.agent.job));
@@ -95,7 +111,8 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     requireWork(origin.session === session && origin.run === producer.run && origin.attempt === producer.attempt &&
       origin.talk === (seat.kind === "talk" ? session : undefined) &&
       origin.job === (seat.kind === "job" ? seat.job : undefined) &&
-      (!facts.agent || facts.agent.job === origin.job) && (!facts.agent?.parent || nonblank(origin.piece)));
+      (!facts.agent || facts.agent.job === origin.job) &&
+      (!facts.agent?.parent || nonblank(assignment?.work.piece ?? origin.piece)));
   } else requireWork(use.kind === "work" && use.action === "start" && !facts.agent?.parent);
   if (page) {
     requireWork(use.kind === "work" && !facts.agent && actor === scope.principal && recipient === actor &&
@@ -105,14 +122,14 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     else requireWork(use.target.digest === digest(page.request));
   }
   if (use.kind === "evidence") {
-    requireWork(publication && !permit);
+    requireWork(publication && !permit && (use.target.kind !== "event" || assignment));
     const { event } = publication;
-    requireWork(same(event.work, origin) && event.id === use.target.id && event.rev === use.target.rev &&
+    requireWork(same(event.work, facts.origin) && event.id === use.target.id && event.rev === use.target.rev &&
       event.sourceStore === store && event.generation === scope.generation && same(scope.path, event.scope) &&
       event.audience.includes(scope.principal) && event.audience.includes(recipient) &&
       digest(event) === use.target.digest && use.target.digest === facts.eventDigest);
   } else {
-    requireWork(!publication);
+    requireWork(!publication && (!assignment || !permit && !page));
     if (permit) requireWork(sameScope(permit.binding.scope, scope) && same(permit.binding, binding) &&
       same(permit.basis, facts.basis) && permit.order.action === use.action &&
       digest(permit) === use.target.digest && facts.commandDigest === use.target.digest &&
@@ -122,10 +139,20 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   const writer = source.seat(owner);
   const initial = structuredClone(writer?.current());
   const account = structuredClone(source.inventory(scope.user).scope);
+  const file = structuredClone(physical(source, owner));
   requireWork(writer && initial && initial.store === store && initial.writer === queue.writer &&
     initial.generation === queue.generation && initial.generation === account.generation &&
+    file && file.store === store && file.writer === initial.writer &&
     account.user === scope.user && account.host === scope.host && source.cursorKey.length === 32);
   if (page) requireWork(account.principal === actor && account.generation === scope.generation);
+  const phase = assignment?.locator ?? original.phase;
+  if (assignment) requireWork(!original.phase && same(account, assignment.issuer) &&
+    assignment.writer === queue.writer && same(assignment.reporter, queue.task));
+  if (original.phase) requireWork(use.kind === "work" && !permit && !page && original.phase.action === use.action &&
+    original.phase.task === queue.task.task && queue.task.kind === "reporter" && original.phase.store === store &&
+    original.phase.checkpoint === producer.checkpoint && !original.phase.event &&
+    original.phase.input === undefined && original.phase.generationTask === undefined &&
+    original.phase.conversation === undefined && ["admit", "deliver", "cancel", "effect"].includes(use.action));
   const key = Uint8Array.from(source.cursorKey);
   const lost = held.lost;
   const signal = AbortSignal.any([app.builds.stopping, lost, ...(page ? [page.signal] : [])]);
@@ -134,6 +161,9 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
         Buffer.compare(key, source.cursorKey) !== 0) return false;
     const inventory = source.inventory(scope.user);
     if (inventory.barred || inventory.state !== "ready" || !same(inventory.scope, account)) return false;
+    const disk = physical(source, owner, file.path);
+    if (!disk || disk.dev !== file.dev || disk.ino !== file.ino ||
+      phase && (!same(source.scheduled(phase), producer) || writer.interrupted(producer.run) !== false)) return false;
     if (page && (!authenticated(app, page.auth) ||
       !same(source.page(page.auth, page.address, page.request), producer))) return false;
     const now = source.record(producer);
@@ -143,10 +173,14 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
       !!stamp && Object.hasOwn(stamp, "chat") && same(initial, stamp);
   };
   const watch = observer(owner, writer, live);
+  const placed = assignment?.placement;
   const owned = (q: Queue) => q.writer === queue.writer && q.generation === queue.generation &&
-    watch?.check(q.task) === "owned";
+    watch?.check(q.task) === "owned" && (!phase?.input || !!placed?.generationTask &&
+      watch.check({ kind: "generation", task: placed.generationTask, conversation: placed.conversation }) === "owned");
   requireWork(owned(queue));
-  const verified = (ref: Ref) => evidence.compare({ ...facts.basis, sources: [ref] }).status === "current";
+  const verified = (ref: Ref) => fits(ref, limits.inputBytes) && ref.space === scope.path.space &&
+    [ref.kind, ref.id, ref.rev, ref.digest].every(nonblank) &&
+    evidence.compare({ ...facts.basis, sources: [ref] }).status === "current";
   const host: WorkHost = {
     db: app.db, writes: app.writes, cursorKey: key, lost: signal,
     get harness() { return source.harness(); },
@@ -154,12 +188,13 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     current(db, action) {
       if (db !== app.db || !owned(queue)) return null;
       if (use.kind === "evidence") return action === "record" ? binding : null;
-      if (facts.agent?.parent) {
-        if ("root" in origin || !origin.piece) return null;
-        const parent = host.target(db, origin.assignment, origin.piece);
+      if (facts.agent?.parent || phase?.input) {
+        const work = facts.origin;
+        if ("root" in work || !work.piece) return null;
+        const parent = host.target(db, work.assignment, work.piece);
         const attempt = parent?.current;
-        if (!attempt || parent.executor !== actor || attempt.piece !== origin.piece ||
-          attempt.attempt !== origin.attempt || attempt.submission !== producer.submission ||
+        if (!attempt || parent.executor !== actor || attempt.piece !== work.piece ||
+          attempt.attempt !== work.attempt || attempt.submission !== producer.submission ||
           attempt.generation !== scope.generation) return null;
       }
       return action === use.action || action === "recipient" || action === "basis" ? binding : null;
@@ -178,8 +213,9 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
       });
     },
     producer(db, id) {
+      if (db !== app.db || !owned(queue) || !fits(id, limits.inputBytes)) return null;
       if (publication) return publication.event.id === id ? publication : null;
-      return retained(db, evidence, binding, id, limits.inputBytes);
+      return retained(db, evidence, binding, id, limits.inputBytes, () => source.observation(producer, id));
     },
     changed: source.changed.bind(source),
     recipient(_, id) {
@@ -193,18 +229,19 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     edge(_, edge, action) {
       const grant = original.grant;
       if (use.kind !== "work" || use.action !== action || !grant || !same(edge, grant.edge) ||
-        !same(edge.basis, facts.basis) || !same(edge.origin, origin)) return null;
+        !same(edge.basis, facts.basis) || (permit || !edge.submission) && !same(edge.origin, permit?.parent ?? origin)) return null;
       if (edge.submission) {
         // The origin is the delegator. The submission belongs to its child.
         if (!nonblank(grant.assignment) || !nonblank(edge.submission.piece)) return null;
         const observed = host.target(app.db, grant.assignment, edge.submission.piece);
-        if (!observed || !same(observed.parent, origin) || !same(observed.current, edge.submission) ||
+        if (!observed || !same(observed.parent, edge.origin) || !same(observed.current, edge.submission) ||
           observed.executor !== edge.target) return null;
       }
       return grant.limits;
     },
     permit: (_, id) => permit?.op === id ? permit : null,
-    target(_, assignment, piece) {
+    target(db, assignment, piece) {
+      if (db !== app.db || !owned(queue) || !fits([assignment, piece], limits.inputBytes)) return null;
       const found = source.target(producer, assignment, piece);
       if (!found || !fits(found, limits.inputBytes) || !owned(found.queue)) return null;
       const { target } = found;
@@ -233,22 +270,26 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
         && memo.proof.digest === digest(memo.outcome) && verified(memo.proof), "conflict");
       return memo.outcome;
     },
-    visible(_, action, item) {
-      if (!owned(queue) || !fits(item, limits.bytes)) return false;
+    visible(db, action, item) {
+      if (db !== app.db || !owned(queue) || !fits(item, limits.bytes)) return false;
       if ("audience" in item && !item.audience.includes(recipient)) return false;
       const hash = digest(item);
       const ref = source.disclosure(producer, action, hash);
-      return !!ref && ref.digest === hash && evidence.visible(ref) && owned(queue);
+      return !!ref && fits(ref, limits.inputBytes) && ref.digest === hash && evidence.visible(ref) && owned(queue);
     },
-    result(_, assignment, piece, attempt, revision) {
+    result(db, assignment, piece, attempt, revision) {
+      if (db !== app.db || !owned(queue) || !fits([assignment, piece, attempt, revision], limits.inputBytes)) return null;
       const target = source.result(producer, assignment, piece, attempt, revision);
-      return target && fits(target, limits.inputBytes) && evidence.visible(target.result) ? target : null;
+      return target && fits(target, limits.inputBytes) && target.work.assignment === assignment &&
+        target.work.piece === piece && target.work.attempt === attempt && target.result.rev === revision &&
+        evidence.visible(target.result) && owned(queue) ? target : null;
     },
   };
-  return { host, binding, signal };
+  return { host, binding, signal, original, verified };
 }
 
-function retained(db: Database, evidence: EvidenceService, binding: WorkBinding, id: string, bytes: number) {
+function retained(db: Database, evidence: EvidenceService, binding: WorkBinding, id: string, bytes: number,
+  observation: () => Delivery | undefined) {
   const { scope, store, session, reader } = binding;
   const row = db.query<{ body: string | null; position: string; work: string }, (string | number)[]>(`
     SELECT CASE WHEN octet_length(i.body)<=? THEN i.body END AS body,i.position,i.work
@@ -261,7 +302,15 @@ function retained(db: Database, evidence: EvidenceService, binding: WorkBinding,
   if (event.id !== id || event.sourceStore !== store || event.generation !== scope.generation ||
     !validSequence(row.position) || event.seq !== row.position || digest(event.work) !== row.work ||
     !same(event.scope, scope.path) || !event.audience.includes(reader)) return null;
-  return { event, delivery: null };
+  if (event.kind !== "delivery") return { event, delivery: null };
+  const delivery = observation();
+  if (!delivery || !fits(delivery, bytes) || delivery.recipient !== reader || delivery.id !== event.causeId ||
+    !same(delivery.source, event.payloadRef) || event.rev !== delivery.source.rev ||
+    !evidence.readable(delivery.source, reader) || !evidence.host.observed(db, delivery)) return null;
+  const latest = db.query<{ body: string | null }, (string | number)[]>(`
+    SELECT CASE WHEN octet_length(body)<=? THEN body END AS body FROM delivery
+    WHERE user=? AND path=? AND id=? ORDER BY seq DESC LIMIT 1`).get(bytes, scope.user, evidence.path, delivery.id);
+  return latest?.body && same(JSON.parse(latest.body), delivery) ? { event, delivery } : null;
 }
 
 // Capture each operation, never the ambient request of a later writer. The
@@ -269,11 +318,18 @@ function retained(db: Database, evidence: EvidenceService, binding: WorkBinding,
 export function mountWork(app: App, source: WorkMount): MountedWork {
   let acquire: WorkCurrent | undefined;
   const pages = new AsyncLocalStorage<Page>();
+  // The lane allocates one EvidenceService per hold. Keep that hold's
+  // initial writer and original record through preflight and commit.
+  const holds = new WeakMap<EvidenceService, ReturnType<typeof admitted> & { bridge: WorkBridge; operation: Operation }>();
   function open() {
     const operation = acquire?.();
     requireWork(operation, "unavailable");
-    const { host, binding, signal } = admitted(app, source, operation, pages.getStore());
-    return { bridge: new WorkBridge(host, binding), signal, operation };
+    const held = holds.get(operation.evidence);
+    if (held) return held;
+    const active = admitted(app, source, operation, pages.getStore());
+    const handle = { ...active, bridge: new WorkBridge(active.host, active.binding), operation };
+    holds.set(operation.evidence, handle);
+    return handle;
   }
   const bridge = () => open().bridge;
   return {
@@ -281,6 +337,7 @@ export function mountWork(app: App, source: WorkMount): MountedWork {
       requireWork(!acquire, "conflict");
       acquire = get;
       return {
+        assignments: assignments(app, source, open, run => pages.exit(run)),
         async authorize(scope, edge, action, requested) {
           try { return await bridge().port.authorize(scope, edge, action, requested); }
           catch { return { allowed: false, reason: "forbidden" }; }
@@ -301,6 +358,12 @@ export function mountWork(app: App, source: WorkMount): MountedWork {
       };
     },
     bridge,
+    dependencies() {
+      const { bridge, host, binding } = open();
+      current(host, binding, "read");
+      const { producer, target, result, visible } = host;
+      return { bridge, work: { current: host.current, producer, target, result, visible } };
+    },
     atEffect(scope, action, input) {
       const page = pages.getStore();
       if (!page) return bridge().commands.atEffect(scope, action, input);

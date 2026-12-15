@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Basis, Command, Start, TrustedScope, WatchSpec, WorkAction, WorkApi } from "rp-harness/contract";
 import type { WorkDecision, WorkPress } from "../../shared/api/work";
 import { current, digest, fits, limits, requireWork, WorkError, type WorkBinding, type WorkClaim,
-  type WorkEvidence, type WorkHost, type WorkInvocation, type WorkOutcome, type WorkPermit } from "./authority";
+  type WorkEvidence, type WorkHost, type WorkOutcome, type WorkPermit } from "./authority";
 
 type Request = { start: Start } | { press: WorkPress; assignment: string };
 
@@ -132,7 +132,9 @@ export class WorkCommands {
 
   // Private WorkHost.caller check at Pi commit, before using the operator
   // override. The host still checks the submission and its own write fence.
-  atEffect(scope: TrustedScope, action: WorkAction, input: WorkInvocation) {
+  atEffect(scope: TrustedScope, action: WorkAction, input: unknown) {
+    requireWork(input && typeof input === "object" && "command" in input && input.command &&
+      typeof input.command === "object" && "op" in input.command && typeof input.command.op === "string");
     const p = this.permit(input.command.op);
     requireWork(Object.hasOwn(scope, "chat") && this.prior(p) && digest(scope) === digest(this.binding.scope) && p.order.action === action);
     const { command, args } = invoke(this.host.harness.work, scope, p);

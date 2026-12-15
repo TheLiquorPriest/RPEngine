@@ -20,9 +20,61 @@ function valid(scope: TrustedRunScope) {
     && turn === path.turn && Object.values(path).every(nonblank) && reference(grant, path.space);
 }
 
+function positive(value: number | undefined) {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0;
+}
+
+// The assignment lease exposes its own WorkRef. Only a separately held
+// reporter packet may relate it to the producer's original path attempt.
+function assignment(a: Admission, lookup: Lookup) {
+  const { assignment: proof, use, producer, scope, origin } = a;
+  if (!proof) return;
+  const { locator, issuer, reporter, work, placement, original } = proof;
+  requireEvidence(lookup.kind === "producer" && producer && !a.catalog && !a.binding &&
+    nonblank(proof.writer) && issuer.user === scope.user && issuer.host === scope.host &&
+    issuer.principal === scope.principal && issuer.generation === scope.generation &&
+    nonblank(issuer.grant.space) && reference(issuer.grant, issuer.grant.space) && original.run === producer.run &&
+    original.session === scope.session && original.attempt === scope.path.attempt && nonblank(original.assignment) &&
+    same(origin, work) && nonblank(work.attempt) && nonblank(work.assignment) && !same(work, original) &&
+    locator.store === a.store && locator.checkpoint === a.checkpoint && locator.assignment === work.assignment &&
+    reporter.kind === "reporter" && positive(reporter.task) && positive(reporter.conversation) &&
+    reporter.task === locator.task && typeof locator.reporting === "boolean", "forbidden");
+  if (placement) {
+    requireEvidence(nonblank(work.piece) && positive(placement.conversation) &&
+      work.conversation === String(placement.conversation) && nonblank(work.session) &&
+      [placement.executor, placement.submission, placement.generation].every(nonblank) &&
+      (placement.input === undefined && placement.generationTask === undefined ||
+        positive(placement.input) && positive(placement.generationTask) && placement.generationTask !== reporter.task),
+    "forbidden");
+  }
+  if (locator.action === "record") {
+    const { event } = locator;
+    requireEvidence(use.kind === "evidence" && use.action === "record" && use.target.kind === "event" && event && !locator.reporting &&
+      locator.submission === undefined && locator.conversation === undefined && locator.input === undefined &&
+      locator.generationTask === undefined && same(event.work, work) && same(event.scope, scope.path) &&
+      event.sourceStore === a.store && event.generation === scope.generation && event.id === use.target.id &&
+      event.rev === use.target.rev && digest(event) === use.target.digest && use.target.digest === a.eventDigest &&
+      event.audience.includes(a.recipient) && event.audience.includes(scope.principal) &&
+      (placement || placement === null && same(work, { assignment: locator.assignment, attempt: work.attempt, piece: work.piece }) &&
+        (work.piece === undefined ? work.attempt === work.assignment : nonblank(work.piece) && event.kind === "refused")),
+    "forbidden");
+    return;
+  }
+  requireEvidence(placement && !locator.event && use.kind === "work" && use.action === locator.action &&
+    a.agent && a.actor === placement.executor && producer.submission === placement.submission &&
+    locator.submission === placement.submission && work.session === scope.session && placement.generation === scope.generation &&
+    (locator.action === "admit" && !locator.reporting && positive(locator.input) && positive(locator.generationTask) &&
+      locator.generationTask !== reporter.task && placement.input === locator.input &&
+      placement.generationTask === locator.generationTask && locator.conversation === placement.conversation ||
+      locator.action === "settle" && locator.reporting && locator.input === undefined &&
+      locator.generationTask === undefined && locator.conversation === undefined), "forbidden");
+}
+
 export function validate(a: Admission, locator: Lookup) {
-  const { scope, actor, agent, use, basis, limits, origin, catalog, producer, registry } = a;
+  const { scope, actor, agent, use, basis, limits, catalog, producer, registry } = a;
+  const origin = a.assignment?.original ?? a.origin;
   const { path, user, principal, generation } = scope;
+  assignment(a, locator);
   requireEvidence(valid(scope) && user === locator.user && !("intent" in scope)
     && [actor, a.root, a.store, a.checkpoint, a.recipient, registry.rev].every(nonblank)
     && actor === (agent ? agent.id : principal) && (!agent || nonblank(agent.definition) && nonblank(a.run))

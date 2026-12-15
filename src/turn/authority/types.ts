@@ -2,7 +2,7 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
-  AgentRef, ArtifactRevision, AuthorityLease, AuthorityLimits, ContractsPort, Control, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
+  AgentRef, ArtifactRevision, AssignmentLocator, AuthorityLease, AuthorityLimits, ContractsPort, Control, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   ReplySink, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
 import type { CallAuth } from "../../app/routes";
@@ -38,6 +38,24 @@ export type BeatProof = {
 export type Catalog = { scope: TrustedRunScope; root: string; store: string };
 export type SeatOwner = { user: string; chat: string | undefined; session: string };
 export type TaskKey = { task: number; conversation: number; kind: "generation" | "reporter" | "listen" };
+// The writer retains this packet separately from the locator supplied by
+// Harness. A slot attempt and the admitting path attempt have different lives.
+export type AssignmentProof = {
+  issuer: HostUserScope;
+  writer: string;
+  original: WorkRef;
+  work: WorkRef;
+  reporter: TaskKey;
+  locator: AssignmentLocator;
+  placement: null | {
+    executor: string;
+    submission: string;
+    conversation: number;
+    generation: string;
+    input?: number;
+    generationTask?: number;
+  };
+};
 export interface Writer {
   current(): (SeatOwner & { generation: string; store: string; writer: string }) | undefined;
   check(key: TaskKey): "unknown" | "held" | "owned";
@@ -53,6 +71,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   catalog?: Catalog;
   commandDigest?: string;
   producer?: Producer;
+  assignment?: AssignmentProof;
   traceAttempt?: number;
   eventDigest?: string;
   binding?: Binding;
