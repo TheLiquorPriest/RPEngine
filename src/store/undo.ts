@@ -30,10 +30,15 @@ import { draft } from "./working";
 import type { AreaOp } from "./areas";
 import { STORE_OPS, type ChangeInput, type ChangeRow, type Report, type StoreState } from "./types";
 
+/** Only the native player path can replay a saved item fix against the proven tap's prefix. */
+export type ItemProof = (unit: readonly ChangeRow[], before: WorldState) => ReadonlyMap<number, string> | null;
+
 /** What undoing a change records, and what of it would be left. */
 export interface UndoPlan {
   /** The changes that reverse it, in the order they are recorded. */
   inputs: ChangeInput[];
+  /** In a native batch, each inverse cites the item it actually reversed. */
+  origins?: number[];
   /** What is not reversed, each as a code (`changed_since`, `not_reversible`) with the change and its operation. */
   left: Report[];
 }
@@ -500,6 +505,7 @@ function partsOf(c: Pick<ChangeRow, "op" | "value">, env: Pick<FoldEnv, "registr
  * cannot tell, since his changes have no turn.
  */
 type Later = Pick<ChangeRow, "op" | "value" | "applied">;
+type ReverseEnv = Pick<FoldEnv, "registry" | "areas"> & Partial<Pick<FoldEnv, "worlds">>;
 
 function writtenSince(c: ChangeRow, parts: Parts, now: StoreState, later: Map<string, Set<string>>): boolean {
   return parts.some(({ ref, part }) => (now.marks[ref]?.[part]?.turn ?? c.turn) !== c.turn || later.get(ref)?.has(part));
@@ -520,11 +526,7 @@ function reverseArea(c: ChangeRow, area: { id: string; name: string; def: AreaOp
  * where it is one of his. A field or relation an event wrote, or an area's part, that a later turn or
  * a later change of his wrote since is changed since (a sum such as a balance is not).
  */
-export function reversal(unit: readonly ChangeRow[], before: StoreState, now: StoreState, env: Pick<FoldEnv, "registry" | "areas"> & Partial<Pick<FoldEnv, "worlds">>, later: readonly Later[] = [], exact = false): UndoPlan {
-  const group = `undo:${unit[0]?.id ?? 0}`;
-  const out: UndoPlan = { inputs: [], left: [] };
-  const unlinked = new Set<string>();
-  const sim = simulate(unit, before, env);
+export function reversal(unit: readonly ChangeRow[], before: StoreState, now: StoreState, env: ReverseEnv, later: readonly Later[] = [], exact = false, items?: ReadonlyMap<number, string>): UndoPlan {
   const written = new Map<string, Set<string>>();
   for (const row of later) {
     if (!row.applied) continue;
@@ -534,6 +536,58 @@ export function reversal(unit: readonly ChangeRow[], before: StoreState, now: St
       written.set(ref, fields);
     }
   }
+  const reverse = (rows: readonly ChangeRow[]) => reverseUnit(rows, before, now, env, written, exact);
+  if (!items) return reverse(unit);
+
+  // A fix can affect several things (for example, moving one into another).
+  // Keep the whole tap together if two items depend on the same destination.
+  const together = () => {
+    const plan = reverse(unit);
+    return plan.left.length ? { inputs: [], left: plan.left } : plan;
+  };
+  const batches = Map.groupBy(unit, (c) => items.get(c.id)!);
+  const destinations = new Map<string, string>();
+  for (const [item, rows] of batches) for (const row of rows) {
+    for (const { ref, part } of partsOf(row, env, true, true)) {
+      if (ref === "spawn") {
+        if (part !== item && batches.has(part)) return together();
+        continue;
+      }
+      const key = JSON.stringify([ref, part]);
+      if (destinations.has(key) && destinations.get(key) !== item) return together();
+      destinations.set(key, item);
+    }
+  }
+  const inputs: ChangeInput[] = [];
+  const origins: number[] = [];
+  const left: Report[] = [];
+  for (const [item, rows] of [...batches].reverse()) {
+    // Repeated absolute writes to one item go straight back to the pre-tap
+    // value. The final write must still stand, even if a later edit matched it.
+    const last = new Set<string>();
+    const kept = [...rows].reverse().filter((row) => {
+      if (row.op !== ENGINE_EVENTS.rename && row.op !== "set") return true;
+      const key = JSON.stringify([row.op, partsOf(row, env)]);
+      if (last.has(key)) return false;
+      last.add(key);
+      return true;
+    }).reverse();
+    const plan = reverse(kept);
+    if (plan.left.length) {
+      for (const report of plan.left) left.push({ ...report, values: { ...report.values, item } });
+      continue;
+    }
+    inputs.push(...plan.inputs);
+    origins.push(...plan.inputs.map(() => kept[0]!.id));
+  }
+  return { inputs, origins, left };
+}
+
+function reverseUnit(unit: readonly ChangeRow[], before: StoreState, now: StoreState, env: ReverseEnv, written: Map<string, Set<string>>, exact: boolean): UndoPlan {
+  const group = `undo:${unit[0]?.id ?? 0}`;
+  const out: UndoPlan = { inputs: [], left: [] };
+  const unlinked = new Set<string>();
+  const sim = simulate(unit, before, env);
   for (const c of [...unit].reverse()) {
     if (!c.applied) continue;
     const found = env.areas?.of(c.op) ?? null;

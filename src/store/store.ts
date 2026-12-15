@@ -40,7 +40,7 @@ import { readSnapshot, snapshotRows, type SnapshotDoc, type SnapshotRows } from 
 import { firstMeta, inReality, sceneOf, sliceOf } from "./realities";
 import { changeLines } from "./change-words";
 import type { ChangeRead, ChangeResult, PreparedUndo } from "./away";
-import { reversal, type UndoPlan } from "./undo";
+import { reversal, type ItemProof, type UndoPlan } from "./undo";
 import { changeUnits, type ChangeLimits, type ChangeUnit } from "./change-units";
 import { checkChange, validStoredChange } from "./input";
 import { chainOf, comparePaths, keptOf, matchTurn, mergeKept, nodeKey, toldWith, turnByHash, turnsShown, type ShowingTurn } from "./path";
@@ -4483,7 +4483,7 @@ export class UserStore {
    * none for a change no longer on its chat's path. `turn` is the change's turn, null for one of his own; `own` the changes of the
    * same turn, or his own of the same chat, among which its unit (the changes sharing its group) is.
    */
-  private undoPlan(c: ChangeRow, turn: TurnRow | null, own: readonly ChangeRow[], limits?: ChangeLimits): { plan: UndoPlan; chat: string | null } {
+  private undoPlan(c: ChangeRow, turn: TurnRow | null, own: readonly ChangeRow[], limits?: ChangeLimits, items?: ItemProof): { plan: UndoPlan; chat: string | null } {
     const offPath = { plan: { inputs: [], left: [{ code: "not_on_path", values: { change: c.id, op: c.op } }] }, chat: null };
     // The change with the rest of its unit: the changes of its turn, or his own, that share its group.
     const group = isRecord(c.value) && typeof c.value.group === "string" ? c.value.group : null;
@@ -4512,7 +4512,11 @@ export class UserStore {
     const reverse = (before: StoreState, now: StoreState, later: readonly ChangeRow[] = []): UndoPlan => {
       const was = inReality(before, first.reality);
       const is = inReality(now, first.reality);
-      return was === undefined || is === undefined ? { inputs: [], left: [{ code: "unknown_reality", values: { change: c.id, op: c.op, reality: first.reality } }] } : reversal(unit, was, is, this.store.env, later);
+      if (was === undefined || is === undefined) return { inputs: [], left: [{ code: "unknown_reality", values: { change: c.id, op: c.op, reality: first.reality } }] };
+      if (!items) return reversal(unit, was, is, this.store.env, later);
+      const owners = tapped && selected ? items(unit, was.world) : null;
+      if (!owners || unit.some((x) => !owners.has(x.id))) return refused.plan;
+      return reversal(unit, was, is, this.store.env, later, false, owners);
     };
     if (turn === null) {
       const chat = c.chat ?? "";
@@ -4563,7 +4567,7 @@ export class UserStore {
    * away. What would be left is listed; when a later change has written the same part since, nothing is recorded for it. A change
    * still staged in an open turn is taken back with `dropStaged` instead.
    */
-  undo(changeIds: number | readonly number[], by: string | null = "player", limits?: ChangeLimits): { changes: ChangeRow[]; left: Report[] } {
+  undo(changeIds: number | readonly number[], by: string | null = "player", limits?: ChangeLimits, items?: ItemProof): { changes: ChangeRow[]; left: Report[] } {
     const changes: ChangeRow[] = [];
     const left: Report[] = [];
     for (const id of typeof changeIds === "number" ? [changeIds] : changeIds) {
@@ -4571,10 +4575,10 @@ export class UserStore {
       const turn = c.chat === null ? this.turnOrThrow(c.turn) : null;
       if (turn?.status === "open") throw new StoreInputError(`change ${id} is staged in an open turn: dropStaged takes it back`);
       const own = turn === null ? this.ownerChanges(c.chat ?? "") : this.changes(turn.id);
-      const { plan, chat } = this.undoPlan(c, turn, own, limits);
+      const { plan, chat } = this.undoPlan(c, turn, own, limits, items);
       left.push(...plan.left);
       if (chat === null || plan.inputs.length === 0) continue;
-      changes.push(...this.addOwnerChanges(chat, plan.inputs.map((i): ChangeInput => ({ ...i, by, source: "player", cite: { ...(isRecord(i.cite) ? i.cite : {}), undoes: id }, reality: c.reality }))).changes);
+      changes.push(...this.addOwnerChanges(chat, plan.inputs.map((i, index): ChangeInput => ({ ...i, by, source: "player", cite: { ...(isRecord(i.cite) ? i.cite : {}), undoes: plan.origins?.[index] ?? id }, reality: c.reality }))).changes);
     }
     return { changes: changes.map(shownChange), left };
   }
