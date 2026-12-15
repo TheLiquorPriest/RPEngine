@@ -40,6 +40,8 @@ export interface EffectPolicy {
   releaseAction: string;
   // Authenticate the actual operation, consent, canonical arguments and target. Include
   // the binding, ACL and every affected resource shared with other principals.
+  // For an authenticated peer denial return the original binding and negative
+  // checks. An absent approval cannot authenticate a durable refusal.
   approve(db: Database, scope: TrustedScope, request: Request): Approval | undefined;
   disclose(db: Database, request: Request, outcome: EffectOutcome): boolean;
   // Return the independently observed target revision, including its immutable digest.
@@ -64,6 +66,42 @@ export type Entry = {
 type Key = Pick<EffectIntent, "op" | "index">;
 type RecoveryKey = Key & Pick<Entry, "scope" | "recipient" | "store"> & { mode: Request["mode"] };
 
+export function nonblank(value: unknown): value is string {
+  return typeof value === "string" && value.isWellFormed() && value.trim().length > 0;
+}
+
+function reference(ref: Ref): boolean {
+  return !!ref && [ref.space, ref.kind, ref.id, ref.rev, ref.digest].every(nonblank)
+    && (ref.part === undefined || nonblank(ref.part))
+    && Object.keys(ref).every(k => ["space", "kind", "id", "rev", "digest", "part"].includes(k));
+}
+
+function list<T>(items: T[], valid: (item: T) => boolean): boolean {
+  return Array.isArray(items) && Object.keys(items).length === items.length && items.every(valid);
+}
+
+export function checksFor(checks: Check[], fence: Fence, intent: EffectIntent): void {
+  requireEvidence(list(checks, c => !!c && !Array.isArray(c) && c.action === fence.action && c.bindingRev === fence.bindingRev
+    && same(c.work, intent.origin) && (!Object.hasOwn(c, "fence") || c.fence === fence.id)
+    && Number.isFinite(c.checkedAt) && list(c.expected, reference) && (c.actual === undefined || list(c.actual, reference))
+    && (c.owner === null || nonblank(c.owner)) && list(c.fixers, nonblank) && (c.source === null || reference(c.source))
+    && list(c.missing, m => !!m && [m.field, m.code, m.remedy].every(nonblank)
+      && (m.ref === undefined || reference(m.ref)))), "conflict");
+  const known = ["satisfied", "missing", "invalid", "forbidden", "unlocked", "approval_needed", "stale", "changed_definition"];
+  requireEvidence(checks.every(c => known.includes(c.status)), "unresolved");
+}
+
+export function checkDecision(value: FenceDecision, fence: Fence): void {
+  requireEvidence(value && typeof value === "object" && !Array.isArray(value) && nonblank(value.fence), "unresolved");
+  requireEvidence(value.fence === fence.id, "conflict");
+  const count = Object.keys(value).length;
+  requireEvidence(value.state === "unresolved" && count === 2
+    || value.state === "aborted" && count === 3 && nonblank(value.cause)
+    || value.state === "committed" && count === 3 && value.receipt?.state === "committed"
+      && Array.isArray(value.receipt.changes) && Array.isArray(value.receipt.prior) && Array.isArray(value.receipt.resultRefs),
+    "unresolved");
+}
+
 export class Journal {
   readonly db: Database;
   readonly user: string;
@@ -75,12 +113,36 @@ export class Journal {
     this.owner = evidence.owner;
   }
 
-  protected refused(request: Request): boolean {
-    const row = this.db.query<{ identity: string }, [string, string, string, number]>(
-      "SELECT identity FROM effect_refusal WHERE user=? AND owner=? AND op=? AND idx=?"
+  // The same exclusion key protects ordinary admission and abort recovery.
+  // Earlier request-only digests cannot prove which binding was refused.
+  protected refusal(request: Request, fence: string): { abort?: string } | undefined {
+    const row = this.db.query<{ identity: string | null }, [string, string, string, number]>(
+      "SELECT CASE WHEN octet_length(identity)<=197 THEN identity END AS identity FROM effect_refusal WHERE user=? AND owner=? AND op=? AND idx=?"
     ).get(...this.evidence.intentKey(request.intent));
-    requireEvidence(!row || row.identity === digest([this.evidence.scope, request]), "conflict");
-    return !!row;
+    if (!row) return;
+    requireEvidence(row.identity && fence, "conflict");
+    const fields = row.identity.split(":");
+    const [version, identity, denied, abort] = fields;
+    requireEvidence(version === "v2" && identity === digest([this.evidence.scope, request]) && denied === fence
+      && (fields.length === 3 || fields.length === 4 && /^[a-f0-9]{64}$/.test(abort)), "conflict");
+    return { abort };
+  }
+
+  protected refused(request: Request): boolean {
+    return !!this.db.query("SELECT 1 FROM effect_refusal WHERE user=? AND owner=? AND op=? AND idx=?")
+      .get(...this.evidence.intentKey(request.intent));
+  }
+
+  protected refuse(request: Request, fence: string, abort?: string): void {
+    const existing = this.refusal(request, fence);
+    const key = this.evidence.intentKey(request.intent);
+    const identity = ["v2", digest([this.evidence.scope, request]), fence].join(":");
+    if (!existing) {
+      this.db.run("INSERT INTO effect_refusal VALUES(?,?,?,?,?)", [...key, abort ? identity + ":" + abort : identity]);
+    } else if (abort && !existing.abort) {
+      this.db.run("UPDATE effect_refusal SET identity=? WHERE user=? AND owner=? AND op=? AND idx=?",
+        [identity + ":" + abort, ...key]);
+    } else requireEvidence(!abort || abort === existing.abort, "conflict");
   }
 
   protected entry(key: Key, budget = new ReadBudget(this.evidence.host)): Entry | undefined {
@@ -91,12 +153,12 @@ export class Journal {
         THEN i.body END AS body,
         CASE WHEN octet_length(f.pin)<=?1 THEN f.pin END AS pin,f.peer,
         CASE WHEN octet_length(f.decision)<=?1 THEN f.decision END AS decision,f.settled FROM effect_intent i
-      JOIN effect_fence f ON f.user=i.user AND f.intent=i.id
+      LEFT JOIN effect_fence f ON f.user=i.user AND f.intent=i.id
       WHERE i.user=? AND i.owner=? AND i.op=? AND i.idx=?`).get(budget.bytes, ...this.evidence.intentKey(key));
     if (!row) return;
     const { request, scope, resources, path, release, recipient, store } = JSON.parse(budget.take(row.body));
     budget.take(row.pin);
-    if (row.decision) budget.take(row.decision, 0);
+    if (row.decision !== null) budget.take(row.decision, 0);
     // Historical receipt reads may be authorized under a renewed grant or boot.
     // A new write still requires the exact admitted scope (including generation).
     requireEvidence(this.evidence.path === path, "forbidden");
@@ -107,7 +169,7 @@ export class Journal {
     const outcome: EffectOutcome = JSON.parse(budget.take(last.body));
     outcome.receipt.seq = sequence(last.seq);
     return { request, scope: { chat: undefined, ...scope }, resources, release, recipient, store, id: row.id, outcome, pin: JSON.parse(row.pin),
-      settled: !!row.settled, peer: !!row.peer, decision: row.decision ? JSON.parse(row.decision) : undefined };
+      settled: !!row.settled, peer: !!row.peer, decision: row.decision === null ? undefined : JSON.parse(row.decision) };
   }
 
   protected original(key: Key): Entry | undefined {
@@ -115,7 +177,38 @@ export class Journal {
     const { host } = this.evidence;
     requireEvidence(!entry || (same(entry.scope, this.evidence.scope)
       && host.recipient === entry.recipient && host.store === entry.store), "forbidden");
+    if (entry && (entry.request.mode === "paired" || entry.request.mode === "peer")) {
+      const expected = this.fence(entry.request, entry.pin.bindingRev);
+      requireEvidence(expected.op === key.op && expected.index === key.index && Array.isArray(entry.pin.pinned)
+        && same({ ...entry.pin, pinned: [] }, expected) && !this.refused(entry.request), "conflict");
+      if (entry.decision !== undefined) {
+        checkDecision(entry.decision, expected);
+        requireEvidence(entry.decision.state !== "unresolved", "conflict");
+      } else requireEvidence(!entry.settled, "conflict");
+    }
     return entry;
+  }
+
+  protected fence(request: Request, bindingRev: string): Fence {
+    const { intent, action } = request;
+    const { scope } = this.evidence;
+    const { op, index, basis, origin, consentRef } = intent;
+    if (request.mode === "paired" || request.mode === "peer") {
+      const scoped = (r: Ref) => reference(r) && r.space === scope.path.space;
+      this.evidence.intentKey(intent);
+      requireEvidence([scope.host, scope.user, scope.principal, scope.generation, scope.path.space, scope.path.branch,
+        scope.path.epoch, action, bindingRev, op, intent.kind, intent.target, intent.argsDigest,
+        origin?.attempt, origin?.assignment].every(nonblank) && (scope.chat === undefined || nonblank(scope.chat))
+        && intent.actor === scope.principal && scoped(scope.grant) && (consentRef === undefined || scoped(consentRef))
+        && [...Object.values(origin), ...Object.values(scope.path)].every(v => v === undefined || nonblank(v))
+        && same(basis?.scope, scope.path) && Array.isArray(basis.sources) && Array.isArray(basis.contracts)
+        && Array.isArray(basis.reads), "conflict");
+      this.evidence.bounded([scope, intent, action, { bindingRev }], basis.sources.length + basis.contracts.length + 3 * basis.reads.length);
+      requireEvidence(basis.sources.every(scoped) && basis.contracts.every(scoped)
+        && basis.reads.every(r => same(r?.scope, scope.path) && [r.query, r.visibility, r.collection].every(scoped)), "conflict");
+    }
+    return { id: digest([scope, intent, action, bindingRev]), op, index, action, basis, scope: scope.path,
+      bindingRev, grant: scope.grant, pinned: [] };
   }
 
   protected attributed(entry: Entry, receipt: Receipt): boolean {
@@ -138,21 +231,25 @@ export class Journal {
     return entry.outcome;
   }
 
-  protected assess(request: Request, own?: number) {
+  protected assess(request: Request, own?: number, admitted?: Approval) {
     this.evidence.write(this.db);
-    const approval = this.approval(request);
+    const approval = this.approval(request, admitted);
     this.evidence.guard(this.db, approval.resources, own);
     this.evidence.guard(this.db, approval.pinned.map(slot), own, true);
     return approval;
   }
 
-  protected approval(request: Request) {
+  protected approval(request: Request, admitted?: Approval) {
     const e = this.evidence;
     const { intent, action } = request;
     requireEvidence(action && intent.actor === e.scope.principal && intent.kind && intent.origin.attempt && intent.origin.assignment
       && intent.target && intent.argsDigest && same(intent.basis.scope, e.scope.path));
-    const approval = this.policy.approve(this.db, e.scope, request);
+    const approval = admitted ?? this.policy.approve(this.db, e.scope, request);
     requireEvidence(approval && approval.bindingRev, "forbidden");
+    if (request.mode === "paired") {
+      e.bounded(approval, approval.checks.length);
+      checksFor(approval.checks, this.fence(request, approval.bindingRev), intent);
+    }
     requireEvidence((action === this.policy.releaseAction) === !!approval.release, "conflict");
     if (approval.release) {
       const { part, order } = approval.release;
@@ -170,13 +267,12 @@ export class Journal {
   }
 
   protected insert(request: Request, approval: Approval): Entry {
-    const { intent, action, mode } = request;
+    const { intent, mode } = request;
     const e = this.evidence;
     const { op, index, origin } = intent;
     const scope = e.scope;
     const { recipient, store } = e.host;
-    const pin: Fence = { id: digest([scope, intent, action, approval.bindingRev]), op, index, scope: scope.path, action, basis: intent.basis,
-      bindingRev: approval.bindingRev, grant: scope.grant, pinned: approval.pinned };
+    const pin = { ...this.fence(request, approval.bindingRev), pinned: approval.pinned };
     e.bounded(pin);
     const result = this.db.run("INSERT INTO effect_intent(user,owner,op,idx,path,body) VALUES(?,?,?,?,?,?)",
       [...e.intentKey(intent), e.path, encode({ request, scope, recipient, store, path: e.path,
@@ -237,6 +333,13 @@ export class Journal {
 
   protected decide(entry: Entry, decision: FenceDecision): void {
     requireEvidence(!entry.decision && decision.state !== "unresolved" && decision.fence === entry.pin.id, "conflict");
+    if (decision.state === "aborted") {
+      const { cause } = entry.outcome.receipt;
+      requireEvidence(nonblank(decision.cause) && (cause === undefined || cause === decision.cause), "conflict");
+      const { bindingRev } = entry.pin;
+      const { intent, action } = entry.request;
+      this.evidence.bounded([entry.scope, intent, action, { bindingRev, decision }]);
+    }
     this.db.run("UPDATE effect_fence SET decision=? WHERE user=? AND intent=?", [encode(decision), this.user, entry.id]);
     entry.decision = decision;
     this.checkSize(entry);
