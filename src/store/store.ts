@@ -4424,7 +4424,11 @@ export class UserStore {
     const before = draft(this.startOf(turn.id).state);
     const earlier = own.filter((x) => x.applied && x.job === null && x.ord < first.ord);
     applyUnchecked(this.store.envOf(this.id), before, earlier.map((x): Item => ({ op: x.op, value: x.value, turn: turn.id, n: turn.depth + 1, by: x.by, cite: x.cite, change: x.id, precision: x.precision, standing: x.standing, source: x.source, reality: x.reality })));
-    return { plan: reverse(before, this.headState(chat.id).state), chat: chat.id };
+    // Marks name a turn, so they cannot distinguish a later write in this same
+    // turn, including one that wrote the same value. Check nonmembers explicitly.
+    const members = new Set(unit.map((x) => x.id));
+    const later = own.filter((x) => x.ord > first.ord && x.job === null && x.reality === first.reality && !members.has(x.id));
+    return { plan: reverse(before, this.headState(chat.id).state, later), chat: chat.id };
   }
 
   /** The state just before his own change `first` where it stands on its chat's path (before a turn, or after the path's end); null: on none. */

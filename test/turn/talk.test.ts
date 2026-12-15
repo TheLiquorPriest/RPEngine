@@ -9,7 +9,7 @@ import type { Answer, Reply } from "rp-harness/testing/rig";
 import type { ApiRoutes } from "../../src/shared/api";
 import { STORE_OPS, type ChangeInput } from "../../src/store/types";
 import { replyProblems } from "../app/call";
-import { inventedWorld } from "../store/fixtures";
+import { inventedWorld, play } from "../store/fixtures";
 import { CHAT, openTurnBed, playsWorld, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -427,6 +427,89 @@ test("Assistant edit pages seek a single invocation, preserving the whole unit a
   await b.app.writes.run((db) => db.run("UPDATE talk_change SET invocation = NULL WHERE change = ?", [ids[0]!]));
   expect(talks.changePage(scope, [{ ...call, invocation: undefined, anchor: ids[0] }], 50).pages.get(call.id)?.changeState).toBe("uncertain");
   await b.app.writes.run((db) => db.run("UPDATE change SET cite = '{' WHERE id = ?", [conflicting[0]!]));
-  expect(talks.changePage(scope, [{ ...call, invocation: "three" }], 50).pages.get(call.id)?.changeState).toBe("malformed");
-  expect((await talks.undoThread(scope, conflicting[0]!)).changes).toEqual([]);
+  expect(talks.changePage(scope, [{ ...call, invocation: "three" }], 50).pages.get(call.id)).toEqual({ ids: [], changeState: "malformed" });
+  for (const id of conflicting) expect(await talks.undoThread(scope, id)).toMatchObject({ changes: [], left: [{ code: "not_reversible" }] });
+});
+
+test("Assistant change metadata rejects a large aggregate or a damaged sibling across calls, including a request for just the healthy id", async () => {
+  const b = await bed();
+  const { talks, store } = b.turns;
+  const scope = { user: USER, chat: CHAT, session: "talk-marsh" };
+  const call = { id: "shown", call: "same", tool: "write", invocation: "start" };
+  const changes = await b.app.writes.run((db) => {
+    db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, 0)", [USER, scope.session, CHAT]);
+    const values = Array.from({ length: 52 }, (_, i): ChangeInput => ({
+      lane: "engine", op: STORE_OPS.value, value: { at: "world", key: "bay" + i, value: "x".repeat(900) }, cite: { tap: "marsh" },
+    }));
+    const ids = store.user(USER).addOwnerChanges(CHAT, values).changes.map((c) => c.id);
+    talks.keepChanges(db, scope, call.tool, call.call, call.invocation, ids.slice(0, 51));
+    talks.keepChanges(db, scope, call.tool, call.call, "end", ids.slice(51));
+    return ids;
+  });
+  // The first fifty are also in the unit seek. Count the bytes of each record once.
+  expect(talks.changePage(scope, [call], 50).pages.get(call.id)?.ids).toHaveLength(50);
+  const first = changes[0]!;
+  const last = changes.at(-1)!;
+  const count = () => store.db.query("SELECT count(*) AS n FROM change").get();
+  const before = count();
+  await b.app.writes.run((db) => db.run("UPDATE change SET cite = ? WHERE id = ?", [JSON.stringify({ tap: "marsh", padding: "x".repeat(32 * 1024) }), last]));
+  expect(talks.changePage(scope, [call], 1).pages.get(call.id)).toEqual({ ids: [], changeNext: first, changeState: "oversize" });
+  expect(await talks.undoThread(scope, first)).toMatchObject({ changes: [], left: [{ code: "not_reversible" }] });
+  // The two displayed calls together are over budget even before resolving a unit.
+  const both = talks.changePage(scope, [call, { ...call, id: "last", invocation: "end" }], 52);
+  expect(both.rows.size).toBe(0);
+  expect([...both.pages.values()].every((p) => !p.ids.length && p.changeState === "oversize")).toBe(true);
+  await b.app.writes.run((db) => db.run("UPDATE change SET cite = '{' WHERE id = ?", [last]));
+  expect(talks.changePage(scope, [call], 1).pages.get(call.id)).toEqual({ ids: [], changeNext: first, changeState: "malformed" });
+  expect(await talks.undoThread(scope, first)).toMatchObject({ changes: [], left: [{ code: "not_reversible" }] });
+  expect(count()).toEqual(before);
+});
+
+test("Assistant Undo checks later writes within the same turn and leaves an unrelated group reversible", async () => {
+  const b = await bed();
+  const { talks, store } = b.turns;
+  const s = store.user(USER);
+  const scope = { user: USER, chat: CHAT, session: "talk-inlet" };
+  const set = (key: string, group: string): ChangeInput => ({
+    lane: "engine", op: STORE_OPS.value, value: { at: "world", key, value: "east", group },
+  });
+  const ids = await b.app.writes.run((db) => {
+    db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, 0)", [USER, scope.session, CHAT]);
+    const turn = play(s, CHAT, "inlet", "Inlet", 1, [
+      set("quay", "piers"), set("dock", "piers"), set("creek", "water"), set("brook", "water"), set("quay", "later"),
+    ]);
+    const made = s.changes(turn.id).map((r) => r.id);
+    talks.keepChanges(db, scope, "write", "places", "start", made.slice(0, 4));
+    return made;
+  });
+  const result = await talks.undoThread(scope, ids[1]!);
+  expect(result).toMatchObject({ changes: [], left: [{ code: "changed_since" }] });
+  expect(s.ownerChanges(CHAT)).toHaveLength(0);
+  expect((await talks.undoThread(scope, ids[2]!)).changes).toHaveLength(2);
+  expect(s.ownerChanges(CHAT)).toHaveLength(2);
+  expect(talks.undone(USER, ids)).toEqual(new Set(ids.slice(2, 4)));
+});
+
+test("a synchronous Assistant admission failure releases the temporary live reader", async () => {
+  const b = await bed();
+  const { harness, talks } = b.turns;
+  const { live } = b.app;
+  const follow = live.follow.bind(live);
+  const talk = harness.talk!;
+  let active = 0;
+  live.follow = (chat, reader) => {
+    const subscription = follow(chat, reader);
+    const stop = subscription.stop.bind(subscription);
+    active++;
+    subscription.stop = () => { active--; stop(); };
+    return subscription;
+  };
+  harness.talk = () => { throw new Error("admission"); };
+  try {
+    await expect(talks.send({ user: USER, chat: CHAT, session: "talk-marsh" }, "test")).rejects.toThrow("admission");
+    expect(active).toBe(0);
+  } finally {
+    live.follow = follow;
+    harness.talk = talk;
+  }
 });

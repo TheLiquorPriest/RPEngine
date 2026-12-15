@@ -194,12 +194,20 @@ export class Talks {
         return true;
       },
     });
-    const going = talk(scope, agent, message, this.#sink(scope), undefined, {
-      stored() {
-        stored = true;
-        receipt.resolve();
-      },
-    });
+    // The temporary .21 subscription must also end if admission throws before
+    // returning a promise (for example when the harness has already closed).
+    let going: ReturnType<typeof talk>;
+    try {
+      going = talk(scope, agent, message, this.#sink(scope), undefined, {
+        stored() {
+          stored = true;
+          receipt.resolve();
+        },
+      });
+    } catch (error) {
+      follow.stop();
+      throw error;
+    }
     void going.finally(() => follow.stop()).then(
       () => {
         if (!stored) receipt.reject(new Error(`RPH ended the talk without storing the message for ${scope.session}.`));
