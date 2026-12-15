@@ -39,9 +39,9 @@ import type { AnyShape, CallAuth, DeclaredRoute, FormProblem, JoinedAnswer, Meth
 import { bodyProblem, JOINED_STATUS, problemsOf, readQuery, RouteError, shape, shapeWords, takesChat } from "./routes";
 import { RefusedSignIns } from "./refusals";
 import { LUMIVERSE_SIGNIN_PATH } from "./signin-routes";
-import { WritesClosed } from "./database";
-import { type Workers, WorkersClosed } from "./workers/pool";
-import { awayAgain } from "../store/away";
+import { WriteRefused, WritesClosed } from "./database";
+import { TaskFailed, Workers, WorkersBusy, WorkersClosed } from "./workers/pool";
+import { awayAgain, FoldAwayFailed } from "../store/away";
 import type { ChatNamedHook, ChatPreparingHook, ChatReadyHook } from "./hooks";
 import type { PreparingShown } from "../shared/preparing";
 
@@ -292,7 +292,7 @@ interface Asked {
   /** What is done before the route's handler is given the call: the chat it names waited for and taken on (`chatReady`, `chatNamed`). */
   deadline: AbortSignal | undefined;
   admit: () => void;
-  before: () => Promise<void>;
+  before: (signal: AbortSignal) => Promise<void>;
 }
 
 /**
@@ -333,15 +333,17 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
     if (asked.bytes === null || !sent) return await refused({ kind: "unreadable", field: "body", choices: [] }, `${at} takes a JSON body: ${shapeWords(declared)}.`);
     try {
       body = await asked.json();
-    } catch {
+    } catch (error) {
+      if (!invalidJson(error)) throw error;
       return await refused({ kind: "unreadable", field: "body", choices: [] }, "The request's body is not JSON.");
     }
     const problem = bodyProblem(declared, body);
     if (problem !== null) return await refused(problem, `${at} does not take this body: ${problemsOf(declared, body, "body").slice(0, 3).join(" ")}`);
   }
   const run = async (signal: AbortSignal): Promise<Response> => {
-    await asked.before();
-    const reply: unknown = await handled(asked.deadline === undefined ? signal : AbortSignal.any([signal, asked.deadline]));
+    const active = asked.deadline === undefined ? signal : AbortSignal.any([signal, asked.deadline]);
+    await asked.before(active);
+    const reply: unknown = await handled(active);
     if ((route.reply as AnyShape).kind === "nothing") return new Response(null, { status: 204 });
     // A page's `next` is the place of its last item; the page is handed it sealed, as its cursor.
     const answered = route.paged !== undefined && isRecord(reply) && typeof reply.next === "string" ? { ...reply, next: cursorOf(cursorKey, scope, asked.params, reply.next) } : reply;
@@ -350,12 +352,14 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
   // A GET, which only reads, has a fold too long for RPE's thread made on a worker thread and is asked again (`awayAgain`).
   const handled = async (signal: AbortSignal): Promise<unknown> => {
     const handle = async (): Promise<unknown> => {
+      signal.throwIfAborted();
       asked.admit();
       return await route.handle({ params: asked.params, query, body, user: asked.user, auth: asked.auth, signal });
     };
     return route.method === "GET" ? await awayAgain(handle) : await handle();
   };
   // A long route's work outlives the request it was asked by: it is never aborted with it.
+  asked.signal.throwIfAborted();
   asked.admit();
   if (route.long === true && asked.later !== null) return asked.later(run);
   if (asked.late === null) return await run(asked.signal);
@@ -374,6 +378,7 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
   try {
     const first = await Promise.race([running, waited.promise]);
     if (first !== null) return first;
+    asked.signal.throwIfAborted();
     handed = true;
     return asked.late.start(running);
   } finally {
@@ -387,10 +392,30 @@ export function closedByStop(error: unknown, closedDatabase?: (error: unknown) =
   return error instanceof HarnessClosed || error instanceof WritesClosed || error instanceof WorkersClosed || closedDatabase?.(error) === true;
 }
 
+function invalidJson(error: unknown): boolean {
+  return error instanceof SyntaxError || (error instanceof TaskFailed && error.name === "SyntaxError");
+}
+
+// Match the authenticated declaration, never a suffix supplied by the caller.
+const CONTROL_POSTS = new Set([
+  "/api/v1/chats/:chat/approvals/:approval/answer", "/api/v1/jobs/:job/questions/:question/answer",
+  "/api/v1/jobs/:job/answer", "/api/v1/jobs/:job/cancel", "/api/v1/chats/:chat/turns/:turn/stop",
+  "/api/v1/talks/:talk/stop", "/api/v1/chats/:chat/live/sessions/:key/stop",
+  "/api/v1/chats/:chat/sessions/standing/:key/stop", "/api/v1/chats/:chat/next-message/answer",
+  "/api/v1/chats/:chat/whole-files/answer", "/api/v1/chats/:chat/bootstrap/:job/answer",
+]);
+
 export function startServer(parts: ServerParts): RunningServer {
   const { config, auth, log } = parts;
   const refused = new RefusedSignIns({ log, seconds: config.auth.refusedSignInSeconds });
   const table = parts.routes.fix();
+  // One lazy parser with its own bounded queue. Auth, body limits and validation
+  // still apply when ordinary workers are all busy.
+  const controls = new Workers({
+    threads: 1, name: "controls", log, idleMs: parts.workers.idleMs,
+    ...(config.workers.backlog === null ? {} : { backlog: config.workers.backlog }),
+  });
+  const closing = new AbortController();
   // Made at each start and kept nowhere: a cursor is good for the server that gave it.
   const cursorKey = randomBytes(32);
   let listening = config.port;
@@ -419,6 +444,11 @@ export function startServer(parts: ServerParts): RunningServer {
       log.info(`${at} was still being answered when RPE stopped`, { area, error: error instanceof Error ? error.message : String(error) });
       return refusal(path, 503, "RPE is stopping in order: try again once it has started again.");
     }
+    if (error instanceof WorkersBusy || error instanceof WriteRefused || error instanceof FoldAwayFailed || error instanceof WorkersClosed) {
+      const reason = error instanceof WorkersBusy ? "overload" : error instanceof WorkersClosed ? "unavailable" : error.reason;
+      return refusal(path, 503, reason, { "retry-after": "1" }, { reason, retryable: true });
+    }
+    if (error instanceof DOMException && error.name === "AbortError") return refusal(path, 503, "cancelled");
     if (error instanceof HarnessClosed) return refusal(path, 503, "RPE is stopping in order: try again once it has started again.");
     // A turn joined to another is a fact about the turn: the one answer for it, whichever route and whichever area's code threw it, logging no failure.
     const joined = joinedOf(error);
@@ -493,9 +523,26 @@ export function startServer(parts: ServerParts): RunningServer {
     }
     const at = `${request.method} ${route.path}`;
     // A body read is parsed here or, when large, on a worker thread; a JSON route's buffer is handed to the thread, a raw route's is kept with its request.
+    const signal = AbortSignal.any([request.signal, closing.signal, ...(parts.deadline ? [parts.deadline] : [])]);
+    let parseFailure: unknown;
     const json = (handOver: boolean) => async (): Promise<unknown> => {
+      signal.throwIfAborted();
       if (bytes === null || bytes.byteLength === 0) throw new SyntaxError("The request has no body.");
-      const body: unknown = bytes.byteLength <= config.server.workerParseBytes ? JSON.parse(new TextDecoder().decode(bytes)) : await parts.workers.run("parseJson", bytes, handOver ? [bytes.buffer] : []);
+      let body: unknown;
+      if (bytes.byteLength <= config.server.workerParseBytes) body = JSON.parse(new TextDecoder().decode(bytes));
+      else {
+        const pool = route.method === "POST" && route.access === "page" && CONTROL_POSTS.has(route.path) ? controls : parts.workers;
+        try {
+          const parsed = await pool.run("parseJson", bytes, handOver ? [bytes.buffer] : [], { signal });
+          signal.throwIfAborted();
+          body = parsed;
+        } catch (error) {
+          // A raw provider can catch a JSON error itself. Capacity and cancellation
+          // failures must survive that catch and cannot trigger generation.
+          if (!invalidJson(error)) parseFailure = error;
+          throw error;
+        }
+      }
       if (arrival && isRecord(body) && typeof body.hash === "string" && /^[a-f0-9]{64}$/i.test(body.hash)) digest = body.hash;
       return body;
     };
@@ -507,21 +554,25 @@ export function startServer(parts: ServerParts): RunningServer {
       // changes something of it: a chat Lumiverse does not have is refused in words. A route that only reads it answers a chat RPE does
       // not hold as an untouched chat reads, and makes nothing. A declared route does both inside its work, so a page's request answered
       // later by id (`late`) covers the wait too.
-      const before = async (): Promise<void> => {
+      const before = async (active: AbortSignal): Promise<void> => {
+        active.throwIfAborted();
         admit();
         if (typeof params.chat !== "string") return;
         if (parts.chatReady !== undefined) await parts.chatReady(user, params.chat);
+        active.throwIfAborted();
         admit();
         if (parts.chatNamed !== undefined && takesChat(route)) await parts.chatNamed(user, params.chat);
       };
       if ("raw" in route) {
-        await before();
+        await before(signal);
+        signal.throwIfAborted();
         admit();
-        const given = bytes === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: bytes, signal: request.signal });
+        const given = bytes === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: bytes, signal });
         // A socket keeps what auth answered, its credential's hash and end, and never the credential's text.
         const openLiveSocket = (headers?: Record<string, string>): boolean => server?.upgrade(request, { data: { follows: new Map(), auth: call, ends: undefined, catchUp: undefined, counted: false }, ...(headers === undefined ? {} : { headers }) }) ?? false;
         const untimed = (): void => server?.timeout(request, 0);
         const response = await route.raw(given, { params: rest === null ? params : { ...params, "*": rest.decoded ?? rest.sent }, user, auth: call, openLiveSocket, json: json(false), untimed });
+        if (parseFailure !== undefined) throw parseFailure;
         return response === undefined ? undefined : withCors(response, origin);
       }
       if (rest !== null && rest.decoded === null) return withCors(refusal(path, 400, `The path ${path} has a part that is not well encoded.`), origin);
@@ -534,7 +585,7 @@ export function startServer(parts: ServerParts): RunningServer {
       const start = (work: Promise<Response>): Response => parts.answers.start(track(work, request).catch((error: unknown) => failure(error, path, at, placed.area)), waiting);
       const later = on === "tcp" ? (work: (signal: AbortSignal) => Promise<Response>): Response => start(work(new AbortController().signal)) : null;
       const late = on === "tcp" && route.access === "page" ? { ms: config.server.answerLateSeconds * 1000, preparing: () => (waiting?.() ?? null) !== null, start } : null;
-      const asked: Asked = { path, params: rest === null ? params : { ...params, "*": rest.decoded ?? "" }, search: url.searchParams, user, auth: call, bytes, signal: request.signal, json: json(true), later, late, before, admit, deadline: parts.deadline };
+      const asked: Asked = { path, params: rest === null ? params : { ...params, "*": rest.decoded ?? "" }, search: url.searchParams, user, auth: call, bytes, signal, json: json(true), later, late, before, admit, deadline: parts.deadline };
       return withCors(await answerDeclared(route, asked, cursorKey), origin);
     } catch (error) {
       // Only the admission gate and the update reservation can vouch for non-delivery.
@@ -640,8 +691,9 @@ export function startServer(parts: ServerParts): RunningServer {
     },
     stop: async () => {
       stopped = true;
+      closing.abort();
       refused.flush();
-      await Promise.all([server.stop(true), beside?.stop(true), command?.stop(true)]);
+      await Promise.all([server.stop(true), beside?.stop(true), command?.stop(true), controls.close()]);
     },
   };
 }

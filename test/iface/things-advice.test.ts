@@ -3,6 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { applyItemOp, type ItemOpOptions } from "../../src/engine/thing-ops";
+import { tidyFindings } from "../../src/engine/thing-tidy";
 import { relocateInto } from "../../src/engine/relocate";
 import { Working } from "../../src/engine/working";
 import { rig, registry, world } from "./rig";
@@ -17,6 +18,24 @@ async function working(): Promise<Working> {
 }
 
 describe("the things model asked for advice", () => {
+  test("a turn's tidy filters private candidates before the pair limit, including explicit hints in either direction", async () => {
+    const w = await working();
+    const cask = w.state.entities.cask!;
+    const bell = w.state.entities.bell!;
+    const e = w.state.entities;
+    e.other_bell = { ...bell, fields: { ...bell.fields } };
+    e.copy = { ...cask, fields: { ...cask.fields, maybe_same_as: "veiled_0" } };
+    for (let i = 0; i < 70; i++) e[`veiled_${i}`] = { ...cask, fields: { ...cask.fields, visibility: "secret", maybe_same_as: "copy" } };
+    const before = JSON.stringify(e);
+    const scoped = (id: string) => tidyFindings(w.ctx, [], { viewer: w.ctx.world.pov, things: new Set([id]), kinds: ["duplicate"] });
+    expect(scoped("copy").map((f) => f.things)).toEqual([["cask", "copy"]]);
+    expect(scoped("cask").map((f) => f.things)).toEqual([["cask", "copy"]]);
+    expect(scoped("veiled_1")).toEqual([]);
+    expect(scoped("knife")).toEqual([]);
+    expect(tidyFindings(w.ctx, [], { kinds: ["duplicate"] }).some((f) => f.secret)).toBe(true);
+    expect(JSON.stringify(e)).toBe(before);
+  });
+
   test("a thing above what a person carries stays in their hands with the advice; without the ask it lands where they stand", async () => {
     const asked = await working();
     const cask = asked.state.entities.cask;

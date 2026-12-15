@@ -14,6 +14,7 @@ import type { TapAsk } from "../../src/play/service";
 import type { JsonObject, JsonValue } from "../../src/shared/json";
 import type { StateView } from "../../src/shared/state-view";
 import type { WorldDoc } from "../../src/shared/world";
+import { allPostings, journalOf } from "../../src/packs/economy/core/journal";
 import { notional } from "../../src/packs/economy/core/model";
 import { STARTER_WORLDS } from "../../src/packs/index";
 import { hashJson } from "../../src/shared/hash";
@@ -104,12 +105,83 @@ describe("a tap that manages", () => {
     );
     expect(recorded.filter((c) => c.op !== "materialize").map((c) => c.op)).toEqual(["post", "economy.txn"]);
 
+    const preview = s.undoPreview(recorded[0]!.id);
+    expect(preview.left).toEqual([]);
+    expect(preview.ops.filter((op) => op === "post")).toHaveLength(3);
     await undo(bed, paid.undo);
+    const inverses = owned(bed).slice(recorded.length);
+    expect(inverses.map((c) => c.op)).toEqual(preview.ops);
+    const post = recorded.find((c) => c.op === "post")!;
+    expect(inverses.every((c) => c.applied && isObject(c.cite) && c.cite.undoes === post.id)).toBe(true);
+    const back = s.headState(CHAT).state.world;
+    expect(Object.values(back.accounts).every((n) => n === 0)).toBe(true);
+    expect(back.materialized).toEqual({});
     // The books keep the payment, and list it taken back as the economy lists a payment reversed.
     const lines = booked(await bed.state());
     expect(lines).toContainEqual({ memo: "Payment", cents: -1500, kind: "transfer", counterparty: "Marcus Delgado" });
     expect(lines).toContainEqual({ memo: "Payment reversed", cents: 1500, kind: "transfer", counterparty: "Marcus Delgado" });
     expect(Object.keys(s.headState(CHAT).state.world.entities).sort()).toEqual(things);
+  });
+
+  test("one payment tap reverses once even when the store receives every member and a repeated id", async () => {
+    const bed = makeBed();
+    await bed.plays("modern_slice_of_life");
+    const s = bed.store.user(USER);
+    const paid = await tap(bed, PAY);
+    const ids = owned(bed).map((c) => c.id);
+    expect(ids).toHaveLength(4);
+    const preview = s.undoPreview(ids[0]!);
+    const done = await bed.writes.run(() => s.undo([...ids, ids[0]!]));
+    expect(done.left).toEqual([]);
+    expect(done.changes.map((c) => c.op)).toEqual(preview.ops);
+    const rows = owned(bed);
+    for (const id of ids) expect(s.undoPreview(id)).toEqual({ ops: [], left: [] });
+    expect(await bed.writes.run(() => s.undo(ids[1]!))).toEqual({ changes: [], left: [] });
+    expect(await undo(bed, paid.undo)).toMatchObject({ applied: false });
+    expect(owned(bed)).toEqual(rows);
+  });
+
+  test("undoing the first of two identical payments leaves the other and an intervening GM correction in both accounts", async () => {
+    const bed = makeBed();
+    await bed.plays("modern_slice_of_life");
+    const s = bed.store.user(USER);
+    const head = () => s.headState(CHAT).state.world;
+    const before = banked(await bed.state());
+    const first = await tap(bed, PAY);
+    const transfers = allPostings(head()).filter(({ entry }) => entry.kind === "transfer");
+    const payer = transfers.find(({ entry }) => entry.cents === -1500)?.account;
+    const payee = transfers.find(({ entry }) => entry.cents === 1500)?.account;
+    if (!payer || !payee) throw new Error("missing payment");
+    const debitOpening = head().entities[payer]?.fields.opening;
+    const creditOpening = head().entities[payee]?.fields.opening;
+    if (typeof debitOpening !== "number" || typeof creditOpening !== "number") throw new Error("missing opening");
+    const correction = await tap(bed, { kind: "ops", ops: [{ op: "adjust", account: payer, cents: 250 }] });
+    const second = await tap(bed, PAY);
+    expect(correction.applied && second.applied).toBe(true);
+    expect(first.undo).not.toBe(second.undo);
+    expect(banked(await bed.state())).toBe(before - 2750);
+    const balances = () => [head().accounts[payer], head().accounts[payee]];
+    const ledger = (account: string) => journalOf(head(), account).map((e) => e.cents);
+    const debits = [debitOpening, -1500, 250, -1500, 1500, -debitOpening];
+    const credits = [creditOpening, 1500, 1500, -1500, -creditOpening];
+    expect(await undo(bed, first.undo)).toMatchObject({ applied: true, words: "" });
+    expect(banked(await bed.state())).toBe(before - 1250);
+    // The first tap also took back the opening postings. These are the surviving deltas alone.
+    expect(balances()).toEqual([-1250, 1500]);
+    expect(ledger(payer)).toEqual(debits);
+    expect(ledger(payee)).toEqual(credits);
+    const rows = owned(bed);
+    expect(await undo(bed, first.undo)).toMatchObject({ applied: false });
+    expect(owned(bed)).toEqual(rows);
+    expect(await undo(bed, second.undo)).toMatchObject({ applied: true });
+    expect(balances()).toEqual([250, 0]);
+    expect(ledger(payer)).toEqual([...debits, 1500]);
+    expect(ledger(payee)).toEqual([...credits, -1500]);
+    expect(await undo(bed, correction.undo)).toMatchObject({ applied: true });
+    expect(balances()).toEqual([0, 0]);
+    expect(ledger(payer)).toEqual([...debits, 1500, -250]);
+    expect(ledger(payee)).toEqual([...credits, -1500]);
+    expect(banked(await bed.state())).toBe(before);
   });
 
   test("pays someone the world keeps no accounts for with nothing the player did not do: the economy's bookkeeping for them is the world's own and assumed, and the Undo is whole", async () => {
@@ -321,7 +393,95 @@ describe("a tap that needs no turn", () => {
     expect(s.changes(shared.id)).toEqual([]);
     expect({ source: banked(await bed.state()), branch: banked(await bed.state({}, USER, BRANCH)) }).toEqual({ source: before, branch: before - 1500 });
     if (paid.undo === null) throw new Error("no Undo");
+    const branchRows = owned(bed, BRANCH);
+    expect(await undo(bed, paid.undo, USER, CHAT)).toMatchObject({ applied: false });
+    expect(owned(bed, BRANCH)).toEqual(branchRows);
     expect(await undo(bed, paid.undo, USER, BRANCH)).toMatchObject({ applied: true });
     expect(banked(await bed.state({}, USER, BRANCH))).toBe(before);
+    expect(owned(bed)).toEqual([]);
+    expect(booked(await bed.state())).toEqual([]);
+  });
+});
+
+describe("native item Undo", () => {
+  const rename = (item: string, name: string) => ({ do: "label", item, name });
+  const batch = (...things: JsonObject[]): TapAsk => ({ kind: "fix", fix: { things, label: "Belongings" }, tell: false });
+
+  test("repeated entries for one item reverse together and a later equal write protects the entire other item", async () => {
+    const bed = makeBed();
+    await bed.plays("modern_slice_of_life");
+    const s = bed.store.user(USER);
+    const edit = await tap(bed, batch(
+      rename("pov_phone", "Handset"), rename("pov_keys", "Spare"),
+      { do: "wear", item: "pov_phone", off: true }, rename("pov_keys", "Keyring"),
+    ));
+    expect(edit.applied).toBe(true);
+    const members = owned(bed);
+    expect(members).toHaveLength(4);
+    const things = () => s.headState(CHAT).state.world.entities;
+    const phoneWorn = () => things().pov_phone?.relations.some((r) => r.type === "worn_by");
+    expect(phoneWorn()).toBe(false);
+    await bed.writes.run(() => s.addOwnerChanges(CHAT, [{
+      lane: "engine", op: "engine.rename", value: { type: "engine.rename", data: { entity: "pov_phone", name: "Handset" } },
+    }]));
+    const count = owned(bed).length;
+    const answer = await undo(bed, edit.undo);
+    expect(answer.applied).toBe(true);
+    expect(answer.words).toContain("Handset");
+    expect([things().pov_phone?.name, phoneWorn(), things().pov_keys?.name]).toEqual(["Handset", false, "Keys"]);
+    const after = owned(bed);
+    expect(after.slice(count).map((c) => c.cite)).toEqual([{ undoes: members[3]!.id }]);
+    for (const member of members) expect(s.undoPreview(member.id)).toEqual({ ops: [], left: [] });
+    expect(await bed.writes.run(() => s.undo(members.map((c) => c.id)))).toEqual({ changes: [], left: [] });
+    expect(await undo(bed, edit.undo)).toMatchObject({ applied: false });
+    expect(owned(bed)).toEqual(after);
+  });
+
+  test("an item displaced by another item in the batch stays with it, and a GM edit stays whole", async () => {
+    const bed = makeBed();
+    await bed.plays("modern_slice_of_life");
+    const s = bed.store.user(USER);
+    const edit = await tap(bed, batch(rename("pov_watch", "Timer"), { do: "wear", item: "pov_keys", slot: "wrist" }));
+    expect(edit.applied).toBe(true);
+    const names = () => s.headState(CHAT).state.world.entities;
+    const wrist = () => names().pov_keys?.relations.some((r) => r.type === "worn_by" && r.fields?.slot === "wrist");
+    expect(wrist()).toBe(true);
+    await tap(bed, { kind: "fix", fix: { thing: rename("pov_watch", "Dial") } });
+    const rows = owned(bed);
+    expect(await undo(bed, edit.undo)).toMatchObject({ applied: false });
+    expect(owned(bed)).toEqual(rows);
+    expect(wrist()).toBe(true);
+
+    const gm = await tap(bed, { kind: "ops", ops: [
+      { op: "item", change: rename("pov_phone", "Handset") },
+      { op: "item", change: rename("pov_watch", "Clock") },
+    ] });
+    expect(gm.applied).toBe(true);
+    await tap(bed, { kind: "fix", fix: { thing: rename("pov_watch", "Timer") } });
+    const after = owned(bed);
+    expect(await undo(bed, gm.undo)).toMatchObject({ applied: false });
+    expect(owned(bed)).toEqual(after);
+    expect(names().pov_phone?.name).toBe("Handset");
+  });
+
+  for (const damage of ["request", "group", "missing", "job", "source", "link"]) test("rejects a batch with unproved " + damage, async () => {
+    const bed = makeBed();
+    await bed.plays("modern_slice_of_life");
+    const edit = await tap(bed, batch(rename("pov_keys", "Spare"), rename("pov_phone", "Handset")));
+    const [first, last] = owned(bed);
+    if (!first || !last) throw new Error("missing item edit");
+    await bed.writes.run((db) => {
+      switch (damage) {
+        case "request": db.run("UPDATE change SET cite = json_set(cite, '$.request.fix.things[0].name', 'Other') WHERE user = ? AND chat = ?", [USER, CHAT]); break;
+        case "group": db.run("UPDATE change SET value = json_set(value, '$.group', ?) WHERE id = ?", [String(eventOf(first).group), last.id]); break;
+        case "missing": db.run("UPDATE change SET cite = NULL WHERE id = ?", [last.id]); break;
+        case "job": db.run("UPDATE change SET job = 'repair' WHERE id = ?", [last.id]); break;
+        case "source": db.run("UPDATE change SET by = 'other' WHERE id = ?", [last.id]); break;
+        case "link": db.run("INSERT INTO talk_change (user,talk,change,tool,call,at) VALUES (?, 'dock', ?, 'edit', 'one', 1)", [USER, last.id]); break;
+      }
+    });
+    const rows = owned(bed);
+    expect(await undo(bed, edit.undo)).toMatchObject({ applied: false });
+    expect(owned(bed)).toEqual(rows);
   });
 });

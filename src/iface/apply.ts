@@ -10,6 +10,9 @@
 
 import type { CallLane, JsonObject, JsonValue } from "rp-harness/contract";
 import { placeOfEntity } from "../engine/scope";
+import type { PathEvent } from "../engine/thing-gm";
+import { exactThingName, itemAdviceFits, tidyFindings } from "../engine/thing-tidy";
+import { isThing } from "../engine/things";
 import { PLACE_EVENT } from "../engine/places-in-play";
 import type { Rejection } from "../engine/registry";
 import { DRAFT_EVENT } from "../engine/world-draft";
@@ -17,6 +20,7 @@ import { isRecord } from "../shared/json";
 import { normalizePositionalArg } from "../shared/moves";
 import { sessionDisplayName } from "../shared/session-name";
 import { prepareBases } from "../places/prepare";
+import { aboutOf, eventOf } from "../store/fold";
 import { type ChangeRow, type Lane, PRECISIONS, STANDINGS, STORE_OPS, type StoreState } from "../store/types";
 import { classifyWorldOp, improviseBoxFlags, type ImprovisedTarget, summarizeNear } from "./improvise";
 import { type Call, NUMBER, OBJECT, oneOf, Reply, TEXT, TEXTS, type ToolSpec, TRIAL_WRITE_ARG, WHOLE, YES_NO } from "./kit";
@@ -25,7 +29,7 @@ import { type OpContext, type OpDef, tellUnread, type Unread, WRITE_OPS_BY_NAME 
 import { ACT_OPS } from "./ops-act";
 import { DELIVER_OP, prepareDeliveries, PROMISE_OP } from "./ops-promise";
 import { prepareStage, STAGE_OP } from "./ops-stage";
-import { THING_OPS } from "./ops-things";
+import { isItemReviewer, reviewHead, reviewItemPairs, THING_OPS, visibleEntity } from "./ops-things";
 import { TIME_OPS } from "./ops-time";
 import { VALUE_OPS } from "./ops-values";
 import { readingOr, readingOrOffThread, unreadable } from "./fixed";
@@ -37,7 +41,7 @@ import { findWorldOverwrites, laterPathContext, type OverwriteHit, reportOverwri
 import { answerDraftOffThread, commit, Draft } from "./writing";
 
 /** The everyday operations, in the order the plan names them, plus `stage` (4.68), `promise` & `deliver` (4.69), and `act`, which carries out one of the world's own actions (plan §6.5). */
-export const OPERATION_NAMES = ["move", "place", "give", "wear", "store", "pay", "pass_time", "set", "fact", "quest", "relate", "spawn", "stage", "promise", "deliver", "horizon", "act"] as const;
+export const OPERATION_NAMES = ["move", "place", "give", "wear", "store", "pay", "pass_time", "set", "fact", "quest", "relate", "spawn", "stage", "promise", "deliver", "horizon", "act", "merge"] as const;
 
 const BY_NAME: ReadonlyMap<string, OpDef> = new Map([...THING_OPS, ...TIME_OPS, ...VALUE_OPS, ...ACT_OPS, STAGE_OP, PROMISE_OP, DELIVER_OP].map((d) => [d.name, d]));
 
@@ -56,6 +60,9 @@ export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
   op: oneOf([...OPERATION_NAMES, ...EXTRA_APPLY_OPS]),
   who: TEXT,
   what: TEXT,
+  keep: TEXT,
+  drop: TEXT,
+  expected: TEXT,
   to: TEXT,
   from: TEXT,
   at: TEXT,
@@ -551,13 +558,136 @@ function worldNearAsk(call: Call, reading: Reading, a: Asked): NearAsk {
 /** Runs the four-source look via `deps.nearLook` when wired, else falls back to local world/story search. */
 async function runWorldNear(call: Call, reading: Reading, a: Asked): Promise<NearResult> {
   const ask = worldNearAsk(call, reading, a);
+  // Filter before either search ranks matches or counts overflow, including facts on hidden records.
+  if (isItemReviewer(call)) {
+    const { world, facts } = reading.state;
+    const entities = Object.fromEntries(Object.entries(world.entities).filter(([id]) => visibleEntity(reading, id)));
+    const visibleFacts = Object.entries(facts).filter(([ref]) => !ref.startsWith("entity:") || Object.hasOwn(entities, ref.slice(7)));
+    ask.state = { ...reading.state, world: { ...world, entities }, facts: Object.fromEntries(visibleFacts) };
+  }
   if (call.deps.nearLook !== undefined) return await call.deps.nearLook(ask);
-  return localNearSearch(reading.state, call.deps.env, ask, { nearDistance: call.settings.nearDistance });
+  return localNearSearch(ask.state ?? reading.state, call.deps.env, ask, { nearDistance: call.settings.nearDistance });
+}
+
+/** The worker supplies either the exact committed rows or a bounded window of this served turn. */
+export function itemAdvice(call: Call, reading: Reading, rows: readonly ChangeRow[]) {
+  if (!isItemReviewer(call) || reading.fromTrial || reviewHead(call, reading.turn) === undefined) return;
+  const { ctx, turn } = reading;
+  const { worldListed, searchHits, nearMatches, worldChars } = call.settings;
+  const limit = Math.min(worldListed, searchHits);
+  const things = new Set<string>();
+  const path: PathEvent[] = [];
+  for (const row of rows) {
+    if (!row.applied || row.reality !== reading.reality || row.turn !== turn?.id || row.job !== null || row.lane !== "engine") continue;
+    if (call.tool === "world_apply" && row.handle !== call.agent.id) continue;
+    for (const ref of aboutOf(call.deps.env, row.op, row.value)) {
+      if (!ref.startsWith("entity:")) continue;
+      const id = ref.slice(7);
+      if (isThing(ctx, id) && visibleEntity(reading, id)) things.add(id);
+      if (things.size > limit) return;
+    }
+    const event = eventOf(row.op, row.value);
+    if (event?.type === "spawn" && things.has(event.entity.id)) path.push({ turn: turn?.depth ?? 0, origin: "agent", unit: String(row.id), event });
+  }
+  if (things.size === 0 || call.signal.aborted || !itemAdviceFits(ctx.state, call.settings)) return;
+  const findings = tidyFindings(ctx, path, { things, viewer: ctx.world.pov, groupLimit: call.settings.itemAdviceGroup, pairLimit: Math.min(limit, nearMatches), kinds: ["duplicate", "too_big", "two_places", "worn_elsewhere", "size_unknown"] });
+  const tidy: JsonObject[] = [];
+  const lines: string[] = [];
+  let room = worldChars - JSON.stringify({ tidy }).length;
+  const add = (item: JsonObject, key: string, fields: Fields): void => {
+    const line = call.lines.line(key, fields) ?? "";
+    const cost = JSON.stringify(item).length + (tidy.length ? 1 : 0) + line.length;
+    if (cost > room) return;
+    room -= cost;
+    tidy.push(item);
+    if (line.trim()) lines.push(line);
+  };
+  let review: ReturnType<typeof reviewItemPairs> | undefined;
+  for (const finding of findings) {
+    if (call.signal.aborted) return;
+    if (tidy.length >= limit || room <= 0) break;
+    if (finding.kind === "duplicate") {
+      const fix = finding.fix?.ops[0];
+      if (fix?.op !== "item" || fix.change.do !== "merge") continue;
+      const { keep, drop } = fix.change;
+      review ??= reviewItemPairs(call, reading);
+      const basis = review(keep, drop);
+      if ("code" in basis) continue;
+      const keep_name = reading.nameOf(keep);
+      const drop_name = reading.nameOf(drop);
+      const merge = { op: "merge", keep, drop, ...basis };
+      const fields = { keep, drop, keep_name, drop_name, exact: exactThingName(keep_name) === exactThingName(drop_name) };
+      add({ kind: finding.kind, ...fields, merge }, "tidy_duplicate", { ...fields, merge: JSON.stringify(merge) });
+    } else {
+      const item = finding.things[0];
+      if (!item) continue;
+      const fields = { kind: finding.kind, item, name: reading.nameOf(item) };
+      add(fields, "tidy_item", fields);
+    }
+  }
+  if (tidy.length === 0 || call.signal.aborted) return;
+  return { tidy, lines };
+}
+
+export function attachItemAdvice(reply: Reply, { tidy, lines }: NonNullable<ReturnType<typeof itemAdvice>>): void {
+  for (const text of lines) {
+    reply.parts.push({ type: "text", text });
+    reply.kinds.push("line");
+  }
+  reply.data({ tidy }, { pretty: false });
+  if (reply.wrote) reply.receipt({ ...reply.wrote.lists, tidy }, reply.wrote.rest);
+}
+
+/** Check the entire batch before lookups, preparation or lane probes. */
+async function mergeRestriction(call: Call, asked: readonly Asked[]): Promise<Unread | undefined> {
+  call.signal.throwIfAborted();
+  const narrow = call.right === "merge";
+  const first = asked.find((a) => a.def.name === "merge") ?? asked[0]!;
+  const refuse = (a: Asked, code = "not_held"): Unread => ({ line: "not_applicable", fields: { n: a.n, op: a.def.name, code }, data: { code } });
+  if (call.tool !== "world_apply" || !isItemReviewer(call) || typeof call.trial === "string") return refuse(first);
+  if (!narrow && call.right !== "yes") return refuse(first);
+  if (call.scope.turn === undefined || call.deps.store.id !== call.scope.user) return refuse(first);
+  if (narrow) {
+    const other = asked.find((a) => a.def.name !== "merge" || a.args.near !== undefined || (a.args.lane !== undefined && a.args.lane !== "engine"));
+    if (other) return refuse(other);
+  }
+  const gate = call.permissions?.engine;
+  const confirmed = gate?.setting === "confirm" && gate.answer?.go === true;
+  const needsProof = call.trial !== true && (narrow || confirmed);
+  for (const a of asked) {
+    if (a.def.name !== "merge") continue;
+    const { keep, drop, expected } = a.args;
+    // Only a complete hashJson fingerprint can match. Staging still verifies its value against the records.
+    if ((needsProof || expected !== undefined) && (typeof expected !== "string" || !/^[0-9a-f]{32}$/.test(expected))) return refuse(a, "stale");
+    if (typeof keep !== "string" || typeof drop !== "string" || !keep.trim() || !drop.trim()) return refuse(a, "missing_entity");
+    if (keep === drop) return refuse(a, confirmed ? "stale" : "self");
+  }
+  if ((await call.deps.files.read("tools", "world_apply")) === undefined) return refuse(first);
+  if ((await call.deps.files.read("tools", "item_merge")) === undefined) return refuse(first);
+}
+
+/** Check the full request before even resolving a named reality. Recheck when the tool executes. */
+export async function beforeWorldApply(args: JsonObject, call: Call): Promise<Reply | undefined> {
+  const list = args.operations;
+  if (call.right === "yes" && !(Array.isArray(list) && list.some((op) => isRecord(op) && op.op === "merge"))) return;
+  const reply = call.reply();
+  const asked = readCall(args, call, reply);
+  if (!asked) return reply;
+  const trial = args.trial;
+  const denied = await mergeRestriction(typeof trial === "string" || trial === true ? { ...call, trial } : call, asked);
+  if (denied) return tellUnread(reply, denied).line("nothing_recorded", {}).fail();
 }
 
 export async function runOperations(call: Call, asked: readonly Asked[], explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Promise<Reply> {
   const nearOps = asked.filter((a) => isWorldNearLook(a.def.name, a.args));
   const writeOps = asked.filter((a) => !isWorldNearLook(a.def.name, a.args));
+  const merge = writeOps.find((a) => a.def.name === "merge");
+  if (call.tool === "world_apply" && call.right !== "yes" && call.right !== "merge") return call.reply().line("nothing_recorded", {}).fail();
+  if (merge || call.right === "merge") {
+    const denied = await mergeRestriction(call, asked);
+    if (denied) return tellUnread(call.reply(), denied).line("nothing_recorded", {}).fail();
+  }
+  const reviewer = call.tool === "world_apply" && isItemReviewer(call) && (call.right === "yes" || call.right === "merge");
 
   // Pure look-before-making call (`near: true`): writes nothing, declares no lanes, searches all four sources (`4.01-means.md` §4.2, task 4.66 (a)).
   if (nearOps.length > 0 && writeOps.length === 0) {
@@ -583,6 +713,14 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   }
   // Non-trial writes always target the turn's staged state (never implicitly a table's trial via `wakingWindow`).
   let stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
+  if (merge) {
+    // The existing change receipt is the last step inside the same SQLite transaction.
+    stagedCall = { ...stagedCall, keepChanges(db, ids) {
+      call.signal.throwIfAborted();
+      call.keepChanges?.(db, ids);
+      call.signal.throwIfAborted();
+    } };
+  }
   const first = stagedCall.reply();
   const base = await readingOrOffThread(stagedCall, first);
   if (base === null) return first;
@@ -619,8 +757,21 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   // Read first on the state as it stands, so the player is asked nothing about a call that cannot be read.
   const tried = attempt(stagedCall, base, writeOps, new Set());
   if (tried.unread) return refusal(stagedCall, tried, explain);
+  // A failed lane probe may have yielded no permissions. Never apply a merge that became readable since then.
+  if (merge) {
+    const gate = call.permissions?.engine;
+    if (gate?.lane !== "engine" || (gate.setting !== "auto" && gate.setting !== "never" && !(gate.setting === "confirm" && typeof gate.answer?.go === "boolean"))) {
+      return call.reply().line("not_applicable", { n: merge.n, op: "merge", code: "not_held" }).line("nothing_recorded", {}).fail();
+    }
+  }
   const held = heldOf(stagedCall, writeOps);
   const skip = new Set(held.keys());
+  // Pin even a direct pair of ids to what was just checked. Queue contention must not silently change a review.
+  const reviewed = merge ? writeOps.map((a) => {
+    if (a.def.name !== "merge" || a.args.expected !== undefined) return a;
+    const expected = tried.afters.get(a.n)!.add(base.state).expected;
+    return { ...a, args: { ...a.args, expected } };
+  }) : writeOps;
   // Check if this write is tagged to an earlier turn than the chat's active path head (`4.01-means.md` §5.6, task 4.72 (d)).
   const laterCtx = laterPathContext(stagedCall.deps.store, stagedCall.scope.chat, stagedCall.scope.turn ?? null);
   let worldOverwrites: OverwriteHit[] = [];
@@ -629,13 +780,14 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
     const missing = stagedCall.reply();
     const now = readingOr(stagedCall, missing);
     if (now === null) return { out: missing, draft: null };
-    const run = attempt(stagedCall, now, writeOps, skip);
+    const run = attempt(stagedCall, now, reviewed, skip);
     // If the whole call reads on this same state, what could not be read is what the player held back.
-    const needsHeld = run.unread !== undefined && skip.size > 0 && attempt(stagedCall, now, writeOps, new Set()).unread === undefined;
+    const needsHeld = run.unread !== undefined && skip.size > 0 && attempt(stagedCall, now, reviewed, new Set()).unread === undefined;
     if (run.unread === undefined && laterCtx !== null) {
       const headWhole = stagedCall.deps.store.headState(stagedCall.scope.chat).state;
       worldOverwrites = findWorldOverwrites(stagedCall.deps.env, headWhole, run.draft, laterCtx);
     }
+    if (merge) stagedCall.signal.throwIfAborted();
     return { out: { run, needsHeld }, draft: run.unread ? null : run.draft };
   });
   if (worked.gone) return unreadable(stagedCall, worked.gone);
@@ -725,7 +877,25 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
       left.push(heldBack(reply, a, why));
     }
   }
-  return answerDraftOffThread(run.draft, done, reply, { operations: left, added, short, sent: writeOps.map((a) => a.args) });
+  await answerDraftOffThread(run.draft, done, reply, { operations: left, added, short, sent: writeOps.map((a) => a.args) });
+  if (reviewer && call.deps.reads && !isBuildFurther && !call.signal.aborted && done.rows.length <= call.settings.itemAdviceChanges && done.rows.some((row) => row.applied)) {
+    // Optional reads must never replace a committed result with a fault or interrupt its receipt.
+    try {
+      if (!merge && (await call.deps.files.read("tools", "item_merge")) === undefined) return reply;
+      if (call.signal.aborted) return reply;
+      const { queryAway } = await import("./world-query");
+      await queryAway(call.deps.reads, {}, stagedCall, { ids: done.rows.map((row) => row.id), reality: run.draft.base.reality, reply });
+    } catch (error) {
+      if (call.signal.aborted) return reply;
+      try {
+        call.deps.env.failed?.({ op: "thing-tidy", error, turn: call.scope.turn ?? "", change: null });
+      } catch {
+        // Even a reporting failure cannot revoke the committed receipt.
+        return reply;
+      }
+    }
+  }
+  return reply;
 }
 
 async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLane[]> {
@@ -734,6 +904,8 @@ async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLa
   const first = stagedCall.reply();
   const asked = readCall(args, stagedCall, first);
   if (asked === null) return [];
+  if (call.right !== "yes" && call.right !== "merge") return [];
+  if ((call.right === "merge" || asked.some((a) => a.def.name === "merge")) && await mergeRestriction(stagedCall, asked)) return [];
   const writing = asked.filter((a) => !isWorldNearLook(a.def.name, a.args));
   if (writing.length === 0) return [];
   const base = await readingOrOffThread(stagedCall, first);
@@ -772,6 +944,7 @@ export const WORLD_APPLY: ToolSpec = {
   family: "state",
   tier: "write",
   right: "records.world",
+  rightStates: ["merge"],
   // The schema holds what the check before the tool can fail on: the list, each operation's name and what its kind needs, and the choices of precision, standing and source. An argument an operation does not read is said in the answer, never refused.
   properties: { operations: { type: "array", minItems: 1, items: OPERATION_ITEM }, trial: TRIAL_WRITE_ARG },
   required: ["operations"],

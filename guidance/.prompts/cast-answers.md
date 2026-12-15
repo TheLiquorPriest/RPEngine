@@ -102,6 +102,9 @@ no_entries_sent: entries cannot be read: send what is on your mind as a list of 
 mind_holds: {{who}}'s mind now holds {{count}} {{#one}}thing{{/one}}{{^one}}things{{/one}}, {{tokens}} tokens{{#added}}; this call added {{added}}{{/added}}{{#changed}}, changed {{changed}}{{/changed}}{{#dropped}}, took off {{dropped}}{{/dropped}}.
 no_relationships_sent: relationships cannot be read: send a list of the people you feel something about.
 page_no_entry: {{who}} has no entry {{id}} on this chat's record.
+page_reword_invalid: Give the revision of entry {{id}} on {{who}}'s record and the full words to put there. Neither can be blank.
+page_stale_entry: Entry {{id}} on {{who}}'s record has changed since you read it. Read the current entry and compare the two versions before editing it.
+page_cannot_park: {{who}} needs a session of their own to park. Clear the parked mark when moving them into a group or taking away their individual part.
 page_pin_needs_casting: A pin holds a casting: say how large a part {{who}} plays to pin it.
 page_nothing_to_edit: Nothing was sent to change in {{who}}'s record.
 page_note_needs_text: A new note on {{who}} needs its words: send text.
@@ -110,6 +113,7 @@ page_take_in_going: What {{who}} has perceived is being taken in already in job 
 page_in_order_going: {{who}}'s record is being put in order already in job {{job}}, so no second job was started.
 page_in_order_nothing: Nothing waits for {{who}}: every perception is taken in, no carried file is unfiled, and its mind is shown to it whole. No job was started.
 page_in_order_not_played: No session plays {{who}} on this path ({{#as}}cast as {{as}}{{/as}}{{^as}}not cast{{/as}}), and a record is put in order by the agent that plays the character. Cast {{who}} as a principal or as a supporting character first. No job was started.
+page_take_in_not_played: No session plays {{who}} on this path ({{#as}}cast as {{as}}{{/as}}{{^as}}not cast{{/as}}). Cast {{who}} as a principal or supporting character before asking them to take in what they perceived. No job was started.
 still_struck: {{id}}{{#text}} ({{text}}){{/text}} stays struck: it was struck apart from {{from}}, so taking that strike back leaves it as it is.{{#secret}} The secret it gave, {{secret}}, is not held again.{{/secret}}
 replaced_later: {{#n}}Operation {{n}} ({{op}}): {{/n}}this wrote over what turn {{turn}} had set ({{what}}: {{was}}). If the later turn should stand, put it back.
 table_recorded: What reached each person at {{table}} is recorded{{#beats}}, for {{beats}}{{/beats}}, and is staged with the turn:

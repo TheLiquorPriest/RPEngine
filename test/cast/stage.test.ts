@@ -6,6 +6,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { TemplatePart } from "../../src/app/guidance";
 import type { JsonValue } from "rp-harness/contract";
 import { charactersOf } from "../../src/cast/record";
+import { writeStory } from "../../src/story/record";
+import { countedOn, stageAt } from "../../src/turn/stage";
+import { engine, goTo } from "../store/fixtures";
 import { type CastViewInput, type CastViewName, castPresentViews, castViews } from "../../src/cast/views";
 import { type Bench, CHAT, openBench, shippedLayouts, tokensOf, USER } from "./rig";
 
@@ -96,6 +99,28 @@ describe("a character's game side", () => {
 });
 
 describe("the Author's views of those on stage", () => {
+  test("a cast id and the person's movements settle once while current views follow the swipe", async () => {
+    const b = await openBench();
+    await cast(b);
+    const t = b.t;
+    const bram = charactersOf(t.db, USER, [CHAT]).find((c) => c.name === "Bram")!;
+    const turn = await t.begin();
+    await t.writes.run(() => writeStory(t.store, { user: USER, chat: CHAT, turn: turn.id, by: "author", agent: "author-1", job: null }, [{ part: "scene", item: null, value: { place: "The Common Room", who: [bram.id, "Bram"] } }]));
+    await t.writes.run(() => t.s.addChanges(turn.id, engine(goTo("bram", "cellar"), goTo("bram", "common_room"), goTo("bram", "cellar"), goTo("odile", "common_room"))));
+    const moved = await t.tie(turn);
+    const stage = stageAt(t.store, USER, CHAT, turn.id)!;
+    expect(countedOn(stage)).toMatchObject({ who: [], participants: ["Bram", "Odile"] });
+    expect(stage.who).toEqual(["Odile"]);
+    const history = async () => (await castPresentViews(["history"], input(b, stageAt(t.store, USER, CHAT, null)!.who)))[0]!.text;
+    expect(await history()).toContain("Odile's history");
+    expect(await history()).not.toContain("Bram's history");
+    const swipe = await t.tie(await t.swipe());
+    expect(countedOn(stageAt(t.store, USER, CHAT, swipe.id)!)).toMatchObject({ who: ["Bram"], participants: ["Bram"] });
+    expect(await history()).toContain("Bram's history");
+    await t.showSwipe(moved);
+    expect(await history()).not.toContain("Bram's history");
+  });
+
   test("each view the guidance names, of everyone on stage or of those cast so, one character after another in the stage's order; someone off stage is not given", async () => {
     const b = await openBench();
     const beat = await cast(b);

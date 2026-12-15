@@ -128,3 +128,21 @@ test("installer and runtime agree on the first poll after pulse two and reject s
   expect((await loadManagedConfig(paths, {})).commandLine.startMs).toBe(1201);
   await expect(loadManagedConfig(paths, {}, current)).rejects.toThrow("changed");
 });
+
+test("worker admission, read time and transfer limits are effective from global settings", async () => {
+  const paths = await folderWith(FACTS);
+  expect((await loadConfig(paths, {})).workers).toMatchObject({ backlog: null, readTimeoutSeconds: 30, readBytes: 8 * 1024 * 1024, readSources: 100 });
+  await writeFile(paths.globalConfig, "workers: { threads: 1, backlog: 0, readTimeoutSeconds: 7, readBytes: 536870912, readSources: 300 }\n");
+  const config = await loadConfig(paths, {});
+  expect(config.workers).toMatchObject({ threads: 1, backlog: 0, readTimeoutSeconds: 7, readBytes: 536870912, readSources: 300 });
+  const app = await openApp({ paths, config, version: "build-9", areas: [], ui: null, log: lineLog(() => {}) });
+  const release = app.workers.admitRead(USER);
+  try {
+    expect(() => app.workers.admitRead(USER)).toThrow();
+  } finally {
+    release();
+    await app.close();
+  }
+  await writeFile(paths.globalConfig, "workers: { backlog: null, readTimeoutSeconds: null }\n");
+  expect((await loadConfig(paths, {})).workers).toMatchObject({ backlog: null, readTimeoutSeconds: null });
+});

@@ -7,6 +7,7 @@ import { afterEach, expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SETTINGS as HARNESS_SETTINGS } from "rp-harness/helpers";
+import { createUiSettings } from "../../src/ui/ui-settings";
 import { NO_SESSION, turnSettings } from "../../src/turn";
 import { CHAT_CONFIG, CHATS_FOLDER, GLOBAL_CONFIG, SHIPPED_FOLDER } from "../../src/tree";
 import type { SettingsReply, SettingView } from "../../src/app/settings-routes";
@@ -249,6 +250,89 @@ test("a list of records a test area declares is shown as a table and written bac
   expect(refused.status).toBe(400);
   expect(refused.body.error).toBe('keeper.marks[1] is a record with file (a line of text) and agent (a line of text), not {"file":"persistent-workspace/tides.md"}.');
   expect(await readFile(b.app.paths.globalConfig, "utf8")).toBe(text);
+});
+
+test("board, trace, worker and Assistant limits reach the page and the next start from Settings", async () => {
+  const b = await openTurnBed({ answers: [] });
+  beds.push(b);
+  const defaults = (await settings(b, "GET", "")).body;
+  const pages = { boardColumnPx: 340, boardPanePx: 440, boardRows: 300, boardStreamLines: 8, redrawMs: 100 };
+  for (const [name, value] of Object.entries(pages)) {
+    expect(setting(defaults, `pages.${name}`)).toMatchObject({ value, default: value, levels: ["global"], effect: "use" });
+  }
+  expect(setting(defaults, "pages.boardColumnPx").unit).toBe("px");
+  expect(setting(defaults, "pages.boardPanePx").unit).toBe("px");
+  expect(b.app.config.live).toMatchObject({ boardReadRows: 100, boardReadBytes: 262144, traceShownChars: 400, queueEvents: 512 });
+  const ui = createUiSettings(null);
+  expect(ui.values.get()).toMatchObject(pages);
+  const values = {
+    "pages.boardColumnPx": 280, "pages.boardPanePx": 480, "pages.boardRows": 501, "pages.boardStreamLines": 1, "pages.redrawMs": 40,
+    "live.boardReadRows": 120, "live.boardReadBytes": 400000, "retention.traceShownChars": 0, "liveSocket.queueEvents": 800,
+    "workers.backlog": 0, "workers.readTimeoutSeconds": 15, "workers.readBytes": 9000000, "workers.readSources": 17,
+  };
+  const writes = Object.entries(values).map(([key, value]) => ({ key, value }));
+  const put = await settings(b, "PUT", "/many", { level: "global", writes });
+  expect(put.status).toBe(200);
+  for (const { key, value } of writes) expect(setting(put.body, key)).toMatchObject({ value, from: "global", effect: key.startsWith("pages.") ? "use" : "start" });
+  const feed = await settings<{ values: Record<string, number> }>(b, "GET", "/values?under=pages.");
+  expect(feed.status).toBe(200);
+  ui.take(feed.body.values);
+  expect(ui.values.get()).toMatchObject({ boardColumnPx: 280, boardPanePx: 480, boardRows: 501, boardStreamLines: 1, redrawMs: 40 });
+  ui.take({ "pages.boardColumnPx": 0, "pages.boardPanePx": 1.2, "pages.boardStreamLines": "2" });
+  expect(ui.values.get()).toMatchObject(pages);
+  expect(b.app.config.live.traceShownChars).toBe(400);
+  const next = await loadConfig(b.app.paths, {});
+  expect(next.live).toMatchObject({ boardReadRows: 120, boardReadBytes: 400000, traceShownChars: 0, queueEvents: 800 });
+  expect(next.workers).toMatchObject({ backlog: 0, readTimeoutSeconds: 15, readBytes: 9000000, readSources: 17 });
+  for (const { key, value } of writes) {
+    const invalid = value === 0 ? -1 : 0;
+    expect((await settings(b, "PUT", "", { level: "global", key, value: invalid })).status).toBe(400);
+  }
+  expect((await settings(b, "PUT", "", { level: "global", key: "retention.traceShownChars", value: 700 })).status).toBe(200);
+  expect((await loadConfig(b.app.paths, {})).live.traceShownChars).toBe(700);
+});
+
+test("the chat can override outline questions and Assistant change limits without changing global settings", async () => {
+  const b = await playedBed("");
+  const scope = { user: USER, chat: CHAT, session: NO_SESSION };
+  const next = () => turnSettings(b.turns.files, scope, b.turns.env.log);
+  const other = { ...scope, chat: "chat-quay" };
+  b.host.addChat({ id: other.chat, user: USER, name: "The quay", character: CHARACTER, messages: [] });
+  expect((await settings(b, "PUT", "/many", { level: "chat", chat: other.chat, writes: [
+    { key: "story.from", value: "replies" }, { key: "story.newest", value: "leave_out" },
+  ] })).status).toBe(200);
+  const outline = (at = scope) => b.turns.facts.read(at, ["player.asksOutline"]);
+  expect((await next()).askAtOutline).toBe(false);
+  expect(await outline()).toEqual({ "player.asksOutline": { count: 0 } });
+  expect(await b.turns.talks.limits(scope)).toMatchObject({ page: 50, members: 500, bytes: 65536 });
+  const writes = [
+    { key: "turn.askAtOutline", value: true }, { key: "assistant.changePage", value: 3 },
+    { key: "assistant.changeMembers", value: 8 }, { key: "assistant.changeBytes", value: 2048 },
+  ];
+  const saved = await settings(b, "PUT", "/many", { level: "chat", chat: CHAT, writes });
+  expect(saved.status).toBe(200);
+  for (const { key, value } of writes) {
+    expect(setting(saved.body, key)).toMatchObject({ levels: ["global", "character", "chat"], value, from: "chat" });
+    expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key, value: 0 })).status).toBe(400);
+  }
+  expect((await next()).askAtOutline).toBe(true);
+  expect(await outline()).toEqual({ "player.asksOutline": { count: 1 } });
+  expect(await b.turns.facts.read(other, ["player.asksOutline", "story.from", "story.newest"])).toMatchObject({
+    "player.asksOutline": { count: 0 },
+    "story.from": { by: { replies: 1 } },
+    "story.newest": { by: { leave_out: 1 } },
+  });
+  expect(await outline()).toEqual({ "player.asksOutline": { count: 1 } });
+  expect(await b.turns.talks.limits(scope)).toMatchObject({ page: 3, members: 8, bytes: 2048 });
+  expect((await settings(b, "PUT", "", { level: "character", chat: other.chat, key: "turn.askAtOutline", value: true })).status).toBe(200);
+  expect(await outline(other)).toEqual({ "player.asksOutline": { count: 1 } });
+  expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "turn.askAtOutline", value: false })).status).toBe(200);
+  expect((await next()).askAtOutline).toBe(false);
+  expect(await outline()).toEqual({ "player.asksOutline": { count: 0 } });
+  expect(await outline(other)).toEqual({ "player.asksOutline": { count: 1 } });
+  expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "turn.askAtOutline", value: null })).status).toBe(200);
+  expect(await outline()).toEqual({ "player.asksOutline": { count: 1 } });
+  expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "live.boardReadBytes", value: 1 })).status).toBe(400);
 });
 
 test("the server's limits are listed under RPE-global.yml with their defaults, and a write from the page lands there and is in force after a restart", async () => {

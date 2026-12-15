@@ -108,3 +108,34 @@ describe("Stop, from the Turn page", () => {
     expect((await b.page<StopReply>("POST", `/api/v1/chats/${CHAT}/turns/${turn}/stop`)).body).toEqual({ stopped: false });
   });
 });
+
+test("status, a held turn's Stop and an approval with a body run together while the only worker is busy", async () => {
+  const after = gate();
+  const b = await bed({ answers: replyThenWork(after), workers: { threads: 1, backlog: 0, workerParseBytes: 1 } });
+  const turn = await firstTurnAtWork(b);
+  const { workers } = b.app;
+  const busy = new AbortController();
+  const held = workers.run("grepLines", { text: "a".repeat(60), source: "(a+)+b", flags: "", lineChars: 1000, most: 10 },
+    [], { signal: busy.signal }).catch((e: unknown) => e);
+  try {
+    const delivered: unknown[] = [];
+    b.turns.approvals.bind({ answer: async (user, id, answer) => { delivered.push({ user, id, answer }); return { answered: true }; } });
+    const approval = "/api/v1/chats/" + CHAT + "/approvals/held/answer";
+    expect((await fetch(b.listening.loopback + approval, { method: "POST", body: JSON.stringify({ go: true }) })).status).toBe(401);
+    expect(workers.pending).toBe(1);
+    const [status, stop, approve] = await Promise.all([
+      b.page("GET", "/api/v1/status"),
+      b.page("POST", "/api/v1/chats/" + CHAT + "/turns/" + turn + "/stop"),
+      b.page("POST", approval, { go: true }),
+    ]);
+    expect(status.status).toBe(200);
+    expect(stop).toEqual({ status: 200, body: { stopped: true } });
+    expect(approve).toEqual({ status: 200, body: { answered: true, state: "answered" } });
+    expect(delivered).toEqual([{ user: USER, id: "held", answer: { go: true } }]);
+    expect(workers.pending).toBe(1);
+  } finally {
+    busy.abort();
+    await held;
+    after.open();
+  }
+});

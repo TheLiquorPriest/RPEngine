@@ -41,6 +41,9 @@ tools:
   prompt_map_write: "off"
 
 families:
+  # The Author checks the turn's requirements and binds the exact outline.
+  artifact: "reach"
+  contract: "reach"
   # Character-own cast tools stay out of search (`cast_query` stays held above).
   cast: "out"
   # The Author leads turn revisions (`_all` keeps `revise` out for everyone else).
@@ -57,6 +60,8 @@ as:
       reply_release: "off"
       session: "off"
     families:
+      artifact: "out"
+      contract: "out"
       reply: "out"
       revise: "out"
   # A helper started inside the Author's bootstrap job behaves like an Author helper.
@@ -69,6 +74,8 @@ as:
       reply_release: "off"
       session: "off"
     families:
+      artifact: "out"
+      contract: "out"
       reply: "out"
       revise: "out"
 

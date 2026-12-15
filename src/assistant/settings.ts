@@ -10,6 +10,9 @@ import { IFACE_DEFAULTS } from "../iface/kit";
 export const ASSISTANT_DEFAULTS = Object.freeze({
   /** The definition the Assistant page talks with, by its name. */
   agent: "assistant",
+  changePage: 50,
+  changeMembers: 500,
+  changeBytes: 64 * 1024,
   /** The log lines one read of RPE's own log gives, the newest first. */
   logLines: 100,
   /** Lumiverse's own folder, the one that holds its `user-docs` and `developer-docs`: none as shipped, and then its docs are not searched. */
@@ -73,6 +76,20 @@ export const ASSISTANT_TRY_FIRST_EVENTS: Setting = {
   effect: "use",
 };
 
+// Registered together with the settings page and its generated help.
+function changeLimit(key: string, value: number, name: string, about: string) {
+  return { key, default: value, takes: { type: "whole", least: 1 }, perConnection: false, name, about, effect: "use" } as const;
+}
+
+export const CHANGE_SETTINGS = {
+  page: changeLimit("assistant.changePage", ASSISTANT_DEFAULTS.changePage, "Changes per Assistant page",
+    "How many tool calls and how many changes the Assistant checks on one page. More changes can be read on the next page."),
+  members: changeLimit("assistant.changeMembers", ASSISTANT_DEFAULTS.changeMembers, "Changes checked together for Undo",
+    "How many changes the Assistant can check together, including those on other pages, and how many reversals it can record in one Undo. A larger edit stays in place."),
+  bytes: changeLimit("assistant.changeBytes", ASSISTANT_DEFAULTS.changeBytes, "Bytes for Assistant changes",
+    "How many bytes each step can use to read, describe or reverse changes. A page may show fewer changes. Undo leaves an edit in place if it cannot check or reverse the whole edit within this limit."),
+} satisfies NumberSettings<"page" | "members" | "bytes">;
+
 /** The service tools' numbers. */
 export const SERVICE_SETTING_DEFS = {
   logLines: { key: "assistant.logLines", default: ASSISTANT_DEFAULTS.logLines, takes: { type: "whole", least: 1 }, perConnection: false, name: "Log lines one read gives", about: "The most lines of RPE's own log one service_log answers with, the newest first, when the call names no number; RPE keeps service.logLines of them.", effect: "use" },
@@ -118,4 +135,4 @@ export const ASSISTANT_ENTER: Setting = {
 };
 
 /** Every setting of the Assistant, as a config file writes it. */
-export const ASSISTANT_SETTINGS: readonly Setting[] = [ASSISTANT_AGENT, ASSISTANT_ENTER, ASSISTANT_TRY_FIRST, ASSISTANT_TRY_FIRST_EVENTS, ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];
+export const ASSISTANT_SETTINGS: readonly Setting[] = [ASSISTANT_AGENT, ASSISTANT_ENTER, ASSISTANT_TRY_FIRST, ASSISTANT_TRY_FIRST_EVENTS, ...Object.values(CHANGE_SETTINGS), ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];
