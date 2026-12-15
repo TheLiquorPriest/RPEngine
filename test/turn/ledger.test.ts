@@ -22,10 +22,6 @@ import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { AgentRef, JsonObject, TraceEvent, TraceRecord, Usage } from "rp-harness/contract";
 import type { Answer } from "rp-harness/testing/rig";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
-import { WORK_STEP } from "../../src/turn/work-tables";
-import { DEPENDENCY_STEP } from "../../src/turn/dependency-tables";
-import { TRACE_STEP } from "../../src/turn/trace-tables";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { landedItem } from "../../src/cast/perceive";
 import { addCharacter } from "../../src/cast/record";
@@ -89,14 +85,11 @@ describe("turn ledger parsers, settings, and migration (4.56 (a), (f))", () => {
       m30.add("store", STORE_MIGRATIONS);
       m30.add("harness", HARNESS_MIGRATIONS.filter((m) => m.version <= 30));
       migrate(db, m30, { user: USER, version: "test", backups: null, now: () => 1000 });
-      const m31 = new Migrations();
-      m31.add("store", STORE_MIGRATIONS);
-      const historySteps = HARNESS_MIGRATIONS.filter(m => m.version < TRACE_STEP.version);
-      for (const step of [EVIDENCE_STEP, WORK_STEP, DEPENDENCY_STEP]) {
-        if (!historySteps.some(m => m.version === step.version)) historySteps.push(step);
-      }
-      m31.add("harness", historySteps);
-      migrate(db, m31, { user: USER, version: "test", backups: null, now: () => 2000 });
+      const m38 = new Migrations();
+      m38.add("store", STORE_MIGRATIONS);
+      m38.add("harness", HARNESS_MIGRATIONS.filter(m => m.version <= 38));
+      const historyUpgrade = migrate(db, m38, { user: USER, version: "test", backups: null, now: () => 2000 });
+      expect(historyUpgrade.applied.map(m => m.version)).toEqual([31, 32, 33, 34, 35, 36, 37, 38]);
       const tables = db
         .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'turn_ledger%' ORDER BY name")
         .all()
@@ -127,8 +120,9 @@ describe("turn ledger parsers, settings, and migration (4.56 (a), (f))", () => {
       const before = history.map(table => db.query<Record<string, unknown>, []>(`SELECT rowid AS original, * FROM ${table}`).get());
       const m39 = new Migrations();
       m39.add("store", STORE_MIGRATIONS);
-      m39.add("harness", [...historySteps, TRACE_STEP]);
-      migrate(db, m39, { user: USER, version: "test", backups: null, now: () => 3000 });
+      m39.add("harness", HARNESS_MIGRATIONS);
+      const upgraded = migrate(db, m39, { user: USER, version: "test", backups: null, now: () => 3000 });
+      expect(upgraded.applied.map(m => m.version)).toEqual([39]);
       for (const [index, table] of history.entries()) {
         expect(db.query(`SELECT rowid AS original, * FROM ${table}`).all()).toEqual([
           { ...before[index], trace_scope: "", ...(table === "turn_ledger_speech" && { source_seq: null }) },

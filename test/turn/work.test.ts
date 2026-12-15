@@ -218,7 +218,7 @@ test("backup, reordered verified events, gap repair across reopen and actual del
     const a = fixture(file, "talk", dir);
     try {
       expect(a.migrated.backup).toBeTruthy();
-      expect(a.migrated.applied.map(m => m.version)).toEqual([36, 37]);
+      expect(a.migrated.applied.map(m => m.version)).toEqual([36, 37, 38, 39]);
       const third = a.event("3");
       expect((await a.bridge.port.record(a.scope, third)).status).toBe("recorded");
       expect((await a.bridge.port.record(a.scope, third)).status).toBe("duplicate");
@@ -560,6 +560,7 @@ test("committed coverage follows the exact event and preserves request and wire 
     expect(bodies()).toEqual([offered, admitted, view, sent, response, ack]);
     expect(b.db.query("SELECT count(*) AS n FROM event_inbox").get()).toEqual({ n: 6 });
     expect(b.db.query("SELECT count(*) AS n FROM work_link").get()).toEqual({ n: 6 });
+    expect(unplaced(b.db, USER)).toBe(false);
   } finally {
     await b.close();
     await rm(dir, { recursive: true, force: true });

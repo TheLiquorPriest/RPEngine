@@ -106,7 +106,7 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     db.run("RELEASE incomplete");
     const joined = { ...options, version: "joined" };
     const current = migrate(db, registry(), joined);
-    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38]]);
+    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38], ["harness", 39]]);
     expect(await readdir(options.backups)).toHaveLength(2);
     db.close();
     db = openDatabase(file, 2000);
@@ -138,7 +138,7 @@ test("fresh and upgraded recovery lookups seek only the owner's queued and runni
       db.run("INSERT INTO job(user,id,state) VALUES('other','one','running'),('other','two','queued')");
       if (upgrade) {
         expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='job_by_state'").get()).toBeNull();
-        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38]]);
+        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38], ["harness", 39]]);
       }
       expect(migrate(db, registry(), options)).toEqual({ applied: [], backup: null });
       expect(db.query<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + sql).all(USER).map(r => r.detail))
@@ -172,7 +172,10 @@ test("a collision rolls back all of step 35 and leaves the prior step and the ba
   } finally { db.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-for (const [step, collision, created] of [[36, "work_by_attempt", "work_link"], [37, "dependency_required", "dependency_choice"]] as const) {
+for (const [step, collision, created] of [
+  [36, "work_by_attempt", "work_link"], [37, "dependency_required", "dependency_choice"],
+  [38, "job_by_state", "trace_projection"], [39, "trace_projection", "turn_ledger_speech_source"],
+] as const) {
   test("a failed harness migration " + step + " preserves the earlier prefix and its copy", async () => {
     const root = await mkdtemp(join(tmpdir(), "collision-"));
     const options = { user: USER, version: "new", backups: join(root, "copies"), now: () => 1 };
@@ -407,16 +410,25 @@ test("retention protects prompt, call, job and talk sources for the owning accou
         into.run("INSERT INTO talk_change(user,talk,change,tool,call,at) VALUES(?,'desk',1,'post','one',1)", [user]);
         into.run("INSERT INTO job(user,id,started,chat) VALUES(?,'ferry',1,'c')", [user]);
         into.run("INSERT INTO turn_prompt(user,turn,chat,layout,lore,cut,received) VALUES(?,'t','c','{}','[]','{}',1)", [user]);
-        into.run("INSERT INTO agent_sent VALUES(?,'r','pilot',1,1,'c','t',NULL,'pilot','p',1,'[]')", [user]);
         into.run("INSERT INTO talk_change(user,talk,change,tool,call,at) VALUES(?,'free',1,'post','two',1)", [user]);
         into.run("INSERT INTO job(user,id,started,chat) VALUES(?,'free',1,'c')", [user]);
         into.run("INSERT INTO turn_prompt(user,turn,chat,layout,lore,cut,received) VALUES(?,'free','c','{}','[]','{}',1)", [user]);
-        into.run("INSERT INTO agent_sent VALUES(?,'free','pilot',1,1,'c','free',NULL,'pilot','p',1,'[]')", [user]);
-        for (const run of ["r", "free"]) into.run(`INSERT INTO call
-          (user,run,agent,n,started,ended,chat,definition,model,connection,input,cache_read,cache_write,output,stop)
-          VALUES(?,?,'pilot',1,1,2,'c','pilot','local','desk',1,0,0,1,'stop')`, [user, run]);
+        for (const [run, partition] of [["r", "first"], ["free", "first"], ["free", "next"]]) {
+          into.run(`INSERT INTO agent_sent(user,run,agent,started,ord,chat,turn,definition,name,tokens,chosen,trace_scope)
+            VALUES(?,?,'pilot',1,1,'c',?,'pilot','p',1,'[]',?)`, [user, run, run === "r" ? "t" : run, partition]);
+          into.run(`INSERT INTO call
+            (user,run,agent,n,started,ended,chat,definition,model,connection,input,cache_read,cache_write,output,stop,trace_scope)
+            VALUES(?,?,'pilot',1,1,2,'c','pilot','local','desk',1,0,0,1,'stop',?)`, [user, run, partition]);
+        }
         prompts.prune(into, user, "c", 0, new Set());
       });
+      expect(await calls.prune(user, 2, user === USER ? "first" : "next")).toBe(2);
+      if (user === USER) {
+        for (const table of ["call", "agent_sent"]) {
+          expect(db.query(`SELECT run, trace_scope FROM ${table} WHERE user=? ORDER BY trace_scope`).all(user))
+            .toEqual([{ run: "r", trace_scope: "first" }, { run: "free", trace_scope: "next" }]);
+        }
+      }
       expect(await calls.prune(user, 2)).toBe(user === USER ? 2 : 4);
       expect(await jobs.prune({ user }, 2)).toBe(user === USER ? 1 : 2);
       await clearForgotten({ db, writes, files: "", chats: { folders: () => null } },

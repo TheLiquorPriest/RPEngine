@@ -18,8 +18,6 @@ import { LIVE_JOBS, type App, type Area, type LiveBatch } from "../../src/app";
 import { bindAuthority, type Admission, type ApprovalPlan, type AuthorityMount, type Held, type Original, type Producer, type ProducerCall, type ReadTarget, type RunnerHold } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
 import { traceScope } from "../../src/turn/trace-projection";
-import { TRACE_STEP } from "../../src/turn/trace-tables";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { digest, same } from "../../src/turn/evidence/scope";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
 
@@ -64,7 +62,7 @@ function placement(a: Admission): Held["provenance"] {
 async function mounted(
   bed: Bed,
   configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
-  options: { appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, RetentionRoot["file"]> } = {},
+  options: { generation?: string; appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, RetentionRoot["file"]> } = {},
   tool = false,
 ) {
   const model = scriptedModel(tool ? [
@@ -73,7 +71,7 @@ async function mounted(
     { contextWindow: 128_000, maxTokens: 4000 });
   const state: { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
     hidden?: boolean; unavailable?: boolean; closed: number; generation: string; writer: string } = { barred: true, revoked: false, batches: 0,
-    closed: 0, generation: account.generation, writer: "first" };
+    closed: 0, generation: options.generation ?? account.generation, writer: "first" };
   const roots = new Map([["thread", "ship"], ["second", "ship"], ["fleet", "ship"],
     ["alone", undefined], ["catalog", undefined], ["journey", "ship"], ["solo", undefined]]);
   // A fresh disposable writer places one talk per empty seat. The storage
@@ -165,14 +163,18 @@ async function mounted(
       owner: {
         current: () => state.unavailable ? undefined : { scope: { ...account, generation: state.generation }, revision: state.writer, stores: retained.size },
         async resolve(location) {
-          const session = location.chat === "ship" && !location.session ? "thread" : location.session;
+          const root = retained.has("fleet") ? "fleet" : "thread";
+          const session = location.chat === "ship" && !location.session ? root : location.session;
           if (!session || roots.get(session) !== location.chat) return;
           const file = retained.get(session);
           const writer = input.seat({ user: OWNER, chat: location.chat, session });
           if (!file || !writer) return;
           return {
-            file, writer, history: [], catalog: session === "catalog",
-            async aliases() { return { items: session === "thread" ? [{ session: "second" }] : [], done: true }; },
+            file, writer, history: [], catalog: session === "catalog" || session === "fleet",
+            async aliases() {
+              const names = session === "fleet" ? ["second", "thread"] : session === "thread" ? ["second"] : [];
+              return { items: names.map(session => ({ session })), done: true };
+            },
             async pending() { state.batches++; return { items: [], done: true }; },
           };
         },
@@ -185,10 +187,6 @@ async function mounted(
     ...(retained && { retention: connect }),
     harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
   const areas = composition.areas.map(area => area.name !== "turn" || retained ? area : { ...area, async mount(at: App) {
-    await at.writes.run(db => {
-      if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
-      if (!db.query("SELECT 1 FROM sqlite_master WHERE name='trace_projection'").get()) db.exec(TRACE_STEP.sql);
-    });
     configure?.(input, at, composition.turns);
     const file = options.file;
     if (file) {
@@ -307,6 +305,7 @@ test("the installed writer guards independent runner holds on chat and chatless 
   expect(await app.builds.recoveryWork()).toBe("idle");
   const hold = { id: "activity", until: app.now() + app.config.service.managerStopMs };
   const observed: RunnerHold[] = [];
+  const posts = new Map<string, { run: string; generation: string; partition: string }>();
   if (!binding?.enroll) throw Error("missing installed enrollment");
   const enroll = binding.enroll;
   binding.enroll = async (request, signal) => {
@@ -329,6 +328,7 @@ test("the installed writer guards independent runner holds on chat and chatless 
           expect(runner.current(db)).toBeUndefined();
           return;
         }
+        posts.set(session, { run, generation, partition: traceScope(request, { scope, path: scope.path, generation }) });
         expect(runner.provenance(db, scope, origin)?.sources).toEqual([{ chat, kind: "session", item: session }]);
         expect(runner.provenance(db, { ...scope, principal: "other" }, origin)).toBeUndefined();
         foreign = true;
@@ -370,13 +370,42 @@ test("the installed writer guards independent runner holds on chat and chatless 
   expect(state.closed).toBe(1);
   expect(await app.builds.recoveryWork()).toBe("unknown");
   const next = await mounted(b, undefined, { retained });
+  const readBoard = async ({ app, auth }: typeof first, session: string) => {
+    const board = app.routes.fix().get("/api/v1/runs/:run/board")?.get("GET")?.route;
+    if (!board || "raw" in board) throw Error("missing route");
+    const { run, generation } = posts.get(session)!;
+    const query = { session, generation, chat: session === "thread" ? "ship" : undefined };
+    return board.handle({ auth, user: OWNER, signal, body: undefined, params: { run }, query });
+  };
   for (const session of ["thread", "alone"]) {
     const thread = { ...target, chat: session === "thread" ? "ship" : null, session, id: session };
     const page = await next.authority.read(next.auth, thread, signal, scope => next.harness.talks!.page!(scope, {}));
     expect(page.items.some(item => item.role === "user")).toBeTrue();
+    const { run, partition } = posts.get(session)!;
+    expect(next.app.db.query(`SELECT c.n FROM call c JOIN trace_projection p
+      ON p.user=c.user AND p.run=c.run AND p.trace_scope=c.trace_scope
+      WHERE c.user=? AND c.run=? AND c.trace_scope=? AND p.through>0`).all(OWNER, run, partition)).toEqual([{ n: 1 }]);
   }
+  expect(next.app.db.query("SELECT 1 FROM evidence_unplaced WHERE user=?").get(OWNER)).toBeNull();
   expect(next.model.requests).toHaveLength(0);
   expect(await next.app.builds.recoveryWork()).toBe("idle");
+  await expect(readBoard(next, "thread")).rejects.toMatchObject({ status: 503 });
+  await next.app.close();
+
+  // A thread grant alone cannot identify the chat's aggregate. The same
+  // physical store now has an independently issued catalog and two members.
+  const catalogs = new Map(retained);
+  catalogs.set("fleet", catalogs.get("thread")!);
+  catalogs.delete("thread");
+  const restored = await mounted(b, undefined, { retained: catalogs });
+  for (const session of ["thread", "alone"]) {
+    const { run, generation } = posts.get(session)!;
+    expect(await readBoard(restored, session)).toMatchObject({
+      runs: [{ run, generation, source: "history", state: "ended", what: "talk" }], gaps: [],
+    });
+  }
+  expect(restored.model.requests).toHaveLength(0);
+  expect(await restored.app.builds.recoveryWork()).toBe("idle");
 });
 
 test("the installed writer releases revoked, replaced and cancelled enrollments once before dispatch", async () => {
@@ -1081,7 +1110,7 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
   calls.mockRestore();
   ledger.mockRestore();
   await first.app.close();
-  const second = await mounted(b, undefined, "next");
+  const second = await mounted(b, undefined, { generation: "next" });
   expect(callsKept(second.app)).toEqual([{ run, agent: agent.id, call: 1 }]);
   expect(rows(second.app)).toEqual([{ run, agent: agent.id, n: 1 }]);
   const fresh: LiveBatch[] = [];
@@ -1154,7 +1183,7 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
     });
   }
 
-  const failed = await mounted(b, undefined, "next");
+  const failed = await mounted(b, undefined, { generation: "next" });
   await failed.app.writes.run(db => db.exec(`
     CREATE TEMP TRIGGER stop_call BEFORE INSERT ON call BEGIN SELECT RAISE(ABORT,'interrupted'); END;
   `));
@@ -1164,7 +1193,7 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
   expect(marks(failed.app)).toEqual(prior);
   await failed.app.close();
 
-  const interrupted = await mounted(b, undefined, "next");
+  const interrupted = await mounted(b, undefined, { generation: "next" });
   await interrupted.app.writes.run(db => db.exec(`
     CREATE TEMP TRIGGER stop_piece BEFORE UPDATE ON turn_ledger_piece BEGIN SELECT RAISE(ABORT,'interrupted'); END;
   `));
@@ -1175,12 +1204,12 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
   expect(marks(interrupted.app)).toEqual(prior);
   await interrupted.app.close();
 
-  const revokedAtFlush = await mounted(b, undefined, "next");
+  const revokedAtFlush = await mounted(b, undefined, { generation: "next" });
   await replay(revokedAtFlush, next, () => { revokedAtFlush.state.revoked = true; });
   expect(marks(revokedAtFlush.app)).toEqual(prior);
   await revokedAtFlush.app.close();
 
-  const unmarked = await mounted(b, undefined, "next");
+  const unmarked = await mounted(b, undefined, { generation: "next" });
   await unmarked.app.writes.run(db => db.exec(`
     CREATE TEMP TRIGGER stop_mark BEFORE INSERT ON trace_projection BEGIN SELECT RAISE(ABORT,'interrupted'); END;
   `));
@@ -1190,7 +1219,7 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
   expect(marks(unmarked.app)).toEqual(prior);
   await unmarked.app.close();
 
-  const repaired = await mounted(b, undefined, "next");
+  const repaired = await mounted(b, undefined, { generation: "next" });
   const intake = spyOn(repaired.turns.calls, "record");
   await Promise.all([replay(repaired, next), replay(repaired, next)]);
   const pairedRows = records.map(row => ({ ...row, scope: runScope, generation: "next", path: selected }));
@@ -1240,7 +1269,7 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
   await repaired.app.close();
 
   for (const approved of [next, old]) {
-    const reopened = await mounted(b, undefined, approved.scope.generation);
+    const reopened = await mounted(b, undefined, { generation: approved.scope.generation });
     const observed = spyOn(reopened.turns.calls, "record");
     const batches: LiveBatch[] = [];
     const stop = reopened.app.live.follow(scope.chat, { take(batch) { batches.push(batch); return true; } });

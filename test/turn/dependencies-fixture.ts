@@ -18,10 +18,7 @@ import {
   type DependencyCut, type ReceivingRequest,
   dependencyDigest, requireChoice,
 } from "../../src/turn/dependencies";
-import { EvidenceService } from "../../src/turn/evidence";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { WorkBridge, type WorkBinding, type WorkHost } from "../../src/turn/work";
-import { WORK_STEP } from "../../src/turn/work-tables";
 import {
   mountDependencies, type DependencyLease, type DependencyLocator, type ProducerPiece,
 } from "../../src/turn/dependencies/mount";
@@ -172,8 +169,13 @@ export async function fixture() {
         visible: (_, __, recipient, r) => recipient === "writer" && !facts.hidden.has(r.id),
         observed: (_, observation) => "recipient" in observation && observation.recipient === "writer"
           && [...events.values()].some(row => Bun.deepEquals(row.delivery, observation)),
-        provenance: () => facts.authorized ? { complete: true, sources: [],
-          peers: [{ chat, session: cut.scope.session, store: "local", generation: cut.scope.generation }] } : undefined,
+        provenance: (into, scope, origin) => {
+          if (!facts.authorized || !into.inTransaction || !Bun.deepEquals(scope, cut.scope)) return;
+          const store = origin.table === "event_inbox" ? events.get(origin.value.id)?.event.sourceStore
+            : origin.table === "delivery" ? "coverage" : "local";
+          if (!store) return;
+          return { complete: true, sources: [], peers: [{ chat, session: cut.scope.session, store, generation: scope.generation }] };
+        },
         ...projection,
       }),
     };

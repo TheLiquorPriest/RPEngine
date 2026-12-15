@@ -23,7 +23,7 @@ test("page press, recorded reason, CAS and receipt survive migration and restart
   expect(problemsOf(set.reply, item)).toEqual([]);
   expect(item.state).toBe("pending");
   await f.restart();
-  const { db } = f.host.evidence;
+  const { db } = f;
   expect(unplaced(db, USER)).toBe(false);
   expect(retainedBackup(db, USER)).toBe(true);
   const plan = db.query<{ detail: string }, [string]>(
@@ -189,6 +189,9 @@ test("a committed receiving observation survives reopen, rechecks rights and ref
   expect(f.db.query("SELECT count(*) n FROM delivery").get()).toEqual({ n: 5 });
   expect(f.db.query("SELECT count(*) n FROM work_link").get()).toEqual({ n: 7 });
   expect(f.db.query("SELECT count(*) n FROM event_inbox").get()).toEqual({ n: 7 });
+  expect(unplaced(f.db, USER)).toBe(false);
+  expect(f.db.query("SELECT store, generation FROM evidence_peer WHERE user=? ORDER BY store").all(USER))
+    .toEqual(["coverage", "events", "local"].map(store => ({ store, generation: f.cut.scope.generation })));
   const service = f.service;
   const gate = service.gate(target, "reply.release");
   expect(gate.ready).toBeTrue();
