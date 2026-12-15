@@ -137,7 +137,7 @@ export class LumiverseSession {
   }
 
   /** One request with nothing of the session on it; `token` adds the bearer. */
-  private async exchange(method: string, path: string, token: string | null, body?: unknown, signal?: AbortSignal): Promise<Response> {
+  private async exchange(method: string, path: string, token: string | null, body?: unknown, signal?: AbortSignal, bounded = false): Promise<Response> {
     const headers: Record<string, string> = { accept: "application/json" };
     if (body !== undefined) headers["content-type"] = "application/json";
     if (token !== null) headers.authorization = `Bearer ${token}`;
@@ -148,6 +148,9 @@ export class LumiverseSession {
       if (signal?.aborted) throw error;
       throw new LumiverseError("unreachable", `Lumiverse at ${this.deps.base} cannot be reached: ${error instanceof Error ? error.message : String(error)}`);
     }
+    // A bounded reader handles every body itself, including failures. In particular
+    // do not decode a diagnostic or start an extra role lookup after a refusal.
+    if (bounded) return res;
     if (res.status >= 300 && res.status < 400) throw new LumiverseError("unreachable", `Lumiverse at ${this.deps.base} answered with a redirect to ${res.headers.get("location") ?? "another address"}. Give RPE the address Lumiverse redirects to.`, res.status);
     if (res.status === 403) throw await this.refusal(method, path, token, res);
     if (res.status === 429) {
@@ -257,6 +260,31 @@ export class LumiverseSession {
     const res = await this.exchange(method, path, kept.token, body, signal);
     if (res.status === 401) throw this.lost(kept);
     return res;
+  }
+
+  /** Keep one authenticated identity for every page and its verification. */
+  bookReader(user: string) {
+    const kept = this.kept;
+    if (!kept || kept.user !== user || this.deps.owner() !== user) return null;
+    const current = () => this.kept === kept && this.deps.owner() === user;
+    return {
+      current,
+      get: async (path: string, signal: AbortSignal) => {
+        signal.throwIfAborted();
+        if (!current()) return null;
+        const response = await this.exchange("GET", path, kept.token, undefined, signal, true);
+        if (signal.aborted || !current()) {
+          void response.body?.cancel().catch(() => undefined);
+          signal.throwIfAborted();
+          return null;
+        }
+        if (response.status === 401) {
+          void response.body?.cancel().catch(() => undefined);
+          throw this.lost(kept);
+        }
+        return response;
+      },
+    };
   }
 
   /** `request`, answered as JSON: 404 is null, any other status but 200 throws. */

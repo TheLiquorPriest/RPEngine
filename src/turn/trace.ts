@@ -130,6 +130,8 @@ export interface TurnTrace extends TracePort {
   records(scope: RunScope, run?: string): Promise<TraceRecord[]>;
   /** The same records without agent traffic payloads, for usage/window accounting. */
   kept(scope: RunScope, run?: string): Promise<TraceRecord[]>;
+  /** §5.3. Resolve only the selected legacy folder after its captured append. */
+  legacyFolder(scope: RunScope, signal: AbortSignal): Promise<string | null>;
   /** What the trace holds now: the turn folders it writes to, the runs it follows, and its writes not yet landed. */
   held(): { folders: number; runs: number; writes: number };
 }
@@ -282,9 +284,13 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
             return;
           }
           if (item.type === "delta") {
+            // Positioned work uses the authorized Stock sink. Legacy replay
+            // has neither a generation-aware cursor nor a delivery grant.
+            if ("generation" in item.delta || "path" in item.delta) return;
             deps.live.publish(item.scope.chat ?? LIVE_JOBS, { kind: "delta", data: item.delta });
             return;
           }
+          if ("generation" in item.record || "path" in item.record) return;
           if (!attached) {
             replayed.push(item.record);
             return;
@@ -326,15 +332,18 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
 
   /** The records kept for a scope so far as its folder's `trace.jsonl` holds them, once every append has landed; null where the scope has no folder yet. */
   const keptIn = async (scope: RunScope): Promise<TraceRecord[] | null> => {
-    while (pending.size > 0) await Promise.allSettled([...pending]);
-    const folder = await (open.get(keyOf(scope))?.folder ?? lookup(scope));
+    const here = open.get(keyOf(scope));
+    await here?.tail;
+    const folder = await (here?.folder ?? lookup(scope));
     if (folder === null) return null;
     return (await readLines(folder, TURN_TRACE, (row) => typeof row.seq === "number" && isRecord(row.event), deps.log)) as unknown as TraceRecord[];
   };
 
   const readTrace = async (scope: RunScope, traffic: boolean, run?: string): Promise<TraceRecord[]> => {
+    if (run !== undefined && !run) return [];
     const watches = activeWatches;
     let fromWatches: TraceRecord[] = [];
+    let selected: Set<string> | undefined;
     if (watches !== null) {
       if (run !== undefined) {
         fromWatches = await watches.runRecords(
@@ -349,42 +358,27 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
         );
       } else {
         const discovered = resolveRuns === null ? [] : await resolveRuns(scope).catch(() => []);
-        if (discovered.length > 0) {
-          const all = await Promise.all(
-            discovered.map((id) =>
-              watches.runRecords(
-                scope.user,
-                { ...(scope.chat !== undefined ? { chat: scope.chat } : {}), ...(scope.session !== undefined ? { session: scope.session } : {}), run: id },
-                { traffic },
-              ),
-            ),
-          );
-          fromWatches = all.flat().sort((a, b) => a.at - b.at || a.seq - b.seq);
-        } else {
-          const snap: TraceRecord[] = [];
-          const sub = await watches.watchTrace(
-            {
-              user: scope.user,
-              ...(scope.chat !== undefined ? { chat: scope.chat } : {}),
-              ...(scope.session !== undefined ? { session: scope.session } : {}),
-            },
-            (item) => {
-              if (item.type === "event") snap.push(traffic ? item.record : withoutTraffic(item.record));
-            },
-          );
-          await sub.stop();
-          fromWatches = snap;
+        // An empty or failed lookup cannot authorize replay of the seat.
+        selected = new Set(discovered.filter(Boolean));
+        if (!selected.size) return [];
+        for (const id of selected) {
+          const records = await watches.runRecords(scope.user, { chat: scope.chat, session: scope.session, run: id }, { traffic });
+          for (const record of records) if (record.run === id) fromWatches.push(record);
         }
+        fromWatches.sort((a, b) => a.at - b.at || a.seq - b.seq);
       }
     }
 
+    const matches = (r: TraceRecord) => (run === undefined || r.run === run) && (!selected || selected.has(r.run))
+      && r.scope?.user === scope.user && r.scope.chat === scope.chat && r.scope.session === scope.session && r.scope.turn === scope.turn;
+    fromWatches = fromWatches.filter(matches);
     const coveredRuns = new Set(fromWatches.map((r) => r.run));
     const disk = await keptIn(scope);
     const fromDisk =
       disk === null
         ? []
         : disk
-            .filter((r) => (run === undefined || r.run === run) && !coveredRuns.has(r.run))
+            .filter((r) => matches(r) && !coveredRuns.has(r.run))
             .map((r) => (traffic ? normalizeLegacyTraffic(r) : withoutTraffic(r)));
 
     if (fromDisk.length === 0) return fromWatches;
@@ -463,6 +457,20 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
       if (activeWatches !== null && userWatches.size > 0) {
         // Yield one turn so any microtask-queued `LiveHub` deliveries from `watchTrace` reach `deps.live`.
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    },
+    async legacyFolder(scope, signal) {
+      signal.throwIfAborted();
+      const here = open.get(keyOf(scope));
+      const cancelled = Promise.withResolvers<never>();
+      const stop = () => cancelled.reject(signal.reason);
+      signal.addEventListener("abort", stop, { once: true });
+      try {
+        const [, folder] = await Promise.race([Promise.all([here?.tail, here?.folder ?? lookup(scope)]), cancelled.promise]);
+        signal.throwIfAborted();
+        return folder;
+      } finally {
+        signal.removeEventListener("abort", stop);
       }
     },
     held() {

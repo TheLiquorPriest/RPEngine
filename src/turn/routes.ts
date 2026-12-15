@@ -38,6 +38,8 @@ import { CARRIED_SESSION, playedUnder, type RunRecord } from "./runs";
 import { turnSettings } from "./settings";
 import type { UsageWeights } from "./usage";
 import { givenRoutes } from "./given-routes";
+import { boardRoutes } from "./board-routes";
+import type { BoardBinding } from "./board/binding";
 import { liveRoutes } from "./live-routes";
 import { rulesRoutes } from "./rules-routes";
 import { promptRoutes } from "./prompt-routes";
@@ -61,6 +63,7 @@ export const WORLD_VIEW = { at: "world", depth: 1, values: "own" } as const sati
 const NO_USAGE: Usage = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 
 export interface TurnRoutesDeps {
+  board?: BoardBinding;
   turns: Turns;
   /** A chat's name in Lumiverse; null when it cannot be read. */
   chatName(chat: string): Promise<string | null>;
@@ -1073,6 +1076,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
     ...talkRoutes(turns),
     ...worldRoutes(turns),
     ...givenRoutes(turns),
+    ...boardRoutes({ db: turns.store.db, trace: turns.trace, watches: turns.harness.watches, evidence: turns.harness.evidence }, deps.board),
     ...liveRoutes(turns),
     ...rulesRoutes(turns),
     ...reviewRoutes(turns),
