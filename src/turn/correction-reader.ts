@@ -1,11 +1,12 @@
 // §5.revisions. The lane owns identity and writer custody. The private
 // reader additionally owns the specific evidence grant and receiving index.
 import type { Database } from "bun:sqlite";
-import type { AuthorityLease, Ref, TrustedRunScope } from "rp-harness/contract";
+import type { AuthorityLease, Basis, Ref, TrustedRunScope } from "rp-harness/contract";
 import type { App } from "../app";
 import type { AuthoritySource, ProducerCall } from "./authority";
 import { authenticated, chatStamp, sameScope } from "./authority/owner";
 import { CorrectionPreview, type CorrectionCaller, type CorrectionQuery, type CorrectionReader } from "./correction-preview";
+import { nonblank } from "./evidence/journal";
 import { digest, encode, requireEvidence, same } from "./evidence/scope";
 import type { Turns } from "./lane";
 
@@ -20,6 +21,7 @@ export interface CorrectionHold extends Pick<CorrectionReader, "evidence" | "cov
     store: string;
     writer: string;
     recipient: string;
+    basis: Basis;
     checkpoint?: string;
     call?: ProducerCall;
     firstInvocation?: string;
@@ -82,13 +84,25 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
       const writer = authority.writer(seat);
       const stamp = chatStamp(turns.store, scope);
       const recipient = caller.kind === "page" ? scope.principal : caller.agent.id;
+      // A producer lease by itself authorizes no tool. Only the original
+      // enrolled task can supply its dispatched call and continuation grant.
+      const dispatched = () => caller.kind === "assistant" && caller.admission
+        ? lane.correction?.(caller.admission) : undefined;
+      const grant = dispatched();
+      if (caller.kind === "assistant") {
+        requireEvidence(grant && grant.checkpoint === lease?.checkpoint && grant.source.id === query.ref
+          && grant.source.rev === query.rev && (same(grant.call.args, query) || same(grant.call.args, { ...query, chat })), "forbidden");
+      }
       function live() {
         requireEvidence(!stop.aborted && !app.builds.barred && !authority?.inventory(user).barred && same(account, lane?.current())
           && same(limits, authority?.limits()) && writer && authority?.writer(seat) === writer
           && authority.store(seat) === store && stamp === chatStamp(turns.store, scope), "forbidden");
         if (caller.kind === "page") {
           requireEvidence(authenticated(app, caller.auth) && same(selection, authority.catalog(user, chat)), "forbidden");
-        } else invocation(lease, caller, chat);
+        } else {
+          invocation(lease, caller, chat);
+          requireEvidence(grant && same(grant, dispatched()), "forbidden");
+        }
       }
       live();
       const pin = held = await acquire(structuredClone(request), stop);
@@ -101,27 +115,28 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
       const approved = pin.current(app.db);
       requireEvidence(approved && same(approved.request, request) && sameScope(approved.scope, scope)
         && approved.store === store && approved.writer === writer && approved.recipient === recipient
-        && approved.checkpoint === lease?.checkpoint && approved.version && approved.source.space === scope.path.space
+        && approved.checkpoint === lease?.checkpoint && nonblank(approved.version) && approved.source.space === scope.path.space
         && approved.source.id === query.ref && approved.source.rev === query.rev, "forbidden");
-      const call = approved.call;
-      if (caller.kind === "assistant") {
-        const { admission } = caller;
-        requireEvidence(admission && call?.name === "correction_preview" && call.tier === "read" && call.from === "host"
-          && call.op === admission.op && call.invocation === admission.invocation && call.parent === admission.parent
-          && approved.firstInvocation && (query.cursor !== undefined || approved.firstInvocation === admission.invocation)
-          && !call.actions && !call.switchable && !call.permission && !call.permissions && !call.requiredRight && !call.right
-          && (same(call.args, query) || same(call.args, { ...query, chat }))
-          && (call.gateArgs === undefined || same(call.gateArgs, call.args)), "forbidden");
-      } else requireEvidence(!call && !approved.firstInvocation, "forbidden");
+      const { call, firstInvocation, checkpoint, basis } = approved;
+      if (grant) {
+        requireEvidence(same(grant, { call, firstInvocation, checkpoint, source: approved.source, version: approved.version })
+          && same(basis, lease?.basis), "forbidden");
+      } else requireEvidence(call === undefined && firstInvocation === undefined, "forbidden");
       const original = digest(approved);
-      const version = digest([approved.version, writer, stamp, lease?.checkpoint ?? null, approved.firstInvocation ?? null]);
+      // A subsequent page can have a new signed checkpoint. Both tasks
+      // must approve the same first invocation and exact causal read set.
+      const version = digest([approved.version, writer, stamp, basis, firstInvocation ?? null]);
       const source = structuredClone(approved.source);
       return {
         evidence: e,
+        firstInvocation,
         version() {
           live();
           const now = pin.current(app.db);
-          requireEvidence(now && digest(now) === original, "forbidden");
+          requireEvidence(now && digest(now) === original && pin.evidence === e, "forbidden");
+          // The producer revalidates the original basis on dispatch lookup.
+          // A page has its own visibility and collection witnesses.
+          if (!grant) requireEvidence(e.compare(now.basis).status === "current", "forbidden");
           live();
           return version;
         },

@@ -50,7 +50,6 @@ import { openSet, shippedTexts } from "../guidance/set";
 import { EffectService, effectIntent, reversalArgs, type Command, type Writer } from "../../src/turn/effects";
 import { engine, pay, testStore, USER } from "../store/fixtures";
 import { callRoute } from "../app/call";
-import { makeBed } from "../app/helpers";
 
 const ref = (id: string, rev = "1"): Ref => ({ space: "harbor", id, rev, kind: "record", digest: id + "-" + rev });
 const work = { assignment: "trip", attempt: "first", talk: "desk" };
@@ -1930,6 +1929,7 @@ test("the page and revisions family walk the same scoped correction graph withou
     let mounted = true;
     const reader: CorrectionReader = {
       evidence: new EvidenceService({ ...e.host, rows: 24 }),
+      firstInvocation: "original",
       version: () => stamp,
       revision: (id, rev) => id === "wrong" ? hint : ref(id, rev),
       coverage(source) {
@@ -1999,6 +1999,9 @@ test("the page and revisions family walk the same scoped correction graph withou
     await writes.run(into => e.link(into, { ...edge("late", heard, book), relation: "support", strength: "independent" }));
     const after = changes();
     const second = await read("hint", cursor);
+    reader.firstInvocation = "different";
+    expect((await ask({ ...args, cursor: next })).details).toMatchObject({ refused: { code: "correction_stale" } });
+    reader.firstInvocation = "original";
     const continued = await ask({ ...args, cursor: next });
     expect(continued.data).toMatchObject({ items: second.items });
     expect(second.items[0]).toMatchObject({

@@ -16,6 +16,7 @@ type Coverage = { active: Writer[]; owed: Writer[]; unknown: boolean };
 
 export interface CorrectionReader {
   evidence: EvidenceService;
+  firstInvocation?: string;
   release?(): void;
   // Recheck the authenticated binding on every call. Change this scoped
   // stamp on any change to grants, projection, resolution or writer coverage.
@@ -195,7 +196,8 @@ export class CorrectionPreview {
         // unavailable source, including on pages focused on a child.
         const view = snapshot(e);
         const root = view.node(source);
-        const identity = caller.kind === "page" ? caller.auth : [caller.scope, caller.agent, caller.run ?? null];
+        const identity = caller.kind === "page" ? caller.auth
+          : [caller.scope, caller.agent, reader.firstInvocation ? { first: reader.firstInvocation } : { run: caller.run }];
         const { recipient, store, rows, bytes } = e.host;
         const binding = digest([caller.kind, identity, e.scope, recipient, store, source, version, rows, bytes]);
         const walk: Walk = cursor ? resume(this.key, binding, cursor) : {
@@ -217,8 +219,8 @@ export class CorrectionPreview {
         const next = walk.queue.length ? position(this.key, binding, walk) : null;
         const seal = next ? Math.ceil(next.length / 3) + 44 : 0;
         requireEvidence(Buffer.byteLength(JSON.stringify({ items: [item], next })) + seal <= bytes, "unavailable");
-        requireEvidence(reader.version() === version, "stale");
         e.check("read", e.scope, signal);
+        requireEvidence(reader.version() === version, "stale");
         return { items: [item], next };
       })();
     } catch (error) {

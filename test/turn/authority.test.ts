@@ -2254,7 +2254,7 @@ test("a partial inventory, changed writer or unverified pending item cannot open
   })).rejects.toThrow("stale");
 });
 
-test("mounted correction reads hold the page or admitted Assistant through projection and reopen", async () => {
+test("mounted correction reads hold the page and refuse an unapproved producer even with matching claims", async () => {
   const b = await bed();
   const example = family.tools.find(t => t.name === "correction_preview")!.example;
   const { ref: id, rev } = example;
@@ -2313,12 +2313,15 @@ test("mounted correction reads hold the page or admitted Assistant through proje
         rows: 40, bytes: 60000, authorize: () => !owner.state.revoked, visible: (_, s, to, r) =>
           s.path.space === source.space && [account.principal, agent.id].includes(to) && r.space === source.space,
         external: () => "unknown", attest: () => true, producer: () => false, intake() { throw Error(); },
+        provenance: (db, who) => db.inTransaction && same(who, catalog) ? { complete: true,
+          sources: [{ chat, kind: "scope" }], peers: [{ chat, session, store: producer.store, generation: catalog.generation }] } : undefined,
         observed: (_, row) => [offered, admitted, visible, sent].some(d => digest(d) === digest(row)),
       });
     }
     function page(after?: string) {
       evidence = records(catalog, account.principal);
       admission = { scope: catalog, store: producer.store, writer: "first", recipient: account.principal, source, version: "one",
+        basis: { scope: catalog.path, reads: [], sources: [], contracts: [] },
         request: { chat, caller: { kind: "page", auth }, query: { ...selector, cursor: after } } };
     }
     page();
@@ -2350,19 +2353,16 @@ test("mounted correction reads hold the page or admitted Assistant through proje
       basis, approvals: [], intents: [], fences: [] };
     const { run, checkpoint, submission } = producer;
     const caller = { scope, agent, run, callId: "call", admission: approved };
-    function arm(change: Partial<ProducerCall> = {}, cursor?: string, firstInvocation = approved.invocation) {
+    function arm() {
       const request = { scope: thread, root: session, store: producer.store, writer: "first", run, agent, inputDigest: "opening" };
       owner.state.admitted = { ...facts(), ...request, actor: agent.id, agent, origin, basis, recipient: agent.id, checkpoint, producer,
         enrollment: { request, origin, basis, submission, checkpoint, record: { session, role: "lead", parts: [], withdrawn: [] } },
         use: { kind: "evidence", action: "record", target: { ...source, kind: "talk", id: session, rev: run, digest: request.inputDigest } } };
       evidence = records(thread, agent.id);
-      const next = cursor ? { ...approved, op: "following", invocation: "continued" } : approved;
-      const query = cursor ? { ...selector, cursor } : selector;
-      admission = { scope: thread, store: producer.store, writer: "first", recipient: agent.id, source, version: "one", checkpoint,
-        firstInvocation, call: { name: "correction_preview", tier: "read", from: "host", args: query, op: next.op,
-          invocation: next.invocation, ...change },
-        request: { chat, caller: { kind: "assistant", ...caller, admission: next }, query } };
-      return next;
+      admission = { scope: thread, store: producer.store, writer: "first", recipient: agent.id, source, basis, version: "one", checkpoint,
+        firstInvocation: approved.invocation, call: { name: "correction_preview", tier: "read", from: "host", args: selector,
+          op: approved.op, invocation: approved.invocation },
+        request: { chat, caller: { kind: "assistant", ...caller }, query: selector } };
     }
     const call = (change: Partial<typeof caller> = {}, args = example) =>
       tool.run(args, { ...caller, ...change, signal, onUpdate() {} });
@@ -2397,29 +2397,11 @@ test("mounted correction reads hold the page or admitted Assistant through proje
   first.arm();
   expect((await first.call()).error).toBe(true);
   await first.authority.produce(producer, signal, async () => {
-    const reply = await first.call();
-    expect(reply.error).toBeUndefined();
-    expect(reply.content[0]).toMatchObject({ type: "text" });
-    expect(reply.data).toMatchObject({ items: [head.item] });
-    expect((await first.call()).data).toMatchObject({ items: [head.item] });
+    expect((await first.call()).error).toBe(true);
     expect((await first.call({ admission: { ...first.approved, invocation: "other" } })).error).toBe(true);
     expect((await first.call({ admission: { ...first.approved, op: "other" } })).error).toBe(true);
     expect((await first.call({ run: "other" })).error).toBe(true);
     expect((await first.call({}, { ...example, chat: "elsewhere" })).error).toBe(true);
-    if (!isRecord(reply.data) || typeof reply.data.next !== "string") throw Error();
-    const after = reply.data.next;
-    const nextArgs = { ...example, cursor: after };
-    const other = first.arm({}, after, "unrelated");
-    expect((await first.call({ admission: other }, nextArgs)).error).toBe(true);
-    const next = first.arm({}, after);
-    expect((await first.call({ admission: next }, nextArgs)).data).toMatchObject({ items: [{ path: ["used"] }] });
-    first.arm({ name: "turn_revision_read" });
-    expect((await first.call()).error).toBe(true);
-    first.arm({ args: { ...example, rev: "different" } });
-    expect((await first.call()).error).toBe(true);
-    first.arm();
-    first.during(() => { first.state.revoked = true; });
-    expect((await first.call()).error).toBe(true);
   });
   expect((await first.call()).error).toBe(true);
   expect(changed()).toEqual(before);
