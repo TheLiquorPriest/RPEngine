@@ -1,11 +1,12 @@
 ---
-description: The words RPE gives when a turn cannot be played, when a turn is stopped, when it cannot read what an agent asked of Lumiverse, when a Settle now is refused, and when a revision of a past turn is refused or cannot be done. The player reads the lines for a turn that cannot be played (`no_lumiverse`, `no_chat`, `no_lead`) in the chat; a stop shows on the Turn page; an agent reads the next three in what it called; the Turn page shows the settle lines; the Assistant reads the revise lines in what its revision tools answer, and the Author the revise_drop lines and revise_dropped in what revision_drop answers. One line for each case, a name, a colon, then its text. Change the words freely. Delete a line and that case is told by its name alone.
+description: The words RPE gives when a turn cannot be played, when a turn is stopped, when it cannot read what an agent asked of Lumiverse, when a Settle now is refused, and when a revision of a past turn is refused or cannot be done. The player reads the lines for a turn that cannot be played (`no_lumiverse`, `no_chat`, `no_lead`) in the chat; a stop shows on the Turn page; an agent reads the next three in what it called; the Turn page shows the settle lines; the Assistant reads the revise lines in what its revision tools answer, and the Author the revise_drop lines and revise_dropped in what revision_drop answers. One line for each case, a name, a colon, then its text. Change the words freely. The line rpe_stopping is for a refusal before the request begins. The line rpe_interrupted_intake is for a stop during preparation when earlier changes may already stand. Delete a line and that case is told by its name alone.
 format: lines
 ---
 no_lumiverse: RPE is not set up for a Lumiverse, so it cannot play this chat.
 no_chat: Lumiverse has no chat {{chat}} for this RPE's user.
 stopped_mid_run: RPE stopped while this run was going on.
 rpe_stopping: RPE is stopping. This request did not start. Try again when RPE is running.
+rpe_interrupted_intake: RPE stopped while preparing this request. Check the chat and any unfinished turn before trying again.
 player_stopped: The player stopped the turn.
 left_path: The turn left the chat's path.
 previous_run_limit: The next turn began, and this run had used the time it was given.
