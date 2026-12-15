@@ -1,5 +1,9 @@
 // `rpe serve`: RPE in the foreground.
 
+import { acquire } from "../recovery/operation";
+import { managedSwap } from "../recovery/unit";
+import { unitFor } from "./up-service";
+import { loadConfig } from "../config";
 import { existsSync } from "node:fs";
 import { type App, lineLog, openApp } from "../app";
 import { copyUpdate, isInstalledCopy, recordedSource } from "../app-copy";
@@ -47,6 +51,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
   const startsOn = (path: string, waitMs: number): Promise<string | null> => startCheck(process.execPath, path, paths.root, waitMs);
   // Run as RPE's own installed copy, it takes a new build from the one file the install recorded, on the extension's word alone.
   const source = options.appFile !== undefined && isInstalledCopy(options.appFile, paths.root) ? await recordedSource(paths.root) : null;
+  const copy = source === null ? undefined : copyUpdate(paths.root, source, startsOn);
   const appFile: AppFile | null =
     options.appFile === undefined
       ? null
@@ -63,7 +68,21 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
             restart.resolve();
           },
           sleep: (ms) => Bun.sleep(ms),
-          ...(source === null ? {} : { copy: copyUpdate(paths.root, source, startsOn) }),
+          ...(copy && {
+            maintenance: () => acquire(paths.root, "update"),
+            copy: {
+              ...copy,
+              async swapIn(from, to, keep) {
+                const service = await rpeServiceOf(paths.root, io.env, io.home);
+                if (!service) throw new Error("No managed runtime.");
+                const config = await loadConfig(paths, io.env);
+                const update = await updateSettingsOf(paths, log);
+                const text = unitFor({ config, bun: process.execPath, service, update, data: paths.root });
+                const ctl = accountSystemctl(io.env, process.getuid?.() ?? null);
+                await managedSwap(ctl, service, text, paths.root, process.execPath, () => copy.swapIn(from, to, keep));
+              },
+            },
+          }),
         };
   // How the run before this one ended, and what this run is: the log's first line says why RPE started, and this run's record is written for the next start to read.
   // The data folder is new in this start only where its database is not there yet: opening it is what makes it.
@@ -72,6 +91,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
   await beginRun(paths.root, options.version, io.now());
   const started = startedLine(previous, options.version, await runByService(paths, io), fresh);
   const failed = (error: unknown): EndingAsk => ({ why: "failed", error: error instanceof Error ? error.message : String(error) });
+  let shutdown: Awaited<ReturnType<typeof acquire>> | undefined;
   let app: App;
   try {
     app = await openApp({ paths, config, version: options.version, areas: options.areas ?? [], now: io.now, log, appFile, started, check: io.env[CHECK_ENV] === "1" });
@@ -100,10 +120,19 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
     ending.is = failed(error);
     throw error;
   } finally {
-    await app.close();
+    // A recovery or CLI stop already holds the operation lock through the manager job.
+    shutdown = await acquire(paths.root, "shutdown").catch(() => undefined);
+    try {
+      await app.close();
     // How this run ended, written for the next start before the process goes.
-    await endRun(paths.root, ending.is, io.now());
+      await endRun(paths.root, ending.is, io.now());
+      if (after.run) {
+        if (!shutdown) throw new Error("Another service operation prevents the update.");
+        await after.run();
+      }
+    } finally {
+      shutdown?.release();
+    }
   }
-  await after.run?.();
   return 0;
 }

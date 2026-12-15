@@ -1,5 +1,6 @@
 // `rpe up`: the one command a new install runs, and the swap.
 
+import { exclusive } from "../recovery/operation";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { memoryRefusal } from "../service-memory";
@@ -186,7 +187,7 @@ export async function upCommand(argv: readonly string[], io: CliIO, options: Cli
   };
   if (swapping) {
     if (lumiverse === null) throw new UsageError("rpe up needs Lumiverse's data folder for the switch: --lumiverse <folder>.");
-    return await swapUp({ flags, switches, paths, current, call, service, existing, unitText, lumiverse, prepare }, io, version);
+    return await exclusive(data, "migration", () => swapUp({ flags, switches, paths, current, call, service, existing, unitText, lumiverse, prepare }, io, version));
   }
   if (portNote !== null) io.out(portNote);
 

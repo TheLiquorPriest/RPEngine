@@ -4,12 +4,15 @@
 // before a running RPE is restarted, and the copy and the unit written.
 
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { exclusive } from "../recovery/operation";
+import { installTransaction, replaceUnit, requireFact, verifyRuntime } from "../recovery/unit";
 import { dirname, resolve } from "node:path";
 import { appCopyPlaces, copiedFile, installCopy, isInstalledCopy } from "../app-copy";
 import type { CliIO } from "../cli";
 import type { AppConfig, DataPaths } from "../config";
 import { COMMAND_PATHS } from "../command-routes";
-import { accountProgram, accountSystemctl, lingering, removeRpeService, type RpeService, rpeUnitText, startRpeService } from "../up";
+import { accountProgram, accountSystemctl, lingering, type RpeService, rpeUnitText } from "../up";
 import type { UpdateSettings } from "../update";
 import { isRecord } from "../../shared/json";
 import { lumiverseFolderOf } from "./lumiverse-folder";
@@ -83,7 +86,8 @@ export async function waitForTurns(ctx: WriterContext, waitMs: number, lookMs: n
     if (server === null) return;
     const res = await server.api("GET", COMMAND_PATHS.busy);
     const body: unknown = await res.json().catch(() => null);
-    const busy = isRecord(body) && typeof body.busy === "number" ? body.busy : 0;
+    requireFact(res.ok && isRecord(body) && typeof body.busy === "number" && Number.isSafeInteger(body.busy) && body.busy >= 0);
+    const busy = body.busy;
     if (busy === 0) return;
     if (!said) {
       said = true;
@@ -91,8 +95,7 @@ export async function waitForTurns(ctx: WriterContext, waitMs: number, lookMs: n
     }
     const waited = performance.now() - began;
     if (waited >= waitMs) {
-      io.out(`${busy} still under way after ${Math.round(waitMs / 1000)} s: restarting RPE's service all the same.`);
-      return;
+      throw new Error(`${busy} still under way after ${Math.round(waitMs / 1000)} s. Service unchanged.`);
     }
     await Bun.sleep(Math.min(lookMs, waitMs - waited));
   }
@@ -117,7 +120,9 @@ export interface ServiceInstall {
  * and start limit.
  */
 export function unitFor(i: Pick<ServiceInstall, "config" | "bun" | "service" | "update"> & { data: string }): string {
-  return rpeUnitText({ name: i.service.name, bun: i.bun, data: i.data, startLimit: { tries: i.update.startTries, windowMs: i.update.startWindowMs }, memory: i.config.service.memory, restartWait: i.config.service.restartWait });
+  const timeout = i.config.service.managerStopMs / 1000;
+  requireFact(Number.isSafeInteger(timeout) && timeout * 1000 > i.config.service.stopWaitMs);
+  return rpeUnitText({ timeout, name: i.service.name, bun: i.bun, data: i.data, startLimit: { tries: i.update.startTries, windowMs: i.update.startWindowMs }, memory: i.config.service.memory, restartWait: i.config.service.restartWait });
 }
 
 /**
@@ -139,10 +144,19 @@ export async function installService(i: ServiceInstall): Promise<void> {
   }
   const systemctl = accountSystemctl(io.env, host.uid);
   await waitForTurns({ ...ctx, config }, config.service.drainWaitMs, update.lookEveryMs);
-  await installCopy(data, i.appFile, io.now());
-  if (!isInstalledCopy(i.appFile, data) && lumiverseFolderOf(i.appFile) === null) io.out(`RPE was set up from ${i.appFile}, which is not the extension's own folder in Lumiverse: updates will come only from that copy, so update that copy to update RPE (${runLine(io, paths, "status")} names the file).`);
   const text = unitFor({ config, bun: i.bun, service, update, data });
-  if (existing !== null && existing.unit !== service.unit) await removeRpeService(existing, systemctl);
-  await startRpeService(service, text, systemctl);
+  await exclusive(data, "update", async () => {
+    requireFact(existing === null || existing.unit === service.unit);
+    if (existing) {
+      requireFact(host.uid !== null && !await changeableRefusal([existing.file, copiedFile(data), appCopyPlaces(data).beforeStart], host.uid, io.env));
+      const old = await verifyRuntime(systemctl, service, await readFile(service.file, "utf8"), data, i.bun);
+      requireFact(old("ActiveState") === "inactive" || old("ActiveState") === "failed" || await runningServer(paths, config, io));
+    } else requireFact(!existsSync(service.file));
+    await installTransaction(data, !isInstalledCopy(i.appFile, data), async () => {
+      await installCopy(data, i.appFile, io.now());
+      await replaceUnit(systemctl, service, text, () => verifyRuntime(systemctl, service, text, data, i.bun), true);
+    });
+  });
+  if (!isInstalledCopy(i.appFile, data) && lumiverseFolderOf(i.appFile) === null) io.out(`RPE was set up from ${i.appFile}, which is not the extension's own folder in Lumiverse: updates will come only from that copy, so update that copy to update RPE (${runLine(io, paths, "status")} names the file).`);
   io.out(`Installed RPE's own copy in ${appCopyPlaces(data).current} and ${service.unit}, which runs it (memory cap ${config.service.memory}); started.`);
 }

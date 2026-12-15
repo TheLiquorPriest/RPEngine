@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { lineLog } from "../../src/app";
 import { appCopyPlaces, copyUpdate, installCopy } from "../../src/app/app-copy";
 import { sha256, statedHash, STATEMENT_FILE, statementOf, statementText, verifyBuild } from "../../src/app/build-statement";
+import { managedSwap, installTransaction, field, generated } from "../../src/app/recovery/unit";
+import { rpeUnitText, type Systemctl } from "../../src/app/up";
 import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
 import { type AppFile, Builds, type UpdateSettings } from "../../src/app/update";
 import { bearer, makeBed, makeKey, OWNER } from "./helpers";
@@ -42,6 +44,42 @@ describe("RPE's own copy takes a new build", () => {
     await writeFile(join(dist, STATEMENT_FILE), text);
     return statedHash(text);
   }
+
+  test("managed refresh restores both files on bad readback and refuses overrides", async () => {
+    const service = { name: "sample", unit: "rpe-sample.service", file: join(root, "unit") };
+    const bun = "/bin/bun";
+    const text = rpeUnitText({ name: service.name, bun, data, startLimit: { tries: 2, windowMs: 60000 }, memory: "infinity", restartWait: 2 });
+    const old = text.replace("TimeoutStopSec=30\n", "");
+    await writeFile(service.file, old);
+    let drift = false;
+    const ctl: Systemctl = async ([op]) => {
+      if (op !== "show") return { code: 0, out: "", err: "" };
+      const exec = (name: string) => `{ path=${bun} ; argv[]=${field(text, name)} ; ignore_errors=no ; }`;
+      const props = { Id: service.unit, FragmentPath: service.file, LoadState: "loaded", NeedDaemonReload: "no", DropInPaths: drift ? "other.conf" : "",
+        ExecStart: exec("ExecStart"), ExecStartPre: exec("ExecStartPre"), ExecStartPost: "", ExecStop: "", ExecStopPost: "",
+        MainPID: process.pid, MemoryMax: "infinity", MemoryHigh: "infinity", TimeoutStopUSec: "30s", Restart: "always", UnitFileState: "enabled", StartLimitBurst: 3 };
+      return { code: 0, out: Object.entries(props).map(([k,v]) => k + "=" + v).join("\n"), err: "" };
+    };
+    const hash = await build("new2");
+    const copy = copyUpdate(data, join(dist, "rpe.js"), async () => null);
+    await copy.fetch(hash);
+    await expect(managedSwap(ctl, service, text, data, bun, async () => {
+      await copy.swapIn("old1", "new2", 1);
+      drift = true;
+    })).rejects.toThrow();
+    expect(await current()).toContain("old1");
+    expect(await readFile(service.file, "utf8")).toBe(old);
+    expect(() => generated(old + "Environment=OTHER=1", service, data, bun)).toThrow();
+    await expect(installTransaction(data, true, async () => {
+      await installCopy(data, join(dist, "rpe.js"), 2);
+      throw new Error("reload");
+    })).rejects.toThrow("reload");
+    expect(await current()).toContain("old1");
+    drift = false;
+    await managedSwap(ctl, service, text, data, bun, () => copy.swapIn("old1", "new2", 1));
+    expect(await current()).toContain("new2");
+    expect(await readFile(service.file, "utf8")).toBe(text);
+  });
 
   const current = (): Promise<string> => readFile(join(appCopyPlaces(data).current, "rpe.js"), "utf8");
 

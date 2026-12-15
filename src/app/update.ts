@@ -262,6 +262,7 @@ export interface CopyUpdate {
 
 /** The app file this process was started from, and what a restart onto another build of it needs. */
 export interface AppFile {
+  maintenance?(): Promise<{ release(): void }>;
   path: string;
   /** Asks a file its build (`versionOf`), giving it `waitMs` to say it. */
   buildOf(path: string, waitMs: number): Promise<BuildOf>;
@@ -450,7 +451,14 @@ export class Builds {
    */
   arrived(hash: string | null, now = false): Promise<{ taken: boolean; words: string }> {
     this.#arrivals += 1;
-    const run = this.#arriving.then(() => this.#arrive(hash, now));
+    const run = this.#arriving.then(async () => {
+      const lock = await this.deps.file?.maintenance?.();
+      try {
+        return await this.#arrive(hash, now);
+      } finally {
+        lock?.release();
+      }
+    });
     this.#arriving = run.catch(() => undefined);
     // A press made while this was under way and that it could not carry out (the build was refused) is let go with it.
     return run.finally(() => {

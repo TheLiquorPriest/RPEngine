@@ -302,7 +302,30 @@ describe("rpe up", () => {
       await writeFile(join(bin, name), `#!/bin/sh\n${body}\n`);
       await chmod(join(bin, name), 0o755);
     };
-    await program("systemctl", `echo "systemctl $*" >> "${log}"`);
+    await program("systemctl", `echo "systemctl $*" >> "${log}"
+if [ "$2" = show ]; then
+  file="$XDG_CONFIG_HOME/systemd/user/rpe-reader.service"
+  echo DropInPaths=
+  if [ ! -f "$file" ]; then echo LoadState=not-found; exit 0; fi
+  echo Id=rpe-reader.service
+  echo FragmentPath="$file"
+  echo LoadState=loaded
+  echo ActiveState=inactive
+  echo UnitFileState=enabled
+  echo NeedDaemonReload=no
+  echo TimeoutStopUSec=30s
+  echo ExecStartPost=
+  echo ExecStop=
+  echo ExecStopPost=
+  while IFS='=' read -r name value; do
+    case "$name" in
+      Restart|StartLimitBurst) echo "$name=$value";;
+      ExecStart|ExecStartPre) echo "$name={ path=${bin}/bun ; argv[]=$value ; ignore_errors=no ; }";;
+      MemoryMax) case "$value" in 768M) echo MemoryMax=805306368;; *) echo MemoryMax=1073741824;; esac;;
+      MemoryHigh) case "$value" in 614M) echo MemoryHigh=643825664;; *) echo MemoryHigh=858783744;; esac;;
+    esac
+  done < "$file"
+fi`);
     await program("loginctl", `echo "loginctl $*" >> "${log}"\ncase "$1" in show-user) echo yes;; esac`);
     await program("id", "echo tester");
     await program("bun", "exit 0");
@@ -342,6 +365,7 @@ describe("rpe up", () => {
       expect(unit).toContain(`ExecStart=${m.bun} ${join(copy, "rpe.js")} serve --data ${bed.paths.root}`);
       expect(unit).not.toContain(m.extension);
       expect(unit).toContain(`ExecStartPre=${m.bun} ${join(bed.paths.root, "app", "before-start.mjs")} ${bed.paths.root} 5`);
+      expect(unit).toContain("TimeoutStopSec=30");
       expect(unit).toContain("RestartSec=2");
       expect(unit).toContain("MemoryHigh=614M\nMemoryMax=768M");
       expect(unit).toContain("StartLimitBurst=6");
@@ -377,7 +401,7 @@ describe("rpe up", () => {
     }
   });
 
-  test("a later up waits for the turn under way to end before it restarts RPE's service, and restarts it at the end of service.drainWaitSeconds all the same", async () => {
+  test("a later up waits for the turn under way to end before it restarts RPE's service, and refuses a restart when the drain expires", async () => {
     const m = await machine();
     try {
       const line = ["--url", lumiverse.url, "--user", ACCOUNT.username, "--systemd"];
@@ -399,8 +423,9 @@ describe("rpe up", () => {
       running = 1;
       await writeFile(bed.paths.globalConfig, "service:\n  drainWaitSeconds: 1\nupdate:\n  lookEverySeconds: 1\n");
       const held = await up(null, line, [], { env: m.env, options: m.options });
-      expect(held.out).toContain("1 still under way after 1 s: restarting RPE's service all the same.");
-      expect((await m.calls()).match(/systemctl --user restart rpe-reader.service/g)?.length).toBe(3);
+      expect(held.code).toBe(1);
+      expect(held.err).toContain("1 still under way");
+      expect((await m.calls()).match(/systemctl --user restart rpe-reader.service/g)?.length).toBe(2);
     } finally {
       await m.remove();
     }

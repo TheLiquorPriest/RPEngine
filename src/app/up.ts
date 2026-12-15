@@ -124,7 +124,7 @@ export function serviceNameOf(username: string): string {
 }
 
 /** A word of a unit's ExecStart: quoted when it must be, `%` and `$` escaped (systemd.service(5)); no control character, which would start a line of its own. */
-function unitWord(word: string): string {
+export function unitWord(word: string): string {
   if (/[\u0000-\u001f\u007f]/.test(word)) throw new Error(`A path for RPE's unit holds a control character (${JSON.stringify(word)}): no unit is written with it.`);
   const escaped = word.replace(/%/g, "%%").replace(/\$/g, "$$$$");
   return /^[A-Za-z0-9_@%+=:,./$-]+$/.test(escaped) ? escaped : `"${escaped.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -143,6 +143,7 @@ export interface UnitFacts {
   memory: string;
   /** Seconds before the service is started again (`service.restartWaitSeconds`). */
   restartWait: number;
+  timeout?: number;
 }
 
 const MIB = 1024n ** 2n;
@@ -187,6 +188,7 @@ export function rpeUnitText(u: UnitFacts): string {
     `ExecStartPre=${before}`,
     `ExecStart=${exec}`,
     "Restart=always",
+    `TimeoutStopSec=${u.timeout ?? 30}`,
     `RestartSec=${u.restartWait}`,
     // The soft ceiling lets cgroup v2 reclaim file page cache smoothly; past MemoryMax systemd stops RPE rather than let it take the machine's memory from Lumiverse.
     ...(high === null ? [] : [`MemoryHigh=${high}`]),
@@ -207,13 +209,17 @@ export async function rpeServiceOf(data: string, env: Env, home: string): Promis
   } catch {
     return null;
   }
+  let found: RpeService | null = null;
   for (const unit of names.sort()) {
     const name = /^rpe-(.+)\.service$/.exec(unit)?.[1];
     if (name === undefined) continue;
     const text = await readFile(join(folder, unit), "utf8").catch(() => "");
-    if (text.split("\n").includes(`${DATA_LINE}${data}`)) return { name, unit, file: join(folder, unit) };
+    if (text.split("\n").includes(`${DATA_LINE}${data}`)) {
+      if (found) throw new Error("Multiple services name this data folder.");
+      found = { name, unit, file: join(folder, unit) };
+    }
   }
-  return null;
+  return found;
 }
 
 /** Writes RPE's unit, whole in one step, and starts it: enabled, so the account's manager starts it again after a reboot, and restarted, so it runs what was just written. */

@@ -192,6 +192,11 @@ export interface AppConfig {
     drainWaitMs: number;
     /** Overall deadline for shutdown, including all area hooks and writer drains. */
     stopWaitMs: number;
+    managerStopMs: number;
+    heartbeatMs: number;
+    lossMs: number;
+    cooldownMs: number;
+    monitorMemory: string;
     /** How many of its own newest log lines RPE keeps for the Runtime page (`service.logLines`). */
     logLines: number;
     /** How many of the latest turns the Runtime page's timings take in (`service.timingsTurns`). */
@@ -231,7 +236,7 @@ export const CONFIG_DEFAULTS: Readonly<AppConfig> = Object.freeze({
   live: { queueEvents: 512, messageBytes: 64 * 1024, follows: 64, chatIdChars: 200, sockets: 64 },
   database: { busyMs: 5000, sliceMs: 10, copiesKept: 3, pieceBytes: 1024 * 1024 },
   commandLine: { waitMs: 3000, signInMs: 30_000, startMs: 30_000, askEveryMs: 250 },
-  service: { portLast: 7899, memory: "1G", restartWait: 2, drainWaitMs: 5 * 60_000, stopWaitMs: 20_000, logLines: 2000, timingsTurns: 100 },
+  service: { portLast: 7899, memory: "1G", restartWait: 2, drainWaitMs: 5 * 60_000, stopWaitMs: 20_000, managerStopMs: 30_000, heartbeatMs: 2000, lossMs: 30_000, cooldownMs: 60_000, monitorMemory: "512M", logLines: 2000, timingsTurns: 100 },
   switches: { nameLength: 200 },
   workers: { threads: null, idleSeconds: 300 },
   index: { batch: 500 },
@@ -295,7 +300,12 @@ export const SERVER_SETTING_DEFS = {
   logLines: { key: "service.logLines", default: D.service.logLines, takes: whole(1), advice: [{ below: 100, says: "Fewer than 100 log lines keep little of what happened." }, { above: 1_000_000, says: "Over a million log lines are held in RPE's memory." }], levels: GLOBAL, perConnection: false, name: "Log lines RPE keeps", about: "How many of its own newest log lines RPE keeps for the Runtime page, each with its level, time, area and the chat, turn or job it names; older ones are let go.", effect: "start" },
   timingsTurns: { key: "service.timingsTurns", default: D.service.timingsTurns, takes: whole(1), advice: [{ above: 10_000, says: "The timings are worked out over more than 10,000 turns at each read." }], levels: GLOBAL, perConnection: false, name: "Turns the timings take in", about: "How many of the latest turns, of a chat or of all chats, the Runtime page's timings of the parts of a turn are taken over.", effect: "start" },
   stopWait: { key: "service.stopWaitSeconds", default: D.service.stopWaitMs / 1000, takes: whole(0), levels: GLOBAL, perConnection: false, name: "Time to stop RPE", about: "Seconds RPE allows in total for requests, runs and writes to finish when stopping. Zero skips the wait. Leave time before the service manager ends the process.", effect: "start" },
-  drainWait: { key: "service.drainWaitSeconds", default: D.service.drainWaitMs / 1000, takes: whole(0), advice: [{ above: 86_400, says: "A later rpe up waits over a day for turns to end." }], levels: GLOBAL, perConnection: false, name: "A later rpe up waits for turns to end", about: "Seconds a later rpe up waits for the turns under way to end before it restarts RPE's service; it restarts it at the end of the wait all the same.", effect: "start" },
+  managerStop: { key: "service.managerStopSeconds", default: D.service.managerStopMs / 1000, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Service manager stop timeout", about: "Seconds before systemd ends RPE. Must exceed service.stopWaitSeconds. Applied on managed install or update.", effect: "start" },
+  heartbeat: { key: "service.heartbeatSeconds", default: D.service.heartbeatMs / 1000, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Runtime heartbeat interval", about: "Seconds between main loop signals to the recovery monitor.", effect: "start" },
+  loss: { key: "service.lossSeconds", default: D.service.lossMs / 1000, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Confirm a stalled runtime", about: "Minimum seconds without both heartbeat and local readiness before offering interruption. Requires multiple observations.", effect: "start" },
+  cooldown: { key: "service.cooldownSeconds", default: D.service.cooldownMs / 1000, takes: whole(1), levels: GLOBAL, perConnection: false, name: "Recovery cooldown", about: "Seconds after an attempt before another recovery can be confirmed.", effect: "start" },
+  monitorMemory: { key: "service.monitorMemory", default: D.service.monitorMemory, takes: { type: "text" }, levels: GLOBAL, perConnection: false, name: "Recovery monitor memory", about: "Finite systemd memory limit for the separate recovery service. Re-enroll after changing it.", effect: "start" },
+  drainWait: { key: "service.drainWaitSeconds", default: D.service.drainWaitMs / 1000, takes: whole(0), advice: [{ above: 86_400, says: "A later rpe up waits over a day for turns to end." }], levels: GLOBAL, perConnection: false, name: "A later rpe up waits for turns to end", about: "Seconds a later rpe up waits for the turns under way to end before it restarts RPE's service; the install stops if work remains.", effect: "start" },
   nameLength: { key: "switches.maxNameChars", default: D.switches.nameLength, takes: whole(1), advice: [{ above: 10_000, says: "A name this long is kept for every switch." }], levels: GLOBAL, perConnection: false, name: "The longest name a switch takes", about: "Characters in the longest name of a hook, a command, an MCP server or a connection's place that RPE's registry of what is switched on takes; a longer name is refused.", effect: "start" },
   workerParseBytes: { key: "server.workerParseBytes", default: D.server.workerParseBytes, takes: whole(1), advice: [{ below: 1024, says: "Nearly every request's body is parsed on a worker, which costs more than it saves." }, { above: GIB, says: "No request's body is parsed on a worker: a long prompt's parse holds up the others." }], levels: GLOBAL, perConnection: false, name: "Parsed on a worker from", about: "Bytes from which a request's body is parsed on a worker thread, so that a long prompt's parse never holds up another request.", effect: "start" },
   threads: { key: "workers.threads", default: D.workers.threads, takes: whole(1), advice: [{ above: 256, says: "Over 256 worker threads at once, more than a machine has cores." }], orNone: true, none: "the machine's cores less one, at least one", levels: GLOBAL, perConnection: false, name: "Worker threads", about: "The most worker threads RPE runs its heavy work on at once: parsing very large requests, searching.", effect: "start" },
@@ -439,7 +449,7 @@ export function limitsOf(read: ConfigRead, log: Log | null = null): AppLimits {
     live: { queueEvents: n(s.queueEvents), messageBytes: n(s.messageBytes), follows: n(s.follows), chatIdChars: n(s.chatIdChars), sockets: n(s.sockets) },
     database: { busyMs: n(s.busyMs), sliceMs: n(s.sliceMs), copiesKept: n(s.copiesKept), pieceBytes: n(s.pieceBytes) },
     commandLine: { waitMs: n(s.waitMs), signInMs: n(s.signInMs), startMs: n(s.startMs), askEveryMs: n(s.askEveryMs) },
-    service: { portLast: n(s.portLast), memory: checkedSetting(read, s.memory, memoryText, D.service.memory, log), restartWait: n(s.restartWait), drainWaitMs: n(s.drainWait) * 1000, stopWaitMs: n(s.stopWait) * 1000, logLines: n(s.logLines), timingsTurns: n(s.timingsTurns) },
+    service: { portLast: n(s.portLast), memory: checkedSetting(read, s.memory, memoryText, D.service.memory, log), restartWait: n(s.restartWait), drainWaitMs: n(s.drainWait) * 1000, stopWaitMs: n(s.stopWait) * 1000, managerStopMs: n(s.managerStop) * 1000, heartbeatMs: n(s.heartbeat) * 1000, lossMs: n(s.loss) * 1000, cooldownMs: n(s.cooldown) * 1000, monitorMemory: checkedSetting(read, s.monitorMemory, memoryText, D.service.monitorMemory, log), logLines: n(s.logLines), timingsTurns: n(s.timingsTurns) },
     switches: { nameLength: n(s.nameLength) },
     workers: { threads: read.value(s.threads) as number | null, idleSeconds: read.value(s.threadIdle) as number | null },
     index: { batch: n(s.batch) },
