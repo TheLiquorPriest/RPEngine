@@ -7,10 +7,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import type { Answer, Reply } from "rp-harness/testing/rig";
-import type { Control, LiveCommand, OwnerScope, RunScope, TalkEntrySummary, TalkHead, TraceSummary, TrustedRunScope } from "rp-harness/contract";
+import type { CommandReceipt, Control, LiveCommand, OwnerScope, RunScope, TalkEntrySummary, TalkHead, TraceSummary, TrustedRunScope } from "rp-harness/contract";
 import { digest, EvidenceError } from "../../src/turn/evidence/scope";
 import type { LaneCalls, LaneAuthority } from "../../src/turn/authority";
 import type { Turns } from "../../src/turn/lane";
+import { steerPlan } from "../../src/turn/steer";
+import type { SteerIntent } from "../../src/turn/steer-binding";
 import type { TalkReadBinding } from "../../src/turn/talk-reads";
 import type { ApiRoutes, TraceRecord } from "../../src/shared/api";
 import { FIRST_REALITY, STORE_OPS, type ChangeInput } from "../../src/store/types";
@@ -872,16 +874,19 @@ function bindReaders(b: TurnBed, thread: RunScope, head: TalkHead) {
   const binding: TalkReadBinding = { limits };
   const state: { head: TalkHead | { unavailable: "unknown" }; pageOnly: boolean } = { head, pageOnly: false };
   const grants = new WeakMap<TrustedRunScope, { kind: string; id: string; rev?: string; field?: string; parts?: string }>();
+  const originals = new Map<string, SteerIntent>();
   turns.talkRead = binding;
   turns.authority = {
     steering: {
-      async choice(_, action) {
+      async choice(_, action, op) {
         if (action.kind !== "stopTalk" || action.run !== head.stoppable?.run || action.session !== thread.session) return;
-        return { user: USER, session: scope.session, witness: "approved", observed: {
+        const choice = { user: USER, session: scope.session, witness: "approved", observed: {
           generation: scope.generation, chat: scope.chat ?? null, rev: head.rev, run: action.run, epoch: path.epoch,
         } };
+        if (!originals.has(op)) originals.set(op, { ...steerPlan(action, choice, { ...choice.observed, op }), witness: choice.witness });
+        return choice;
       },
-      async original() { throw Error("unexpected lookup"); },
+      async original(_, op) { return originals.get(op); },
       async mandate() { throw Error("unexpected mandate"); },
     },
     async read(auth, target, signal, call) {
@@ -1092,15 +1097,18 @@ test("bounded Assistant work and Stop select the observed chatless owner only", 
   expect((await b.page("POST", press.replace("tide", "later"))).status).toBe(409);
   expect((await b.page("POST", press.replace("arrival", "earlier"))).status).toBe(409);
   expect(counts.commands).toBe(0);
+  const receipts = new Map<string, CommandReceipt>();
   Object.assign(harness.live, {
-    receipt: async () => undefined,
+    receipt: async (owner: OwnerScope, op: string) => owner.intent.id === op ? receipts.get(op) : undefined,
     command: async (owner: OwnerScope, control: Control, variant: LiveCommand) => {
       expect(owner.intent.id).toBe(control.op);
       expect(control).toEqual({ op: control.op, run, expectedRev: head.rev, epoch: cut.epoch });
       expect(variant).toEqual({ kind: "stopTalk", session: thread.session, generation, run, rev: head.rev });
       counts.commands++;
-      return { value: true, receipt: { op: control.op, requested: variant.kind, generation, target: thread.session,
-        observed: head.rev, state: "effective", affected: [run], survivors: [], argsDigest: digest({ scope: owner, control, variant }) } };
+      const receipt: CommandReceipt = { op: control.op, requested: variant.kind, generation, target: thread.session,
+        observed: head.rev, state: "effective", affected: [run], survivors: [], argsDigest: digest({ scope: owner, control, variant }) };
+      receipts.set(control.op, receipt);
+      return { value: true, receipt };
     },
   });
   const active = await b.page("POST", press.replace("drop", "first"));

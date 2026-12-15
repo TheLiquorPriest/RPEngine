@@ -20,6 +20,7 @@
 import { EVIDENCE_STEP } from "./evidence-tables";
 import { WORK_STEP } from "./work-tables";
 import { DEPENDENCY_STEP } from "./dependency-tables";
+import { ORIGINAL_STEP } from "./authority/original-tables";
 import { TRACE_STEP } from "./trace-tables";
 
 export type TableStep = { readonly version: number; readonly name: string; readonly sql: string };
@@ -969,4 +970,5 @@ CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
     sql: "CREATE INDEX job_by_state ON job(user,state);",
   },
   TRACE_STEP,
+  ORIGINAL_STEP,
 ];

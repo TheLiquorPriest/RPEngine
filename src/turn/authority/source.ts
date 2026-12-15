@@ -3,6 +3,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { AuthorityUse, Ref, RunScope, TrustedRunScope } from "rp-harness/contract";
 import type { App } from "../../app";
+import type { CallAuth } from "../../app/routes";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
@@ -133,14 +134,43 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     if (session && !thread.get(user, session)) return resolve({ user, chat, session });
   }
 
+  function origin(auth: CallAuth, at: Catalog, opened: number, writer: string, signal: AbortSignal) {
+    const { scope: { user, chat, session } } = at;
+    requireEvidence(auth.credential, "forbidden");
+    const credential = sign(["credential", auth.credential.hash]);
+    return {
+      ...structuredClone(at), writer,
+      live() {
+        if (signal.aborted || app.builds.stopping.aborted || app.builds.barred || !authenticated(app, auth)) return false;
+        const view = inventory(user);
+        return view.state === "ready" && !view.barred && same(thread.get(user, session), { chat: chat ?? null, opened })
+          && same(at, resolve({ user, chat, session })) && address(at.scope)?.writer === writer;
+      },
+      seal: (value: unknown) => sign(["talk", credential, opened, writer, at, value]),
+    };
+  }
+
   const live = input.live;
+  const issue = input.original;
   const available = () => {
     const view = inventory(owner);
-    return live === input.live && !app.builds.barred && !app.builds.stopping.aborted && !view.barred && view.state === "ready";
+    return live === input.live && issue === input.original && !app.builds.barred && !app.builds.stopping.aborted
+      && !view.barred && view.state === "ready";
   };
   const jobCut = app.db.query<{ value: string; state: string }, [string, string, number]>(
     "SELECT value,state FROM job WHERE user=? AND id=? AND octet_length(value)<=? AND json_valid(value) AND json_extract(value,'$.state')=state");
   return {
+    async receipt(auth, key, action, signal) {
+      if (!input.receipt || !authenticated(app, auth)) return false;
+      const { session } = key, { user } = auth;
+      const row = thread.get(user, session);
+      if (!row || row.chat !== key.chat) return false;
+      const at = resolve({ user, chat: row.chat ?? undefined, session });
+      const writer = address(at.scope)?.writer;
+      if (!writer) return false;
+      const ticket = origin(auth, at, row.opened, writer, signal);
+      return ticket.live() && await input.receipt(ticket, key, action, signal) && ticket.live();
+    },
     steering: live && steering(app, input, available),
     async closeIntent(call, op, close) {
       const { user, auth, signal } = call;
@@ -148,7 +178,10 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       requireEvidence(valid() && nonblank(op), "forbidden");
       const held = await input.original?.({ user, auth: structuredClone(auth), signal, close: structuredClone(close) }, op);
       requireEvidence(held !== "ambiguous", "conflict");
-      if (!held) return;
+      if (!held) {
+        requireEvidence(valid(), "forbidden");
+        return;
+      }
       try {
         const original = held.current();
         requireEvidence(valid() && original?.close && !original.live && original.variant.kind === "closeTalk"
@@ -176,9 +209,11 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       requireEvidence(auth && authenticated(app, auth) && auth.credential, "forbidden");
       const credential = sign(["credential", auth.credential.hash]);
       const op = locator.kind === "page" ? locator.op : undefined;
+      if (op) requireEvidence(issue === input.original, "forbidden");
       const match = op ? await input.original?.({ user, auth: structuredClone(auth), signal }, op) : undefined;
       requireEvidence(match !== "ambiguous", "conflict");
       const press = match;
+      const read = press?.current;
       const witness = locator.kind === "page" ? locator.witness : undefined;
       const post = locator.kind === "post" ? locator : undefined;
       const target = locator.kind === "page" ? locator.target : undefined;
@@ -192,6 +227,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       let verified = false;
       function current(): Admission | undefined {
         if (closed || signal.aborted || !auth || !authenticated(app, auth)) return;
+        if (press && (issue !== input.original || press.current !== read)) return;
         const original = press?.current();
         if (op !== undefined && (!original || original.control.op !== op || !same(original.target, target))) return;
         const closing = original?.variant.kind === "closeTalk";
@@ -324,13 +360,23 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         if (!agent || agent.definition !== lead) return;
         request = structuredClone({ ...at, writer, run: post.run, agent,
           inputDigest: digest([session, post.run, lead, post.message, null]) });
-        runner = await input.enroll?.(structuredClone(request), signal);
+        const pinned = request;
+        const acquire = async () => input.enroll?.(structuredClone(pinned), signal);
+        if (post.read && !input.submit) return;
+        runner = input.submit ? await input.submit(origin(auth, at, row.opened, writer, signal),
+          structuredClone(pinned), post.read, acquire) : await acquire();
         if (!runner) return;
         try {
+          requireEvidence(!input.submit || runner.issue && runner.dispatchTalk && runner.finishTalk, "unavailable");
           requireEvidence(typeof runner.provenance === "function" && lead === await definition(selection), "stale");
           const checked = current();
           requireEvidence(checked && same(row, thread.get(user, session)), "forbidden");
           initial = digest(checked);
+          if (runner.issue) {
+            requireEvidence(checked.enrollment?.authorization, "forbidden");
+            await runner.issue(checked.checkpoint, checked.enrollment.authorization);
+            requireEvidence(same(checked, current()), "stale");
+          }
           approved = structuredClone([checked.scope.grant, ...checked.catalog ? [checked.catalog.scope.grant] : []]);
         } catch (error) {
           runner.release();
@@ -370,6 +416,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           const proof = provenance.call(runner, db, scope, origin);
           if (!closed && runner.provenance === provenance) return proof;
         },
+        ...(runner?.dispatchTalk && { dispatchTalk: runner.dispatchTalk.bind(runner) }),
+        ...(runner?.finishTalk && { finishTalk: runner.finishTalk.bind(runner) }),
         ...(runner?.prepareRead && { prepareRead: runner.prepareRead.bind(runner) }),
         approved: (db, call) => runner?.approved?.(db, call),
         unit: (db, op, index) => runner?.unit?.(db, op, index),

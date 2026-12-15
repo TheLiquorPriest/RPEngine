@@ -204,6 +204,11 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       if (!op.current()) return;
       const prior = op.approval(call.op);
       if (prior && !same(prior, approved) || original && (!prior || !matches(op.facts, approved, original))) return;
+      if (original && op.held.dispatchTalk) {
+        if (!await op.held.dispatchTalk(structuredClone(call), () => op.current())
+          || !op.current() || !same(approved, op.held.approved?.(app.db, structuredClone(call)))
+          || op.evidence.compare({ ...op.facts.basis, sources: refs }).status !== "current" || !op.current()) return;
+      }
       op.pin(approved, !!original);
       return structuredClone(plan);
     },

@@ -255,7 +255,8 @@ export function talkReader(turns: Turns, call: PageCall) {
     });
   }
 
-  async function closeReceipt(id: string, op: string, press?: Omit<Press, "run" | "op">) {
+  async function closeReceipt<T>(id: string, op: string, reply: (receipt: CommandReceipt) => Promise<T>,
+    press?: Omit<Press, "run" | "op">) {
     if (!authority?.closeIntent || !talks?.closeReceipt || !talks.closeThread) return refuse("unavailable");
     if (size([id, op, press]) > bytes) return refuse("overloaded");
     if (!op?.trim()) return refuse("stale");
@@ -285,20 +286,21 @@ export function talkReader(turns: Turns, call: PageCall) {
       signal.throwIfAborted();
       if (prior) {
         verify(prior);
-        if (!press || prior.state !== "pending") return prior;
+        if (!press || prior.state !== "pending") return reply(prior);
       } else if (!fresh) return refuse(press ? "stale" : "absent");
-      return verify(await talks.closeThread!(owner, control, variant.target));
+      return reply(verify(await talks.closeThread!(owner, control, variant.target)));
     }, digest(original)));
   }
 
   return {
     read, destination, head, entries, entry, authorized,
     async close(id: string, op: string, press: Omit<Press, "run" | "op">) {
-      const receipt = await closeReceipt(id, op, press);
-      return bounded({ talk: (await observe(id)).talk, receipt });
+      // Keep the command hold through the independent head read. Withdrawal
+      // during that read must suppress even a previously committed receipt.
+      return closeReceipt(id, op, async receipt => bounded({ talk: (await observe(id)).talk, receipt }), press);
     },
     async receipt(id: string, op: string) {
-      return bounded({ receipt: await closeReceipt(id, op) });
+      return closeReceipt(id, op, async receipt => bounded({ receipt }));
     },
     async view(id: string) {
       return (await observe(id)).talk;
@@ -328,10 +330,17 @@ export function talkReader(turns: Turns, call: PageCall) {
       if (!talk.stoppable || !same(talk.stoppable, { run, generation, rev, epoch }) || scope.generation !== generation)
         return refuse("stale");
       signal.throwIfAborted();
-      const { receipt, done } = await authorized(steerOps(turns).page(call, { kind: "stopTalk", session: id, run },
+      const steering = steerOps(turns);
+      const { receipt, done } = await authorized(steering.page(call, { kind: "stopTalk", session: id, run },
         { op, chat: talk.chat, generation, rev, epoch, run, attempt: scope.path.attempt }));
       const stopped = receipt.state === "effective" && done === true;
-      return bounded({ stopped, talk: (await observe(id)).talk, op, state: receipt.state, receipt });
+      const updated = await observe(id);
+      if (!sameReader(scope, updated.scope)) return refuse("stale");
+      // The page command has released its hold. Reauthorize a retained
+      // result after the independent read. Refusals need not be stored.
+      if (receipt.state !== "refused" && !same(receipt, (await authorized(steering.receipt(call, op))).receipt))
+        return refuse("stale");
+      return bounded({ stopped, talk: updated.talk, op, state: receipt.state, receipt });
     },
     async work(id: string, after?: string, limit = scan) {
       const dest = destination(id);
