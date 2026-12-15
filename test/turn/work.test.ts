@@ -1,5 +1,6 @@
 // §5.delegation. Invented admissions and a scripted public harness on the
 // store fixture, real migration runner, route declarations and application writer.
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -12,7 +13,8 @@ import { type CallAuth, migrate, Migrations, problemsOf, RouteTable } from "../.
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { STORE_MIGRATIONS } from "../../src/store/schema";
 import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
-import { WORK_STEP } from "../../src/turn/work-tables";
+import { EvidenceService } from "../../src/turn/evidence";
+import { retainedBackup, retainedSources, unplaced } from "../../src/app/retained";
 import { WorkBridge, type WorkBinding, type WorkHost, type WorkPermit, type WorkTarget } from "../../src/turn/work";
 import { workRoutes } from "../../src/turn/work-routes";
 import { testStore, USER } from "../store/fixtures";
@@ -37,12 +39,12 @@ function fixture(file = ":memory:", kind: "talk" | "turn" | "chatless" = "talk",
   try {
     const migrations = new Migrations();
     migrations.add("store", STORE_MIGRATIONS);
-    migrations.add("harness", HARNESS_MIGRATIONS.filter(m => m.version < WORK_STEP.version));
+    migrations.add("harness", HARNESS_MIGRATIONS.filter(m => m.version < 36));
     const options = { user: USER, version: "old", backups: null, now: () => 1 };
     if (backups) migrate(db, migrations, options);
     const upgrade = new Migrations();
     upgrade.add("store", STORE_MIGRATIONS);
-    upgrade.add("harness", [...HARNESS_MIGRATIONS.filter(m => m.version < WORK_STEP.version), WORK_STEP]);
+    upgrade.add("harness", HARNESS_MIGRATIONS);
     const migrated = migrate(db, upgrade, { ...options, version: "new", backups });
     const { s, revision } = testStore({ db });
     const chat = kind === "chatless" ? undefined : "shore";
@@ -172,21 +174,29 @@ function fixture(file = ":memory:", kind: "talk" | "turn" | "chatless" = "talk",
         db.run("INSERT INTO kv VALUES(?,?,?)", [USER, "seen-" + e.id, through]);
         if (state.failed) throw Error("rollback");
       },
-      evidence: projection => ({
-        compare: () => state.stale ? { status: "conflict", changed: [] } : { status: "current" },
-        delivery(db, observation) {
-          db.run("INSERT INTO kv VALUES(?,?,?)", [USER, observation.id, observation.status]);
-        },
-        // Script the owner's publish boundary. Only its committed first delivery
-        // reaches intake. The work tables must reject conflicting source reuse.
-        publish: (_, e) => writes.run(db => {
-          expect(projection.producer(db, e)).toBe(true);
-          const duplicate = db.query("SELECT 1 FROM kv WHERE user=? AND key=?").get(USER, "seen-" + e.id);
-          if (!duplicate) projection.intake(db, e);
-          return { id: e.id, generation: e.generation, sourceStore: e.sourceStore, seq: e.seq,
-            status: duplicate ? "duplicate" : "recorded" };
-        }),
-      }),
+      evidence: projection => {
+        const evidence = new EvidenceService({
+          db, writes, scope, store: binding.store, recipient: binding.reader, rows: 100, bytes: 16384, now: () => 1,
+          authorize: () => state.allow, visible: () => true, observed: () => true, attest: () => true,
+          external: () => state.stale ? "changed" : "current",
+          provenance: () => state.allow ? { complete: true, sources: [],
+            peers: [{ store: binding.store, generation: scope.generation, chat, session }] } : undefined,
+          ...projection,
+        });
+        return {
+          path: evidence.path,
+          retain: evidence.retain.bind(evidence),
+          compare: b => state.stale ? { status: "conflict", changed: [] } : evidence.compare(b),
+          publish: evidence.publish.bind(evidence),
+          delivery(into, observation) {
+            if (!evidence.readable(observation.source)) evidence.append(into, {
+              origin: observation.source.id, material: { source: observation.source, size: 4, unit: "utf16", mode: "reference" },
+              author: binding.reader, producer: work, fields: [], audience: [binding.reader], type: "observation", basis,
+            }, null);
+            evidence.delivery(into, observation);
+          },
+        };
+      },
     };
     bridge = new WorkBridge(host, binding);
     const routes = workRoutes({ inputBytes: () => 8192, resolve: a => a === auth ? bridge : null });
@@ -207,7 +217,7 @@ test("backup, reordered verified events, gap repair across reopen and actual del
     const a = fixture(file, "talk", dir);
     try {
       expect(a.migrated.backup).toBeTruthy();
-      expect(a.migrated.applied.map(m => m.version)).toEqual([36]);
+      expect(a.migrated.applied.map(m => m.version)).toEqual([36, 37]);
       const third = a.event("3");
       expect((await a.bridge.port.record(a.scope, third)).status).toBe("recorded");
       expect((await a.bridge.port.record(a.scope, third)).status).toBe("duplicate");
@@ -236,7 +246,11 @@ test("backup, reordered verified events, gap repair across reopen and actual del
       await b.bridge.port.record(b.scope, second);
       expect((await b.bridge.port.record(b.scope, second)).status).toBe("duplicate");
       expect(b.bridge.watermark()).toEqual({ through: "3", high: "3" });
-      expect(b.db.query("SELECT value FROM kv WHERE key='actual'").get()).toEqual({ value: "admitted" });
+      expect(b.db.query("SELECT count(*) AS n FROM delivery WHERE id='actual'").get()).toEqual({ n: 1 });
+      expect(b.db.query("SELECT count(*) AS n FROM event_inbox WHERE user=?").get(USER)).toEqual({ n: 3 });
+      expect(unplaced(b.db, USER)).toBe(false);
+      expect(retainedSources(b.db, USER, "shore", "session", "thread")).toBe(true);
+      expect(retainedSources(b.db, USER, "shore", "session", "other")).toBe(false);
       b.event("3");
       expect(b.bridge.status(work)?.revision).toBe("rev-3");
       await b.bridge.port.record(b.scope, b.event("4", { ...observation, id: "next-request" }));
@@ -248,6 +262,26 @@ test("backup, reordered verified events, gap repair across reopen and actual del
       expect(b.bridge.status(work)).toBeNull();
       await b.bridge.port.record(b.scope, b.event("18446744073709551616"));
       expect(b.bridge.watermark()).toEqual({ through: "4", high: "18446744073709551616" });
+      b.state.hidden = false;
+      expect((await b.send()).state).toBe("committed");
+      b.state.allow = false;
+      await expect(b.bridge.port.record(b.scope, second)).rejects.toThrow("forbidden");
+      const copy = join(dir, "current.db");
+      const reader = new Database(file, { readonly: true });
+      try { reader.run("VACUUM INTO ?", [copy]); }
+      finally { reader.close(); }
+      const snapshot = new Database(copy, { readonly: true });
+      try {
+        expect(retainedBackup(snapshot, USER)).toBe(true);
+        expect(() => retainedBackup(snapshot, "other")).toThrow("forbidden");
+        for (const table of ["work_claim", "work_link", "work_interval", "event_inbox", "delivery"]) {
+          expect(snapshot.query("SELECT 1 FROM " + table + " WHERE user=? LIMIT 1").get(USER)).not.toBeNull();
+          const plan = snapshot.query<{ detail: string }, [string]>(
+            "EXPLAIN QUERY PLAN SELECT 1 FROM " + table + " WHERE user=? LIMIT 1").all(USER);
+          expect(plan.some(row => row.detail.startsWith("SEARCH " + table))).toBe(true);
+        }
+        expect(retainedSources(snapshot, USER, "shore", "session", "thread")).toBe(true);
+      } finally { snapshot.close(); }
     } finally { await b.close(); }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
@@ -323,12 +357,15 @@ test("abort after reservation releases only an unsent operation and keeps its id
     queueMicrotask(() => stop.abort());
     expect((await pending).state).toBe("cancelled");
     expect(f.state.sends).toBe(0);
+    expect(unplaced(f.db, USER)).toBe(false);
+    expect(retainedSources(f.db, USER, "shore", "session", "thread")).toBe(true);
     const original = f.permit.order;
     f.permit.order = { action: "steer", recipient: "courier", body: ref("other"), priority: "urgent" };
     expect((await f.send()).state).toBe("conflict");
     f.permit.order = original;
     expect((await f.send()).state).toBe("committed");
     expect(f.state.sends).toBe(1);
+    expect(unplaced(f.db, USER)).toBe(false);
   } finally { await f.close(); }
 });
 
