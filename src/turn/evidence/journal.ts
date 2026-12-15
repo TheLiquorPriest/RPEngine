@@ -75,12 +75,34 @@ export class Journal {
     this.owner = evidence.owner;
   }
 
-  protected refused(request: Request): boolean {
+  private refusal(request: Request): string | undefined {
     const row = this.db.query<{ identity: string }, [string, string, string, number]>(
       "SELECT identity FROM effect_refusal WHERE user=? AND owner=? AND op=? AND idx=?"
     ).get(...this.evidence.intentKey(request.intent));
-    requireEvidence(!row || row.identity === digest([this.evidence.scope, request]), "conflict");
-    return !!row;
+    if (!row) return;
+    const identity = digest([this.evidence.scope, request]);
+    if (row.identity === identity) return "";
+    const proof = row.identity.slice(identity.length + 1);
+    requireEvidence(row.identity.startsWith(identity + ":") && /^[a-f0-9]{64}$/.test(proof), "conflict");
+    return proof;
+  }
+
+  protected refused(request: Request): boolean {
+    return this.refusal(request) !== undefined;
+  }
+
+  // Admission knows the scoped request. A verified owner abort additionally
+  // binds its fence and cause. A prior denial can only gain that proof once.
+  protected refuse(request: Request, proof?: string): void {
+    const existing = this.refusal(request);
+    const key = this.evidence.intentKey(request.intent);
+    const identity = digest([this.evidence.scope, request]);
+    if (existing === undefined) {
+      this.db.run("INSERT INTO effect_refusal VALUES(?,?,?,?,?)", [...key, proof ? identity + ":" + proof : identity]);
+    } else if (proof && !existing) {
+      this.db.run("UPDATE effect_refusal SET identity=? WHERE user=? AND owner=? AND op=? AND idx=?",
+        [identity + ":" + proof, ...key]);
+    } else requireEvidence(!proof || proof === existing, "conflict");
   }
 
   protected entry(key: Key, budget = new ReadBudget(this.evidence.host)): Entry | undefined {

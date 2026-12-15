@@ -99,8 +99,7 @@ const result: Writer = () => ({
 
 // Match the opposite participant at the public boundary. Its private artifact
 // proof is deliberately different from the grant and source pins held here.
-function prepared(who: TrustedScope, intent: EffectIntent, action: string): { fence: Fence; checks: Check[] } {
-  const bindingRev = "v1";
+function prepared(who: TrustedScope, intent: EffectIntent, action: string, bindingRev = "v1"): { fence: Fence; checks: Check[] } {
   const id = createHash("sha256").update(JSON.stringify([who, intent, action, bindingRev],
     (_, value) => value && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value)).digest("hex");
@@ -108,6 +107,11 @@ function prepared(who: TrustedScope, intent: EffectIntent, action: string): { fe
     basis: intent.basis, grant: who.grant, pinned: [ref("artifact")], bindingRev };
   return { fence, checks: [{ action, bindingRev, work: intent.origin, expected: [], owner: null, fixers: [],
     source: null, missing: [], checkedAt: 1, fence: id, status: "satisfied" }] };
+}
+
+function cancellation(cmd: Command, bindingRev = "v1"): NonNullable<Parameters<ContractFences["prepare"]>[3]> {
+  const { fence } = prepared(scope, cmd.intent, cmd.action, bindingRev);
+  return { bindingRev, decision: { state: "aborted", fence: fence.id, cause: "cancelled" } };
 }
 
 test("a retry joins one write, a second installment posts, and group Undo reverses real changes exactly once", async () => {
@@ -834,5 +838,256 @@ test("a lost host prepare reply can be explicitly aborted after revocation witho
   } finally {
     await b.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+// Exercise both private port roles with two independent SQLite queues.
+// The assembled H writer is covered separately by the paired integration run.
+test("opposite first pins unwind after reopen using only recovery authority, even with a lost refusal", async () => {
+  const root = await mkdtemp(join(tmpdir(), "opposite-"));
+  const files = [join(root, "left.db"), join(root, "right.db")];
+  let left = open(files[0]), right = open(files[1]);
+  const one = command("first", "paired");
+  const two = command("second", "paired");
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let paused = true, lose = true;
+  const link = () => {
+    left.effects.connect({
+      prepare: async (...args) => {
+        expect(left.db.inTransaction).toBe(false);
+        if (paused) {
+          entered.resolve();
+          await resume.promise;
+        }
+        const reply = await right.effects.prepare(...args);
+        if (args[3] && lose) {
+          expect(args[3]).toEqual(cancellation(one));
+          expect(reply.prepared).toBe(false);
+          lose = false;
+          throw Error("lost");
+        }
+        return reply;
+      },
+      decision: (...args) => right.effects.decision(...args),
+      finish: (...args) => right.effects.finish(...args),
+    });
+    right.effects.connect(left.effects);
+  };
+  const reopen = async () => {
+    await left.close();
+    await right.close();
+    left = open(files[0]);
+    right = open(files[1]);
+    left.state.allowed = right.state.allowed = false;
+    link();
+  };
+  try {
+    link();
+    const start = left.effects.reserveIntent(one);
+    await entered.promise;
+    await expect(right.effects.reserveIntent(two)).rejects.toThrow("unresolved");
+    paused = false;
+    resume.resolve();
+    await expect(start).rejects.toThrow("unresolved");
+    await reopen();
+    await left.effects.abort(one.intent.op, 0, "cancelled");
+    await right.effects.abort(two.intent.op, 0, "cancelled");
+    await expect(left.effects.recover(one.intent.op, 0)).rejects.toThrow("lost");
+    expect(left.effects.pending(0).keys).toHaveLength(1);
+    expect(right.effects.pending(0).keys).toHaveLength(1);
+    expect(right.db.query("SELECT count(*) AS n FROM effect_refusal").get()).toEqual({ n: 1 });
+    await reopen();
+    expect(await right.effects.recover(two.intent.op, 0)).toEqual(cancellation(two).decision);
+    expect(await left.effects.recover(one.intent.op, 0)).toEqual(cancellation(one).decision);
+    await reopen();
+    const pairs: [typeof left, Command][] = [[left, two], [right, one]];
+    for (const [host, other] of pairs) {
+      expect(host.effects.pending(0).keys).toHaveLength(0);
+      expect(host.db.query("SELECT count(*) AS n FROM effect_pin").get()).toEqual({ n: 0 });
+      expect(host.db.query("SELECT count(*) AS n FROM effect_refusal").get()).toEqual({ n: 1 });
+      expect(host.db.query("SELECT count(*) AS n FROM effect_intent").get()).toEqual({ n: 1 });
+      expect(host.effects.outbox(0).events).toHaveLength(2);
+      expect(await host.effects.decision(scope, other.intent.op, 0)).toBeUndefined();
+      host.state.allowed = true;
+      await host.writes.run(db => host.evidence.guardBranch(db));
+      expect((await host.effects.prepare(scope, other.intent, other.action)).prepared).toBe(false);
+      await expect(host.effects.reserveIntent(other)).rejects.toThrow("conflict");
+    }
+  } finally {
+    resume.resolve();
+    await left.close();
+    await right.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("abort proof must match the authenticated owner, scope, binding and live connection", async () => {
+  const b = open(":memory:");
+  const op = command("absent", "paired");
+  const proof = cancellation(op);
+  let remote: FenceDecision | undefined;
+  let reconnect = false, outage = false, recover = true;
+  const e = new EvidenceService({
+    ...b.evidence.host,
+    authorize: (_, __, action) => {
+      if (action !== "recover") throw Error("ordinary authority");
+      return recover;
+    },
+  });
+  const effects = new EffectService(e, {
+    ...b.effects.policy,
+    approve: () => { throw Error("ordinary approval"); },
+    registry: async () => { throw Error("ordinary registry"); },
+    disclose: () => { throw Error("disclosure"); },
+  });
+  const peer: ContractFences = {
+    decision: async (caller, key, index) => {
+      expect(b.db.inTransaction).toBe(false);
+      expect([caller, key, index]).toEqual([scope, op.intent.op, 0]);
+      if (outage) throw Error("offline");
+      if (reconnect) {
+        effects.disconnect();
+        effects.connect(peer);
+      }
+      return remote;
+    },
+    prepare: async () => { throw Error("unexpected"); },
+    finish: async () => { throw Error("unexpected"); },
+  };
+  effects.connect(peer);
+  const send = (claim = proof) => effects.prepare(scope, op.intent, op.action, claim);
+  try {
+    await expect(send()).rejects.toThrow("unresolved");
+    remote = { state: "unresolved", fence: proof.decision.fence };
+    await expect(send()).rejects.toThrow("unresolved");
+    remote = proof.decision;
+    await expect(effects.prepare({ ...scope, generation: "later" }, op.intent, op.action, proof)).rejects.toThrow("forbidden");
+    await expect(effects.prepare(scope, { ...op.intent, index: 1 }, op.action, proof)).rejects.toThrow("conflict");
+    await expect(effects.prepare(scope, { ...op.intent, target: "other" }, op.action, proof)).rejects.toThrow("conflict");
+    await expect(send({ ...proof, bindingRev: "wrong" })).rejects.toThrow("conflict");
+    await expect(send({ ...proof, decision: { ...proof.decision, cause: "" } })).rejects.toThrow("conflict");
+    await expect(send({ ...proof, decision: { ...proof.decision, cause: "other" } })).rejects.toThrow("conflict");
+    await expect(send(cancellation(op, "wrong"))).rejects.toThrow("conflict");
+    outage = true;
+    await expect(send()).rejects.toThrow("offline");
+    outage = false;
+    reconnect = true;
+    await expect(send()).rejects.toThrow("unresolved");
+    reconnect = false;
+    const pending = send();
+    recover = false;
+    await expect(pending).rejects.toThrow("forbidden");
+    recover = true;
+    expect(b.db.query("SELECT count(*) AS n FROM effect_refusal").get()).toEqual({ n: 0 });
+    expect(await send()).toEqual({ prepared: false, checks: [] });
+    expect(await send()).toEqual({ prepared: false, checks: [] });
+    const altered = cancellation(op, "later");
+    remote = altered.decision;
+    await expect(send(altered)).rejects.toThrow("conflict");
+    expect((await effects.prepare(scope, op.intent, op.action)).prepared).toBe(false);
+    await expect(effects.prepare(scope, op.intent, "other")).rejects.toThrow("conflict");
+    expect(b.db.query("SELECT count(*) AS n FROM effect_refusal").get()).toEqual({ n: 1 });
+    expect(b.db.query("SELECT count(*) AS n FROM effect_intent").get()).toEqual({ n: 0 });
+    expect(effects.outbox(0).events).toEqual([]);
+  } finally { await b.close(); }
+});
+
+test("a racing positive requires ordinary finish and a settled peer cannot turn into a negative", async () => {
+  const b = open(":memory:");
+  const op = command("racing", "paired");
+  const proof = cancellation(op);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  b.effects.connect({
+    decision: async () => {
+      entered.resolve();
+      await resume.promise;
+      return proof.decision;
+    },
+    prepare: async () => { throw Error("unexpected"); },
+    finish: async () => { throw Error("unexpected"); },
+  });
+  try {
+    const cancel = () => b.effects.prepare(scope, op.intent, op.action, proof);
+    const inFlight = cancel();
+    await entered.promise;
+    const ordinary = await b.effects.prepare(scope, op.intent, op.action);
+    expect(ordinary.prepared).toBe(true);
+    b.state.allowed = false;
+    resume.resolve();
+    expect(await inFlight).toEqual(ordinary);
+    expect(b.effects.pending(0).keys).toHaveLength(1);
+    expect(await b.effects.finish(scope, op.intent.op, 0, proof.decision)).toEqual(proof.decision);
+    await expect(cancel()).rejects.toThrow("conflict");
+    expect(await b.effects.decision(scope, op.intent.op, 0)).toEqual(proof.decision);
+    expect(b.db.query("SELECT count(*) AS n FROM effect_refusal").get()).toEqual({ n: 0 });
+    expect(b.effects.pending(0).keys).toHaveLength(0);
+    b.state.allowed = true;
+    await b.writes.run(db => b.evidence.guardBranch(db));
+  } finally {
+    resume.resolve();
+    await b.close();
+  }
+});
+
+test("delayed ordinary prepare and its positive or negative reply cannot undo cancellation", async () => {
+  for (const pause of ["before", "positive", "negative"]) {
+    const owner = open(":memory:");
+    const participant = open(":memory:");
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const op = command("delayed-" + pause, "paired");
+    let outage = false;
+    let proofs = 0;
+    const delay = async () => {
+      entered.resolve();
+      await resume.promise;
+    };
+    participant.effects.connect(owner.effects);
+    owner.effects.connect({
+      prepare: async (...args) => {
+        if (args[3]) {
+          proofs++;
+          expect(args[3]).toEqual(cancellation(op));
+          return participant.effects.prepare(...args);
+        }
+        expect(args).toHaveLength(3);
+        if (pause === "before") await delay();
+        const result = await participant.effects.prepare(...args);
+        if (pause !== "before") await delay();
+        return result;
+      },
+      decision: async (...args) => {
+        if (outage) throw Error("offline");
+        return participant.effects.decision(...args);
+      },
+      finish: (...args) => participant.effects.finish(...args),
+    });
+    try {
+      participant.state.admitted = pause !== "negative";
+      const pending = owner.effects.reserveIntent(op);
+      await entered.promise;
+      await owner.effects.abort(op.intent.op, 0, "cancelled");
+      outage = true;
+      await expect(owner.effects.recover(op.intent.op, 0)).rejects.toThrow("offline");
+      await expect(owner.writes.run(db => owner.evidence.guardBranch(db))).rejects.toThrow("unresolved");
+      outage = false;
+      participant.state.admitted = true;
+      expect(await owner.effects.recover(op.intent.op, 0)).toEqual(cancellation(op).decision);
+      expect(proofs).toBe(pause === "positive" ? 0 : 1);
+      resume.resolve();
+      expect((await pending).reserved).toBe(false);
+      expect(owner.effects.receipt(op.intent.op, 0)?.receipt.state).toBe("refused");
+      expect(participant.effects.outbox(0).events).toHaveLength(pause === "positive" ? 2 : 0);
+      for (const side of [owner, participant]) {
+        expect(side.effects.pending(0).keys).toHaveLength(0);
+        await side.writes.run(db => side.evidence.guardBranch(db));
+      }
+    } finally {
+      resume.resolve();
+      await owner.close();
+      await participant.close();
+    }
   }
 });

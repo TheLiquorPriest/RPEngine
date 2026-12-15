@@ -9,6 +9,7 @@ import { Journal, type Entry, type Request } from "./journal";
 import { digest, EvidenceError, requireEvidence, same } from "./scope";
 
 type Prepared = Awaited<ReturnType<ContractFences["prepare"]>>;
+type AbortProof = NonNullable<Parameters<ContractFences["prepare"]>[3]>;
 
 function matches(fence: Fence, pin: Fence): boolean {
   return Array.isArray(fence.pinned) && same({ ...fence, pinned: pin.pinned }, pin);
@@ -19,7 +20,12 @@ export class Participants extends Journal implements ContractsPort {
 
   connect(harness: ContractFences): void {
     requireEvidence(!this.#peer, "conflict");
-    this.#peer = harness;
+    // A reconnect invalidates outstanding lookups even if the adapter is reused.
+    this.#peer = {
+      prepare: (...args) => harness.prepare(...args),
+      decision: (...args) => harness.decision(...args),
+      finish: (...args) => harness.finish(...args),
+    };
   }
 
   disconnect(): void {
@@ -38,19 +44,49 @@ export class Participants extends Journal implements ContractsPort {
     return registry;
   }
 
-  async prepare(scope: TrustedScope, intent: EffectIntent, action: string): Promise<Prepared> {
+  private checkAbort(scope: TrustedScope, request: Request, abort: AbortProof): void {
+    const e = this.evidence;
+    const { intent, action } = request;
+    const { basis, origin } = intent;
+    e.bounded([scope, request, abort], basis.sources.length + basis.contracts.length + 3 * basis.reads.length);
+    e.check("recover", scope);
+    e.intentKey(intent);
+    requireEvidence(abort && abort.decision?.state === "aborted" && intent.actor === scope.principal
+      && [action, intent.op, intent.kind, intent.target, intent.argsDigest, origin.assignment, origin.attempt,
+        abort.bindingRev, abort.decision.cause].every(v => typeof v === "string" && v.trim().length)
+      && same(basis.scope, scope.path) && basis.reads.every(r => same(r.scope, scope.path))
+      && abort.decision.fence === digest([scope, intent, action, abort.bindingRev]), "conflict");
+  }
+
+  async prepare(scope: TrustedScope, intent: EffectIntent, action: string, abort?: AbortProof): Promise<Prepared> {
     const caller = structuredClone(scope);
     const request: Request = { intent: structuredClone(intent), action, mode: "peer" };
     const peer = this.connected();
     const e = this.evidence;
-    return e.host.writes.run(db => {
-      e.check("recover", caller);
+    const proof = structuredClone(abort);
+    if (proof !== undefined) {
+      this.checkAbort(caller, request, proof);
+      requireEvidence(!this.db.inTransaction, "unresolved");
+      const remote = await peer.decision(e.scope, request.intent.op, request.intent.index);
+      requireEvidence(remote?.state === "aborted", "unresolved");
+      e.bounded(remote);
+      requireEvidence(same(remote, proof.decision), "conflict");
+    }
+    return e.host.writes.run(() => {
+      if (proof !== undefined) this.checkAbort(caller, request, proof);
+      else e.check("recover", caller);
       requireEvidence(peer === this.connected(), "unresolved");
       e.bounded(request);
       const old = this.original(request.intent);
       if (old) {
-        requireEvidence(same(old.request, request) && !old.decision && !old.settled, "conflict");
+        // An ordinary prepare won the race. The coordinator must use finish.
+        requireEvidence(same(old.request, request) && !old.decision && !old.settled
+          && (!proof || old.pin.id === proof.decision.fence && old.pin.bindingRev === proof.bindingRev), "conflict");
         return { prepared: true, fence: old.pin, checks: [] };
+      }
+      if (proof) {
+        this.refuse(request, digest([proof.bindingRev, proof.decision]));
+        return { prepared: false, checks: [] };
       }
       if (this.refused(request)) return { prepared: false, checks: [] };
       // Serialize the negative with every admission for this key. Transport,
@@ -63,7 +99,7 @@ export class Participants extends Journal implements ContractsPort {
       }
       if (!approval || approval.checks.some(c => c.status !== "satisfied")) {
         requireEvidence(!approval?.checks.some(c => c.status === "unresolved"), "unresolved");
-        db.run("INSERT INTO effect_refusal VALUES(?,?,?,?,?)", [...e.intentKey(request.intent), digest([caller, request])]);
+        this.refuse(request);
         return { prepared: false, checks: approval?.checks ?? [] };
       }
       const entry = this.insert(request, approval);
@@ -155,12 +191,20 @@ export class Participants extends Journal implements ContractsPort {
       && createHash("sha256").update(text).digest("hex") === part.digest, "conflict");
   }
 
-  // A lost prepare answer can only be recovered by the same idempotent prepare.
-  // Never interpret a transport exception as a refusal.
+  // Only the recovery of an aborted owner with no known peer reservation sends
+  // the fourth argument. All undecided work still needs ordinary admission.
   protected async acquire(entry: Entry): Promise<void> {
     const peer = this.connected();
     const { intent, action } = entry.request;
-    const result = structuredClone(await peer.prepare(entry.scope, structuredClone(intent), action));
+    const abort = entry.decision;
+    const args: [TrustedScope, EffectIntent, string] = [this.evidence.scope, structuredClone(intent), action];
+    let result: Prepared;
+    if (abort) {
+      requireEvidence(abort.state === "aborted" && !entry.peer && !entry.settled, "conflict");
+      result = structuredClone(await peer.prepare(...args, { bindingRev: entry.pin.bindingRev, decision: structuredClone(abort) }));
+    } else {
+      result = structuredClone(await peer.prepare(...args));
+    }
     this.evidence.bounded(result);
     requireEvidence(peer === this.connected(), "unresolved");
     if (result.prepared === false) {
@@ -172,6 +216,7 @@ export class Participants extends Journal implements ContractsPort {
       requireEvidence(peer === this.connected(), "unresolved");
       const current = this.original(intent);
       requireEvidence(current && current.id === entry.id && current.request.mode === "paired", "conflict");
+      if (abort) requireEvidence(same(current.decision, abort), "conflict");
       if (current.settled || current.decision?.state === "committed") return;
       if (result.prepared === false) {
         requireEvidence(!current.peer, "conflict");
@@ -214,7 +259,10 @@ export class Participants extends Journal implements ContractsPort {
           // Cancellation can precede a lost prepare answer. Only an exact
           // durable negative can settle without the peer acknowledging our abort.
           requireEvidence(decision.state === "aborted", "conflict");
-          await this.acquire(current);
+          this.evidence.check("recover");
+          const latest = this.original({ op, index });
+          requireEvidence(latest && latest.id === current.id && same(latest.decision, decision), "conflict");
+          if (!latest.peer && !latest.settled) await this.acquire(latest);
           if (this.original({ op, index })?.settled) return decision;
           requireEvidence(peer === this.connected(), "unresolved");
           found = await peer.decision(scope, op, index);
