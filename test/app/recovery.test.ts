@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdir, readFile, rename, symlink, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { takeFolderLock } from "../../src/app/data-folder";
+import { loadConfig } from "../../src/app/config";
 import { runCli } from "../../src/app/cli";
 import { appCopyPlaces } from "../../src/app/app-copy";
 import { approvedRuntime, consentFile, initializeInstallation, manifestShape, recordRecoverySwap, refreshPin, repository, restoreRecoverySwap, verifyPin, type Consent } from "../../src/app/recovery/enrollment";
@@ -1099,8 +1100,9 @@ test("the real transport registers before the runtime answers, renews, drops exp
   let dropReply = false;
   let controller = new AbortController();
   let patches = 0;
-  function connect() {
+  function connect(requestsPerSecond?: number) {
     return startRecoveryTransport({
+      requestsPerSecond,
       binding, privateKey, service, signIn: { username: "fixture", user: USER, savedAt: clock.now(), token: newId() },
       linked: async () => true,
       async refresh(hash, value, current) {
@@ -1193,9 +1195,34 @@ test("the real transport registers before the runtime answers, renews, drops exp
     handle.stop();
     lost = false;
     ready = Promise.withResolvers<void>();
-    handle = connect();
-    await ready.promise;
-    expect(live).toBeTrue();
+    // Each fresh monitor reads the effective global rate. The signed
+    // responses share a window across documents within one registration.
+    let now = Date.now();
+    const wall = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      for (const rate of [4, 6]) {
+        if (rate !== 4) {
+          handle.stop();
+          ready = Promise.withResolvers<void>();
+          await mkdir(bed.paths.files, { recursive: true });
+          await writeFile(bed.paths.globalConfig, "service:\n  recoveryRequestsPerSecond: 6\n");
+        }
+        const { service: limits } = await loadConfig(bed.paths, {});
+        expect(limits.recoveryRequestsPerSecond).toBe(rate);
+        handle = connect(limits.recoveryRequestsPerSecond);
+        await ready.promise;
+        expect(live).toBeTrue();
+        const status = () => page().ask("status", 3000, controller.signal);
+        for (let i = 0; i < rate; i++) expect((await status()).kind).toBe("status");
+        document = newId();
+        now += 999;
+        expect(await status()).toEqual({ kind: "error", reason: "busy" });
+        now++;
+        expect((await status()).kind).toBe("status");
+      }
+    } finally {
+      wall.mockRestore();
+    }
     expect(state.executions).toBe(1);
   } finally {
     handle.stop();

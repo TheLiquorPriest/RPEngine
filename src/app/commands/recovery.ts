@@ -336,11 +336,6 @@ export async function monitorCommand(paths: DataPaths, config: AppConfig, io: Cl
   finally { lock.release(); }
 }
 
-// The settings registry is shared with older installations.
-function configuredRate(service: AppConfig["service"] & { recoveryRequestsPerSecond?: number }) {
-  return service.recoveryRequestsPerSecond;
-}
-
 async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start: RecoveryFactory, raw: string, c: Consent) {
   const data = resolve(paths.root);
   const { uid, binding, runtime, bun } = c;
@@ -445,7 +440,7 @@ async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start:
           requireFact(authorized());
           handle = start({
             binding, signIn, privateKey, service, linked, timing,
-            requestsPerSecond: configuredRate(config.service),
+            requestsPerSecond: config.service.recoveryRequestsPerSecond,
             registered(ready) { registered = ready; },
             async refresh(hash, live, current, instance) {
               await exclusive(data, "pin", async () => {

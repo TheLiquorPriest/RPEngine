@@ -259,6 +259,15 @@ test("the server's limits are listed under RPE-global.yml with their defaults, a
   for (const def of SERVER_SETTINGS) {
     expect(setting(listed, def.key)).toMatchObject({ key: def.key, default: def.default, effect: "start", levels: ["global"], name: def.name, about: def.about });
   }
+  const key = "service.recoveryRequestsPerSecond";
+  expect(setting(listed, key)).toMatchObject({ default: 4, value: 4, from: null, file: null, takes: { type: "whole", least: 1 } });
+  for (const value of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
+    expect((await settings(b, "PUT", "", { level: "global", key, value })).status).toBe(400);
+  expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key, value: 2 })).status).toBe(400);
+  const rate = await settings(b, "PUT", "", { level: "global", key, value: 6 });
+  expect(setting(rate.body, key)).toMatchObject({ value: 6, from: "global", file: "@global/RPE-global.yml",
+    set: [{ level: "global", file: "@global/RPE-global.yml", value: 6 }] });
+  expect((await loadConfig(b.app.paths, {})).service.recoveryRequestsPerSecond).toBe(6);
   // The one of Appendix D.1: RPE listens on loopback unless an address is set.
   expect(setting(listed, "server.address")).toMatchObject({ value: "127.0.0.1", row: "RPE listens on", effectWords: "from RPE's next start" });
 
