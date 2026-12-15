@@ -332,18 +332,25 @@ describe("WS4 (Part C): off-thread folds with 0 main-thread guardLong fallbacks"
       expect(guardWarnings(h.logs)).toEqual([]);
 
       // 3. Cold `stagesAtOffThread` across all 26 turns, then memoized second call with 0 worker jobs.
+      const visit = h.turns[12]!;
+      await h.writes.run(() => h.u.addChanges(visit, engine(goTo("tam", "cellar"), goTo("tam", "market_square"))));
       h.store.dropCaches();
       h.jobs.length = 0;
       h.logs.length = 0;
       const stages1 = await stagesAtOffThread(h.store, USER, CHAT, h.turns);
       expect(stages1.size).toBe(26);
       expect(stages1.get(h.headTurn)?.how).toBe("scene");
+      expect(countedOn(stages1.get(visit)!)).toMatchObject({ participants: ["Bram", "Odile", "Tam"], who: ["Odile"] });
+      expect(countedOn(stages1.get(h.turns[9]!)!).participants).toEqual(["Bram", "Odile"]);
+      expect(stages1.get(h.turns[11]!)?.participants).not.toContain("Tam");
       expect(h.jobs.length).toBeGreaterThan(0);
       expect(guardWarnings(h.logs)).toEqual([]);
 
       const jobsAfterStages = h.jobs.length;
       const stages2 = await stagesAtOffThread(h.store, USER, CHAT, h.turns);
       expect(stages2.size).toBe(26);
+      expect(stages2.get(visit)?.participants).toEqual(stages1.get(visit)?.participants);
+      expect(stages2.get(visit)?.participants).not.toBe(stages1.get(visit)?.participants);
       expect(h.jobs.length).toBe(jobsAfterStages);
       expect(guardWarnings(h.logs)).toEqual([]);
     } finally {
