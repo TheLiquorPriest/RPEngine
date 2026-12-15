@@ -19,7 +19,7 @@
 // it, each under way, passed or where it stopped and why, so the Runtime page shows it from its arrival to the
 // restart and a refused one beside the build that goes on running.
 
-import type { Arrival } from "./recovery/unit-install";
+import type { Arrival, SwapFacts } from "./recovery/unit-install";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, realpath, rm, stat, statfs } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
@@ -270,6 +270,7 @@ export interface CopyUpdate {
 export interface AppFile {
   maintenance?(): Promise<{ release(): void }>;
   returning?(): boolean;
+  prepareSwap?(facts: SwapFacts): Promise<void>;
   path: string;
   /** Asks a file its build (`versionOf`), giving it `waitMs` to say it. */
   buildOf(path: string, waitMs: number): Promise<BuildOf>;
@@ -323,6 +324,7 @@ export class Builds {
   #barrier: Barrier | null = null;
   #deciding = false;
   #reserving = false;
+  #preparing?: Promise<void>;
   #reservation?: { release(): void };
 
   /** The owner hands this to serve before close, through the delayed swap. */
@@ -814,6 +816,10 @@ export class Builds {
           return this.status();
         }
         try {
+          if (file.prepareSwap) {
+            await this.#prepare(file, await file.settings());
+            if (this.#blocked || this.#ready !== ready) return this.status();
+          }
           this.#restart = "restarting";
           this.#swap(file, file.copy);
         } catch (error) {
@@ -940,6 +946,15 @@ export class Builds {
     else if (result.build !== version) log.info("RPE's app file on disk is another build.", { running: version, disk: result.build });
   }
 
+  async #prepare(file: AppFile, settings: UpdateSettings) {
+    const ready = this.#ready;
+    if (!ready || this.#blocked || !file.prepareSwap) return;
+    const facts = { from: this.deps.version, to: ready.build, hash: ready.hash, keep: settings.keepCopies };
+    // A simultaneous explicit press shares the same reservation and check.
+    this.#preparing ??= file.prepareSwap(facts).finally(() => { this.#preparing = undefined; });
+    await this.#preparing;
+  }
+
   /** Closes the app and ends the process for its service to start it again; an installed copy first swaps the build checked into the copy's place, once the app has closed. The restart says it is an update, to the build asked for. */
   #swap(file: AppFile, copy: CopyUpdate | undefined): void {
     const ready = this.#ready;
@@ -987,6 +1002,10 @@ export class Builds {
         if (!service) {
           this.#restart = "by hand";
           return;
+        }
+        if (copy && file.prepareSwap) {
+          await this.#whileOpen(() => this.#prepare(file, settings));
+          if (this.barred) return;
         }
         if (now) {
           this.#restart = "restarting";

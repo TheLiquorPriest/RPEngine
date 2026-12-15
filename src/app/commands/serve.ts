@@ -1,7 +1,7 @@
 // `rpe serve`: RPE in the foreground.
 
 import { acquire, expectReturn, finishReturn, pendingOperation } from "../recovery/operation";
-import { driver } from "../recovery/unit-install";
+import { driver, planSwap, type PlannedSwap } from "../recovery/unit-install";
 import { localManager } from "../recovery/manager";
 import type { Pulse } from "../recovery/runtime";
 import { verifyBuild } from "../build-statement";
@@ -84,6 +84,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
   const service = async () => !life.signal.aborted && await runByService(paths, io, manager) && !life.signal.aborted;
   let returning = true;
   let prior: Pulse | undefined;
+  let planned: PlannedSwap | undefined;
   const after: { run: (() => Promise<void>) | null } = { run: null };
   /** How this run ends: a stop, unless it restarts (and says why) or fails. */
   const ending: { is: EndingAsk } = { is: { why: "stop" } };
@@ -119,6 +120,16 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
             life.signal.addEventListener("abort", done, { once: true });
           }),
           ...(copy && {
+            async prepareSwap(facts) {
+              const service = await rpeServiceOf(paths.root, io.env, io.home);
+              requireFact(service && app.runtime && !life.signal.aborted);
+              const current = await loadConfig(paths, io.env);
+              const update = await updateSettingsOf(paths, log);
+              const text = unitFor({ config: current, bun: process.execPath, service, update, data: paths.root });
+              planned = await planSwap(manager, service, text, paths.root, process.execPath, facts,
+                app.runtime.identity(), config.service.stopWaitMs);
+              life.signal.throwIfAborted();
+            },
             copy: {
               ...copy,
               async swapIn(from, to, keep, hash) {
@@ -128,12 +139,13 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
                 const update = await updateSettingsOf(paths, log);
                 const text = unitFor({ config, bun: process.execPath, service, update, data: paths.root });
                 within();
+                requireFact(planned && prior?.boot === planned.pulse.boot);
                 await managedSwap(manager, service, text, paths.root, process.execPath, async () => {
                   const next = await verifyBuild(appCopyPlaces(paths.root).next, hash);
                   requireFact("statement" in next && next.statement.build === to);
                   within();
                   await copy.swapIn(from, to, keep, hash);
-                });
+                }, { from, to, hash, keep }, undefined, undefined, planned, within);
               },
             },
           }),

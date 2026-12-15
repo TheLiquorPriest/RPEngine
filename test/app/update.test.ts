@@ -548,7 +548,7 @@ test("the returning process answers private readiness while admission stays clos
   try {
     const running = await rpe(undefined, { returning: () => returning });
     const { builds, runtime, config } = running;
-    builds.recoveryActivity(() => "idle");
+    builds.recoveryActivity(() => "idle" as const);
     const pulse = await runtime!.returned(builds.stopping);
     expect(pulse.sequence).toBeGreaterThanOrEqual(2);
     const read = () => control(bed.paths.root, config.commandLine.waitMs, "ready");

@@ -200,7 +200,11 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
   requireFact(Boolean(previous) === Boolean(i.existing));
   const old = previous ? await verifyRuntime(d.ctl, service, previous.text, data, bun) : undefined;
   if (!old) await vacant(d.ctl, service);
-  else quiet(old);
+  else {
+    quiet(old);
+    if (fragment(p.beforeStart)?.text !== LEGACY_START) stopBudget(old, config.service.stopWaitMs);
+  }
+  requireFact(config.service.managerStopMs > config.service.stopWaitMs);
   const original = lstatSync(p.current, { throwIfNoEntry: false }) ? await checkedTree(p.current) : null;
   requireFact(!old || original);
   const running = old?.("ActiveState") === "active";
@@ -285,6 +289,7 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
       const loaded = await applyUnit(data, d.ctl, t);
       quiet(loaded);
       stopped(loaded);
+      stopBudget(loaded, nextConfig.service.stopWaitMs);
       Object.assign(t, await testing(data, limits(loaded), target(nextConfig)));
       await i.verifySettings?.(nextConfig);
       unchanged(service.file, t.written ?? previous);
@@ -341,6 +346,10 @@ async function managedSettings(service: RpeService, text: string, data: string, 
   return { config, update };
 }
 
+function stopBudget(get: Loaded, wait: number) {
+  requireFact(Number.isSafeInteger(wait) && wait >= 0 && micros(get("TimeoutStopUSec")) > BigInt(wait) * 1000n);
+}
+
 // The caller can run this check while the old process still admits work.
 // Repeat under the operation lock at handoff because the unit can change.
 export async function checkManagedSwap(ctl: Systemctl, service: RpeService, text: string, data: string, bun: string,
@@ -356,42 +365,86 @@ export async function checkManagedSwap(ctl: Systemctl, service: RpeService, text
   requireFact(old("ActiveState") === "active" && old("SubState") === "running");
   const proc = await processOf(old, uid, [bun, copiedFile(data), "serve", "--data", data]);
   requireFact(proc.pid === process.pid && proc.invocation === old("InvocationID"));
+  stopBudget(old, config.service.stopWaitMs);
   reserveStarts(old, text, elapsed);
   return { config, previous, old, proc, update };
 }
 
 export interface SwapFacts { from: string; to: string; hash: string; keep: number }
 
+export interface PlannedSwap {
+  facts: SwapFacts;
+  previous: string;
+  installed: string;
+  pulse: Pulse;
+  text: string;
+}
+
+// Before the runtime agrees to exit, prove all inputs it can verify while
+// still serving. A later disk check cannot repair a premature stop.
+export async function planSwap(ctl: Systemctl, service: RpeService, text: string, data: string, bun: string,
+  facts: SwapFacts, pulse: Pulse, stopMs: number, processOf = runningProcess, elapsed?: number): Promise<PlannedSwap> {
+  const p = appCopyPlaces(data);
+  requireFact(!transition(data) && !fragment(p.swapped) && stopMs > 0);
+  const { config, previous, old, proc, update } = await checkManagedSwap(ctl, service, text, data, bun, processOf, elapsed);
+  stopBudget(old, stopMs);
+  requireFact(config.service.managerStopMs > stopMs && facts.keep === update.keepCopies &&
+    matches({ ...proc, build: facts.from, target: target(config), state: "running", maintenance: "none" }, pulse));
+  const original = await checkedTree(p.current);
+  requireFact(original.build === facts.from && (await checkedTree(p.next, facts.hash)).build === facts.to);
+  const file = await recordedSource(data);
+  requireFact(file && basename(file) === APP_FILE && !isInstalledCopy(file, data));
+  safePath(file, owner());
+  await checkedTree(dirname(file), facts.hash, true);
+  unchanged(service.file, previous);
+  return { facts, previous: previous.stamp, installed: original.hash, pulse, text };
+}
+
 export async function managedSwap(ctl: Systemctl, service: RpeService, text: string, data: string, bun: string,
-  swap: () => Promise<void>, facts?: SwapFacts, processOf = runningProcess, elapsed?: number) {
+  swap: () => Promise<void>, facts?: SwapFacts, processOf = runningProcess, elapsed?: number, plan?: PlannedSwap, within: () => void = () => {}) {
   const p = appCopyPlaces(data);
   const uid = owner();
   const { config, previous, old, proc, update } = await checkManagedSwap(ctl, service, text, data, bun, processOf, elapsed);
   const original = await checkedTree(p.current);
   const pulse: Pulse = JSON.parse(fragment(pulseFile(data))?.text ?? "null");
   requireFact(matches({ ...proc, build: original.build, target: target(config), state: "running", maintenance: "none" }, pulse));
+  if (plan) requireFact(facts && facts.from === plan.facts.from && facts.to === plan.facts.to && facts.keep === plan.facts.keep &&
+    facts.hash === plan.facts.hash && plan.text === text && plan.previous === previous.stamp && plan.installed === original.hash &&
+    plan.pulse.boot === pulse.boot && plan.pulse.invocation === pulse.invocation && pulse.sequence >= plan.pulse.sequence);
+  within();
   const candidate = await checkedTree(p.next, facts?.hash);
   if (facts) requireFact(original.build === facts.from && candidate.build === facts.to && facts.keep === update.keepCopies);
   const file = await recordedSource(data);
   requireFact(file && basename(file) === APP_FILE && !isInstalledCopy(file, data));
   safePath(file, uid);
   await checkedTree(dirname(file), candidate.hash, true);
+  within();
   const t = await prepare(data, {
     kind: "update", service, bun, text, previous, original, candidate, replace: true, keep: facts?.keep ?? 1,
     running: true, invocation: proc.invocation, boot: pulse.boot, limits: limits(old), wait: config.commandLine.waitMs,
     nextSource: fragment(p.source)!.text,
   });
   try {
+    within();
     await swap();
+    within();
     t.keep = transition(data)!.keep;
     requireFact(t.keep === update.keepCopies);
     const fresh = await checkManagedSwap(ctl, service, text, data, bun, processOf, elapsed);
-    requireFact(fresh.proc.invocation === proc.invocation && fresh.update.keepCopies === t.keep);
+    requireFact(fresh.proc.invocation === proc.invocation && fresh.update.keepCopies === t.keep &&
+      target(fresh.config) === pulse.target && fresh.previous.stamp === previous.stamp);
+    const last: Pulse = JSON.parse(fragment(pulseFile(data))?.text ?? "null");
+    requireFact(matches({ ...proc, build: original.build, target: pulse.target, state: "running", maintenance: "none" }, last) &&
+      last.boot === pulse.boot && last.sequence >= pulse.sequence);
+    within();
     const get = await applyUnit(data, ctl, t);
     quiet(get);
     requireFact(get("InvocationID") === proc.invocation && get("MainPID") === String(process.pid));
+    stopBudget(get, config.service.stopWaitMs);
+    within();
     await testing(data, limits(get), target(config));
     await checkedTree(dirname(file), candidate.hash, true);
+    within();
   } catch (error) {
     await restore(data, ctl, t);
     finish(data);

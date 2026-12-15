@@ -7,7 +7,7 @@ import { monitorFile, monitorUnit } from "../../src/app/recovery/manager";
 import { exclusive, expectReturn, finishReturn, acquire } from "../../src/app/recovery/operation";
 import { journal, transition } from "../../src/app/recovery/unit-transition";
 import { target, pulseFile } from "../../src/app/recovery/runtime";
-import { install, type Driver, reserveStarts } from "../../src/app/recovery/unit-install";
+import { install, type Driver, reserveStarts, planSwap, type PlannedSwap } from "../../src/app/recovery/unit-install";
 import { loadConfig, dataPaths } from "../../src/app/config";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -312,6 +312,53 @@ describe("RPE's own copy takes a new build", () => {
       appFile: source, service, existing: service, bun, now: 1, version: "new2", keep: 1, text };
     return { ...m, d, request, starts, holds, stall: () => { stale = true; } };
   }
+
+  test("a staged explicit Update refuses unsafe budgets or windows before giving up its process and checks the pulse again", async () => {
+    const { hash, copy, p, ctl, service, text, bun, processOf, actions } = await managed();
+    const pulse = await Bun.file(pulseFile(data)).json();
+    let elapsed = 1;
+    let stopMs = 20000;
+    let planned: PlannedSwap | undefined;
+    let after: (() => Promise<void>) | undefined;
+    const file: AppFile = {
+      path: join(p.current, "rpe.js"), settings: async () => ({ ...SETTINGS, restart: false }),
+      service: async () => true, sleep: async () => {}, buildOf: async () => ({ build: "old1" }), startsOn: async () => null,
+      restart(run) { after = run; },
+      async prepareSwap(facts) {
+        await expect(acquire(data, "backup")).rejects.toThrow();
+        planned = await planSwap(ctl, service, text, data, bun, facts, pulse, stopMs, processOf, elapsed);
+      },
+      copy: { ...copy, async swapIn(from, to, keep, hash) {
+        await managedSwap(ctl, service, text, data, bun, async () => {
+          await copy.swapIn(from, to, keep, hash);
+          await writeFile(pulseFile(data), JSON.stringify({ ...pulse, boot: "c".repeat(32) }));
+        }, { from, to, hash, keep }, processOf, elapsed, planned);
+      } },
+    };
+    const builds = new Builds({ data, version: "old1", file, log: lineLog(() => {}) });
+    builds.recoveryActivity(() => "unknown" as const);
+    await builds.start();
+    expect((await builds.arrived(hash)).taken).toBeTrue();
+    await expect(builds.now()).rejects.toThrow("start window");
+    elapsed = 60001;
+    stopMs = 30000;
+    await expect(builds.now()).rejects.toThrow();
+    expect(after).toBeUndefined();
+    expect(builds.maintenance).toBeFalse();
+    expect(actions).toEqual([]);
+    stopMs = 20000;
+    expect((await builds.now()).restart).toBe("restarting");
+    const lock = builds.takeReservation()!;
+    try {
+      await expect(after!()).rejects.toThrow();
+      expect(transition(data)).toBeNull();
+      expect(await current()).toContain("old1");
+      expect(actions).toEqual([]);
+    } finally {
+      lock.release();
+      builds.close();
+    }
+  });
 
   test("one owner confirms an Update through the actual installed copy under the return reservation", async () => {
     const { hash, copy, swap, prestart, request, d, service, config, fields, p } = await replacement();
