@@ -58,7 +58,7 @@ export interface RecoveryAnswer {
 
 export type MonitorBody = RecoveryAnswer | { kind: "register"; route: RecoveryRoute } | { kind: "check"; route: RecoveryRoute; document: string; nonce: string; id: string };
 export type WorkerMessage =
-  | { kind: "challenge" | "ready" | "renew" | "wake"; route: RecoveryRoute }
+  | { kind: "challenge" | "ready" | "renew" | "wake"; route: RecoveryRoute; stated?: string }
   | { kind: "checked"; route: RecoveryRoute; nonce: string }
   | { kind: "gone"; route: RecoveryRoute; document: string }
   | { kind: "request"; route: RecoveryRoute; document: string; request: RecoveryRequest };

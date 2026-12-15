@@ -37,6 +37,11 @@ export function recoverySubject({ base, user, installation }: Pick<RecoveryBindi
   return sha256Hex(JSON.stringify([base, user, installation]));
 }
 
+/** An address, never an enrollment. Only the live manifest authenticates a reply. */
+export function recoveryAddress(subject: string, scope: string, publicKey: string) {
+  return sha256Hex(JSON.stringify([subject, scope, publicKey]));
+}
+
 export async function recoveryPin({ base, user, installation, scope, publicKey }: RecoveryBinding) {
   const subject = await recoverySubject({ base, user, installation });
   return { subject, scope, publicKey };

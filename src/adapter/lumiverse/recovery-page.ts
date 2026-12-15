@@ -1,5 +1,5 @@
 import { isRecord, safeKey } from "../../shared/json";
-import { hex, permitted, pinned, recoverySubject, type RecoveryObservation } from "../../shared/recovery";
+import { hex, permitted, pinned, recoveryAddress, recoverySubject, type RecoveryObservation } from "../../shared/recovery";
 import { RECOVERY, RECOVERY_LIFE_MS, isId, isKey, readRecoveryRequest, recoveryId, recoveryRoute, same, signRecovery, verifyRecovery, type RecoveryChallenge, type RecoveryCommand, type RecoveryFault, type RecoveryLink, type RecoveryResult, type RecoveryRoute } from "../../shared/recovery-wire";
 import { EXTENSION_IDENTIFIER } from "./pipe-wire";
 
@@ -65,11 +65,15 @@ export function recoveryPage(page: Page, browser: Browser = {
     const pins = manifest.rpeRecovery === undefined ? [] : manifest.rpeRecovery;
     if (!Array.isArray(pins) || pins.some((p) => !isRecord(p) || !isKey(p.subject) || !isKey(p.publicKey) || (p.scope !== "operator" && p.scope !== "user"))) return { reason: "unpaired" } as const;
     const matches = pins.filter((p) => p.subject === subject);
-    if (!matches.length && !managed.has(subject)) return { reason: "unenrolled", subject, user } as const;
+    const recognized = ["rpe", "managed", subject].join(":");
+    const store = browser.storage();
+    if (!matches.length && !managed.has(subject) && store.getItem(recognized) === null) return { reason: "unenrolled", subject, user } as const;
     if (matches.length !== 1) return { reason: "unpaired" } as const;
     managed.add(subject);
+    store.setItem(recognized, "1");
+    const address = await recoveryAddress(subject, matches[0].scope, matches[0].publicKey);
     const slot = ["rpe", "recovery", subject, matches[0].scope, matches[0].publicKey].join(":");
-    return { manifest, slot, user, session: login.session.id } as const;
+    return { manifest, address, slot, user, session: login.session.id } as const;
   }
 
   return {
@@ -114,7 +118,7 @@ export function recoveryPage(page: Page, browser: Browser = {
           }
           return failure(check.reason);
         }
-        const { user, manifest, slot, session } = check;
+        const { user, manifest, address, slot, session } = check;
         if (intent === "confirm" && session !== offer?.session) return failure("authentication");
         if (expected && !(await pinned(manifest, expected))) return failure("unpaired");
         keys ??= await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
@@ -192,7 +196,7 @@ export function recoveryPage(page: Page, browser: Browser = {
             finish(result);
           }
           off = page.onBackendMessage((msg) => { void receive(msg).catch(() => finish(failure("unavailable"))); });
-          page.sendToBackend({ recovery: RECOVERY, kind: "call", request });
+          page.sendToBackend({ recovery: RECOVERY, kind: "call", address, request });
         });
       } catch {
         return failure("unavailable");

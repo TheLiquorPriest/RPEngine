@@ -1,11 +1,18 @@
 import { EXTENSION_IDENTIFIER } from "../adapter/lumiverse/pipe-wire";
-import { RECOVERY, isId, readRecoveryRequest, recoveryId, recoveryRoute, same, verifyRecovery, type RecoveryFault, type RecoveryRoute, type WorkerMessage } from "../shared/recovery-wire";
+import { RECOVERY, isId, isKey, readRecoveryRequest, recoveryId, recoveryRoute, same, verifyRecovery, type RecoveryFault, type RecoveryRoute, type WorkerMessage } from "../shared/recovery-wire";
 import { isRecord, safeKey } from "../shared/json";
-import { pinned } from "../shared/recovery";
+import { pinned, recoveryAddress, recoveryPin } from "../shared/recovery";
 import { missing } from "./permissions";
 import type { ExtSpindle } from "./spindle";
 
-export function startRecoveryWorker(spindle: ExtSpindle) {
+export function startRecoveryWorker(spindle: ExtSpindle, stated = process.env.RPE_STATED_HASH) {
+  // This worker may have loaded before the monitor restored the public pin.
+  // It provides addressed delivery, never an account-wide first-sender slot.
+  // Both endpoints authenticate the *live* manifest. Legacy calls can address
+  // only the verified pin from the immutable startup manifest.
+  const legacy = new Map<string, string>();
+  const documents = new Map<string, Set<string>>();
+  const slot = (user: string, address: string) => JSON.stringify([user, address]);
   const live = new Map<string, RecoveryRoute>();
   const pending = new Map<string, RecoveryRoute>();
   const dormant = new Map<string, RecoveryRoute>();
@@ -26,6 +33,7 @@ export function startRecoveryWorker(spindle: ExtSpindle) {
 
   async function receive(p: Record<string, unknown>, sender: Sender) {
     const { user, document } = sender;
+    const origin = slot(user, document);
     const fault = (reason: RecoveryFault) => {
       if (isRecord(p.request) && isId(p.request.rid)) send(user, document, { kind: "fault", document, rid: p.request.rid, reason });
     };
@@ -44,28 +52,39 @@ export function startRecoveryWorker(spindle: ExtSpindle) {
       // Select the account, installation and address exclusively from the host.
       const { base, scope, publicKey } = p.binding;
       const route = { base, scope, publicKey, user, installation, monitor: document, epoch: p.epoch, worker: recoveryId() };
-      if (!recoveryRoute(route) || !(await pinned(spindle.manifest, route)) || !receiving.has(sender)) return;
-      pending.set(user, route);
-      toMonitor({ kind: "challenge", route });
+      if (!recoveryRoute(route) || (!isKey(stated) && !(await pinned(spindle.manifest, route))) || !receiving.has(sender)) return;
+      pending.set(origin, route);
+      toMonitor({ kind: "challenge", route, stated });
       return;
     }
     if (p.kind === "signed" && isRecord(p.body)) {
       const body = p.body;
       const registration = body.kind === "register";
+      if (!recoveryRoute(body.route) || body.route.user !== user || body.route.monitor !== document) return;
+      const pin = await recoveryPin(body.route);
+      const key = slot(user, await recoveryAddress(pin.subject, pin.scope, pin.publicKey));
       const routes = registration ? pending : live;
-      const route = routes.get(user);
-      if (!route || document !== route.monitor || !same(route, body.route) || !(await verifyRecovery(route.publicKey, body, p.signature)) || routes.get(user) !== route || !receiving.has(sender)) return;
+      const index = registration ? origin : key;
+      const route = routes.get(index);
+      if (!route || !same(route, body.route) || !(await verifyRecovery(route.publicKey, body, p.signature))) return;
+      const fixed = registration && await pinned(spindle.manifest, route);
+      if (routes.get(index) !== route || !receiving.has(sender)) return;
       if (registration) {
-        pending.delete(user);
-        dormant.delete(user);
-        confirming.delete(user);
-        live.set(user, route);
+        pending.delete(origin);
+        for (const [other, prior] of live) {
+          if (prior.user === user && prior.monitor === document) forget(other);
+        }
+        dormant.delete(key);
+        confirming.delete(key);
+        documents.set(key, new Set());
+        if (fixed) legacy.set(user, key);
+        live.set(key, route);
         toMonitor({ kind: "ready", route });
-      } else if (isId(body.document) && body.document !== document) {
+      } else if (isId(body.document) && documents.get(key)?.has(body.document) && body.document !== document) {
         if (body.kind === "answer") send(user, body.document, { kind: "signed", body, signature: p.signature });
-        const origin = confirming.get(user);
-        if (body.kind === "check" && isId(body.nonce) && origin?.document === body.document && origin.id === body.id) {
-          confirming.delete(user);
+        const from = confirming.get(key);
+        if (body.kind === "check" && isId(body.nonce) && from?.document === body.document && from.id === body.id) {
+          confirming.delete(key);
           toMonitor({ kind: "checked", route, nonce: body.nonce });
         }
       }
@@ -74,11 +93,21 @@ export function startRecoveryWorker(spindle: ExtSpindle) {
     if (p.kind !== "call") return;
     const request = readRecoveryRequest(p.request);
     if (!request) return;
-    const route = live.get(user);
-    if (!route) return fault(Array.isArray(spindle.manifest?.rpeRecovery) ? "monitor" : "unpaired");
+    const key = p.address === undefined ? legacy.get(user) : isKey(p.address) ? slot(user, p.address) : undefined;
+    const route = key && live.get(key);
+    if (!key || !route) return fault(Array.isArray(spindle.manifest?.rpeRecovery) ? "monitor" : "unpaired");
     if (document === route.monitor) return;
-    if (request.command.op === "confirm") confirming.set(user, { document, id: request.command.id });
+    documents.get(key)?.add(document);
+    if (request.command.op === "confirm") confirming.set(key, { document, id: request.command.id });
     toMonitor({ kind: "request", route, document, request });
+  }
+
+  function forget(key: string) {
+    const route = live.get(key);
+    if (route && legacy.get(route.user) === key) legacy.delete(route.user);
+    live.delete(key);
+    documents.delete(key);
+    confirming.delete(key);
   }
 
   const off = spindle.onFrontendMessage((p, user, document) => {
@@ -91,13 +120,14 @@ export function startRecoveryWorker(spindle: ExtSpindle) {
     if (!user || !isRecord(p) || !isId(p.frontendSessionId)) return;
     const document = p.frontendSessionId;
     for (const sender of receiving) if (sender.user === user && (sender.document === document || sender.checking === document)) receiving.delete(sender);
-    if (confirming.get(user)?.document === document) confirming.delete(user);
-    if (dormant.get(user)?.monitor === document) dormant.delete(user);
-    if (pending.get(user)?.monitor === document) pending.delete(user);
-    const route = live.get(user);
-    if (!route) return;
-    if (route.monitor === document) live.delete(user);
-    else toMonitor({ kind: "gone", route, document });
+    pending.delete(slot(user, document));
+    for (const [key, route] of dormant) if (route.user === user && route.monitor === document) dormant.delete(key);
+    for (const [key, route] of live) {
+      if (route.user !== user) continue;
+      if (confirming.get(key)?.document === document) confirming.delete(key);
+      if (route.monitor === document) forget(key);
+      else if (documents.get(key)?.delete(document)) toMonitor({ kind: "gone", route, document });
+    }
   });
   function reset(restored = false) {
     receiving.clear();
@@ -108,11 +138,13 @@ export function startRecoveryWorker(spindle: ExtSpindle) {
       for (const route of dormant.values()) send(route.user, route.monitor, { kind: "wake", route });
       dormant.clear();
     }
-    for (const route of live.values()) {
-      if (!restored && !stopped) dormant.set(route.user, route);
+    for (const [key, route] of live) {
+      if (!restored && !stopped) dormant.set(key, route);
       send(route.user, route.monitor, { kind: "renew", route });
     }
     live.clear();
+    legacy.clear();
+    documents.clear();
   }
   return { reset, stop() { stopped = true; reset(); off(); closed(); } };
 }

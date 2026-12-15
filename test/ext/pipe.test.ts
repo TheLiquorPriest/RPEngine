@@ -7,7 +7,7 @@ import { startRecoveryWorker } from "../../src/ext/recovery";
 import type { RecoveryService } from "../../src/app/recovery/transport-port";
 import { RecoveryProtocol } from "../../src/app/recovery/protocol";
 import { recoveryPage } from "../../src/adapter/lumiverse/recovery-page";
-import { hex, recoveryPin, type RecoveryObservation } from "../../src/shared/recovery";
+import { hex, recoveryAddress, recoveryPin, type RecoveryObservation } from "../../src/shared/recovery";
 import { RECOVERY, recoveryId, recoveryRoute, signRecovery, type RecoveryAnswer, type RecoveryCommand, type RecoveryIntent, type RecoveryRequest, type RecoveryRoute } from "../../src/shared/recovery-wire";
 import { isRecord } from "../../src/shared/json";
 import { settle } from "../standin/clock";
@@ -247,6 +247,55 @@ describe("independent service recovery", () => {
     }
   });
 
+  test("a worker loaded without pins cannot select a first sender or substitute a different signed address", async () => {
+    const rig = await new Rig().start();
+    const expected = await monitor();
+    const other = await monitor();
+    const stated = "3".repeat(64);
+    const worker = startRecoveryWorker({
+      ...rig.ext,
+      host: { extensionInstallationId: expected.route.installation, capabilities: { "frontend-session-routing-v1": 1 } },
+      manifest: { identifier: "lumi_rp_engine" },
+    }, stated);
+    const replies: { session?: string; payload: Record<string, unknown> }[] = [];
+    rig.lv.frontends = message => {
+      if (isRecord(message.payload) && message.payload.recovery === RECOVERY) {
+        replies.push({ session: message.session, payload: message.payload });
+      }
+      return true;
+    };
+    const send = (doc: string, body: object, user = USER) => rig.ext.fromFrontend({ recovery: RECOVERY, ...body }, user, doc);
+    const next = () => until("an addressed response", () => replies.shift());
+    async function register({ route, signing }: typeof expected) {
+      send(route.monitor, { kind: "hello", binding: route, epoch: recoveryId() });
+      const challenge = await next();
+      expect(challenge.payload.stated).toBe(stated);
+      if (!recoveryRoute(challenge.payload.route)) throw new Error();
+      const body = { kind: "register", route: challenge.payload.route } as const;
+      send(route.monitor, { kind: "signed", body, signature: await signRecovery(signing.privateKey, body) });
+      expect((await next()).payload.kind).toBe("ready");
+    }
+    try {
+      const pin = await recoveryPin(expected.route);
+      const address = await recoveryAddress(pin.subject, pin.scope, pin.publicKey);
+      const call = { kind: "call", request: { rid: recoveryId(), key: "b".repeat(64), command: { op: "status" } } };
+      await register(other);
+      send(PAGE, call);
+      expect((await next()).payload.kind).toBe("fault");
+      send(PAGE, { ...call, address });
+      expect((await next()).payload.kind).toBe("fault");
+      await register(expected);
+      await register(other);
+      send(PAGE, { ...call, address }, "other");
+      expect((await next()).payload.kind).toBe("fault");
+      send(PAGE, { ...call, address });
+      expect(await next()).toMatchObject({ session: expected.route.monitor, payload: { kind: "request" } });
+    } finally {
+      worker.stop();
+      rig.running.stop();
+    }
+  });
+
   test("a prepared challenge needs the originating key, account session, connection, grants, boot, work and live registration", async () => {
     for (const change of ["same-address", "close", "revoke", "expire", "work", "maintenance", "boot", "inactive", "lost", "new-worker", "unavailable", "active"]) {
       const { protocol, service, route, state } = await monitor();
@@ -315,7 +364,8 @@ describe("independent service recovery", () => {
     let session: string | null = "signed-in";
     let user = USER;
     const storage = new Map<string, string>();
-    const held = () => JSON.parse([...storage.values()][0] ?? "null");
+    const receipts = () => [...storage].filter(([name]) => name.startsWith("rpe:recovery:"));
+    const held = () => JSON.parse(receipts()[0]?.[1] ?? "null");
     let sent = 0;
     let reads = 0;
     let lose = false;
@@ -395,9 +445,15 @@ describe("independent service recovery", () => {
     expect(JSON.stringify([...storage])).not.toContain("signed-in");
     controller = new AbortController();
     lose = false;
+    manifest.rpeRecovery = [];
+    const withoutPin = mount(recoveryId());
+    expect(await withoutPin("status")).toMatchObject({ reason: "unpaired" });
+    expect(await withoutPin.ordinary(3000)).toBeFalse();
+    expect(held().id).toBe(offer.challenge.id);
+    manifest.rpeRecovery = [pin];
     const reloaded = mount(recoveryId());
     expect(await reloaded("outcome")).toEqual({ kind: "outcome", outcome: "recovered" });
-    expect(storage.size).toBe(0);
+    expect(receipts().length).toBe(0);
     expect((await reloaded("confirm")).kind).toBe("error");
     expect(service.count).toBe(1);
 
@@ -450,6 +506,6 @@ describe("independent service recovery", () => {
     recorded.set(last.challenge.id, "recovered");
     expect(await next("outcome")).toMatchObject({ outcome: "recovered" });
     expect(service.count).toBe(2);
-    expect(storage.size).toBe(0);
+    expect(receipts().length).toBe(0);
   });
 });
