@@ -156,12 +156,20 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     const handle = peer;
     const recovery = locator.kind === "recover";
     requireEvidence(!draining && handle && (recovery ? starting : ready && !app.builds.barred), "unavailable");
-    const allowed = () => {
+    const allowed = (placing?: string) => {
       if (!(recovery ? starting : ready) || handle !== peer || recovery && app.builds.stopping.aborted
         || locator.user !== user() || signal.aborted || stop.signal.aborted || auth && !authenticated(app, auth)
         || Buffer.compare(cursorKey, resolver.cursorKey) !== 0) return false;
       const inventory = resolver.inventory(locator.user);
-      return same(installation, inventory.scope) && inventory.barred === recovery && (recovery || inventory.state === "ready")
+      // The insert trigger marks the new row before retain() removes it.
+      // Only that proof can run while its own single marker is outstanding.
+      if (!recovery && inventory.state !== "ready") {
+        if (!placing || inventory.state !== "unresolved" || !app.db.inTransaction) return false;
+        const rows = app.db.query<{ source: string }, [string]>(
+          "SELECT source FROM evidence_unplaced WHERE user=? LIMIT 2").all(locator.user);
+        if (rows.length !== 1 || rows[0]?.source !== placing) return false;
+      }
+      return same(installation, inventory.scope) && inventory.barred === recovery
         && inventory.scope.user === locator.user && inventory.scope.host === env.id;
     };
     requireEvidence(allowed(), "forbidden");
@@ -178,6 +186,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         requireEvidence(!draining && (recovery || !app.builds.barred) && allowed(), "forbidden");
         const facts = structuredClone(held.current(app.db));
         requireEvidence(facts, "forbidden");
+        requireEvidence(typeof held.provenance === "function", "unavailable");
         validate(facts, locator);
         const writer = ({ scope, root }: Catalog) =>
           resolver.writer({ user: scope.user, chat: scope.chat, session: root });
@@ -187,8 +196,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         enrolled(facts, owner);
         const stamp = digest(facts);
         const original = recovery ? undefined : chatStamp(store, facts.scope);
-        const check = () => {
-          if (!allowed()) return false;
+        const check = (placing?: string) => {
+          if (!allowed(placing)) return false;
           const now = held.current(app.db);
           if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)
             || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;

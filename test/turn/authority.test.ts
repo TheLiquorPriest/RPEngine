@@ -5,16 +5,18 @@ import type {
   AuthorityLease, Control, OwnerCommand, Ref, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { join } from "node:path";
+import { lstat } from "node:fs/promises";
+import { mountRetention, type RetentionRoot } from "../../src/turn/retention";
 import type { AppFile } from "../../src/app/update";
 import { recoveryActivity } from "../../src/turn/area";
 import type { Turns } from "../../src/turn/lane";
 import { compose } from "../../src/app/compose";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
 import type { App, Area } from "../../src/app";
-import { bindAuthority, type Admission, type AuthorityMount, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
+import { bindAuthority, type Admission, type ApprovalPlan, type AuthorityMount, type Held, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
-import { digest } from "../../src/turn/evidence/scope";
+import { digest, same } from "../../src/turn/evidence/scope";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
 
 const beds: Bed[] = [];
@@ -43,10 +45,22 @@ function facts(principal = account.principal): Admission {
   };
 }
 
+function placement(a: Admission): Held["provenance"] {
+  const { scope, store, binding, eventDigest } = structuredClone(a);
+  const { generation, chat, session } = scope;
+  return (db, who, origin) => {
+    if (!db.inTransaction || !same(scope, who) || store !== "dock" || session !== "thread" || chat !== "ship") return;
+    if (origin.table === "effect_intent" || origin.table === "effect_receipt") {
+      if (!binding || !same(binding.request, origin.value)) return;
+    } else if (origin.table !== "event_inbox" || digest(origin.value) !== eventDigest) return;
+    return { complete: true, sources: [{ chat, kind: "scope" }], peers: [{ store, generation, chat, session }] };
+  };
+}
+
 async function mounted(
   bed: Bed,
   configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
-  options: { appFile?: AppFile; after?: Area } = {},
+  options: { appFile?: AppFile; after?: Area; file?: RetentionRoot["file"] } = {},
   tool = false,
 ) {
   const model = scriptedModel(tool ? [
@@ -112,6 +126,7 @@ async function mounted(
           basis: { scope: scope.path, reads: [], contracts: [], sources: [] },
           record: { role: "lead", session, withdrawn: [], parts: [] },
         },
+        provenance: () => undefined,
         visible: () => false, external: () => "unknown",
         delivery: () => !state.revoked,
         release() {},
@@ -126,6 +141,7 @@ async function mounted(
     async hold(locator) {
       return {
         current: () => state.revoked && locator.kind !== "recover" ? undefined : state.admitted,
+        provenance: state.admitted ? placement(state.admitted) : () => undefined,
         visible: (_, s, recipient, r) => s.user === OWNER && recipient === s.principal && r.space === path.space,
         external: (_, r) => r.id === "lost" ? "unknown" : "current",
         destination(db) {
@@ -144,6 +160,30 @@ async function mounted(
       if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
     });
     configure?.(input, at, composition.turns);
+    const file = options.file;
+    if (file) {
+      const owner = { user: OWNER, chat: "ship", session: "thread" };
+      const writer = input.seat(owner)!;
+      const { hold, enroll, close } = input;
+      const retained = await mountRetention(at, {
+        current: () => ({ scope: account, revision: "first", state: "ready" }),
+        roots: async () => ({ complete: true, roots: [{ owner, store: "dock", generation: account.generation,
+          aliases: [], file, writer }] }),
+        async *pending() { yield { keys: [], done: true }; },
+        close,
+      }, signal);
+      Object.assign(input, retained);
+      input.hold = async (...args) => {
+        const held = await hold(...args);
+        if (held) held.provenance = retained.provenance(held.provenance);
+        return held;
+      };
+      input.enroll = async (...args) => {
+        const held = await enroll?.(...args);
+        if (held) held.provenance = retained.provenance(held.provenance);
+        return held;
+      };
+    }
     const inventory = input.inventory;
     input.inventory = user => {
       const view = inventory(user);
@@ -538,12 +578,15 @@ test("the actual runner checks the approved effective call again before dispatch
     input.enroll = async (request, signal) => {
       const hold = await issue(request, signal);
       if (!hold) return;
+      const policy = { ...ref("reader"), space: request.scope.path.space };
+      hold.visible = (_, scope, to, value) => same(scope, request.scope) && to === request.agent.id && same(value, policy);
+      hold.external = (_, value) => same(value, policy) ? "current" : "unknown";
       hold.approved = (_, call) => {
         if (call.name !== "todo" || call.from !== "rph" || call.tier !== "read" || call.parent
           || digest(call.args) !== digest({ items: [] }) || call.gateArgs !== undefined) return;
         seen.push(digest(call));
         if (seen.length === 2 && seen[1] === seen[0]) first.continuation.add(request.scope.session);
-        return { call, plan: { approvals: [], units: [] } };
+        return { call, plan: { approvals: [], units: [] }, read: { policy } };
       };
       return hold;
     };
@@ -556,6 +599,20 @@ test("the actual runner checks the approved effective call again before dispatch
   expect(new Set(seen).size).toBe(1);
 });
 
+function enrollment() {
+  const a = facts();
+  const { scope, root, store, basis } = a;
+  const { run, checkpoint, submission } = producer;
+  const agent = { id: "worker", definition: "keeper" };
+  const origin = { ...work, session: scope.session, conversation: "2" };
+  const inputDigest = digest([submission]);
+  const use: Admission["use"] = { kind: "evidence", action: "record", target: { ...ref("input"), digest: inputDigest } };
+  const request = { scope, root, store, writer: "first", run, agent, inputDigest };
+  const admitted: Admission = { ...a, agent, actor: agent.id, recipient: agent.id, origin, use, producer,
+    enrollment: { request, origin, submission, checkpoint, basis, record: { session: scope.session, role: "lead", parts: [], withdrawn: [] } } };
+  return { admitted, scope, origin, basis };
+}
+
 test("only the captured submission can reuse its approved arguments and reconcile its own key", async () => {
   const call: ProducerCall = { name: "todo", args: { items: [] }, tier: "read", from: "rph",
     op: "unit", invocation: "task" };
@@ -565,25 +622,21 @@ test("only the captured submission can reuse its approved arguments and reconcil
     input.hold = async (locator, signal) => {
       const held = await resolve(locator, signal);
       if (held) {
-        held.approved = () => ({ call, plan });
-        held.visible = (_, scope, recipient, ref) => recipient === "worker" && digest(scope.grant) === digest(ref);
+        const policy = ref("reader");
+        held.approved = () => ({ call, plan, read: { policy } });
+        held.visible = (_, scope, recipient, value) => recipient === "worker" && (same(scope.grant, value) || same(policy, value));
       }
       return held;
     };
   });
   const service = port.producer!;
-  const a = facts();
-  const { scope, root, store, basis } = a;
-  const { run, checkpoint, submission } = producer;
-  const agent = { id: "worker", definition: "keeper" };
-  const origin = { ...work, session: scope.session, conversation: "2" };
-  const inputDigest = digest([submission]);
-  const use: Admission["use"] = { kind: "evidence", action: "record", target: { ...ref("input"), digest: inputDigest } };
-  const request = { scope, root, store, writer: "first", run, agent, inputDigest };
-  state.admitted = { ...a, agent, actor: agent.id, recipient: agent.id, origin, use, producer, enrollment: { request, origin, submission,
-    checkpoint, basis, record: { session: scope.session, role: "lead", parts: [], withdrawn: [] } } };
+  const { admitted, scope, origin, basis } = enrollment();
+  state.admitted = admitted;
   const capture = await authority.produce(producer, signal, async () => {
     const restore = service.capture()!;
+    const lease = (await port.acquire())!;
+    lease.release();
+    expect(lease.current()).toBe(false);
     const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation,
       approvals: [], intents: [], fences: [] };
     expect(await service.authorize(call, admission)).toBeUndefined();
@@ -609,6 +662,116 @@ test("only the captured submission can reuse its approved arguments and reconcil
   });
   state.revoked = false;
   await expect(capture(async () => true)).rejects.toThrow("forbidden");
+});
+
+test("registered reads require the exact policy and effective right through dispatch", async () => {
+  const { admitted, scope, origin, basis } = enrollment();
+  let approved: ApprovalPlan | undefined;
+  let policyCurrent = true;
+  const policy = ref("reader");
+  const { authority, port, state } = await mounted(await bed(), input => {
+    const issue = input.hold;
+    input.hold = async (...args) => {
+      const held = (await issue(...args))!;
+      held.approved = () => approved;
+      held.visible = (_, s, to, r) => same(s, scope) && to === admitted.recipient && (same(r, policy) || same(r, scope.grant));
+      held.external = (_, r) => same(r, policy) && !policyCurrent ? "changed" : "current";
+      return held;
+    };
+  });
+  const service = port.producer!;
+  state.admitted = admitted;
+  await authority.produce(producer, signal, async () => {
+    for (const name of ["contract_check", "artifact_list", "work_list"]) {
+      const call: ProducerCall = { name, requiredRight: "start", right: "yes", tier: "read", from: "rph",
+        op: name, invocation: "check", args: name === "contract_check" ? { mode: "bindings" } : {} };
+      const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation, approvals: [], intents: [], fences: [] };
+      const read = { policy, requiredRight: "start", right: "yes" };
+      const plan = { approvals: [], units: [] };
+      approved = { call, plan };
+      expect(await service.authorize(call)).toBeUndefined();
+      const before = (await port.acquire())!;
+      approved = { call, plan, read };
+      expect(await service.authorize(call)).toEqual(plan);
+      expect(before.current()).toBe(true);
+      expect(await service.authorize(call, admission)).toEqual(plan);
+      expect(await service.authorize({ ...call, args: { limit: 9 } }, admission)).toBeUndefined();
+      expect(await service.authorize({ ...call, right: "other" }, admission)).toBeUndefined();
+      approved = { call, plan, read: { ...read, requiredRight: "other" } };
+      expect(await service.authorize(call, admission)).toBeUndefined();
+      approved = { call, plan, read };
+      await Promise.resolve();
+      policyCurrent = false;
+      expect(before.current()).toBe(false);
+      expect(await service.authorize(call, admission)).toBeUndefined();
+      policyCurrent = true;
+      expect(before.current()).toBe(false);
+      before.release();
+      const bad: Partial<ProducerCall>[] = [{ tier: "write" }, { actions: ["post"] }, { args: { into: "copy" } },
+        { gateArgs: { into: "copy" } }, { switchable: { kind: "command-tool", name: "move", target: "move" } },
+        { right: undefined }, { permissions: {} }];
+      for (const [i, change] of bad.entries()) {
+        const other = { ...call, ...change, op: name + i };
+        approved = { call: other, plan, read };
+        expect(await service.authorize(other)).toBeUndefined();
+      }
+    }
+  });
+});
+
+test("each bound unit needs its own fence and a live independent approval", async () => {
+  const { admitted, scope, origin, basis } = enrollment();
+  const call: ProducerCall = { name: "post", tier: "write", from: "rph", args: {}, op: "post", invocation: "task" };
+  const units = ["first", "second"].map(id => ({ kind: "post", action: "post", target: ref(id),
+    bindingRev: "original", local: true, resolved: {} }));
+  const plan = { approvals: [], units };
+  const intents = units.map(({ kind, target }, index) => ({ kind, target: target.id, index, actor: scope.principal,
+    op: call.op, origin, basis, argsDigest: digest([index]) }));
+  const fences = intents.map((intent, index) => ({ index, action: "post", bindingRev: "original", op: call.op,
+    id: digest([scope, intent, "post", "original"]), scope: scope.path, basis, grant: scope.grant, pinned: [] }));
+  const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation, approvals: [], intents, fences };
+  let allowed = true;
+  const { authority, port, state } = await mounted(await bed(), input => {
+    const issue = input.hold;
+    input.hold = async (...args) => {
+      const held = (await issue(...args))!;
+      held.approved = () => allowed ? { call, plan } : undefined;
+      held.visible = (_, s, to, r) => same(s, scope) && to === admitted.recipient && r.space === path.space;
+      const binding = effect(true, scope.principal).admission.binding!;
+      const unit = { ...binding, beats: null, request: { ...binding.request, intent: intents[0]! } };
+      held.provenance = placement({ ...admitted, binding: unit });
+      held.unit = (_, op, i) => op === call.op && i === 0 ? unit : undefined;
+      return held;
+    };
+  });
+  state.admitted = admitted;
+  const service = port.producer!;
+  await authority.produce(producer, signal, async () => {
+    expect(await service.authorize(call)).toEqual(plan);
+    const dispatch = (await port.acquire())!;
+    expect(await service.authorize(call, admission)).toEqual(plan);
+    expect(dispatch.current()).toBe(true);
+    for (const wrong of [[fences[0]!, { ...fences[1]!, index: 7 }], [fences[0]!, fences[0]!],
+      [...fences].reverse(), [fences[0]!, { ...fences[1]!, id: "other" }]]) {
+      expect(await service.authorize(call, { ...admission, fences: wrong })).toBeUndefined();
+    }
+    const use = { kind: "effect", intent: intents[0]!, action: "post", bindingRev: "original", local: true } satisfies Extract<Admission["use"], { kind: "effect" }>;
+    await expect(service.effect!(use, async () => {
+      const lease = (await port.acquire())!;
+      expect(lease.current()).toBe(true);
+      const answer = await service.prepare!();
+      if (!answer.prepared) throw Error("missing reservation");
+      expect(answer.fence).toEqual(fences[0]!);
+      expect(lease.held(answer.fence)).toBe(true);
+      await Promise.resolve();
+      allowed = false;
+      expect(dispatch.current()).toBe(false);
+      dispatch.release();
+      expect(lease.current()).toBe(false);
+      return true;
+    })).rejects.toThrow("unresolved");
+    expect(await service.authorize(call, admission)).toBeUndefined();
+  });
 });
 
 test("run heads use the stored job session and recheck the original owner after awaits", async () => {
@@ -671,6 +834,39 @@ function effect(local: boolean, principal: string) {
   return { admission, intent, action };
 }
 
+test("missing, ambiguous, moved or revoked evidence rolls back the reservation", async () => {
+  const { admission, intent, action } = effect(true, account.principal);
+  let problem = "";
+  const owner = await mounted(await bed(), input => {
+    const issue = input.hold;
+    input.hold = async (...args) => {
+      const held = (await issue(...args))!;
+      const prove = held.provenance;
+      held.provenance = (db, scope, origin) => {
+        const proof = prove(db, scope, origin);
+        if (!proof || origin.table !== "effect_receipt") return proof;
+        const peer = proof.peers[0]!;
+        if (problem === "missing") return;
+        if (problem === "incomplete") return { ...proof, peers: [] };
+        if (problem === "ambiguous") return { ...proof, peers: [peer, { ...peer, store: "other" }] };
+        if (problem === "moved") return { ...proof, peers: [{ ...peer, session: "another" }] };
+        if (problem === "foreign") return { ...proof, peers: [{ ...peer, generation: "old" }] };
+        if (problem === "revoked") owner.state.revoked = true;
+        return proof;
+      };
+      return held;
+    };
+  });
+  owner.state.admitted = admission;
+  for (problem of ["missing", "incomplete", "ambiguous", "moved", "foreign", "revoked"]) {
+    await expect(owner.authority.produce(producer, signal,
+      scope => owner.env.contracts!.prepare(scope, intent, action, { bindingRev: "original" }))).rejects.toThrow("unavailable");
+    for (const table of ["effect_intent", "effect_receipt", "evidence_peer", "evidence_retention", "evidence_unplaced"]) {
+      expect(owner.app.db.query("SELECT 1 FROM " + table + " LIMIT 1").get()).toBeNull();
+    }
+  }
+});
+
 test("reopen discovers the Engine pin and refuses admission without its missing Harness decision", async () => {
   const b = await bed();
   const first = await mounted(b);
@@ -727,7 +923,16 @@ test("the actual private participant binds artifact reads and rejects a changed 
 
 test("an Engine write commits once through the factory's private participant", async () => {
   const b = await bed();
-  const { authority, scope: { principal }, state, port, harness, env, app } = await mounted(b);
+  const seed = await mounted(b);
+  seed.state.admitted = { ...facts(), producer, use: { kind: "artifact", action: "list", target: {
+    space: path.space, kind: "artifact-call", id: "list", rev: account.generation, digest: digest(["list", {}]),
+  } } };
+  await seed.authority.produce(producer, signal, scope => seed.harness.artifacts!.list(scope, {}));
+  const filePath = await seed.env.durable!.file({ user: OWNER, chat: "ship" });
+  await seed.app.close();
+  const { dev, ino } = await lstat(filePath, { bigint: true });
+  const options = { file: { dev, ino } };
+  const { authority, scope: { principal }, state, port, harness, env, app } = await mounted(b, undefined, options);
   const a = facts(principal);
   const owner = { user: OWNER, chat: "ship", session: "thread" };
   const declared = (await harness.definitions.workflows(owner)).find(row => row.name === "request" && !row.header.contracts)!;
@@ -767,6 +972,11 @@ test("an Engine write commits once through the factory's private participant", a
       return { state: "committed", changes: [ref("port")], prior: [], resultRefs: [], original: null, result: true };
     });
     expect(lease.confirmed(intent, outcome.receipt)).toBe(true);
+    expect(app.db.query("SELECT store,generation FROM evidence_peer WHERE user=?").all(OWNER))
+      .toEqual([{ store: producer.store, generation: account.generation }]);
+    expect(app.db.query("SELECT item FROM evidence_retention WHERE user=? AND origin=? AND kind='session'").all(OWNER, "ship"))
+      .toEqual([{ item: "thread" }]);
+    expect(app.db.query("SELECT 1 FROM evidence_unplaced").get()).toBeNull();
     expect(lease.confirmed(intent, { ...outcome.receipt, seq: "123" })).toBe(false);
     expect((await effects.reserveIntent(command)).reserved).toBe(false);
     expect(app.db.query("SELECT 1 FROM effect_fence WHERE settled=0").get()).toBeNull();
@@ -789,19 +999,39 @@ test("an Engine write commits once through the factory's private participant", a
   });
   await app.close();
   let recovered = 0;
-  const reopened = await mounted(b, input => {
+  let missing = true;
+  let interrupted = false;
+  const recover = (input: AuthorityMount) => {
     const hold = input.hold;
     input.hold = async (locator, signal) => {
       if (locator.kind !== "recover" || locator.key.op !== later.op) return;
-      recovered++;
       const held = (await hold(locator, signal))!;
+      const prove = placement(next);
+      held.provenance = (db, scope, source) => {
+        if (missing || interrupted && recovered > 0) return;
+        const proof = prove(db, scope, source);
+        if (source.table === "effect_receipt" && source.receipt.attempt === work.attempt && source.receipt.state === "committed"
+          && source.value.intent.op === later.op && proof) recovered++;
+        return proof;
+      };
       held.current = db => db.query("SELECT 1 FROM kv WHERE user=? AND key='visits' AND value='1'").get(OWNER)
         ? { ...next, use: { kind: "recover", op: later.op, index: later.index } } : undefined;
       return held;
     };
-  });
+  };
+  await expect(mounted(b, recover, options)).rejects.toThrow("unresolved");
+  // The original receipt is proven at lookup but the hold disappears
+  // during peer acknowledgement. The local fence must remain for restart.
+  missing = false;
+  interrupted = true;
+  await expect(mounted(b, recover, options)).rejects.toThrow("unresolved");
   expect(recovered).toBe(1);
+  interrupted = false;
+  const reopened = await mounted(b, recover, options);
+  expect(recovered).toBeGreaterThanOrEqual(3);
   expect(reopened.app.db.query("SELECT 1 FROM effect_fence WHERE settled=0").get()).toBeNull();
+  expect(reopened.app.db.query("SELECT item FROM evidence_retention WHERE user=? AND origin=? AND kind='session'").all(OWNER, "ship"))
+    .toEqual([{ item: "thread" }]);
   expect(reopened.app.db.query("SELECT value FROM kv WHERE user=? AND key='visits'").get(OWNER)).toEqual({ value: "1" });
 });
 

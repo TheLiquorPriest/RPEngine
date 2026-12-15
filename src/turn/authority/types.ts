@@ -53,9 +53,10 @@ export type Enrollment = {
   request: RunnerRequest; origin: WorkRef; submission: string; checkpoint: string; basis: AuthorityLease["basis"];
   record: NonNullable<ReturnType<ProducerPort["record"]>>;
 };
-export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan };
+export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string };
+export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: ReadApproval };
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
-export interface Destinations {
+export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
