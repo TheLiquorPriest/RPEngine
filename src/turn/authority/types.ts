@@ -2,9 +2,11 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
-  AgentRef, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
-  JsonValue, ReplySink, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
+  AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
+  LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
+import type { SteerAction, SteerCall, SteerSource } from "../steer-binding";
+import type { SteerPress } from "../../shared/steer";
 import type { CallAuth } from "../../app/routes";
 import type { EvidenceService } from "../evidence";
 import type { EffectService } from "../effects";
@@ -22,7 +24,7 @@ export type Press = Destination & { generation: string; rev: string };
 export type Producer = { store: string; checkpoint: string; submission: string; attempt: string; run: string };
 export type Recovery = { store: string; op: string; index: number };
 export type Lookup =
-  | { kind: "page"; user: string; target: ReadTarget | Press; op?: string }
+  | { kind: "page"; user: string; target: ReadTarget | Press; op?: string; witness?: string }
   | { kind: "post"; user: string; session: string; run: string; message: string }
   | { kind: "producer"; user: string; producer: Producer }
   | { kind: "recover"; user: string; key: Recovery };
@@ -56,6 +58,7 @@ export type Enrollment = {
 export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan };
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
 export interface Destinations {
+  liveActor?: ActorProof;
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
@@ -74,6 +77,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   incarnation?: string;
   catalog?: Catalog;
   commandDigest?: string;
+  live?: LiveRecord;
   producer?: Producer;
   enrollment?: Enrollment;
   traceAttempt?: number;
@@ -90,12 +94,49 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
 // the writer. A recovery hold can attest only the original journal identity.
 export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "external" | "attest" | "observed" | "intake"> {
   current(db: Database): Admission | undefined;
+  head?(): LiveObservation | undefined;
   destination(db: Database, intent: EffectIntent): Ref | undefined;
   release(): void;
 }
 
 type Background = Extract<Lookup, { kind: "producer" | "recover" }>;
-export type Original = { target: Press; control: Control; variant: OwnerCommand };
+export type Original = { target: Press; control: Control; variant: OwnerCommand; live?: LiveRecord };
+// Writer-owned, supplied only at the existing bindAuthority installation.
+export interface LiveRecord {
+  scope: TrustedRunScope;
+  writer: string;
+  store: string;
+  action: SteerAction;
+  head: LiveObservation;
+  confirmTurn?: string;
+  mandate?: Ref;
+  // These projections are required only for the corresponding actions.
+  view?: RunView;
+  recipient?: { address: string; to: string };
+  lead?: { key: string; standing: boolean };
+  jobStamp?: string;
+  custody?: Pick<AuthorityLease, "actor" | "checkpoint" | "basis"> & { origin: WorkRef };
+}
+export interface PressHold extends Partial<Pick<EvidenceHost, "visible" | "external">> {
+  current(): Original | undefined;
+  // Independently observed current selection. A retained receipt needs
+  // only current(), including its original immutable selection.
+  head?(): LiveObservation | undefined;
+  release(): void;
+}
+export interface ActorProof {
+  approval?(target: ApprovalTarget): boolean;
+  member(): LiveSelection | undefined;
+  observe(read: () => Promise<string | undefined>): () => void;
+  // Exact persisted approval, still visible and usable by this enrollment.
+  retained(op: string): { original: Original; on?: Required<RunOnChange> } | undefined;
+}
+export interface LiveInputs {
+  activation: LiveAuthority["activation"];
+  mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
+}
+export type PressRequest = SteerCall & { selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
+
 export interface AuthorityMount {
   limits(): AuthorityLimits;
   registry(): Admission["registry"];
@@ -110,9 +151,8 @@ export interface AuthorityMount {
   hold(locator: Background, signal: AbortSignal): Promise<Held | undefined>;
   work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean } | undefined): WorkPort;
   // The destination retains the independently observed press and revision.
-  original?(call: { user: string; auth: CallAuth; signal: AbortSignal }, op: string): Promise<{
-    current(): Original | undefined; release(): void;
-  } | undefined>;
+  original?(call: PressRequest, op: string): Promise<PressHold | "ambiguous" | undefined>;
+  live?: LiveInputs;
   enroll?(request: RunnerRequest, signal: AbortSignal): Promise<RunnerHold | undefined>;
   lead?(scope: TrustedRunScope, definition: string): AgentRef | undefined;
   open(): void;
@@ -121,6 +161,8 @@ export interface AuthorityMount {
 
 export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | "open" | "close" | "limits" | "registry"> {
   readonly cursorKey: Uint8Array;
+  steering?: SteerSource;
+  activation?: LiveAuthority["activation"];
   // Resolve through the same open writer inventory as seat(), including the
   // original root on recovery. No store allocation or guessed thread for reads.
   store(owner: SeatOwner): string | undefined;
@@ -139,10 +181,11 @@ export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | 
 export interface LaneCalls {
   read<T>(auth: CallAuth, target: ReadTarget, signal: AbortSignal, call: (scope: TrustedRunScope) => Promise<T>): Promise<T>;
   command<T>(auth: CallAuth, target: Press, control: Control, variant: OwnerCommand, signal: AbortSignal,
-    call: (scope: TrustedRunScope & OwnerScope) => Promise<T>): Promise<T>;
+    call: (scope: TrustedRunScope & OwnerScope, claimStop: () => boolean) => Promise<T>, witness?: string): Promise<T>;
 }
 
 export interface LaneAuthority extends LaneCalls {
+  steering?: SteerSource;
   activate(): Promise<void>;
   current(): HostUserScope | undefined;
   post(auth: CallAuth, session: string, message: string, sink: ReplySink, signal: AbortSignal,

@@ -10,6 +10,7 @@ import { liveTrace } from "../../app/live";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
+import { deferred, liveAuthority, presented } from "./live";
 import { Operation } from "./operation";
 import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
 import { enrolled, producerPort, requestBasis } from "./producer";
@@ -113,9 +114,29 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   } satisfies AuthorityPort & { seat(owner: SeatOwner): ReturnType<typeof observer> };
   env.authority = port;
   env.owner = {
+    live: source.activation && liveAuthority(source, () => local.getStore(), cursorKey,
+      () => ready && !draining && !stop.signal.aborted && !app.builds.barred && !!installation
+        && same(installation, source.inventory(user()).scope)),
     async authorize(candidate, phase) {
-      try { return local.getStore()?.authorize(candidate, phase) === true; }
+      try {
+        const op = local.getStore();
+        if (!op) return false;
+        if (op.candidate) return op.authorize(candidate, phase);
+        return !!source.activation && phase === "effect" && !draining && deferred(op, candidate);
+      }
       catch { return false; }
+    },
+  };
+  const approvals = env.approvals;
+  if (source.activation && approvals) env.approvals = {
+    permission: (scope, lane) => approvals.permission(scope, lane),
+    settled: (scope, id, how) => approvals.settled(scope, id, how),
+    async asked(scope, ask) {
+      const op = local.getStore();
+      presented(op, scope, ask);
+      const immediate = await approvals.asked(scope, ask);
+      requireEvidence(immediate === undefined && op?.current(), "forbidden");
+      return undefined;
     },
   };
   env.evidence = {
@@ -236,6 +257,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     return { facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
   });
   const lane: LaneAuthority = {
+    steering: source.steering,
     current() {
       if (!ready || draining) return;
       try {
@@ -346,11 +368,11 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         return call(scope);
       }, page);
     },
-    async command(auth, target, control, variant, signal, call) {
+    async command(auth, target, control, variant, signal, call, witness) {
       const page = structuredClone({ auth, target, control, variant });
-      return run({ kind: "page", user: user(), target: page.target, op: page.control.op }, signal, op => {
+      return run({ kind: "page", user: user(), target: page.target, op: page.control.op, witness }, signal, op => {
         requireEvidence(op.candidate, "forbidden");
-        return call(structuredClone(op.candidate.scope));
+        return call(structuredClone(op.candidate.scope), () => op.claimStop());
       }, page);
     },
     async produce(producer, signal, call) {

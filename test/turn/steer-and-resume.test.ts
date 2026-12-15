@@ -8,7 +8,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { digest, EvidenceError } from "../../src/turn/evidence/scope";
 import { gate } from "rp-harness/testing/rig";
-import { steerOps, stopSteeredTurn } from "../../src/turn/steer";
+import { steerOps } from "../../src/turn/steer";
 import type { LaneCalls, SteerCall, SteerChoice, SteerIntent, SteerSource } from "../../src/turn/steer-binding";
 import type { CommandReceipt, Control, JobView, LiveCommand, OwnerCommand, OwnerScope, Ref, RunView, TrustedRunScope, Harness, ResumableTurn, ResumeOptions } from "rp-harness/contract";
 import type { GoOnReply } from "../../src/shared/api";
@@ -38,7 +38,7 @@ function controls(b: TurnBed, turn?: string, run = "r1", session = "s1") {
     scope: { user: USER, chat: CHAT, session, turn }, what: "turn", generation: observed.generation,
     run, rev: observed.rev, agents: [agent], started: 1, sessions: [], held: false,
   };
-  const choice: SteerChoice = { user: USER, session, observed, live, leads: [] };
+  const choice: SteerChoice = { user: USER, session, observed, live, leads: [], bytes: 65536 };
   const state = { allowed: true, granted: false, pending: false, actor: USER, ambiguous: false, missing: false, refuse: false, incarnation: "inc1" };
   const originals = new Map<string, SteerIntent>();
   const records = new Map<string, CommandReceipt>();
@@ -47,6 +47,8 @@ function controls(b: TurnBed, turn?: string, run = "r1", session = "s1") {
   const steering: SteerSource = {
     async choice(call) {
       calls.push(call);
+      if (choice.observed.sessionIncarnation && choice.observed.sessionIncarnation !== state.incarnation)
+        throw new EvidenceError("stale");
       return state.missing ? undefined : state.ambiguous ? "ambiguous" : choice;
     },
     async original(call, op) {
@@ -59,6 +61,7 @@ function controls(b: TurnBed, turn?: string, run = "r1", session = "s1") {
     },
   };
   const authority: LaneCalls = {
+    steering,
     async command(auth, target, control, variant, signal, invoke) {
       expect(calls.at(-1)?.auth).toBe(auth);
       expect(calls.at(-1)?.signal).toBe(signal);
@@ -66,16 +69,17 @@ function controls(b: TurnBed, turn?: string, run = "r1", session = "s1") {
       if (!state.allowed) throw new EvidenceError("forbidden");
       if (variant.kind === "tell") expect(target.id).toBe(variant.to);
       if (!originals.has(control.op)) originals.set(control.op, { target, control, variant });
-      return invoke({ ...scope, user: state.actor, intent: { ...scope.intent, id: control.op } });
+      const fresh = !records.has(control.op);
+      return invoke({ ...scope, user: state.actor, intent: { ...scope.intent, id: control.op } }, () => fresh && state.allowed);
     },
   };
-  Object.assign(b.turns, { authority, steering });
+  Object.assign(b.turns, { authority });
   const record = (owner: OwnerScope, control: Control, variant: OwnerCommand) => {
     const prior = records.get(control.op);
     if (prior) return prior;
     const receipt: CommandReceipt = {
       op: control.op, generation: owner.generation, argsDigest: digest({ scope: owner, control, variant }),
-      requested: variant.kind, observed: control.expectedRev, target: run, affected: [], survivors: [],
+      requested: variant.kind, observed: control.expectedRev, target: originals.get(control.op)!.target.id, affected: [], survivors: [],
       state: state.refuse ? "refused" : state.pending ? "uncertain" : "effective",
     };
     records.set(control.op, receipt);
@@ -85,17 +89,12 @@ function controls(b: TurnBed, turn?: string, run = "r1", session = "s1") {
   b.turns.harness.live.receipt = async (owner, op) => owner.intent.id === op ? records.get(op) : undefined;
   Object.assign(b.turns.harness.live, {
     async command(owner: OwnerScope, control: Control, variant: LiveCommand) {
-      const fresh = !records.has(control.op);
       const receipt = record(owner, control, variant);
-      if (fresh && variant.kind === "stopTurn" && receipt.state === "effective") {
-        await stopSteeredTurn(b.turns, { ...scope, intent: owner.intent }, control, () => state.allowed);
-      }
       const value = variant.kind === "answerJob" || variant.kind === "cancelJob" ? { target: variant.target, state: "done" }
         : variant.kind === "tell" ? variant.to.startsWith("@") ? "at-work" : "window" : variant.kind === "retry" ? "now" : true;
       return { receipt, value: receipt.state === "effective" ? value : null };
     },
   });
-  b.turns.harness.sessions.incarnation = async () => state.incarnation;
   b.turns.harness.approvals.decide = async (owner, control, target, answer) => {
     const receipt = record(owner, control, { kind: "approval", target, answer });
     if (receipt.state !== "effective") return { receipt, delivery: { answered: false, why: "unknown" } };

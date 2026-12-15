@@ -1,15 +1,15 @@
 // §5.1. All page presses and separately mandated Assistant operations use
 // the same selection and the same owner gate. Pi owns the final comparisons,
 // hold reasons, wake and replay. Never retry a refusal through a positional API.
-import type { CommandReceipt, CommandResult, Control, JobTarget, JobView, LiveCommand, OwnerCommand, OwnerScope, Ref, TrustedRunScope } from "rp-harness/contract";
+import type { Database } from "bun:sqlite";
+import type { ApprovalTarget, CommandReceipt, CommandResult, Control, JobTarget, JobView, LiveCommand, OwnerCommand, OwnerScope, Ref, TrustedRunScope } from "rp-harness/contract";
 import { RouteError } from "../app";
 import type { SteerPress, SteerReply } from "../shared/steer";
 import { JoinedTurnError } from "../store";
 import { digest, EvidenceError, same } from "./evidence/scope";
 import type { Turns } from "./lane";
-import type { Destination, LaneCalls, SteerAction, SteerCall, SteerChoice, SteerSource } from "./steer-binding";
+import type { Destination, SteerAction, SteerCall, SteerChoice } from "./steer-binding";
 
-type Host = Turns & { authority?: LaneCalls; steering?: SteerSource };
 type Scope = TrustedRunScope & OwnerScope;
 type Variant = LiveCommand | Extract<OwnerCommand, { kind: "approval" }>;
 type Plan = { target: Destination; control: Control; variant: Variant; lead?: boolean };
@@ -33,7 +33,7 @@ function page({ auth, user, signal }: SteerCall) {
     && (auth.credential?.kind === "page" || auth.credential?.kind === "web") && !signal.aborted, "forbidden");
 }
 
-function plan(action: SteerAction, choice: SteerChoice, press: SteerPress): Plan {
+export function steerPlan(action: SteerAction, choice: SteerChoice, press: SteerPress): Plan {
   const { op, confirmTurn, ...p } = press;
   check(same(p, choice.observed));
   check([op, p.generation, p.rev, p.epoch, choice.session].every(v => v?.trim()), "invalid");
@@ -158,41 +158,41 @@ function plan(action: SteerAction, choice: SteerChoice, press: SteerPress): Plan
   }
 }
 
+export function waitingApproval(db: Database, scope: TrustedRunScope, action: Extract<SteerAction, { kind: "approval" }>,
+  t: ApprovalTarget, bytes: number) {
+  const row = db.query<{ chat: string; turn: string | null; job: string | null; call: string; tool: string; lane: string;
+    agent: string; args: string }, [string, string, number]>(
+    `SELECT chat,turn,job,call,tool,lane,json_extract(agent,'$.id') AS agent,args FROM approval
+     WHERE user=? AND id=? AND state='waiting' AND octet_length(args)+octet_length(agent)<=? AND json_valid(args)`
+  ).get(scope.user, t.id, bytes);
+  return row && row.chat === (scope.chat ?? "") && row.turn === (scope.turn ?? null)
+    && row.job === ("job" in action ? action.job : null)
+    && row.agent === t.agent && row.call === t.callId && row.tool === t.tool && row.lane === t.lane
+    && t.argsDigest === digest(JSON.parse(row.args));
+}
+
 // Check current domain identity on a new press. H checks again under its
 // writer. A duplicate must instead reach the original receipt after settlement.
-async function current(turns: Turns, scope: Scope, action: SteerAction, { target, control, variant, lead }: Plan, signal: AbortSignal) {
+async function current(turns: Turns, scope: Scope, action: SteerAction, { control, variant, lead }: Plan, choice: SteerChoice) {
   if (variant.kind === "approval" && action.kind === "approval") {
-    const t = variant.target;
-    const row = turns.store.db.query<{ chat: string; turn: string | null; job: string | null; call: string; tool: string; lane: string; agent: string }, [string, string]>(
-      "SELECT chat,turn,job,call,tool,lane,json_extract(agent,'$.id') AS agent FROM approval WHERE user=? AND id=? AND state='waiting'",
-    ).get(scope.user, t.id);
-    check(row && row.chat === (scope.chat ?? "") && row.turn === (scope.turn ?? null)
-      && row.job === ("job" in action ? action.job : null)
-      && row.agent === t.agent && row.call === t.callId && row.tool === t.tool && row.lane === t.lane);
+    check(choice.bytes && waitingApproval(turns.store.db, scope, action, variant.target, choice.bytes));
   }
   if ("job" in action) {
     const job = await turns.harness.jobs.get(scope.user, action.job);
     check(job && job.id === action.job && job.scope.user === scope.user && job.scope.chat === scope.chat
       && job.scope.session === scope.session && job.scope.turn === scope.turn);
+    check(["queued", "held", "running", "asking"].includes(job.state));
+    if (choice.jobStamp) check(choice.jobStamp === digest(job));
     if (action.kind === "holdJob") check(job.state === "queued");
     if (action.kind === "pauseJob") check(job.state === "running" || job.state === "asking");
-    if (variant.kind === "answerJob") check(job.state === "asking" && same(job.asks?.target, variant.target));
-    else if (variant.kind === "cancelJob" || variant.kind === "pauseJob" || variant.kind === "letGoJob")
-      check(same(job.target, variant.target));
-    else check(job.target?.generation === scope.generation && job.target.run === control.run);
-  }
-  if (variant.kind === "stopTalk") {
-    const talks = turns.harness.talks;
-    check(talks?.head, "unavailable");
-    const head = await talks.head(scope, { signal });
-    check(!("unavailable" in head) && head.view.session === scope.session && head.view.chat === scope.chat
-      && head.rev === variant.rev && head.stoppable?.generation === scope.generation && head.stoppable.run === variant.run);
-  }
-  if (target.kind === "session" || (variant.kind === "stopTurn" && "key" in action)) {
-    const sessions = turns.harness.sessions;
-    check(sessions.incarnation, "unavailable");
-    check(scope.chat !== undefined && control.sessionIncarnation
-      && await sessions.incarnation(scope, "key" in action ? action.key : target.id.slice(1)) === control.sessionIncarnation);
+    if (variant.kind === "answerJob") {
+      const { question, questionRev, ...jobTarget } = variant.target;
+      check(job.state === "asking" && same(job.target, jobTarget) && same(job.asks?.target, variant.target));
+    }
+    else if (variant.kind === "cancelJob") check(same(job.target, variant.target));
+    else if (variant.kind === "pauseJob" || variant.kind === "letGoJob")
+      check(same(job.target ?? choice.job, variant.target));
+    else check((job.target ?? choice.job)?.generation === scope.generation && (job.target ?? choice.job)?.run === control.run);
   }
   if (variant.kind === "stopTurn" || lead) {
     check(scope.turn && control.run && exactLead(turns, scope, control.run));
@@ -208,12 +208,12 @@ function exactLead(turns: Turns, scope: TrustedRunScope, run: string) {
 
 /** Destination of a claimed turn Stop. Called by the stop writer after H
  * commits the event, once, never on receipt lookup. The lane captures this
- * very run before its first await and cancels the adapter generation first. */
+ * very run before its first await and only cancels that adapter generation. */
 export function stopSteeredTurn(turns: Turns, scope: Scope, control: Control, current: () => boolean) {
   check(scope.turn && scope.turn === control.turn && scope.path.turn === control.turn && scope.intent.id === control.op
     && scope.path.epoch === control.epoch && scope.path.attempt === control.attempt
     && control.run && current() && exactLead(turns, scope, control.run));
-  return turns.lane.stop(scope.user, scope.turn);
+  return turns.lane.stopAdapter(scope.user, scope.turn, control.run);
 }
 
 function outcome(receipt: CommandReceipt, value: CommandResult["value"]): SteerReply {
@@ -231,10 +231,11 @@ function outcome(receipt: CommandReceipt, value: CommandResult["value"]): SteerR
   return { receipt, done: "target" in value };
 }
 
-export function steerOps(turns: Host) {
-  async function execute(call: SteerCall, input: SteerAction, original?: SteerPress, showJob?: (view: JobView) => void): Promise<SteerReply> {
+export function steerOps(turns: Turns) {
+  async function execute(call: SteerCall, input: SteerAction, original?: SteerPress, showJob?: (view: JobView) => void, mandate?: Ref): Promise<SteerReply> {
     page(call);
-    const { authority, steering, harness } = turns;
+    const { authority, harness } = turns;
+    const steering = authority?.steering;
     const action = structuredClone(input);
     const pressed = structuredClone(original);
     if ("turn" in action) {
@@ -244,7 +245,7 @@ export function steerOps(turns: Host) {
     }
     check(authority && steering, "unavailable");
     const op = pressed?.op ?? crypto.randomUUID();
-    const choice = await steering.choice({ user: call.user, auth: call.auth, signal: call.signal }, action, op, pressed);
+    const choice = await steering.choice({ user: call.user, auth: call.auth, signal: call.signal }, action, op, pressed, mandate);
     check(choice !== "ambiguous", "ambiguous");
     if (!choice) throw new RouteError(404, "missing");
     check(choice.user === call.user, "forbidden");
@@ -254,25 +255,29 @@ export function steerOps(turns: Host) {
       action.question = choice.threshold.question;
       action.questionRev = choice.threshold.questionRev;
     }
-    const planned = plan(action, choice, press);
+    const planned = steerPlan(action, choice, press);
     const { target, control, variant } = planned;
     page(call);
-    return authority.command(call.auth, target, control, variant, call.signal, async scope => {
+    return authority.command(call.auth, target, control, variant, call.signal, async (scope, claimStop) => {
       check(scope.user === call.user && scope.intent.id === control.op && (scope.chat ?? null) === target.chat && scope.session === target.session
         && scope.generation === target.generation && scope.turn === target.turn && scope.path.epoch === control.epoch
-        && scope.path.turn === control.turn && scope.path.attempt === control.attempt, "forbidden");
+        && scope.path.turn === control.turn && (variant.kind === "retry" || variant.kind === "runOn" || scope.path.attempt === control.attempt), "forbidden");
       const { live, approvals } = harness;
       check(live.receipt && live.command, "unavailable");
       const expected = digest({ scope, control, variant });
       const verify = (r: CommandReceipt) => {
         check(r.op === control.op && r.requested === variant.kind && r.generation === scope.generation
-          && r.argsDigest === expected && (r.state === "refused" || r.observed === control.expectedRev), "conflict");
+          && r.argsDigest === expected && r.observed === control.expectedRev
+          && (r.target === target.id || r.state === "refused" && !r.target), "conflict");
       };
       const prior = await live.receipt(scope, control.op);
       if (prior) {
         verify(prior);
-        if (prior.state !== "effective") return { receipt: prior };
-      } else await current(turns, scope, action, planned, call.signal);
+        // Job delivery and the Pi receipt have separate writers. Only a
+        // matching command can reconcile a committed transition on replay.
+        const reconcile = prior.state === "pending" && (variant.kind === "answerJob" || variant.kind === "cancelJob");
+        if (prior.state !== "effective" && !reconcile) return { receipt: prior };
+      } else await current(turns, scope, action, planned, choice);
       page(call);
       if (variant.kind === "approval") {
         check(approvals.decide, "unavailable");
@@ -284,13 +289,17 @@ export function steerOps(turns: Host) {
       const result = await live.command(scope, control, variant);
       verify(result.receipt);
       const reply = outcome(result.receipt, result.value);
+      if (!prior && reply.done && (variant.kind === "stopTurn" || planned.lead) && claimStop()) {
+        await stopSteeredTurn(turns, scope, control, () => !call.signal.aborted);
+      }
       if (showJob && "job" in action && reply.done && !call.signal.aborted) {
         const job = await harness.jobs.get(scope.user, action.job);
         if (job && job.id === action.job && job.scope.user === scope.user && job.scope.chat === scope.chat
-          && job.scope.session === scope.session && job.scope.turn === scope.turn && job.target?.generation === scope.generation) showJob(job);
+          && job.scope.session === scope.session && job.scope.turn === scope.turn && (job.target?.generation === scope.generation
+            || choice.job?.generation === scope.generation && choice.jobStamp === digest(job))) showJob(job);
       }
       return reply;
-    });
+    }, choice.witness);
   }
 
   return {
@@ -304,17 +313,19 @@ export function steerOps(turns: Host) {
     },
     assistant(user: string, mandate: Ref, action: SteerAction, press: SteerPress) {
       return guarded(async () => {
-        check(mandate && turns.steering && press, "forbidden");
-        const input = structuredClone({ action, press });
-        const call = await turns.steering.mandate(user, mandate, input.action, input.press);
+        const steering = turns.authority?.steering;
+        check(mandate && steering && press, "forbidden");
+        const input = structuredClone({ action, press, mandate });
+        const call = await steering.mandate(user, input.mandate, input.action, input.press);
         check(call && call.user === user, "forbidden");
-        return execute(call, input.action, input.press);
+        return execute(call, input.action, input.press, undefined, input.mandate);
       });
     },
     receipt(call: SteerCall, op: string) {
       return guarded(async () => {
         page(call);
-        const { authority, steering } = turns;
+        const { authority } = turns;
+        const steering = authority?.steering;
         check(steering && authority, "unavailable");
         const original = await steering.original({ user: call.user, auth: call.auth, signal: call.signal }, op);
         if (!original) throw new RouteError(404, "missing");
@@ -329,9 +340,10 @@ export function steerOps(turns: Host) {
           const receipt = await live.receipt(scope, op);
           if (!receipt) throw new RouteError(404, "missing");
           check(receipt.op === op && receipt.generation === scope.generation && receipt.requested === variant.kind
+            && receipt.observed === control.expectedRev && (receipt.target === target.id || receipt.state === "refused" && !receipt.target)
             && receipt.argsDigest === digest({ scope, control, variant }), "conflict");
           return { receipt };
-        });
+        }, original.witness);
       });
     },
   };

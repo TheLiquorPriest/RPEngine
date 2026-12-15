@@ -1,7 +1,7 @@
 // §5.1. Private inputs shared with lane authority and the board. A selection
 // is the bounded, independently observed destination, never a credential.
-import type { ApprovalAnswer, ApprovalTarget, Control, JobAnswer, JobQuestionTarget, OwnerCommand,
-  OwnerScope, Ref, RunOnChange, RunView, TrustedRunScope } from "rp-harness/contract";
+import type { ApprovalAnswer, ApprovalTarget, Control, JobAnswer, JobQuestionTarget, JobTarget, OwnerCommand,
+  Ref, RunOnChange, RunView } from "rp-harness/contract";
 import type { CallAuth } from "../app";
 import type { SteerPress } from "../shared/steer";
 
@@ -26,10 +26,7 @@ export type Destination = {
   chat: string | null; session?: string; turn?: string; run?: string;
   generation: string; kind: string; id: string; rev: string;
 };
-export interface LaneCalls {
-  command<T>(auth: CallAuth, target: Destination, control: Control, variant: OwnerCommand, signal: AbortSignal,
-    call: (scope: TrustedRunScope & OwnerScope) => Promise<T>): Promise<T>;
-}
+export type LaneCalls = Pick<import("./authority").LaneAuthority, "steering" | "command">;
 
 export interface SteerCall {
   user: string;
@@ -39,6 +36,7 @@ export interface SteerCall {
 
 export interface SteerChoice {
   user: string;
+  witness?: string;
   session: string;
   observed: Omit<SteerPress, "op" | "confirmTurn">;
   /** The single live view at the selected cut for run and agent commands. */
@@ -50,6 +48,9 @@ export interface SteerChoice {
   /** For the old turn speech route, resolved at that turn's admission. */
   lead?: { key: string; standing: boolean };
   approval?: ApprovalTarget;
+  job?: JobTarget;
+  jobStamp?: string;
+  bytes?: number;
   threshold?: JobQuestionTarget;
 }
 
@@ -57,13 +58,14 @@ export interface SteerIntent {
   target: Destination;
   control: Control;
   variant: OwnerCommand;
+  witness?: string;
 }
 
 export interface SteerSource {
   /** Seek by authenticated user, visible target and generation. For a duplicate
    * return the original observation. For unstamped aliases require an independent
    * observation on that page. Never choose among multiple or incomplete matches. */
-  choice(call: SteerCall, action: SteerAction, op: string, press?: SteerPress): Promise<SteerChoice | "ambiguous" | undefined>;
+  choice(call: SteerCall, action: SteerAction, op: string, press?: SteerPress, mandate?: Ref): Promise<SteerChoice | "ambiguous" | undefined>;
   /** Resolve the original owner intent under the caller's current grant. */
   original(call: SteerCall, op: string): Promise<SteerIntent | undefined>;
   /** Verify a separate recorded mandate for this exact tool invocation and

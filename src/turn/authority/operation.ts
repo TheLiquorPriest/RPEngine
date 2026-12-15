@@ -88,6 +88,7 @@ export class Operation {
   readonly scope;
   #live = true;
   #admitted = false;
+  #stop = false;
   #closed = false;
   #completed = false;
   get open() { return !this.#closed; }
@@ -167,7 +168,19 @@ export class Operation {
     if (!this.candidate || !sameScope(candidate.scope, this.scope) || !same(this.candidate, candidate)
       || !this.current()) return false;
     if (phase === "admission") this.#admitted = true;
-    return this.#admitted && (phase === "admission" || phase === "effect");
+    if (phase === "effect") {
+      if (!this.#admitted || this.facts.live && !same(this.held.head?.(), this.facts.live.head)) return false;
+      this.#stop = candidate.variant.kind === "stopTurn" || candidate.variant.kind === "stopLane";
+      return this.current();
+    }
+    return phase === "admission";
+  }
+
+  // A retained result never enters the writer's effect phase.
+  claimStop() {
+    if (!this.#stop || !this.current()) return false;
+    this.#stop = false;
+    return true;
   }
 
   match(scope: TrustedScope, op: string, index: number) {
@@ -178,7 +191,14 @@ export class Operation {
 
   lease(key: Uint8Array): AuthorityLease & { catalog?: Catalog } {
     const { root, store, actor, run, agent, origin, checkpoint, basis, use, limits, catalog, binding } = this.facts;
-    const snapshot = { scope: this.scope, root, store, actor, run, agent, origin, checkpoint, basis, use, limits, catalog };
+    // Authentication remains the principal's. Only the addressed runner
+    // is exposed as an actor on the Harness command lease.
+    const v = this.candidate?.variant;
+    const custody = this.facts.live?.custody;
+    const id = this.facts.live && v && "agent" in v ? v.agent : custody?.actor;
+    const selected = id && run ? this.facts.live?.head.members.find(m => m.run === run && m.agent.id === id) : undefined;
+    const snapshot = { scope: this.scope, root, store, actor: id ?? actor, run, agent: selected?.agent ?? agent,
+      origin: custody?.origin ?? origin, checkpoint: custody?.checkpoint ?? checkpoint, basis, use, limits, catalog };
     const data = structuredClone(snapshot);
     const cursorKey = Uint8Array.from(key);
     let live = true;
