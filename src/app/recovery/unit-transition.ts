@@ -319,7 +319,7 @@ export function finish(data: string) {
   sync(appCopyPlaces(data).root);
 }
 
-export async function commitReturn(data: string, t: Transition, verify?: () => Promise<void>) {
+export async function commitReturn(data: string, t: Transition, verify?: () => Promise<void>, admission?: () => Promise<void>) {
   const p = appCopyPlaces(data);
   requireFact(t.phase === "testing" || t.phase === "confirmed");
   requireFact(stamp(p.current) === t.candidateStamp);
@@ -342,6 +342,10 @@ export async function commitReturn(data: string, t: Transition, verify?: () => P
     if (t.cutover) requireFact(JSON.stringify(transition(data)) === JSON.stringify(t));
     save(data, { ...t, phase: "confirmed" });
     t.phase = "confirmed";
+  }
+  if (t.cutover) {
+    requireFact(admission);
+    await admission();
   }
   if (t.replace && t.original) {
     // Descending and idempotent. A later attempt sees each moved inode at

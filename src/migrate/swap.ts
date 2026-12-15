@@ -107,7 +107,7 @@ export interface RpeStart {
   cutover: Cutover;
   write<T>(work: () => Promise<T>): Promise<T>;
   verify(): Promise<void>;
-  restore(stop: () => Promise<void>): Promise<void>;
+  restore(stop: () => Promise<void>): Promise<boolean>;
   /** Publishes the switch only after recording its undo information. */
   takeOver(record: SwapRecord): Promise<void>;
   /** Whether RPE answers on today's connection in Lumiverse, under today's model name (`takeOver`), rather than on a connection of its own. */
@@ -472,6 +472,8 @@ export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promis
       if (runs !== rpe.extension.build) throw new Error(`the extension Lumiverse runs is build ${runs}, not this build (${rpe.extension.build}): Lumiverse loads the backend when the extension starts, and it started another`);
     }
     going();
+    cutover.qualified = true;
+    lifecycle.checkpoint(cutover);
     if (prior?.enabled) {
       await prior.disable(() => {
         going();
@@ -489,7 +491,10 @@ export async function swapRun(plan: SwapPlan, rpe: RpeStart, io: SwapIo): Promis
     // Told to stop, the step under way may fail of the same signal, its systemctl being in the terminal's process group: the signal is why the swap ended.
     io.out(`The switch did not go through: ${told !== null ? `it was told to stop (${told})` : error instanceof Error ? error.message : String(error)}.`);
     try {
-      await rpe.restore(lifecycle.stopNew);
+      if (await rpe.restore(lifecycle.stopNew)) {
+        lifecycle.retain();
+        return null;
+      }
       await lifecycle.undo();
     } catch (why) {
       lifecycle.retain();

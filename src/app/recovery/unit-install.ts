@@ -9,8 +9,9 @@ import { type AppConfig, dataPaths, loadConfig } from "../config";
 import { mustRun, type RpeService, type Systemctl } from "../up";
 import { recordRecoverySwap, recoverySnapshot } from "./enrollment";
 import { matches, type Sample } from "./health";
-import { runningProcess, sampleRuntime } from "./manager";
-import { activeOwner, exclusive, returning as returnPath, type Handoff } from "./operation";
+import { sha256 } from "../build-statement";
+import { arm, submit, runningProcess, sampleRuntime } from "./manager";
+import { activeOwner, sameOwner, exclusive, returning as returnPath, type Handoff } from "./operation";
 import { control, newId, pulseFile, target, type Pulse } from "./runtime";
 import { field, fragment, generated, inspect, micros, quiet, requireFact, safePath, unchanged, vacant, verifyRuntime, type Loaded } from "./unit";
 import { applyUnit, checkpoint, commitReturn, finish, prepare, restore, returning, swapTrees, testing, transition, verifyRestored, type Transition } from "./unit-transition";
@@ -85,9 +86,9 @@ function ready(sample: Sample, config: AppConfig, build: string, startup = false
 
 type Boot = Pick<Transition, "kind" | "service" | "bun" | "candidate" | "original" | "text" | "previous" | "invocation" | "boot">;
 
-async function healthy(d: Driver, data: string, t: Boot, config: AppConfig, rollback = false, same = false, self?: Arrival) {
+async function healthy(d: Driver, data: string, t: Boot, config: AppConfig, rollback = false, same = false, self?: Arrival, deadline?: number) {
   const { startMs, askEveryMs } = config.commandLine;
-  const end = performance.now() + startMs;
+  const end = deadline ?? performance.now() + startMs;
   const tree = rollback ? t.original! : t.candidate;
   const text = rollback ? t.previous!.text : t.text;
   let last: Sample | undefined;
@@ -120,27 +121,135 @@ async function healthy(d: Driver, data: string, t: Boot, config: AppConfig, roll
   throw new Error("No verified return from the managed service.");
 }
 
-async function stopCandidate(d: Driver, data: string, t: Transition, retire = true) {
+// The manager must tie this invocation to the submitted start job. Reusing
+// the same bytes, command or even PID is insufficient after a lost reply.
+async function launchMigration(d: Driver, data: string, t: Transition, config: AppConfig, free?: () => boolean) {
+  const cut = t.cutover;
+  requireFact(cut && t.phase === "testing" && t.target === target(config));
+  const end = performance.now() + config.commandLine.startMs;
+  const until = Date.now() + config.commandLine.startMs;
+  const { service, text, bun } = t;
+  const get = await verifyRuntime(d.ctl, service, text, data, bun);
+  quiet(get);
+  stopped(get);
+  const generation = get("InactiveEnterTimestampMonotonic");
+  if (cut.launch) requireFact(cut.returning === "responder" && cut.launch.stopped === generation);
+  const marker = JSON.parse(fragment(appCopyPlaces(data).swapped)?.text ?? "null");
+  requireFact(marker?.to === t.candidate.build && marker.from === (t.original?.build ?? "") &&
+    Number.isSafeInteger(marker.starts) && marker.starts >= 0 && marker.starts + 1 < Number(get("StartLimitBurst")));
+  await checkedTree(appCopyPlaces(data).current, t.candidate.hash);
+  const sample: Sample = { state: "stopped", pid: 0, invocation: "", generation, target: t.target, maintenance: "none",
+    build: t.candidate.build, statement: t.candidate.hash, unit: sha256(JSON.stringify([service, text])) };
+  const guard = await arm(d.ctl, service, "start", sample);
+  try {
+    const id = newId();
+    const holder = await activeOwner(data);
+    requireFact(holder?.pid === process.pid && ["migration", "repair"].includes(holder.what));
+    cut.launch = { owner: holder, id, generation, starts: marker.starts };
+    delete cut.candidate;
+    checkpoint(data, t, cut);
+    const valid = () => {
+      unchanged(service.file, t.written ?? t.previous);
+      return JSON.stringify(transition(data)) === JSON.stringify(t) && (!free || free());
+    };
+    const launched = await submit(args => {
+      requireFact(performance.now() < end);
+      return d.ctl(args);
+    }, service, config, data, { guard, id, action: "start", until, sample, valid });
+    requireFact(typeof launched === "object" && sameOwner(holder, await activeOwner(data)));
+    cut.launch.process = launched;
+    checkpoint(data, t, cut);
+    const booted = await healthy(d, data, t, config, false, false, undefined, end);
+    requireFact(booted.invocation === launched.invocation && booted.pid === launched.pid);
+    cut.candidate = booted;
+    checkpoint(data, t, cut);
+  } finally { guard.close(); }
+}
+
+async function candidateReady(d: Driver, data: string, t: Transition, config: AppConfig, admitted: boolean) {
+  const cut = t.cutover;
+  const expected = cut?.candidate;
+  requireFact(expected && cut?.launch?.process?.invocation === expected.invocation &&
+    cut.launch.process.pid === expected.pid && !cut.launch.stopped && t.target === target(config));
+  const end = performance.now() + config.commandLine.startMs;
+  for (;;) {
+    const sample = await d.sample(d.ctl, t.service, t.text, config, data, t.bun, owner());
+    requireFact(sample.pid === expected.pid && sample.invocation === expected.invocation &&
+      sample.ready?.boot === expected.boot && performance.now() < end);
+    if (ready(sample, config, t.candidate.build, !admitted) && sample.ready.returning === !admitted) break;
+    requireFact(admitted && sample.ready.returning && ready(sample, config, t.candidate.build, true));
+    await Bun.sleep(Math.min(config.commandLine.askEveryMs, end - performance.now()));
+  }
+  const get = await verifyRuntime(d.ctl, t.service, t.text, data, t.bun);
+  quiet(get);
+  const proc = await d.process(get, owner(), [t.bun, copiedFile(data), "serve", "--data", data]);
+  requireFact(proc.pid === expected.pid && proc.invocation === expected.invocation && get("ActiveState") === "active" &&
+    get("SubState") === "running" && JSON.stringify(transition(data)) === JSON.stringify(t));
+}
+
+// Only a still-owned, previously verified installation may answer in place
+// of an independently proven stopped predecessor. This is one new launch.
+export async function rescueMigration(d: Driver, data: string, cut: Cutover, free: () => boolean,
+  check: (config: AppConfig, running: boolean) => Promise<void>) {
+  const t = transition(data);
+  requireFact(t?.phase === "testing" && t.kind === "migration" && JSON.stringify(t.cutover) === JSON.stringify(cut) &&
+    cut.returning === "responder" && cut.candidate && cut.launch?.stopped && cut.launch.process?.invocation === cut.candidate.invocation);
+  t.cutover = cut;
+  const settings = async () => {
+    const { config, update } = await managedSettings(t.service, t.text, data, t.bun, t.memory);
+    requireFact(update.keepCopies === t.keep && target(config) === t.target);
+    return config;
+  };
+  const config = await settings();
+  await check(config, false);
+  await launchMigration(d, data, t, config, free);
+  await commitReturn(data, t, async () => {
+    await check(await settings(), true);
+    await candidateReady(d, data, t, config, false);
+  }, () => candidateReady(d, data, t, config, true));
+}
+
+async function stopCandidate(d: Driver, data: string, t: Transition, retire = true, inspectOnly = false) {
   const { service, text, bun } = t;
   if (!t.written && !t.previous) return;
   unchanged(service.file, t.written ?? t.previous);
   const state = await inspect(d.ctl, service, true);
-  if (!t.previous && state("LoadState") === "not-found") return;
+  if (!t.previous && state("LoadState") === "not-found") {
+    requireFact(!t.cutover?.launch);
+    return;
+  }
   const enabled = state("UnitFileState") === "enabled";
   const get = await verifyRuntime(d.ctl, service, text, data, bun, enabled);
   requireFact(["", "0"].includes(get("Job")));
+  const launch = t.cutover?.launch;
+  if (t.cutover && t.phase === "testing") {
+    requireFact(launch?.process && JSON.stringify(transition(data)) === JSON.stringify(t));
+    if (launch.stopped) requireFact(get("InactiveEnterTimestampMonotonic") === launch.stopped);
+  }
   const restarting = get("ActiveState") === "activating" && get("SubState") === "auto-restart" && get("MainPID") === "0";
   if (get("ActiveState") === "active" || restarting) {
+    if (t.cutover) requireFact(!launch?.stopped && launch?.process?.invocation === get("InvocationID") && !restarting);
     if (!restarting) {
       const proc = await d.process(get, owner(), [bun, copiedFile(data), "serve", "--data", data]);
-      const expected = t.cutover?.candidate;
+      const expected = launch?.process;
       if (expected) requireFact(proc.pid === expected.pid && proc.invocation === expected.invocation);
     }
+    if (inspectOnly) return;
     unchanged(service.file, t.written ?? t.previous);
     await d.ctl(["stop", service.unit]).catch(() => {});
-    stopped(await verifyRuntime(d.ctl, service, text, data, bun, enabled));
-  } else stopped(get);
-  if (retire && !t.previous && enabled) {
+    const after = await verifyRuntime(d.ctl, service, text, data, bun, enabled);
+    quiet(after);
+    stopped(after);
+    if (launch && t.cutover) {
+      launch.stopped = after("InactiveEnterTimestampMonotonic");
+      requireFact(/^\d+$/.test(launch.stopped));
+      checkpoint(data, t, t.cutover);
+    }
+  } else {
+    stopped(get);
+    if (launch) requireFact(launch.stopped || launch.process?.invocation === get("InvocationID"));
+  }
+  if (!inspectOnly && retire && !t.previous && enabled) {
     unchanged(service.file, t.written!);
     await d.ctl(["disable", service.unit]).catch(() => {});
     stopped(await verifyRuntime(d.ctl, service, text, data, bun, false));
@@ -200,16 +309,20 @@ export interface Lifecycle {
 
 // Only the explicit migration command may compensate a pending switch.
 // It must verify and prepare the earlier runtime before stopping this one.
-export async function repairMigration(d: Driver, data: string, t: Transition, compensate: (stop: () => Promise<void>) => Promise<AppConfig>) {
+export async function repairMigration(d: Driver, data: string, t: Transition, compensate: (stop: () => Promise<void>) => Promise<AppConfig | null>) {
   requireFact(t.kind === "migration" && JSON.stringify(transition(data)) === JSON.stringify(t));
-  if (t.phase === "confirmed") return commitReturn(data, t);
+  if (t.phase === "confirmed") {
+    const config = await loadConfig(dataPaths(data), process.env);
+    return commitReturn(data, t, undefined, () => candidateReady(d, data, t, config, true));
+  }
+  if (t.phase === "testing") await stopCandidate(d, data, t, false, true);
   const before = await compensate(async () => {
     if (t.phase === "testing") {
       await stopCandidate(d, data, t, !t.cutover?.candidate);
-      t.phase = "restoring";
+      if (!t.cutover) t.phase = "restoring";
     }
   });
-  await unwind(d, data, t, before);
+  if (before) await unwind(d, data, t, before);
 }
 
 // An explicit installer may reconcile an abandoned reservation, even if
@@ -361,24 +474,20 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
       try {
         await commitReturn(data, t, async () => {
           await check();
-          const expected = t.cutover?.candidate;
-          if (expected) {
-            const s = await d.sample(d.ctl, service, text, next, data, bun, uid);
-            requireFact(ready(s, next, candidate.build, true) && s.pid === expected.pid &&
-              s.invocation === expected.invocation && s.ready!.boot === expected.boot);
-            const get = await verifyRuntime(d.ctl, service, text, data, bun);
-            quiet(get);
-            const proc = await d.process(get, uid, [bun, copiedFile(data), "serve", "--data", data]);
-            requireFact(proc.pid === expected.pid && proc.invocation === expected.invocation);
-          }
+          if (t.cutover) await candidateReady(d, data, t, next, false);
           await i.verifySettings?.(next, false, true);
           beforePublish?.();
-        });
+        }, () => candidateReady(d, data, t, next, true));
         done = true;
       } catch (error) {
         // Once confirmed, cleanup can be retried but undo would destroy
         // the committed responder. Resolve a lost journal-write reply.
-        if (t.phase === "confirmed" || transition(data)?.phase === "confirmed") done = true;
+        const durable = transition(data);
+        if (t.phase === "confirmed" || durable?.phase === "confirmed") {
+          done = true;
+          if (t.cutover && t.phase !== "confirmed" && durable)
+            await candidateReady(d, data, durable, next, true);
+        }
         throw error;
       }
     },
@@ -419,11 +528,10 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
       Object.assign(t, await testing(data, limits(loaded), target(nextConfig)), { cutover });
       await i.verifySettings?.(nextConfig);
       unchanged(service.file, t.written ?? previous);
-      await mustRun(d.ctl, ["start", service.unit]);
-      const booted = await healthy(d, data, t, nextConfig);
-      if (t.cutover) {
-        t.cutover.candidate = booted;
-        checkpoint(data, t, t.cutover);
+      if (t.cutover) await launchMigration(d, data, t, nextConfig);
+      else {
+        await mustRun(d.ctl, ["start", service.unit]);
+        await healthy(d, data, t, nextConfig);
       }
       await i.verifySettings?.(nextConfig);
       started = nextConfig;
@@ -432,7 +540,7 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
       if (t.phase === "testing") {
         // Keep a verified candidate enabled until its predecessor answers.
         await stopCandidate(d, data, t, !t.cutover?.candidate);
-        t.phase = "restoring";
+        if (!t.cutover) t.phase = "restoring";
       }
     },
     async undo() {
@@ -647,16 +755,33 @@ export async function confirmManagedReturn(data: string, arrival?: Arrival) {
     const end = performance.now() + config.commandLine.startMs;
     while (transition(data)) {
       signal.throwIfAborted();
+      const live = transition(data);
+      if (pending.cutover && pending.phase !== "returning") {
+        const owner = await activeOwner(data);
+        requireFact(live?.cutover?.owner === pending.cutover.owner && live.candidateStamp === pending.candidateStamp &&
+          live.cutover.launch && sameOwner(live.cutover.launch.owner, owner));
+        if (live.phase === "confirmed") {
+          const expected = live.cutover.candidate;
+          requireFact(expected && expected.pid === pulse.pid && expected.invocation === pulse.invocation &&
+            expected.boot === pulse.boot && live.target === pulse.target && live.cutover.launch?.process?.invocation === pulse.invocation &&
+            !live.cutover.launch.stopped && pulse.sequence >= 2);
+          unchanged(service.file, live.written ?? live.previous);
+          await checkedTree(appCopyPlaces(data).current, hash);
+          return;
+        }
+        requireFact(live.phase === "testing");
+      }
       requireFact(performance.now() < end);
       if (!await activeOwner(data)) {
         if (!transition(data)) break;
         // A dead installer cannot finish a migration on its own. For a
         // plain install take the real lock, then verify the journal again.
-        requireFact(pending.kind !== "migration" || pending.phase === "confirmed");
+        requireFact(pending.kind !== "migration");
         return exclusive(data, "return", settle);
       }
       await Bun.sleep(Math.min(config.commandLine.askEveryMs, end - performance.now()));
     }
+    requireFact(!pending.cutover || pending.phase === "returning");
     await checkedTree(appCopyPlaces(data).current, hash);
     return;
   }

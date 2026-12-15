@@ -20,6 +20,9 @@ import { type CliIO, runCli } from "../../src/app/cli";
 import { dataPaths, loadConfig } from "../../src/app/config";
 import { STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
 import type { Host } from "../../src/app/commands/up-service";
+import { copyUpdate } from "../../src/app/app-copy";
+import { activeOwner, finishReturn } from "../../src/app/recovery/operation";
+import * as ports from "../../src/app/commands/ports";
 import * as manager from "../../src/app/recovery/manager";
 import { newId, pulseFile, RuntimeControl, target, type Health } from "../../src/app/recovery/runtime";
 import { Builds } from "../../src/app/update";
@@ -154,7 +157,7 @@ describe("the swap, and going back", () => {
   let enabled = false;
   let starts = 0;
   let resumes = 0;
-  let live: { builds: Builds; runtime: RuntimeControl } | undefined;
+  let live: { builds: Builds; runtime: RuntimeControl; admit?: () => Promise<boolean>; returned?: Promise<boolean> } | undefined;
   const closeRuntime = async () => {
     live?.builds.close();
     await live?.runtime.drained();
@@ -164,9 +167,10 @@ describe("the swap, and going back", () => {
     await closeRuntime();
     const paths = dataPaths(data);
     const config = await loadConfig(paths, {});
+    const pending = transition(data);
     let returning = true;
     const builds = new Builds({ version: BUILD, log: lineLog(() => {}), file: {
-      path: program()[1]!, returning: () => returning &&= existsSync(journal(data)),
+      path: program()[1]!, returning: () => pending?.cutover ? returning : returning &&= existsSync(journal(data)),
       service: async () => true, buildOf: async () => { throw Error(); }, startsOn: async () => null,
       settings: async () => { throw Error(); }, restart: () => { throw Error(); }, sleep: Bun.sleep,
     } });
@@ -180,6 +184,20 @@ describe("the swap, and going back", () => {
       else process.env.INVOCATION_ID = previous;
     }
     await live.runtime.start();
+    if (pending?.cutover) {
+      const { runtime } = live;
+      const copy = copyUpdate(data, join(fixture.root, "build", "rpe.js"), async () => null);
+      live.admit = async () => {
+        const pulse = runtime.identity();
+        const hash = await copy.installed();
+        expect(hash).toBe(pending.candidate.hash);
+        await finishReturn(data, pulse, hash, handoff => copy.cameUp({
+          d: userManager({}), service: pending.service, config, pulse, hash: hash!, signal: builds.stopping, handoff,
+        }));
+        returning = false;
+        return true;
+      };
+    }
   }
   const observed: string[] = [];
   const program = () => [bun, join(data, "app", "current", "rpe.js"), "serve", "--data", data];
@@ -189,9 +207,12 @@ describe("the swap, and going back", () => {
 
   function userManager(fault: Record<string, string>): Driver {
     let disabled = false;
+    let starting = false;
+    const transaction = ["--job-mode=fail", "--show-transaction", "--no-block", "start", UNIT];
     return {
       async ctl(args) {
-        const call = args.join(" ");
+        const submitted = args.join(" ") === transaction.join(" ");
+        const call = submitted ? "start " + UNIT : args.join(" ");
         const name = args.at(-1);
         const prior = name === priorUnit;
         if (args[0] === "show" && name === "rpe-" + OTHER_NAME + ".service")
@@ -202,6 +223,14 @@ describe("the swap, and going back", () => {
         if (args[0] === "show") {
           observed.push("show " + name);
           expect(args.slice(0, 3)).toEqual(["show", "--all", "--no-pager"]);
+          if (args[3]?.includes("NRestarts")) {
+            const pre = starting;
+            starting = false;
+            return result(0, ["Id=" + UNIT, "InvocationID=" + (active ? invocation(false) : ""), "NRestarts=0",
+              "ActiveState=" + (pre ? "activating" : active ? "active" : "inactive"),
+              "SubState=" + (pre ? "start-pre" : active ? "running" : "dead"), "Job=" + (pre ? "71" : ""),
+              "MainPID=" + (active && !pre ? pid(false) : 0), "InactiveEnterTimestampMonotonic=" + (10000 + starts)].join("\n"));
+          }
           expect(args[3]).toContain("ExecStart");
           if (!prior && loaded === null) return result(4, "Id=" + (fault.wrongRpe ? "rpe-stranger.service" : UNIT) + "\nLoadState=not-found\nActiveState=inactive\nFragmentPath=\nDropInPaths=\nJob=\n");
           const file = join(unitFolder, name!);
@@ -215,13 +244,14 @@ describe("the swap, and going back", () => {
             UnitFileState: (prior ? existsSync(flags.todayOn) : enabled) ? "enabled" : "disabled",
             Type: "simple", ActiveState: active ? "active" : "inactive", SubState: active ? "running" : "dead",
             MainPID: active ? pid(prior) : 0, InvocationID: active ? invocation(prior) : "",
-            ActiveEnterTimestampMonotonic: "15000", InactiveEnterTimestampMonotonic: "10000",
+            ActiveEnterTimestampMonotonic: "15000", InactiveEnterTimestampMonotonic: String(10000 + (prior ? resumes : starts)),
             ExecStart: action(prior ? priorCommand : program()),
             ...(!prior ? { ExecStartPre: action([bun, join(data, "app", "before-start.mjs"), data, changed ? "3" : "5"]) } : {}),
             MemoryMax: prior ? "3221225472" : unlimited ? "infinity" : "1073741824", MemoryHigh: prior || unlimited ? "infinity" : "858783744",
             Restart: "always", RestartUSec: "2s", TimeoutStopUSec: "30s",
             StartLimitBurst: changed ? "4" : "6", StartLimitIntervalUSec: changed ? "30s" : "1min",
           };
+          if (!prior && fault.queued && active) Object.assign(fields, { ActiveState: "activating", SubState: "auto-restart", MainPID: 0 });
           return result(0, Object.entries(fields).map(([key, value]) => key + "=" + value).join("\n"));
         }
         appendFileSync(log, "systemctl --user " + call + "\n");
@@ -234,11 +264,12 @@ describe("the swap, and going back", () => {
             break;
           case "start " + priorUnit:
             expect(existsSync(flags.rpe)).toBe(false);
+            if (fault.startFailure) return result(1);
             await writeFile(flags.today, "");
             resumes++;
             break;
           case "disable " + priorUnit:
-            expect(existsSync(flags.rpe)).toBe(true);
+            expect(existsSync(flags.rpe) || transition(data)?.cutover?.returning === "responder").toBe(true);
             expect(active).toBe(false);
             if (fault.beforeEffect) return result(1);
             await rm(flags.todayOn);
@@ -268,6 +299,15 @@ describe("the swap, and going back", () => {
             expect(enabled).toBe(true);
             expect(active || existsSync(flags.today)).toBe(false);
             expect(await readFile(join(data, "app", "current", "rpe.js"), "utf8")).toBe("// the app, as built\n");
+            if (submitted) {
+              const t = transition(data)!;
+              const marker = join(data, "app", "swapped.json");
+              const old = await Bun.file(marker).json();
+              expect(t.cutover?.launch?.starts).toBe(old.starts);
+              expect(t.cutover?.launch?.process).toBeUndefined();
+              await writeFile(marker, JSON.stringify({ ...old, starts: old.starts + 1 }));
+              starting = true;
+            }
             await writeFile(flags.rpe, "");
             starts++;
             await startRuntime();
@@ -288,9 +328,12 @@ describe("the swap, and going back", () => {
           default: throw Error("Unexpected manager action " + call);
         }
         if (fault.RPE_SWAP_HANGUP === call) {
-          // The manager completed the action but the CLI lost its reply.
           process.emit("SIGHUP", "SIGHUP");
-          return result(1);
+          if (!submitted) return result(1);
+        }
+        if (submitted) {
+          if (fault.lostStart) throw Error("Lost start reply");
+          return result(0, "Enqueued anchor job 71 " + UNIT + "/start.");
         }
         return result();
       },
@@ -315,8 +358,10 @@ describe("the swap, and going back", () => {
         } });
         const ready: Health = await (await live!.runtime.answer(request)).json();
         const pulse = await Bun.file(pulseFile(data)).json();
+        if (live!.admit && pulse.sequence >= 2) live!.returned ??= live!.admit().catch(() => false);
         if (fault.stalled) ready.sequence = pulse.sequence = 1;
         if (ready.returning) {
+          if (live!.admit && !transition(data)?.cutover?.launch?.process) throw Error("Missing launch proof");
           expect([ready.work, ready.updating]).toEqual(["unknown", true]);
           observed.push("gated " + ready.sequence);
         }
@@ -380,6 +425,8 @@ describe("the swap, and going back", () => {
             return Promise.reject(error);
           }
         }
+        if (more.unhealthy && url.endsWith("/healthz") && transition(data)?.cutover?.returning === "prior")
+          return Promise.resolve(new Response(null, { status: 503 }));
         return url.startsWith(`http://127.0.0.1:${place.port}/`) && !existsSync(flags.today) && (!existsSync(flags.rpe) || more.RPE_SWAP_RPE_FAILS) ? Promise.reject(new TypeError(`Unable to connect to ${url}`)) : fetch(url, init);
       },
     };
@@ -389,6 +436,8 @@ describe("the swap, and going back", () => {
     let code: number;
     observed.length = 0;
     const driver = userManager(more);
+    const listener = more.startFailure ? spyOn(ports, "portFree").mockImplementation((address, port) => address === "127.0.0.1" && port === place.port &&
+      !more.occupied && !existsSync(flags.today) && !existsSync(flags.rpe)) : null;
     const host: Host = { platform: "linux", uid: process.getuid!(), bun, driver };
     // down has no CLI host hook. Stub only its local manager and process
     // boundary, leaving verification, locking and deletion on the CLI path.
@@ -398,6 +447,7 @@ describe("the swap, and going back", () => {
       code = await runCli(line, io, { host, version: BUILD, appFile: join(fixture.root, "build", "rpe.js") });
       if (!existsSync(journal(data)) && live) expect(live.builds.returning).toBe(false);
     } finally {
+      listener?.mockRestore();
       processOf?.mockRestore();
       local?.mockRestore();
       await rm(socket, { force: true });
@@ -423,7 +473,12 @@ describe("the swap, and going back", () => {
       },
     });
 
-  beforeAll(async () => {
+  async function initialize() {
+    loaded = null;
+    enabled = false;
+    starts = resumes = 0;
+    registered = BUILD;
+    answers = [];
     fixture = await buildFixture("operator");
     await rm(join(fixture.userFolder, STRAY));
     home = join(fixture.root, "home");
@@ -467,14 +522,16 @@ describe("the swap, and going back", () => {
     const proven = await rpe(["migrate", "--lumiverse", fixture.sources.lumiverse, "--user", USER, "--data", data]);
     if (proven.code !== 0) throw new Error(`the real run before the switch stopped: ${proven.out}`);
     backupsBefore = (await treeSums(join(data, "backups"))).size;
-  });
+  }
 
-  afterAll(async () => {
+  async function dispose() {
     await closeRuntime();
     await place.stop(true);
     await lumiverse.stop();
     await fixture.remove();
-  });
+  }
+  beforeAll(initialize);
+  afterAll(dispose);
 
   test("the original one-second budget cannot observe the default second heartbeat, even with a valid identity", async () => {
     const before = await treeSums(data);
@@ -734,7 +791,7 @@ describe("the swap, and going back", () => {
     expect(code).toBe(1);
     expect(out).toContain("The switch did not go through: it was told to stop (SIGHUP).");
     expect(out).toContain(`Put back as it was: ${UNIT} is stopped; ${MARK_OFF}; RPE's config is as it was; the switch's record is taken out; lumiah-home.service runs again; RPE's prior installation is restored.`);
-    expect(await asked()).toEqual(["health idle", "systemctl --user stop lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user start ${UNIT}`, `systemctl --user stop ${UNIT}`, `systemctl --user disable ${UNIT}`, "systemctl --user start lumiah-home.service", "health idle", "systemctl --user daemon-reload"]);
+    expect(await asked()).toEqual(["health idle", "systemctl --user stop lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user start ${UNIT}`, `systemctl --user stop ${UNIT}`, "systemctl --user start lumiah-home.service", "health idle", `systemctl --user disable ${UNIT}`, "systemctl --user daemon-reload"]);
     // Never both on: today's unit runs, and is still started at boot; RPE's is gone.
     expect(existsSync(flags.today)).toBe(true);
     expect(existsSync(flags.todayOn)).toBe(true);
@@ -803,6 +860,10 @@ describe("the swap, and going back", () => {
           expect(existsSync(flags.rpe) && enabled).toBe(true);
           expect(observed).not.toContain("stop " + UNIT);
           if (failure === "replaced") expect(observed).not.toContain("enable " + priorUnit);
+          expect(await activeOwner(data)).toBeNull();
+          expect(await live!.returned).toBe(false);
+          expect(live!.builds.returning).toBeTrue();
+          await expect(live!.admit!()).rejects.toThrow();
           const parked = await localState();
           const pending = await readFile(journal(data));
           const refused = await up({ wrongUnit: "1" });
@@ -932,6 +993,8 @@ describe("the swap, and going back", () => {
     expect(observed.indexOf("process " + priorUnit)).toBeGreaterThanOrEqual(0);
     expect(observed.indexOf("process " + priorUnit)).toBeLessThan(observed.indexOf("stop " + priorUnit));
     expect(observed.filter(op => op === "ready").length).toBeGreaterThanOrEqual(2);
+    expect(await live!.returned).toBe(true);
+    expect(live!.builds.barred).toBe(false);
     expect(observed.indexOf("gated 1")).toBeGreaterThanOrEqual(0);
     expect(observed.indexOf("gated 2")).toBeGreaterThan(observed.indexOf("gated 1"));
     expect(observed.indexOf("gated 2")).toBeLessThan(observed.indexOf("disable " + priorUnit));
@@ -1266,7 +1329,7 @@ describe("the swap, and going back", () => {
     }
   });
 
-  // Keep this last. A failed refusal must not change which connection a
+  // A failed refusal must not change which connection a
   // later canonical migration selects or which provider key it presents.
   test("with no matching connection a wrong prior identity must be refused before creating a connection or changing keys", async () => {
     const saved = new Map(lumiverse.connections);
@@ -1296,4 +1359,67 @@ describe("the swap, and going back", () => {
       for (const [id, profile] of saved) lumiverse.connections.set(id, profile);
     }
   });
+  for (const failure of ["unhealthy", "occupied", "startFailure", "substitution", "queued", "lostStart"] as const) {
+    test("a fresh switch verifies admission and launch ownership on " + failure, async () => {
+      await dispose();
+      await initialize();
+      const paths = dataPaths(data);
+      await writeFile(paths.config, JSON.stringify({ port: ownPort, lumiverse: { connection: TODAYS_CONNECTION, user: USER } }));
+      await writeFile(paths.globalConfig, "commandLine:\n  waitMs: 200\n  startMs: 2000\nservice:\n  heartbeatSeconds: 1\n");
+      const fault: Record<string, string> = { [failure]: "1" };
+      if (failure === "substitution" || failure === "queued") {
+        fault.lostEnable = "1";
+        delete fault.queued;
+      } else if (failure !== "lostStart") fault.afterEffect = "1";
+      if (failure === "occupied") fault.startFailure = "1";
+      const first = await up(fault);
+      expect(first.code).toBe(1);
+      expect(first.out).not.toContain("Started " + UNIT);
+      if (failure === "startFailure") {
+        expect(first.out).toContain("RPE resumed");
+        expect(observed.filter(s => s === "start " + UNIT)).toHaveLength(2);
+        expect(existsSync(flags.today) || existsSync(flags.todayOn)).toBe(false);
+        expect(enabled && existsSync(flags.rpe)).toBe(true);
+        expect(await live!.returned).toBe(true);
+        expect(live!.builds.barred).toBe(false);
+        expect(await live!.builds.recoveryWork()).toBe("idle");
+        expect(providerKeys()).toContain(sha256(LOOPBACK_KEY));
+        expect(transition(data)).toBeNull();
+        expect((await up()).out).toContain("The switch stands");
+        expect(observed).not.toContain("stop " + UNIT);
+        return;
+      }
+      const cut = transition(data)!.cutover!;
+      expect(first.out).toContain("Rollback is incomplete");
+      expect(cut.launch?.id).toBeDefined();
+      expect(!!cut.launch?.process).toBe(failure !== "lostStart");
+      if (failure === "unhealthy" || failure === "occupied") {
+        expect(cut.returning).toBe("prior");
+        expect(existsSync(flags.today)).toBe(failure === "unhealthy");
+        expect(existsSync(flags.rpe)).toBe(false);
+        expect(observed.filter(s => s === "start " + UNIT)).toHaveLength(1);
+        if (failure === "unhealthy") expect(cut.resumed?.invocation).toBe(invocation(true));
+        const retry = await up();
+        expect(retry.out).toContain("Reconciled the interrupted switch");
+        expect(observed).not.toContain("start " + UNIT);
+        expect(existsSync(flags.today) && existsSync(flags.todayOn)).toBe(true);
+        expect(transition(data)).toBeNull();
+        return;
+      }
+      expect(existsSync(flags.rpe)).toBe(true);
+      const previous = invocation(false);
+      starts++;
+      await startRuntime();
+      expect(invocation(false)).not.toBe(previous);
+      const retry = await up(failure === "queued" ? { queued: "1" } : {});
+      expect(retry.out).not.toContain("Reconciled the interrupted switch");
+      expect(observed).not.toContain("stop " + UNIT);
+      expect(observed).not.toContain("disable " + UNIT);
+      expect(observed).not.toContain("start " + priorUnit);
+      expect(observed).not.toContain("enable " + priorUnit);
+      expect(enabled && existsSync(join(unitFolder, UNIT)) && existsSync(flags.rpe)).toBe(true);
+      expect(live!.builds.returning).toBe(true);
+      expect(transition(data)?.cutover?.launch).toEqual(cut.launch);
+    });
+  }
 });

@@ -109,6 +109,12 @@ if (t) {
   check(t.kind === "update" || t.kind === "install" || t.kind === "migration");
   const script = read(join(app, "before-start.mjs"));
   check(!t.previous || script === t.pre || sha(t.pre) === "${legacyHash}");
+  // Only the switch owner may spend a start on the uncommitted data.
+  // Never start a fallback over a migration's still-published account.
+  if (t.cutover && t.phase !== "returning") {
+    const launch = t.cutover.launch;
+    check(t.phase === "testing" && launch && !launch.process && launch.starts === m?.starts);
+  }
   if (t.phase === "returning") {
     check(!m && t.original && t.previous && read(t.service.file) === t.previous.text);
     check(stamp(current) === t.originalStamp);
@@ -155,6 +161,7 @@ if (!t || t.phase === "testing") {
     process.exit(0);
   }
 }
+check(!t?.cutover);
 if (!t) {
   // A non-managed copy (or a marker left by the earlier updater).
   check(stat(good)?.isDirectory() && !stat(next));

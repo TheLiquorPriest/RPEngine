@@ -620,10 +620,11 @@ describe("RPE's own copy takes a new build", () => {
           ...io, env: { XDG_CONFIG_HOME: root, INVOCATION_ID: invocation },
           out(line) {
             io.out(line);
-            if (line.includes("listens on")) io.stop();
+            if (mode !== "migration" && line.includes("listens on")) io.stop();
           },
         }, { appFile: join(p.current, "rpe.js"), version: "new2", areas: [{ name: "fixture", started(app) {
           expect(app.builds.barred).toBeTrue();
+          app.builds.recoveryActivity(() => "idle" as const);
           app.builds.registered("new2");
           expect(app.builds.status().extension).toBe("new2");
         } }] });
@@ -643,7 +644,22 @@ describe("RPE's own copy takes a new build", () => {
         const sample = d.sample;
         let running: Promise<number> | undefined;
         let last = 0;
+        let launching = false;
         d.ctl = async args => {
+          if (args[3]?.includes("NRestarts")) {
+            const pre = launching;
+            launching = false;
+            const state = { ...fields, NRestarts: 0, ...(pre ? { Job: "42", MainPID: "0", ActiveState: "activating", SubState: "start-pre" } : {}) };
+            return { code: 0, err: "", out: Object.entries(state).map(([k, v]) => k + "=" + v).join("\n") };
+          }
+          if (args[0] === "--job-mode=fail") {
+            expect(args).toEqual(["--job-mode=fail", "--show-transaction", "--no-block", "start", fields.Id]);
+            await ctl(["start", fields.Id]);
+            launching = true;
+            running = serve();
+            running.catch(() => {});
+            return { code: 0, err: "", out: "Enqueued anchor job 42 " + fields.Id + "/start." };
+          }
           const result = await ctl(args);
           if (args[0] === "start") {
             running = serve();
@@ -656,7 +672,10 @@ describe("RPE's own copy takes a new build", () => {
           const [ctl, unit, text, cfg, path, bun, uid, hold] = args;
           const observed = await manager.sampleRuntime(ctl, unit, text, cfg, path, bun, uid, hold, processOf);
           if (observed.ready) {
-            expect(observed.ready).toMatchObject({ work: "unknown", returning: true, updating: true });
+            if (mode === "migration" && !observed.ready.returning) {
+              expect(transition(data)?.phase).toBe("confirmed");
+              expect(observed.ready.updating).toBe(false);
+            } else expect(observed.ready).toMatchObject({ work: "unknown", returning: true, updating: true });
             last = observed.ready.sequence;
           }
           return observed;
@@ -675,6 +694,7 @@ describe("RPE's own copy takes a new build", () => {
               return true;
             }));
           } else await exclusive(data, "update", () => install({ ...request, config }, d));
+          if (mode === "migration") io.stop();
           expect(last).toBeGreaterThanOrEqual(2);
           expect(await running!).toBe(0);
         } finally {

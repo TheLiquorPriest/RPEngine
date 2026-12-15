@@ -3,7 +3,7 @@
 
 import { join, resolve } from "node:path";
 import { verifySettings, type ServiceInstall } from "./up-service";
-import { driver, install, repairMigration, type Driver } from "../recovery/unit-install";
+import { driver, install, repairMigration, rescueMigration, type Driver } from "../recovery/unit-install";
 import { insertKey, takeKeyHash } from "../auth";
 import { configOf, loadConfig } from "../config";
 import { type Cutover, type PriorState, connectionState, putBack, serialized, snapshot, verifyMark, written } from "../../migrate/cutover";
@@ -11,7 +11,7 @@ import { keepSwap } from "../../migrate/going-back";
 import { hashJson } from "../../shared/hash";
 import { commandLineDatabase } from "./database";
 import { exclusive, pendingOperation } from "../recovery/operation";
-import { transition } from "../recovery/unit-transition";
+import { checkpoint, transition } from "../recovery/unit-transition";
 import { target } from "../recovery/runtime";
 import { consentFile } from "../recovery/enrollment";
 import { connectionsWhere, installedExtension, type LumiverseCall } from "../../adapter/lumiverse/install-calls";
@@ -34,6 +34,7 @@ import type { Flags } from "./args";
 import { extensionLeft, sayLeft } from "./left";
 import { readyToMigrate } from "./migrate";
 import { ownConnection } from "./own-connection";
+import { portFree } from "./ports";
 import { runLine } from "./run-line";
 import { serverAnswer, serverUrl } from "./running";
 import { treeLayout } from "./tree-layout";
@@ -150,7 +151,8 @@ export async function priorRuntime(d: Driver, runtime: Pick<SavedRuntime, "servi
       requireFact(get("SubState") === "running");
       const proc = await d.process(get, uid, command);
       requireFact(proc.pid === Number(get("MainPID")) && proc.invocation === get("InvocationID"));
-    } else requireFact(get("MainPID") === "0" && get("ActiveState") === "inactive" && get("SubState") === "dead");
+    } else requireFact(get("MainPID") === "0" && (get("ActiveState") === "inactive" && get("SubState") === "dead" ||
+      get("ActiveState") === "failed" && get("SubState") === "failed"));
     unchanged(file, before);
     unchanged(script, program);
     unchanged(config, settings);
@@ -183,14 +185,16 @@ export async function priorRuntime(d: Driver, runtime: Pick<SavedRuntime, "servi
       }
       if (state.active) requireFact(initial.active);
     },
-    async resume() {
+    async resume(resumed?: PriorState) {
       const state = await check();
       requireFact(initial.active && state.enabled === initial.enabled);
+      if (resumed || state.active) requireFact(hashJson(state) === hashJson(resumed ?? initial));
       if (!state.active) await d.ctl(["start", unit]).catch(() => {});
       const after = await check();
+      if (!state.active && !after.active && after.enabled === initial.enabled) return null;
       requireFact(after.active && after.enabled === initial.enabled &&
         (state.active ? after.invocation === state.invocation && after.pid === state.pid : after.invocation !== initial.invocation));
-      return async () => requireFact(hashJson(await check()) === hashJson(after));
+      return { after, verify: async () => requireFact(hashJson(await check()) === hashJson(after)) };
     },
     async disable(dispatch?: () => void) {
       const state = await check();
@@ -249,14 +253,54 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
   const ctx = { paths, config: current, io, version, what: "rpe up" };
   const owner = hashJson([data, user, current.lumiverse.url, identifier, lumiverse, runtime, flags.runtime ?? null, service, line.bun]);
   type Bound = Awaited<ReturnType<typeof prior>>;
-  const restore = async (cut: Cutover, selected: Bound | undefined, config: SavedRuntime | undefined, stop: () => Promise<void>) => {
+  const restore = async (cut: Cutover, selected: Bound | undefined, config: SavedRuntime | undefined,
+    stop: () => Promise<void>, record: () => void) => {
     requireFact(cut.owner === owner && Boolean(selected) === Boolean(cut.prior));
+    if (cut.launch && !cut.launch.process) throw new Error("The launch outcome is unknown. Neither service was changed by repair.");
+    const phase = (next: Cutover["returning"]) => {
+      cut.returning = next;
+      record();
+    };
+    phase("preparing");
     if (selected) await selected.prepare(cut.disabling === true);
     await stop();
     if (cut.stopping && selected?.active && config) {
-      const verify = await selected.resume();
+      phase("prior");
+      const resumed = await selected.resume(cut.resumed);
+      if (!resumed) {
+        // No response is never evidence of death. Only a quiet stopped unit
+        // and a free listener permit this last attributed start.
+        const free = () => portFree(config.listen, config.port);
+        requireFact(cut.qualified && cut.candidate && cut.launch?.stopped && cut.snapshot && free());
+        phase("responder");
+        await rescueMigration(d, data, cut, free, async (next, running) => {
+          requireFact(next.address === config.listen && next.port === config.port && cut.snapshot);
+          written(data, user, cut.snapshot);
+          for (const mark of cut.marks) {
+            const state = await connectionState(call, mark.id);
+            requireFact(state.identity === mark.identity && state.marked);
+          }
+          if (!running) {
+            if (selected.enabled) {
+              cut.disabling = true;
+              record();
+              await selected.disable().catch(() => {});
+            }
+          } else {
+            requireFact(await registeredBuild(paths, next, io) === version);
+            const answer = await serverAnswer(next, io);
+            requireFact(answer && "rpe" in answer);
+          }
+          await selected.retired();
+        });
+        io.err("The previous runtime could not start. RPE resumed with the migrated data and is accepting work.");
+        return true;
+      }
+      cut.resumed = resumed.after;
+      record();
       await verifyPriorHealth(config, swapIo);
-      await verify();
+      await resumed.verify();
+      phase("verified");
     }
     for (const mark of [...cut.marks].reverse()) await verifyMark(call, mark.id, mark.identity, false);
     if (cut.snapshot) {
@@ -264,6 +308,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
       try { await serialized(paths, current.commandLine.waitMs, async () => putBack(data, user, cut.snapshot!)); }
       finally { lock.release(); }
     }
+    return false;
   };
   if (pendingOperation(data)) {
     // A new invocation may compensate, never replay, a previous switch.
@@ -277,7 +322,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
     requireFact(!cut.prior || config);
     const selected = config ? await prior(config, cut.prior) : undefined;
     await exclusive(data, "repair", () => repairMigration(d, data, t, async stop => {
-      await restore(cut, selected, config ?? undefined, stop);
+      if (await restore(cut, selected, config ?? undefined, stop, () => checkpoint(data, t, cut))) return null;
       return loadConfig(paths, io.env);
     }));
     io.err("Reconciled the interrupted switch. Check service status before trying again.");
@@ -349,7 +394,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
             requireFact(current.identity === mark.identity && current.marked);
           }
         },
-        restore: stop => restore(cutover, selected, plan.took?.config, stop),
+        restore: stop => restore(cutover, selected, plan.took?.config, stop, () => steps.checkpoint(cutover)),
         async takeOver(record) {
           const lock = await takeLock(ctx);
           try {

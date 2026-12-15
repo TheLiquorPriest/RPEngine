@@ -10,7 +10,7 @@ import { SIGN_IN_PART } from "../app/command-routes";
 import { CONFIG_LOCK_FOLDER, dataPaths, type DataPaths } from "../app/config";
 import { operationRoot } from "../app/recovery/operation";
 import { fragment, owns, publish, publishOwned, requireFact, unchanged, type Receipt } from "../app/recovery/unit";
-import { takeFolderLock } from "../app/data-folder";
+import { takeFolderLock, type LockHolder } from "../app/data-folder";
 import { sha256 } from "../app/build-statement";
 import { hashJson } from "../shared/hash";
 import { isRecord, type JsonValue } from "../shared/json";
@@ -29,6 +29,17 @@ export interface Cutover {
   prior?: PriorState;
   stopping?: boolean;
   disabling?: boolean;
+  qualified?: boolean;
+  launch?: {
+    owner: LockHolder;
+    id: string;
+    generation: string;
+    starts: number;
+    process?: { invocation: string; pid: number };
+    stopped?: string;
+  };
+  returning?: "preparing" | "prior" | "responder" | "verified";
+  resumed?: PriorState;
   candidate?: { invocation: string; pid: number; boot: string };
   marks: { id: string; identity: string }[];
   snapshot?: Snapshot;
