@@ -11,9 +11,7 @@ import { isRecord } from "../shared/json";
 import { advanceWork, emptyWork } from "../shared/talk-work";
 import type { Turns } from "./lane";
 import { undoAnswer, undoReply } from "./review";
-import { CHANGE_BYTES } from "../store/change-units";
 import { changeDescriptions } from "../play/gm-read";
-import { TURN_DEFAULTS } from "./settings";
 import { talkShown, type DisplayedCall } from "./talk";
 
 const T = shape.text();
@@ -74,10 +72,19 @@ const stopped = shape.named("TalkStopped", "Whether a run of the thread was goin
 
 /** .21's serialized receipt is a hint only. It cannot grant access to a change.
  * Read a bounded tail and verify the id against the stored origin in changePage. */
-function displayed(entry: Extract<TalkEntry, { kind: "tool" }>, unique: boolean): DisplayedCall {
+function displayed(entry: Extract<TalkEntry, { kind: "tool" }>, unique: boolean, room: { bytes: number }): DisplayedCall | undefined {
   const args = entry.arguments;
   const tool = entry.tool === "tool_use" && isRecord(args) && typeof args.name === "string" ? args.name : entry.tool;
-  const tail = entry.answer.slice(-CHANGE_BYTES);
+  if (entry.id.length + entry.call.length + tool.length > room.bytes) return;
+  room.bytes -= Buffer.byteLength(entry.id) + Buffer.byteLength(entry.call) + Buffer.byteLength(tool);
+  if (room.bytes < 0) return;
+  const tail = entry.answer.slice(Math.max(0, entry.answer.length - room.bytes));
+  const bytes = Buffer.byteLength(tail);
+  if (bytes > room.bytes) {
+    room.bytes = 0;
+    return;
+  }
+  room.bytes -= bytes;
   const start = tail.lastIndexOf('{"receipt":');
   let anchor: number | undefined;
   if (start >= 0) {
@@ -146,15 +153,28 @@ export function talkRoutes(turns: Turns) {
         signal.throwIfAborted();
         const { scope, view } = await thread(user, params.talk);
         signal.throwIfAborted();
-        const page = await api().read(scope, { ...(query.before !== undefined ? { before: query.before } : {}), ...(query.limit !== undefined ? { limit: query.limit } : {}) });
+        const limits = await turns.talks.limits(scope);
+        signal.throwIfAborted();
+        const limit = Math.min(query.limit ?? limits.entries, limits.entries);
+        const page = await api().read(scope, { ...(query.before !== undefined ? { before: query.before } : {}), limit });
         signal.throwIfAborted();
         const counts = new Map<string, number>();
-        for (const e of page.entries) if (e.kind === "tool") counts.set(e.call, (counts.get(e.call) ?? 0) + 1);
-        const complete = !query.before && !page.before;
-        const calls = page.entries.flatMap((e) => e.kind === "tool" && (query.changeEntry === undefined || e.id === query.changeEntry)
-          ? [displayed(e, complete && counts.get(e.call) === 1)] : []);
+        let complete = !query.before && !page.before;
+        let keys = limits.bytes;
+        for (const e of page.entries) if (complete && e.kind === "tool") {
+          if (e.call.length > keys || (keys -= Buffer.byteLength(e.call)) < 0) complete = false;
+          else counts.set(e.call, (counts.get(e.call) ?? 0) + 1);
+        }
+        const calls: DisplayedCall[] = [];
+        const room = { bytes: limits.bytes };
+        for (const e of page.entries) {
+          if (e.kind !== "tool" || (query.changeEntry !== undefined && e.id !== query.changeEntry)) continue;
+          if (calls.length >= limits.page || room.bytes <= 0) break;
+          const call = displayed(e, complete && counts.get(e.call) === 1, room);
+          if (call) calls.push(call);
+        }
         if (query.changeAfter !== undefined && (query.changeEntry === undefined || calls.length !== 1)) throw new RouteError(400, "changeEntry");
-        const { pages, rows, units, targets } = turns.talks.changePage(scope, calls, TURN_DEFAULTS.turnsPage.size, query.changeAfter);
+        const { pages, rows, units, targets } = turns.talks.changePage(scope, calls, limits.page, query.changeAfter, limits);
         const ids = [...pages.values()].flatMap((p) => p.ids);
         const stamps = new Map<string, string>();
         const current = turns.store.user(user);
@@ -163,7 +183,7 @@ export function talkRoutes(turns: Turns) {
           if (chat && !stamps.has(chat)) stamps.set(chat, current.undoStamp(chat));
         }
         signal.throwIfAborted();
-        const descriptions = await changeDescriptions(turns.store, user, ids, CHANGE_BYTES).catch(() => null);
+        const descriptions = await changeDescriptions(turns.store, user, ids, limits.bytes).catch(() => null);
         signal.throwIfAborted();
         const stale = new Set([...stamps].filter(([chat, stamp]) => !stamp || current.undoStamp(chat) !== stamp).map(([chat]) => chat));
         const entries = page.entries.map((e): Infer<typeof entryShape> => {
@@ -197,6 +217,8 @@ export function talkRoutes(turns: Turns) {
         signal.throwIfAborted();
         const run = view.run ?? turns.talks.lastRun(scope);
         if (!run) return { ...emptyWork(null), unavailable: true as const, now: Date.now() };
+        const limits = await turns.talks.limits(scope);
+        signal.throwIfAborted();
         const records = await turns.trace.records(scope, run);
         signal.throwIfAborted();
         const belongs = (r: (typeof records)[number]) => r.scope.user === user && r.scope.chat === scope.chat && r.scope.session === scope.session && r.scope.turn === undefined;
@@ -210,7 +232,7 @@ export function talkRoutes(turns: Turns) {
           chain.set(id, part);
           const link = part.find((r) => r.event.kind === "resumed" && "run" in r.event && r.event.run === "talk" && r.event.after === "restart" && r.event.previousRun !== undefined);
           id = link?.event.kind === "resumed" && "run" in link.event ? link.event.previousRun : undefined;
-          if (id !== undefined && (!id || chain.has(id) || chain.size >= TURN_DEFAULTS.turnsPage.size)) {
+          if (id !== undefined && (!id || chain.has(id) || chain.size >= limits.entries)) {
             return { ...emptyWork(run), unavailable: true as const, now: Date.now() };
           }
           if (id) source = await turns.trace.records(scope, id);

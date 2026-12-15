@@ -4340,9 +4340,11 @@ export class UserStore {
    * on the page. A refusal for any part leaves the entire edit in place. */
   projectChanges(read: ChangeRead): ChangeResult {
     if (read.kind === "words") return { kind: "words", ...changeLines(this.store, this.id, read.ids, read.bytes) };
-    const { chat, members } = read;
+    const { chat, members, limits } = read;
     const stamp = this.undoStamp(chat);
     const refuse = (left: Report[]): ChangeResult => ({ kind: "undo", plan: { chat, stamp, left, inputs: [], outcomes: [] } });
+    const oversized = () => refuse([{ code: "not_reversible", values: { reason: "oversize" } }]);
+    if (!members.length || members.length > limits.members) return oversized();
     const unit = members.map((id) => this.changeOrThrow(id)).sort((a, b) => a.ord - b.ord);
     const first = unit[0]!;
     const problem = (code: string) => refuse([{ code, values: { change: first.id, op: first.op } }]);
@@ -4356,11 +4358,14 @@ export class UserStore {
     const now = inReality(head.state, first.reality);
     if (!was || !now) return problem("unknown_reality");
     const plan = reversal(unit, was, now, this.store.env, placement.later);
-    if (plan.left.length) return refuse(plan.left);
+    if (plan.left.length) return plan.left.length > limits.members || Buffer.byteLength(JSON.stringify(plan.left)) > limits.bytes ? oversized() : refuse(plan.left);
+    if (plan.inputs.length > limits.members) return oversized();
     if (!plan.inputs.length) return problem("not_reversible");
     const given: ChangeInput[] = plan.inputs.map((i) => ({ ...i, by: "player", source: "player", reality: first.reality,
       cite: { ...(isRecord(i.cite) ? i.cite : {}), undoes: first.id } }));
+    if (Buffer.byteLength(JSON.stringify(given)) > limits.bytes) return oversized();
     const { inputs, outcomes, slices } = this.checkOwner(chat, given, null);
+    if (inputs.length > limits.members || Buffer.byteLength(JSON.stringify({ inputs, outcomes })) > limits.bytes) return oversized();
     if (slices.size || outcomes.length !== inputs.length || outcomes.some((o) => !o.applied)) return problem("not_reversible");
     return { kind: "undo", plan: { chat, stamp, inputs, outcomes, left: [] } };
   }

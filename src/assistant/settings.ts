@@ -10,6 +10,9 @@ import { IFACE_DEFAULTS } from "../iface/kit";
 export const ASSISTANT_DEFAULTS = Object.freeze({
   /** The definition the Assistant page talks with, by its name. */
   agent: "assistant",
+  changePage: 50,
+  changeMembers: 500,
+  changeBytes: 64 * 1024,
   /** The log lines one read of RPE's own log gives, the newest first. */
   logLines: 100,
   /** Lumiverse's own folder, the one that holds its `user-docs` and `developer-docs`: none as shipped, and then its docs are not searched. */
@@ -72,6 +75,17 @@ export const ASSISTANT_TRY_FIRST_EVENTS: Setting = {
   about: "How many of the stopped turn's last trace records, as facts, the Assistant is given when it tries first (Let the Assistant try first). The whole trace is on the turn's page, and in its folder.",
   effect: "use",
 };
+
+// Registered together with the settings page and its generated help.
+function changeLimit(key: string, value: number) {
+  return { key, default: value, takes: { type: "whole", least: 1 }, perConnection: false, name: key, about: "", effect: "use" } as const;
+}
+
+export const CHANGE_SETTINGS = {
+  page: changeLimit("assistant.changePage", ASSISTANT_DEFAULTS.changePage),
+  members: changeLimit("assistant.changeMembers", ASSISTANT_DEFAULTS.changeMembers),
+  bytes: changeLimit("assistant.changeBytes", ASSISTANT_DEFAULTS.changeBytes),
+} satisfies NumberSettings<"page" | "members" | "bytes">;
 
 /** The service tools' numbers. */
 export const SERVICE_SETTING_DEFS = {

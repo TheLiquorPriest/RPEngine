@@ -12,20 +12,24 @@
 
 import type { Database } from "bun:sqlite";
 import type { AgentRef, FilesPort, Harness, JsonObject, JsonValue, Log, ReplyError, ReplySink, RunScope, TalkView, ToolResult, Usage } from "rp-harness/contract";
-import { changeUnits } from "../store/change-units";
+import { changeUnits, type ChangeLimits } from "../store/change-units";
 import { isRecord } from "../shared/json";
-import { TURN_DEFAULTS } from "./settings";
+import { harnessSettings } from "../app/setting-list";
 import { shape } from "../app";
-import { portTexts, readConfig } from "../app/config-read";
+import { portTexts, readConfig, type ConfigRead } from "../app/config-read";
 import { LIVE_JOBS, type LiveHub, liveKind } from "../app/live";
 import { TALK_SESSION } from "../assistant";
-import { ASSISTANT_AGENT } from "../assistant/settings";
+import { ASSISTANT_AGENT, CHANGE_SETTINGS } from "../assistant/settings";
 import { Lines } from "../iface";
 import type { Report, Store } from "../store";
 import type { Writes } from "./kv";
 import { guidanceTexts } from "./texts";
 
 const T = shape.text();
+const talkSettings = harnessSettings().filter((s) => s.key === "talk.page" || s.key === "talk.entriesPage");
+const threadPage = talkSettings.find((s) => s.key === "talk.page")!;
+const entriesPage = talkSettings.find((s) => s.key === "talk.entriesPage")!;
+const defaultLimits = { members: CHANGE_SETTINGS.members.default, bytes: CHANGE_SETTINGS.bytes.default };
 
 /** The view that tells an agent whether it runs in a thread or in a job of his (its name kept: his own copies of the guidance name it). */
 export const TALK_GATE = "talk:gate";
@@ -170,14 +174,16 @@ export class Talks {
     const { harness, log } = this.#d;
     const { talk, talks } = harness();
     if (talk === undefined || talks === undefined) throw new Error("RPH gives no talks: the Assistant needs RPH's build 3.");
-    const agent = await this.agent(scope);
+    const config = await this.#config(scope);
+    const agent = await this.agent(scope, config);
+    const threads = Number(config.value(threadPage));
     const receipt = Promise.withResolvers<void>();
     let stored = false;
     const key = JSON.stringify([scope.user, scope.chat, scope.session]);
     this.#latest.delete(key);
     const remember = (run: string) => {
       this.#latest.set(key, run);
-      if (this.#latest.size > TURN_DEFAULTS.turnsPage.most) this.#latest.delete(this.#latest.keys().next().value!);
+      while (this.#latest.size > threads) this.#latest.delete(this.#latest.keys().next().value!);
     };
     const follow = this.#d.live.follow(scope.chat ?? LIVE_JOBS, {
       own: true,
@@ -228,9 +234,18 @@ export class Talks {
   }
 
   /** The definition the thread's agent is (`assistant.agent`), as the thread's levels set it. */
-  async agent(scope: RunScope): Promise<string> {
+  async agent(scope: RunScope, config?: ConfigRead): Promise<string> {
+    return String((config ?? await this.#config(scope)).value(ASSISTANT_AGENT));
+  }
+
+  async #config(scope: RunScope) {
     const at = scope.chat === undefined ? { user: scope.user } : scope;
-    return String(readConfig(await portTexts(this.#d.files, at), this.#d.log, [ASSISTANT_AGENT]).value(ASSISTANT_AGENT));
+    return readConfig(await portTexts(this.#d.files, at), this.#d.log, [ASSISTANT_AGENT, ...talkSettings, ...Object.values(CHANGE_SETTINGS)]);
+  }
+
+  async limits(scope: RunScope) {
+    const config = await this.#config(scope);
+    return { ...config.numbers(CHANGE_SETTINGS), entries: Number(config.value(entriesPage)) };
   }
 
   /** What the agent writes, told to the page on the live socket as it comes. */
@@ -384,10 +399,10 @@ export class Talks {
 
   /** A content-derived group can recur. Partition it by the recorded invocation,
    * never by adjacency. Only an explicit owner tap can join calls of this thread. */
-  #units(scope: RunScope, ids: number[]) {
+  #units(scope: RunScope, ids: number[], limits: ChangeLimits) {
     const db = this.#d.db;
     const origins: ChangeLink[] = [];
-    const result = changeUnits(db, scope.user, ids, TURN_DEFAULTS.turnsPage.most, (row, members) => {
+    const result = changeUnits(db, scope.user, ids, limits, (row, members) => {
       const links = db.query<ChangeLink & { talk: string }, [string, string, number]>(`SELECT origin.* FROM json_each(?2) AS selected
         CROSS JOIN talk_change AS origin INDEXED BY talk_change_origin WHERE user = ?1 AND change = selected.value LIMIT ?3`
       ).all(scope.user, JSON.stringify(members), members.length + 1);
@@ -407,13 +422,13 @@ export class Talks {
 
   /** Seek only calls the harness displayed. The cursor is the last linked change,
    * checked against this invocation before it supplies the next (at, change) key. */
-  changePage(scope: RunScope, calls: readonly DisplayedCall[], limit: number, after?: number) {
+  changePage(scope: RunScope, calls: readonly DisplayedCall[], limit: number, after?: number, limits: ChangeLimits = defaultLimits) {
     const { db } = this.#d;
     const pages = new Map<string, CallPage>();
     const ids: number[] = [];
     const targets = new Map<number, string | null>();
     const current = this.scopeOf(scope.user, scope.session);
-    if (!current || current.chat !== scope.chat) return { pages, targets, ...changeUnits(db, scope.user, [], 0) };
+    if (!current || current.chat !== scope.chat) return { pages, targets, ...changeUnits(db, scope.user, [], limits) };
     for (const entry of calls) {
       const page: CallPage = { ids: [] };
       pages.set(entry.id, page);
@@ -460,7 +475,7 @@ export class Talks {
         page.ids.push(link.change);
       }
     }
-    const { rows, units } = this.#units(scope, ids);
+    const { rows, units } = this.#units(scope, ids, limits);
     const turnChat = db.query<{ chat: string }, [string, string]>("SELECT chat FROM turn WHERE user = ? AND id = ?");
     for (const page of pages.values()) {
       page.ids = page.ids.filter((id) => {
@@ -481,11 +496,13 @@ export class Talks {
    * lock. The worker's plan includes no state or unrequested history. */
   async undoThread(scope: RunScope, change: number, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    const { db, store, writes } = this.#d;
+    const limits = await this.limits(scope);
+    signal?.throwIfAborted();
+    const { store, writes } = this.#d;
     const check = () => {
       const link = this.#link(scope, change);
       if (this.#authority(scope)?.job !== null || !link?.invocation || !link.target) return null;
-      const { rows, units, origins } = this.#units(scope, [change]);
+      const { rows, units, origins } = this.#units(scope, [change], limits);
       const unit = units.get(change);
       const row = rows.get(change);
       if (!row || !unit || unit.issue || (row.chat !== null && row.chat !== link.target)) return null;
@@ -496,7 +513,7 @@ export class Talks {
     if (!initial) return { changes: [], left: [{ code: "not_reversible" }] };
     if (initial.unit.undone) return { changes: [], left: [] };
     signal?.throwIfAborted();
-    const result = await store.readChanges(scope.user, { kind: "undo", chat: initial.link.target!, members: initial.unit.members }).catch(() => null);
+    const result = await store.readChanges(scope.user, { kind: "undo", chat: initial.link.target!, members: initial.unit.members, limits }).catch(() => null);
     signal?.throwIfAborted();
     if (!result) return { changes: [], left: [{ code: "not_reversible" }] };
     if (result.kind !== "undo" || initial.stamp !== result.plan.stamp) return stale;

@@ -29,7 +29,7 @@ export interface ChangeUnit {
 
 // The thread page (including all hidden siblings) shares one byte allowance.
 // octet_length on stored columns uses SQLite's record lengths without decoding JSON.
-export const CHANGE_BYTES = 64 * 1024;
+export interface ChangeLimits { members: number; bytes: number }
 const sizes = "id, " + ["value", "cite", "op", "turn", "chat", "told", "reports", "by", "handle", "standing",
   "precision", "source", "job", "reality", "lane"].map((field) => `coalesce(octet_length(${field}), 0)`).join(" + ") + " AS bytes";
 interface Size { id: number; bytes: number }
@@ -53,7 +53,7 @@ function invalid(r: UnitRow): boolean {
 
 /** Seek each unit once. Preflight record lengths before projecting any new rows,
  * on both the page and the locked recheck. Legacy job callers supply no budget. */
-export function changeUnits(db: Database, user: string, ids: readonly number[], budget?: number, prove?: (row: UnitRow, members: number[]) => number[][] | null) {
+export function changeUnits(db: Database, user: string, ids: readonly number[], budget?: ChangeLimits, prove?: (row: UnitRow, members: number[]) => number[][] | null) {
   const rows = new Map<number, UnitRow>();
   const units = new Map<number, ChangeUnit>();
   const seen = new Map<string, Map<number, ChangeUnit>>();
@@ -61,9 +61,9 @@ export function changeUnits(db: Database, user: string, ids: readonly number[], 
   // The scoped partial index checks validity for bounded callers. Legacy job reads
   // validate individual records without requiring unrelated history to be healthy.
   const fields = budget === undefined ? `${keys}, CASE WHEN ${BROKEN_UNIT} THEN 0 ELSE ${metadata} END AS valid` : `${keys}, ${metadata} AS valid`;
-  let room = budget === undefined ? Infinity : CHANGE_BYTES;
+  let room = budget?.bytes ?? Infinity;
   let keyRoom = room;
-  let remaining = budget ?? Number.MAX_SAFE_INTEGER - 1;
+  let remaining = budget?.members ?? Number.MAX_SAFE_INTEGER - 1;
   const load = (batch: readonly Size[]) => {
     const fresh = batch.filter((r) => !rows.has(r.id));
     if (!fresh.length) return true;

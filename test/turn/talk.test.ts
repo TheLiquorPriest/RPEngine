@@ -724,3 +724,27 @@ test("storage review an ended job and a colliding thread cannot claim a receipt"
   expect(kept).toBe(false);
   expect(talks.madeIn(USER, scope.session, id)).toBe(false);
 });
+
+test("storage review bounds the generated inversion in the worker", async () => {
+  const { b, talks, s, scope, write, store } = await reviewBed();
+  await b.app.writes.run(() => s.addOwnerChanges(CHAT, [field("x".repeat(80000))]));
+  const ids = await write([field("y")]);
+  const plan = await store.readChanges(USER, { kind: "undo", chat: CHAT, members: ids, limits: await talks.limits(scope) });
+  expect(plan).toMatchObject({ kind: "undo", plan: { inputs: [], outcomes: [], left: [{ values: { reason: "oversize" } }] } });
+  expect((await talks.undoThread(scope, ids[0]!)).changes.length).toBe(0);
+  expect(s.ownerChanges(CHAT)).toHaveLength(2);
+});
+
+test("storage review effective Assistant and harness limits control projection", async () => {
+  const b = await bed("assistant:\n  changePage: 2\n  changeMembers: 3\n  changeBytes: 1024\ntalk:\n  entriesPage: 4\n");
+  const { talks, store } = b.turns;
+  const scope = { user: USER, chat: CHAT, session: "talk-shore" };
+  expect(await talks.limits(scope)).toEqual({ page: 2, members: 3, bytes: 1024, entries: 4 });
+  const id = await b.app.writes.run((db) => {
+    db.run("INSERT INTO talk (user,id,chat,opened) VALUES (?,?,?,1)", [USER, scope.session, CHAT]);
+    const change = store.user(USER).addOwnerChanges(CHAT, [field("x".repeat(1500))]).changes[0]!.id;
+    talks.keepChanges(db, scope, "write", "same", "one", [change]);
+    return change;
+  });
+  expect((await talks.undoThread(scope, id)).changes).toHaveLength(0);
+});

@@ -10,6 +10,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SnapshotRows } from "./snapshot";
+import type { ChangeLimits } from "./change-units";
 import type { Outcome } from "./fold";
 import type { ChangeInput, Folded, Report } from "./types";
 
@@ -27,7 +28,7 @@ export interface StoreBrief {
   visitDepth: number | undefined;
 }
 
-export type ChangeRead = { kind: "words"; ids: readonly number[]; bytes?: number } | { kind: "undo"; chat: string; members: readonly number[] };
+export type ChangeRead = { kind: "words"; ids: readonly number[]; bytes?: number } | { kind: "undo"; chat: string; members: readonly number[]; limits: ChangeLimits };
 
 export interface PreparedUndo {
   chat: string;
