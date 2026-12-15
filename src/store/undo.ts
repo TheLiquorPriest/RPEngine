@@ -70,9 +70,12 @@ function reverseLine(data: JsonObject, posts: readonly PostEvent[]): LedgerEvent
  * everyone's to it but what is inside it, which goes with it; a thing held keeps the place it was at; and it is gone. None when it is
  * gone already. `unlinked` holds the relations the reverse being built takes off already, so none is taken off twice.
  */
-function despawnOf(state: WorldState, entity: string, unlinked: Set<string>): JsonObject[] | null {
+function despawnOf(state: WorldState, entity: string, unlinked: Set<string>, expected?: WorldState): JsonObject[] | null {
   const e = own(state.entities, entity);
   if (!e || e.fields[GONE_FIELD] === true) return null;
+  // A turn preview may have only coarse marks. Never remove a link that
+  // was absent when this unit finished, even if its writer declared no touch.
+  if (expected && !jsonEqual(e.relations, own(expected.entities, entity)?.relations)) return null;
   const out: JsonObject[] = [];
   const unlink = (rel: string, from: string, to: string): void => {
     const key = JSON.stringify([rel, from, to]);
@@ -85,7 +88,11 @@ function despawnOf(state: WorldState, entity: string, unlinked: Set<string>): Js
   if (where !== null && typeof e.fields.place !== "string" && e.relations.some((r) => r.type === "in")) out.push({ type: "set", entity, field: "place", value: where });
   for (const id of Object.keys(state.entities).sort()) {
     if (id === entity) continue;
-    for (const r of own(state.entities, id)?.relations ?? []) if (r.to === entity && r.type !== "in") unlink(r.type, id, entity);
+    for (const r of own(state.entities, id)?.relations ?? []) {
+      if (r.to !== entity) continue;
+      if (expected && !own(expected.entities, id)?.relations.some((prior) => jsonEqual(prior, r))) return null;
+      if (r.type !== "in") unlink(r.type, id, entity);
+    }
   }
   out.push({ type: "set", entity, field: GONE_FIELD, value: true });
   return out;
@@ -118,7 +125,7 @@ function reverseAnchor(data: JsonObject, before: StoreState, now: StoreState): R
  * reversed as on its own. Where it made nothing, its detail counts as not sampled, so it is sampled again when next needed; what it
  * made keeps its ids, gone, so it is not made twice.
  */
-function reverseMaterialize(ev: MaterializeEvent, before: StoreState, now: StoreState, unlinked: Set<string>, registry: EventTypes): Reversed {
+function reverseMaterialize(ev: MaterializeEvent, before: StoreState, now: StoreState, unlinked: Set<string>, registry: EventTypes, sim: Sim | null): Reversed {
   const made = new Set(ev.events.flatMap((e) => (e.type === "spawn" && "entity" in e && isRecord(e.entity) ? [String(e.entity.id)] : [])));
   const posts = ev.events.filter((e): e is PostEvent => e.type === "post");
   const out: JsonObject[] = [];
@@ -130,7 +137,7 @@ function reverseMaterialize(ev: MaterializeEvent, before: StoreState, now: Store
     }
     const on = "entity" in inner && typeof inner.entity === "string" ? inner.entity : "from" in inner && typeof inner.from === "string" ? inner.from : null;
     if (inner.type !== "spawn" && on !== null && made.has(on)) continue;
-    const r = reverseEvent(inner, posts, before, now, unlinked, registry, null);
+    const r = reverseEvent(inner, posts, before, now, unlinked, registry, sim);
     if (typeof r === "string") return r;
     out.push(...r);
   }
@@ -178,9 +185,9 @@ function reverseEvent(ev: LedgerEvent, posts: readonly PostEvent[], before: Stor
       return [{ type: "set", entity: ev.entity, field: ev.field, value: own(before.world.entities, ev.entity)?.fields[ev.field] ?? null }];
     }
     case "spawn":
-      return despawnOf(now.world, ev.entity.id, unlinked) ?? "changed_since";
+      return despawnOf(now.world, ev.entity.id, unlinked, sim?.after.world) ?? "changed_since";
     case "materialize":
-      return reverseMaterialize(ev, before, now, unlinked, registry);
+      return reverseMaterialize(ev, before, now, unlinked, registry, sim);
     case "stage": {
       // A quest moved back to the stage it stood at, as it was entered then; where something moved it since, that is not this one's to take back.
       const was = own(before.world.tracks, ev.track);
@@ -414,21 +421,77 @@ function reverseFact(c: ChangeRow, now: StoreState): ChangeInput[] | Report {
 
 type Parts = readonly { ref: string; part: string }[];
 
-/** The parts a change writes: the fields and relations its event touches, or the parts its area names; none for a store operation. */
-function partsOf(c: Pick<ChangeRow, "op" | "value">, env: Pick<FoldEnv, "registry" | "areas">): Parts {
+/** Compare the destination the reducer actually writes. A despawn also removes
+ * both ends of every relation, so later references protect the entity it made. */
+function partsOf(c: Pick<ChangeRow, "op" | "value">, env: Pick<FoldEnv, "registry" | "areas">, later = false, exact = false): Parts {
   const found = env.areas?.of(c.op) ?? null;
   if (found !== null) return found.def.touches?.(c.value) ?? [];
   if (c.op === STORE_OPS.note && isRecord(c.value) && typeof c.value.at === "string") return [{ ref: "store.note", part: c.value.at }];
   if (c.op === STORE_OPS.marker) {
     const body = validMarkerBody(c.value);
     if (!body) return [];
-    const part = body.kind === "time" ? [body.kind, body.control, body.scope]
-      : body.kind === "resolve" ? [body.kind, body.domain, body.scope] : [body.kind];
-    return [{ ref: "store.marker", part: JSON.stringify(part) }];
+    if (body.kind === "time") {
+      const scope = body.scope;
+      const key = body.control === "tick" && "sceneType" in scope ? scope.sceneType :
+        body.control === "interrupt" && "interrupt" in scope ? scope.interrupt :
+        body.control === "speed_through" && "activity" in scope ? scope.activity : null;
+      const parts = [{ ref: "time", part: JSON.stringify([body.control, key]) }];
+      if (later && body.control === "pause" && body.to === true) parts.push({ ref: "engine", part: "pauseScene" });
+      return parts;
+    }
+    if (body.kind === "resolve") {
+      const parts = [{ ref: "resolve", part: JSON.stringify([body.domain, body.scope]) }];
+      if (later && "entity" in body.scope) parts.push({ ref: "spawn", part: body.scope.entity });
+      return parts;
+    }
+    return [{ ref: "store.marker", part: body.kind }];
   }
   if (c.op === STORE_OPS.value) return isRecord(c.value) && typeof c.value.key === "string" ? [{ ref: "world", part: c.value.key }] : [];
   const ev = eventOf(c.op, c.value);
-  return (ev ? (env.registry.get(ev.type)?.touches?.(ev) ?? []) : []).flatMap((t) => ("field" in t ? [{ ref: `entity:${t.entity}`, part: t.field }] : "rel" in t ? [{ ref: `entity:${t.entity}`, part: t.rel }] : []));
+  if (!ev) return [];
+  const parts: { ref: string; part: string }[] = [];
+  const protect = (entity: string) => { if (later) parts.push({ ref: "spawn", part: entity }); };
+  if (ev.type === "stage") return [{ ref: `track:${ev.track}`, part: "stage" }];
+  if (ev.type === "materialize") {
+    protect(ev.entity);
+    for (const inner of ev.events) parts.push(...partsOf({ op: inner.type, value: inner as unknown as JsonValue }, env, later, exact));
+    return parts;
+  }
+  if (ev.type === "spawn") {
+    parts.push({ ref: "spawn", part: ev.entity.id });
+    for (const relation of ev.entity.relations ?? []) protect(relation.to);
+  }
+  if ("data" in ev && isRecord(ev.data)) {
+    const data = ev.data;
+    if (ev.type === ENGINE_EVENTS.pause) parts.push({ ref: "engine", part: "pauseScene" });
+    if (ev.type === FINANCE_EVENTS.anchor && typeof data.entity === "string") {
+      parts.push({ ref: "anchors", part: data.entity });
+      protect(data.entity);
+    }
+    if (ev.type === ENGINE_EVENTS.put && Array.isArray(data.path)) {
+      const [root, id, field, key] = data.path;
+      parts.push({ ref: "put", part: JSON.stringify(data.path) });
+      if (root === "entities" && typeof id === "string") {
+        protect(id);
+        if (field === "fields" && typeof key === "string") parts.push({ ref: "entity:" + id, part: key });
+      }
+      if (root === "packs" && id === "engine" && field === "pauseScene") parts.push({ ref: "engine", part: "pauseScene" });
+      if (root === "packs" && id === "economy" && field === "anchors" && typeof key === "string") parts.push({ ref: "anchors", part: key });
+    }
+  }
+  for (const touch of env.registry.get(ev.type)?.touches?.(ev) ?? []) {
+    protect(touch.entity);
+    const ref = "entity:" + touch.entity;
+    if ("rel" in touch) {
+      protect(touch.to);
+      // A turn mark names only the relation type. With the placement walk,
+      // distinguish independent links of that type to different destinations.
+      parts.push({ ref: "relation", part: JSON.stringify([touch.entity, touch.rel, touch.to]) });
+      if (!later && !exact) parts.push({ ref, part: touch.rel });
+    } else if ("field" in touch) parts.push({ ref, part: touch.field });
+    else if (touch.aspect !== "posted") parts.push({ ref, part: touch.aspect });
+  }
+  return parts;
 }
 
 /**
@@ -457,7 +520,7 @@ function reverseArea(c: ChangeRow, area: { id: string; name: string; def: AreaOp
  * where it is one of his. A field or relation an event wrote, or an area's part, that a later turn or
  * a later change of his wrote since is changed since (a sum such as a balance is not).
  */
-export function reversal(unit: readonly ChangeRow[], before: StoreState, now: StoreState, env: Pick<FoldEnv, "registry" | "areas"> & Partial<Pick<FoldEnv, "worlds">>, later: readonly Later[] = []): UndoPlan {
+export function reversal(unit: readonly ChangeRow[], before: StoreState, now: StoreState, env: Pick<FoldEnv, "registry" | "areas"> & Partial<Pick<FoldEnv, "worlds">>, later: readonly Later[] = [], exact = false): UndoPlan {
   const group = `undo:${unit[0]?.id ?? 0}`;
   const out: UndoPlan = { inputs: [], left: [] };
   const unlinked = new Set<string>();
@@ -465,7 +528,7 @@ export function reversal(unit: readonly ChangeRow[], before: StoreState, now: St
   const written = new Map<string, Set<string>>();
   for (const row of later) {
     if (!row.applied) continue;
-    for (const { ref, part } of partsOf(row, env)) {
+    for (const { ref, part } of partsOf(row, env, true, exact)) {
       const fields = written.get(ref) ?? new Set<string>();
       fields.add(part);
       written.set(ref, fields);
@@ -474,7 +537,7 @@ export function reversal(unit: readonly ChangeRow[], before: StoreState, now: St
   for (const c of [...unit].reverse()) {
     if (!c.applied) continue;
     const found = env.areas?.of(c.op) ?? null;
-    const r = writtenSince(c, partsOf(c, env), now, written)
+    const r = writtenSince(c, partsOf(c, env, false, exact), now, written)
       ? leftOf("changed_since", c)
       : found !== null
         ? reverseArea(c, { id: found.area.id, name: found.name, def: found.def, initial: found.area.initial?.() ?? {} }, before, now)

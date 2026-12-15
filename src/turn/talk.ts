@@ -12,7 +12,7 @@
 
 import type { Database } from "bun:sqlite";
 import type { AgentRef, FilesPort, Harness, JsonObject, JsonValue, Log, ReplyError, ReplySink, RunScope, TalkView, ToolResult, Usage } from "rp-harness/contract";
-import { changeUnits, type ChangeLimits } from "../store/change-units";
+import { changeUnits, type ChangeLimits, type ChangeUnit } from "../store/change-units";
 import { isRecord } from "../shared/json";
 import { harnessSettings } from "../app/setting-list";
 import { shape } from "../app";
@@ -139,6 +139,7 @@ export class Talks {
 
   constructor(deps: TalksDeps) {
     this.#d = deps;
+    deps.store.ownerUnit = (user, id, limits = defaultLimits) => this.#units({ user }, [id], limits).units.get(id);
   }
 
   /** The thread of that id of the user's, as RPH keeps it; null where he has none. */
@@ -390,27 +391,49 @@ export class Talks {
    * cite the same edit, which an Undo takes back whole, as GM → Edits does), else its unit (the changes of its turn that share its
    * group, which the store takes back with it), else itself alone.
    */
+  unitsFor(user: string, ids: readonly number[], limits: ChangeLimits = defaultLimits) {
+    const units = new Map<number, ChangeUnit>();
+    for (const id of ids) {
+      if (units.has(id)) continue;
+      const unit = this.#units({ user }, [id], limits).units.get(id);
+      if (!unit) continue;
+      units.set(id, unit);
+      for (const member of unit.members) units.set(member, unit);
+    }
+    return units;
+  }
+
   together(user: string, ids: readonly number[]): Map<number, number[]> {
-    const { units } = changeUnits(this.#d.db, user, ids);
+    const units = this.unitsFor(user, ids);
     return new Map([...units].map(([id, unit]) => [id, unit.members]));
   }
 
   undone(user: string, ids: readonly number[]): Set<number> {
-    const { units } = changeUnits(this.#d.db, user, ids);
+    const units = this.unitsFor(user, ids);
     return new Set(ids.filter((id) => units.get(id)?.undone));
   }
 
   /** A content-derived group can recur. Partition it by the recorded invocation,
    * never by adjacency. Only an explicit owner tap can join calls of this thread. */
-  #units(scope: RunScope, ids: number[], limits: ChangeLimits) {
+  #units(scope: RunScope | { user: string; session?: undefined; chat?: undefined }, ids: number[], limits: ChangeLimits) {
     const db = this.#d.db;
     const origins: ChangeLink[] = [];
+    const selected = new Set(ids);
     let room = limits.bytes;
     const seek = `FROM json_each(?2) AS selected CROSS JOIN talk_change AS origin INDEXED BY talk_change_origin
       WHERE user = ?1 AND change = selected.value LIMIT ?3`;
     const result = changeUnits(db, scope.user, ids, limits, (row, members) => {
+      const stored = this.#d.store.user(scope.user).checkedMembers(members);
+      if (!stored) return "malformed";
       const params: [string, string, number] = [scope.user, JSON.stringify(members), members.length + 1];
       const sizes = db.query<{ bytes: number }, typeof params>(`SELECT ${linkBytes} AS bytes ${seek}`).all(...params);
+      if (!sizes.length && scope.session === undefined) {
+        // Native edits have an explicit tap. A turn group is atomic in the fold.
+        // A recurring unlinked owner hash alone cannot prove an operation.
+        if (row.chat !== null && row.tap === null && members.length > 1) return null;
+        if (stored.some((c) => c.job !== stored[0]!.job || c.reality !== stored[0]!.reality)) return null;
+        return [members];
+      }
       if (sizes.length !== members.length) return null;
       room -= sizes.reduce((total, r) => total + r.bytes, 0);
       if (room < 0) return "oversize";
@@ -420,13 +443,22 @@ export class Talks {
       if (!target || (scope.chat !== undefined && target !== scope.chat) ||
           (row.chat !== null ? row.chat !== target : !db.query("SELECT 1 FROM turn WHERE user = ? AND id = ? AND chat = ?").get(scope.user, row.turn, target)) ||
           !db.query("SELECT 1 FROM chat WHERE user = ? AND id = ? AND deleted IS NULL").get(scope.user, target) ||
-          links.some((r) => r.talk !== scope.session || !r.invocation || !r.tool || !r.call || r.target !== target)) return null;
-      const calls = Map.groupBy(links, (link) => link.invocation);
+          new Set(links.map((r) => r.change)).size !== members.length ||
+          links.some((r) => !r.invocation || !r.tool || !r.call || r.target !== target)) return null;
+      const byId = new Map(stored.map((c) => [c.id, c]));
+      const calls = Map.groupBy(links, (link) => JSON.stringify([link.talk, link.invocation]));
       for (const call of calls.values()) {
-        if (call.some((link) => link.call !== call[0]!.call || link.tool !== call[0]!.tool)) return null;
+        const first = byId.get(call[0]!.change)!;
+        if (call.some((link) => link.call !== call[0]!.call || link.tool !== call[0]!.tool ||
+            byId.get(link.change)?.job !== first.job || byId.get(link.change)?.reality !== first.reality)) return null;
       }
+      if (scope.session !== undefined && links.some((link) => selected.has(link.change) && link.talk !== scope.session)) return null;
       origins.push(...links);
-      if (row.chat !== null && row.tap !== null) return [members];
+      if (row.chat !== null && row.tap !== null) {
+        if (links.some((link) => link.talk !== links[0]!.talk) ||
+            stored.some((c) => c.job !== stored[0]!.job || c.reality !== stored[0]!.reality)) return null;
+        return [members];
+      }
       // A turn group is also the fold's atomic unit. It cannot be subdivided.
       if (row.chat === null && calls.size !== 1) return null;
       return [...calls.values()].map((group) => group.map((link) => link.change));
@@ -453,12 +485,14 @@ export class Talks {
         page.changeState = "pending";
         continue;
       }
-      const bytes = entry.id.length + entry.call.length + entry.tool.length + (entry.invocation?.length ?? 0);
-      if (bytes > room || (room -= Buffer.byteLength(entry.id) + Buffer.byteLength(entry.call) + Buffer.byteLength(entry.tool) +
-          Buffer.byteLength(entry.invocation ?? "")) < 0) {
+      const length = entry.id.length + entry.call.length + entry.tool.length + (entry.invocation?.length ?? 0);
+      const bytes = length > room ? length : Buffer.byteLength(entry.id) + Buffer.byteLength(entry.call) +
+        Buffer.byteLength(entry.tool) + Buffer.byteLength(entry.invocation ?? "");
+      if (bytes > room) {
         page.changeState = bytes > limits.bytes ? "oversize" : "pending";
         continue;
       }
+      room -= bytes;
       const anchor = entry.anchor === undefined ? null : this.#link(scope, entry.anchor, room);
       room -= anchor?.bytes ?? 0;
       let invocation = entry.invocation;
@@ -589,28 +623,28 @@ export class Talks {
    * Undoes changes in the order given, in one write, each as `undo` does: a change of an edit with the whole edit, and one taken back
    * already, by an earlier one of these or before, records nothing. A job's Undo and Undo all take this road.
    */
-  async undoAll(user: string, changes: readonly number[]): Promise<{ changes: readonly { id: number }[]; left: readonly Report[] }> {
+  async undoAll(user: string, changes: readonly number[], authorize?: (id: number) => boolean, limits: ChangeLimits = defaultLimits, signal?: AbortSignal): Promise<{ changes: readonly { id: number }[]; left: readonly Report[] }> {
     const s = this.#d.store.user(user);
+    signal?.throwIfAborted();
     return await this.#d.writes.run(() => {
+      signal?.throwIfAborted();
+      const visited = new Set<number>();
       const recorded: { id: number }[] = [];
       const left: Report[] = [];
       for (const change of changes) {
-        const { rows, units } = changeUnits(this.#d.db, user, [change]);
-        const unit = units.get(change);
-        if (unit?.undone) continue;
-        if (unit?.issue) {
+        if (visited.has(change)) continue;
+        const unit = this.#units({ user }, [change], limits).units.get(change);
+        if (!unit || unit.issue || (authorize && !unit.members.every(authorize))) {
           left.push({ code: "not_reversible" });
           continue;
         }
-        const groups = new Map<string | number, number>();
-        for (const id of unit?.members ?? [change]) {
-          const key = rows.get(id)?.grp ?? id;
-          if (!groups.has(key)) groups.set(key, id);
-        }
-        const done = s.undo([...groups.values()].reverse());
+        for (const id of unit.members) visited.add(id);
+        if (unit.undone) continue;
+        const done = s.undo(change, "player", limits);
         recorded.push(...done.changes);
         left.push(...done.left);
       }
+      signal?.throwIfAborted();
       return { changes: recorded, left };
     }, "undoing changes an agent of his made");
   }

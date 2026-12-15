@@ -53,7 +53,7 @@ function invalid(r: UnitRow): boolean {
 
 /** Seek each unit once. Preflight record lengths before projecting any new rows,
  * on both the page and the locked recheck. Legacy job callers supply no budget. */
-export function changeUnits(db: Database, user: string, ids: readonly number[], budget?: ChangeLimits, prove?: (row: UnitRow, members: number[]) => number[][] | "oversize" | null) {
+export function changeUnits(db: Database, user: string, ids: readonly number[], budget?: ChangeLimits, prove?: (row: UnitRow, members: number[]) => number[][] | "oversize" | "malformed" | null) {
   const rows = new Map<number, UnitRow>();
   const units = new Map<number, ChangeUnit>();
   const seen = new Map<number, ChangeUnit>();
@@ -125,14 +125,19 @@ export function changeUnits(db: Database, user: string, ids: readonly number[], 
     // prove overflow without comparing hundreds of copies of that key.
     const keyBytes = Buffer.byteLength(tap ?? row.grp ?? "") + Buffer.byteLength(row.chat ?? row.turn);
     const cap = Math.min(remaining, Math.floor(keyRoom / Math.max(1, keyBytes)));
-    const list = tap !== null
+    const candidates = tap !== null
       ? db.query<Size, [string, string, string, number]>(`SELECT ${sizes} FROM change INDEXED BY change_tap
         WHERE user = ? AND chat = ? AND ${TAP} = ? ORDER BY id LIMIT ?`).all(user, row.chat!, tap, cap + 1)
       : row.grp !== null
         ? db.query<Size, [string, string, string, string | null, number]>(`SELECT ${sizes} FROM change INDEXED BY change_group
           WHERE user = ? AND turn = ? AND ${GROUP} = ? AND chat IS ? ORDER BY id LIMIT ?`).all(user, row.turn, row.grp, row.chat, cap + 1)
         : [picked];
-    if (list.length > cap || !load(list)) {
+    const admitted = candidates.length <= cap && load(candidates);
+    // A tapped owner edit can have the same content hash as an untapped
+    // transfer. Its own tap, never that hash, determines its membership.
+    const list = admitted && row.chat !== null && tap === null && row.grp !== null
+      ? candidates.filter((item) => rows.get(item.id)?.tap === null) : candidates;
+    if (!admitted) {
       unit = oversized;
     } else if (!list.length || list.some(({ id }) => {
       const member = rows.get(id);
@@ -142,8 +147,8 @@ export function changeUnits(db: Database, user: string, ids: readonly number[], 
     } else {
       const members = list.map((r) => r.id);
       const groups = prove ? prove(row, members) : [members];
-      if (!groups || groups === "oversize") {
-        for (const id of members) seen.set(id, groups === "oversize" ? oversized : { members: [], undone: false, issue: "uncertain" });
+      if (!groups || typeof groups === "string") {
+        for (const id of members) seen.set(id, groups === "oversize" ? oversized : groups === "malformed" ? malformed : { members: [], undone: false, issue: "uncertain" });
       } else for (const group of groups) {
         const part: ChangeUnit = { members: group, undone: false };
         for (const id of group) {
@@ -161,8 +166,8 @@ export function changeUnits(db: Database, user: string, ids: readonly number[], 
       }
       unit = seen.get(row.id) ?? malformed;
     }
-    keyRoom = Math.max(0, keyRoom - keyBytes * list.length);
-    remaining = Math.max(0, remaining - list.length);
+    keyRoom = Math.max(0, keyRoom - keyBytes * candidates.length);
+    remaining = Math.max(0, remaining - candidates.length);
     if (unit.issue === "oversize" && units.size) {
       deferred.add(id);
       continue;

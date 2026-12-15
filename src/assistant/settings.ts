@@ -77,14 +77,17 @@ export const ASSISTANT_TRY_FIRST_EVENTS: Setting = {
 };
 
 // Registered together with the settings page and its generated help.
-function changeLimit(key: string, value: number) {
-  return { key, default: value, takes: { type: "whole", least: 1 }, perConnection: false, name: key, about: "", effect: "use" } as const;
+function changeLimit(key: string, value: number, name: string, about: string) {
+  return { key, default: value, takes: { type: "whole", least: 1 }, perConnection: false, name, about, effect: "use" } as const;
 }
 
 export const CHANGE_SETTINGS = {
-  page: changeLimit("assistant.changePage", ASSISTANT_DEFAULTS.changePage),
-  members: changeLimit("assistant.changeMembers", ASSISTANT_DEFAULTS.changeMembers),
-  bytes: changeLimit("assistant.changeBytes", ASSISTANT_DEFAULTS.changeBytes),
+  page: changeLimit("assistant.changePage", ASSISTANT_DEFAULTS.changePage, "Changes per Assistant page",
+    "How many tool calls and how many changes the Assistant checks on one page. More changes can be read on the next page."),
+  members: changeLimit("assistant.changeMembers", ASSISTANT_DEFAULTS.changeMembers, "Changes checked together for Undo",
+    "How many changes the Assistant can check together, including those on other pages, and how many reversals it can record in one Undo. A larger edit stays in place."),
+  bytes: changeLimit("assistant.changeBytes", ASSISTANT_DEFAULTS.changeBytes, "Bytes for Assistant changes",
+    "How many bytes each step can use to read, describe or reverse changes. A page may show fewer changes. Undo leaves an edit in place if it cannot check or reverse the whole edit within this limit."),
 } satisfies NumberSettings<"page" | "members" | "bytes">;
 
 /** The service tools' numbers. */

@@ -11,7 +11,8 @@ import type { ApiRoutes } from "../../src/shared/api";
 import { FIRST_REALITY, STORE_OPS, type ChangeInput } from "../../src/store/types";
 import { replyProblems } from "../app/call";
 import { asUnit, posting } from "../../src/packs/economy/core/pay";
-import { engine, inventedWorld, play, shown } from "../store/fixtures";
+import { ownerJobOps } from "../../src/turn/owner-jobs";
+import { engine, inventedWorld, make, play, shown } from "../store/fixtures";
 import { CHAT, openTurnBed, playsWorld, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -779,6 +780,7 @@ test("storage review the page counts unlinked calls and receipt bytes, then cont
     return { entries: [
       { ...entry, id: "long", call: "none", answer: "海".repeat(6500) },
       { ...entry, id: call.id, call: call.call, answer: JSON.stringify({ receipt: { changes: ids } }) },
+      { ...entry, id: "oversized", call: "海".repeat(3000), answer: "" },
     ] };
   };
   const page = async (query: string) => {
@@ -798,6 +800,10 @@ test("storage review the page counts unlinked calls and receipt bytes, then cont
     const next = await page("&changeEntry=" + call.id + "&changeAfter=" + first.changeNext);
     expect([...first.changes, ...next.changes]).toEqual(ids);
     expect(next.worded[0]?.unitSize).toBe(50);
+    const isolated = await b.page<Read>("GET", "/api/v1/talks/" + scope.session + "?changeEntry=oversized");
+    expect(isolated.body.entries[2]).toMatchObject({ changeState: "oversize", changes: [] });
+    const continued = await b.page<Read>("GET", "/api/v1/talks/" + scope.session + "?changeEntry=oversized&changeAfter=" + ids[0]);
+    expect(continued.body.entries[2]).toMatchObject({ changeState: "oversize", changes: [] });
   } finally {
     api.get = get;
     api.read = read;
@@ -837,4 +843,131 @@ test("storage review on an unchanged swipe the inverse includes the applied turn
   });
   expect((await talks.undoThread(scope, id)).changes).toHaveLength(1);
   expect(s.headState(CHAT).state.values?.dock).toBe("B");
+});
+
+for (const move of ["stage", "scale", "incoming", "outgoing"]) test("destination protection " + move, async () => {
+  const { b, s, talks, scope, write } = await reviewBed();
+  const stage = (to: string, since: number) => engine({ type: "stage", track: "errand", to, since })[0]!;
+  const scale = (to: number, scene = false): ChangeInput => ({ lane: "engine", op: STORE_OPS.marker,
+    value: { kind: "time", control: "scale", scope: scene ? { sceneType: "town" } : { all: true }, to } });
+  const first = move === "stage" ? stage("done", 2) : move === "scale" ? scale(2) : engine(make("lantern", "Lantern", "wren"))[0]!;
+  if (move === "stage") await b.app.writes.run(() => s.addOwnerChanges(CHAT, [stage("asked", 1)]));
+  const [id] = await write([first]);
+  const later = move === "stage" ? [stage("asked", 3), stage("done", 4)] : move === "scale" ? [scale(3, true), scale(2, true)] :
+    engine({ type: "link", rel: "knows", from: move === "incoming" ? "wren" : "lantern", to: move === "incoming" ? "lantern" : "wren" });
+  await b.app.writes.run(() => s.addOwnerChanges(CHAT, later));
+  const before = s.ownerChanges(CHAT);
+  expect(before.every((c) => c.applied)).toBe(true);
+  expect(await talks.undoThread(scope, id!)).toMatchObject({ changes: [], left: [{ code: "changed_since" }] });
+  expect(s.ownerChanges(CHAT)).toEqual(before);
+  expect(s.undoPreview(id!)).toMatchObject({ ops: [], left: [{ code: "changed_since" }] });
+});
+
+for (const damage of ["value", "reports", "told"]) test("invalid stored member blocks both siblings " + damage, async () => {
+  const { b, s, talks, scope, write, call } = await reviewBed();
+  const ids = await write([field("one"), field("two", "other")].map((c) => ({ ...c, cite: { tap: "quay" } })));
+  await b.app.writes.run((db) => db.run(`UPDATE change SET ${damage} = ? WHERE id = ?`,
+    [damage === "value" ? JSON.stringify({ key: "other", value: "two" }) : "[null]", ids[1]!]));
+  const before = s.ownerChanges(CHAT);
+  const page = talks.changePage(scope, [call], 1).pages.get(call.id);
+  const result = await talks.undoThread(scope, ids[0]!);
+  expect(result.changes).toHaveLength(0);
+  expect(page).toMatchObject({ changeState: "malformed", ids: [] });
+  expect((await talks.undoThread(scope, ids[1]!)).changes).toHaveLength(0);
+  expect(s.undoPreview(ids[0]!).ops).toEqual([]);
+  expect(s.ownerChanges(CHAT)).toEqual(before);
+});
+
+for (const route of ["job", "all", "gm", "mixed", "forgotten"]) test("owner payment origin " + route, async () => {
+  const { b, s, talks, scope, write } = await reviewBed();
+  const job = { id: "ferry", scope: { ...scope, session: "pier" }, state: "running", started: 1, startedBy: "user", agent: "assistant", brief: "", usage: {} };
+  const ids = await b.app.writes.run((db) => {
+    db.run("INSERT INTO own_job (user, session, job, gate, started) VALUES (?, ?, ?, 1, 1)", [USER, job.scope.session, job.id]);
+    db.run("INSERT INTO job (user,id,chat,state,value) VALUES (?, ?, ?, 'running', ?)", [USER, job.id, CHAT, JSON.stringify(job)]);
+    const inputs = payment(10).map((c) => route === "gm" || route === "mixed" ? { ...c, cite: { tap: "crossing" } } : c);
+    const made = s.addOwnerChanges(CHAT, inputs).changes.map((c) => c.id);
+    talks.keepChanges(db, job.scope, "write", "same", "two", made);
+    db.run("UPDATE job SET state='done',ended=2,value=? WHERE user=? AND id=?", [JSON.stringify({ ...job, state: "done", ended: 2 }), USER, job.id]);
+    return made;
+  });
+  const other = await write(payment(10).map((c) => route === "mixed" ? { ...c, cite: { tap: "crossing" } } : c));
+  const ops = ownerJobOps(b.turns);
+  const preview = await ops.changes(USER, job.id);
+  const expected = s.undoPreview(ids[0]!);
+  if (route === "forgotten") {
+    const queue = b.app.writes;
+    const run = queue.run.bind(queue);
+    queue.run = async <T>(work: (db: Database) => T, label?: string) => run((db) => {
+      db.run("DELETE FROM own_job WHERE user = ? AND job = ?", [USER, job.id]);
+      return work(db);
+    }, label);
+    try {
+      expect((await ops.undoChange(USER, job.id, String(ids[0]))).recorded).toEqual([]);
+      expect(s.ownerChanges(CHAT)).toHaveLength(4);
+    } finally {
+      queue.run = run;
+    }
+    return;
+  }
+  if (route === "mixed") {
+    expect(preview.changes[0]?.together).toEqual([]);
+    expect(preview.changes[0]?.undo.ops).toEqual([]);
+    expect(expected.ops).toEqual([]);
+    expect((await ops.undoAll(USER, job.id)).recorded).toEqual([]);
+    expect((await b.app.writes.run(() => s.undo(ids[0]!))).changes).toEqual([]);
+    expect((await talks.undoThread(scope, other[0]!)).changes).toEqual([]);
+    expect(s.ownerChanges(CHAT)).toHaveLength(4);
+    return;
+  }
+  const count = route === "gm" ? (await b.app.writes.run(() => s.undo(ids[0]!))).changes.length :
+    (await (route === "all" ? ops.undoAll(USER, job.id) : ops.undoChange(USER, job.id, String(ids[0])))).recorded.length;
+  expect(count).toBe(2);
+  expect(expected.ops).toHaveLength(2);
+  expect(preview.changes[0]?.together).toEqual([String(ids[1])]);
+  expect(preview.changes[0]?.undo.ops).toHaveLength(2);
+  expect(s.ownerChanges(CHAT)).toHaveLength(6);
+  expect(talks.undone(USER, other).size).toBe(0);
+  expect((await talks.undoThread(scope, other[0]!)).changes).toHaveLength(2);
+});
+
+test("normalized stored inputs keep valid changes and independent destinations actionable", async () => {
+  const { b, talks, scope, s, write } = await reviewBed();
+  const reality = await b.app.writes.run(() => {
+    const root = play(s, CHAT, "m1", "Pier", 1, []);
+    const fork = play(s, CHAT, "m2", "Wharf", 2, [{ lane: "engine", op: STORE_OPS.realityOpen,
+      value: { name: "Inlet", from: { reality: FIRST_REALITY, turn: root.id } } }]);
+    return s.changes(fork.id)[0]!.id;
+  });
+  expect(s.checkedMembers([reality])).toHaveLength(1);
+  const [id] = await write([field("east")]);
+  await b.app.writes.run((db) => db.run("UPDATE change SET source='invented' WHERE id=?", [id!]));
+  expect(s.checkedMembers([id!])?.[0]?.source).toBe("improvised");
+  expect((await talks.undoThread(scope, id!)).changes).toHaveLength(1);
+
+  const tick = (sceneType: string, to: number): ChangeInput => ({ lane: "engine", op: STORE_OPS.marker,
+    value: { kind: "time", control: "tick", scope: { sceneType }, to } });
+  await b.app.writes.run(() => s.addOwnerChanges(CHAT, [tick("town", 1)]));
+  const [clock] = await write([tick("town", 3)], "two");
+  await b.app.writes.run(() => s.addOwnerChanges(CHAT, [tick("road", 3)]));
+  expect((await talks.undoThread(scope, clock!)).changes).toHaveLength(1);
+});
+
+test("owner controls with separate taps preserve their precise transfer groups", async () => {
+  const { b, s } = await reviewBed();
+  const pay = (tap: string) => b.app.writes.run(() => s.addOwnerChanges(CHAT, payment(10).map((c) => ({ ...c, cite: { tap } }))).changes);
+  const first = await pay("pier");
+  const second = await pay("quay");
+  expect(s.undoPreview(first[0]!.id).ops).toHaveLength(2);
+  expect((await b.app.writes.run(() => s.undo(first[0]!.id))).changes).toHaveLength(2);
+  expect(s.undoPreview(second[0]!.id).ops).toHaveLength(2);
+});
+
+test("destination protection keeps independent relation endpoints actionable", async () => {
+  const { b, s, talks, scope, write } = await reviewBed();
+  const [id] = await write(engine({ type: "link", from: "wren", rel: "knows", to: "cellar" }));
+  await b.app.writes.run(() => play(s, CHAT, "m1", "Market", 1, engine({ type: "link", from: "wren", rel: "knows", to: "market_square" })));
+  expect((await talks.undoThread(scope, id!)).changes).toHaveLength(1);
+  const links = s.headState(CHAT).state.world.entities.wren!.relations;
+  expect(links.some((r) => r.type === "knows" && r.to === "market_square")).toBe(true);
+  expect(links.some((r) => r.type === "knows" && r.to === "cellar")).toBe(false);
 });

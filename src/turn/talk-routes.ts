@@ -166,13 +166,18 @@ export function talkRoutes(turns: Turns) {
         }
         const calls: DisplayedCall[] = [];
         const room = { bytes: limits.bytes };
+        const oversized = new Set<TalkEntry>();
+        let attempts = 0;
         for (const e of page.entries) {
           if (e.kind !== "tool" || (query.changeEntry !== undefined && e.id !== query.changeEntry)) continue;
-          if (calls.length >= limits.page || room.bytes <= 0) break;
+          if (attempts >= limits.page || room.bytes <= 0) break;
+          attempts++;
+          const fresh = room.bytes === limits.bytes;
           const call = displayed(e, complete && counts.get(e.call) === 1, room);
+          if (!call && fresh) oversized.add(e);
           if (call) calls.push(call);
         }
-        if (query.changeAfter !== undefined && (query.changeEntry === undefined || calls.length !== 1)) throw new RouteError(400, "changeEntry");
+        if (query.changeAfter !== undefined && (query.changeEntry === undefined || (calls.length !== 1 && !oversized.size))) throw new RouteError(400, "changeEntry");
         const { pages, rows, units, targets } = turns.talks.changePage(scope, calls, limits.page, query.changeAfter, limits);
         const ids = [...pages.values()].flatMap((p) => p.ids);
         const stamps = new Map<string, string>();
@@ -188,7 +193,7 @@ export function talkRoutes(turns: Turns) {
         let displayRoom = limits.bytes;
         const entries = page.entries.map((e): Infer<typeof entryShape> => {
           if (e.kind !== "tool") return e;
-          const part = pages.get(e.id);
+          const part = oversized.has(e) ? undefined : pages.get(e.id);
           const changed = part?.ids.some((id) => stale.has(targets.get(id) ?? ""));
           const made: number[] = [];
           const worded: Infer<typeof wordedShape>[] = [];
@@ -196,7 +201,7 @@ export function talkRoutes(turns: Turns) {
           let changeState = part?.changeState;
           let changeNext = part?.changeNext;
           if (!part || changed || (!descriptions && part.ids.length)) {
-            changeState = "pending";
+            changeState = oversized.has(e) ? "oversize" : "pending";
             changeNext = undefined;
           } else for (const id of part.ids) {
             const unit = units.get(id)!;
