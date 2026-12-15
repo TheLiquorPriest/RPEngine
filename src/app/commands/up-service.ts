@@ -14,7 +14,7 @@ import type { CliIO } from "../cli";
 import { lineLog } from "../app";
 import { target } from "../recovery/runtime";
 import { updateSettingsOf } from "./update-settings";
-import { settingsLimits, loadConfig, type AppConfig, type DataPaths } from "../config";
+import { managedTiming, settingsLimits, loadConfig, type AppConfig, type DataPaths } from "../config";
 import { COMMAND_PATHS } from "../command-routes";
 import { accountProgram, accountSystemctl, lingering, type RpeService, rpeUnitText } from "../up";
 import type { UpdateSettings } from "../update";
@@ -122,16 +122,7 @@ export interface ServiceInstall {
   memory?: { before: string; next: string };
 }
 
-// Both the managed runtime and its independent observer must see an
-// advancing pulse before the startup deadline. Neither dispatch nor the
-// first successful local request can stand in for the second pulse.
-export function managedTiming(config: Pick<AppConfig, "service" | "commandLine">) {
-  const { startMs, askEveryMs } = config.commandLine;
-  const { heartbeatMs } = config.service;
-  if (![heartbeatMs, startMs, askEveryMs].every(n => Number.isSafeInteger(n) && n > 0) ||
-      startMs <= Math.ceil(heartbeatMs / askEveryMs) * askEveryMs)
-    throw new Error("commandLine.startMs must allow a second service heartbeat and readiness check.");
-}
+export { managedTiming };
 
 /**
  * The unit's text for the install: RPE's installed copy under the unit's `service.memory`, restart wait

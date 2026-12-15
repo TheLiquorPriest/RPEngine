@@ -10,7 +10,7 @@ import { type RecoveryBinding } from "../../shared/recovery";
 import { appCopyPlaces, copiedFile, copyBuild, recordedSource } from "../app-copy";
 import { sha256, STATEMENT_FILE, verifyBuild } from "../build-statement";
 import type { CliIO } from "../cli";
-import { loadConfig, type AppConfig, type DataPaths } from "../config";
+import { loadConfig, loadManagedConfig, type AppConfig, type DataPaths } from "../config";
 import { takeFolderLock } from "../data-folder";
 import { readText, writeWhole } from "../disk";
 import { RECOVERY_KEY, SecretsFile, signingKey } from "../secrets";
@@ -105,6 +105,7 @@ async function verifyLocal(paths: DataPaths, io: CliIO, config: AppConfig, c: Co
 }
 
 export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, name: string, user: string) {
+  await loadManagedConfig(paths, io.env, config);
   const data = resolve(paths.root);
   const uid = process.getuid?.() ?? 0;
   const bun = process.execPath;
@@ -119,7 +120,7 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
   const { text: monitorText, command } = monitorUnit(data, bun, config, update.startTries, update.startWindowMs);
   const check = async () => {
     requireFact(!existsSync(monitor.file) && !existsSync(consentFile(data)) && !existsSync(deniedFile(data)) && !existsSync(stagingFile(data)));
-    requireFact(device === await identity(data, uid) && target(await loadConfig(paths, io.env)) === target(config));
+    requireFact(device === await identity(data, uid) && target(await loadManagedConfig(paths, io.env, config)) === target(config));
     for (const file of [runtime.file, appCopyPlaces(data).beforeStart, paths.secrets, bun, source]) safePath(file, uid);
     const read = () => sampleRuntime(ctl, runtime, text, config, data, bun, uid);
     const first = await read();
@@ -323,6 +324,7 @@ export async function revoke(paths: DataPaths, config: AppConfig, io: CliIO, c: 
 }
 
 export async function monitorCommand(paths: DataPaths, config: AppConfig, io: CliIO, start: RecoveryFactory) {
+  await loadManagedConfig(paths, io.env, config);
   const data = resolve(paths.root);
   const raw = await readFile(consentFile(data), "utf8");
   safePath(consentFile(data), process.getuid?.() ?? 0);
@@ -406,7 +408,11 @@ async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start:
       return sample;
     },
     async release(id) { await control(data, config.commandLine.waitMs, "release", id); },
-    arm: (action, sample) => arm(ctl, runtime, action, sample),
+    async arm(action, sample) {
+      // Refuse an impossible next boot without disconnecting receipt queries.
+      await loadManagedConfig(paths, io.env);
+      return arm(ctl, runtime, action, sample);
+    },
     execute: (_command, admission) => submit(ctl, runtime, config, data, admission),
     async fallback(from, to) {
       const copy = await approvedRuntime(c);

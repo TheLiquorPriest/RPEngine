@@ -7,13 +7,12 @@ import type { Pulse } from "../recovery/runtime";
 import { verifyBuild } from "../build-statement";
 import { managedSwap, requireFact, verifyRuntime, fragment } from "../recovery/unit";
 import { unitFor } from "./up-service";
-import { loadConfig } from "../config";
 import { existsSync } from "node:fs";
 import { type App, lineLog, openApp } from "../app";
 import { appCopyPlaces, copyUpdate, isInstalledCopy, recordedSource } from "../app-copy";
 import { currentKeys, NO_OWNER } from "../auth";
 import type { CliIO, CliOptions } from "../cli";
-import { type AppConfig, CHECK_ENV, type DataPaths } from "../config";
+import { type AppConfig, CHECK_ENV, type DataPaths, loadConfig, loadManagedConfig } from "../config";
 import { rpeServiceOf, type Systemctl } from "../up";
 import { type AppFile, startCheck, versionOf } from "../update";
 import { beginRun, endRun, type EndingAsk, readRun, startedLine } from "../run-record";
@@ -38,6 +37,10 @@ async function runByService(paths: DataPaths, io: CliIO, ctl: Systemctl): Promis
  */
 export async function serveCommand(paths: DataPaths, config: AppConfig, io: CliIO, options: CliOptions): Promise<number> {
   if (config.lumiverse.user === null || config.lumiverse.user === "") throw new Error(NO_OWNER);
+  // Refuse the installed entry before even creating a writer lock. Check
+  // again after waiting for the writer and verifying the manager.
+  if (io.env.INVOCATION_ID && options.appFile && isInstalledCopy(options.appFile, paths.root))
+    await loadManagedConfig(paths, io.env, config);
   const stop = new AbortController();
   const stopped = Promise.withResolvers<void>();
   let deadline = Infinity;
@@ -156,8 +159,9 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
   // The data folder is new in this start only where its database is not there yet: opening it is what makes it.
   const fresh = !existsSync(paths.database);
   const previous = await readRun(paths.root);
-  await beginRun(paths.root, options.version, io.now());
   const managed = await service();
+  if (managed) await loadManagedConfig(paths, io.env, config);
+  await beginRun(paths.root, options.version, io.now());
   const started = startedLine(previous, options.version, managed, fresh);
   const failed = (error: unknown): EndingAsk => ({ why: "failed", error: error instanceof Error ? error.message : String(error) });
   let app: App;
@@ -174,6 +178,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
     if (!running || life.signal.aborted) return 0;
     if (managed) {
       requireFact(app.runtime);
+      await loadManagedConfig(paths, io.env, config);
       const pulse = await app.runtime.returned(life.signal);
       const hash = await copy?.installed() ?? null;
       runningHash = hash;

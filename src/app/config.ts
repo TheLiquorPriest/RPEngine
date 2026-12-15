@@ -322,6 +322,16 @@ export const SERVER_SETTING_DEFS = {
 /** Every setting of the app's own limits. */
 export const SERVER_SETTINGS: readonly Setting[] = Object.values(SERVER_SETTING_DEFS);
 
+// The runtime and its observer must both see an advancing pulse. The first
+// poll that can see pulse two must leave time to confirm readiness.
+export function managedTiming(config: Pick<AppConfig, "service" | "commandLine">) {
+  const { startMs, askEveryMs } = config.commandLine;
+  const { heartbeatMs } = config.service;
+  if (![heartbeatMs, startMs, askEveryMs].every(n => Number.isSafeInteger(n) && n > 0) ||
+      startMs <= Math.ceil(heartbeatMs / askEveryMs) * askEveryMs)
+    throw new ConfigError("commandLine.startMs must allow a second service heartbeat and readiness check.");
+}
+
 /** Each limit's key in config.json as builds before this one wrote it, and the setting it is now. */
 const OLD_KEYS: readonly (readonly [string, Setting])[] = [
   ["address", SERVER_SETTING_DEFS.address],
@@ -603,6 +613,20 @@ export async function settingsLimits(paths: DataPaths, log: Log | null = null): 
 /** The app's config: the install's facts in the data folder's config.json and from the environment, and its limits from `RPE-global.yml`. */
 export async function loadConfig(paths: DataPaths, env: Env, log: Log | null = null): Promise<AppConfig> {
   return configOf(await configFile(paths), env, paths.config, await settingsLimits(paths, log));
+}
+
+/** Check both the saved settings and any start budget still in config.json.
+ * Keep ordinary reads available for inspection, repair and withdrawal. */
+export async function loadManagedConfig(paths: DataPaths, env: Env, expected?: AppConfig): Promise<AppConfig> {
+  if (expected) managedTiming(expected);
+  const saved = await settingsLimits(paths);
+  managedTiming(saved);
+  const current = configOf(await configFile(paths), env, paths.config, saved);
+  managedTiming(current);
+  if (expected && (current.commandLine.startMs !== expected.commandLine.startMs ||
+      current.commandLine.askEveryMs !== expected.commandLine.askEveryMs || current.service.heartbeatMs !== expected.service.heartbeatMs))
+    throw new ConfigError("The startup deadline, polling interval or heartbeat changed while the service was starting.");
+  return current;
 }
 
 /** Runs `write` holding the config's lock, which every writer of config.json takes; a lock left by a writer that ended is let go by the system, so it never waits on a dead one. */
