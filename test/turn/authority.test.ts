@@ -4,8 +4,10 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import type {
   AuthorityLease, Control, OwnerCommand, Ref, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
-import { join } from "node:path";
-import { lstat } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { lstat, mkdir } from "node:fs/promises";
+import * as applicationAuthority from "../../src/turn/authority";
+import type { RetentionConnect } from "../../src/turn/retention-install";
 import { mountRetention, type RetentionRoot } from "../../src/turn/retention";
 import type { AppFile } from "../../src/app/update";
 import { recoveryActivity } from "../../src/turn/area";
@@ -13,7 +15,7 @@ import type { Turns } from "../../src/turn/lane";
 import { compose } from "../../src/app/compose";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
 import type { App, Area } from "../../src/app";
-import { bindAuthority, type Admission, type ApprovalPlan, type AuthorityMount, type Held, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
+import { bindAuthority, type Admission, type ApprovalPlan, type AuthorityMount, type Held, type Original, type Producer, type ProducerCall, type ReadTarget, type RunnerHold } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { digest, same } from "../../src/turn/evidence/scope";
@@ -60,15 +62,13 @@ function placement(a: Admission): Held["provenance"] {
 async function mounted(
   bed: Bed,
   configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
-  options: { appFile?: AppFile; after?: Area; file?: RetentionRoot["file"] } = {},
+  options: { appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, RetentionRoot["file"]> } = {},
   tool = false,
 ) {
   const model = scriptedModel(tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
   ] : [{ pieces: [{ text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }],
     { contextWindow: 128_000, maxTokens: 4000 });
-  const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
-    harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
   const state: { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
     hidden?: boolean; unavailable?: boolean; closed: number; generation: string; writer: string } = { barred: true, revoked: false, batches: 0,
     closed: 0, generation: account.generation, writer: "first" };
@@ -155,12 +155,37 @@ async function mounted(
       };
     },
   };
-  const areas = composition.areas.map(area => area.name !== "turn" ? area : { ...area, async mount(at: App) {
+  const retained = options.retained;
+  const connect: RetentionConnect = async at => {
+    if (!retained) throw Error("missing inventory");
+    configure?.(input, at, composition.turns);
+    return {
+      owner: {
+        current: () => state.unavailable ? undefined : { scope: { ...account, generation: state.generation }, revision: state.writer, stores: retained.size },
+        async resolve(location) {
+          const session = location.chat === "ship" && !location.session ? "thread" : location.session;
+          if (!session || roots.get(session) !== location.chat) return;
+          const file = retained.get(session);
+          const writer = input.seat({ user: OWNER, chat: location.chat, session });
+          if (!file || !writer) return;
+          return {
+            file, writer, history: [], catalog: session === "catalog",
+            async aliases() { return { items: session === "thread" ? [{ session: "second" }] : [], done: true }; },
+            async pending() { state.batches++; return { items: [], done: true }; },
+          };
+        },
+        close: input.close,
+      },
+      authority: input,
+    };
+  };
+  const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
+    ...(retained && { retention: connect }),
+    harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+  const areas = composition.areas.map(area => area.name !== "turn" || retained ? area : { ...area, async mount(at: App) {
     await at.writes.run(db => {
       if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
     });
-    // The isolated host fixture supplies the store's recovery index.
-    await at.writes.run(db => db.exec("CREATE INDEX IF NOT EXISTS job_by_state ON job(user,state)"));
     configure?.(input, at, composition.turns);
     const file = options.file;
     if (file) {
@@ -169,8 +194,9 @@ async function mounted(
       const { hold, enroll, close } = input;
       const retained = await mountRetention(at, {
         current: () => ({ scope: account, revision: "first", state: "ready" }),
-        roots: async () => ({ complete: true, roots: [{ owner, store: "dock", generation: account.generation,
-          aliases: [], file, writer }] }),
+        async *roots() {
+          yield { owner, store: "dock", generation: account.generation, aliases: [], file, writer };
+        },
         async *pending() { yield { keys: [], done: true }; },
         close,
       }, signal);
@@ -217,6 +243,226 @@ async function bed() {
   beds.push(b);
   return b;
 }
+
+async function retainedFiles(b: Bed) {
+  const seed = await mounted(b);
+  const locations = new Map<string, string>();
+  try {
+    for (const session of ["thread", "alone", "catalog"]) {
+      const chat = { user: OWNER, chat: "ship" };
+      const file = await seed.env.durable!.file(session === "thread" ? chat : { user: OWNER, session });
+      if (session === "thread") await seed.harness.sessions.opensWith({ ...chat, session }, session);
+      else {
+        await mkdir(dirname(file), { recursive: true });
+        expect((await seed.harness.sessions.copyStore(chat, file)).copied).toBeTrue();
+      }
+      locations.set(session, file);
+    }
+  } finally {
+    await seed.app.close();
+  }
+  const files = new Map<string, RetentionRoot["file"]>();
+  for (const [session, path] of locations) {
+    const { dev, ino } = await lstat(path, { bigint: true });
+    files.set(session, { dev, ino });
+  }
+  return files;
+}
+
+test("the installed writer guards independent runner holds on chat and chatless Talk through reopen", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let releases = 0;
+  let foreign = false;
+  let withdraw = false;
+  const bound = spyOn(applicationAuthority, "bindAuthority");
+  let binding: AuthorityMount | undefined;
+  const first = await mounted(b, input => {
+    const issue = input.enroll!;
+    input.enroll = async (request, signal) => {
+      const issued = await issue(request, signal);
+      if (!issued) return;
+      const { scope, store } = structuredClone(request);
+      const { generation, session, chat } = scope;
+      return {
+        ...issued,
+        provenance: (db, who, origin) => {
+          if (!db.inTransaction || !same(who, scope) || origin.table !== "event_inbox"
+            || origin.value.work.run !== request.run || origin.value.sourceStore !== store) return;
+          if (withdraw) state.revoked = true;
+          return { complete: true, sources: [], peers: [{ store: foreign ? "absent" : store, generation, session, chat }] };
+        },
+        release() { releases++; issued.release(); },
+      };
+    };
+  }, { retained }).finally(() => {
+    binding = bound.mock.calls[0]?.[1];
+    bound.mockRestore();
+  });
+  const { app, authority, auth, state } = first;
+  expect(state.batches).toBe(3);
+  expect(await app.builds.recoveryWork()).toBe("idle");
+  const hold = { id: "activity", until: app.now() + app.config.service.managerStopMs };
+  const observed: RunnerHold[] = [];
+  if (!binding?.enroll) throw Error("missing installed enrollment");
+  const enroll = binding.enroll;
+  binding.enroll = async (request, signal) => {
+    const runner = await enroll(request, signal);
+    if (!runner) return;
+    observed.push(runner);
+    try {
+      expect(await app.builds.busy()).toBe(1);
+      expect(await app.builds.recoveryWork(hold)).toBe("busy");
+      const { scope, store, run } = request;
+      const { generation, chat, session } = scope;
+      const event: WorkEvent = { id: "entry", sourceStore: store, generation, seq: "1", scope: scope.path,
+        work: { ...work, run }, kind: "progress", at: 50, audience: [scope.principal], rev: "1" };
+      await app.writes.run(db => {
+        const origin = { table: "event_inbox", value: event } as const;
+        if (withdraw) {
+          expect(runner.provenance(db, scope, origin)).toBeUndefined();
+          expect(state.revoked).toBeTrue();
+          state.revoked = false;
+          expect(runner.current(db)).toBeUndefined();
+          return;
+        }
+        expect(runner.provenance(db, scope, origin)?.sources).toEqual([{ chat, kind: "session", item: session }]);
+        expect(runner.provenance(db, { ...scope, principal: "other" }, origin)).toBeUndefined();
+        foreign = true;
+        expect(runner.provenance(db, scope, origin)).toBeUndefined();
+        foreign = false;
+      });
+      return runner;
+    } catch (error) {
+      runner.release();
+      throw error;
+    }
+  };
+  for (const session of ["thread", "alone"]) {
+    await authority.post(auth, session, "bay", {
+      progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+    }, signal, () => first.placed.set(session, null));
+  }
+  expect(first.model.requests).toHaveLength(2);
+  expect(observed).toHaveLength(2);
+  withdraw = true;
+  await expect(authority.post(auth, "thread", "bay", {
+    progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+  }, signal)).rejects.toThrow("forbidden");
+  expect(first.model.requests).toHaveLength(2);
+  expect(observed).toHaveLength(3);
+  for (const runner of observed) {
+    expect(runner.current(app.db)).toBeUndefined();
+    runner.release();
+  }
+  expect(releases).toBe(3);
+  expect(await app.builds.recoveryWork(hold)).toBe("idle");
+  expect(app.builds.held(hold.id)).toBeTrue();
+  state.writer = "withdrawn";
+  expect(app.builds.held(hold.id)).toBeFalse();
+  app.builds.release(hold.id);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+  expect(await app.builds.busy()).toBe(1);
+  await app.close();
+  expect(state.closed).toBe(1);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+  const next = await mounted(b, undefined, { retained });
+  for (const session of ["thread", "alone"]) {
+    const thread = { ...target, chat: session === "thread" ? "ship" : null, session, id: session };
+    const page = await next.authority.read(next.auth, thread, signal, scope => next.harness.talks!.page!(scope, {}));
+    expect(page.items.some(item => item.role === "user")).toBeTrue();
+  }
+  expect(next.model.requests).toHaveLength(0);
+  expect(await next.app.builds.recoveryWork()).toBe("idle");
+});
+
+test("the installed writer releases revoked, replaced and cancelled enrollments once before dispatch", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let released = 0;
+  let mode = "";
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let missing = false;
+  const first = await mounted(b, input => {
+    const seat = input.seat;
+    input.seat = owner => {
+      const writer = seat(owner);
+      if (writer) return { ...writer, current: () => missing ? undefined : writer.current() };
+    };
+    const issue = input.enroll!;
+    input.enroll = async (request, signal) => {
+      const held = await issue(request, signal);
+      if (!held) return;
+      const read = held.current;
+      if (mode === "missing") missing = true;
+      if (mode === "pending") {
+        entered.resolve();
+        await resume.promise;
+      }
+      if (mode === "replaced") request.writer = "replacement";
+      if (mode === "cancelled") abort.abort();
+      return {
+        ...held,
+        current(db) {
+          if (mode === "failed") throw Error("lost reader");
+          return read(db);
+        },
+        release() { released++; held.release(); },
+      };
+    };
+  }, { retained });
+  let abort = new AbortController();
+  const send = () => first.authority.post(first.auth, "thread", "bay", {
+    progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+  }, abort.signal);
+  mode = "pending";
+  const sending = send();
+  try {
+    await Promise.race([sending, entered.promise]);
+    expect(await first.app.builds.recoveryWork()).toBe("busy");
+    first.state.revoked = true;
+  } finally {
+    resume.resolve();
+  }
+  await expect(sending).rejects.toThrow();
+  expect(released).toBe(1);
+  first.state.revoked = false;
+  for (mode of ["failed", "replaced", "cancelled"]) await expect(send()).rejects.toThrow();
+  expect(released).toBe(4);
+  expect(await first.app.builds.recoveryWork()).toBe("idle");
+  mode = "missing";
+  abort = new AbortController();
+  await expect(send()).rejects.toThrow();
+  expect(released).toBe(5);
+  expect(first.model.requests).toHaveLength(0);
+  expect(await first.app.builds.recoveryWork()).toBe("unknown");
+});
+
+test("the installed writer keeps recovery closed under the service return gate after activation", async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  let returning = false;
+  const appFile: AppFile = {
+    path: join(b.root, "app.js"), service: async () => true, returning: () => returning,
+    restart() { throw Error("unexpected"); }, async buildOf() { throw Error("unexpected"); },
+    async startsOn() { throw Error("unexpected"); }, async settings() { throw Error("unexpected"); },
+    async sleep() { throw Error("unexpected"); },
+  };
+  const { app, authority, auth } = await mounted(b, undefined, { retained, appFile });
+  returning = true;
+  expect(app.builds.barred).toBeTrue();
+  expect(await app.builds.busy()).toBe(1);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+  await expect(authority.read(auth, target, signal, async () => true)).rejects.toThrow();
+  returning = false;
+  expect(authority.current()).toEqual(account);
+  expect(await app.builds.busy()).toBe(0);
+  expect(await app.builds.recoveryWork()).toBe("idle");
+  await app.close();
+  expect(await app.builds.busy()).toBe(1);
+  expect(await app.builds.recoveryWork()).toBe("unknown");
+});
 
 test("the installed inventory gates observations, holds and ordinary restarts until close", async () => {
   const b = await bed();
@@ -954,13 +1200,18 @@ function effect(local: boolean, principal: string) {
   return { admission, intent, action };
 }
 
-test("missing, ambiguous, moved or revoked evidence rolls back the reservation", async () => {
+test.each(["direct", "installed"])("missing, ambiguous, moved or revoked evidence rolls back the reservation (%s)", async mode => {
+  const b = await bed();
+  const retained = mode === "installed" ? await retainedFiles(b) : undefined;
+  let released = 0;
   const { admission, intent, action } = effect(true, account.principal);
   let problem = "";
-  const owner = await mounted(await bed(), input => {
+  const owner = await mounted(b, input => {
     const issue = input.hold;
     input.hold = async (...args) => {
       const held = (await issue(...args))!;
+      const release = held.release;
+      held.release = () => { released++; release(); };
       const prove = held.provenance;
       held.provenance = (db, scope, origin) => {
         const proof = prove(db, scope, origin);
@@ -971,20 +1222,23 @@ test("missing, ambiguous, moved or revoked evidence rolls back the reservation",
         if (problem === "ambiguous") return { ...proof, peers: [peer, { ...peer, store: "other" }] };
         if (problem === "moved") return { ...proof, peers: [{ ...peer, session: "another" }] };
         if (problem === "foreign") return { ...proof, peers: [{ ...peer, generation: "old" }] };
+        if (problem === "extra") return { ...proof, peers: [peer, { ...peer, store: "lost", session: "lost" }] };
         if (problem === "revoked") owner.state.revoked = true;
         return proof;
       };
       return held;
     };
-  });
+  }, { retained });
   owner.state.admitted = admission;
-  for (problem of ["missing", "incomplete", "ambiguous", "moved", "foreign", "revoked"]) {
+  const cases = ["missing", "incomplete", "ambiguous", "moved", "foreign", ...(retained ? ["extra"] : []), "revoked"];
+  for (problem of cases) {
     await expect(owner.authority.produce(producer, signal,
       scope => owner.env.contracts!.prepare(scope, intent, action, { bindingRev: "original" }))).rejects.toThrow("unavailable");
     for (const table of ["effect_intent", "effect_receipt", "evidence_peer", "evidence_retention", "evidence_unplaced"]) {
       expect(owner.app.db.query("SELECT 1 FROM " + table + " LIMIT 1").get()).toBeNull();
     }
   }
+  expect(released).toBe(cases.length);
 });
 
 test("reopen discovers the Engine pin and refuses admission without its missing Harness decision", async () => {
@@ -1041,7 +1295,7 @@ test("the actual private participant binds artifact reads and rejects a changed 
   });
 });
 
-test("an Engine write commits once through the factory's private participant", async () => {
+test.each(["direct", "installed"])("an Engine write commits once through the factory's private participant (%s)", async mode => {
   const b = await bed();
   const seed = await mounted(b);
   seed.state.admitted = { ...facts(), producer, use: { kind: "artifact", action: "list", target: {
@@ -1051,7 +1305,7 @@ test("an Engine write commits once through the factory's private participant", a
   const filePath = await seed.env.durable!.file({ user: OWNER, chat: "ship" });
   await seed.app.close();
   const { dev, ino } = await lstat(filePath, { bigint: true });
-  const options = { file: { dev, ino } };
+  const options = mode === "direct" ? { file: { dev, ino } } : { retained: new Map([["thread", { dev, ino }]]) };
   const { authority, scope: { principal }, state, port, harness, env, app } = await mounted(b, undefined, options);
   const a = facts(principal);
   const owner = { user: OWNER, chat: "ship", session: "thread" };
