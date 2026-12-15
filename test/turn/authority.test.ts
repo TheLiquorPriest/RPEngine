@@ -6,7 +6,7 @@ import type {
 } from "rp-harness/contract";
 import { compose } from "../../src/app/compose";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
-import type { App, LiveBatch } from "../../src/app";
+import { LIVE_JOBS, type App, type LiveBatch } from "../../src/app";
 import { bindAuthority, type Admission, type AuthorityMount, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
@@ -219,7 +219,8 @@ test("a composed lane with no seat installs no partial ports", async () => {
 test("stock thread, entry, catalog and trace reads survive reopen on both owner roots", async () => {
   const b = await bed();
   const first = await mounted(b);
-  const read = async ({ auth, authority, harness }: typeof first, chat: string | null, session: string) => {
+  const sent = new Map<string, StockTraceRecord[]>();
+  const read = async ({ auth, authority, harness, app }: typeof first, chat: string | null, session: string) => {
     const thread: ReadTarget = { ...target, chat, session, id: session };
     const head = await authority.read(auth, { ...thread, operation: "talk-head" }, signal, s => harness.talks!.head!(s));
     if ("unavailable" in head || !head.latestRun) throw Error(JSON.stringify(head));
@@ -241,6 +242,10 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
       harness.watches.tracePage!({ scope, run, generation }, {}));
     expect(pageOfTrace.unavailable).toBeUndefined();
     expect(pageOfTrace.items.length).toBeGreaterThan(0);
+    const delivered = sent.get(session);
+    if (!delivered) throw Error("missing callbacks");
+    expect(pageOfTrace.items.map(row => [row.seq, row.kind])).toEqual(delivered.map(row => [row.seq, row.event.kind]));
+    expect(app.db.query("SELECT run, n FROM call WHERE user = ? AND run = ?").all(OWNER, run)).toEqual([{ run, n: 1 }]);
     // Keep the actual authenticated head on the second page. The first
     // page contributes no association or proof of its own.
     const watches = harness.watches;
@@ -269,6 +274,10 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
       harness.watches.streamRange!({ scope, run, generation }, agent.id, call, attempt, "text", 0, 1));
     expect(stream.unavailable).toBeUndefined();
     expect(stream.text).toBe(chat ? "A" : "B");
+    const recovered = await authority.read(auth, { ...selected, operation: "stream", field: "text",
+      depth: "detail", parts: [agent.id, call, attempt] }, signal, scope =>
+      harness.watches.streamRange!({ scope, run, generation }, agent.id, call, attempt, "text", 0, 2));
+    expect(recovered).toMatchObject({ text: chat ? "A1" : "B2", missing: [] });
     await expect(authority.read(auth, { ...selected, generation: "other" }, signal, async () => true)).rejects.toThrow();
     const catalog = await authority.read(auth, { chat, kind: "talks", id: chat ?? OWNER,
       operation: "talk-heads", depth: "summary" }, signal, scope => harness.talks!.heads!(OWNER, { chat, scope }, {}));
@@ -276,9 +285,74 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
     return head;
   };
   for (const session of ["thread", "alone"]) {
-    await first.authority.post(first.auth, session, "bay", {
-      progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify({ session, e })); },
-    }, signal, () => first.placed.set(session, null));
+    const chat = session === "thread" ? "ship" : LIVE_JOBS;
+    const active: LiveBatch[] = [];
+    const held: LiveBatch[] = [];
+    const denied: LiveBatch[] = [];
+    let closed = false;
+    const watch = (to: LiveBatch[]) => first.app.live.follow(chat, {
+      writable: () => to === active || closed,
+      take(batch) { to.push(batch); return true; },
+    });
+    const fast = watch(active);
+    const slow = watch(held);
+    const revoked = watch(denied);
+    const trace = first.env.trace;
+    const record = trace.record!;
+    const stream = trace.stream!;
+    const records: StockTraceRecord[] = [];
+    sent.set(session, records);
+    const calls = spyOn(first.turns.calls, "record");
+    const ledger = spyOn(first.turns.ledger, "record");
+    let pieces = 0;
+    trace.record = item => {
+      records.push(item);
+      record(item);
+      record(structuredClone(item));
+    };
+    trace.stream = piece => {
+      pieces++;
+      stream(piece);
+      stream(structuredClone(piece));
+      if (pieces === 2) stream({ ...piece, text: "hole", textAt: 10 });
+    };
+    try {
+      await first.authority.post(first.auth, session, "bay", {
+        progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify({ session, e })); },
+      }, signal, () => first.placed.set(session, null));
+      closed = true;
+      const events = active.flatMap(batch => batch.events);
+      expect(records.length).toBeGreaterThan(0);
+      expect(pieces).toBe(2);
+      expect(events.filter(e => e.kind === "trace")).toHaveLength(records.length);
+      expect(events.filter(e => e.kind === "delta")).toHaveLength(pieces);
+      expect(calls.mock.calls.length).toBe(records.length);
+      expect(ledger.mock.calls.length).toBe(records.length);
+      expect(held).toHaveLength(0);
+      slow.ready();
+      const missing = active.flatMap(batch => batch.missed ?? []);
+      const gap = events.filter(e => e.kind === "delta").at(-1)!.seq + 1;
+      expect(missing).toEqual([{ from: gap, to: gap, run: records[0]!.run, generation: records[0]!.generation, agent: records[0]!.agent!.id }]);
+      expect(held).toHaveLength(1);
+      expect(held[0]?.missed).toEqual(missing[0]);
+      expect(held[0]?.events.filter(e => e.kind === "delta")).toMatchObject([
+        { data: { textAt: 0, text: session === "thread" ? "A1" : "B2" } },
+      ]);
+      expect(JSON.stringify(held)).not.toContain('"hole"');
+      first.state.revoked = true;
+      revoked.ready();
+      expect(denied).toEqual([{ chat, events: [], missed: { from: events[0]!.seq, to: events.at(-1)!.seq } }]);
+      await first.turns.calls.settled();
+    } finally {
+      first.state.revoked = false;
+      fast.stop();
+      slow.stop();
+      revoked.stop();
+      trace.record = record;
+      trace.stream = stream;
+      calls.mockRestore();
+      ledger.mockRestore();
+    }
   }
   const a = await read(first, "ship", "thread");
   const c = await read(first, null, "alone");

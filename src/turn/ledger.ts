@@ -1935,6 +1935,9 @@ export class TurnLedgerStore {
       this.onJob(scope, event.job, scoped(event.job.id));
       return;
     }
+    // A paired Talk with no turn has no ledger pieces. Its terminal record
+    // must never close pieces belonging to another producer with this run id.
+    if (partition !== undefined && turn === undefined) return;
 
     if (event.kind === "run_started") {
       if (agent !== undefined) this.#runRoot.set(identity, agent.key ?? agent.definition ?? agent.id);
