@@ -2,7 +2,7 @@
 // lane without listening. The inventory holds the test writers through startup and drain.
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type {
-  AuthorityLease, Control, OwnerCommand, Ref, TrustedRunScope, WorkEvent,
+  AuthorityLease, Control, OwnerCommand, Ref, StockTraceRecord, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { dirname, join } from "node:path";
 import { lstat, mkdir } from "node:fs/promises";
@@ -17,10 +17,10 @@ import { recoveryActivity } from "../../src/turn/area";
 import type { Turns } from "../../src/turn/lane";
 import { compose } from "../../src/app/compose";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
-import type { App, Area } from "../../src/app";
+import { LIVE_JOBS, type App, type Area, type LiveBatch } from "../../src/app";
 import { bindAuthority, type Admission, type ApprovalPlan, type AuthorityMount, type Held, type Original, type Producer, type ProducerCall, type ReadTarget, type RunnerHold } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
+import { traceScope } from "../../src/turn/trace-projection";
 import { digest, same } from "../../src/turn/evidence/scope";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
 
@@ -68,7 +68,7 @@ async function mounted(
   bed: Bed,
   configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
   options: {
-    appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, FileEnrollment>;
+    generation?: string; appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, FileEnrollment>;
     pending?(app: App, state: WriterState, owner: RetentionOwner,
       after: Parameters<PhysicalWriter["pending"]>[1]): ReturnType<PhysicalWriter["pending"]>;
   } = {},
@@ -80,7 +80,7 @@ async function mounted(
     { contextWindow: 128_000, maxTokens: 4000 });
   const state: WriterState & { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
     hidden?: boolean; closed: number; writer: string } = { barred: true, revoked: false, batches: 0,
-    closed: 0, generation: account.generation, grant: account.grant, writer: "first" };
+    closed: 0, generation: options.generation ?? account.generation, grant: account.grant, writer: "first" };
   const roots = new Map([["thread", "ship"], ["second", "ship"], ["fleet", "ship"],
     ["alone", undefined], ["catalog", undefined], ["journey", "ship"], ["solo", undefined]]);
   // A fresh disposable writer places one talk per empty seat. The storage
@@ -205,9 +205,6 @@ async function mounted(
     ...(retained && { retention: connect }),
     harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
   const areas = composition.areas.map(area => area.name !== "turn" || retained ? area : { ...area, async mount(at: App) {
-    await at.writes.run(db => {
-      if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
-    });
     configure?.(input, at, composition.turns);
     const file = options.file;
     if (file) {
@@ -262,7 +259,7 @@ async function mounted(
   const authority = turns.authority!;
   const scope = await authority.read(auth, target, signal, async s => s);
   return { app, authority, lane: turns.lane, env: turns.env, harness: turns.harness, auth, state, store: turns.store,
-    port: turns.env.authority!, scope, placed, model, continuation, placement: chatPlacement };
+    port: turns.env.authority!, scope, placed, turns, model, continuation, placement: chatPlacement };
 }
 
 async function bed() {
@@ -272,13 +269,16 @@ async function bed() {
 }
 
 function fileEnrollment(session: string, file: FileEnrollment["file"], placement: FileEnrollment["placement"]): FileEnrollment {
-  const chat = session === "thread" ? "ship" : undefined;
+  const chat = session === "thread" || session === "fleet" ? "ship" : undefined;
+  const aliases = session === "fleet" ? ["second", "thread"] : chat ? ["second"] : [];
   return {
     scope: structuredClone(account), session, file, chat, placement, store: chat ? "dock" : "store-" + session,
-    earlier: false, attempt: "one", history: [], members: chat ? 2 : 1,
-    origin: session === "catalog" ? { kind: "catalog" } : { kind: "talk", opened: 30 },
-    async aliases() {
-      return { items: chat ? [{ session: "second", origin: { kind: "talk", opened: 30 } }] : [], done: true };
+    earlier: false, attempt: "one", history: [], members: aliases.length + 1,
+    origin: session === "catalog" || session === "fleet" ? { kind: "catalog" } : { kind: "talk", opened: 30 },
+    async aliases(after, rows) {
+      const remaining = aliases.filter(id => !after || id > after);
+      return { items: remaining.slice(0, rows).map(session => ({ session, origin: { kind: "talk", opened: 30 } })),
+        done: remaining.length <= rows };
     },
   };
 }
@@ -316,7 +316,13 @@ test("the installed writer guards independent runner holds on chat and chatless 
   let withdraw = false;
   const bound = spyOn(applicationAuthority, "bindAuthority");
   let binding: AuthorityMount | undefined;
+  let current: Parameters<AuthorityMount["work"]>[0];
   const first = await mounted(b, input => {
+    const work = input.work;
+    input.work = read => {
+      current = read;
+      return work(read);
+    };
     const issue = input.enroll!;
     input.enroll = async (request, signal) => {
       const issued = await issue(request, signal);
@@ -343,6 +349,7 @@ test("the installed writer guards independent runner holds on chat and chatless 
   expect(await app.builds.recoveryWork()).toBe("idle");
   const hold = { id: "activity", until: app.now() + app.config.service.managerStopMs };
   const observed: RunnerHold[] = [];
+  const posts = new Map<string, { run: string; generation: string; partition: string }>();
   if (!binding?.enroll) throw Error("missing installed enrollment");
   const enroll = binding.enroll;
   binding.enroll = async (request, signal) => {
@@ -365,6 +372,7 @@ test("the installed writer guards independent runner holds on chat and chatless 
           expect(runner.current(db)).toBeUndefined();
           return;
         }
+        posts.set(session, { run, generation, partition: traceScope(request, { scope, path: scope.path, generation }) });
         expect(runner.provenance(db, scope, origin)?.sources).toEqual([{ chat, kind: "session", item: session }]);
         expect(runner.provenance(db, { ...scope, principal: "other" }, origin)).toBeUndefined();
         foreign = true;
@@ -377,11 +385,22 @@ test("the installed writer guards independent runner holds on chat and chatless 
       throw error;
     }
   };
-  for (const session of ["thread", "alone"]) {
-    await authority.post(auth, session, "bay", {
-      progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
-    }, signal, () => first.placed.set(session, null));
-  }
+  const originals = new Map<string, Admission>();
+  const records: StockTraceRecord[] = [];
+  const record = first.env.trace.record!;
+  first.env.trace.record = item => {
+    const facts = current()?.facts;
+    if (facts && !originals.has(facts.scope.session)) originals.set(facts.scope.session, facts);
+    records.push(structuredClone(item));
+    record(item);
+  };
+  try {
+    for (const session of ["thread", "alone"]) {
+      await authority.post(auth, session, "bay", {
+        progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+      }, signal, () => first.placed.set(session, null));
+    }
+  } finally { first.env.trace.record = record; }
   expect(first.model.requests).toHaveLength(2);
   expect(observed).toHaveLength(2);
   withdraw = true;
@@ -406,13 +425,74 @@ test("the installed writer guards independent runner holds on chat and chatless 
   expect(state.closed).toBe(1);
   expect(await app.builds.recoveryWork()).toBe("unknown");
   const next = await mounted(b, undefined, { retained });
+  const readBoard = async ({ app, auth }: typeof first, session: string) => {
+    const board = app.routes.fix().get("/api/v1/runs/:run/board")?.get("GET")?.route;
+    if (!board || "raw" in board) throw Error("missing route");
+    const { run, generation } = posts.get(session)!;
+    const query = { session, generation, chat: session === "thread" ? "ship" : undefined };
+    return board.handle({ auth, user: OWNER, signal, body: undefined, params: { run }, query });
+  };
   for (const session of ["thread", "alone"]) {
     const thread = { ...target, chat: session === "thread" ? "ship" : null, session, id: session };
     const page = await next.authority.read(next.auth, thread, signal, scope => next.harness.talks!.page!(scope, {}));
     expect(page.items.some(item => item.role === "user")).toBeTrue();
+    const { run, partition } = posts.get(session)!;
+    expect(next.app.db.query(`SELECT c.n FROM call c JOIN trace_projection p
+      ON p.user=c.user AND p.run=c.run AND p.trace_scope=c.trace_scope
+      WHERE c.user=? AND c.run=? AND c.trace_scope=? AND p.through>0`).all(OWNER, run, partition)).toEqual([{ n: 1 }]);
   }
+  expect(next.app.db.query("SELECT 1 FROM evidence_unplaced WHERE user=?").get(OWNER)).toBeNull();
   expect(next.model.requests).toHaveLength(0);
   expect(await next.app.builds.recoveryWork()).toBe("idle");
+  await expect(readBoard(next, "thread")).rejects.toMatchObject({ status: 503 });
+  await next.app.close();
+
+  // A thread grant alone cannot identify the chat's aggregate. The same
+  // physical store now has an independently issued catalog and two members.
+  const catalogs = new Map(retained);
+  const seed = retained.get("thread")!;
+  catalogs.set("fleet", fileEnrollment("fleet", seed.file, seed.placement));
+  catalogs.delete("thread");
+  const restored = await mounted(b, undefined, { retained: catalogs });
+  const calls = spyOn(restored.turns.calls, "record");
+  const ledger = spyOn(restored.turns.ledger, "record");
+  try {
+    const second = { ...target, session: "second", id: "second" };
+    expect(await restored.authority.read(restored.auth, second, signal, async scope => scope.session)).toBe("second");
+    for (const session of ["thread", "alone"]) {
+      const { run, generation, partition } = posts.get(session)!;
+      const feed = records.filter(item => item.run === run && item.scope.session === session);
+      const ended = feed.find(item => item.event.kind === "call_ended")?.event;
+      if (ended?.kind !== "call_ended") throw Error("missing call");
+      const original = originals.get(session);
+      if (!original?.producer || !original.enrollment) throw Error("missing enrollment");
+      // The original writer no longer holds this file. A repeated submission
+      // cannot enter the callback while the current reader can recover history.
+      expect(original.enrollment.request).toMatchObject({ run, scope: { session, generation } });
+      restored.state.admitted = original;
+      let entered = false;
+      await expect(restored.authority.produce(original.producer, signal, async () => {
+        entered = true;
+        for (const item of feed) restored.env.trace.record!(item);
+      })).rejects.toThrow("forbidden");
+      expect(entered).toBeFalse();
+      const history = { runs: [{ run, generation, source: "history", state: "ended", what: "talk" }], gaps: [],
+        rows: feed.map(item => ({ run, generation, seq: item.seq, kind: item.event.kind })) };
+      expect(await readBoard(restored, session)).toMatchObject(history);
+      expect(await readBoard(restored, session)).toMatchObject(history);
+      expect(restored.app.db.query(`SELECT c.n, c.input, c.output, p.through FROM call c JOIN trace_projection p
+        ON p.user=c.user AND p.run=c.run AND p.trace_scope=c.trace_scope
+        WHERE c.user=? AND c.run=? AND c.trace_scope=?`).all(OWNER, run, partition))
+        .toEqual([{ n: 1, input: ended.usage.input, output: ended.usage.output, through: feed.at(-1)!.seq }]);
+    }
+    expect(calls.mock.calls).toHaveLength(0);
+    expect(ledger.mock.calls).toHaveLength(0);
+  } finally {
+    calls.mockRestore();
+    ledger.mockRestore();
+  }
+  expect(restored.model.requests).toHaveLength(0);
+  expect(await restored.app.builds.recoveryWork()).toBe("idle");
 });
 
 test("the installed writer releases revoked, replaced and cancelled enrollments once before dispatch", async () => {
@@ -1080,7 +1160,8 @@ test("a composed lane with no seat installs no partial ports", async () => {
 test("stock thread, entry, catalog and trace reads survive reopen on both owner roots", async () => {
   const b = await bed();
   const first = await mounted(b);
-  const read = async ({ auth, authority, harness }: typeof first, chat: string | null, session: string) => {
+  const sent = new Map<string, StockTraceRecord[]>();
+  const read = async ({ auth, authority, harness, app }: typeof first, chat: string | null, session: string) => {
     const thread: ReadTarget = { ...target, chat, session, id: session };
     const head = await authority.read(auth, { ...thread, operation: "talk-head" }, signal, s => harness.talks!.head!(s));
     if ("unavailable" in head || !head.latestRun) throw Error(JSON.stringify(head));
@@ -1102,6 +1183,10 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
       harness.watches.tracePage!({ scope, run, generation }, {}));
     expect(pageOfTrace.unavailable).toBeUndefined();
     expect(pageOfTrace.items.length).toBeGreaterThan(0);
+    const delivered = sent.get(session);
+    if (!delivered) throw Error("missing callbacks");
+    expect(pageOfTrace.items.map(row => [row.seq, row.kind])).toEqual(delivered.map(row => [row.seq, row.event.kind]));
+    expect(app.db.query("SELECT run, n FROM call WHERE user = ? AND run = ?").all(OWNER, run)).toEqual([{ run, n: 1 }]);
     // Keep the actual authenticated head on the second page. The first
     // page contributes no association or proof of its own.
     const watches = harness.watches;
@@ -1130,6 +1215,10 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
       harness.watches.streamRange!({ scope, run, generation }, agent.id, call, attempt, "text", 0, 1));
     expect(stream.unavailable).toBeUndefined();
     expect(stream.text).toBe(chat ? "A" : "B");
+    const recovered = await authority.read(auth, { ...selected, operation: "stream", field: "text",
+      depth: "detail", parts: [agent.id, call, attempt] }, signal, scope =>
+      harness.watches.streamRange!({ scope, run, generation }, agent.id, call, attempt, "text", 0, 2));
+    expect(recovered).toMatchObject({ text: chat ? "A1" : "B2", missing: [] });
     await expect(authority.read(auth, { ...selected, generation: "other" }, signal, async () => true)).rejects.toThrow();
     const catalog = await authority.read(auth, { chat, kind: "talks", id: chat ?? OWNER,
       operation: "talk-heads", depth: "summary" }, signal, scope => harness.talks!.heads!(OWNER, { chat, scope }, {}));
@@ -1137,9 +1226,76 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
     return head;
   };
   for (const session of ["thread", "alone"]) {
-    await first.authority.post(first.auth, session, "bay", {
-      progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify({ session, e })); },
-    }, signal, () => first.placed.set(session, null));
+    const chat = session === "thread" ? "ship" : LIVE_JOBS;
+    const active: LiveBatch[] = [];
+    const held: LiveBatch[] = [];
+    const denied: LiveBatch[] = [];
+    let closed = false;
+    const watch = (to: LiveBatch[]) => first.app.live.follow(chat, {
+      writable: () => to === active || closed,
+      take(batch) { to.push(batch); return true; },
+    });
+    const fast = watch(active);
+    const slow = watch(held);
+    const revoked = watch(denied);
+    const trace = first.env.trace;
+    const record = trace.record!;
+    const stream = trace.stream!;
+    const records: StockTraceRecord[] = [];
+    sent.set(session, records);
+    const calls = spyOn(first.turns.calls, "record");
+    const ledger = spyOn(first.turns.ledger, "record");
+    let pieces = 0;
+    trace.record = item => {
+      records.push(item);
+      record(item);
+      record(structuredClone(item));
+    };
+    trace.stream = piece => {
+      pieces++;
+      stream(piece);
+      stream(structuredClone(piece));
+      if (pieces === 2) stream({ ...piece, text: "hole", textAt: 10 });
+    };
+    try {
+      await first.authority.post(first.auth, session, "bay", {
+        progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify({ session, e })); },
+      }, signal, () => first.placed.set(session, null));
+      closed = true;
+      const events = active.flatMap(batch => batch.events);
+      expect(records.length).toBeGreaterThan(0);
+      expect(pieces).toBe(2);
+      expect(events.filter(e => e.kind === "trace")).toHaveLength(records.length);
+      expect(events.filter(e => e.kind === "delta")).toHaveLength(pieces);
+      expect(calls.mock.calls.length).toBe(records.length);
+      expect(ledger.mock.calls.length).toBe(records.length);
+      expect(held).toHaveLength(0);
+      slow.ready();
+      const missing = active.flatMap(batch => batch.missed ?? []);
+      const gap = events.filter(e => e.kind === "delta").at(-1)!.seq + 1;
+      expect(missing).toEqual([{ from: gap, to: gap, run: records[0]!.run, generation: records[0]!.generation, agent: records[0]!.agent!.id }]);
+      expect(held).toHaveLength(1);
+      expect(held[0]?.missed).toEqual(missing[0]);
+      expect(held[0]?.events.filter(e => e.kind === "delta")).toMatchObject([
+        { data: { textAt: 0, text: session === "thread" ? "A1" : "B2" } },
+      ]);
+      expect(JSON.stringify(held)).not.toContain('"hole"');
+      first.state.revoked = true;
+      revoked.ready();
+      expect(denied).toEqual([{ chat, events: [], missed: { from: events[0]!.seq, to: events.at(-1)!.seq } }]);
+      await first.turns.calls.settled();
+      expect(first.app.db.query("SELECT through FROM trace_projection WHERE user = ? AND run = ?")
+        .get(OWNER, records[0]!.run)).toBeNull();
+    } finally {
+      first.state.revoked = false;
+      fast.stop();
+      slow.stop();
+      revoked.stop();
+      trace.record = record;
+      trace.stream = stream;
+      calls.mockRestore();
+      ledger.mockRestore();
+    }
   }
   const a = await read(first, "ship", "thread");
   const c = await read(first, null, "alone");
@@ -1180,6 +1336,285 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
   const second = await mounted(b);
   expect((await read(second, "ship", "thread")).rev).toBe(a.rev);
   expect((await read(second, null, "alone")).rev).toBe(c.rev);
+});
+
+test("authenticated trace callbacks account once and preserve repeated call sequences across reopen", async () => {
+  // The ordinary mounted harness supplies real trace rows and text pieces.
+  // Use their paired envelopes on the authenticated producer entry point.
+  const model = scriptedModel([{ pieces: [{ text: "🌊" }, { text: "b" }] }], { contextWindow: 128_000, maxTokens: 4000 });
+  const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
+    harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+  const source = await (await bed()).open({ areas: composition.areas, config: { lumiverse: { url: null, user: OWNER } } });
+  const lane = composition.turns()!;
+  const scope = { user: OWNER, chat: "ship", session: "thread" };
+  await source.writes.run(() => lane.store.user(OWNER).createChat({ id: scope.chat }));
+  await lane.chats.place(OWNER, scope.chat, { character: null, chat: { name: "Ship" } });
+  const events = spyOn(lane.env.trace, "event");
+  const pieces = spyOn(lane.env.trace, "delta");
+  await lane.harness.talk!(scope, "assistant", "bay", {
+    progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+  }, signal);
+  const records = events.mock.calls.map(([record]) => record);
+  const slices = pieces.mock.calls.map(([piece]) => piece);
+  events.mockRestore();
+  pieces.mockRestore();
+  await source.close();
+  const { run, agent } = records.find(r => r.event.kind === "run_started")!;
+  if (!agent) throw Error("agent");
+  expect(slices.map(d => d.text).join("")).toBe("🌊b");
+  const b = await bed();
+  const first = await mounted(b);
+  const live: LiveBatch[] = [];
+  const watch = first.app.live.follow("ship", { take(batch) { live.push(batch); return true; } });
+  let blocked = true;
+  function delayed(batches: LiveBatch[]) {
+    return first.app.live.follow("ship", {
+      writable: () => !blocked,
+      take(batch) { batches.push(batch); return true; },
+    });
+  }
+  const held: LiveBatch[] = [];
+  const denied: LiveBatch[] = [];
+  const slow = delayed(held);
+  const revoked = delayed(denied);
+  const calls = spyOn(first.turns.calls, "record");
+  const ledger = spyOn(first.turns.ledger, "record");
+  const admission = { ...producer, run };
+  const original = facts(first.scope.principal);
+  const turn = await first.app.writes.run(() => first.store.user(OWNER).beginTurn({ chat: scope.chat, kind: "normal" }).id);
+  const runScope = { ...scope, turn };
+  const selected = { ...path, turn };
+  first.state.admitted = { ...original, producer: admission, run, agent, actor: agent.id, traceAttempt: 1,
+    scope: { ...original.scope, ...runScope, path: selected }, basis: { ...original.basis, scope: selected },
+    origin: { ...work, run, session: scope.session }, use: { kind: "evidence", action: "publish", target: ref("entry") } };
+  const marks = (app: App) => app.db.query("SELECT through FROM trace_projection WHERE user = ? AND run = ? ORDER BY through").all(OWNER, run);
+  const rows = (app: App) => app.db.query("SELECT run, agent, n FROM call WHERE user = ? AND run = ?").all(OWNER, run);
+  await first.authority.produce(admission, signal, async trusted => {
+    const trace = first.env.trace;
+    for (const record of records) {
+      const { event } = record;
+      if (event.kind === "tool_started" || event.kind === "tool_update" || event.kind === "tool_ended") throw Error("tool");
+      const item = { ...record, scope: runScope, event, generation: trusted.generation, path: trusted.path, attempt: 1 };
+      trace.record!(item);
+      trace.record!(structuredClone(item));
+      trace.event(record);
+      if (event.kind !== "call_started") continue;
+      let textAt = 0;
+      for (const delta of [...slices, slices[0]!]) {
+        if (delta === slices[0]) textAt = 0;
+        const piece = { run, agent: agent.id, call: event.call, at: delta.at, text: delta.text!, textAt, scope: runScope,
+          path: trusted.path, generation: trusted.generation, attempt: 1, fromSeq: record.seq, toSeq: record.seq };
+        trace.stream!(piece);
+        trace.stream!(structuredClone(piece));
+        trace.delta(delta);
+        textAt += piece.text.length;
+      }
+    }
+    expect(marks(first.app)).toEqual([]);
+    await trace.flush();
+    expect(marks(first.app)).toEqual([{ through: records.length }]);
+    blocked = false;
+    slow.ready();
+    expect(held).toHaveLength(1);
+    expect(held[0]?.missed).toBeUndefined();
+    expect(held[0]?.events.filter(e => e.kind === "delta")).toMatchObject([{ data: { textAt: 0, text: "🌊b" } }]);
+    first.state.revoked = true;
+    revoked.ready();
+    expect(denied).toEqual([{ chat: scope.chat, events: [], missed: { from: 1, to: records.length + slices.length } }]);
+  });
+  await Promise.all([first.turns.calls.settled(), first.turns.ledger.settled()]);
+  const callsKept = (app: App) => app.db.query("SELECT run, agent, call FROM turn_ledger_call WHERE user = ? AND turn = ?").all(OWNER, turn);
+  expect(callsKept(first.app)).toEqual([{ run, agent: agent.id, call: 1 }]);
+  const traces = live.flatMap(batch => batch.events.filter(e => e.kind === "trace"));
+  const deltas = live.flatMap(batch => batch.events.filter(e => e.kind === "delta"));
+  expect(rows(first.app)).toEqual([{ run, agent: agent.id, n: 1 }]);
+  expect(traces).toHaveLength(records.length);
+  expect(ledger.mock.calls.length).toBe(records.length);
+  expect(calls.mock.calls.length).toBe(records.length);
+  expect(deltas).toHaveLength(slices.length);
+  expect(live.some(batch => batch.missed)).toBe(false);
+  expect(first.turns.calls.held()).toEqual({ runs: 0, writes: 0 });
+  expect(first.turns.trace.held()).toEqual({ runs: 0, folders: 0, writes: 0 });
+  slow.stop();
+  revoked.stop();
+  watch.stop();
+  calls.mockRestore();
+  ledger.mockRestore();
+  await first.app.close();
+  const second = await mounted(b, undefined, { generation: "next" });
+  expect(callsKept(second.app)).toEqual([{ run, agent: agent.id, call: 1 }]);
+  expect(rows(second.app)).toEqual([{ run, agent: agent.id, n: 1 }]);
+  const fresh: LiveBatch[] = [];
+  const after = second.app.live.follow(scope.chat, { take(batch) { fresh.push(batch); return true; } });
+  second.state.admitted = { ...first.state.admitted, scope: { ...first.state.admitted.scope, generation: "next" } };
+  await second.authority.produce(admission, signal, async trusted => {
+    const trace = second.env.trace;
+    const base = { scope: runScope, agent, run, path: trusted.path, generation: trusted.generation, attempt: 1, at: 4 };
+    const start = { kind: "run_started", run: "talk", lead: agent.definition } satisfies StockTraceRecord["event"];
+    trace.record!({ ...base, event: start, seq: 1, generation: account.generation });
+    expect(fresh).toHaveLength(0);
+    trace.record!({ ...base, event: start, seq: 1 });
+    trace.record!({ ...base, event: { kind: "paused", call: 1 }, seq: 3 });
+    trace.record!({ ...base, event: { kind: "resumed", call: 1, ms: 1 }, seq: 4 });
+    trace.stream!({ ...base, agent: agent.id, fromSeq: 4, toSeq: 4, call: 1, text: "late", textAt: 0 });
+    expect(fresh.flatMap(batch => batch.events.map(e => e.seq))).toEqual([1, 3, 4]);
+    expect(fresh.flatMap(batch => batch.missed ?? [])).toEqual([2, 5].map(n =>
+      ({ from: n, to: n, run, agent: agent.id, generation: "next" })));
+    expect(JSON.stringify(fresh)).not.toContain("late");
+    const ended = records.find(r => r.event.kind === "run_ended")?.event;
+    if (ended?.kind !== "run_ended") throw Error("end");
+    trace.record!({ ...base, event: ended, seq: 5 });
+    trace.record!({ ...base, event: { kind: "resumed", call: 1, ms: 1 }, seq: 6 });
+    trace.stream!({ ...base, agent: agent.id, fromSeq: 6, toSeq: 6, call: 1, thinking: "late", thinkingAt: 0 });
+    expect(fresh.slice(-3)).toMatchObject([
+      { events: [{ seq: 6, data: { event: { kind: "run_ended" } } }] },
+      { events: [{ seq: 7, data: { event: { kind: "resumed", call: 1 } } }] },
+      { events: [], missed: { from: 8, to: 8 } },
+    ]);
+    expect(second.turns.trace.held().runs).toBe(0);
+    await trace.flush();
+  });
+  after.stop();
+  const prior = [{ through: records.length }];
+  expect(marks(second.app)).toEqual(prior);
+  await second.app.close();
+
+  // Re-admit the same producer after each interruption. The first generation
+  // has a terminal marker, the second has the same raw ids but missed seq 2.
+  const old = first.state.admitted;
+  const next = second.state.admitted;
+  const keyOf = (facts: Admission) => traceScope(facts, { scope: runScope, generation: facts.scope.generation, path: selected });
+  const one = keyOf(old);
+  const two = keyOf(next);
+  expect(one).not.toBe(two);
+
+  async function replay(owner: Awaited<ReturnType<typeof mounted>>, approved: Admission, beforeFlush?: () => void) {
+    owner.state.admitted = approved;
+    await owner.authority.produce(admission, signal, async trusted => {
+      const trace = owner.env.trace;
+      let seq = 0;
+      for (const row of records) {
+        const stamp = { ...row, scope: runScope, generation: trusted.generation, path: trusted.path, attempt: 1 };
+        const { event } = row;
+        if (event.kind === "tool_started" || event.kind === "tool_update" || event.kind === "tool_ended") throw Error("tool");
+        if (approved === next && event.kind === "agent_started") {
+          trace.record!({ ...stamp, seq: ++seq, event: { ...event, sent: [{ name: "chart", tokens: 5, from: "caller" }] } });
+          // Two identical utterances at distinct source positions must both survive replay.
+          const speech = { kind: "spoke", from: "owner", to: "crew", text: "wave", wait: false, wake: false, urgent: false } satisfies StockTraceRecord["event"];
+          trace.record!({ ...stamp, seq: ++seq, event: speech });
+          trace.record!({ ...stamp, seq: ++seq, event: speech });
+        } else if (approved === next && event.kind === "call_ended") {
+          trace.record!({ ...stamp, seq: ++seq, event: { ...event, usage: { ...event.usage, input: 91 } } });
+        } else {
+          trace.record!({ ...stamp, seq: ++seq, event });
+        }
+      }
+      beforeFlush?.();
+      await trace.flush();
+    });
+  }
+
+  const failed = await mounted(b, undefined, { generation: "next" });
+  await failed.app.writes.run(db => db.exec(`
+    CREATE TEMP TRIGGER stop_call BEFORE INSERT ON call BEGIN SELECT RAISE(ABORT,'interrupted'); END;
+  `));
+  await replay(failed, next);
+  expect(rows(failed.app)).toHaveLength(1);
+  expect(callsKept(failed.app)).toHaveLength(2);
+  expect(marks(failed.app)).toEqual(prior);
+  await failed.app.close();
+
+  const interrupted = await mounted(b, undefined, { generation: "next" });
+  await interrupted.app.writes.run(db => db.exec(`
+    CREATE TEMP TRIGGER stop_piece BEFORE UPDATE ON turn_ledger_piece BEGIN SELECT RAISE(ABORT,'interrupted'); END;
+  `));
+  await replay(interrupted, next);
+  await Promise.all([interrupted.turns.calls.settled(), interrupted.turns.ledger.settled()]);
+  expect(rows(interrupted.app)).toHaveLength(2);
+  expect(callsKept(interrupted.app)).toHaveLength(2);
+  expect(marks(interrupted.app)).toEqual(prior);
+  await interrupted.app.close();
+
+  const revokedAtFlush = await mounted(b, undefined, { generation: "next" });
+  await replay(revokedAtFlush, next, () => { revokedAtFlush.state.revoked = true; });
+  expect(marks(revokedAtFlush.app)).toEqual(prior);
+  await revokedAtFlush.app.close();
+
+  const unmarked = await mounted(b, undefined, { generation: "next" });
+  await unmarked.app.writes.run(db => db.exec(`
+    CREATE TEMP TRIGGER stop_mark BEFORE INSERT ON trace_projection BEGIN SELECT RAISE(ABORT,'interrupted'); END;
+  `));
+  await expect(replay(unmarked, next)).rejects.toThrow("interrupted");
+  expect(rows(unmarked.app)).toHaveLength(2);
+  expect(callsKept(unmarked.app)).toHaveLength(2);
+  expect(marks(unmarked.app)).toEqual(prior);
+  await unmarked.app.close();
+
+  const repaired = await mounted(b, undefined, { generation: "next" });
+  const intake = spyOn(repaired.turns.calls, "record");
+  await Promise.all([replay(repaired, next), replay(repaired, next)]);
+  const pairedRows = records.map(row => ({ ...row, scope: runScope, generation: "next", path: selected }));
+  await expect(repaired.turns.calls.readIn(pairedRows)).rejects.toThrow("forbidden");
+  expect(intake.mock.calls.length).toBe(records.length + 2);
+  intake.mockRestore();
+  const both = [...prior, { through: records.length + 2 }];
+  expect(marks(repaired.app)).toEqual(both);
+  expect(rows(repaired.app)).toHaveLength(2);
+  expect(callsKept(repaired.app)).toHaveLength(2);
+  const { calls: usage, ledger: kept } = repaired.turns;
+  const queries = spyOn(repaired.app.db, "query");
+  expect(() => usage.ofTurns(OWNER, [turn])).toThrow("ambiguous");
+  expect(() => usage.sentOfTurns(OWNER, [turn])).toThrow("ambiguous");
+  await expect(kept.read(OWNER, scope.chat, turn)).rejects.toThrow("ambiguous");
+  const earlier = await kept.read(OWNER, scope.chat, turn, one);
+  const later = await kept.read(OWNER, scope.chat, turn, two);
+  expect(earlier.pieces).toHaveLength(1);
+  expect(later.pieces).toHaveLength(1);
+  expect(earlier.pieces[0]!.id).not.toBe(later.pieces[0]!.id);
+  expect(earlier.pieces[0]!.usage.input).toBe(usage.ofTurns(OWNER, [turn], one)[0]!.input);
+  expect(earlier.usage.input).not.toBe(91);
+  expect(later.pieces[0]!.usage.input).toBe(91);
+  expect(later.usage.input).toBe(91);
+  expect(usage.ofTurns(OWNER, [turn], two)).toMatchObject([{ input: 91 }]);
+  expect(usage.sentOfTurns(OWNER, [turn], two)).toMatchObject([{ name: "chart" }]);
+  expect(earlier.said).toEqual([]);
+  expect(later.said.map(s => s.text)).toEqual(["wave", "wave"]);
+  expect(repaired.app.db.query("SELECT source_seq FROM turn_ledger_speech WHERE trace_scope = ? ORDER BY seq").all(two))
+    .toEqual([{ source_seq: 3 }, { source_seq: 4 }]);
+  expect(() => kept.pieceOf(OWNER, turn, earlier.pieces[0]!.id)).toThrow("ambiguous");
+  expect(kept.pieceOf(OWNER, turn, earlier.pieces[0]!.id, two)).toBeNull();
+  expect(kept.pieceOf(OWNER, turn, later.pieces[0]!.id, two)).toMatchObject({ run, agent: agent.id });
+  const statements = new Set(queries.mock.calls.map(([sql]) => sql).filter(sql =>
+    sql.includes("AND trace_scope = ?") && sql.includes("turn IN (SELECT value FROM json_each(?))")));
+  queries.mockRestore();
+  // A time-ordered index on user alone would walk all the user's history.
+  const plans = [...statements].flatMap(sql => repaired.app.db.query<{ detail: string }, null[]>("EXPLAIN QUERY PLAN " + sql)
+    .all(...Array.from(sql.matchAll(/\?/g), () => null)).map(row => row.detail));
+  for (const table of ["call", "agent_sent", "turn_ledger_piece", "turn_ledger_call", "turn_ledger_speech"]) {
+    expect(plans).toContain(`SEARCH ${table} USING INDEX ${table}_turn (user=? AND turn=?)`);
+  }
+  expect(plans).toContain("SEARCH turn_ledger_piece USING INDEX turn_ledger_piece_id (user=? AND turn=? AND id=?)");
+  expect(await usage.prune(OWNER, Number.MAX_SAFE_INTEGER, two)).toBe(2);
+  expect(usage.keptOfTurn(OWNER, turn, one)).toBe(1);
+  expect(usage.keptOfTurn(OWNER, turn, two)).toBe(0);
+  await repaired.app.close();
+
+  for (const approved of [next, old]) {
+    const reopened = await mounted(b, undefined, { generation: approved.scope.generation });
+    const observed = spyOn(reopened.turns.calls, "record");
+    const batches: LiveBatch[] = [];
+    const stop = reopened.app.live.follow(scope.chat, { take(batch) { batches.push(batch); return true; } });
+    await replay(reopened, approved);
+    expect(observed.mock.calls.length).toBe(0);
+    expect(batches).toEqual([]);
+    expect(marks(reopened.app)).toEqual(both);
+    expect(rows(reopened.app)).toHaveLength(1);
+    expect(callsKept(reopened.app)).toHaveLength(2);
+    expect(reopened.turns.calls.sentOfTurns(OWNER, [turn], two)).toEqual([]);
+    observed.mockRestore();
+    stop.stop();
+    await reopened.app.close();
+  }
 });
 
 test("the page cannot substitute an input, runner or seat for the held enrollment", async () => {
@@ -1244,6 +1679,12 @@ test("the actual runner checks the approved effective call again before dispatch
     progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
   }, signal, () => first.placed.set("thread", null));
   expect(first.model.requests).toHaveLength(2);
+  const completed = first.app.db.query<{ run: string; through: number }, [string]>(
+    "SELECT run, through FROM trace_projection WHERE user = ?").all(OWNER);
+  expect(completed).toHaveLength(1);
+  expect(completed[0]!.through).toBeGreaterThan(2);
+  expect(first.app.db.query("SELECT n FROM call WHERE user = ? AND run = ? ORDER BY n").all(OWNER, completed[0]!.run))
+    .toEqual([{ n: 1 }, { n: 2 }]);
   expect(seen.length).toBeGreaterThanOrEqual(2);
   expect(new Set(seen).size).toBe(1);
 });

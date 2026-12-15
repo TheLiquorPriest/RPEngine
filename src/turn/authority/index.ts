@@ -377,19 +377,27 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   app.builds.pending(() => opening + Number(starting));
   // A receiver can drain a buffered event on a different async stack.
   // Keep the original publisher's predicate through that final delivery.
+  const receiver: import("../trace").TraceReceiver = legacy;
+  requireEvidence(receiver.bindTrace, "unavailable");
+  const ingest = receiver.bindTrace(app.config.live, app);
   const traces = new WeakMap<Operation, Required<Environment["trace"]>>();
   function trace() {
     const op = local.getStore();
     if (!op) return;
     let port = traces.get(op);
     if (!port) {
-      port = liveTrace(app.live, legacy, target => op.trace(target));
+      port = liveTrace(app.live, legacy, op, item => ingest(op, item));
       traces.set(op, port);
     }
     return port;
   }
   env.trace = {
-    event: record => legacy.event(record), delta: delta => legacy.delta(delta), flush: () => legacy.flush(),
+    event: record => legacy.event(record), delta: delta => legacy.delta(delta),
+    async flush() {
+      const op = local.getStore();
+      if (op) await ingest.flush(op);
+      await legacy.flush();
+    },
     record: item => trace()?.record(item), stream: item => trace()?.stream(item),
   };
   return { lane, drain() { draining = true; }, close };

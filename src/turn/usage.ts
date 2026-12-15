@@ -26,6 +26,7 @@ import { expiryFilter } from "../app/retained";
 import type { AgentOperation, CallCache, Effort, Log, PartSpend, RequestPart, RequestPartKind, SentItem, TraceRecord, Usage, UsageCost } from "rp-harness/contract";
 import { addUsage, emptyUsage } from "../shared/usage-sum";
 import type { Writes } from "./kv";
+import { projected, projectionFailed, traceKey, traceSelection } from "./trace-projection";
 
 /** One model call as its row keeps it. */
 export interface CallRow {
@@ -255,23 +256,26 @@ class Followed {
     return true;
   }
 
-  take(record: TraceRecord): Rows | null {
+  forgetTrace(identity: string): void {
+    this.runs.delete(identity);
+    this.seenByRun.delete(identity);
+  }
+
+  take(record: TraceRecord, identity = record.run): Rows | null {
     const { event, agent } = record;
     if (event.kind === "run_ended") {
-      this.runs.delete(record.run);
-      this.seenByRun.delete(record.run);
+      this.forgetTrace(identity);
       return null;
     }
     if (event.kind === "job") {
-      if (event.job.ended !== undefined) {
-        this.runs.delete(event.job.id);
-        this.seenByRun.delete(event.job.id);
+      if (event.job.ended !== undefined && (identity === record.run || event.job.id === record.run)) {
+        this.forgetTrace(identity === record.run ? event.job.id : identity);
       }
       return null;
     }
     if (agent === undefined) return null;
     const of = { ...record, agent };
-    const starts = this.runs.get(record.run)?.get(agent.id);
+    const starts = this.runs.get(identity)?.get(agent.id);
     const start = starts?.at(-1);
     switch (event.kind) {
       case "agent_started": {
@@ -287,8 +291,8 @@ class Followed {
           seenCalls: new Set(),
           open: null,
         };
-        let agents = this.runs.get(record.run);
-        if (agents === undefined) this.runs.set(record.run, (agents = new Map()));
+        let agents = this.runs.get(identity);
+        if (agents === undefined) this.runs.set(identity, (agents = new Map()));
         if (starts === undefined) agents.set(agent.id, [started]);
         else starts.push(started);
         const sent = (event.sent ?? []).map((item, ord): SentRow => ({ ...whose(of), started: record.at, ord, name: item.name, tokens: item.tokens, from: item.from }));
@@ -299,7 +303,7 @@ class Followed {
         return null;
       case "call_ended": {
         const isSave = start?.isSave ?? false;
-        if (start?.seenCalls.has(event.call) || !this.markSeen(record.run, agent.id, event.call, isSave)) {
+        if (start?.seenCalls.has(event.call) || !this.markSeen(identity, agent.id, event.call, isSave)) {
           if (start?.open?.n === event.call) start.open = null;
           return null;
         }
@@ -350,12 +354,9 @@ class Followed {
         if (starts === undefined || start === undefined) return null;
         starts.pop();
         if (starts.length === 0) {
-          const agents = this.runs.get(record.run);
+          const agents = this.runs.get(identity);
           agents?.delete(agent.id);
-          if (agents?.size === 0) {
-            this.runs.delete(record.run);
-            this.seenByRun.delete(record.run);
-          }
+          if (agents?.size === 0) this.forgetTrace(identity);
         }
         const { open, ended } = start;
         if (open === null) return null;
@@ -363,7 +364,7 @@ class Followed {
         // request went out), so it has its row even where the provider reported no token of it.
         const rest = (count: "calls" | "input" | "cacheRead" | "cacheWrite" | "output"): number => Math.max(0, event.usage[count] - ended[count]);
         if (rest("calls") === 0 && rest("input") === 0 && rest("output") === 0) return null;
-        if (start.seenCalls.has(open.n) || !this.markSeen(record.run, agent.id, open.n, start.isSave)) return null;
+        if (start.seenCalls.has(open.n) || !this.markSeen(identity, agent.id, open.n, start.isSave)) return null;
         start.seenCalls.add(open.n);
         const endCost = event.usage.cost;
         const doneCost = ended.cost;
@@ -420,13 +421,14 @@ class Followed {
 }
 
 /** Writes rows inside a queued write: call rows are deduplicated by `(user, run, agent, n, is_save)` with IGNORE so recovery never double-counts or strips complete live rows. */
-function put(into: Database, rows: Rows, how: "REPLACE" | "IGNORE"): { calls: number; sent: number } {
+function put(into: Database, rows: Rows, how: "REPLACE" | "IGNORE", partition?: string): { calls: number; sent: number } {
+  const key = traceKey(into, partition);
   let calls = 0;
   let sent = 0;
   for (const c of rows.calls) {
     calls += into.run(
-      `INSERT OR IGNORE INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, image_output, cost, cost_known, parts_spent, answer_cost, cut_short, estimated, is_save, parts, cache, stop, error)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, image_output, cost, cost_known, parts_spent, answer_cost, cut_short, estimated, is_save, parts, cache, stop, error${key.column})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${key.slot}) ON CONFLICT DO NOTHING`,
       [
         rows.user,
         c.run,
@@ -463,11 +465,14 @@ function put(into: Database, rows: Rows, how: "REPLACE" | "IGNORE"): { calls: nu
         c.cache === null ? null : JSON.stringify(c.cache),
         c.stop,
         c.error,
+        ...key.args,
       ],
     ).changes;
   }
   for (const s of rows.sent) {
-    sent += into.run(`INSERT OR ${how} INTO agent_sent (user, run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [rows.user, s.run, s.agent, s.started, s.ord, s.chat, s.turn, s.job, s.definition, s.name, s.tokens, s.from]).changes;
+    const start = how === "IGNORE" ? "INSERT" : "INSERT OR REPLACE";
+    const end = how === "IGNORE" ? "ON CONFLICT DO NOTHING" : "";
+    sent += into.run(`${start} INTO agent_sent (user, run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen${key.column}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${key.slot}) ${end}`, [rows.user, s.run, s.agent, s.started, s.ord, s.chat, s.turn, s.job, s.definition, s.name, s.tokens, s.from, ...key.args]).changes;
   }
   return { calls, sent };
 }
@@ -734,15 +739,17 @@ export class CallRows {
    * A record of RPH's trace, as it came. Never waits, and never fails the trace: the rows it completes are queued, and a row that
    * cannot be made or written is logged, its record going on to the live view and the turn's folder as every other does.
    */
-  record(record: TraceRecord): void {
+  record(record: TraceRecord, identity = record.run, partition?: string): void {
     const lost = (error: unknown): void => this.log.error("A model call's row could not be kept. Its run's kept trace still holds the call; Read them in adds it only where its turn or job has no row at all.", { run: record.run, error: error instanceof Error ? error.message : String(error) });
     try {
-      const rows = this.#live.take(record);
+      const rows = this.#live.take(record, identity);
       if (rows === null) return;
-      const done = this.writes.run((into) => put(into, rows, "REPLACE"), "keeping a model call's row").catch(lost);
+      const done = projected(this.writes.run((into) => put(into, rows, partition ? "IGNORE" : "REPLACE", partition),
+        "keeping a model call's row")).catch(lost);
       this.#pending.add(done);
       void done.finally(() => this.#pending.delete(done));
     } catch (error) {
+      projectionFailed();
       lost(error);
     }
   }
@@ -750,6 +757,10 @@ export class CallRows {
   /** Resolves once every row queued so far is written, or logged as not kept. */
   async settled(): Promise<void> {
     while (this.#pending.size > 0) await Promise.allSettled([...this.#pending]);
+  }
+
+  forgetTrace(identity: string): void {
+    this.#live.forgetTrace(identity);
   }
 
   /** What is held now: the runs followed, and the rows not yet written. */
@@ -763,6 +774,7 @@ export class CallRows {
    * parts (a trace kept before RPH told them holds each call's totals alone).
    */
   async readIn(records: readonly TraceRecord[]): Promise<{ calls: number; sent: number; withoutParts: number }> {
+    if (records.some(record => "generation" in record || "path" in record)) throw new Error("forbidden");
     const followed = new Followed(false);
     const found = records.flatMap((record) => followed.take(record) ?? []);
     if (found.length === 0) return { calls: 0, sent: 0, withoutParts: 0 };
@@ -782,39 +794,51 @@ export class CallRows {
   }
 
   /** Removes the user's rows of calls that began before `before`, and of what agents started before it were handed. How many rows went. */
-  async prune(user: string, before: number): Promise<number> {
-    return await this.writes.run((into) => {
-      return into.run("DELETE FROM call WHERE user = ? AND started < ?" + expiryFilter(into, user, "call"), [user, before]).changes
-        + into.run("DELETE FROM agent_sent WHERE user = ? AND started < ?" + expiryFilter(into, user, "agent_sent"), [user, before]).changes;
-    }, "removing old rows of model calls");
+  async prune(user: string, before: number, partition?: string): Promise<number> {
+    // Age detail only. Terminal watermarks must outlive replayable source rows.
+    const key = partition === undefined ? { where: "", args: [] } : traceKey(this.db, partition);
+    return await this.writes.run((into) =>
+      into.run("DELETE FROM call WHERE user = ? AND started < ?" + key.where + expiryFilter(into, user, "call"), [user, before, ...key.args]).changes +
+      into.run("DELETE FROM agent_sent WHERE user = ? AND started < ?" + key.where + expiryFilter(into, user, "agent_sent"), [user, before, ...key.args]).changes,
+      "removing old rows of model calls");
   }
 
   /** The calls recorded under any of these turns, each turn's runs' and its jobs' alike, in the order their requests went out. */
-  ofTurns(user: string, turns: readonly string[]): CallRow[] {
-    return this.db.query<CallColumns, [string, string]>("SELECT * FROM call WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY started, n").all(user, JSON.stringify(turns)).map(callOf);
+  ofTurns(user: string, turns: readonly string[], partition?: string): CallRow[] {
+    const ids = JSON.stringify(turns);
+    const key = traceSelection(this.db, user, ids, partition);
+    // ORDER BY started otherwise favors walking the user's entire time index.
+    return this.db.query<CallColumns, string[]>(`SELECT * FROM call INDEXED BY call_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, n`)
+      .all(user, ids, ...key.args).map(callOf);
   }
 
   /** What the agents started under any of these turns were handed, in the order each was started and handed them. */
-  sentOfTurns(user: string, turns: readonly string[]): SentRow[] {
+  sentOfTurns(user: string, turns: readonly string[], partition?: string): SentRow[] {
+    const ids = JSON.stringify(turns);
+    const key = traceSelection(this.db, user, ids, partition);
     return this.db
-      .query<Omit<SentRow, "from"> & { chosen: SentItem["from"] }, [string, string]>("SELECT run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen FROM agent_sent WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY started, ord")
-      .all(user, JSON.stringify(turns))
+      .query<Omit<SentRow, "from"> & { chosen: SentItem["from"] }, string[]>(`SELECT run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen FROM agent_sent INDEXED BY agent_sent_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, ord`)
+      .all(user, ids, ...key.args)
       .map(({ chosen, ...row }) => ({ ...row, from: chosen }));
   }
 
   /** How many calls of the turn's own runs are kept: those recorded under the turn by an agent of no job (a job's calls are its own run's). */
-  keptOfTurn(user: string, turn: string): number {
-    return this.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM call WHERE user = ? AND turn = ? AND job IS NULL").get(user, turn)?.n ?? 0;
+  keptOfTurn(user: string, turn: string, partition?: string): number {
+    const key = traceSelection(this.db, user, JSON.stringify([turn]), partition);
+    return this.db.query<{ n: number }, string[]>("SELECT count(*) AS n FROM call WHERE user = ? AND turn = ? AND job IS NULL" + key.where)
+      .get(user, turn, ...key.args)?.n ?? 0;
   }
 
   /**
    * What the kept calls recorded under each of these turns weigh, not rounded: those of the turn's own runs together, and each of
    * its jobs' by the job's id. A turn none of whose calls is kept is not in the answer.
    */
-  weighedOfTurns(user: string, turns: readonly string[], weights: UsageWeights): Map<string, { runs: number; jobs: Map<string, number> }> {
+  weighedOfTurns(user: string, turns: readonly string[], weights: UsageWeights, partition?: string): Map<string, { runs: number; jobs: Map<string, number> }> {
+    const ids = JSON.stringify(turns);
+    const key = traceSelection(this.db, user, ids, partition);
     const rows = this.db
-      .query<Counted & { turn: string; job: string | null; connection: string }, [string, string]>(`SELECT c.turn AS turn, c.job AS job, c.connection AS connection, ${SPENT} FROM call c WHERE c.user = ? AND c.turn IN (SELECT value FROM json_each(?)) GROUP BY 1, 2, 3`)
-      .all(user, JSON.stringify(turns));
+      .query<Counted & { turn: string; job: string | null; connection: string }, string[]>(`SELECT c.turn AS turn, c.job AS job, c.connection AS connection, ${SPENT} FROM call c WHERE c.user = ? AND c.turn IN (SELECT value FROM json_each(?))${key.where} GROUP BY 1, 2, 3`)
+      .all(user, ids, ...key.args);
     const by = new Map<string, { runs: number; jobs: Map<string, number> }>();
     for (const r of rows) {
       let of = by.get(r.turn);
@@ -831,9 +855,13 @@ export class CallRows {
    * their requests, by chat (none for a job of no chat) and by the day each began, counted `offset` minutes east of UTC. Each sum
    * is added up connection by connection, so that each connection's calls are weighed by its own weights.
    */
-  sums(user: string, of: CallsOf, offset: number, weights: UsageWeights): SpanSums {
+  sums(user: string, of: CallsOf, offset: number, weights: UsageWeights, partition?: string): SpanSums {
     const where = ["c.user = ?"];
     const args: (string | number)[] = [user];
+    if (partition !== undefined) {
+      where.push("c.trace_scope = ?");
+      args.push(partition);
+    }
     if (of.chat !== undefined) {
       where.push("c.chat = ?");
       args.push(of.chat);
