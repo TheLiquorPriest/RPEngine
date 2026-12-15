@@ -309,14 +309,17 @@ async function main(argv: readonly string[]): Promise<number> {
       const from = (path: string): string => relative(dirname(FRONTEND_ENTRY), join(ROOT, path));
       const entry = [`import { loader } from ${JSON.stringify(from(ENTRIES.loader))};`, `import { mount } from ${JSON.stringify(from(UI_SHELLS.extension))};`, "export const setup = loader(mount);", ""].join("\n");
       // Both UI bundles are minified: the page loads the extension's frontend on every visit to Lumiverse, and the web app on every visit to RPE.
-      const first = await oneFile("the extension's frontend", FRONTEND_ENTRY, OUT.frontend, "browser", stamp, roots, { files: { [FRONTEND_ENTRY]: entry }, minify: true });
+      // Identify the loaded pages even after a server swap. Never take their identity from a later fetch.
+      const header = runtime.state === "verified" ? { state: runtime.state, id, identity: runtime.identity } : runtime;
+      const pageStamp = { ...stamp, __RPE_PAGES__: JSON.stringify(JSON.stringify(header)) };
+      const first = await oneFile("the extension's frontend", FRONTEND_ENTRY, OUT.frontend, "browser", pageStamp, roots, { files: { [FRONTEND_ENTRY]: entry }, minify: true });
       // The first file is what Lumiverse loads on every visit: none of the previous build's packs or engine code, none of Build's own and none of the kept views is in it.
       const heavy = first.filter((input) => LIGHT_REFUSES.test(input));
       if (heavy.length > 0) fail(`the extension's first file holds what belongs to the kept chunk: ${heavy.slice(0, 8).join(", ")}${heavy.length > 8 ? ` and ${heavy.length - 8} more` : ""}`);
       // The kept views are the extension's second file: Lumiverse serves `entry_frontend_widget` beside the first and loads the first as one blob, so what the page loads later has to be a file of its own (src/ui/kept/host-file.ts).
       await oneFile("the extension's second file", join(ROOT, UI_SHELLS.kept), OUT.widget, "browser", stamp, roots, { minify: true });
       // The web app is minified and split: the kept chunk is a file of its own, fetched when a kept view is first shown.
-      const web = await bundle("the web app", { entrypoints: [join(ROOT, UI_SHELLS.web)], outdir: join(STAGE, OUT.ui), target: "browser", define: stamp, minify: true, splitting: true }, roots);
+      const web = await bundle("the web app", { entrypoints: [join(ROOT, UI_SHELLS.web)], outdir: join(STAGE, OUT.ui), target: "browser", define: pageStamp, minify: true, splitting: true }, roots);
       if (!web.outputs.some((path) => path === join(STAGE, OUT.ui, "index.html"))) fail(`the web app came out without ${OUT.ui}/index.html, which RPE serves at /ui/`);
     }
 

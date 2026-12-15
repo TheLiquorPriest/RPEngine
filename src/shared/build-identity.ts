@@ -60,7 +60,7 @@ export function isHarnessIdentity(value: unknown): value is HarnessIdentity {
   return named(value) && Object.keys(value).length === 7 && "tag" in value && value.tag === tagOf(value);
 }
 
-function entry(value: unknown): value is ChangeEntry {
+export function isChangeEntry(value: unknown): value is ChangeEntry {
   return isRecord(value) && Object.keys(value).length === 5 && typeof value.version === "string" &&
     versionParts(value.version) !== null && isChannel(value.type) && validDate(value.date) && validName(value.build) &&
     Array.isArray(value.sections) && value.sections.length > 0 && value.sections.every((part: unknown) =>
@@ -70,7 +70,7 @@ function entry(value: unknown): value is ChangeEntry {
 }
 
 function history(value: unknown, current: NamedBuild): value is History {
-  if (!Array.isArray(value) || !value.every(entry) || !value.length) return false;
+  if (!Array.isArray(value) || !value.every(isChangeEntry) || !value.length) return false;
   return value[0].build === current.build && compareVersions(value[0], current) === 0 &&
     value.every((item, i) => i === 0 || compareVersions(value[i - 1], item) === 1);
 }

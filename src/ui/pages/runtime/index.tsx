@@ -26,15 +26,16 @@ export { logAt, logFilterOf } from "./logs";
 export interface RuntimeViewProps {
   builds: BuildsShown;
   onUpdate(): void;
+  reader?: BuildsReader | null;
   /** What this browser signs in with, as the session route says it; null where it is not known (or the page is not the web shell's). */
   session: SessionReply | null;
   /** The Settings page's names for how long a session holds and how long the web key holds, which the lines on what the browser signs in with point to. */
   names: { session: string; webKey: string };
-  /** How RPE runs, drawn above the builds. */
+  /** How RPE runs. */
   service?: ComponentChildren;
   /** The sections the service's routes give after the builds: the log and the timings. */
   children?: ComponentChildren;
-  /** The build these pages are, where it can differ from RPE's (the drawer's: `UiApp.build`). */
+  /** The drawer's known build ID, even where a stamp is unavailable. */
   build?: string;
 }
 
@@ -42,10 +43,10 @@ export function RuntimeView(props: RuntimeViewProps) {
   return (
     <div class="lre-stack rpe-page" data-page="runtime">
       <PageHeader title="Runtime" subtitle="How RPE runs, and which build." />
-      <SkewLine shown={props.builds} build={props.build} onUpdate={props.onUpdate} />
+      <SkewLine shown={props.builds} build={props.build} />
+      <BuildsView shown={props.builds} build={props.build} onUpdate={props.onUpdate} reader={props.reader} />
       {props.service}
       <SessionLine session={props.session} names={props.names} />
-      <BuildsView shown={props.builds} onUpdate={props.onUpdate} />
       {props.children}
     </div>
   );
@@ -140,7 +141,7 @@ function ServicePart(props: { onBack(): void; update: string }) {
   };
   return (
     <>
-      <ServiceView onRecovery={recovery?.ordinary ? undefined : recovery?.open} standalone={app.shell === "web"} how={service.value} problem={service.problem} restart={restart} onRestart={restartNow} freed={freed} onFree={freeNow} />
+      <ServiceView onRecovery={recovery?.open} recoveryOnly={!!recovery && !recovery.ordinary} standalone={app.shell === "web"} how={service.value} problem={service.problem} restart={restart} onRestart={restartNow} freed={freed} onFree={freeNow} />
       {/* An RPE before 3.2.2 says nothing of the room an update needs: the line is left out, and Update works as it did there. */}
       {service.value?.room === undefined ? null : <RoomLine room={service.value.room} />}
     </>
@@ -199,9 +200,9 @@ export function RuntimePage(props: { route?: Route }) {
     };
   }, [restarted]);
   // Where the newest update stands, stage by stage: the service (and the room an update needs) is read again each time it moves.
-  const update = JSON.stringify((builds.updated ?? builds.reply?.builds ?? null)?.update?.stages.map((s) => `${s.stage} ${s.state}`) ?? []);
+  const update = JSON.stringify([builds.reply?.started, (builds.updated ?? builds.reply?.builds ?? null)?.update?.stages.map((s) => `${s.stage} ${s.state}`) ?? []]);
   return (
-    <RuntimeView builds={builds} onUpdate={() => reader?.update()} session={session} names={names} {...(app.build === undefined ? {} : { build: app.build })} service={<ServicePart update={update} onBack={() => setRestarted((n) => n + 1)} />}>
+    <RuntimeView builds={builds} reader={reader} onUpdate={() => reader?.update()} session={session} names={names} {...(app.build === undefined ? {} : { build: app.build })} service={<ServicePart update={update} onBack={() => setRestarted((n) => n + 1)} />}>
       <LogPart route={route} reload={restarted} />
       <TimingsPart chat={route.chat ?? null} />
     </RuntimeView>
