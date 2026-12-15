@@ -19,6 +19,10 @@ export interface SettlementPort {
   // Null means verified absence. Unknown, incomplete or revoked throws.
   current(user: string, chat: string, lead: string | null): SettlementTarget | null;
   snapshot(target: SettlementTarget): ActiveOwed;
+  // Recover only the original authorized go-on hold from the durable
+  // participant, even when it already made the settlement inactive.
+  // Unknown or revoked must throw. Null proves there is no such hold.
+  recover(target: SettlementTarget): SettlementHold | null;
   // Checkpoint just this settlement, including in-flight deliveries. Keep
   // committed effects and unfinished items. Return the durable hold identity.
   checkpoint(target: SettlementTarget, signal: AbortSignal): Promise<SettlementHold>;
@@ -75,6 +79,14 @@ export class ContinuityGate extends NextMessageGate {
     return { active: false, owedJobs: [], authorCloseTurns: [], takeInRuns: [], what: [], behind: 0, turns: [] };
   }
 
+  private recover(target: SettlementTarget): SettlementHold | null {
+    const hold = this.port.recover(target);
+    if (hold === null) return null;
+    const { id, reason, ...saved } = hold;
+    requireChoice(id && reason === "settlement" && same(target, saved), "stale");
+    return structuredClone(hold);
+  }
+
   private snapshot(target: SettlementTarget, user: string, chat: string): ActiveOwed {
     requireChoice(target.user === user && target.chat === chat && target.input && target.session
       && target.epoch && target.turn && target.revision, "forbidden");
@@ -83,7 +95,7 @@ export class ContinuityGate extends NextMessageGate {
       && state.owedJobs.every(j => j.scope.user === user && j.scope.chat === chat && j.scope.turn === target.turn
         && (j.owed || j.for === "owed") && j.for !== "offscreen")
       && state.takeInRuns.every(r => r.scope.user === user && r.scope.chat === chat && r.scope.turn === target.turn), "forbidden");
-    return state;
+    return state.active || !this.recover(target) ? state : { ...state, active: true };
   }
 
   override async gate(user: string, chat: string, options: { mode: OnNextMessage; lead: string | null },
@@ -96,7 +108,7 @@ export class ContinuityGate extends NextMessageGate {
       previous.wake.resolve();
       this.open.delete(id);
     }
-    const target = this.port.current(user, chat, options.lead);
+    const target = structuredClone(this.port.current(user, chat, options.lead));
     if (!target) return { choice: "none" };
     const first = this.snapshot(target, user, chat);
     if (!first.active) return { choice: "none" };
@@ -115,7 +127,7 @@ export class ContinuityGate extends NextMessageGate {
       this.deps.changed?.(chat);
       for (;;) {
         if (waiting.cancelled || this.closed || signal.aborted) return null;
-        const next = this.port.current(user, chat, options.lead);
+        const next = structuredClone(this.port.current(user, chat, options.lead));
         if (next && (next.turn !== target.turn || next.session !== target.session || next.epoch !== target.epoch
           || next.input !== target.input)) return null;
         const state = next && this.snapshot(next, user, chat);
@@ -130,14 +142,16 @@ export class ContinuityGate extends NextMessageGate {
           return { choice: "waited", notice: notices?.line("waited_on") };
         }
         if (waiting.choice === "go on") {
-          const hold = await this.port.checkpoint(next, signal);
+          const hold = this.recover(next) ?? structuredClone(await this.port.checkpoint(structuredClone(next), signal));
+          if (waiting.cancelled || this.closed || signal.aborted) return null;
           requireChoice(hold.id && hold.reason === "settlement" && hold.user === user && hold.chat === chat
             && hold.input === next.input && hold.turn === next.turn && hold.session === next.session
             && hold.epoch === next.epoch && hold.revision === next.revision, "stale");
           await this.deps.ledger.settled();
           await this.deps.writes.run(db => {
             requireChoice(db.inTransaction && !waiting.cancelled && !this.closed && !signal.aborted
-              && same(next, this.port.current(user, chat, options.lead)) && this.port.held(db, hold) === true, "stale");
+              && same(next, this.port.current(user, chat, options.lead)) && same(hold, this.recover(next))
+              && this.port.held(db, hold) === true, "stale");
             requireChoice(this.port.freshOwed(db, hold) === undefined, "unavailable");
             requireChoice(this.port.release(db, hold) === undefined, "unavailable");
           }, "placing new owed work before releasing settlement");

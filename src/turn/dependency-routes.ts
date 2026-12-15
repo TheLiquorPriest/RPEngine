@@ -3,7 +3,7 @@
 import type { ToolAdmission, ToolCtx } from "rp-harness/contract";
 import { type CallAuth, problemsOf, route, RouteError, shape } from "../app/routes";
 import type { SceneDependencyCall } from "../iface/scene-dependency";
-import type { DependencyCommand, DependencyFailure } from "../shared/api/dependencies";
+import type { DependencyCommand, DependencyFailure, DependencyTarget } from "../shared/api/dependencies";
 import { DependencyError, type DependencyHost, SceneDependencies, requireChoice, same } from "./dependencies";
 
 const text = shape.text({ blank: false });
@@ -38,21 +38,24 @@ function failure(error: unknown): DependencyFailure {
   return error instanceof DependencyError ? error.code : "unavailable";
 }
 
+type Acquired = DependencyHost & { release(): void };
+
 export interface DependencyBindings {
   // Look up a registered page press or original tool checkpoint. Never
   // manufacture an intent from route arguments or the selected definition.
-  page(auth: CallAuth, chat: string, op: string | null, signal: AbortSignal): Promise<DependencyHost | undefined>;
-  tool(ctx: ToolCtx, admission: ToolAdmission): Promise<DependencyHost | undefined>;
+  page(auth: CallAuth, chat: string, op: string | null, target: DependencyTarget, signal: AbortSignal): Promise<Acquired | undefined>;
+  tool(ctx: ToolCtx, admission: ToolAdmission): Promise<Acquired | undefined>;
 }
 
 export function dependencyToolCall(bindings: Pick<DependencyBindings, "tool">): SceneDependencyCall {
   return async (args, ctx) => {
+    let host: Acquired | undefined;
     try {
       const a = ctx.admission;
       requireChoice(ctx.right === "yes" && a && a.invocation && a.op && a.work.run === ctx.run
         && ctx.scope.chat && ctx.scope.chat === a.scope.chat && ctx.scope.user === a.scope.user
         && ctx.scope.session === a.scope.session && ctx.scope.turn && ctx.scope.turn === a.scope.turn, "forbidden");
-      const host = await bindings.tool(ctx, a);
+      host = await bindings.tool(ctx, a);
       requireChoice(host && same(host.evidence.scope, a.scope), "forbidden");
       requireChoice(valid(args), "invalid");
       const service = new SceneDependencies(host);
@@ -62,48 +65,51 @@ export function dependencyToolCall(bindings: Pick<DependencyBindings, "tool">): 
         && same(intent.basis, a.basis), "forbidden");
       return { saved: await service.decide(args, a.op, ctx.signal) };
     } catch (error) { return { failure: failure(error) }; }
+    finally { host?.release(); }
   };
 }
 
 export function dependencyRoutes(bindings: Pick<DependencyBindings, "page">) {
   async function run<T>(call: { user: string; auth: CallAuth; params: { chat: string }; signal: AbortSignal },
-    op: string | null, work: (service: SceneDependencies) => T | Promise<T>): Promise<T> {
+    op: string | null, selected: DependencyTarget, work: (service: SceneDependencies) => T | Promise<T>): Promise<T> {
+    let host: Acquired | undefined;
     try {
       const { auth, user, params: { chat }, signal } = call;
       requireChoice(auth.user === user && auth.access === "page" && auth.listener === "tcp"
         && (auth.credential?.kind === "web" || auth.credential?.kind === "page"), "forbidden");
-      const host = await bindings.page(auth, chat, op, signal);
+      const { scene, beat, consumingInput } = selected;
+      host = await bindings.page(auth, chat, op, { scene, beat, consumingInput }, signal);
       requireChoice(host && host.evidence.scope.user === user && host.evidence.scope.chat === chat, "forbidden");
       return await work(new SceneDependencies(host));
     } catch (error) {
       const code = failure(error);
       throw new RouteError({ invalid: 400, forbidden: 403, conflict: 409, stale: 409, unavailable: 503 }[code], code);
-    }
+    } finally { host?.release(); }
   }
   const path = "/api/v1/chats/:chat/dependencies";
   const list = route({
     method: "GET", path, access: "page", group: "turns", query: ask,
-    does: "scene_dependency.list",
+    does: "Lists the work chosen for a scene beat and the evidence available for each choice.",
     reply: shape.object({ items: shape.list(item), next: shape.nullable(text) }),
-    handle: call => run(call, null, service => service.list({ action: "list", ...call.query }, call.signal)),
+    handle: call => run(call, null, call.query, service => service.list({ action: "list", ...call.query }, call.signal)),
   });
   const set = route({
     method: "POST", path: "/api/v1/chats/:chat/dependencies/set", access: "page", group: "turns",
-    does: "scene_dependency.set",
+    does: "Records the work a beat needs before drafting or release.",
     body: shape.object({ ...reason, ...select, op: text }), reply: item,
     handle: call => {
       const { op, ...rest } = call.body;
-      return run(call, op, service => service.decide({ ...rest, action: "set" }, op, call.signal));
+      return run(call, op, rest, service => service.decide({ ...rest, action: "set" }, op, call.signal));
     },
   });
   const revise = route({
     method: "POST", path: "/api/v1/chats/:chat/dependencies/reconsider", access: "page", group: "turns",
-    does: "scene_dependency.reconsider",
+    does: "Adds, changes or drops a choice for a scene beat and records the reason.",
     body: shape.union(shape.object({ ...add, op: text }), shape.object({ ...change, op: text }), shape.object({ ...drop, op: text })),
     reply: item,
     handle: call => {
       const { op, ...rest } = call.body;
-      return run(call, op, service => service.decide({ ...rest, action: "reconsider" }, op, call.signal));
+      return run(call, op, rest, service => service.decide({ ...rest, action: "reconsider" }, op, call.signal));
     },
   });
   return [list, set, revise] as const;

@@ -3,10 +3,10 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import type {
-  Basis, BasisCheck, Delivery, EffectIntent, PieceSummary, Ref, TrustedChatScope, TrustedScope, WorkRef,
+  Basis, Delivery, EffectIntent, PieceSummary, Ref, SubmissionTarget, TrustedChatScope, WorkRef,
 } from "rp-harness/contract";
-import type { DependencyEdit, DependencyFailure, DependencySelection, DependencyTarget, DependencyView } from "../../shared/api/dependencies";
-import type { WriteQueue } from "../../app/database";
+import type { DependencyCommand, DependencyEdit, DependencyFailure, DependencySelection, DependencyTarget, DependencyView } from "../../shared/api/dependencies";
+import type { EvidenceService } from "../evidence";
 import type { AppConfig } from "../../app/config";
 import { isRecord } from "../../shared/json";
 
@@ -41,7 +41,7 @@ export type DependencyCut = {
   paused: boolean;
 };
 
-export type DependencyDecision = DependencyTarget & {
+export type DependencyDecision = DependencyTarget & Placement & {
   id: string;
   producer: WorkRef & { piece: string };
   versionRef: Ref;
@@ -64,21 +64,9 @@ export type DependencyDecision = DependencyTarget & {
   saved: Pick<DependencyView, "result" | "freshness" | "backgroundMs" | "inputToReleaseMs" | "waitMs">;
 };
 
-/** Structural subset of the step 35 service. Its path is shared by all
- * readers of the executive's decisions. Read authority is always rechecked. */
-export interface DependencyEvidence {
-  readonly scope: TrustedScope;
-  readonly path: string;
-  readonly owner: string;
-  readonly db: Database;
-  readonly host: { recipient: string; writes: WriteQueue; now(): number };
-  visible(ref: Ref, recipient?: string): boolean;
-  compare(basis: Basis): BasisCheck;
-  guard(db: Database, resources: readonly string[]): void;
-  depend(db: Database, decision: DependencyDecision, expected: string | null): void;
-}
+export type Placement = { anchor: string; submission: SubmissionTarget; versionEvent: string; store: string };
 
-export type DependencyProof = {
+export type DependencyProof = Placement & {
   // The selected version must belong to the actual attempt, even after
   // subsequent transitions moved the piece's live revision.
   versionRef: Ref;
@@ -91,6 +79,7 @@ export type DependencyProof = {
 };
 
 export type ReceivingRequest = {
+  event: string;
   work: WorkRef & { piece: string };
   reader: string;
   incarnation: string;
@@ -103,17 +92,22 @@ export type ReceivingRequest = {
   at: number;
 };
 
+export type DependencyBudget = { rows: number; bytes: number };
+
 export interface DependencyHost {
-  evidence: DependencyEvidence;
+  evidence: EvidenceService;
   limits(): Pick<AppConfig["workers"], "readBytes" | "readSources"> & { pageRows: number; pageBytes: number };
   // Look up the authenticated operation and its effective grant independently.
   // Undefined denies access, including during shutdown and on an invisible path.
   currentCut(db: Database, action: DependencyAction, target: DependencyTarget): DependencyCut | undefined;
+  // The harness digest also covers the Pi identity, approvals and resolved
+  // target. Compare the independently approved operation arguments separately.
+  approved(db: Database, command: DependencyCommand): boolean;
   admission(db: Database, action: "set" | "reconsider"): EffectIntent | undefined;
   resolve(db: Database, cut: DependencyCut, handle: string): Ref | undefined;
   disclose(db: Database, cut: DependencyCut, decision: DependencyDecision): boolean;
-  proof(db: Database, cut: DependencyCut, selected: DependencySelection): DependencyProof | undefined;
-  receiving(db: Database, cut: DependencyCut, proof: DependencyProof): ReceivingRequest | undefined;
+  proof(db: Database, cut: DependencyCut, selected: DependencySelection, budget: DependencyBudget): DependencyProof | undefined;
+  receiving(db: Database, cut: DependencyCut, proof: DependencyProof, budget: DependencyBudget): ReceivingRequest | undefined;
   // Stage invalidation in the host's existing durable outbox, then notify
   // passive listeners only after the writer has committed.
   decision(db: Database, row: DependencyDecision): undefined;
@@ -146,6 +140,7 @@ export function current(host: DependencyHost, action: DependencyAction, target: 
     JOIN turn_ledger l ON l.user=t.user AND l.turn=t.id AND l.chat=c.id AND l.session=s.id
     JOIN turn_run r ON r.user=t.user AND r.id=?5 AND r.turn=t.id AND r.chat=c.id AND r.session=s.id
     WHERE c.user=?1 AND c.id=?2 AND c.deleted IS NULL AND c.head IS ?6
+      AND r.id=(SELECT id FROM turn_run WHERE user=r.user AND turn=r.turn ORDER BY received DESC,rowid DESC LIMIT 1)
       AND t.node=?7 AND s.scene=?8 AND t.status NOT IN ('joined','dropped')
       AND (?9 OR (t.status='open' AND r.status='running' AND r.ended IS NULL AND r.released IS NULL
         AND s.closed_by IS NULL AND l.released_at IS NULL))`)
@@ -162,7 +157,11 @@ export function selected(proof: DependencyProof, selection: DependencySelection)
   const { head, attempt } = proof;
   return proof.versionRef.rev === selection.version && head.id === selection.piece && head.assignment === selection.assignment
     && attempt.assignment === selection.assignment && attempt.piece === selection.piece && attempt.attempt === selection.attempt
-    && (!head.current || (head.current.attempt === selection.attempt && head.current.piece === selection.piece));
+    && !!head.current && !!head.current.generation && !!head.current.submission && !!proof.anchor
+    && head.current.attempt === selection.attempt && head.current.piece === selection.piece
+    && same(head.current, proof.submission) && head.detail.id === head.id && head.detail.rev === head.rev
+    && proof.versionRef.kind === "piece" && proof.versionRef.id === head.id
+    && (head.rev !== selection.version || same(head.detail, proof.versionRef));
 }
 
 function delivered(cut: DependencyCut, proof: DependencyProof, minimum: DependencySelection["minimum"], read: ReceivingRequest): boolean {
@@ -170,7 +169,9 @@ function delivered(cut: DependencyCut, proof: DependencyProof, minimum: Dependen
   if (!same(read.work, proof.attempt) || read.reader !== cut.reader || read.incarnation !== cut.incarnation
     || !same(read.input, cut.input) || !read.request || !read.conversation || d.request !== read.request
     || d.recipient !== read.reader || d.conversation !== read.conversation || !same(d.source, proof.head.result?.result)
-    || d.form !== "whole" || d.size <= 0 || d.status === "unknown") return false;
+    || d.form !== "whole" || d.unit !== "utf16" || !Number.isSafeInteger(d.size) || d.size <= 0 || d.status === "unknown"
+    || !d.span?.part || !Number.isSafeInteger(d.span.from) || d.span.from < 0 || !Number.isSafeInteger(d.span.to)
+    || d.span.to - d.span.from !== d.size || d.span.digest !== d.source.digest) return false;
   const stages = ["request-visible", "transport", "response", "acknowledged"];
   if (stages.indexOf(d.status) < stages.indexOf(minimum)) return false;
   const seq = minimum === "request-visible" ? d.visibleSeq : minimum === "transport" ? d.sentSeq
@@ -179,18 +180,21 @@ function delivered(cut: DependencyCut, proof: DependencyProof, minimum: Dependen
     && BigInt(seq) >= BigInt(d.offeredSeq);
 }
 
-export type Observation = Pick<DependencyView, "state" | "request" | "result"> & { receipt: Ref | null; ended: number | null };
+export type Observation = Pick<DependencyView, "state" | "request" | "result"> & {
+  receipt: Ref | null; observation: string | null; ended: number | null;
+};
 export function observe(host: DependencyHost, cut: DependencyCut, row: Omit<DependencyDecision, "saved">, proof: DependencyProof | undefined,
-  charge: (read: ReceivingRequest) => void): Observation {
-  const empty = { request: null, result: null, receipt: null, ended: null };
+  budget: DependencyBudget, charge: (read: ReceivingRequest) => void): Observation {
+  const empty = { request: null, result: null, receipt: null, observation: null, ended: null };
   const { db } = host.evidence;
   if (row.state === "removed") return { ...empty, state: "removed" };
-  if (!same(row.cut.input, cut.input) || row.cut.reader !== cut.reader || row.cut.incarnation !== cut.incarnation
-    || row.cut.scope.session !== cut.scope.session || !same(row.cut.scope.path, cut.scope.path)) return { ...empty, state: "superseded" };
+  if (!same(row.cut.scope, cut.scope) || !same(row.cut.input, cut.input) || row.cut.reader !== cut.reader
+    || row.cut.incarnation !== cut.incarnation) return { ...empty, state: "superseded" };
   if (!proof || !selected(proof, row.selection) || !same(row.versionRef, proof.versionRef) || !same(row.minimum, proof.minimum)
+    || row.anchor !== proof.anchor || !same(row.submission, proof.submission)
     || !same(row.producer, proof.attempt) || !same(row.basis, proof.basis)
     || proof.head.freshness !== "current") return { ...empty, state: "stale" };
-  const basis = { ...row.basis, sources: [...row.basis.sources, cut.input, row.versionRef, row.reasonRef, row.minimum, ...row.sourceRefs] };
+  const basis = { ...row.basis, sources: [...row.basis.sources, cut.input, proof.head.detail, row.versionRef, row.reasonRef, row.minimum, ...row.sourceRefs] };
   if (host.evidence.compare(basis).status !== "current") return { ...empty, state: "stale" };
   const { head } = proof;
   if (head.state === "failed" || head.state === "cancelled" || head.state === "refused") return { ...empty, state: "failed", ended: head.changed };
@@ -202,12 +206,13 @@ export function observe(host: DependencyHost, cut: DependencyCut, row: Omit<Depe
     return { ...empty, state: "stale" };
   }
   if (row.selection.minimum === "result") return { ...empty, result: proof.resultHandle, state: "satisfied", ended: head.changed };
-  const read = host.receiving(db, cut, proof);
+  const read = host.receiving(db, cut, proof, budget);
   if (read) charge(read);
   if (!read || !delivered(cut, proof, row.selection.minimum, read) || !validRef(read.receipt, cut.scope.path.space) || !host.evidence.visible(read.receipt)
     || (row.request && (row.request !== read.request || !same(row.receipt, read.receipt)))
     || host.evidence.compare({ ...basis, sources: [...basis.sources, read.receipt] }).status !== "current") {
     return { ...empty, state: row.request ? "stale" : "pending" };
   }
-  return { state: "satisfied", request: read.request, result: proof.resultHandle, receipt: read.receipt, ended: read.at };
+  return { state: "satisfied", request: read.request, result: proof.resultHandle, receipt: read.receipt,
+    observation: dependencyDigest(read), ended: read.at };
 }
