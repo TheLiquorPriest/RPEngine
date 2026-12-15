@@ -10,6 +10,8 @@ import type { talkRoutes } from "../../src/turn/talk-routes";
 import { LIVE_JOBS, type App, type LiveBatch, type RouteReply } from "../../src/app";
 import { bindAuthority, type Admission, type AuthorityMount, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
+import { traceScope } from "../../src/turn/trace-projection";
+import { TRACE_STEP } from "../../src/turn/trace-tables";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { digest } from "../../src/turn/evidence/scope";
 import { replyProblems } from "../app/call";
@@ -142,6 +144,7 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, ge
   const areas = composition.areas.map(area => area.name !== "turn" ? area : { ...area, async mount(at: App) {
     await at.writes.run(db => {
       if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
+      if (!db.query("SELECT 1 FROM sqlite_master WHERE name='trace_projection'").get()) db.exec(TRACE_STEP.sql);
     });
     db = at.db;
     bindAuthority(at, input);
@@ -355,6 +358,8 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
       revoked.ready();
       expect(denied).toEqual([{ chat, events: [], missed: { from: events[0]!.seq, to: events.at(-1)!.seq } }]);
       await first.turns.calls.settled();
+      expect(first.app.db.query("SELECT through FROM trace_projection WHERE user = ? AND run = ?")
+        .get(OWNER, records[0]!.run)).toBeNull();
     } finally {
       first.state.revoked = false;
       fast.stop();
@@ -456,6 +461,7 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
   first.state.admitted = { ...original, producer: admission, run, agent, actor: agent.id, traceAttempt: 1,
     scope: { ...original.scope, ...runScope, path: selected }, basis: { ...original.basis, scope: selected },
     origin: { ...work, run, session: scope.session }, use: { kind: "evidence", action: "publish", target: ref("entry") } };
+  const marks = (app: App) => app.db.query("SELECT through FROM trace_projection WHERE user = ? AND run = ? ORDER BY through").all(OWNER, run);
   const rows = (app: App) => app.db.query("SELECT run, agent, n FROM call WHERE user = ? AND run = ?").all(OWNER, run);
   await first.authority.produce(admission, signal, async trusted => {
     const trace = first.env.trace;
@@ -478,7 +484,9 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
         textAt += piece.text.length;
       }
     }
+    expect(marks(first.app)).toEqual([]);
     await trace.flush();
+    expect(marks(first.app)).toEqual([{ through: records.length }]);
     blocked = false;
     slow.ready();
     expect(held).toHaveLength(1);
@@ -541,6 +549,146 @@ test("authenticated trace callbacks account once and preserve repeated call sequ
     await trace.flush();
   });
   after.stop();
+  const prior = [{ through: records.length }];
+  expect(marks(second.app)).toEqual(prior);
+  await second.app.close();
+
+  // Re-admit the same producer after each interruption. The first generation
+  // has a terminal marker, the second has the same raw ids but missed seq 2.
+  const old = first.state.admitted;
+  const next = second.state.admitted;
+  const keyOf = (facts: Admission) => traceScope(facts, { scope: runScope, generation: facts.scope.generation, path: selected });
+  const one = keyOf(old);
+  const two = keyOf(next);
+  expect(one).not.toBe(two);
+
+  async function replay(owner: Awaited<ReturnType<typeof mounted>>, approved: Admission, beforeFlush?: () => void) {
+    owner.state.admitted = approved;
+    await owner.authority.produce(admission, signal, async trusted => {
+      const trace = owner.env.trace;
+      let seq = 0;
+      for (const row of records) {
+        const stamp = { ...row, scope: runScope, generation: trusted.generation, path: trusted.path, attempt: 1 };
+        const { event } = row;
+        if (event.kind === "tool_started" || event.kind === "tool_update" || event.kind === "tool_ended") throw Error("tool");
+        if (approved === next && event.kind === "agent_started") {
+          trace.record!({ ...stamp, seq: ++seq, event: { ...event, sent: [{ name: "chart", tokens: 5, from: "caller" }] } });
+          // Two identical utterances at distinct source positions must both survive replay.
+          const speech = { kind: "spoke", from: "owner", to: "crew", text: "wave", wait: false, wake: false, urgent: false } satisfies StockTraceRecord["event"];
+          trace.record!({ ...stamp, seq: ++seq, event: speech });
+          trace.record!({ ...stamp, seq: ++seq, event: speech });
+        } else if (approved === next && event.kind === "call_ended") {
+          trace.record!({ ...stamp, seq: ++seq, event: { ...event, usage: { ...event.usage, input: 91 } } });
+        } else {
+          trace.record!({ ...stamp, seq: ++seq, event });
+        }
+      }
+      beforeFlush?.();
+      await trace.flush();
+    });
+  }
+
+  const failed = await mounted(b, undefined, "next");
+  await failed.app.writes.run(db => db.exec(`
+    CREATE TEMP TRIGGER stop_call BEFORE INSERT ON call BEGIN SELECT RAISE(ABORT,'interrupted'); END;
+  `));
+  await replay(failed, next);
+  expect(rows(failed.app)).toHaveLength(1);
+  expect(callsKept(failed.app)).toHaveLength(2);
+  expect(marks(failed.app)).toEqual(prior);
+  await failed.app.close();
+
+  const interrupted = await mounted(b, undefined, "next");
+  await interrupted.app.writes.run(db => db.exec(`
+    CREATE TEMP TRIGGER stop_piece BEFORE UPDATE ON turn_ledger_piece BEGIN SELECT RAISE(ABORT,'interrupted'); END;
+  `));
+  await replay(interrupted, next);
+  await Promise.all([interrupted.turns.calls.settled(), interrupted.turns.ledger.settled()]);
+  expect(rows(interrupted.app)).toHaveLength(2);
+  expect(callsKept(interrupted.app)).toHaveLength(2);
+  expect(marks(interrupted.app)).toEqual(prior);
+  await interrupted.app.close();
+
+  const revokedAtFlush = await mounted(b, undefined, "next");
+  await replay(revokedAtFlush, next, () => { revokedAtFlush.state.revoked = true; });
+  expect(marks(revokedAtFlush.app)).toEqual(prior);
+  await revokedAtFlush.app.close();
+
+  const unmarked = await mounted(b, undefined, "next");
+  await unmarked.app.writes.run(db => db.exec(`
+    CREATE TEMP TRIGGER stop_mark BEFORE INSERT ON trace_projection BEGIN SELECT RAISE(ABORT,'interrupted'); END;
+  `));
+  await expect(replay(unmarked, next)).rejects.toThrow("interrupted");
+  expect(rows(unmarked.app)).toHaveLength(2);
+  expect(callsKept(unmarked.app)).toHaveLength(2);
+  expect(marks(unmarked.app)).toEqual(prior);
+  await unmarked.app.close();
+
+  const repaired = await mounted(b, undefined, "next");
+  const intake = spyOn(repaired.turns.calls, "record");
+  await Promise.all([replay(repaired, next), replay(repaired, next)]);
+  const pairedRows = records.map(row => ({ ...row, scope: runScope, generation: "next", path: selected }));
+  await expect(repaired.turns.calls.readIn(pairedRows)).rejects.toThrow("forbidden");
+  expect(intake.mock.calls.length).toBe(records.length + 2);
+  intake.mockRestore();
+  const both = [...prior, { through: records.length + 2 }];
+  expect(marks(repaired.app)).toEqual(both);
+  expect(rows(repaired.app)).toHaveLength(2);
+  expect(callsKept(repaired.app)).toHaveLength(2);
+  const { calls: usage, ledger: kept } = repaired.turns;
+  const queries = spyOn(repaired.app.db, "query");
+  expect(() => usage.ofTurns(OWNER, [turn])).toThrow("ambiguous");
+  expect(() => usage.sentOfTurns(OWNER, [turn])).toThrow("ambiguous");
+  await expect(kept.read(OWNER, scope.chat, turn)).rejects.toThrow("ambiguous");
+  const earlier = await kept.read(OWNER, scope.chat, turn, one);
+  const later = await kept.read(OWNER, scope.chat, turn, two);
+  expect(earlier.pieces).toHaveLength(1);
+  expect(later.pieces).toHaveLength(1);
+  expect(earlier.pieces[0]!.id).not.toBe(later.pieces[0]!.id);
+  expect(earlier.pieces[0]!.usage.input).toBe(usage.ofTurns(OWNER, [turn], one)[0]!.input);
+  expect(earlier.usage.input).not.toBe(91);
+  expect(later.pieces[0]!.usage.input).toBe(91);
+  expect(later.usage.input).toBe(91);
+  expect(usage.ofTurns(OWNER, [turn], two)).toMatchObject([{ input: 91 }]);
+  expect(usage.sentOfTurns(OWNER, [turn], two)).toMatchObject([{ name: "chart" }]);
+  expect(earlier.said).toEqual([]);
+  expect(later.said.map(s => s.text)).toEqual(["wave", "wave"]);
+  expect(repaired.app.db.query("SELECT source_seq FROM turn_ledger_speech WHERE trace_scope = ? ORDER BY seq").all(two))
+    .toEqual([{ source_seq: 3 }, { source_seq: 4 }]);
+  expect(() => kept.pieceOf(OWNER, turn, earlier.pieces[0]!.id)).toThrow("ambiguous");
+  expect(kept.pieceOf(OWNER, turn, earlier.pieces[0]!.id, two)).toBeNull();
+  expect(kept.pieceOf(OWNER, turn, later.pieces[0]!.id, two)).toMatchObject({ run, agent: agent.id });
+  const statements = new Set(queries.mock.calls.map(([sql]) => sql).filter(sql =>
+    sql.includes("AND trace_scope = ?") && sql.includes("turn IN (SELECT value FROM json_each(?))")));
+  queries.mockRestore();
+  // A time-ordered index on user alone would walk all the user's history.
+  const plans = [...statements].flatMap(sql => repaired.app.db.query<{ detail: string }, null[]>("EXPLAIN QUERY PLAN " + sql)
+    .all(...Array.from(sql.matchAll(/\?/g), () => null)).map(row => row.detail));
+  for (const table of ["call", "agent_sent", "turn_ledger_piece", "turn_ledger_call", "turn_ledger_speech"]) {
+    expect(plans).toContain(`SEARCH ${table} USING INDEX ${table}_turn (user=? AND turn=?)`);
+  }
+  expect(plans).toContain("SEARCH turn_ledger_piece USING INDEX turn_ledger_piece_id (user=? AND turn=? AND id=?)");
+  expect(await usage.prune(OWNER, Number.MAX_SAFE_INTEGER, two)).toBe(2);
+  expect(usage.keptOfTurn(OWNER, turn, one)).toBe(1);
+  expect(usage.keptOfTurn(OWNER, turn, two)).toBe(0);
+  await repaired.app.close();
+
+  for (const approved of [next, old]) {
+    const reopened = await mounted(b, undefined, approved.scope.generation);
+    const observed = spyOn(reopened.turns.calls, "record");
+    const batches: LiveBatch[] = [];
+    const stop = reopened.app.live.follow(scope.chat, { take(batch) { batches.push(batch); return true; } });
+    await replay(reopened, approved);
+    expect(observed.mock.calls.length).toBe(0);
+    expect(batches).toEqual([]);
+    expect(marks(reopened.app)).toEqual(both);
+    expect(rows(reopened.app)).toHaveLength(1);
+    expect(callsKept(reopened.app)).toHaveLength(2);
+    expect(reopened.turns.calls.sentOfTurns(OWNER, [turn], two)).toEqual([]);
+    observed.mockRestore();
+    stop.stop();
+    await reopened.app.close();
+  }
 });
 
 test("the page cannot substitute an input, runner or seat for the held enrollment", async () => {
@@ -602,6 +750,12 @@ test("the actual runner checks the approved effective call again before dispatch
     progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
   }, signal, () => first.placed.set("thread", null));
   expect(first.model.requests).toHaveLength(2);
+  const completed = first.app.db.query<{ run: string; through: number }, [string]>(
+    "SELECT run, through FROM trace_projection WHERE user = ?").all(OWNER);
+  expect(completed).toHaveLength(1);
+  expect(completed[0]!.through).toBeGreaterThan(2);
+  expect(first.app.db.query("SELECT n FROM call WHERE user = ? AND run = ? ORDER BY n").all(OWNER, completed[0]!.run))
+    .toEqual([{ n: 1 }, { n: 2 }]);
   expect(seen.length).toBeGreaterThanOrEqual(2);
   expect(new Set(seen).size).toBe(1);
 });

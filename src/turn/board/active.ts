@@ -115,16 +115,18 @@ export function activeIndex(capacity: number) {
     list.revision = ++revision;
   }
 
-  function snapshot(account: TrustedRunScope) {
+  function snapshot(account: TrustedRunScope, target?: Pick<Hint, "scope" | "run">) {
     const lane = group(account);
-    const position = () => [lists.get(lane)?.revision ?? 0, cut || lost.has(lane)].join("/");
+    // A change to another run must not invalidate an exact page or field.
+    const focus = target && keyOf(lane, target.scope, target.run);
+    const position = () => focus ? entries.get(focus)?.stamp ?? "" : [lists.get(lane)?.revision ?? 0, cut || lost.has(lane)].join("/");
     const rev = position();
     const held = new Set<Entry>();
     return {
       revision: rev,
       current: () => !closed && rev === position() && [...held].every(current),
       next(after?: string) {
-        requireEvidence(!closed && rev === position(), "stale");
+        requireEvidence(!focus && !closed && rev === position(), "stale");
         const prior = after && entries.get(after);
         if (after) requireEvidence(prior && keyOf(lane, prior.view.scope, prior.view.run) === after, "stale");
         const list = lists.get(lane);
@@ -138,7 +140,9 @@ export function activeIndex(capacity: number) {
       },
       get(scope: TrustedRunScope, run: string) {
         if (closed || rev !== position() || group(scope) !== lane) return;
-        const entry = entries.get(keyOf(lane, scope, run));
+        const key = keyOf(lane, scope, run);
+        if (focus && focus !== key) return;
+        const entry = entries.get(key);
         if (!entry || !current(entry)) return;
         const original = entry.owner.deref()?.facts.scope;
         if (!original || !same(original.path, scope.path) || !same(original.grant, scope.grant)) return;
