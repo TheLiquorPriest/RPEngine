@@ -18,7 +18,7 @@ import { FINANCE_EVENTS } from "../shared/finance";
 import type { LedgerEvent, MarkerBody, MaterializeEvent, PostEvent } from "../shared/ledger";
 import { ENGINE_EVENTS } from "../engine/engine-pack";
 import type { EventTypes } from "../engine/events";
-import { validMarkerBody } from "../engine/events";
+import { EXTERNAL_ACCOUNT_PREFIX, validMarkerBody } from "../engine/events";
 import { numOf, objOf, own, strOf } from "../engine/pack-kit";
 import { GONE_FIELD, placeOfEntity } from "../engine/scope";
 import type { WorldState } from "../engine/state";
@@ -52,7 +52,11 @@ type Reversed = JsonObject[] | "changed_since" | "not_reversible";
 function reverseLine(data: JsonObject, posts: readonly PostEvent[]): LedgerEvent | null {
   const memo = strOf(data.memo);
   const mine = (Array.isArray(data.lines) ? data.lines : []).flatMap((l) => (isRecord(l) && typeof l.account === "string" && typeof l.amount === "number" ? [{ account: l.account, amount: l.amount }] : []));
-  const lines = posts.find((e) => e.memo === memo)?.lines ?? mine;
+  const matching = posts.filter((e) => e.memo === memo);
+  const paired = matching.length <= 1 ? matching[0] : matching.find((e) =>
+    jsonEqual(e.lines.filter((l) => !l.account.startsWith(EXTERNAL_ACCOUNT_PREFIX)), mine));
+  if (matching.length > 1 && !paired) return null;
+  const lines = paired?.lines ?? mine;
   if (lines.length === 0) return null;
   const category = strOf(data.category);
   return txn(
@@ -354,8 +358,9 @@ function reverseOne(c: ChangeRow, unit: readonly ChangeRow[], before: StoreState
   const input = (op: string, value: JsonValue): ChangeInput => ({ lane: c.lane, op, value, precision: c.precision, standing: c.standing });
   const ev = eventOf(c.op, c.value);
   if (ev) {
+    const original = isRecord(c.value) ? c.value.group : undefined;
     const posts = unit
-      .filter((u) => u.applied)
+      .filter((u) => u.applied && isRecord(u.value) && u.value.group === original)
       .map((u) => eventOf(u.op, u.value))
       .filter((e): e is PostEvent => e?.type === "post");
     const nature = registry.get(ev.type)?.irreversible;

@@ -7,9 +7,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Answer, Reply } from "rp-harness/testing/rig";
 import type { ApiRoutes } from "../../src/shared/api";
-import { STORE_OPS, type ChangeInput } from "../../src/store/types";
+import { FIRST_REALITY, STORE_OPS, type ChangeInput } from "../../src/store/types";
 import { replyProblems } from "../app/call";
-import { inventedWorld, play } from "../store/fixtures";
+import { asUnit, posting } from "../../src/packs/economy/core/pay";
+import { engine, inventedWorld, play, shown } from "../store/fixtures";
 import { CHAT, openTurnBed, playsWorld, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -512,4 +513,46 @@ test("a synchronous Assistant admission failure releases the temporary live read
     live.follow = follow;
     harness.talk = talk;
   }
+});
+
+async function reviewBed() {
+  const b = await bed();
+  const { talks, store } = b.turns;
+  const s = store.user(USER);
+  const scope = { user: USER, chat: CHAT, session: "talk-wharf" };
+  const call = { id: "display", call: "same", tool: "write", invocation: "one" };
+  await b.app.writes.run((db) => db.run("INSERT INTO talk (user,id,chat,opened) VALUES (?,?,?,1)", [USER, scope.session, CHAT]));
+  const write = (changes: ChangeInput[], invocation = call.invocation) => b.app.writes.run((db) => {
+    const ids = s.addOwnerChanges(CHAT, changes).changes.map((c) => c.id);
+    talks.keepChanges(db, scope, call.tool, call.call, invocation, ids);
+    return ids;
+  });
+  return { b, talks, store, s, scope, call, write };
+}
+
+const field = (value: string, key = "dock"): ChangeInput => ({ lane: "engine", op: STORE_OPS.value, value: { at: "world", key, value } });
+const payment = (amount: number) => engine(...asUnit(posting([{ account: "acct_wren", amount: -amount }, { account: "economy.external:market", amount }], { memo: "Ferry", kind: "payment" })));
+
+for (const prune of [false, true]) test("storage review distinct payment invocations, pruned = " + prune, async () => {
+  const { b, talks, s, scope, call, write } = await reviewBed();
+  const first = await write(payment(10));
+  const second = await write(payment(10), "two");
+  if (prune) await b.app.writes.run((db) => db.run("DELETE FROM talk_change WHERE change = ?", [second[0]!]));
+  const page = talks.changePage(scope, [call], 50);
+  const result = await talks.undoThread(scope, first[0]!);
+  expect(result.changes.length).toBe(prune ? 0 : 2);
+  expect(s.ownerChanges(CHAT)).toHaveLength(prune ? 4 : 6);
+  if (!prune) {
+    expect(page.units.get(first[0]!)?.members).toEqual(first);
+    expect(talks.changePage(scope, [{ ...call, invocation: "two" }], 50).units.get(second[0]!)?.undone).toBe(false);
+  }
+});
+
+test("storage review journal follows each posting inside a deliberate tap", async () => {
+  const { talks, s, scope, write } = await reviewBed();
+  const ids = await write([...payment(10), ...payment(20)].map((c) => ({ ...c, cite: { tap: "ride" } })));
+  const done = await talks.undoThread(scope, ids[0]!);
+  expect(done.changes).toHaveLength(4);
+  const journal = done.changes.map(({ id }) => s.change(id)!).filter((c) => c.op === "economy.txn");
+  expect(journal.map((c) => c.value)).toMatchObject([{ data: { lines: [{ amount: 20 }] } }, { data: { lines: [{ amount: 10 }] } }]);
 });

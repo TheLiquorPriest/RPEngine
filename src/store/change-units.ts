@@ -20,7 +20,7 @@ export interface UnitRow {
 export interface ChangeUnit {
   members: number[];
   undone: boolean;
-  issue?: "malformed" | "oversize";
+  issue?: "malformed" | "oversize" | "uncertain";
 }
 
 // The thread page (including all hidden siblings) shares one byte allowance.
@@ -45,10 +45,10 @@ function invalid(r: UnitRow): boolean {
 
 /** Seek each unit once. Preflight record lengths before projecting any new rows,
  * on both the page and the locked recheck. Legacy job callers supply no budget. */
-export function changeUnits(db: Database, user: string, ids: readonly number[], budget?: number) {
+export function changeUnits(db: Database, user: string, ids: readonly number[], budget?: number, prove?: (row: UnitRow, members: number[]) => number[][] | null) {
   const rows = new Map<number, UnitRow>();
   const units = new Map<number, ChangeUnit>();
-  const seen = new Map<string, ChangeUnit>();
+  const seen = new Map<string, Map<number, ChangeUnit>>();
   if (ids.length === 0) return { rows, units };
   // The scoped partial index checks validity for bounded callers. Legacy job reads
   // validate individual records without requiring unrelated history to be healthy.
@@ -85,7 +85,7 @@ export function changeUnits(db: Database, user: string, ids: readonly number[], 
     if (!row) continue;
     const tap = row.chat !== null ? row.tap : null;
     const key = JSON.stringify([row.chat, row.turn, tap, tap === null ? row.grp : null, tap === null && row.grp === null ? row.id : null]);
-    let unit = seen.get(key);
+    let unit = seen.get(key)?.get(row.id);
     if (!unit) {
       if (invalid(row) || (budget !== undefined && broken.get(user, row.chat, row.turn))) {
         units.set(row.id, malformed);
@@ -111,18 +111,28 @@ export function changeUnits(db: Database, user: string, ids: readonly number[], 
       })) {
         unit = malformed;
       } else {
-        unit = { members: list.map((r) => r.id), undone: false };
-        for (const member of list) {
-          const reversal = reversed.get(user, member.id);
-          if (!reversal) continue;
-          if (!reversal.applied || (row.chat !== null && row.chat !== reversal.chat)) unit = malformed;
-          else unit.undone = true;
-          break;
+        const members = list.map((r) => r.id);
+        const groups = prove ? prove(row, members) : [members];
+        const resolved = new Map<number, ChangeUnit>();
+        if (!groups) {
+          for (const id of members) resolved.set(id, { members: [], undone: false, issue: "uncertain" });
+        } else for (const group of groups) {
+          const part: ChangeUnit = { members: group, undone: false };
+          for (const id of group) {
+            const reversal = reversed.get(user, id);
+            if (!reversal) continue;
+            if (!reversal.applied || (row.chat !== null && row.chat !== reversal.chat)) part.issue = "malformed";
+            else part.undone = true;
+            break;
+          }
+          for (const id of group) resolved.set(id, part);
         }
+        seen.set(key, resolved);
+        unit = resolved.get(row.id) ?? malformed;
       }
       keyRoom = Math.max(0, keyRoom - keyBytes * list.length);
       remaining = Math.max(0, remaining - list.length);
-      seen.set(key, unit);
+      if (!seen.has(key)) seen.set(key, new Map(list.map(({ id }) => [id, unit!])));
     }
     units.set(row.id, unit);
   }

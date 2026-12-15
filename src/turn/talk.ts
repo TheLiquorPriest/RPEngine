@@ -358,6 +358,26 @@ export class Talks {
     return new Set(ids.filter((id) => units.get(id)?.undone));
   }
 
+  /** A content-derived group can recur. Partition it by the recorded invocation,
+   * never by adjacency. Only an explicit owner tap can join calls of this thread. */
+  #units(scope: RunScope, ids: number[]) {
+    const db = this.#d.db;
+    const origins: ChangeLink[] = [];
+    const result = changeUnits(db, scope.user, ids, TURN_DEFAULTS.turnsPage.most, (row, members) => {
+      const links = db.query<ChangeLink & { talk: string }, [string, string, number]>(`SELECT origin.* FROM json_each(?2) AS selected
+        CROSS JOIN talk_change AS origin INDEXED BY talk_change_origin WHERE user = ?1 AND change = selected.value LIMIT ?3`
+      ).all(scope.user, JSON.stringify(members), members.length + 1);
+      if (links.length !== members.length || links.some((r) => r.talk !== scope.session || !r.invocation || !r.target || r.target !== (row.chat ?? scope.chat))) return null;
+      origins.push(...links);
+      if (row.chat !== null && row.tap !== null) return [members];
+      const calls = Map.groupBy(links, (link) => JSON.stringify([link.invocation, link.tool, link.call]));
+      // A turn group is also the fold's atomic unit. It cannot be subdivided.
+      if (row.chat === null && calls.size !== 1) return null;
+      return [...calls.values()].map((group) => group.map((link) => link.change));
+    });
+    return { ...result, origins };
+  }
+
   /** Seek only calls the harness displayed. The cursor is the last linked change,
    * checked against this invocation before it supplies the next (at, change) key. */
   changePage(scope: RunScope, calls: readonly DisplayedCall[], limit: number, after?: number) {
@@ -413,7 +433,7 @@ export class Talks {
         page.ids.push(link.change);
       }
     }
-    const { rows, units } = changeUnits(db, scope.user, ids, TURN_DEFAULTS.turnsPage.most);
+    const { rows, units } = this.#units(scope, ids);
     const turnChat = db.query<{ chat: string }, [string, string]>("SELECT chat FROM turn WHERE user = ? AND id = ?");
     for (const page of pages.values()) {
       page.ids = page.ids.filter((id) => {
@@ -438,15 +458,10 @@ export class Talks {
       const link = this.#link(scope, change);
       const current = this.scopeOf(scope.user, scope.session);
       if (!current || current.chat !== scope.chat || !link?.invocation || !link.target) return null;
-      const { rows, units } = changeUnits(db, scope.user, [change], TURN_DEFAULTS.turnsPage.most);
+      const { rows, units, origins } = this.#units(scope, [change]);
       const unit = units.get(change);
       const row = rows.get(change);
       if (!row || !unit || unit.issue || (row.chat !== null && row.chat !== link.target)) return null;
-      const origins = db.query<ChangeLink & { talk: string }, [string, string, number]>(`SELECT origin.* FROM json_each(?2) AS selected
-        CROSS JOIN talk_change AS origin INDEXED BY talk_change_origin WHERE user = ?1 AND change = selected.value LIMIT ?3`
-      ).all(scope.user, JSON.stringify(unit.members), unit.members.length + 1);
-      // A desk receipt can name just the first member of each group.
-      if (origins.some((r) => r.talk !== scope.session || r.target !== link.target || !r.invocation)) return null;
       return { link, unit, origins, stamp: store.user(scope.user).undoStamp(link.target) };
     };
     const stale = { changes: [], left: [{ code: "changed_since" }] };
