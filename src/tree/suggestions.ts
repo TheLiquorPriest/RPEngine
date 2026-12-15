@@ -115,20 +115,21 @@ export class TreeSuggestions {
     const kept = chat === undefined ? null : (await this.#limits(user, chat)).decidedKept;
     return await this.#d.writes.run((db) => {
       const decided = db.run("UPDATE suggestion SET state = ?, decided = ? WHERE user = ? AND id = ? AND state = 'open'", [state, this.#d.now(), user, id]).changes === 1;
-      if (decided && chat !== undefined && kept !== null && !retainedSources(db, user)) db.run(DECIDED_PAST.delete, [user, chat, kept]);
+      if (decided && chat !== undefined && kept !== null && !retainedSources(db, user, chat, "suggestions")) db.run(DECIDED_PAST.delete, [user, chat, kept]);
       return decided;
     }, "deciding a suggestion");
   }
 
   /** The decided suggestions of a chat past the `kept` newest, and the bytes they hold: what pruning them takes. */
   decidedPast(user: string, chat: string, kept: number): { count: number; bytes: number } {
+    if (retainedSources(this.#d.db, user, chat, "suggestions")) return { count: 0, bytes: 0 };
     const row = this.#d.db.query<{ n: number; bytes: number | null }, [string, string, number]>(DECIDED_PAST.count).get(user, chat, kept);
     return { count: row?.n ?? 0, bytes: row?.bytes ?? 0 };
   }
 
   /** Lets go of a chat's decided suggestions past the `kept` newest; open ones never. How many went. */
   async pruneDecided(user: string, chat: string, kept: number): Promise<number> {
-    return await this.#d.writes.run((db) => retainedSources(db, user) ? 0 : db.run(DECIDED_PAST.delete, [user, chat, kept]).changes, "pruning decided suggestions");
+    return await this.#d.writes.run((db) => retainedSources(db, user, chat, "suggestions") ? 0 : db.run(DECIDED_PAST.delete, [user, chat, kept]).changes, "pruning decided suggestions");
   }
 
   /** Opens a suggestion again: its acceptance could not be written. */

@@ -22,7 +22,7 @@
 // weight changed changes it for every row kept. It is tokens weighed, never money.
 
 import type { Database } from "bun:sqlite";
-import { retainedSources } from "../app/retained";
+import { expiryFilter } from "../app/retained";
 import type { AgentOperation, CallCache, Effort, Log, PartSpend, RequestPart, RequestPartKind, SentItem, TraceRecord, Usage, UsageCost } from "rp-harness/contract";
 import { addUsage, emptyUsage } from "../shared/usage-sum";
 import type { Writes } from "./kv";
@@ -784,9 +784,8 @@ export class CallRows {
   /** Removes the user's rows of calls that began before `before`, and of what agents started before it were handed. How many rows went. */
   async prune(user: string, before: number): Promise<number> {
     return await this.writes.run((into) => {
-      if (retainedSources(into, user)) return 0;
-      return into.run("DELETE FROM call WHERE user = ? AND started < ?", [user, before]).changes
-        + into.run("DELETE FROM agent_sent WHERE user = ? AND started < ?", [user, before]).changes;
+      return into.run("DELETE FROM call WHERE user = ? AND started < ?" + expiryFilter(into, user, "call"), [user, before]).changes
+        + into.run("DELETE FROM agent_sent WHERE user = ? AND started < ?" + expiryFilter(into, user, "agent_sent"), [user, before]).changes;
     }, "removing old rows of model calls");
   }
 

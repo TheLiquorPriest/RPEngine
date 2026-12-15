@@ -160,7 +160,7 @@ export class TreeNotes {
    */
   foldable(user: string, chat: string, kept: number): { ids: number[]; bytes: number } {
     const stored = (name: string): boolean => this.#d.db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.n === 1;
-    if (retainedSources(this.#d.db, user) || !stored("path_node") || !stored("turn")) return { ids: [], bytes: 0 };
+    if (retainedSources(this.#d.db, user, chat, "notes") || !stored("path_node") || !stored("turn")) return { ids: [], bytes: 0 };
     const nodes = this.#d.db
       .query<{ key: string; prev: string | null; turn: string; depth: number }, [string, string]>("SELECT n.key, n.prev, n.turn, n.depth FROM path_node n JOIN turn t ON t.user = n.user AND t.id = n.turn WHERE n.user = ? AND t.chat = ?")
       .all(user, chat);
@@ -188,7 +188,7 @@ export class TreeNotes {
     const { ids } = this.foldable(user, chat, kept);
     if (ids.length === 0) return 0;
     return await this.#d.writes.run((db) => {
-      if (retainedSources(db, user)) return 0;
+      if (retainedSources(db, user, chat, "notes")) return 0;
       db.run("DELETE FROM tree_applied WHERE user = ?1 AND chat = ?2 AND write_id IN (SELECT value FROM json_each(?3))", [user, chat, JSON.stringify(ids)]);
       db.run("DELETE FROM note_version WHERE user = ?1 AND chat = ?2 AND id IN (SELECT value FROM json_each(?3))", [user, chat, JSON.stringify(ids)]);
       return ids.length;

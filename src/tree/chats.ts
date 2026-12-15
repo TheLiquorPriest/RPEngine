@@ -6,7 +6,7 @@
 // (plan §5.1, `notes.ts`); the shipped defaults an update changed; and agents' suggestions.
 
 import type { Database } from "bun:sqlite";
-import { retainedSources } from "../app/retained";
+import { duringCleanup, retainedSources } from "../app/retained";
 import { mkdir, readdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { RouteError } from "../app";
@@ -370,8 +370,13 @@ export class TreeChats {
     private readonly files: string,
   ) {}
 
-  retainsSources(user: string): boolean {
-    return retainedSources(this.db, user);
+  retainsTurnFiles(user: string, chat: string, session?: string): boolean {
+    return retainedSources(this.db, user, chat, "files")
+      || (session !== undefined && retainedSources(this.db, user, chat, "session", session));
+  }
+
+  duringCleanup<T>(user: string, remove: () => Promise<T>): Promise<T> {
+    return duringCleanup(this.db, user, remove);
   }
 
   /** The chat's folders; null for a chat not placed yet. */
@@ -416,15 +421,16 @@ export class TreeChats {
       db.run("DELETE FROM tree_size WHERE user = ? AND chat = ?", [user, chat]);
     }, "marking a deleted chat");
     const sessions = join(this.files, CHATS_FOLDER, folders.character, folders.chat, SESSIONS_FOLDER);
-    for (const name of await readdir(sessions).catch(() => [] as string[])) {
-      if (going.has(name) || isStandingSession(name)) continue;
-      const folder = join(sessions, name);
-      const inside = await readdir(folder).catch(() => null);
-      if (inside === null || !inside.includes(WINDOWS_FOLDER)) await rm(folder, { recursive: true, force: true });
-      else for (const entry of inside) if (entry !== WINDOWS_FOLDER) await rm(join(folder, entry), { recursive: true, force: true });
-    }
-    // Its sessions' folder goes too where nothing is left in it.
-    await rmdir(sessions).catch(() => undefined);
+    await this.duringCleanup(user, async () => {
+      for (const name of await readdir(sessions).catch(() => [] as string[])) {
+        if (going.has(name) || isStandingSession(name) || this.retainsTurnFiles(user, chat, name)) continue;
+        const folder = join(sessions, name);
+        const inside = await readdir(folder).catch(() => null);
+        if (inside === null || !inside.includes(WINDOWS_FOLDER)) await rm(folder, { recursive: true, force: true });
+        else for (const entry of inside) if (entry !== WINDOWS_FOLDER) await rm(join(folder, entry), { recursive: true, force: true });
+      }
+      await rmdir(sessions).catch(() => undefined);
+    });
   }
 
   /** What each chat's folder takes, by area, as kept (`tree_size`), with when each was last checked against the disk. A chat measured never has no entry. */

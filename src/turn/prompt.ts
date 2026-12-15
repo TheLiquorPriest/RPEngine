@@ -6,7 +6,7 @@
 // are kept only while its folder is kept whole (`prune`); the maps stay.
 
 import type { Database } from "bun:sqlite";
-import { retainedSources } from "../app/retained";
+import { expiryFilter } from "../app/retained";
 import type { AgentRef, LocatedSlices, Log, PromptMap, PromptPort, RawLayout, Scope } from "rp-harness/contract";
 import type { ActivatedEntry, LoreReceipt, LoreTurns } from "../lore";
 import { isRecord } from "../shared/json";
@@ -208,9 +208,9 @@ export function turnPrompts(db: Database, writes: Writes, now: () => number, wri
     },
 
     prune(into, user, chat, keep, going) {
-      if (retainedSources(into, user)) return;
       const old = into
-        .query<{ turn: string }, [string, string, number]>("SELECT turn FROM turn_prompt WHERE user = ? AND chat = ? ORDER BY received DESC LIMIT -1 OFFSET ?")
+        .query<{ turn: string }, [string, string, number]>(`SELECT turn FROM (SELECT user,chat,turn FROM turn_prompt WHERE user=? AND chat=?
+          ORDER BY received DESC LIMIT -1 OFFSET ?) AS turn_prompt WHERE 1` + expiryFilter(into, user, "turn_prompt"))
         .all(user, chat, keep)
         .flatMap((r) => (going.has(r.turn) ? [] : [r.turn]));
       if (old.length === 0) return;

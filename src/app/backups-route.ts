@@ -83,7 +83,7 @@ async function planBackup(paths: DataPaths, now: number, stores: StoreCopier | u
   const held = new Set<string>();
   const present = new Set(found.map(f => f.path));
   let incomplete = false;
-  let hasStore = false;
+  const seen = new Set<string>();
   for (const f of found) {
     if (f.link || basename(f.path) === "rph.schema-2.sqlite") continue;
     const name = basename(f.path);
@@ -95,7 +95,7 @@ async function planBackup(paths: DataPaths, now: number, stores: StoreCopier | u
     const owned = database && stores ? stores.owns(f.path) : undefined;
     if (name === "rph.sqlite") {
       if (!database || owned === false) incomplete = true;
-      else hasStore = true;
+      else seen.add(f.path);
     }
     if (!database || owned || !heldStore(join(paths.files, f.path))) continue;
     held.add(f.path);
@@ -106,10 +106,11 @@ async function planBackup(paths: DataPaths, now: number, stores: StoreCopier | u
   const kept = found.filter((f) => !f.link && !held.has(f.path) && !held.has(f.path.replace(/-(?:wal|shm)$/, "")));
   const database = (await stat(paths.database).then((s) => s.size, () => 0)) + (await stat(`${paths.database}-wal`).then((s) => s.size, () => 0));
   try {
-    const observer = await observeBackup(paths, auth);
+    const observer = await observeBackup(paths, auth, stores);
     try {
       if (observer.retained && incomplete) throw new Error("unavailable");
-      observer.check(skipped, hasStore);
+      await observer.inventory?.verify();
+      observer.check(skipped, seen);
     } finally {
       observer.close();
     }

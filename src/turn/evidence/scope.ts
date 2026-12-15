@@ -2,8 +2,10 @@
 // adapter. The scope, peer checks and knowledge predicates never come from tool arguments.
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import type { Basis, Delivery, EffectIntent, EvidenceEdge, ReleaseCut, Ref, Sequence, TrustedScope, WorkEvent } from "rp-harness/contract";
+import type { Basis, Delivery, EffectIntent, EvidenceEdge, Fence, Receipt, ReleaseCut, Ref, Sequence, TrustedScope, WorkEvent } from "rp-harness/contract";
 import type { Dependency, RevisionRecord } from "../evidence";
+import { removing, unplaced, type SourceLocation } from "../../app/retained";
+import type { Approval, Request } from "./journal";
 import type { WriteQueue } from "../../app/database";
 
 export class EvidenceError extends Error {
@@ -53,6 +55,16 @@ export function sources(basis: Basis): Ref[] {
   return [...basis.sources, ...basis.contracts, ...basis.reads.flatMap(r => [r.query, r.collection, r.visibility])];
 }
 
+type Origin =
+  | { table: "evidence_revision"; value: RevisionRecord }
+  | { table: "evidence_edge"; value: Omit<EvidenceEdge, "recordedSeq"> }
+  | { table: "dependency"; value: Dependency }
+  | { table: "delivery"; value: Delivery }
+  | { table: "evidence_cut"; value: ReleaseCut; saved?: Ref }
+  | { table: "event_inbox"; value: WorkEvent }
+  | { table: "effect_intent"; value: Request; pin: Fence; approval: Approval }
+  | { table: "effect_receipt"; value: Request; receipt: Receipt };
+
 export interface EvidenceHost {
   db: Database;
   writes: WriteQueue;
@@ -65,6 +77,13 @@ export interface EvidenceHost {
   store: string;
   authorize(db: Database, scope: TrustedScope, action: "read" | "write" | "recover"): boolean;
   visible(db: Database, scope: TrustedScope, recipient: string, ref: Ref): boolean;
+  // Resolve all original locations, including fork parents and external
+  // sources, from authenticated producer state in the original transaction.
+  provenance(db: Database, scope: TrustedScope, origin: Origin): {
+    complete: true;
+    sources: readonly SourceLocation[];
+    peers: readonly { store: string; generation: string; chat: string | undefined; session: string }[];
+  } | undefined;
   // Check the producer's store, seat, submission, attempt, audience and projected payload.
   attest(db: Database, record: RevisionRecord | Dependency | Omit<EvidenceEdge, "recordedSeq">): boolean;
   observed(db: Database, evidence: Delivery | ReleaseCut): boolean;
@@ -113,6 +132,8 @@ export class EvidenceScope {
     const { host: installation, user, chat, principal, path, generation } = host.scope;
     requireEvidence([installation, user, principal, path.space, path.branch, path.epoch, generation, host.recipient, host.store].every(Boolean));
     for (const limit of [host.rows, host.bytes]) requireEvidence(Number.isSafeInteger(limit) && limit > 0);
+    requireEvidence(Object.hasOwn(host.scope, "chat") && (chat === undefined ||
+      (typeof chat === "string" && !!chat.trim() && chat.isWellFormed() && !chat.includes("\0"))));
     this.scope = structuredClone(host.scope);
     freeze(this.scope);
     this.host = Object.freeze({ ...host, scope: this.scope });
@@ -126,6 +147,51 @@ export class EvidenceScope {
   check(action: "read" | "write" | "recover", scope = this.scope, signal?: AbortSignal): void {
     signal?.throwIfAborted();
     requireEvidence(same(scope, this.scope) && this.host.authorize(this.db, this.scope, action) === true, "forbidden");
+    requireEvidence(!unplaced(this.db, this.user), "unavailable");
+  }
+
+  retain(db: Database, origin: Origin, row: number | bigint): void {
+    requireEvidence(db === this.db && db.inTransaction);
+    requireEvidence(!removing(db, this.user), "unresolved");
+    const proof = this.host.provenance(db, this.host.scope, origin);
+    requireEvidence(proof?.complete === true && Array.isArray(proof.sources) && Array.isArray(proof.peers), "unavailable");
+    this.bounded(proof, proof.sources.length + proof.peers.length);
+    const valid = (value: unknown): value is string =>
+      typeof value === "string" && !!value.trim() && value.isWellFormed() && !value.includes("\0");
+    const pin = db.query("INSERT OR IGNORE INTO evidence_retention(user,destination,origin,kind,item) VALUES(?,?,?,?,?)");
+    const place = (chat: string | undefined, kind: string, item = "") => {
+      requireEvidence(chat === undefined || valid(chat), "unavailable");
+      pin.run(this.user, this.path, chat ?? "", kind, item);
+    };
+    place(this.scope.chat, "placement");
+    if (this.scope.path.turn !== undefined) {
+      requireEvidence(valid(this.scope.path.turn), "unavailable");
+      place(this.scope.chat, "turn", this.scope.path.turn);
+    }
+    for (const source of proof.sources) {
+      requireEvidence(source && Object.hasOwn(source, "chat"), "unavailable");
+      if ("item" in source) {
+        requireEvidence(["turn", "session", "job", "run"].includes(source.kind) && valid(source.item), "unavailable");
+        place(source.chat, source.kind, source.item);
+      } else {
+        requireEvidence(["scope", "notes", "suggestions", "files"].includes(source.kind), "unavailable");
+        place(source.chat, source.kind);
+      }
+    }
+    if (origin.table === "event_inbox") {
+      requireEvidence(proof.peers.some(peer => peer.store === origin.value.sourceStore && peer.generation === origin.value.generation), "unavailable");
+    }
+    if (origin.table === "delivery" || origin.table === "evidence_cut" ||
+        (origin.table === "effect_intent" && (origin.value.mode === "peer" || origin.value.mode === "paired"))) {
+      requireEvidence(proof.peers.length > 0, "unavailable");
+    }
+    for (const peer of proof.peers) {
+      requireEvidence(valid(peer.store) && valid(peer.generation) && valid(peer.session) && Object.hasOwn(peer, "chat"), "unavailable");
+      place(peer.chat, "session", peer.session);
+      db.run("INSERT OR IGNORE INTO evidence_peer VALUES(?,?,?)", [this.user, peer.store, peer.generation]);
+    }
+    requireEvidence(db.run("DELETE FROM evidence_unplaced WHERE user=? AND source=? AND record=?",
+      [this.user, origin.table, row]).changes === 1, "unavailable");
   }
 
   write(db: Database, signal?: AbortSignal): void {

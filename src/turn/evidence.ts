@@ -238,8 +238,9 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
       requireEvidence(this.record(expected), "stale");
       this.mark(db, digest(expected), digest(expected), null);
     }
-    db.run("INSERT INTO evidence_revision(user,path,slot,rev,origin,body) VALUES(?,?,?,?,?,?)",
+    const written = db.run("INSERT INTO evidence_revision(user,path,slot,rev,origin,body) VALUES(?,?,?,?,?,?)",
       [this.user, this.path, key, ref.rev, input.origin, encode(input)]);
+    this.retain(db, { table: "evidence_revision", value: input }, written.lastInsertRowid);
     db.run("INSERT INTO evidence_head VALUES(?,?,?,?) ON CONFLICT(user,path,slot) DO UPDATE SET rev=excluded.rev",
       [this.user, this.path, key, ref.rev]);
     // Predicate reads are dependencies even when the query returned no rows.
@@ -276,6 +277,7 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
     this.guard(db, [slot(edge.to)], own);
     const result = db.run("INSERT INTO evidence_edge(user,path,id,source,derived,body) VALUES(?,?,?,?,?,?)",
       [this.user, this.path, edge.id, digest(edge.from), digest(edge.to), body]);
+    this.retain(db, { table: "evidence_edge", value: edge }, result.lastInsertRowid);
     for (const reader of new Set(edge.audience)) {
       db.run("INSERT INTO evidence_audience VALUES(?,?,?,?,?,?)",
         [this.user, this.path, reader, digest(edge.from), digest(edge.to), result.lastInsertRowid]);
@@ -353,8 +355,9 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
       "SELECT rev FROM dependency WHERE user=? AND path=? AND id=? ORDER BY seq DESC LIMIT 1"
     ).get(this.user, this.path, decision.id);
     requireEvidence((old?.rev ?? null) === expected, "stale");
-    db.run("INSERT INTO dependency(user,path,id,rev,scene,body) VALUES(?,?,?,?,?,?)",
+    const written = db.run("INSERT INTO dependency(user,path,id,rev,scene,body) VALUES(?,?,?,?,?,?)",
       [this.user, this.path, decision.id, decision.decisionRev, decision.scene, encode({ decision, actor: this.scope.principal })]);
+    this.retain(db, { table: "dependency", value: decision }, written.lastInsertRowid);
   }
 
   // Only the producer adapter may attest a particular observation. A later status
@@ -395,8 +398,9 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
       requireEvidence(typeof value === "string" && validSequence(value) && BigInt(value) >= last && (at < 0 || i <= at));
       last = BigInt(value);
     }
-    db.run("INSERT INTO delivery(user,path,id,recipient,request,body) VALUES(?,?,?,?,?,?)",
+    const written = db.run("INSERT INTO delivery(user,path,id,recipient,request,body) VALUES(?,?,?,?,?,?)",
       [this.user, this.path, id, recipient, request, encode(observation)]);
+    this.retain(db, { table: "delivery", value: observation }, written.lastInsertRowid);
   }
 
   // Persist only a fingerprint of the Pi cut. The harness owns the session data.
@@ -431,7 +435,8 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
       "SELECT coalesce(max(seq),0) AS high FROM evidence_revision WHERE user=? AND path=?").get(this.user, this.path)!.high;
     const body = { proof, stagedOrd, saved, completion, high: prior?.high ?? high };
     this.bounded(body);
-    db.run("INSERT INTO evidence_cut VALUES(?,?,?,?,?)", [...args, state, encode(body)]);
+    const written = db.run("INSERT INTO evidence_cut VALUES(?,?,?,?,?)", [...args, state, encode(body)]);
+    this.retain(db, { table: "evidence_cut", value: cut, saved }, written.lastInsertRowid);
   }
 
   carry(cut: ReleaseCut): { stagedOrd: number; high: number; parts: Ref[]; saved?: Ref } {
@@ -468,7 +473,8 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
         return { sourceStore, generation, seq, id, status: "duplicate" };
       }
       requireEvidence(!db.query("SELECT 1 FROM event_inbox WHERE user=? AND owner=? AND store=? AND position=?").get(...args, seq), "conflict");
-      db.run("INSERT INTO event_inbox VALUES(?,?,?,?,?,?,?,?)", [...args, generation, id, seq, digest(value.work), encode(value)]);
+      const written = db.run("INSERT INTO event_inbox VALUES(?,?,?,?,?,?,?,?)", [...args, generation, id, seq, digest(value.work), encode(value)]);
+      this.retain(db, { table: "event_inbox", value }, written.lastInsertRowid);
       requireEvidence(this.host.intake(db, value) === undefined);
       return { sourceStore, generation, seq, id, status: "recorded" };
     });

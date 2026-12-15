@@ -60,13 +60,17 @@ test("an evidence digest equal to a path node stays private and is never pruned 
     db.run(EVIDENCE_STEP.sql);
     db.run("INSERT INTO evidence_stale(user,path,node,source) VALUES('u','path','c1-n1','source')");
     db.run("INSERT INTO effect_refusal VALUES('u','key','op',0,'identity')");
+    db.run("INSERT INTO evidence_retention VALUES('u','path','c1','session','private')");
+    db.run("INSERT INTO evidence_peer VALUES('u','seat','boot')");
     const after = rowShares(db, "u", 1_010_000);
     expect(after.chats).toEqual(before.chats);
     expect(after.rest).toBe(before.rest + 10_000);
-    expect(chatRows(db, "u", "c1", ["evidence_stale", "effect_refusal"])).toEqual([]);
+    expect(chatRows(db, "u", "c1", ["evidence_stale", "effect_refusal", "evidence_retention", "evidence_peer"])).toEqual([]);
     expect(removeChatRows(db, "u", "c1")).toBe(7);
     expect(db.query("SELECT node FROM evidence_stale").get()).toEqual({ node: "c1-n1" });
     expect(db.query("SELECT op FROM effect_refusal").get()).toEqual({ op: "op" });
+    expect(db.query("SELECT item FROM evidence_retention").get()).toEqual({ item: "private" });
+    expect(db.query("SELECT store FROM evidence_peer").get()).toEqual({ store: "seat" });
   } finally { db.close(); }
 });
 

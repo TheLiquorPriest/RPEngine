@@ -44,6 +44,8 @@ export interface Planned {
   disks: string[];
   /** What takes it where it is not on disk. */
   run?: () => Promise<void>;
+  session?: string;
+  retained?: () => boolean;
 }
 
 /** The chat's retention settings, as its levels' config files set them over the default. */
@@ -118,14 +120,14 @@ const TURN_FOLDER = /^turn-\d+-([a-z0-9]+)$/;
 export async function planTurnPrune(loc: ChatLocation, settings: RetentionSettings, spare: ReadonlySet<string> = new Set(), begun: ReadonlyMap<string, number> = new Map()): Promise<Planned[]> {
   const sessions = await locate(loc, SESSIONS_FOLDER);
   if (!sessions.ok || sessions.at.is !== "folder" || sessions.at.disk === null) return [];
-  const folders: { name: string; disk: string; begun: number }[] = [];
+  const folders: { name: string; disk: string; begun: number; session: string }[] = [];
   for (const session of await folderNames(sessions.at.disk)) {
     const turns = join(sessions.at.disk, session, TURNS_FOLDER);
     for (const name of await folderNames(turns)) {
       const disk = join(turns, name);
       const recorded = await readFile(join(disk, TURN_RECORD), "utf8").then(receivedOf, () => null);
       const letters = TURN_FOLDER.exec(name)?.[1];
-      folders.push({ name, disk, begun: recorded ?? (letters === undefined ? undefined : begun.get(letters)) ?? 0 });
+      folders.push({ name, disk, session, begun: recorded ?? (letters === undefined ? undefined : begun.get(letters)) ?? 0 });
     }
   }
   folders.sort((a, b) => b.begun - a.begun);
@@ -141,20 +143,16 @@ export async function planTurnPrune(loc: ChatLocation, settings: RetentionSettin
       files += taken.files;
       bytes += taken.bytes;
     }
-    planned.push({ kind: "turn-folder", path: below(loc.files, folder.disk), files, bytes, disks: goes.map((entry) => join(folder.disk, entry)) });
+    planned.push({ kind: "turn-folder", session: folder.session, path: below(loc.files, folder.disk), files, bytes, disks: goes.map((entry) => join(folder.disk, entry)) });
   }
   return planned;
 }
 
 /** Takes what was planned, exactly. */
-export async function takePlanned(planned: readonly Planned[], mayTake?: () => boolean): Promise<Pruned> {
+export async function takePlanned(planned: readonly Planned[]): Promise<Pruned> {
   const pruned: Pruned = { folders: 0, files: 0, bytes: 0 };
   for (const p of planned) {
-    for (const disk of p.disks) {
-      if (mayTake && !mayTake()) return pruned;
-      await rm(disk, { recursive: true, force: true });
-    }
-    if (p.run && mayTake && !mayTake()) return pruned;
+    for (const disk of p.disks) await rm(disk, { recursive: true, force: true });
     await p.run?.();
     pruned.folders++;
     pruned.files += p.files;
@@ -171,8 +169,9 @@ export async function pruneTurnFolders(loc: ChatLocation, settings: RetentionSet
 /** Prunes a chat's turn folders by its own retention settings; nothing for a chat RPE has not placed. */
 export async function pruneChat(deps: { files: string; chats: TreeChats }, user: string, chat: string, spare: ReadonlySet<string> = new Set()): Promise<Pruned> {
   const folders = deps.chats.folders(user, chat);
-  if (folders === null || deps.chats.retainsSources(user)) return { folders: 0, files: 0, bytes: 0 };
+  if (folders === null || deps.chats.retainsTurnFiles(user, chat)) return { folders: 0, files: 0, bytes: 0 };
   const loc: ChatLocation = { files: deps.files, character: folders.character, chat: folders.chat };
   const planned = await planTurnPrune(loc, await retentionOf(loc), spare, deps.chats.turnsBegun(user, chat));
-  return await takePlanned(planned, () => !deps.chats.retainsSources(user));
+  return await deps.chats.duringCleanup(user, () =>
+    takePlanned(planned.filter(p => !deps.chats.retainsTurnFiles(user, chat, p.session))));
 }

@@ -12,14 +12,15 @@
 
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
-import { chmod, link, mkdtemp, open, rm } from "node:fs/promises";
+import { existsSync, linkSync } from "node:fs";
+import { chmod, mkdtemp, open, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { TarWriter, walk } from "./archive";
 import type { Auth } from "./auth";
 import type { DataPaths } from "./config";
 import { DATABASE_FILE, FILES_FOLDER, loadConfig, settingsLimits } from "./config";
 import { OWNER_ONLY_FILE, ownerOnlyFolder } from "./disk";
+import { type BackupAdmission, verifyInventory } from "./retained-backup";
 import { retainedBackup } from "./retained";
 import type { BackupSkip } from "../shared/backup-words";
 
@@ -35,6 +36,8 @@ export interface BackupMade {
 
 /** How the running app copies its sessions' stores: through RPH, which copies one it holds open through the connection that holds it. */
 export interface StoreCopier {
+  /** Hold the shared admission gate over the verified account inventory until publication. */
+  admit?(): Promise<BackupAdmission>;
   /** Whether the database at `path` (below the tree's folder) is the store of a root session RPH may hold. */
   owns(path: string): boolean;
   /** A consistent copy of that store, written at `to` (which must not exist yet): true; false where RPH holds no store there. */
@@ -58,25 +61,32 @@ const SCHEMA_2_BACKUP = "rph.schema-2.sqlite";
 /** A read-only observer on one connection across the separate SQLite copies.
  * A commit during that interval invalidates a retained cut, including when the
  * first intent was written after we started. No transaction spans a file read. */
-export async function observeBackup(paths: DataPaths, auth?: Auth) {
+export async function observeBackup(paths: DataPaths, auth?: Auth, stores?: StoreCopier) {
   const owner = auth ? auth.owner : (await loadConfig(paths, process.env)).lumiverse.user;
   const db = new Database(paths.database, { readonly: true });
+  let gate: BackupAdmission | undefined;
   try {
     const version = () => db.query<{ data_version: number }, []>("PRAGMA data_version").get()?.data_version;
     const start = version();
     const retained = retainedBackup(db, owner);
-    const needsStore = retained && !!db.query(`SELECT 1 WHERE EXISTS(SELECT 1 FROM event_inbox WHERE user=?1)
-      OR EXISTS(SELECT 1 FROM delivery WHERE user=?1) OR EXISTS(SELECT 1 FROM evidence_cut WHERE user=?1)`).get(owner);
+    if (retained && stores) {
+      try { gate = await stores.admit?.(); }
+      catch { throw new Error("unavailable"); }
+      if (!gate) throw new Error("unavailable");
+    }
+    const inventory = retained ? await verifyInventory(db, owner, paths.files, gate) : undefined;
     return {
       retained,
-      check(skipped: readonly BackupSkip[], hasStore?: boolean) {
-        if (retained && (skipped.length || (needsStore && hasStore === false))) throw new Error("unavailable");
+      inventory,
+      check(skipped: readonly BackupSkip[], seen?: Set<string>) {
+        if (retained && skipped.length) throw new Error("unavailable");
+        inventory?.check(seen);
         if ((start === undefined || start !== version()) && (retained || retainedBackup(db, owner))) throw new Error("unresolved");
       },
-      close: () => db.close(),
+      close() { try { db.close(); } finally { gate?.release(); } },
     };
   } catch (error) {
-    db.close();
+    try { db.close(); } finally { gate?.release(); }
     throw error;
   }
 }
@@ -91,7 +101,7 @@ export async function makeBackup(paths: DataPaths, now: number, out?: string, st
   let tar: TarWriter | null = null;
   let observer: Awaited<ReturnType<typeof observeBackup>> | undefined;
   try {
-    observer = await observeBackup(paths, auth);
+    observer = await observeBackup(paths, auth, stores);
     // A crash or refusal must never leave a partial journal at a restorable name.
     // Keep the old exclusive-create path on volumes without retained records.
     if (observer.retained) staging = await mkdtemp(join(dirname(path), ".rpe-backup-"));
@@ -106,7 +116,7 @@ export async function makeBackup(paths: DataPaths, now: number, out?: string, st
     await tar.addFile(DATABASE_FILE, copy);
     await rm(copy, { force: true });
     let files = 0;
-    let hasStore = false;
+    const seen = new Set<string>();
     const skipped: BackupSkip[] = [];
     const found = await walk(paths.files);
     const present = new Set(found.map((f) => f.path));
@@ -124,7 +134,10 @@ export async function makeBackup(paths: DataPaths, now: number, out?: string, st
       } else if (await isDatabase(join(paths.files, one.path))) {
         const disk = join(paths.files, one.path);
         const owned = stores?.owns(one.path);
-        if (observer.retained && basename(one.path) === "rph.sqlite" && owned === false) throw new Error("unavailable");
+        if (observer.retained && basename(one.path) === "rph.sqlite") {
+          if (!owned || !observer.inventory?.has(one.path)) throw new Error("unavailable");
+          observer.check(skipped);
+        }
         const copied = stores && owned ? await stores.copy(one.path, copy) : vacuumInto(disk, copy);
         if (!copied) {
           await rm(copy, { force: true });
@@ -133,7 +146,7 @@ export async function makeBackup(paths: DataPaths, now: number, out?: string, st
           continue;
         }
         if (observer.retained && !(await isDatabase(copy))) throw new Error("unavailable");
-        if (basename(one.path) === "rph.sqlite") hasStore = true;
+        if (basename(one.path) === "rph.sqlite") seen.add(one.path);
         await chmod(copy, OWNER_ONLY_FILE);
         await tar.addFile(name, copy);
         await rm(copy, { force: true });
@@ -145,8 +158,10 @@ export async function makeBackup(paths: DataPaths, now: number, out?: string, st
       files++;
     }
     const closed = await tar.close();
-    observer.check(skipped, hasStore);
-    if (staging) await link(partial, path);
+    await observer.inventory?.verify();
+    // No yield between the final admission/commit check and publication.
+    observer.check(skipped, seen);
+    if (staging) linkSync(partial, path);
     return { path, bytes: closed.bytes, sha256: closed.sha256, files, skipped };
   } catch (error) {
     await tar?.discard();
