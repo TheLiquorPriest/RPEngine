@@ -12,6 +12,10 @@ export interface Sample {
   pid: number;
   build: string;
   target: string;
+  /** Local evidence only. The wire carries the opaque revision. */
+  statement?: string;
+  unit?: string;
+  generation?: string;
   pulse?: Pulse;
   ready?: Health;
   maintenance: View["maintenance"];
@@ -24,6 +28,11 @@ export function matches(sample: Sample, pulse: Pulse | undefined): pulse is Puls
     Number.isSafeInteger(pulse.sequence) && pulse.sequence > 0;
 }
 
+export function identity(sample: Sample) {
+  return JSON.stringify([sample.invocation, sample.state, sample.pulse?.boot ?? null, sample.pid,
+    sample.build, sample.target, sample.statement, sample.unit, sample.generation]);
+}
+
 export class HealthHistory {
   private previous?: { key: string; sequence: number; at: number; wall: number; advanced: number; ready: number; since: number; seen: boolean; answered: boolean };
   private last = "";
@@ -33,10 +42,10 @@ export class HealthHistory {
 
   observe(sample: Sample, blocked: boolean, wall = Date.now(), at = performance.now()): View {
     const { service, commandLine } = this.config;
-    const { invocation, state, pulse, ready } = sample;
+    const { state, pulse, ready } = sample;
     const fresh = matches(sample, pulse);
     const boot = fresh ? pulse.boot : null;
-    const key = JSON.stringify([invocation, state, boot, sample.pid, sample.build, sample.target]);
+    const key = identity(sample);
     const reachable = fresh && matches(sample, ready) && ready.boot === boot;
     let maintenance = sample.maintenance;
     if (reachable && ready.updating) maintenance = "update";

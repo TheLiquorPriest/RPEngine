@@ -6,8 +6,16 @@ import { permitted } from "../../shared/recovery";
 import type { AppConfig } from "../config";
 import { lockHolder } from "../data-folder";
 import { acquire, operationRoot, pendingOperation } from "./operation";
-import { HealthHistory, type Sample } from "./health";
+import { HealthHistory, identity, type Sample } from "./health";
 import type { RecoveryAdmission, RecoveryService } from "./transport-port";
+
+export interface Dispatch {
+  id: string;
+  action: RecoveryAdmission["action"];
+  until: number;
+  sample: Sample;
+  valid(): boolean;
+}
 
 export interface Manager {
   data: string;
@@ -19,11 +27,11 @@ export interface Manager {
   authorized(): boolean;
   allowed(): Promise<boolean>;
   /** A submitted job can still be reconciled after disconnection or deny. */
-  returning?(): Promise<boolean>;
+  returning?(expected: Sample): Promise<boolean>;
   activeSession(user: string): ReturnType<RecoveryService["activeSession"]>;
   sample(hold?: { id: string; until: number }): Promise<Sample>;
   release(id: string): Promise<void>;
-  execute(command: "start" | "restart"): Promise<{ invocation: string } | "unknown" | "refused" | "failed">;
+  execute(command: "start" | "restart", admission: Dispatch): Promise<{ invocation: string } | "unknown" | "refused" | "failed">;
   fallback(from: string, to: string): Promise<boolean>;
 }
 
@@ -86,7 +94,7 @@ export class LocalRecovery implements RecoveryService {
       const why = holder?.what ?? "update";
       sample.maintenance = why === "backup" || why === "migration" || why === "update" ? why : "unknown";
       // Do not disturb the ongoing confirmation or return's continuity.
-      return (why === "recovery" ? this.inFlight : this.history).observe(sample, true);
+      return (why === "recovery" || why === "rejoin" ? this.inFlight : this.history).observe(sample, true);
     }
     try {
       return this.history.observe(sample, this.blocked() || !allowed);
@@ -109,7 +117,7 @@ export class LocalRecovery implements RecoveryService {
       if (receipt.returned) {
         const { service, commandLine } = this.manager.config;
         const left = receipt.at + service.managerStopMs + commandLine.startMs - Date.now();
-        if (left > 0) await this.reconcile(receipt, performance.now() + Math.min(left, commandLine.startMs));
+        if (left > 0) await this.reconcile(receipt, performance.now() + Math.min(left, commandLine.startMs)).catch(() => {});
       }
       this.journal.done(id, "unknown");
       return this.journal.read(id)?.result ?? "unknown";
@@ -128,7 +136,8 @@ export class LocalRecovery implements RecoveryService {
     const lock = await acquire(m.data, "recovery").catch(() => undefined);
     if (!lock) return "refused";
     let transferred = false;
-    const until = Date.now() + m.config.service.managerStopMs;
+    const until = Math.min(expires, Date.now() + m.config.service.managerStopMs);
+    const deadline = performance.now() + (until - Date.now());
     const release = async () => {
       try {
         if (action === "restart") await m.release(id).catch(() => {});
@@ -146,18 +155,22 @@ export class LocalRecovery implements RecoveryService {
       if (current.revision !== observed.revision || current.boot !== observed.boot || permitted(current) !== action ||
           !await this.allowed() || await this.activeSession(m.user) === "inactive" ||
           Date.now() >= expires || !await request.admit(current)) return "refused";
-      // All slow local and host checks precede this cut. No await from the
-      // final document and consent fence through creation of the manager job.
-      const valid = () => !this.stopped && Date.now() < Math.min(until, expires) &&
+      const valid = () => !this.stopped && Date.now() < until && performance.now() < deadline &&
         m.authorized() && (request.valid?.() ?? true);
-      if (!valid()) return "refused";
-      this.journal.record(id, sample);
+      // A host challenge can outlive the sampled invocation or idle epoch.
+      // Rechallenge the original hold without extending its deadline.
+      if (!valid() || !await this.allowed() || await this.activeSession(m.user) === "inactive") return "refused";
+      const final = await m.sample(hold);
+      const view = this.history.observe(final, false);
+      if (view.revision !== current.revision || permitted(view) !== action ||
+          identity(final) !== identity(sample) || !valid()) return "refused";
+      this.journal.record(id, final);
       if (!valid()) {
         this.journal.done(id, "refused");
         return "refused";
       }
       const end = performance.now() + m.config.service.managerStopMs + m.config.commandLine.startMs;
-      const submission = m.execute(action === "start" ? "start" : "restart");
+      const submission = m.execute(action === "start" ? "start" : "restart", { id, action, until, sample: final, valid });
       transferred = true;
       this.active = submission.then(async result => {
         if (typeof result === "string") return this.journal.done(id, result);
@@ -180,6 +193,7 @@ export class LocalRecovery implements RecoveryService {
     const { id } = before;
     const m = this.manager;
     const { service, commandLine } = m.config;
+    const history = new HealthHistory(m.config);
     // Only the invocation witnessed at completion of our blocking job can return.
     // Closing the channel cancels admission, not a submitted manager job.
     while (performance.now() < end) {
@@ -188,11 +202,18 @@ export class LocalRecovery implements RecoveryService {
         await Bun.sleep(Math.min(commandLine.askEveryMs, Math.max(1, end - performance.now())));
         continue;
       }
-      const view = this.history.observe(next, true);
-      if (next.invocation === before.returned && returned(before, next, view) && await (m.returning?.() ?? this.allowed())) {
-        if (performance.now() >= end) break;
-        if (next.build === before.build) return this.journal.done(id, "recovered");
-        if (await m.fallback(before.build, next.build) && performance.now() < end) return this.journal.done(id, "fallback");
+      const view = history.observe(next, true);
+      if (next.invocation === before.returned && returned(before, next, view)) {
+        const same = next.build === before.build;
+        if (same && (before.statement !== (next.statement ?? null) || before.unit !== (next.unit ?? null))) break;
+        if (next.target !== before.target || (!same && !await m.fallback(before.build, next.build)) ||
+            !await (m.returning?.(next) ?? this.allowed()) || performance.now() >= end) break;
+        // Verification and fallback can both block. Close on a fresh
+        // observation of the very same responding process after both.
+        const last = await m.sample();
+        if (performance.now() >= end || identity(last) !== identity(next) ||
+            !returned(before, last, history.observe(last, true))) break;
+        return this.journal.done(id, same ? "recovered" : "fallback");
       }
       if (next.invocation && next.invocation !== before.returned) break;
       await Bun.sleep(Math.min(service.heartbeatMs, Math.max(1, end - performance.now())));

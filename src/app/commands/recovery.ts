@@ -20,6 +20,7 @@ import { activeOwner, exclusive, operationRoot } from "../recovery/operation";
 import { control, target } from "../recovery/runtime";
 import { initializeJournal } from "../recovery/enrollment-journal";
 import { approvedRuntime, consentFile, initializeInstallation, manifestShape, refreshPin, repository, verifyPin, type Consent } from "../recovery/enrollment";
+import type { Sample } from "../recovery/health";
 import { LocalRecovery, type Manager } from "../recovery/service";
 import { effective, field, removeManaged, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
 import type { RecoveryTransportOptions } from "../recovery/transport-port";
@@ -84,7 +85,7 @@ async function verifyMonitor(paths: DataPaths, io: CliIO, config: AppConfig, c: 
   return ctl;
 }
 
-async function verifyLocal(paths: DataPaths, io: CliIO, config: AppConfig, c: Consent) {
+async function verifyLocal(paths: DataPaths, io: CliIO, config: AppConfig, c: Consent, expected?: Sample) {
   const { data, uid, runtime, source, binding } = c;
   const ctl = await verifyMonitor(paths, io, config, c);
   requireFact(c.target === target(config) && binding.base === config.lumiverse.url &&
@@ -94,7 +95,13 @@ async function verifyLocal(paths: DataPaths, io: CliIO, config: AppConfig, c: Co
   requireFact(Number(field(copy.text, "TimeoutStopSec")) * 1000 > config.service.stopWaitMs);
   for (const file of [runtime.file, appCopyPlaces(data).beforeStart, paths.secrets]) safePath(file, uid);
   const live = await verifyRuntime(ctl, runtime, copy.text, data, c.bun);
-  if (live("ActiveState") === "active") await runningProcess(live, uid, [c.bun, copiedFile(data), "serve", "--data", data]);
+  if (expected) requireFact(expected.target === c.target && expected.build === copy.build && expected.statement === copy.hash &&
+    expected.unit === sha256(JSON.stringify([runtime, copy.text])) && live("ActiveState") === "active" &&
+    live("SubState") === "running" && ["", "0"].includes(live("Job")));
+  if (live("ActiveState") === "active") {
+    const proc = await runningProcess(live, uid, [c.bun, copiedFile(data), "serve", "--data", data]);
+    if (expected) requireFact(proc.pid === expected.pid && proc.invocation === expected.invocation);
+  }
 }
 
 export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, name: string, user: string) {
@@ -193,7 +200,7 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
       if (binding) requireFact(await control(data, config.commandLine.waitMs, "erase", eraseId(data, binding.publicKey)) === true);
       if (binding) consentChange(data, () => {
         if (existsSync(deniedFile(data))) {
-          requireFact(JSON.parse(readFileSync(deniedFile(data), "utf8")).binding.publicKey === binding.publicKey);
+          requireFact(JSON.parse(readFileSync(deniedFile(data), "utf8")).binding.publicKey === binding?.publicKey);
           unlinkSync(deniedFile(data));
         }
       });
@@ -362,11 +369,27 @@ async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start:
         return authorized();
       } catch { return false; }
     },
-    async returning() { await local(); return true; },
+    async returning(expected) {
+      await verifyLocal(paths, io, await loadConfig(paths, io.env), c, expected);
+      return true;
+    },
     async activeSession(user) {
       return sessionState(config.lumiverse.database, binding.user, user, Date.now(), config.service.sessionRows);
     },
-    sample: async hold => sampleRuntime(ctl, runtime, (await approvedRuntime(c)).text, config, data, bun, uid, hold),
+    async sample(hold) {
+      const copy = await approvedRuntime(c);
+      const sample = await sampleRuntime(ctl, runtime, copy.text, config, data, bun, uid, hold);
+      requireFact(sample.statement === copy.hash && sample.target === c.target);
+      if (sample.state === "running") {
+        // The owner socket can take the entire probe deadline. Read back
+        // the actual manager and process after it, including on timeout.
+        const loaded = await verifyRuntime(ctl, runtime, copy.text, data, bun);
+        const proc = await runningProcess(loaded, uid, [bun, copiedFile(data), "serve", "--data", data]);
+        requireFact(loaded("ActiveState") === "active" && loaded("SubState") === "running" &&
+          ["", "0"].includes(loaded("Job")) && sample.pid === proc.pid && sample.invocation === proc.invocation);
+      }
+      return sample;
+    },
     async release(id) { await control(data, config.commandLine.waitMs, "release", id); },
     execute: command => submit(localManager(uid, config.service.managerStopMs + config.commandLine.startMs), runtime, command),
     async fallback(from, to) {

@@ -85,12 +85,13 @@ export async function runningProcess(get: Loaded, uid: number, command: string[]
 export async function sampleRuntime(ctl: Systemctl, service: RpeService, text: string, config: AppConfig,
   data: string, bun: string, uid: number, hold?: { id: string; until: number }, processOf = runningProcess): Promise<Sample> {
   const get = await verifyRuntime(ctl, service, text, data, bun);
-  const { build } = await runtimeBuild(data, uid);
-  const sample: Sample = { build, target: target(config), state: "unknown", maintenance: "none", pid: 0, invocation: "" };
+  const { build, hash } = await runtimeBuild(data, uid);
+  const sample: Sample = { build, statement: hash, unit: sha256(JSON.stringify([service, text])), target: target(config), state: "unknown", maintenance: "none", pid: 0, invocation: "" };
   const state = get("ActiveState");
   if (get("Job") && get("Job") !== "0") return { ...sample, maintenance: "unknown", issue: "job" };
   if (get("Result") === "start-limit-hit") return { ...sample, state: "failed", issue: "limit" };
-  if (state === "inactive" && get("SubState") === "dead" && get("MainPID") === "0") return { ...sample, state: "stopped" };
+  if (state === "inactive" && get("SubState") === "dead" && get("MainPID") === "0") return { ...sample, state: "stopped",
+    generation: get("InactiveEnterTimestampMonotonic") };
   if (state === "failed") return { ...sample, state: "failed" };
   if (state === "activating") return { ...sample, state: "starting", issue: "startup" };
   if (state !== "active" || get("SubState") !== "running") return sample;

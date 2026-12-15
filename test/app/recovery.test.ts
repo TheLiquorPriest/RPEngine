@@ -399,8 +399,8 @@ test("withdrawal after dispatch closes admissions but leaves the verified result
   const { manager, state } = fixture();
   const service = new LocalRecovery(manager, burst);
   const execute = manager.execute;
-  manager.execute = async action => {
-    const completed = await execute(action);
+  manager.execute = async (action, admission) => {
+    const completed = await execute(action, admission);
     state.allowed = false;
     return completed;
   };
@@ -458,6 +458,50 @@ test("a late busy transition, a changed invocation or withdrawal invalidates a c
     expect(state.executions).toBe(0);
     expect(calls).toBe(cause === "busy" || cause === "invocation" ? 0 : 1);
     await service.close();
+  }
+});
+
+test("the final document check cannot transfer a hold or start to another generation", async () => {
+  for (const cause of ["replacement", "epoch", "busy", "start", "statement", "target", "pid", "unit", "boot", "close"]) {
+    const { manager, state } = fixture();
+    const builds = new Builds({ version: "fixture", file: null, log: lineLog(() => {}) });
+    builds.recoveryActivity(() => "idle" as const);
+    const service = new LocalRecovery(manager, burst);
+    const id = newId();
+    const action = cause === "start" ? "start" : "restart";
+    if (action === "restart") state.current = running();
+    const sample = manager.sample;
+    let open = true;
+    let until: number | undefined;
+    manager.sample = async hold => {
+      const next = await sample(hold);
+      if (hold && next.ready) {
+        until ??= hold.until;
+        expect(hold).toEqual({ id, until });
+        next.ready.work = await builds.recoveryWork(hold);
+        if (cause === "close" && admitted) open = false;
+      }
+      return next;
+    };
+    let admitted = false;
+    try {
+      await service.observe();
+      const observed = await service.observe();
+      expect(observed.action).toBe(action);
+      expect(await service.perform({ id, action, observed, expires: Date.now() + 10000, valid: () => open, admit: async () => {
+        admitted = true;
+        if (cause === "replacement" || cause === "start") state.current = running();
+        if (cause === "busy") builds.recoveryActivity(() => "busy" as const);
+        if (cause === "epoch") builds.admitted();
+        if (cause === "statement" || cause === "target" || cause === "unit") state.current[cause] = newId();
+        if (cause === "pid") state.current.pid++;
+        if (cause === "boot") state.current.pulse!.boot = newId();
+        return true;
+      } })).toBe("refused");
+      expect(admitted).toBeTrue();
+      expect(state.executions).toBe(0);
+      expect(await service.outcome(id)).toBeNull();
+    } finally { builds.close(); await service.close(); }
   }
 });
 
@@ -553,6 +597,64 @@ test("absence needs the lock and completion survives monitor loss before return 
   await other.close();
 });
 
+test("status polling cannot consume a cold receipt's pulse history", async () => {
+  const { manager, state } = fixture();
+  const id = newId();
+  const journal = new Journal(manager.data, manager.publicKey, manager.journal, 10);
+  journal.record(id, state.current);
+  state.current = running();
+  journal.completed(id, state.current.invocation);
+  journal.close();
+  const service = new LocalRecovery(manager, burst);
+  const sample = manager.sample;
+  let polling = false;
+  let polls = 0;
+  manager.sample = async hold => {
+    if (!polling) {
+      polling = true;
+      try {
+        expect((await service.observe()).action).toBeNull();
+        polls++;
+      } finally { polling = false; }
+    }
+    return sample(hold);
+  };
+  try {
+    expect(await service.outcome(id)).toBe("recovered");
+    expect(polls).toBeGreaterThan(2);
+    expect(state.executions).toBe(0);
+  } finally { await service.close(); }
+});
+
+test("an invocation replaced during return or fallback verification never earns the receipt", async () => {
+  for (const cause of ["return", "fallback", "target", "statement", "pid", "unit", "boot"]) {
+    const { manager, state } = fixture();
+    const service = new LocalRecovery(manager, burst);
+    const id = newId();
+    const execute = manager.execute;
+    manager.execute = async (command, admission) => {
+      const result = await execute(command, admission);
+      if (cause === "fallback") state.current.build = state.current.ready!.build = state.current.pulse!.build = "earlier";
+      return result;
+    };
+    manager.fallback = async () => { state.current = running(); return true; };
+    manager.returning = async () => {
+      if (cause === "return") state.current = running();
+      if (cause === "target" || cause === "statement" || cause === "unit") state.current[cause] = newId();
+      if (cause === "pid") state.current.pid++;
+      if (cause === "boot") state.current.pulse!.boot = newId();
+      return true;
+    };
+    try {
+      const observed = await service.observe();
+      expect(await service.perform({ id, observed, action: "start", expires: Date.now() + 10000, admit: async () => true })).toBe("pending");
+      await service.settled();
+      expect(await service.outcome(id)).toBe("unknown");
+      expect(state.executions).toBe(1);
+    } finally { await service.close(); }
+  }
+});
+
 test("a manager failure or an automatic restart after job completion is ambiguous", async () => {
   const service = rpeService("example", {}, bed.root);
   const invocation = newId();
@@ -601,8 +703,8 @@ test("the real admission and protocol honor cancellation through dispatch and si
       return result;
     };
     const execute = manager.execute;
-    manager.execute = command => {
-      const reply = execute(command);
+    manager.execute = (command, admission) => {
+      const reply = execute(command, admission);
       protocol.drop();
       return reply;
     };

@@ -16,6 +16,9 @@ export interface Receipt {
   invocation: string;
   boot: string | null;
   build: string;
+  target: string;
+  statement: string | null;
+  unit: string | null;
   result: RecoveryOutcome;
   returned: string | null;
   at: number;
@@ -55,7 +58,7 @@ export function initializeJournal(data: string, key: string): JournalRef {
     db.run("PRAGMA synchronous = FULL");
     db.run("CREATE TABLE enrollment (generation TEXT PRIMARY KEY, owner TEXT NOT NULL, total INTEGER NOT NULL)");
     db.run("INSERT INTO enrollment VALUES (?, ?, 0)", [generation, key]);
-    db.run("CREATE TABLE receipts (id TEXT PRIMARY KEY, result TEXT NOT NULL, invocation TEXT NOT NULL, boot TEXT, build TEXT NOT NULL, at INTEGER NOT NULL, returned TEXT)");
+    db.run("CREATE TABLE receipts (id TEXT PRIMARY KEY, result TEXT NOT NULL, invocation TEXT NOT NULL, boot TEXT, build TEXT NOT NULL, at INTEGER NOT NULL, returned TEXT, target TEXT NOT NULL, statement TEXT, unit TEXT)");
     append(paths.intents, generation);
     return { generation, database: identity(paths.database), intents: identity(paths.intents) };
   } finally { db.close(); }
@@ -113,8 +116,8 @@ export class Journal {
   record(id: string, sample: Sample) {
     this.check();
     this.db.transaction(() => {
-      this.db.run("INSERT INTO receipts VALUES (?, 'pending', ?,?,?,?,NULL)", [
-        id, sample.invocation, sample.pulse?.boot ?? null, sample.build, Date.now(),
+      this.db.run("INSERT INTO receipts VALUES (?, 'pending', ?,?,?,?,NULL,?,?,?)", [
+        id, sample.invocation, sample.pulse?.boot ?? null, sample.build, Date.now(), sample.target, sample.statement ?? null, sample.unit ?? null,
       ]);
       this.db.run("UPDATE enrollment SET total=total+1");
     }).immediate();
