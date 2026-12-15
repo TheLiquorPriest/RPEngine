@@ -8,7 +8,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SETTINGS as HARNESS_SETTINGS } from "rp-harness/helpers";
 import { createUiSettings } from "../../src/ui/ui-settings";
-import { NO_SESSION, turnFacts, turnSettings } from "../../src/turn";
+import { NO_SESSION, turnSettings } from "../../src/turn";
 import { CHAT_CONFIG, CHATS_FOLDER, GLOBAL_CONFIG, SHIPPED_FOLDER } from "../../src/tree";
 import type { SettingsReply, SettingView } from "../../src/app/settings-routes";
 import { HARNESS_DEFAULTS, keyFor, type Setting, setFor } from "../../src/app/setting-list";
@@ -296,16 +296,14 @@ test("the chat can override outline questions and Assistant change limits withou
   const b = await playedBed("");
   const scope = { user: USER, chat: CHAT, session: NO_SESSION };
   const next = () => turnSettings(b.turns.files, scope, b.turns.env.log);
-  const facts = turnFacts(b.turns.store, {
-    runs: () => [], stopped: () => 0, told: () => new Set(), unanswered: () => [],
-    story: async (at) => {
-      const s = await turnSettings(b.turns.files, at, b.turns.env.log);
-      return { from: s.storyFrom, newest: s.storyNewest, askAtOutline: s.askAtOutline };
-    },
-  });
-  const outline = () => facts.read(scope, ["player.asksOutline"]);
+  const other = { ...scope, chat: "chat-quay" };
+  b.host.addChat({ id: other.chat, user: USER, name: "The quay", character: CHARACTER, messages: [] });
+  expect((await settings(b, "PUT", "/many", { level: "chat", chat: other.chat, writes: [
+    { key: "story.from", value: "replies" }, { key: "story.newest", value: "leave_out" },
+  ] })).status).toBe(200);
+  const outline = (at = scope) => b.turns.facts.read(at, ["player.asksOutline"]);
   expect((await next()).askAtOutline).toBe(false);
-  expect(await b.turns.facts.read(scope, ["player.asksOutline"])).toEqual({ "player.asksOutline": { count: 0 } });
+  expect(await outline()).toEqual({ "player.asksOutline": { count: 0 } });
   expect(await b.turns.talks.limits(scope)).toMatchObject({ page: 50, members: 500, bytes: 65536 });
   const writes = [
     { key: "turn.askAtOutline", value: true }, { key: "assistant.changePage", value: 3 },
@@ -319,10 +317,21 @@ test("the chat can override outline questions and Assistant change limits withou
   }
   expect((await next()).askAtOutline).toBe(true);
   expect(await outline()).toEqual({ "player.asksOutline": { count: 1 } });
+  expect(await b.turns.facts.read(other, ["player.asksOutline", "story.from", "story.newest"])).toMatchObject({
+    "player.asksOutline": { count: 0 },
+    "story.from": { by: { replies: 1 } },
+    "story.newest": { by: { leave_out: 1 } },
+  });
+  expect(await outline()).toEqual({ "player.asksOutline": { count: 1 } });
   expect(await b.turns.talks.limits(scope)).toMatchObject({ page: 3, members: 8, bytes: 2048 });
+  expect((await settings(b, "PUT", "", { level: "character", chat: other.chat, key: "turn.askAtOutline", value: true })).status).toBe(200);
+  expect(await outline(other)).toEqual({ "player.asksOutline": { count: 1 } });
   expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "turn.askAtOutline", value: false })).status).toBe(200);
   expect((await next()).askAtOutline).toBe(false);
   expect(await outline()).toEqual({ "player.asksOutline": { count: 0 } });
+  expect(await outline(other)).toEqual({ "player.asksOutline": { count: 1 } });
+  expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "turn.askAtOutline", value: null })).status).toBe(200);
+  expect(await outline()).toEqual({ "player.asksOutline": { count: 1 } });
   expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "live.boardReadBytes", value: 1 })).status).toBe(400);
 });
 

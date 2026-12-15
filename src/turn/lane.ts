@@ -778,7 +778,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       stopped: (user, turn) => lane.stoppedAt(user, turn),
       story: async (scope) => {
         const s = await turnSettings(files, scope, app.log);
-        return { from: s.storyFrom, newest: s.storyNewest };
+        return { from: s.storyFrom, newest: s.storyNewest, askAtOutline: s.askAtOutline };
       },
       // What the trace told of the run going on, the moment each rule fired, and the firings kept once its agent went on.
       told: (user, turn, since) => new Set([...(runs.running(user, turn)?.told ?? []), ...toldRows(app.db, user, "rule", { turn }).flatMap((r) => (r.at >= since && r.body.fact !== undefined ? [r.body.fact.name] : []))]),
