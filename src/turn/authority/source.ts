@@ -179,8 +179,9 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         if (closed || signal.aborted || !auth || !authenticated(app, auth)) return;
         const original = press?.current();
         if (op !== undefined && (!original || original.control.op !== op || !same(original.target, target))) return;
+        if (original && !!original.live !== !!live) return;
         if (original && live) {
-          if (!available()) return;
+          if (!witness || !available()) return;
           if (!verified) {
             const limits = input.limits();
             observation(original, limits.scan, limits.bytes);

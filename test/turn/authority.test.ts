@@ -1,12 +1,13 @@
 // §5.revisions and §5.recovery. The existing app fixture mounts the actual
 // lane without listening. The inventory holds the test writers through startup and drain.
 import { afterEach, expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
 import type {
-  AuthorityLease, Control, JobView, LiveSelection, OwnerCommand, Ref, TrustedRunScope, WorkEvent,
+  ApprovalTarget, AuthorityLease, Control, JobView, LiveSelection, OwnerCommand, Ref, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { compose } from "../../src/app/compose";
-import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/rig";
-import { RouteError, type App } from "../../src/app";
+import { gate, rigModels, scriptedModel, type Answer, type Gate } from "rp-harness/testing/rig";
+import { LIVE_JOBS, type App } from "../../src/app";
 import { bindAuthority, type Admission, type AuthorityMount, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
 import { steerOps } from "../../src/turn/steer";
 import { observer } from "../../src/turn/authority/recovery";
@@ -40,14 +41,15 @@ function facts(principal = account.principal): Admission {
   };
 }
 
-async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, tool = false, held?: Gate) {
-  const model = scriptedModel(tool ? [
+async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, tool = false, held?: Gate,
+  job?: { answers: Answer[]; ids: () => string }) {
+  const model = scriptedModel(job?.answers ?? (tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
-  ] : [{ pieces: [...(held ? [{ hold: held }] : []), { text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }],
+  ] : [{ pieces: [...(held ? [{ hold: held }] : []), { text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }]),
     { contextWindow: 128_000, maxTokens: 4000 });
   const route: { prepare?: () => Promise<void> } = {};
   const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
-    harness: { models: { models: () => rigModels([model]), agentModel: async () => { await route.prepare?.(); return model.agentModel("off"); } } } });
+    harness: { ids: job?.ids, models: { models: () => rigModels([model]), agentModel: async () => { await route.prepare?.(); return model.agentModel("off"); } } } });
   const state: { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
     hidden?: boolean; closed: number; generation: string; writer: string } = { barred: true, revoked: false, batches: 0,
     closed: 0, generation: account.generation, writer: "first" };
@@ -166,13 +168,13 @@ async function bed() {
 function liveInputs(input: AuthorityMount) {
   const lifetime = new AbortController();
   const saved = new Map<string, Original>();
-  const policy = { revoked: false, head: (original: Original) => original.live?.head };
+  const policy = { revoked: false, current: () => true, head: (original: Original) => original.live?.head };
   input.live = { activation: () => ({ lifetime: "tide", signal: lifetime.signal }) };
   input.original = async (_, op) => {
     const intent = saved.get(op);
     if (!intent) return;
     return {
-      current: () => !policy.revoked && saved.get(op) === intent ? intent : undefined,
+      current: () => !policy.revoked && policy.current() && saved.get(op) === intent ? intent : undefined,
       head: () => policy.head(intent),
       release() {},
     };
@@ -228,6 +230,18 @@ test("mounted stock commands retain only their approved intent and original rece
     return route.handle({ auth: owner.auth, user: OWNER, signal, params: { op: pause.control.op }, query: {}, body: undefined });
   };
   await expect(send(first, pause)).rejects.toThrow();
+  issuer.saved.set(pause.control.op, pause);
+  const selected = await first.authority.steering!.original({ user: OWNER, auth: first.auth, signal }, pause.control.op);
+  expect(selected?.witness).toBe(digest(pause));
+  const enter = (witness?: string) => first.authority.command(first.auth, pause.target, pause.control, pause.variant,
+    signal, async () => true, witness);
+  await expect(enter()).rejects.toThrow("forbidden");
+  await expect(enter(digest(pause.control))).rejects.toThrow("forbidden");
+  expect(await enter(selected!.witness)).toBe(true);
+  const changed = structuredClone(pause);
+  changed.live!.head.members[0].id = "replacement";
+  issuer.saved.set(pause.control.op, changed);
+  await expect(enter(selected!.witness)).rejects.toThrow("forbidden");
   issuer.saved.set(pause.control.op, pause);
   const sent = await send(first, pause);
   expect(sent).toMatchObject({ receipt: { state: "effective", requested: "pause" }, done: true });
@@ -374,11 +388,7 @@ test("a real waiting approval needs its exact arguments and an available decisio
       expect(lease).toMatchObject({ ...item.live!.custody, agent: ask.agent, run });
     } finally { lease?.release(); }
   }, selected!.witness);
-  try {
-    expect(await decide()).toMatchObject({ answered: false, receipt: { state: "refused" } });
-  } catch (error) {
-    if (!(error instanceof RouteError && error.status === 503)) throw error;
-  }
+  expect(await decide()).toMatchObject({ answered: false, receipt: { state: "refused" } });
   expect(turns.approvals.waitingOf(OWNER).map(row => row.id)).toEqual([ask.id]);
 });
 
@@ -387,6 +397,7 @@ test("the enrolled talk actor supplies its own Pi attempt, distinct from the wri
   let issuer!: ReturnType<typeof liveInputs>;
   let member!: LiveSelection;
   let approved: Required<Extract<OwnerCommand, { kind: "runOn" }>["on"]> | undefined;
+  let custody: NonNullable<Original["live"]>["custody"];
   let observe: (() => Promise<string | undefined>) | undefined;
   const first = await mounted(await bed(), input => {
     issuer = liveInputs(input);
@@ -398,7 +409,7 @@ test("the enrolled talk actor supplies its own Pi attempt, distinct from the wri
       member = { id: "seat", run, agent, scope: { user, chat, session }, generation, kind: "talk" };
       return { ...runner, liveActor: {
         member: () => member,
-        observe(read) { observe = read; return () => { observe = undefined; }; },
+        observe(read, proof) { custody = proof; observe = read; return () => { observe = undefined; }; },
         retained(op) {
           const original = issuer.saved.get(op);
           if (original && !issuer.policy.revoked) return { original, on: approved };
@@ -421,23 +432,33 @@ test("the enrolled talk actor supplies its own Pi attempt, distinct from the wri
     const { run, agent } = member;
     const retry: OwnerCommand = { kind: "retry", run, agent: agent.id };
     const change: OwnerCommand = { kind: "runOn", run, agent: agent.id, on: { effort: "off" } };
+    function issued(op: string, observed: string, action: Extract<OwnerCommand, { kind: "retry" | "runOn" }>) {
+      const item = talkPress(scope, member, op, observed, action);
+      item.live!.custody = custody;
+      return item;
+    }
     for (const action of [retry, change]) {
       for (const bad of ["one", "a".repeat(63), "F".repeat(64)]) {
-        const item = talkPress(scope, member, action.kind + bad, bad, action);
+        const item = issued(action.kind + bad, bad, action);
         issuer.saved.set(item.control.op, item);
         await expect(send.page(call, action, pressOf(item))).rejects.toThrow("stale");
       }
-      const other = talkPress(scope, member, action.kind + "-other", digest("other"), action);
+      const other = issued(action.kind + "-other", digest("other"), action);
       issuer.saved.set(other.control.op, other);
       expect((await send.page(call, action, pressOf(other))).receipt.state).toBe("refused");
-      const stale = talkPress(scope, member, action.kind + "-stale", attempt!, action);
+      const stale = issued(action.kind + "-stale", attempt!, action);
       issuer.saved.set(stale.control.op, stale);
       issuer.policy.head = original => ({ ...original.live!.head, members: [{ ...member, id: "replacement" }] });
       expect((await send.page(call, action, pressOf(stale))).receipt.state).toBe("refused");
       issuer.policy.head = original => original.live?.head;
     }
-    const item = talkPress(scope, member, "eligible", attempt!, retry);
+    const item = issued("eligible", attempt!, retry);
     issuer.saved.set(item.control.op, item);
+    const wrong = structuredClone(item);
+    wrong.control.op = "other-checkpoint";
+    wrong.live!.custody = { ...wrong.live!.custody!, checkpoint: "other" };
+    issuer.saved.set(wrong.control.op, wrong);
+    expect((await send.page(call, retry, pressOf(wrong))).receipt.state).toBe("refused");
     const receipt = await send.page(call, retry, pressOf(item));
     // This is a placed request, outside backoff. It reaches the Pi writer.
     expect(receipt.receipt).toMatchObject({ state: "refused", reason: "unavailable" });
@@ -450,7 +471,7 @@ test("the enrolled talk actor supplies its own Pi attempt, distinct from the wri
     };
     const runOn: OwnerCommand = { kind: "runOn", run, agent: agent.id, on };
     const changeRoute = async (op: string) => {
-      const selected = talkPress(scope, member, op, attempt!, runOn);
+      const selected = issued(op, attempt!, runOn);
       issuer.saved.set(op, selected);
       return send.page(call, runOn, pressOf(selected));
     };
@@ -1064,4 +1085,328 @@ test("a partial inventory, changed writer or unverified pending item cannot open
     await app.writes.run(db => { db.run("UPDATE talk SET chat=NULL WHERE user=? AND id=?", [OWNER, target.id]); });
     expect(held.current()).toBe(false);
   })).rejects.toThrow("stale");
+});
+
+type Mounted = Awaited<ReturnType<typeof mounted>>;
+type Decision = Extract<OwnerCommand, { kind: "approval" | "answerJob" | "cancelJob" }>;
+
+async function decide(owner: Mounted, item: Original) {
+  const { app, auth } = owner;
+  const action = item.live!.action;
+  if (!("job" in action)) throw Error("job");
+  const { job } = action;
+  const approval = action.kind === "approval";
+  const path = approval ? "questions/:question/answer" : action.kind === "answerJob" ? "answer" : "cancel";
+  const route = app.routes.fix().get("/api/v1/jobs/:job/" + path)?.get("POST")?.route;
+  if (!route || !("handle" in route)) throw Error("missing");
+  const press = pressOf(item);
+  const question: Record<string, string> = approval ? { question: action.id } : {};
+  const body = approval ? { press, ...action.answer } : action.kind === "answerJob"
+    ? { press, ...action.answer, question: action.question, questionRev: action.questionRev } : undefined;
+  return route.handle({ auth, user: OWNER, signal, params: { job, ...question }, query: body ? {} : press, body });
+}
+
+async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued") {
+  const b = await bed();
+  const held = gate();
+  const job = "haul";
+  const session = "journey";
+  const chat = "ship";
+  const definition = kind === "approval" ? "co-gm" : "assistant";
+  const agent = { id: definition + "-1", definition, job, ...(kind === "approval" && { agentLane: "gm", tier: "staff" }) };
+  const start = { agent: definition, brief: "A", ...(kind === "answer" && { limits: { askAt: 1000 } }) };
+  const args = { sum: "2+2" };
+  if (kind === "approval") {
+    await mkdir(b.paths.files, { recursive: true });
+    await writeFile(b.paths.globalConfig, "permissions:\n  engine: confirm\n");
+  }
+  const answers: Answer[] = [kind === "approval" ? { pieces: [{ call: "roll", args, id: "write" }] }
+    : kind === "answer" ? { pieces: [{ call: "todo", args: { items: [] } }], usage: { input: 1000, output: 100 } }
+    : { pieces: [{ hold: held }, { text: "A" }] }, { pieces: [{ text: "B" }] }];
+  const ids = [session, job];
+  const member: LiveSelection = { id: "seat", run: job, kind: "job", job, generation: account.generation,
+    scope: { user: OWNER, session, chat }, agent };
+  const retained = new Map<string, Original>();
+  const gatekeeper = { member, allowed: () => true };
+  const question = Promise.withResolvers<ApprovalTarget>();
+  const waiting = Promise.withResolvers<void>();
+  const asking = Promise.withResolvers<void>();
+  const ended = Promise.withResolvers<JobView>();
+  const calls: ProducerCall[] = [];
+  let issuer!: ReturnType<typeof liveInputs>;
+  let serial = 0;
+  const first = await mounted(b, input => {
+    issuer = liveInputs(input);
+    input.catalog = (_, chat) => chat ? session : "catalog";
+    input.live!.mandate = async (user, mandate, action, press) => {
+      const intent = issuer.saved.get("mandated");
+      if (user === OWNER && digest(mandate) === digest(ref("allow")) && action.kind === "cancelJob" && action.job === job
+        && intent && digest(press) === digest(pressOf(intent)) && digest(action) === digest(intent.live!.action)
+        && !issuer.policy.revoked) return { user, auth: first.auth, signal };
+    };
+    const resolve = input.hold;
+    input.hold = async (locator, signal) => {
+      const held = await resolve(locator, signal);
+      if (!held || locator.kind !== "producer") return held;
+      held.visible = (_, s, to, r) => s.user === OWNER && to === agent.id && digest(s.grant) === digest(r);
+      held.liveActor = {
+        member: () => gatekeeper.member,
+        observe: () => () => {},
+        retained(op) {
+          const original = retained.get(op);
+          if (original && gatekeeper.allowed()) return { original };
+        },
+        approval(t) {
+          if (t.tool !== "roll" || t.argsDigest !== digest(args)) return false;
+          first.continuation.add(session);
+          question.resolve(t);
+          return true;
+        },
+      };
+      held.approved = (_, call) => {
+        calls.push(call);
+        if (call.name === "todo" && call.from === "rph" && call.tier === "read" && !call.parent
+          && digest(call.args) === digest({ items: [] }) && !call.gateArgs) {
+          first.continuation.add(session);
+          return { call, plan: { units: [], approvals: [] } };
+        }
+      };
+      return held;
+    };
+  }, false, undefined, { answers, ids: () => ids.shift() ?? "aux-" + ++serial });
+  const { authority, auth, harness, state, turns } = first;
+  const scope = await authority.read(auth, { chat, id: chat, kind: "talks", operation: "talk-heads",
+    depth: "summary" }, signal, async s => s);
+  const { generation, path: { epoch, attempt } } = scope;
+  const origin = { ...work, session, job, run: job, conversation: "10" };
+  const basis = { scope: scope.path, sources: [], reads: [], contracts: [] };
+  const p = { ...producer, run: job };
+  const { checkpoint, store, submission } = p;
+  const inputDigest = digest(start);
+  state.admitted = { ...facts(), scope, root: session, store, run: job, agent, actor: agent.id, recipient: agent.id,
+    basis, origin, checkpoint, producer: p,
+    enrollment: { request: { scope, root: session, store, writer: "first", run: job, agent, inputDigest },
+      origin, basis, checkpoint, submission, record: { role: "job", session, parts: [], withdrawn: [] } },
+    use: { kind: "evidence", action: "record", target: { space: scope.path.space, kind: "job", id: job, rev: job, digest: inputDigest } } };
+  const updates = first.app.live.follow(LIVE_JOBS, { take() {
+    if (turns.approvals.ofJob(OWNER, job).some(r => r.state === "waiting")) waiting.resolve();
+    return true;
+  } });
+  const events: JobView[] = [];
+  turns.onJob(view => {
+    if (view.id !== job) return;
+    events.push(view);
+    if (view.state === "asking") asking.resolve();
+    if (view.ended !== undefined) ended.resolve(view);
+  });
+  first.placed.set(session, null);
+  if (kind === "queued") await harness.jobs.setSwitches(OWNER, { held: true });
+  const started = Promise.withResolvers<JobView>();
+  const finish = Promise.withResolvers<void>();
+  const producing = authority.produce(p, signal, async () => {
+    const view = await harness.jobs.start({ user: OWNER, chat }, start);
+    if ("refused" in view) throw Error("job");
+    started.resolve(view);
+    await finish.promise;
+  });
+  function issue(op: string, view: JobView, variant: Decision, mandate?: Ref) {
+    const { generation, rev, run: selected } = variant.target;
+    const run = selected ?? undefined;
+    const approval = variant.kind === "approval" ? variant.target : undefined;
+    const id = approval?.id ?? job;
+    const item: Original = {
+      target: { kind: approval ? "approval" : "job", id, session, chat, generation, rev, run },
+      control: { op, epoch, attempt, run, expectedRev: rev }, variant,
+      live: { scope, store, writer: "first", jobStamp: digest(view), mandate,
+        action: variant.kind === "approval" ? { kind: "approval", id, job, answer: variant.answer }
+          : variant.kind === "answerJob" ? { kind: "answerJob", job, answer: variant.answer,
+            question: variant.target.question, questionRev: variant.target.questionRev } : { kind: "cancelJob", job },
+        head: { generation, epoch, rev, attempt, run, target: id, members: run ? [member] : [], approval,
+          job: variant.kind === "approval" ? view.target : variant.target },
+        custody: { actor: agent.id, origin, basis, checkpoint } },
+    };
+    retained.set(op, structuredClone(item));
+    issuer.saved.set(op, item);
+    return item;
+  }
+  async function close() {
+    updates.stop();
+    held.open();
+    finish.resolve();
+    await producing;
+    await first.app.close();
+  }
+  try {
+    const view = await Promise.race([started.promise, producing.then(() => { throw Error("ended"); })]);
+    expect(view.target).toMatchObject({ job, generation, run: kind === "queued" ? null : job });
+    function beforeEnd<T>(ready: Promise<T>) {
+      return Promise.race([ready, ended.promise.then(view => { throw Error(view.state); })]);
+    }
+    if (kind === "cancel") await beforeEnd(first.model.received(1));
+    if (kind === "answer") await beforeEnd(asking.promise);
+    const approval = kind === "approval" ? await beforeEnd(question.promise) : undefined;
+    if (approval) await beforeEnd(waiting.promise);
+    const current = await harness.jobs.get(OWNER, job);
+    if (!current) throw Error("missing");
+    return { b, first, issue, issuer, current, approval, gatekeeper, calls, events, ended: ended.promise, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function readDecision(owner: Mounted, item: Original) {
+  const route = owner.app.routes.fix().get("/api/v1/live/receipts/:op")?.get("GET")?.route;
+  if (!route || !("handle" in route)) throw Error("missing");
+  return route.handle({ auth: owner.auth, user: OWNER, signal, params: { op: item.control.op }, query: {}, body: undefined });
+}
+
+async function reopened(b: Bed, item: Original) {
+  let issuer!: ReturnType<typeof liveInputs>;
+  const owner = await mounted(b, input => { issuer = liveInputs(input); });
+  const changed = structuredClone(item);
+  changed.live!.custody = { ...changed.live!.custody!, checkpoint: "replacement" };
+  issuer.saved.set(item.control.op, changed);
+  await expect(readDecision(owner, changed)).rejects.toThrow();
+  issuer.saved.set(item.control.op, item);
+  return owner;
+}
+
+test("a queued cancellation lost after the job write confirms its one transition on reopen", async () => {
+  const x = await enrolledJob("queued");
+  const { current, first, issuer } = x;
+  const item = x.issue("cancel", current, { kind: "cancelJob", target: current.target! });
+  try {
+    // Lose the authenticated press on the first recheck after SQLite commits.
+    const state = first.app.db.query<{ state: string }, [string, string]>("SELECT state FROM job WHERE user=? AND id=?");
+    issuer.policy.current = () => state.get(OWNER, current.id)?.state !== "cancelled";
+    await expect(decide(first, item)).rejects.toThrow();
+    expect(await x.ended).toMatchObject({ state: "cancelled", stoppedBy: { by: "user" } });
+    expect(first.model.requests).toHaveLength(0);
+    await expect(readDecision(first, item)).rejects.toThrow();
+  } finally { await x.close(); }
+  const second = await reopened(x.b, item);
+  const after = await second.harness.jobs.get(OWNER, current.id);
+  expect(after?.target?.rev).not.toBe(current.target!.rev);
+  const event = after!.target!.rev;
+  expect(await readDecision(second, item)).toMatchObject({ receipt: { event, state: "pending" } });
+  const confirmed = await decide(second, item);
+  expect(confirmed).toMatchObject({ done: true, receipt: { event, state: "effective" } });
+  expect(await decide(second, item)).toEqual(confirmed);
+  expect(await readDecision(second, item)).toMatchObject({ receipt: { event, state: "effective" } });
+  expect(await second.harness.jobs.get(OWNER, current.id)).toEqual(after);
+  expect(x.events.filter(v => v.state === "cancelled")).toHaveLength(1);
+  expect(second.model.requests).toHaveLength(0);
+});
+
+test("an active cancellation needs its enrolled actor in addition to an exact Assistant mandate", async () => {
+  const x = await enrolledJob("cancel");
+  const { first, issue, gatekeeper, current } = x;
+  try {
+    const variant: Decision = { kind: "cancelJob", target: current.target! };
+    const item = issue("mandated", current, variant, ref("allow"));
+    const assistant = (mandate: Ref) => steerOps(first.turns).assistant(OWNER, mandate, item.live!.action, pressOf(item));
+    await expect(decide(first, item)).rejects.toThrow("forbidden");
+    await expect(assistant({ ...ref("allow"), rev: "old" })).rejects.toThrow("forbidden");
+    gatekeeper.allowed = () => false;
+    expect(await decide(first, issue("no-runner", current, variant))).toMatchObject({ receipt: { state: "refused" } });
+    gatekeeper.allowed = () => true;
+    const other = issue("other", current, variant);
+    other.live!.custody!.origin = { ...other.live!.custody!.origin, conversation: "11" };
+    expect(await decide(first, other)).toMatchObject({ receipt: { state: "refused" } });
+    expect((await first.harness.jobs.get(OWNER, current.id))?.state).toBe("running");
+    const sent = await assistant(ref("allow"));
+    expect(sent).toMatchObject({ done: true, receipt: { requested: "cancelJob", state: "effective" } });
+    expect((await x.ended).state).toBe("cancelled");
+    expect(await assistant(ref("allow"))).toEqual(sent);
+    expect(x.events.filter(v => v.state === "cancelled")).toHaveLength(1);
+    expect(first.model.requests).toHaveLength(1);
+  } finally { await x.close(); }
+});
+
+test("a waiting job resumes once on the original question and revision", async () => {
+  const x = await enrolledJob("answer");
+  const { first, issue, current, issuer } = x;
+  const target = current.asks!.target!;
+  const variant: Decision = { kind: "answerJob", target, answer: { go: "on", askAt: 3000 } };
+  const item = issue("resume", current, variant);
+  try {
+    const stale = issue("prior", current, { ...variant, target: { ...target, questionRev: "old" } });
+    await expect(decide(first, stale)).rejects.toThrow("stale");
+    issuer.policy.head = original => ({ ...original.live!.head, members: [{ ...x.gatekeeper.member, id: "new" }] });
+    expect(await decide(first, issue("replaced", current, variant))).toMatchObject({ receipt: { state: "refused" } });
+    issuer.policy.head = original => original.live?.head;
+    expect((await first.harness.jobs.get(OWNER, current.id))?.asks?.target).toEqual(target);
+    expect(first.model.requests).toHaveLength(1);
+    const result = await decide(first, item);
+    expect(result).toMatchObject({ done: true, receipt: { state: "effective", requested: "answerJob", observed: target.rev } });
+    expect((await x.ended).state).toBe("done");
+    expect(await decide(first, item)).toMatchObject({ done: true, receipt: { state: "effective" } });
+    expect(x.events.filter(v => v.state === "running" && v.limits?.askAt === 3000)).toHaveLength(1);
+    expect(first.model.requests).toHaveLength(2);
+  } finally { await x.close(); }
+  const second = await reopened(x.b, item);
+  expect(await readDecision(second, item)).toMatchObject({ receipt: { state: "effective", observed: target.rev } });
+  expect(await decide(second, item)).toMatchObject({ done: true, receipt: { state: "effective" } });
+  expect(second.model.requests).toHaveLength(0);
+});
+
+for (const go of [false, true]) test("a parked write receives go=" + go + " once through the enrolled approval writer", async () => {
+  const x = await enrolledJob("approval");
+  const { first, issue, current, gatekeeper } = x;
+  const target = x.approval!;
+  const variant: Decision = { kind: "approval", target, answer: { go } };
+  const item = issue("answer", current, variant);
+  try {
+    const waiting = () => first.turns.approvals.ofJob(OWNER, current.id);
+    expect(waiting()).toMatchObject([{ id: target.id, state: "waiting", tool: "roll" }]);
+    expect(await first.harness.approvals.answer(OWNER, target.id, { go })).toMatchObject({ answered: false });
+    const stale = issue("changed", current, { ...variant, target: { ...target, argsDigest: digest({ sum: "1" }) } });
+    await expect(decide(first, stale)).rejects.toThrow("stale");
+    let checks = 0;
+    gatekeeper.allowed = () => ++checks < 3;
+    const revoked = issue("lost", current, variant);
+    expect(await decide(first, revoked)).toMatchObject({ answered: false, receipt: { state: "refused" } });
+    expect(checks).toBe(3);
+    await expect(readDecision(first, revoked)).rejects.toThrow("missing");
+    gatekeeper.allowed = () => true;
+    expect(waiting()[0].state).toBe("waiting");
+    expect(x.calls).toHaveLength(0);
+    const sent = await decide(first, item);
+    expect(sent).toMatchObject({ answered: true, state: "answered", receipt: { state: "effective", target: target.id } });
+    expect(await decide(first, item)).toEqual(sent);
+    expect((await x.ended).state).toBe("done");
+    expect(waiting()).toMatchObject([{ state: "answered", answer: { go } }]);
+    // A decision reaches the guarded operation. The independent issuer
+    // supplies no grant for an Engine write.
+    expect(x.calls).toHaveLength(go ? 1 : 0);
+    if (go) {
+      expect(x.calls[0]).toMatchObject({ name: "roll", tier: "write", from: "host", requiredRight: "records.world",
+        permission: { lane: target.lane, setting: "confirm", answer: { go } } });
+      expect(digest(x.calls[0].args)).toBe(target.argsDigest);
+    }
+  } finally { await x.close(); }
+  const second = await reopened(x.b, item);
+  expect(await readDecision(second, item)).toMatchObject({ receipt: { target: target.id, state: "effective" } });
+  expect(await decide(second, item)).toMatchObject({ answered: true, receipt: { state: "effective" } });
+  expect(second.turns.approvals.ofJob(OWNER, current.id)).toMatchObject([{ state: "answered", answer: { go } }]);
+  expect(second.model.requests).toHaveLength(0);
+});
+
+test("replacing an enrolled actor while its approval waits cannot release the parked write", async () => {
+  const x = await enrolledJob("approval");
+  try {
+    const { first, issue, current, gatekeeper } = x;
+    const variant: Decision = { kind: "approval", target: x.approval!, answer: { go: true } };
+    const original = gatekeeper.member;
+    gatekeeper.member = { ...original, id: "replacement" };
+    const blocked = async (op: string) => {
+      expect(await decide(first, issue(op, current, variant))).toMatchObject({ answered: false, receipt: { state: "refused" } });
+      expect(first.turns.approvals.ofJob(OWNER, current.id)).toMatchObject([{ state: "waiting" }]);
+      expect(x.calls).toHaveLength(0);
+    };
+    await blocked("replacement");
+    gatekeeper.member = original;
+    await blocked("retired");
+  } finally { await x.close(); }
 });

@@ -82,11 +82,11 @@ export function observation(original: Original, scan: number, bytes: number) {
   }
   if ("target" in variant && "job" in variant.target) requireEvidence(same(head.job, variant.target), "stale");
   if (variant.kind === "approval") requireEvidence(same(head.approval, variant.target), "stale");
-  if (variant.kind === "approval" || variant.kind === "cancelJob" || variant.kind === "answerJob") {
+  if (variant.kind === "retry" || variant.kind === "runOn" || variant.kind === "approval" || variant.kind === "cancelJob" || variant.kind === "answerJob") {
     const proof = live.custody;
     requireEvidence(proof && [proof.actor, proof.checkpoint, proof.origin.assignment, proof.origin.attempt].every(nonblank)
       && proof.origin.attempt === scope.path.attempt && proof.origin.session === scope.session
-      && proof.origin.job === ("job" in action ? action.job : undefined)
+      && proof.origin.job === ("job" in action ? action.job : live.view?.what === "job" ? head.run : undefined)
       && same(proof.basis.scope, scope.path)
       && proof.basis.sources.length + proof.basis.contracts.length + proof.basis.reads.length <= scan, "forbidden");
     const { origin, actor } = proof;
@@ -96,6 +96,7 @@ export function observation(original: Original, scan: number, bytes: number) {
     requireEvidence(head.run ? member && origin.run === head.run && origin.job === member.agent.job
       : variant.kind === "cancelJob" && !member && !head.members.length, "forbidden");
     if (variant.kind === "approval") requireEvidence(variant.target.agent === actor, "forbidden");
+    else if ("agent" in variant) requireEvidence(variant.agent === actor, "forbidden");
     else requireEvidence(origin.run === variant.target.job && (head.run === undefined || head.run === variant.target.job), "forbidden");
   } else requireEvidence(!live.custody, "forbidden");
   if (variant.kind === "stopTurn" || variant.kind === "stopLane" || variant.kind === "stopSession") {
@@ -237,11 +238,13 @@ export function liveAuthority(source: AuthoritySource, current: () => Operation 
         member: structuredClone(member), lease: { ...lease, current: valid },
         observe(read) {
           requireEvidence(valid(), "stale");
+          const { origin, actor, basis, checkpoint } = op.facts;
+          requireEvidence(!("root" in origin), "forbidden");
           return proof.observe(async () => {
             if (!valid()) return;
             const attempt = await read();
             if (valid() && attempt && /^[0-9a-f]{64}$/.test(attempt)) return attempt;
-          });
+          }, structuredClone({ origin, actor, basis, checkpoint }));
         },
         approved(candidate, on) {
           try { return valid() && retained(op, candidate, on) && valid(); }

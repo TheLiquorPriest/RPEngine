@@ -127,7 +127,7 @@ export interface PressHold extends Partial<Pick<EvidenceHost, "visible" | "exter
 export interface ActorProof {
   approval?(target: ApprovalTarget): boolean;
   member(): LiveSelection | undefined;
-  observe(read: () => Promise<string | undefined>): () => void;
+  observe(read: () => Promise<string | undefined>, custody: NonNullable<LiveRecord["custody"]>): () => void;
   // Exact persisted approval, still visible and usable by this enrollment.
   retained(op: string): { original: Original; on?: Required<RunOnChange> } | undefined;
 }
