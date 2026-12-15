@@ -40,6 +40,7 @@ import type { Setting } from "../app/setting-list";
 import { type BookReader, CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_TOOLS, CAST_UNDERSTUDY, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobRead, type JobsOf, MemorySearch, objectionsOf, playerMindOf, type SourceReader, understudyOf } from "../cast";
 import { castHere, type Group, groupAt, groupsOn, nearAt, playedAt, playsGroup } from "../cast/ensemble";
 import { groupKey } from "../shared/cast-group";
+import { mountAuthority, type AuthoritySource, type LaneAuthority } from "./authority";
 import { groupJobReader } from "./group-jobs";
 import { PLAY_CARRY_TOOLS, playCarryTools } from "./play-carry";
 import { castAt } from "../cast/path";
@@ -346,6 +347,7 @@ export function openAppStore(app: Pick<App, "db" | "log" | "live" | "paths" | "w
 }
 
 export interface TurnsOptions {
+  authority?: AuthoritySource;
   store: Store;
   /**
    * The adapter's reads of Lumiverse, its chat port, and Lumiverse's Stop of one generation of the
@@ -384,6 +386,7 @@ export interface TurnsOptions {
 
 /** Everything the turn lane made, for the composition and the routes. */
 export interface Turns {
+  authority: LaneAuthority;
   lane: TurnLane;
   store: Store;
   harness: PlacingHarness;
@@ -1586,6 +1589,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const picturesWorker = assetPath(process.env.RPH_IMAGES_WORKER);
   const codemodeModule = assetPath(process.env.RPH_CODEMODE_WASM);
   const codemodeWorker = assetPath(process.env.RPH_CODEMODE_WORKER);
+  const authority = mountAuthority(app, store, clock, env, options.authority);
   const harness = placingJobs(
     createHarness(env, {
       appName: "RPE",
@@ -1595,6 +1599,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     }),
     place,
   );
+  const close = harness.close.bind(harness);
+  harness.close = () => {
+    authority.close();
+    return close();
+  };
   approvals.bind(harness.approvals);
   trace.attachWatches(harness.watches, owner(), async (scope) => (await harness.jobs.list({ user: scope.user })).jobs.filter((j) => j.scope.session === scope.session && (scope.chat === undefined || j.scope.chat === scope.chat)).map((j) => j.id));
   const resumes = (options.resumes ?? harnessResumes)(() => harness);
@@ -1726,7 +1735,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // told (§13.5). Either is RPH's, on its user's first call of the jobs: each user the store holds is listed once now that the harness
   // and the lane its end is told to are made, so his jobs go on or are shown as interrupted at once, before he calls. A list that
   // fails is logged, and the start goes on.
-  if (options.resumeOnStart !== false) {
+  if (options.resumeOnStart !== false && !options.authority) {
     for (const user of storeUsers(app.db)) {
       harness.jobs.list({ user, limit: 1 }).catch((error: unknown) => app.log.error("the jobs a restart cut off could not be listed at RPE's start", { user, error: error instanceof Error ? error.message : String(error) }));
     }
@@ -1753,6 +1762,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
+  built = { authority: authority.lane, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }
