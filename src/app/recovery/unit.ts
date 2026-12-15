@@ -281,4 +281,30 @@ export async function replaceUnit(ctl: Systemctl, service: RpeService, text: str
   }
 }
 
+// Both services use this under the same removal lock. A previous attempt
+// may already have disabled the unit. The loaded commands still have to match.
+export async function removeManaged(ctl: Systemctl, service: RpeService, text: string, verify: (enabled: boolean) => Promise<Loaded>) {
+  const before = fragment(service.file);
+  requireFact(before?.text === text);
+  const enabled = (await inspect(ctl, service))("UnitFileState") === "enabled";
+  const state = await verify(enabled);
+  requireFact(["", "0"].includes(state("Job")));
+  const active = state("ActiveState") === "active";
+  if (active) {
+    requireFact(state("SubState") === "running");
+    const { runningProcess } = await import("./manager");
+    await runningProcess(state, process.getuid?.() ?? -1, field(text, "ExecStart").split(" "));
+  } else requireFact(["inactive", "failed"].includes(state("ActiveState")) && state("MainPID") === "0");
+  unchanged(service.file, before);
+  if (enabled) await mustRun(ctl, ["disable", "--now", service.unit]);
+  else if (active || state("ActiveState") === "failed") await mustRun(ctl, ["stop", service.unit]);
+  const after = await verify(false);
+  requireFact(["", "0"].includes(after("Job")) && after("UnitFileState") === "disabled" &&
+    after("MainPID") === "0" && after("ActiveState") === "inactive" && after("SubState") === "dead");
+  unchanged(service.file, before);
+  unlinkSync(service.file);
+  await mustRun(ctl, ["daemon-reload"]);
+  await vacant(ctl, service);
+}
+
 export { checkManagedSwap, managedSwap } from "./unit-install";

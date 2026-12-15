@@ -6,7 +6,6 @@
 // and this file names no other area.
 
 import { requireFact } from "./recovery/unit";
-import { unlinkSync } from "node:fs";
 import { readdir, readFile, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { appCopyPlaces, copiedFile } from "./app-copy";
@@ -225,27 +224,14 @@ export async function rpeServiceOf(data: string, env: Env, home: string): Promis
 }
 
 /** Stops RPE's service and removes its unit; RPE's data folder is not touched. */
-export async function removeRpeService(service: RpeService, systemctl: Systemctl): Promise<void> {
-  const { fragment, quiet, unchanged, vacant, verifyRuntime } = await import("./recovery/unit");
-  const { runningProcess } = await import("./recovery/manager");
-  const { transition } = await import("./recovery/unit-transition");
+export async function removeRpeService(service: RpeService, systemctl: Systemctl, expectedData?: string): Promise<void> {
+  const { fragment, removeManaged, verifyRuntime } = await import("./recovery/unit");
+  const { pendingOperation } = await import("./recovery/operation");
   const before = fragment(service.file);
   requireFact(before);
   const data = before.text.split("\n")[1]?.slice(DATA_LINE.length);
-  requireFact(data && data.startsWith("/") && before.text.split("\n")[1] === DATA_LINE + data);
-  requireFact(!transition(data));
-  const state = await verifyRuntime(systemctl, service, before.text, data, process.execPath);
-  quiet(state);
-  if (state("ActiveState") === "active") {
-    await runningProcess(state, process.getuid?.() ?? -1, [process.execPath, copiedFile(data), "serve", "--data", data]);
-  } else requireFact(["inactive", "failed"].includes(state("ActiveState")) && state("MainPID") === "0");
-  unchanged(service.file, before);
-  await mustRun(systemctl, ["disable", "--now", service.unit]);
-  const after = await verifyRuntime(systemctl, service, before.text, data, process.execPath, false);
-  quiet(after);
-  requireFact(after("ActiveState") === "inactive" && after("SubState") === "dead" && after("MainPID") === "0");
-  unchanged(service.file, before);
-  unlinkSync(service.file);
-  await mustRun(systemctl, ["daemon-reload"]);
-  await vacant(systemctl, service);
+  requireFact(data && data.startsWith("/") && before.text.split("\n")[1] === DATA_LINE + data &&
+    (!expectedData || data === expectedData) && !pendingOperation(data));
+  await removeManaged(systemctl, service, before.text, enabled =>
+    verifyRuntime(systemctl, service, before.text, data, process.execPath, enabled));
 }

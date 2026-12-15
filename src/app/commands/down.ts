@@ -1,11 +1,10 @@
 // `rpe down`: stops and removes RPE's service, leaves the data where it is, takes RPE's mark off each
 // connection the swap took, and says everything going back needs.
 
-import { readFile } from "node:fs/promises";
 import { localManager } from "../recovery/manager";
 import { exclusive } from "../recovery/operation";
-import { generated, requireFact, safePath, verifyRuntime } from "../recovery/unit";
-import { removeManaged, revoke, withdraw } from "./recovery";
+import { requireFact } from "../recovery/unit";
+import { revoke, withdraw } from "./recovery";
 import { resolve } from "node:path";
 import { type LumiverseCall, markConnection, TODAYS_MODEL } from "../../adapter/lumiverse/install-calls";
 import { EXTENSION_IDENTIFIER } from "../../adapter/lumiverse/pipe-wire";
@@ -13,7 +12,7 @@ import { type ChatNow, goingBack, goingBackFacts, lastSwap, previousBranch, read
 import { LumiverseDb } from "../../migrate/lumiverse-db";
 import { type AppConfig, type DataPaths, dataPaths, defaultDataFolder, loadConfig } from "../config";
 import type { CliIO } from "../cli";
-import { accountSystemctl, rpeServiceOf } from "../up";
+import { accountSystemctl, removeRpeService, rpeServiceOf } from "../up";
 import { parseArgs, UsageError } from "./args";
 import { keptSession, keptUsername } from "./sign-in";
 
@@ -59,12 +58,9 @@ export async function downCommand(argv: readonly string[], io: CliIO): Promise<n
     const service = await rpeServiceOf(data, io.env, io.home);
     if (service === null) io.out(`RPE has no service for the data folder ${data}: nothing to stop.`);
     else {
-      const ctl = consent ? localManager(consent.uid, config.service.managerStopMs + config.commandLine.waitMs) : accountSystemctl(io.env, process.getuid?.() ?? null);
+      const ctl = consent ? localManager(consent.uid, config.service.managerStopMs + config.commandLine.waitMs) : accountSystemctl(io.env, process.getuid?.() ?? null, config.service.managerStopMs + config.commandLine.waitMs);
       if (consent) requireFact(consent.runtime.file === service.file && consent.bun === process.execPath);
-      safePath(service.file, process.getuid?.() ?? 0);
-      const text = await readFile(service.file, "utf8");
-      generated(text, service, data, process.execPath);
-      await removeManaged(ctl, service, text, () => verifyRuntime(ctl, service, text, data, process.execPath));
+      await removeRpeService(service, ctl, data);
       io.out(`Stopped and removed ${service.unit}. RPE's data stays where it is, in ${data}.`);
     }
     if (consent) {

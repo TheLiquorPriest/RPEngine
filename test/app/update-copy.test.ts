@@ -19,7 +19,7 @@ import { lineLog } from "../../src/app";
 import { appCopyPlaces, copyUpdate, copyBuild, installCopy, LEGACY_START } from "../../src/app/app-copy";
 import { sha256, statedHash, STATEMENT_FILE, statementOf, statementText, verifyBuild } from "../../src/app/build-statement";
 import { effective, replaceUnit, managedSwap, micros, verifyRuntime, commandMatches } from "../../src/app/recovery/unit";
-import { unitWord, rpeUnitText, type Systemctl } from "../../src/app/up";
+import { unitWord, removeRpeService, rpeUnitText, type Systemctl } from "../../src/app/up";
 import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
 import { type AppFile, Builds, type UpdateSettings } from "../../src/app/update";
 import { bearer, makeBed, makeKey, OWNER } from "./helpers";
@@ -390,6 +390,25 @@ describe("RPE's own copy takes a new build", () => {
     expect(now.journal).toEqual(c.journal);
     await exclusive(data, "update", () => install(request, d));
     expect(await approvedRuntime(c)).toMatchObject({ build: "new2", failed: null });
+  });
+
+  test("Down resumes a disabled installation only with the same full loaded definition and data folder", async () => {
+    const { service, fields, overrides, ctl, actions } = await managed();
+    Object.assign(fields, { UnitFileState: "disabled", ActiveState: "inactive", SubState: "dead", MainPID: "0", InvocationID: "" });
+    const manager: Systemctl = async args => {
+      if (await Bun.file(service.file).exists()) return ctl(args);
+      if (args[0] === "daemon-reload") actions.push("daemon-reload");
+      return { code: 0, err: "", out: "Id=" + service.unit + "\nLoadState=not-found\nActiveState=inactive\nDropInPaths=\nFragmentPath=\nJob=" };
+    };
+    const remove = (root: string) => exclusive(data, "remove", () => removeRpeService(service, manager, root));
+    await expect(remove(data + "-other")).rejects.toThrow();
+    overrides.ExecStartPre = "not the approved pre-start";
+    await expect(remove(data)).rejects.toThrow();
+    delete overrides.ExecStartPre;
+    expect(actions).toEqual([]);
+    await remove(data);
+    expect(await Bun.file(service.file).exists()).toBeFalse();
+    expect(actions).toEqual(["daemon-reload"]);
   });
 
   test("a torn return reservation requires a stopped verified unit and an explicit installer", async () => {

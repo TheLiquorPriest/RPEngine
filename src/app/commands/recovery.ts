@@ -12,14 +12,14 @@ import { loadConfig, type AppConfig, type DataPaths } from "../config";
 import { takeFolderLock } from "../data-folder";
 import { readText, writeWhole } from "../disk";
 import { RECOVERY_KEY, SecretsFile, signingKey } from "../secrets";
-import { mustRun, rpeService, rpeServiceOf, unitNameRefusal, type Systemctl, type RpeService } from "../up";
+import { rpeService, rpeServiceOf, unitNameRefusal, type Systemctl, type RpeService } from "../up";
 import { digest, localManager, managerPath, monitorFile, monitorUnit, runningProcess, runtimeBuild, sampleRuntime, submit } from "../recovery/manager";
 import { exclusive, operationRoot } from "../recovery/operation";
 import { control, target } from "../recovery/runtime";
 import { initializeJournal } from "../recovery/enrollment-journal";
 import { approvedRuntime, consentFile, initializeInstallation, manifestShape, refreshPin, repository, verifyPin, type Consent } from "../recovery/enrollment";
 import { LocalRecovery, type Manager } from "../recovery/service";
-import { effective, field, inspect, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
+import { effective, field, removeManaged, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
 import type { RecoveryTransportOptions } from "../recovery/transport-port";
 import { changePin, installation, manifest, saved } from "./recovery-host";
 import { readConfig, diskTexts } from "../config-read";
@@ -64,8 +64,15 @@ async function verifyMonitor(paths: DataPaths, io: CliIO, config: AppConfig, c: 
   const { data, uid, monitor } = c;
   checkOwner(resolve(paths.root), process.getuid?.() ?? 0, c, io);
   requireFact(c.bun === process.execPath && c.device === await identity(data, uid));
-  const update = await settings(paths);
-  const command = monitorUnit(data, c.bun, config, update.startTries, update.startWindowMs);
+  // The independent unit keeps its enrolled limits through a runtime
+  // refresh. Its actual command and hardening must still match exactly.
+  const enrolled = { ...config, service: { ...config.service,
+    monitorMemory: field(c.monitorText, "MemoryMax"),
+    managerStopMs: Number(field(c.monitorText, "TimeoutStopSec")) * 1000,
+    restartWait: Number(field(c.monitorText, "RestartSec")),
+  } };
+  const command = monitorUnit(data, c.bun, enrolled, Number(field(c.monitorText, "StartLimitBurst")),
+    Number(field(c.monitorText, "StartLimitIntervalSec")) * 1000);
   requireFact(c.monitorText === command.text);
   safePath(monitor.file, uid);
   requireFact(c.manager === await digest(managerPath, 0) && c.executable === await digest(c.bun, uid));
@@ -73,7 +80,7 @@ async function verifyMonitor(paths: DataPaths, io: CliIO, config: AppConfig, c: 
   const ctl = localManager(uid, config.commandLine.waitMs);
   const loaded = await effective(ctl, monitor, command.text, [command.command]);
   const proc = await runningProcess(loaded, uid, command.command);
-  requireFact(proc.pid === process.pid && proc.invocation === io.env.INVOCATION_ID);
+  requireFact(proc.pid === process.pid && proc.invocation === io.env.INVOCATION_ID && loaded("ActiveState") === "active" && loaded("SubState") === "running");
   return ctl;
 }
 
@@ -210,25 +217,7 @@ export function withdraw(paths: DataPaths, io: CliIO, user?: string) {
   return c;
 }
 
-// A crash can leave the generated fragment disabled on disk. Only unlink
-// this intermediate state after checking both the stopped unit and its bytes.
-export async function removeManaged(ctl: Systemctl, unit: RpeService, text: string, verify: () => Promise<unknown>) {
-  const before = await inspect(ctl, unit);
-  if (before("UnitFileState") !== "disabled") {
-    await verify();
-    await mustRun(ctl, ["stop", unit.unit]);
-    requireFact(await readText(unit.file) === text);
-    await mustRun(ctl, ["disable", unit.unit]);
-  }
-  const get = await inspect(ctl, unit);
-  requireFact(get("Id") === unit.unit && get("LoadState") === "loaded" && get("FragmentPath") === unit.file &&
-    get("UnitFileState") === "disabled" && get("DropInPaths") === "" && get("NeedDaemonReload") === "no" &&
-    !get("ExecStop") && !get("ExecStopPost") && ["", "0"].includes(get("Job")) &&
-    get("MainPID") === "0" && get("ActiveState") === "inactive" && get("SubState") === "dead");
-  requireFact(await readText(unit.file) === text);
-  await rm(unit.file);
-  await mustRun(ctl, ["daemon-reload"]);
-}
+export { removeManaged };
 
 // Called with the operation lock held. Keep revoked.json until every
 // independent cleanup step succeeds, even if the source is unavailable.
@@ -240,7 +229,7 @@ export async function revoke(paths: DataPaths, config: AppConfig, io: CliIO, use
     const ctl = localManager(c.uid, config.service.managerStopMs + config.commandLine.waitMs);
     safePath(c.monitor.file, c.uid);
     const command = [c.bun, monitorFile(data), "serve", "--monitor", "--data", data];
-    await removeManaged(ctl, c.monitor, c.monitorText, () => effective(ctl, c.monitor, c.monitorText, [command]));
+    await removeManaged(ctl, c.monitor, c.monitorText, enabled => effective(ctl, c.monitor, c.monitorText, [command], enabled));
   }
   const secrets = new SecretsFile(paths.secrets);
   const current = await secrets.read(RECOVERY_KEY);

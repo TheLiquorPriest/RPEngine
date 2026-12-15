@@ -9,6 +9,7 @@ import { appCopyPlaces } from "../../src/app/app-copy";
 import { approvedRuntime, consentFile, initializeInstallation, manifestShape, recordRecoverySwap, refreshPin, repository, restoreRecoverySwap, verifyPin, type Consent } from "../../src/app/recovery/enrollment";
 import { sha256, STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
 import { SIGN_IN_PART } from "../../src/app/command-routes";
+import { inspect } from "../../src/app/recovery/unit";
 import { removeManaged, revoke } from "../../src/app/commands/recovery";
 import { startRecoveryTransport } from "../../src/adapter/lumiverse/recovery";
 import { recoveryPage } from "../../src/adapter/lumiverse/recovery-page";
@@ -582,13 +583,19 @@ test("removal resumes after disable only for the verified inactive unit and unch
   await writeFile(unit.file, text);
   let pid = 27;
   const called: string[] = [];
-  const remove = () => removeManaged(async args => {
+  const ctl = async (args: readonly string[]) => {
     called.push(args[0]!);
+    if (!await Bun.file(unit.file).exists()) return { code: 0, err: "", out:
+      "Id=" + unit.unit + "\nLoadState=not-found\nFragmentPath=\nDropInPaths=\nJob=\nActiveState=inactive" };
     const out = ["Id=" + unit.unit, "LoadState=loaded", "FragmentPath=" + unit.file, "UnitFileState=disabled",
       "DropInPaths=", "NeedDaemonReload=no", "ExecStop=", "ExecStopPost=", "Job=", "MainPID=" + pid,
       "ActiveState=inactive", "SubState=dead"].join("\n");
     return { code: 0, err: "", out };
-  }, unit, text, async () => { throw new Error("disabled"); });
+  };
+  const remove = () => removeManaged(ctl, unit, text, async enabled => {
+    expect(enabled).toBeFalse();
+    return inspect(ctl, unit);
+  });
   await expect(remove()).rejects.toThrow();
   pid = 0;
   await writeFile(unit.file, "other");
