@@ -3,7 +3,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import type {
-  ApprovalTarget, AuthorityLease, Control, JobView, LiveSelection, OwnerCommand, Ref, TrustedRunScope, WorkEvent,
+  ContractRegistration, ProducerRecord, TurnRequest, WindowTarget, ApprovalTarget, AuthorityLease, Control, JobView, LiveSelection, OwnerCommand, Ref, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { compose } from "../../src/app/compose";
 import { gate, rigModels, scriptedModel, type Answer, type Gate } from "rp-harness/testing/rig";
@@ -13,7 +13,8 @@ import { captureLead, steerOps } from "../../src/turn/steer";
 import { observer } from "../../src/turn/authority/recovery";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { digest } from "../../src/turn/evidence/scope";
-import { makeBed, OWNER, type Bed } from "../app/helpers";
+import { replying } from "./bed";
+import { LUMIVERSE, makeBed, OWNER, type Bed } from "../app/helpers";
 
 const beds: Bed[] = [];
 afterEach(async () => { for (const b of beds.splice(0)) await b.remove(); });
@@ -42,13 +43,20 @@ function facts(principal = account.principal): Admission {
 }
 
 async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, tool = false, held?: Gate,
-  job?: { answers: Answer[]; ids: () => string }) {
+  job?: { answers: Answer[]; ids: () => string; stop?: (generation: string) => Promise<boolean> }) {
   const model = scriptedModel(job?.answers ?? (tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
   ] : [{ pieces: [...(held ? [{ hold: held }] : []), { text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }]),
     { contextWindow: 128_000, maxTokens: 4000 });
   const route: { prepare?: () => Promise<void> } = {};
-  const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
+  const composition = compose({ resumeOnStart: false, open: () => { throw Error("offline"); },
+    fetch: async (url, init) => {
+      if (!job?.stop || url !== LUMIVERSE + "/api/v1/generate/stop" || init.method !== "POST"
+        || typeof init.body !== "string") throw Error("offline");
+      const { generation_id } = JSON.parse(init.body);
+      if (typeof generation_id !== "string") throw Error("missing generation");
+      return Response.json({ stopped: await job.stop(generation_id) });
+    },
     harness: { ids: job?.ids, models: { models: () => rigModels([model]), agentModel: async () => { await route.prepare?.(); return model.agentModel("off"); } } } });
   const state: { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
     hidden?: boolean; closed: number; generation: string; writer: string } = { barred: true, revoked: false, batches: 0,
@@ -142,7 +150,7 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, to
     bindAuthority(at, input);
     await area.mount!(at);
   } });
-  const app = await bed.open({ areas, config: { lumiverse: { url: null, user: OWNER } } });
+  const app = await bed.open({ areas, config: { lumiverse: { url: job?.stop ? LUMIVERSE : null, user: OWNER } } });
   const turns = composition.turns()!;
   await app.writes.run(db => {
     const store = turns.store.user(OWNER);
@@ -204,13 +212,104 @@ function talkPress(scope: TrustedRunScope, member: LiveSelection, op: string, at
   };
 }
 
-for (const lane of [false, true]) test("the authenticated " + (lane ? "lane" : "turn") + " Stop owner requires the complete lead selection before cancellation", async () => {
+const registration = {
+  rights: {
+    artifact_list: "list", artifact_read: "read", artifact_history: "history", artifact_diff: "diff",
+    contract_check: "check", window: "read-draft", artifact_create: "create", artifact_revise: "revise",
+    artifact_lock: "lock", artifact_amend: "amend", artifact_sign: "sign", artifact_share: "share",
+    artifact_bind: "bind", contract_rebind: "rebind", window_write: "change-draft",
+  },
+  policy: {
+    artifact_create: { lane: "records", actions: ["create"] }, artifact_revise: { lane: "records", actions: ["revise"] },
+    artifact_lock: { lane: "records", actions: ["lock"] }, artifact_amend: { lane: "records", actions: ["amend"] },
+    artifact_sign: { lane: "records", actions: ["sign"] }, artifact_share: { lane: "records", actions: ["share"] },
+    artifact_bind: { lane: "records", actions: ["bind"] }, contract_rebind: { lane: "records", actions: ["rebind"] },
+    window_write: { lane: "draft", actions: ["make"] },
+  },
+} satisfies ContractRegistration;
+
+async function existingTurn(b: Bed, session: string, chat: string, lead: string) {
+  // Get a real durable conversation from a completed ordinary turn. A new
+  // session cannot supply the enrollment required before a protected Answer.
+  const model = scriptedModel([replying("A", "A")], { contextWindow: 128_000, maxTokens: 4000 });
+  const composition = compose({ resumeOnStart: false, fetch: async () => { throw Error("offline"); },
+    harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+  const app = await b.open({ areas: composition.areas, config: { lumiverse: { url: null, user: OWNER } } });
+  try {
+    const { store, chats, harness } = composition.turns()!;
+    const turn = await app.writes.run(() => {
+      store.user(OWNER).createChat({ id: chat });
+      return store.user(OWNER).beginTurn({ chat, kind: "normal" }).id;
+    });
+    await chats.place(OWNER, chat, { character: null, chat: { name: "Ship" } });
+    const scope = { user: OWNER, session, chat, turn };
+    const outcome = await harness.answer({ scope, lead, kind: "new", prompt: [{ role: "user", content: "A" }],
+      carry: "nothing", since: [], briefing: [] }, { progress() {}, content() {}, finish() {}, error() {} }, signal);
+    expect(outcome.status).toBe("released");
+    const point = await harness.sessions.releasePoint(scope);
+    if (!point?.lead) throw Error("no lead");
+    await app.secrets.write("lumiverse", { user: OWNER, username: "bay", token: crypto.randomUUID(), savedAt: b.clock.now });
+    return { turn, conversation: String(point.lead.conversation) };
+  } finally { await app.close(); }
+}
+
+for (const lane of [false, true]) for (const joined of [true, false]) test("the authenticated " + (lane ? "lane" : "turn") +
+  (joined ? " Stop cancels the original generation on a protected Answer" : " Stop owner requires the complete lead selection before cancellation"), async () => {
   const run = "crossing";
   const chat = "ship";
   const session = "journey";
   const agent = { id: "leader", definition: "co-gm", key: "co-gm", agentLane: "gm", tier: "staff" };
   let issuer!: ReturnType<typeof liveInputs>;
-  const first = await mounted(await bed(), input => { issuer = liveInputs(input); });
+  const b = await bed();
+  const previous = joined && await existingTurn(b, session, chat, agent.definition);
+  const held = gate();
+  const ids = [run, agent.id];
+  const p = { ...producer, run };
+  const registry = { rev: "active", roles: ["keeper"], predicates: [],
+    actions: Object.values(registration.policy).flatMap(r => r.actions) };
+  let policyNow = registration;
+  let admitted: Admission | undefined;
+  const cancelled: string[] = [];
+  let confirm = async () => true;
+  let enrolled = false;
+  const first = await mounted(b, input => {
+    issuer = liveInputs(input);
+    if (!previous) return;
+    const seat = input.seat;
+    input.seat = owner => {
+      const writer = seat(owner);
+      if (!writer || owner.session !== session) return writer;
+      return { ...writer, check: key => {
+        return enrolled && String(key.conversation) === previous.conversation ? writer.check(key) : "unknown";
+      } };
+    };
+    input.turns = { registration: () => policyNow,
+      original: where => admitted && digest(where) === digest(admitted.leadAccess!.member.scope) ? p : undefined };
+    input.registry = () => registry;
+    const hold = input.hold;
+    input.hold = async (lookup, signal) => {
+      const owner = await hold(lookup, signal);
+      if (!owner || lookup.kind !== "producer" || digest(lookup.producer) !== digest(p)) return;
+      owner.current = () => admitted;
+      owner.visible = (_, scope, recipient, ref) => recipient === agent.id && digest(admitted?.scope) === digest(scope)
+        && [scope.grant, ...admitted?.enrollment?.record.proofs ?? []].some(r => digest(r) === digest(ref));
+      owner.liveActor = {
+        member: () => admitted?.leadAccess?.member,
+        observe() {
+          // One newly placed submission for the known released conversation.
+          first.placed.set(session, null);
+          enrolled = true;
+          return () => { enrolled = false; };
+        },
+        retained(op) {
+          const original = issuer.saved.get(op);
+          if (original && !issuer.policy.revoked) return { original };
+        },
+      };
+      return owner;
+    };
+  }, false, undefined, { ids: () => ids.shift() ?? crypto.randomUUID(), answers: [{ pieces: [{ hold: held }, { text: "B" }] }],
+    stop: joined ? async generation => { cancelled.push(generation); return confirm(); } : undefined });
   const { app, turns, auth, authority, env, store } = first;
   const turn = await app.writes.run(db => {
     const t = store.user(OWNER).beginTurn({ chat, kind: "normal" });
@@ -241,8 +340,64 @@ for (const lane of [false, true]) test("the authenticated " + (lane ? "lane" : "
     stop: new AbortController(), over: over.promise, firstCall: 2, leadCall: { failed: null, open: { heard: false } },
   };
   turns.runs.hold(active);
+  const launch = async () => {
+    if (!previous) throw Error("missing prior turn");
+    const origin = { ...work, session, run, conversation: previous.conversation };
+    const basis = { scope: scope.path, sources: [], reads: [], contracts: [] };
+    const request = { scope: root, parent: previous.turn, lead: agent.key, kind: "new", prompt: [{ role: "user", content: "B" }],
+      carry: "nothing", since: [], briefing: [] } satisfies TurnRequest;
+    const inputDigest = digest(request);
+    const policy = { ...ref("policy"), rev: "owner", space: scope.path.space };
+    const membership = { ...ref("roster"), rev: "roster", space: scope.path.space };
+    const proof = { ...ref("keeper"), space: scope.path.space };
+    const action = { kind: "make", name: "reply", by: agent, made: { life: "turn", members: [] } };
+    const record = { role: "lead", session, proofs: [policy, membership, proof], parts: [], withdrawn: [] } satisfies ProducerRecord;
+    const draft = { id: crypto.randomUUID(), name: "reply", life: "turn", state: "active",
+      membership: "roster", access: "owner" } satisfies WindowTarget;
+    admitted = { ...facts(), scope, root: session, store: p.store, run, agent, actor: agent.id, recipient: agent.id,
+      registry,
+      basis, origin, checkpoint: p.checkpoint, producer: p,
+      enrollment: { request: { scope, root: session, store: p.store, writer: "first", run, agent, inputDigest },
+        origin, basis, checkpoint: p.checkpoint, submission: p.submission, record },
+      leadAccess: { registration, membership, policy, member, role: { name: "keeper", proof },
+        draft: { target: draft, rights: ["read", "create"], members: [{ who: "@" + agent.key, as: "owner" }], aliases: [], children: [] },
+        make: { request: { by: agent, run, action: "make", expected: null, order: 0, digest: digest([action, null]) },
+          permit: { op: crypto.randomUUID(), sources: [] } },
+        reads: [{ kind: "detail", field: "head", target: { space: scope.path.space, kind: "window-call", id: "reply",
+          rev: generation, digest: digest(["head", "reply", {}]) } }], permissions: [] },
+      use: { kind: "evidence", action: "record", target: { space: scope.path.space, kind: "turn", id: turn, rev: run, digest: inputDigest } } };
+    const sink = { progress() {}, content() { throw Error("unexpected"); }, finish() {}, error() {} };
+    const original = admitted;
+    const access = original.leadAccess!;
+    const facet = first.port.producer!.contractTools!;
+    const refused = async () => {
+      await expect(first.harness.answer(request, sink, signal)).rejects.toThrow("forbidden");
+      expect(first.model.requests).toHaveLength(0);
+    };
+    admitted = undefined;
+    await refused();
+    admitted = { ...original, enrollment: { ...original.enrollment!, record: { ...record, proofs: [policy, membership] } } };
+    await refused();
+    admitted = { ...original, leadAccess: { ...access, role: { name: "other", proof } } };
+    await refused();
+    admitted = { ...original, leadAccess: { ...access, draft: { ...access.draft, members: [{ who: "@other", as: "owner" }] } } };
+    await refused();
+    admitted = original;
+    policyNow = { ...registration, rights: { ...registration.rights, window: "changed" } };
+    await refused();
+    policyNow = registration;
+    await expect(authority.produce(p, signal, () => facet.enter(access.reads[0], async () => {
+      const before = facet.current()!;
+      await Promise.resolve();
+      admitted = { ...original, leadAccess: { ...access, draft: { ...access.draft, target: { ...draft, access: "other" } } } };
+      expect(before.current()).toBe(false);
+    }))).rejects.toThrow("stale");
+    admitted = original;
+    await expect(first.harness.answer({ ...request, parent: null }, sink, signal)).rejects.toThrow();
+    return first.harness.answer(request, sink, active.stop.signal);
+  };
   const issue = (op: string) => {
-    const rev = "first";
+    const rev = joined ? run : "first";
     const id = lane ? "gm" : turn;
     const item: Original = {
       target: { kind: lane ? "lane" : "turn", id, session, run, chat, generation, rev, turn },
@@ -251,7 +406,7 @@ for (const lane of [false, true]) test("the authenticated " + (lane ? "lane" : "
       live: { scope, writer: "first", store: "dock", confirmTurn: turn, adapterGeneration,
         action: lane ? { kind: "stopLane", lane: id, chat } : { kind: "stopTurn", run },
         view: { scope: root, run, generation, rev, what: "turn", agents: [agent], started: 1, held: false, sessions: [] },
-        head: { target: id, members: [member, job, child], run, turn, generation, epoch, attempt, rev, sessionIncarnation } },
+        head: { target: id, members: joined ? [member] : [member, job, child], run, turn, generation, epoch, attempt, rev, sessionIncarnation } },
     };
     issuer.saved.set(op, item);
     return item;
@@ -263,9 +418,7 @@ for (const lane of [false, true]) test("the authenticated " + (lane ? "lane" : "
     return route.handle({ auth, user: OWNER, signal, params: { chat, lane: "gm" }, query: {},
       body: { press: { ...pressOf(item), confirmTurn: item.live!.confirmTurn } } });
   };
-  const cancelled: string[] = [];
-  let confirm = async () => true;
-  turns.lane.stopAdapter = async (user, selected, trace) => {
+  if (!joined) turns.lane.stopAdapter = async (user, selected, trace) => {
     const target = turns.runs.running(user, selected);
     if (!target || target.traceRun !== trace || !target.generation) return false;
     cancelled.push(target.generation);
@@ -273,7 +426,10 @@ for (const lane of [false, true]) test("the authenticated " + (lane ? "lane" : "
   };
   const owner = env.owner!;
   const cancel = owner.live!.cancelLead!;
-  try {
+  async function rejected() {
+    const missing = issue("missing");
+    delete missing.live!.confirmTurn;
+    await expect(send(missing)).rejects.toThrow();
     const wrong = issue("wrong");
     wrong.live!.confirmTurn = "other";
     await expect(send(wrong)).rejects.toThrow();
@@ -283,6 +439,74 @@ for (const lane of [false, true]) test("the authenticated " + (lane ? "lane" : "
     issuer.policy.head = original => ({ ...original.live!.head, members: [{ ...member, id: "new" }] });
     expect(await send(issue("replacement"))).toMatchObject({ receipt: { state: "refused" } });
     issuer.policy.head = original => original.live?.head;
+    expect(cancelled).toHaveLength(0);
+  }
+  try {
+    if (joined) {
+      const answer = launch();
+      try {
+        await Promise.race([first.model.received(1), answer.then(value => { throw Error(JSON.stringify(value)); })]);
+        await rejected();
+        expect(enrolled).toBe(true);
+        const facet = first.port.producer!.contractTools!;
+        const access = admitted!.leadAccess!;
+        const granted = access.reads[0];
+        const inspect = () => authority.produce(p, signal, async scope => {
+          const before = facet.current()!;
+          expect(before.entries).toEqual([access.draft]);
+          expect(before.role).toBe("keeper");
+          expect(before.reply!({ ...access.make.request, order: 1 })).toBeUndefined();
+          expect(before.writable(access.draft.target, "release")).toBe(false);
+          const result = await first.harness.windows.head!({ ...scope, chat }, "reply");
+          expect(result).toMatchObject({ life: "turn", name: "reply", generation });
+          expect(await first.harness.windows.head!({ ...scope, chat }, "other")).toHaveProperty("unavailable");
+          const nested = await facet.enter(granted, async () => {
+            const held = facet.current()!;
+            const lease = await first.port.acquire();
+            try {
+              expect(before.writable(access.draft.target, "create")).toBe(false);
+              expect(held.use).toEqual(granted);
+              expect(lease?.use).toEqual(granted);
+              expect(held.current()).toBe(true);
+              expect(held.writable(access.draft.target, "create")).toBe(false);
+              return held;
+            } finally { lease?.release(); }
+          });
+          expect(nested.current()).toBe(false);
+          expect(facet.current()?.use).toEqual(before.use);
+          return before;
+        });
+        expect((await inspect()).current()).toBe(false);
+        const item = issue("ordered");
+        const entered = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        confirm = async () => { entered.resolve(); await resume.promise; return true; };
+        issuer.policy.revoked = true;
+        await expect(send(item)).rejects.toThrow();
+        issuer.policy.revoked = false;
+        expect(cancelled).toHaveLength(0);
+        const pending = send(item);
+        try {
+          await Promise.race([entered.promise, pending.then(value => { throw Error(JSON.stringify(value)); })]);
+          expect(await readDecision(first, item)).toMatchObject({ receipt: { state: "pending" } });
+          expect(await send(item)).toMatchObject({ receipt: { state: "pending" } });
+          expect(enrolled).toBe(true);
+        } finally { resume.resolve(); }
+        const sent = await pending;
+        expect(sent).toMatchObject({ done: true, receipt: { state: "effective", affected: [member.id] } });
+        expect(await answer).toMatchObject({ status: "stopped" });
+        expect(await send(item)).toEqual(sent);
+        expect(await readDecision(first, item)).toMatchObject({ receipt: { state: "effective" } });
+        expect(cancelled).toEqual([adapterGeneration]);
+        expect(enrolled).toBe(false);
+      } finally {
+        held.open();
+        active.stop.abort();
+        await answer;
+      }
+      return;
+    }
+    await rejected();
     // No physical enrolled lead on this seat. A real command cannot use
     // the R record by itself to cancel or deliver a Stop.
     const absent = issue("absent");

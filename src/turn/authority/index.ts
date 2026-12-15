@@ -10,6 +10,7 @@ import { liveTrace } from "../../app/live";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
+import { leadCurrent } from "./contracts";
 import { deferred, liveAuthority, presented } from "./live";
 import { Operation } from "./operation";
 import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
@@ -73,8 +74,9 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     return actual && sameScope(actual.scope, selection.scope) && same(actual, selection) && address(resolver, selection);
   }
 
+  const issuer = source.turns;
   const port = {
-    producer: producerPort(app, clock, local, () => peer),
+    producer: producerPort(app, clock, local, () => peer, issuer),
     async acquire() {
       const op = local.getStore();
       if (op?.current()) return op.lease(cursorKey);
@@ -206,6 +208,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const aggregate = facts.catalog && writer(facts.catalog);
         requireEvidence(owner && (!facts.catalog || aggregate), "unavailable");
         enrolled(facts, owner);
+        const registration = env.authority?.producer?.contractTools?.registration;
         const stamp = digest(facts);
         const original = recovery ? undefined : chatStamp(store, facts.scope);
         const check = () => {
@@ -213,6 +216,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           const now = held.current(app.db);
           if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)
             || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
+          if (now.leadAccess && (!registration || !issuer || issuer !== source.turns || !leadCurrent(now, issuer, registration)
+            || !same(held.liveActor?.member(), now.leadAccess.member))) return false;
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
             if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
@@ -400,5 +405,22 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     event: record => legacy.event(record), delta: delta => legacy.delta(delta), flush: () => legacy.flush(),
     record: item => trace()?.record(item), stream: item => trace()?.stream(item),
   };
-  return { lane, drain() { draining = true; }, close };
+  function enrolledAnswer(answer: Harness["answer"]): Harness["answer"] {
+    return async (request, sink, signal) => {
+      const req = structuredClone(request);
+      const { user, chat, session, turn } = req.scope;
+      const producer = issuer?.original(structuredClone(req.scope));
+      requireEvidence(issuer && issuer === source.turns && producer && user === app.config.lumiverse.user, "forbidden");
+      return run({ kind: "producer", user, producer: structuredClone(producer) }, signal, async op => {
+        const { scope, agent, origin, basis, enrollment, leadAccess } = op.facts;
+        requireEvidence(leadAccess && enrollment && agent && scope.chat === chat && scope.session === session
+          && scope.turn === turn && req.lead === agent.definition && enrollment.request.inputDigest === digest(req)
+          && (!req.work || same(req.work, origin)) && (!req.basis || same(req.basis, basis))
+          && same(issuer.original(structuredClone(req.scope)), producer)
+          && env.authority?.producer?.contractTools?.current()?.current(), "forbidden");
+        return answer(req, sink, signal);
+      });
+    };
+  }
+  return { lane, enrolledAnswer, drain() { draining = true; }, close };
 }

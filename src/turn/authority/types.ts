@@ -2,6 +2,7 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
+  ContractRegistration, ReplyRequest, ReplyPermit, WindowDirectoryEntry, AuthorityUse, ContractPermission,
   AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
@@ -57,6 +58,23 @@ export type Enrollment = {
 };
 export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan };
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
+// The application retains the original assignment and its policy. Neither
+// the requested window nor a Harness-supplied invocation establishes access.
+export interface LeadIssuer {
+  registration(): ContractRegistration;
+  original(scope: RunScope): Producer | undefined;
+}
+export interface LeadAccess {
+  registration: ContractRegistration;
+  membership: Ref;
+  policy: Ref;
+  member: LiveSelection;
+  role?: { name: string; proof: Ref };
+  draft: WindowDirectoryEntry;
+  make: { request: ReplyRequest; permit: ReplyPermit };
+  reads: Extract<AuthorityUse, { kind: "summary" | "detail" }>[];
+  permissions: { call: ProducerCall; phases: ContractPermission[] }[];
+}
 export interface Destinations {
   liveActor?: ActorProof;
   // The writer resolves the effective invocation against the original approval.
@@ -79,6 +97,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   commandDigest?: string;
   live?: LiveRecord;
   producer?: Producer;
+  leadAccess?: LeadAccess;
   enrollment?: Enrollment;
   traceAttempt?: number;
   field?: string;
@@ -139,6 +158,7 @@ export interface LiveInputs {
 export type PressRequest = SteerCall & { selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
 
 export interface AuthorityMount {
+  turns?: LeadIssuer;
   limits(): AuthorityLimits;
   registry(): Admission["registry"];
   // The authenticated inventory issuer owns the principal and grant even
@@ -160,7 +180,7 @@ export interface AuthorityMount {
   close(): Promise<void>;
 }
 
-export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | "open" | "close" | "limits" | "registry"> {
+export interface AuthoritySource extends Pick<AuthorityMount, "turns" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
   readonly cursorKey: Uint8Array;
   steering?: SteerSource;
   activation?: LiveAuthority["activation"];

@@ -5,10 +5,11 @@ import type { AuthorityUse, Basis, Clock, ContractFences, ToolAdmission } from "
 import type { App } from "../../app";
 import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same } from "../evidence/scope";
+import { contractTools } from "./contracts";
 import { Operation } from "./operation";
 import { sameScope } from "./owner";
 import { validate } from "./proof";
-import type { Admission, ApprovalPlan, ProducerPort } from "./types";
+import type { Admission, ApprovalPlan, LeadIssuer, ProducerPort } from "./types";
 
 function index(n: number) {
   return Number.isSafeInteger(n) && n >= 0;
@@ -77,7 +78,7 @@ function matches(a: Admission, { call, plan }: ApprovalPlan, original: ToolAdmis
 }
 
 export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
-  connection: () => ContractFences | undefined): ProducerPort {
+  connection: () => ContractFences | undefined, issuer?: LeadIssuer): ProducerPort {
   const plans = new WeakMap<Operation, Map<string, ApprovalPlan>>();
   function source() {
     const op = local.getStore();
@@ -119,6 +120,12 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
   }
 
   return {
+    contractTools: issuer && contractTools(app, clock, local, connection, issuer, (op, admission, phase) => {
+      const approved = plans.get(op)?.get(admission.op);
+      return !!approved && matches(op.facts, approved, admission)
+        && same(approved, op.held.approved?.(app.db, structuredClone(approved.call)))
+        && !!op.facts.leadAccess?.permissions.some(p => same(p.call, approved.call) && p.phases.includes(phase));
+    }),
     capture() {
       const parent = source();
       if (!parent) return;

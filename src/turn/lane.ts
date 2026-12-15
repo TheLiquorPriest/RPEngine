@@ -1627,6 +1627,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   );
   const close = harness.close.bind(harness);
   if (authority) {
+    harness.answer = authority.enrolledAnswer(harness.answer.bind(harness));
     let closing: Promise<void> | undefined;
     harness.close = () => {
       authority.drain();

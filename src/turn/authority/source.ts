@@ -141,6 +141,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
   const jobCut = app.db.query<{ value: string; state: string }, [string, string, number]>(
     "SELECT value,state FROM job WHERE user=? AND id=? AND octet_length(value)<=? AND json_valid(value) AND json_extract(value,'$.state')=state");
   return {
+    get turns() { return input.turns; },
     steering: live && steering(app, input, available),
     activation: live && ((scope, selector) => {
       if (!available() || !("session" in scope) || typeof scope.session !== "string") return;
