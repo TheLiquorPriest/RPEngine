@@ -338,6 +338,7 @@ export async function commitReturn(data: string, t: Transition, verify?: () => P
   if (t.phase !== "confirmed") {
     await settleMemory(data, t, true);
     await verify?.();
+    if (t.memory) requireFact(owns(fragment(dataPaths(data).globalConfig), t.memory.effect));
     unchanged(t.service.file, t.written ?? t.previous);
     if (t.cutover) requireFact(JSON.stringify(transition(data)) === JSON.stringify(t));
     save(data, { ...t, phase: "confirmed" });

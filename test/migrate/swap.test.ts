@@ -12,7 +12,7 @@
 import { Database } from "bun:sqlite";
 import type { Server } from "bun";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type App, lineLog, openApp, rawRoute } from "../../src/app";
@@ -809,7 +809,8 @@ describe("the swap, and going back", () => {
     try {
       return {
         config: await readFile(p.config, "utf8"),
-        secrets: await readFile(p.secrets, "utf8").catch(() => null),
+        secrets: await readFile(p.secrets, "utf8").then(text => sha256(text)).catch(() => null),
+        witnesses: db.query("SELECT name FROM sqlite_master WHERE name GLOB 'cutover_*'").all(),
         keys: db.query("SELECT * FROM provider_key WHERE user=?").all(USER),
         swaps: db.query("SELECT * FROM migration_swap WHERE user=?").all(USER),
         approval: await readFile(consentFile(data), "utf8").catch(() => null),
@@ -896,6 +897,45 @@ describe("the swap, and going back", () => {
     });
   }
 
+  for (const overwrite of [false, true]) test("a lost cap receipt undoes only its own publication, replaced " + overwrite, async () => {
+    const paths = dataPaths(data);
+    const previous = await localState();
+    const settings = await readFile(paths.globalConfig);
+    const publish = unit.publish;
+    let lost = false;
+    const write = spyOn(unit, "publish").mockImplementation((file, old, text, ...rest) => {
+      if (!lost && file === journal(data) && JSON.parse(text).memory?.effect?.stamp) {
+        lost = true;
+        if (overwrite) {
+          const other = paths.globalConfig + ".edit";
+          writeFileSync(other, readFileSync(paths.globalConfig));
+          renameSync(other, paths.globalConfig);
+        }
+        throw Error("Lost cap receipt");
+      }
+      return publish(file, old, text, ...rest);
+    });
+    try {
+      const result = await up({}, ["--memory", "infinity"]);
+      expect(result.code).toBe(1);
+      expect(lost).toBe(true);
+      expect((await loadConfig(paths, {})).service.memory).toBe(overwrite ? "infinity" : "1G");
+      if (overwrite) {
+        expect(result.out).toContain("Rollback is incomplete");
+        expect(transition(data)?.phase).toBe("restoring");
+        await writeFile(paths.globalConfig, settings);
+        expect((await up()).out).toContain("Reconciled the interrupted switch");
+      }
+      expect(transition(data)).toBeNull();
+      expect(await localState()).toEqual(previous);
+      expect(existsSync(flags.today) && existsSync(flags.todayOn)).toBe(true);
+    } finally {
+      write.mockRestore();
+      await writeFile(paths.globalConfig, settings);
+      lumiverse.changes.length = 0;
+    }
+  });
+
   function independentConfig() {
     const file = dataPaths(data).config;
     const raw = JSON.parse(readFileSync(file, "utf8"));
@@ -903,14 +943,18 @@ describe("the swap, and going back", () => {
     writeFileSync(file, JSON.stringify(raw));
   }
 
-  for (const point of ["publication", "disable", "identical", "rows", "equalRows"] as const) {
+  for (const point of ["publication", "disable", "identical", "login", "rows", "equalRows"] as const) {
     test("an independent edit at " + point + " is never adopted by rollback", async () => {
       const paths = dataPaths(data);
       const before = await localState();
       const verify = cutovers.written;
       const check = spyOn(cutovers, "written").mockImplementation((...args) => {
         if (point === "publication") independentConfig();
-        if (point === "identical") writeFileSync(paths.config, readFileSync(paths.config));
+        if (point === "identical" || point === "login") {
+          const file = point === "login" ? paths.secrets : paths.config;
+          writeFileSync(file + ".independent", readFileSync(file), { mode: 0o600 });
+          renameSync(file + ".independent", file);
+        }
         if (point === "rows" || point === "equalRows") {
           const db = new Database(paths.database);
           try { db.run("UPDATE provider_key SET last4=? WHERE user=? AND taken=1", [point === "rows" ? "edit" : "", USER]); }
@@ -934,6 +978,10 @@ describe("the swap, and going back", () => {
               [k.rowid, USER, k.hash, k.last4, k.made, k.taken, k.models]);
             db.run("DELETE FROM migration_swap WHERE user=? AND at=?", [USER, saved.at]);
           } finally { db.close(); }
+        } else if (point === "login") {
+          const store = new SecretsFile(paths.secrets);
+          expect(await store.read("lumiverse") !== null).toBe(true);
+          await store.write("lumiverse", null);
         } else {
           if (point !== "identical") expect((await rpeConfig()).lumiverse).toMatchObject({ models: ["rpe", TODAYS_MODEL, "independent"] });
           await writeFile(paths.config, before.config);
@@ -975,6 +1023,7 @@ describe("the swap, and going back", () => {
     const { code, out } = await up();
     expect(code).toBe(0);
     expect((await readFile(dataPaths(data).secrets, "utf8")).includes("invented-previous")).toBe(false);
+    expect((await localState()).witnesses).toEqual([]);
     // Stopped only after it said it was idle; switched off only after RPE answered in its place.
     expect(await asked()).toEqual(["health busy", "health busy", "health idle", "systemctl --user stop lumiah-home.service", "systemctl --user daemon-reload", `systemctl --user enable ${UNIT}`, `systemctl --user start ${UNIT}`, "systemctl --user disable lumiah-home.service"]);
     expect(out).toContain("Migration real run");
@@ -1189,6 +1238,7 @@ describe("the swap, and going back", () => {
       expect(existsSync(flags.todayOn) || existsSync(flags.today)).toBe(false);
     } finally { write.mockRestore(); }
     const committed = await localState();
+    expect(committed.witnesses).toHaveLength(7);
     const global = dataPaths(data).globalConfig;
     const edited = (await readFile(global, "utf8")).replace("memory: infinity", "memory: 1G");
     await writeFile(global, edited);
@@ -1197,7 +1247,7 @@ describe("the swap, and going back", () => {
     expect(retry.out).toContain("Reconciled the interrupted switch");
     expect(await asked()).toEqual([]);
     expect(transition(data)).toBeNull();
-    expect(await localState()).toEqual(committed);
+    expect(await localState()).toEqual({ ...committed, witnesses: [] });
     expect(await readFile(global, "utf8")).toBe(edited);
     expect((await loadConfig(dataPaths(data), {})).service.memory).toBe("1G");
     expect(existsSync(flags.rpe) && enabled).toBe(true);

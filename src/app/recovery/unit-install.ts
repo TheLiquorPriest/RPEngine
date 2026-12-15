@@ -272,7 +272,13 @@ async function unwind(d: Driver, data: string, t: Transition, config: AppConfig)
     finish(data);
     return;
   }
-  if (t.phase === "testing" || !t.previous && t.written) await stopCandidate(d, data, t);
+  // Once restore has already removed a fresh unit, a later settings
+  // conflict must not demand that same fragment again on explicit retry.
+  if (t.phase === "testing" || !t.previous && t.written && fragment(t.service.file)) await stopCandidate(d, data, t);
+  else if (!t.previous && t.written) {
+    requireFact(t.phase === "restoring");
+    await vacant(d.ctl, t.service);
+  }
   await restore(data, d.ctl, t);
   if (t.previous) {
     const old = await verifyRuntime(d.ctl, t.service, t.previous.text, data, t.bun);

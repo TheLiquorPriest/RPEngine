@@ -165,7 +165,7 @@ export function snapshot(paths: DataPaths, db: Database, user: string, at: strin
   const config = fragment(paths.config);
   const { file, parts } = secrets(paths);
   const prior = parts[SIGN_IN_PART] ?? null;
-  requireFact(!Object.hasOwn(parts, part(id)));
+  requireFact((prior === null || isRecord(prior) && prior.user === user) && !Object.hasOwn(parts, part(id)));
   const before: Local = { config: config?.text ?? null, login: digest(prior), database: database(paths), rows: rows(db, user, at) };
   const saved: Snapshot = { id, at, digest: digest(before) };
   cut.snapshot = saved;
@@ -184,6 +184,7 @@ export function snapshot(paths: DataPaths, db: Database, user: string, at: strin
       checkpoint();
     }).immediate();
     if (login !== undefined && digest(login) !== before.login) {
+      requireFact(isRecord(login) && login.user === user);
       if (prior !== null) parts[part(id)] = prior;
       parts[SIGN_IN_PART] = login;
       publishOwned(paths.secrets, file, encode(parts), receipt => {
