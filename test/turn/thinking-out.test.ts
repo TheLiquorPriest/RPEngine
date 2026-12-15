@@ -2,6 +2,7 @@
 // alive past that by the harness's own line. Every name and word is invented.
 
 import { expect, test } from "bun:test";
+import { thinkingHeadings } from "../../src/turn/turns";
 import { ThinkingOut } from "../../src/turn/thinking-out";
 
 /** A clock the test moves by hand. */
@@ -57,6 +58,30 @@ test("thinking goes to the chat gathered, in order and whole, and past its share
   out.end();
   clock.pass(120_000);
   expect(sent).toHaveLength(7);
+});
+
+test("each lane change heads one counted stretch, including unassigned and custom lanes, with no heading or timer beyond cutoff", () => {
+  const clock = handClock();
+  const sent: string[] = [];
+  const out = new ThinkingOut({ reasoning: (text) => sent.push(text), progress: (line) => sent.push(line) }, { clock, everyMs: 25, chars: 5, held: "held", still: () => "still", silenceMs: 1000 });
+  const heading = thinkingHeadings({ line: (key, fields) => key === "lane" ? JSON.stringify(fields) : String(fields?.name) }, () => null);
+  const one = { id: "a", definition: "one", agentLane: "gm" };
+  const two = { id: "b", definition: "two", agentLane: "gm" };
+  const three = { id: "c", definition: "three" };
+  out.thinking("a", heading(one));
+  out.thinking("b", undefined);
+  out.thinking("c", heading(two));
+  out.thinking("d", heading(three));
+  out.thinking("e", heading({ ...two, agentLane: "tide" }));
+  out.thinking("f", heading(three));
+  expect(sent).toEqual(['{"is":{"gm":true},"lane":"gm"}', "one", "ab", "two", "c", '{"is":{"other":true}}', "three", "d", '{"is":{"other":true},"lane":"tide"}', "two", "e", "held"]);
+  clock.pass(1000);
+  expect(sent.at(-1)).toBe("still");
+  out.end();
+  out.thinking("g", heading(one));
+  clock.pass(2000);
+  expect(sent).toHaveLength(13);
+  expect(thinkingHeadings({ line: (key) => key === "thinking" ? "a" : undefined }, () => null)(one)).toEqual(["a"]);
 });
 
 test("as shipped, with no bound, every piece of thinking reaches the chat, gathered, and nothing says it was held back", () => {

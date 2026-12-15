@@ -79,6 +79,7 @@ async function choices(ctx: CallContext, chat: string, request: Of<"lre.chat.kno
 export const calls: CallFile = {
   name: "play",
   takes: (request) =>
+    request.type === "lre.cancel" ||
     request.type === "lre.action" ||
     request.type === "lre.fix" ||
     request.type === "lre.edit" ||
@@ -87,6 +88,14 @@ export const calls: CallFile = {
     (request.type === "lre.chip" && (request.choice === "undo" || request.chip.startsWith(APPROVAL_CHIP) || request.chip.startsWith(HALTED_CHIP) || request.chip.startsWith(NEXT_MESSAGE_CHIP) || request.chip.startsWith(WHOLE_FILES_CHIP) || request.chip.startsWith(CARRY_REPORT_CHIP) || request.chip.startsWith(IMPROVISED_CHIP) || request.chip.startsWith(UNDERSTUDY_CHIP) || request.chip.startsWith(OBJECTION_CHIP))),
   async serve(request, ctx): Promise<ServedBody> {
     switch (request.type) {
+      case "lre.cancel": {
+        const { chatId: chat, turn } = request;
+        if (ctx.looking() || !chat?.trim() || chat !== ctx.chat() || !turn?.trim()) throw new Refusal("conflict", "This turn is no longer available to stop.");
+        // A joined answer belongs to a different target. Never redirect or repeat this press.
+        const receipt = replyOf(await ctx.client.call("POST /api/v1/chats/:chat/turns/:turn/stop", { chat, turn }, { singleAttempt: true }));
+        if (typeof receipt.stopped !== "boolean") throw new Refusal("internal", "No Stop receipt was returned.");
+        return { cancelled: receipt.stopped };
+      }
       case "lre.action": {
         const chat = chatOf(request, ctx);
         const reply = await tap(ctx, chat, { kind: "action", action: request.action, params: request.params, source: request.source, ...(request.text === undefined ? {} : { text: request.text }), ...(request.now === true ? { now: true } : {}), ...(request.tell === undefined ? {} : { tell: request.tell }) });

@@ -6,7 +6,9 @@ import { describe, expect, test } from "bun:test";
 import type { HaltedTurn, LiveEvent, TurnReply } from "../../../../src/shared/api";
 import { chatState } from "../../../../src/ui/kept/play/source";
 import { whyEnded } from "../../../../src/ui/trace-view";
-import { recordedRpe } from "./bed";
+import { elapsedText, runningWords } from "../../../../src/frontend/play/activity";
+import { calls } from "../../../../src/ui/kept/calls/play";
+import { recordedRpe, trace } from "./bed";
 import { CHAT, recordedView } from "./recorded";
 
 async function settle(): Promise<void> {
@@ -108,6 +110,131 @@ describe("the HUD's run line", () => {
     await settle();
     expect(state.get().activity?.label).toBe("The Author is writing");
     state.stop();
+  });
+
+  test("only the lead chooses the phase, open lanes count by handle and waiting takes priority across runs", async () => {
+    const { state, rpe } = opened(null);
+    await settle();
+    const gm = { id: "g", definition: "gm", agentLane: "gm" };
+    const other = { ...gm, id: "other" };
+    const start = { definition: "gm", session: "s", connection: "c", model: "m", given: [] };
+    const usage = { calls: 1, input: 1, cacheRead: 0, cacheWrite: 0, output: 1 };
+    const ask = { lane: "gm", tool: "write", callId: "w" };
+    rpe.publish([
+      trace(CHAT, 1, { kind: "run_started", run: "turn", lead: "author" }),
+      trace(CHAT, 2, { kind: "agent_started", ...start }, gm),
+      trace(CHAT, 3, { kind: "agent_started", ...start }, other),
+      trace(CHAT, 4, { kind: "workflow", workflow: "one", by: "chosen", phase: "draft" }),
+      trace(CHAT, 5, { kind: "workflow", workflow: "two", by: "chosen", phase: "fill" }),
+      trace(CHAT, 6, { kind: "workflow", workflow: "group", by: "situation", phase: "ignored" }),
+      trace(CHAT, 7, { kind: "workflow", workflow: "one", by: "chosen", phase: "other" }, gm),
+      trace(CHAT, 8, { kind: "run_started", run: "stretch", lead: "gm" }, gm, "beside"),
+      trace(CHAT, 9, { kind: "paused", call: 1 }, gm),
+      trace(CHAT, 10, { kind: "paused", call: 1 }, other),
+      trace(CHAT, 11, { kind: "resumed", call: 1, ms: 3 }, gm),
+    ]);
+    expect(runningWords(state.get().activity!)).toEqual({ text: "Fill · GM ×2 · +1 beside", warn: false });
+    expect(elapsedText(-1400)).toBe("0 s");
+    rpe.publish([
+      trace(CHAT, 13, { kind: "approval_asked", ...ask, question: "q" }, gm),
+      trace(CHAT, 12, { kind: "approval_asked", ...ask, lane: "cast", question: "j" }, other, "beside"),
+      trace(CHAT, 14, { kind: "approval_asked", ...ask, question: "q" }, gm),
+      trace(CHAT, 15, { kind: "approval_answered", ...ask, question: "old", answer: { go: true } }, gm),
+      trace(CHAT, 16, { kind: "agent_ended", status: "done", usage }, gm),
+    ]);
+    expect(state.get().activity?.waiting).toEqual({ count: 2, first: "The GM · cast" });
+    expect(runningWords(state.get().activity!).warn).toBe(true);
+    rpe.publish([
+      trace(CHAT, 17, { kind: "run_ended", outcome: { status: "stopped", released: false, usage } }, other, "beside"),
+      trace(CHAT, 18, { kind: "approval_answered", ...ask, question: "q", answer: { go: true } }, gm),
+      { kind: "reply", data: { run: "run-1", line: 1, progress: "Quay" } },
+      { kind: "reply", data: { run: "other", line: 1, progress: "Wrong" } },
+      { kind: "released", data: { run: "other", at: 19 } },
+      trace("another", 20, { kind: "run_started", run: "turn", lead: "gm" }, gm, "other"),
+    ]);
+    expect(state.get().activity?.released).toBeFalsy();
+    expect(state.get().activity?.label).toBe("Quay");
+    expect(runningWords(state.get().activity!).text).toBe("Fill · GM");
+    rpe.publish([{ kind: "released", data: { run: "run-1", at: 22 } }]);
+    expect(state.get().activity?.released).toBe(true);
+    rpe.publish([trace(CHAT, 23, { kind: "run_ended", outcome: { status: "released", released: true, usage } })]);
+    expect(state.get().activity).toBeNull();
+    state.stop();
+  });
+
+  test("recovery reads current sessions and approvals again even when the turn status is unchanged, then drops a late result", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const scope = { user: "quill", chat: CHAT, session: "s", turn: "turn-1" };
+    const turn = turnRead("running", [record(1, 20, { kind: "run_started", lead: "author", run: "turn" })]);
+    const late = Promise.withResolvers<unknown>();
+    let round = 0;
+    rpe.answer = (key) => {
+      if (key === TURNS) return { turns: [{ id: turn.id, status: turn.status }] };
+      if (key === HALTED) return { halted: [] };
+      if (key === TURN) return { ...turn, chat: CHAT, onPath: true, message: "reply", runs: [{ run: "run-1", status: "running", timings: { ended: null, released: 35 }, reply: turn.reply }] };
+      if (++round === 3) return late.promise;
+      const sessions = round === 1 ? [{ agent: "crew", agentLane: "cast" }] : [];
+      const waits = round === 1 ? [{ scope, agent: { id: "crew", definition: "gm" }, run: "run-1", wait: { on: "approval", id: "a", call: "c" }, since: 12 }] : [];
+      return { runs: [{ scope, run: "run-1", what: "turn", sessions }], waits };
+    };
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    expect(state.get().activity).toMatchObject({ released: true, message: "reply", waiting: { count: 1 }, lanes: [{ lane: "cast", count: 1 }] });
+    rpe.publish([], { from: 3, to: 7 });
+    expect(state.get().activity?.cancellable).toBe(false);
+    await settle();
+    expect(state.get().activity?.waiting).toBeUndefined();
+    expect(state.get().activity?.lanes).toBeUndefined();
+    rpe.reset();
+    await settle();
+    state.stop();
+    const last = state.get();
+    late.resolve({ runs: [], waits: [] });
+    await settle();
+    expect(state.get()).toBe(last);
+    expect(rpe.followers()).toBe(0);
+  });
+
+  test("a live run can precede its kept start, and an older recovery cannot change a later target", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const scope = { user: "quill", chat: CHAT, turn: "turn-1", session: "s" };
+    const lag = Promise.withResolvers<unknown>();
+    const run = { run: "run-1", reply: { progress: ["Bell"] }, timings: { ended: null, released: null }, status: "running" };
+    const turn = { ...turnRead("running", []), chat: CHAT, onPath: true, runs: [run], jobs: [{ id: "job", agent: "gm", scope, state: "asking" }] };
+    let count = 0;
+    rpe.answer = (key) => {
+      if (key === TURNS) return { turns: [{ id: turn.id, status: "running" }] };
+      if (key === HALTED) return { halted: [] };
+      if (key === TURN) return ++count === 2 ? lag.promise : turn;
+      return { runs: [{ run: run.run, scope, started: 10, what: "turn", sessions: [], held: false }], waits: [] };
+    };
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    expect(state.get().activity).toMatchObject({ label: "Bell", turn: "turn-1", since: 10, cancellable: true, waiting: { count: 1 } });
+    rpe.reset();
+    await settle();
+    rpe.reset();
+    rpe.publish([
+      trace(CHAT, 1, { kind: "resumed", run: "turn", agents: [], after: "restart" }, undefined, "resumed", "turn-2"),
+      { kind: "reply", data: { run: "resumed", line: 0, progress: "Tide" } },
+      { kind: "job", data: { job: { id: "job", agent: "gm", scope, state: "done", brief: "", started: 5, startedBy: "user", usage: { calls: 1, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } } } },
+    ]);
+    await settle();
+    lag.resolve(turn);
+    await settle();
+    expect(state.get().activity).toMatchObject({ label: "Tide", turn: "turn-2", beside: 1, cancellable: true });
+    expect(state.get().activity?.waiting).toBeUndefined();
+    state.stop();
+  });
+
+  test("Stop refuses missing identity, another chat and a joined receipt without following it", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    rpe.answer = () => ({ joined: { turn: "old", joined: "new" } });
+    const stop = (chatId: string, turn: string) => calls.serve({ type: "lre.cancel", chatId, turn }, { client: rpe.client, chat: () => CHAT, world: () => null, reality: () => null, looking: () => false });
+    await expect(stop("elsewhere", "old")).rejects.toThrow();
+    await expect(stop(CHAT, "")).rejects.toThrow();
+    await expect(stop(CHAT, "old")).rejects.toThrow("joined");
+    expect(rpe.asked).toEqual([{ key: "POST /api/v1/chats/:chat/turns/:turn/stop", chat: CHAT, turn: "old", singleAttempt: true, body: undefined }]);
   });
 
   test("every way a turn ends is said in the Turn page's words: the limit it reached and how far, the tries a provider was given, what was left", async () => {

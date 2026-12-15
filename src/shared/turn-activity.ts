@@ -12,8 +12,19 @@ export interface Activity {
   label: string;
   /** Epoch ms the turn's work started (running) or the failure happened. */
   since: number;
-  /** A running line whose run Cancel can stop now; absent while it only waits for the reply or for Send. */
+  /** The harness run owning this turn. Release alone does not settle it. */
+  run?: string;
+  released?: boolean;
+  message?: string;
   cancellable?: boolean;
+  /** The phase of its workflow the turn's lead entered last (build 2's newest `workflow` record it chose with a phase). */
+  phase?: string;
+  /** Open agents grouped by their assigned lane, in board order. */
+  lanes?: { lane: string | null; count: number }[];
+  /** What waits on the player in the chat: how many things, and the oldest, in words. */
+  waiting?: { count: number; first: string };
+  /** How many other runs of the chat go beside the turn's (a job's, a session's stretch of its own). */
+  beside?: number;
   /** While a turn runs, one row per agent at work (the live trace); absent when none is. */
   agents?: ActivityAgent[];
   /** A failed line whose turn stopped before it finished and can be gone on with: the line offers Resume. */

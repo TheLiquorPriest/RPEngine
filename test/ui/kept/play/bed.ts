@@ -2,7 +2,7 @@
 // answers (recorded.ts) and telling the chat's followers what its live hub would, every body going and
 // coming back as JSON, as over a road. Each call is kept, so a test can say what the page asked.
 
-import type { LiveEvent } from "../../../../src/shared/api";
+import type { AgentRef, LiveEvent, TraceEvent } from "../../../../src/shared/api";
 import type { FrontendToBackend } from "../../../../src/shared/protocol";
 import type { StateView } from "../../../../src/shared/state-view";
 import { type LiveListener, type RpeClient, RpeError } from "../../../../src/ui/client";
@@ -12,6 +12,8 @@ export interface Asked {
   key: string;
   chat: string;
   query?: unknown;
+  turn?: string;
+  singleAttempt?: boolean;
   body: unknown;
 }
 
@@ -39,16 +41,17 @@ export function recordedRpe(chat: string, first: StateView): RecordedRpe {
   let seq = 0;
   const rpe: RecordedRpe = {
     client: {
-      call: (async (key: string, params: { chat: string }, options?: { query?: unknown; body?: unknown }) => {
+      call: (async (key: string, params: { chat: string; turn?: string }, options?: { query?: unknown; body?: unknown; singleAttempt?: boolean }) => {
         const body = options?.body === undefined ? undefined : JSON.parse(JSON.stringify(options.body));
         const query = options?.query === undefined ? undefined : JSON.parse(JSON.stringify(options.query));
-        rpe.asked.push({ key, chat: params.chat, ...(query === undefined ? {} : { query }), body });
-        if (params.chat !== chat) throw new RpeError(404, `RPE has played no chat ${params.chat}.`);
+        const target = params.chat ?? query?.chat;
+        rpe.asked.push({ key, chat: target, ...(key.endsWith("/stop") ? { turn: params.turn, singleAttempt: options?.singleAttempt } : {}), ...(query === undefined ? {} : { query }), body });
+        if (target !== chat) throw new RpeError(404, `RPE has played no chat ${params.chat}.`);
         if (key === STATE_ROUTE) {
           if (rpe.state instanceof RpeError) throw rpe.state;
           return JSON.parse(JSON.stringify(rpe.state));
         }
-        return JSON.parse(JSON.stringify(rpe.answer(key, body as FrontendToBackend)));
+        return JSON.parse(JSON.stringify(await rpe.answer(key, body)));
       }) as RpeClient["call"],
       follow(followed, listener) {
         if (followed !== chat) throw new Error(`The page followed ${followed}, not ${chat}`);
@@ -76,6 +79,11 @@ export function recordedRpe(chat: string, first: StateView): RecordedRpe {
     reads: () => rpe.asked.filter((call) => call.key === STATE_ROUTE).length,
   };
   return rpe;
+}
+
+/** A caller's own scope and handle, including independent runs in the same chat. */
+export function trace(chat: string, seq: number, event: TraceEvent, agent: AgentRef = { id: "lead", definition: "author" }, run = "run-1", turn = "turn-1"): LiveEvent {
+  return { kind: "trace", chat, seq, at: seq, data: { run, seq, at: seq, scope: { user: "quill", session: "session", chat, turn }, agent, event } };
 }
 
 /** The trace record of a run of the chat beginning or ending, as the turn lane publishes it: only what the page reads of it, so not a whole record. */

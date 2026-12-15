@@ -570,9 +570,12 @@ export type SecrecyRequest = Request<"lre.secrecy"> &
  */
 export type MindsRequest = Request<"lre.minds"> & { chatId: ChatId } & ({ op: "run"; who?: EntityId[] } | { op: "cancel"; runId: string } | { op: "status" });
 
-/** Cancel on the activity line (DESIGN §5.1): stop the chat's engine run or reply read under way. A cancelled turn ends with no failure, and can be sent again. */
+/**
+ * Stop only the turn the player confirmed in this chat. The result reports the route's stop receipt.
+ */
 export interface CancelTurnRequest extends Request<"lre.cancel"> {
   chatId: ChatId;
+  turn: string;
 }
 
 /**

@@ -73,6 +73,16 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
   let base: StateView | null = null;
   const shown = (view: StateView | null): StateView | null => (view !== null && run.held && view.status === "in_flight" ? { ...view, status: "paused" } : view);
 
+  let pending: AbortController | null = null;
+  let buffered: LiveEvent[] = [];
+  let refused: string | null = null;
+  const visible = () => {
+    const activity = run.activity;
+    const stale = pending !== null || refused !== null || (reality !== null && reality !== base?.realities?.scene);
+    return stale && activity?.state === "running" ? { ...activity, cancellable: false, message: undefined } : activity;
+  };
+  const publish = (): void => state.update((held) => ({ ...held, activity: visible(), view: shown(base) }));
+
   const read = (): void => {
     if (!alive) return;
     if (reading) {
@@ -86,7 +96,7 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
         reading = false;
         if (!alive) return;
         base = view;
-        state.set({ ...state.get(), view: shown(base), status: "live", failed: null });
+        state.set({ ...state.get(), activity: visible(), view: shown(base), status: "live", failed: refused });
         if (again) {
           again = false;
           read();
@@ -96,7 +106,7 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
         reading = false;
         if (!alive) return;
         // The last state read stays shown; with none, there is nothing to show but why.
-        state.update((held) => ({ ...held, status: held.view === null ? "closed" : "live", failed: errorWords(error) }));
+        state.update((held) => ({ ...held, status: held.view === null ? "closed" : "live", failed: refused ?? errorWords(error) }));
         if (again) {
           again = false;
           read();
@@ -108,72 +118,86 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
    * The run line as the chat's newest turn tells it (`runOfTurn`), for a page that was not following when it was told: read once following
    * has begun, and again when events were lost on the way, with what was heard while the read was out folded on after it, since it is newer.
    */
-  let catching = false;
-  let catchAgain = false;
-  let heardMeanwhile: LiveEvent[] = [];
-  /** The newest turn as it stood when it was last read whole: its id and how it and each of its runs stood. */
-  let caught: string | null = null;
   const catchUp = (): void => {
     if (!alive) return;
-    if (catching) {
-      catchAgain = true;
-      return;
-    }
-    catching = true;
-    heardMeanwhile = [];
-    const done = (): void => {
-      catching = false;
-      heardMeanwhile = [];
-      if (catchAgain) {
-        catchAgain = false;
-        catchUp();
-      }
-    };
-    void (async (): Promise<RunLine | null> => {
-      // The turns kept to go on with are read from the chat's halted list, so Resume is offered whichever page last opened the turn.
-      const [newest, halted] = await Promise.all([client.call("GET /api/v1/chats/:chat/turns", { chat }, { query: { limit: 1 } }).then((r) => replyOf(r).turns[0]), client.call("GET /api/v1/chats/:chat/halted", { chat }).then((r) => replyOf(r).halted)]);
-      if (newest === undefined) return null;
-      // A turn whose runs all ended with their reply out (or owed none) folds to no line: its whole record, often large, is not read for it.
-      if (quietRow(newest) && halted.length === 0) return NO_RUN;
-      // The turn read whole before, standing as it stood then with the same turns kept to go on with: the line folded from it and the live
-      // trace since holds; it is not read again.
-      const standing = `${newest.id} ${newest.status} ${newest.runs.map((r) => r.status).join(" ")} ${halted.map((h) => `${h.turn}@${h.at}`).join(" ")}`;
-      if (standing === caught) return null;
-      const told = runOfTurn(chat, replyOf(await client.call("GET /api/v1/chats/:chat/turns/:turn", { chat, turn: newest.id }, { query: { trace: "line" } })), halted);
-      caught = standing;
-      return told;
+    pending?.abort();
+    if (run.activity?.state === "running") run = { ...run, activity: { ...run.activity, cancellable: false, message: undefined } };
+    pending = new AbortController();
+    const { signal } = pending;
+    buffered = [];
+    publish();
+    const ended = new Set<string>();
+    void (async (): Promise<RunLine> => {
+      const [newest, halted] = await Promise.all([
+        client.call("GET /api/v1/chats/:chat/turns", { chat }, { query: { limit: 1 }, signal }).then((r) => replyOf(r).turns[0]),
+        client.call("GET /api/v1/chats/:chat/halted", { chat }, { signal }).then((r) => replyOf(r).halted),
+      ]);
+      if (signal.aborted || newest === undefined || (quietRow(newest) && halted.length === 0)) return NO_RUN;
+      const [turn, live] = await Promise.all([
+        client.call("GET /api/v1/chats/:chat/turns/:turn", { chat, turn: newest.id }, { query: { trace: "line" }, signal }).then(replyOf),
+        newest.status === "running" ? client.call("GET /api/v1/live/runs", {}, { query: { chat }, signal }).then(replyOf, () => undefined) : undefined,
+      ]);
+      if (turn.id !== newest.id) return NO_RUN;
+      for (const row of turn.runs ?? []) if (row.run && row.status !== "running") ended.add(row.run);
+      return runOfTurn(chat, turn, halted, live);
     })().then(
-      (told) => {
-        const meanwhile = heardMeanwhile;
-        if (alive && told !== null) {
-          run = foldRun(chat, told, meanwhile);
-          state.update((held) => ({ ...held, activity: run.activity, view: shown(base) }));
-        }
-        done();
+      (snapshot) => {
+        if (signal.aborted) return;
+        pending = null;
+        // A queued start cannot resurrect a run the newer read already saw end.
+        run = foldRun(chat, snapshot, buffered.filter((event) => event.kind !== "trace" || !ended.has(event.data.run)));
+        buffered = [];
+        publish();
       },
-      // A chat RPE holds no turn of, or one it could not read: the line stays as the live events left it.
-      done,
+      () => {
+        if (signal.aborted) return;
+        pending = null;
+        buffered = [];
+        // The stream still supplies new starts. A pre-gap target stays disabled until verified.
+        publish();
+      },
     );
   };
 
   const unfollow = client.follow(chat, {
     events(events, missed) {
+      if (!alive || refused !== null) return;
+      if (missed !== null) catchUp();
       heard?.(events);
-      if (catching) heardMeanwhile.push(...events);
+      if (pending) {
+        // No reply body, prompt, tool payload or reasoning text belongs in the recovery queue.
+        for (const event of events) {
+          if (event.kind === "delta") {
+            const { agent, run, call, at, thinking, text } = event.data;
+            const last = buffered.at(-1);
+            if (last?.kind === "delta" && last.data.run === run) buffered.pop();
+            buffered.push({ ...event, data: { agent, run, call, at, thinking: thinking ? "1" : "", text: text ? "1" : "" } });
+          } else if (event.kind === "trace") {
+            if (["run_started", "agent_started", "agent_ended", "workflow", "approval_asked", "approval_answered", "job", "paused", "resumed", "run_ended"].includes(event.data.event.kind)) buffered.push(event);
+          } else if (event.kind === "reply" ? "progress" in event.data : ["job", "released", "history_hide", "turn_halted", "empty_reply"].includes(event.kind)) buffered.push(event);
+        }
+      }
       const next = foldRun(chat, run, events);
       if (next !== run) {
         run = next;
-        state.update((held) => ({ ...held, activity: run.activity, view: shown(base) }));
+        publish();
       }
       if (missed !== null || events.some((event) => event.kind === STATE_CHANGED || event.kind === REQUESTS_CHANGED)) read();
-      if (missed !== null) catchUp();
     },
     // Following began (the client says so once it has, or at once where it follows already): the first read, and each after events were lost.
     reset() {
+      if (!alive) return;
+      refused = null;
       read();
       catchUp();
     },
     refused(words) {
+      if (!alive) return;
+      refused = words;
+      pending?.abort();
+      pending = null;
+      buffered = [];
+      publish();
       state.update((held) => ({ ...held, failed: words }));
     },
   });
@@ -185,6 +209,8 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
     stop() {
       if (!alive) return;
       alive = false;
+      pending?.abort();
+      buffered = [];
       unfollow();
     },
   };
