@@ -1,6 +1,6 @@
 // `rpe up`: the one command a new install runs, and the swap.
 
-import { exclusive } from "../recovery/operation";
+import { pendingOperation } from "../recovery/operation";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { memoryRefusal } from "../service-memory";
@@ -18,7 +18,7 @@ import { ownConnection } from "./own-connection";
 import { firstFreePort, portFree } from "./ports";
 import { runLine } from "./run-line";
 import { answerAt, loopbackUrl } from "./running";
-import { keptSession, keptUsername, oneUser, signInTo } from "./sign-in";
+import { keptSession, keptUsername, oneUser, provisionalSignIn } from "./sign-in";
 import { runtimeFoldersOf } from "../../migrate/runtime-folders";
 import { installedExtension } from "../../adapter/lumiverse/install-calls";
 import { EXTENSION_IDENTIFIER } from "../../adapter/lumiverse/pipe-wire";
@@ -143,8 +143,9 @@ export async function upCommand(argv: readonly string[], io: CliIO, options: Cli
   const ctx = { paths, config, io, version, what: "rpe up" };
   const kept = await keptSession(url, username, paths, config, io);
   if (kept !== null && config.lumiverse.user !== null) guard(config.lumiverse.user);
-  const session = kept ?? (await signInTo(url, username, {}, ctx, guard));
-  let current = await loadConfig(paths, io.env);
+  const login = kept ? null : await provisionalSignIn(url, username, {}, ctx, guard);
+  const session = kept ?? login!.session;
+  let current = login ? { ...config, lumiverse: { ...config.lumiverse, user: login.user, url } } : config;
   const call: LumiverseCall = (method, path, body) => session.request(method, path, body);
 
   // Where Lumiverse's data folder is: the one `--lumiverse` names, else the one the extension sits in (where this runs from its own folder), else the database file's, else asked.
@@ -180,11 +181,21 @@ export async function upCommand(argv: readonly string[], io: CliIO, options: Cli
     unitFor({ config: current, bun, service, update, data });
     await preflightService(io, host, paths, current, service, existing, options.appFile, version, bun);
   }
-  if (Object.keys(saved).length > 0) {
-    await withWriter({ ...ctx, config: current }, (ops) => ops.saveLumiverse(saved));
-    if (saved.set !== undefined) io.out(`RPE reads Lumiverse's database at ${found}.`);
+  const publish = async () => {
+    await login?.save();
+    if (Object.keys(saved).length > 0) {
+      await withWriter({ ...ctx, config: current }, (ops) => ops.saveLumiverse(saved));
+      if (saved.set !== undefined) io.out(`RPE reads Lumiverse's database at ${found}.`);
+    }
+  };
+  if (!swapping) {
+    if (pendingOperation(data)) {
+      if (!runs || !switches.has("systemd")) throw new Error("An interrupted installation needs explicit service repair.");
+      await preflightService(io, host, paths, config, service, existing, options.appFile, version, bun, true);
+    }
+    await publish();
     current = await loadConfig(paths, io.env);
-  }
+  } else if (found) current = { ...current, lumiverse: { ...current.lumiverse, database: found } };
   const memory = flags.memory !== undefined && flags.memory !== current.service.memory
     ? { before: current.service.memory, next: flags.memory } : undefined;
   if (memory) {
@@ -200,7 +211,7 @@ export async function upCommand(argv: readonly string[], io: CliIO, options: Cli
     const appFile = options.appFile;
     const unitText = unitFor({ config: current, bun, service, update, data });
     if (lumiverse === null) throw new UsageError("rpe up needs Lumiverse's data folder for the switch: --lumiverse <folder>.");
-    return await exclusive(data, "migration", () => swapUp({ flags, switches, paths, current, call, service, existing, unitText, lumiverse, appFile, bun, keep: update.keepCopies, memory, driver: host.driver }, io, version));
+    return await swapUp({ publish, before: config, flags, switches, paths, current, call, service, existing, unitText, lumiverse, appFile, bun, keep: update.keepCopies, memory, driver: host.driver }, io, version);
   }
   if (portNote !== null) io.out(portNote);
 

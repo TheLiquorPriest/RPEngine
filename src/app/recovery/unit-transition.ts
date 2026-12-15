@@ -1,6 +1,7 @@
 // §4.6, 5.resiliency. Keep every displaced generation until the new process
 // proves readiness. The journal precedes both renames and the unit change.
 // The manager's independent pre-start step can unwind a dead writer.
+import { forget, type Cutover } from "../../migrate/cutover";
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { appCopyPlaces, BEFORE_START, checkedTree, LEGACY_START } from "../app-copy";
@@ -21,6 +22,7 @@ export interface Transition {
   text: string;
   previous: Fragment | null;
   limits: Record<string, string>;
+  cutover?: Cutover;
   candidateLimits?: Record<string, string>;
   target?: string;
   publishing?: string;
@@ -66,6 +68,14 @@ function save(data: string, t: Transition, first = false) {
   const file = journal(data);
   publish(file, first ? null : fragment(file), JSON.stringify(t), 0o600);
   sync(dirname(file));
+}
+
+export function checkpoint(data: string, t: Transition, cutover: Cutover) {
+  const pending = transition(data);
+  requireFact(t.kind === "migration" && pending?.kind === "migration" && pending.phase === t.phase &&
+    pending.candidateStamp === t.candidateStamp && pending.service.file === t.service.file);
+  t.cutover = cutover;
+  save(data, t);
 }
 
 export function transition(data: string): Transition | null {
@@ -278,11 +288,12 @@ export function returning(data: string, t: Transition) {
 }
 
 export function finish(data: string) {
+  forget(data, transition(data)?.cutover);
   unlinkSync(journal(data));
   sync(appCopyPlaces(data).root);
 }
 
-export async function commitReturn(data: string, t: Transition) {
+export async function commitReturn(data: string, t: Transition, verify?: () => Promise<void>) {
   const p = appCopyPlaces(data);
   requireFact(t.phase === "testing" || t.phase === "confirmed");
   requireFact(stamp(p.current) === t.candidateStamp);
@@ -299,8 +310,13 @@ export async function commitReturn(data: string, t: Transition) {
     requireFact(!state || state.generation === t.approval.generation);
   }
   await settleMemory(data, t, true);
-  t.phase = "confirmed";
-  save(data, t);
+  if (t.phase !== "confirmed") {
+    await verify?.();
+    unchanged(t.service.file, t.written ?? t.previous);
+    if (t.cutover) requireFact(JSON.stringify(transition(data)) === JSON.stringify(t));
+    save(data, { ...t, phase: "confirmed" });
+    t.phase = "confirmed";
+  }
   if (t.replace && t.original) {
     // Descending and idempotent. A later attempt sees each moved inode at
     // its destination and never shifts a newer generation a second time.
