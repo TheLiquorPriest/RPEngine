@@ -608,6 +608,53 @@ describe("the Assistant page", () => {
     expect(textOf(elements(final.tree).find((e) => e.props["data-worker"] === "west"))).toContain("failed");
   });
 
+  for (const idleFirst of [true, false]) {
+    const order = idleFirst ? "idle then /work" : "/work then idle";
+    test(`a reset keeps completed helpers and shows the last result after ${order}`, async () => {
+      const active = [
+        record(1, { kind: "tool_started", tool: "task", callId: "pieces", args: {} }),
+        record(2, { kind: "call_ended", stop: "stop", text: "Pier clear.", toolCalls: [] }, "east"),
+        record(3, { kind: "agent_ended", status: "done" }, "east"),
+        record(4, { kind: "agent_ended", status: "failed" }, "west"),
+        record(5, { kind: "call_started", model: "kite" }, "north"),
+      ].reduce((work, event) => advanceWork(work, event.data), emptyWork("run-1"));
+      const t = await opened(true, active, []);
+      t.reset();
+      const thread = t.ask("GET /api/v1/talks/:talk");
+      const work = t.ask(WORK);
+      // Only the saved work has the last helper's answer. The talk ended without a live run_ended.
+      const finished = [
+        record(6, { kind: "call_ended", stop: "stop", text: "Buoy lit.", toolCalls: [] }, "north"),
+        record(7, { kind: "agent_ended", status: "done" }, "north"),
+        record(8, { kind: "tool_ended", tool: "task", callId: "pieces", result: { content: [] } }),
+        record(9, { kind: "agent_ended", status: "done" }),
+      ].reduce((work, event) => advanceWork(work, event.data), active);
+      const idle = () => thread.answer({ talk: talk(), entries: [], before: null });
+      const complete = () => work.answer({ ...finished, ended: true });
+      if (idleFirst) idle();
+      else complete();
+      await settle();
+      expect(t.now().thread!.talk.run).toBe(idleFirst ? null : "run-1");
+      expect(t.now().thread!.work.seq).toBe(idleFirst ? 5 : 9);
+      if (idleFirst) complete();
+      else idle();
+      await settle();
+
+      const shown = t.now().thread!;
+      expect(shown.talk.run).toBeNull();
+      expect(shown.work).toMatchObject({ run: "run-1", seq: 9, ended: true });
+      expect(shown.work.agents.map(({ id, status, result }) => [id, status, result])).toEqual([
+        [AGENT.id, "done", null],
+        ["east", "done", "Pier clear."],
+        ["west", "failed", null],
+        ["north", "done", "Buoy lit."],
+      ]);
+      const { text } = view(t.now());
+      expect(text.split("Pier clear.")).toHaveLength(2);
+      expect(text.split("Buoy lit.")).toHaveLength(2);
+    });
+  }
+
   test("an unavailable activity read does not borrow another thread's results or show an invented completion", async () => {
     const t = desk();
     t.d.open("talk-1");
