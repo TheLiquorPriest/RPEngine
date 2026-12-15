@@ -6,11 +6,13 @@ import type {
 } from "rp-harness/contract";
 import { compose } from "../../src/app/compose";
 import { rigModels, scriptedModel } from "rp-harness/testing/rig";
-import type { App } from "../../src/app";
+import type { talkRoutes } from "../../src/turn/talk-routes";
+import type { App, RouteReply } from "../../src/app";
 import { bindAuthority, type Admission, type AuthorityMount, type Original, type Producer, type ProducerCall, type ReadTarget } from "../../src/turn/authority";
 import { observer } from "../../src/turn/authority/recovery";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { digest } from "../../src/turn/evidence/scope";
+import { replyProblems } from "../app/call";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
 
 const beds: Bed[] = [];
@@ -58,12 +60,18 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, to
   const conversations = new Map<string, number>();
   const continuation = new Set<string>();
   const { limits, registry } = facts();
+  let db: App["db"] | undefined;
   const input: AuthorityMount = {
     limits: () => limits,
     registry: () => registry,
     catalog: (_, chat) => chat ? "fleet" : "catalog",
-    store: o => o.user === OWNER && roots.has(o.session) && roots.get(o.session) === o.chat
-      ? o.chat ? "dock" : "store-" + o.session : undefined,
+    store(o) {
+      if (o.user !== OWNER) return;
+      if (o.session.startsWith("talk-")) {
+        if (!db?.query("SELECT 1 FROM talk WHERE user=? AND id=? AND chat IS ?").get(o.user, o.session, o.chat ?? null)) return;
+      } else if (!roots.has(o.session) || roots.get(o.session) !== o.chat) return;
+      return o.chat ? "dock" : "store-" + o.session;
+    },
     seat(owner) {
       const store = input.store(owner);
       if (!store) return;
@@ -135,6 +143,7 @@ async function mounted(bed: Bed, configure?: (input: AuthorityMount) => void, to
     await at.writes.run(db => {
       if (!db.query("SELECT 1 FROM sqlite_master WHERE name='effect_open'").get()) db.exec(EVIDENCE_STEP.sql);
     });
+    db = at.db;
     bindAuthority(at, input);
     await area.mount!(at);
   } });
@@ -232,6 +241,9 @@ test("stock thread, entry, catalog and trace reads survive reopen on both owner 
     const unrelated = await authority.read(auth, thread, signal, s => harness.talks!.head!(s));
     expect(unrelated).toMatchObject({ unavailable: "forbidden" });
     const entry = page.items.find(item => item.role === "user")!;
+    const wrongGrant = await authority.read(auth, thread, signal,
+      s => harness.talks!.entryRange!(s, entry.id, "text", entry.revision, 0, 3));
+    expect(wrongGrant.unavailable).toBe("forbidden");
     const range = await authority.read(auth, { ...thread, generation, entry: entry.id, rev: entry.revision,
       operation: "talk-entry", depth: "detail", field: "text" }, signal,
       s => harness.talks!.entryRange!(s, entry.id, "text", entry.revision, 0, 3));
@@ -744,4 +756,162 @@ test("a partial inventory, changed writer or unverified pending item cannot open
     await app.writes.run(db => { db.run("UPDATE talk SET chat=NULL WHERE user=? AND id=?", [OWNER, target.id]); });
     expect(held.current()).toBe(false);
   })).rejects.toThrow("stale");
+});
+
+function assistant(owner: Awaited<ReturnType<typeof mounted>>) {
+  const { app, auth, authority, placed } = owner;
+  const routes = app.routes.fix();
+  const completions: Promise<void>[] = [];
+  const receipts: string[] = [];
+  const post = authority.post.bind(authority);
+  authority.post = (auth, session, message, sink, signal, stored) => {
+    const result = post(auth, session, message, { ...sink, error(e) {
+      throw Error(JSON.stringify({ chat: !!app.db.query("SELECT 1 FROM talk WHERE id=? AND chat IS NOT NULL").get(session), calls: owner.model.requests.length, e }));
+    } }, signal, () => {
+      receipts.push(session);
+      placed.set(session, null);
+      stored?.();
+    });
+    completions.push(result);
+    return result;
+  };
+  type RoutesByIndex = ReturnType<typeof talkRoutes>;
+  type Routes = RoutesByIndex[number];
+  async function call<M extends "GET" | "POST", S extends string>(method: M, suffix: S, talk = "", query = {}, body?: unknown,
+    abort = signal, entry = "") {
+    const path = "/api/v1/talks" + suffix;
+    const route = routes.get(path)!.get(method)!.route;
+    if (!("handle" in route)) throw Error(path);
+    const reply = await route.handle({ params: { talk, entry }, query, body, user: OWNER, auth, signal: abort });
+    type Reply = RouteReply<S extends "" ? M extends "GET" ? RoutesByIndex[0] : RoutesByIndex[1]
+      : Extract<Routes, { path: `/api/v1/talks${S}` }>>;
+    function valid(value: unknown): value is Reply {
+      const problems = replyProblems(app, method + " " + path, value);
+      expect(problems).toEqual([]);
+      return problems.length === 0;
+    }
+    const sent: unknown = JSON.parse(JSON.stringify(reply));
+    if (!valid(sent)) throw Error(path);
+    return sent;
+  }
+  return { call, completions, receipts };
+}
+
+test("mounted Assistant stores one post on each root and reads its indexed pages across reopen", async () => {
+  const b = await bed();
+  const first = await mounted(b);
+  const { call, completions, receipts } = assistant(first);
+  const sessions = new Map<string, string | null>();
+  for (const chat of ["ship", null]) {
+    const created = await call("POST", "", "", {}, { chat, message: "bay" });
+    expect(created.talk).toMatchObject({ chat, first: "bay" });
+    sessions.set(created.talk.id, chat);
+    await completions.at(-1);
+  }
+  expect(receipts).toEqual([...sessions.keys()]);
+  expect(first.model.requests).toHaveLength(2);
+  await first.app.close();
+  const reopened = await mounted(b);
+  const read = assistant(reopened).call;
+  for (const [session, chat] of sessions) {
+    const list = await read("GET", "", "", { chat: chat ?? "none" });
+    expect(list.items).toMatchObject([{ id: session, chat }]);
+    const latest = await read("GET", "/:talk", session, { limit: 1 });
+    // The rig timestamps its replies at zero. The user's entry has the
+    // later timestamp and is the newest recorded item.
+    expect(latest.entries).toMatchObject([{ kind: "user", text: "bay" }]);
+    expect(latest.next).toBeTruthy();
+    const older = await read("GET", "/:talk", session, { limit: 1, after: latest.next });
+    expect(older.asOf).toBe(latest.asOf);
+    expect(await read("GET", "/:talk", session, { limit: 1, before: latest.before })).toEqual(older);
+    expect(older.entries).toMatchObject([{ kind: "agent", text: chat ? "A1" : "B2" }]);
+    expect(older.entries[0]!.at).toBeLessThan(latest.entries[0]!.at);
+    expect((await read("GET", "/:talk", session)).entries).toEqual([...older.entries, ...latest.entries]);
+    const entry = latest.entries[0]!;
+    const query = { revision: entry.revision, generation: older.pageGeneration, epoch: older.talk.epoch,
+      from: 0, to: 3, field: "text" };
+    const range = await read("GET", "/:talk/entries/:entry/range", session, query, undefined, signal, entry.id);
+    expect(range.text).toBe("bay");
+    const work = await read("GET", "/:talk/work", session);
+    expect(work.ended).toBe(true);
+    expect(work.unavailable).toBeUndefined();
+    expect(work.high).toBe(work.seq);
+    await expect(read("POST", "/:talk/stop", session, { op: "late", run: work.run, generation: work.generation,
+      rev: latest.talk.rev, epoch: latest.talk.epoch })).rejects.toThrow("stale");
+    await expect(read("POST", "/:talk/close", session)).rejects.toThrow("unavailable");
+    let partial = await read("GET", "/:talk/work", session, { limit: 2 });
+    expect(partial).toMatchObject({ seq: 2, unavailable: true, reason: "indexing" });
+    expect(partial.next).toBeTruthy();
+    await expect(read("GET", "/:talk/work", session, { limit: 2, after: partial.next + "a" })).rejects.toThrow("stale");
+    for (let i = 0; i < work.seq && partial.next; i++) {
+      const next = await read("GET", "/:talk/work", session, { limit: 2, after: partial.next });
+      expect(next.asOf).toBe(partial.asOf);
+      expect(next.seq).toBeGreaterThan(partial.seq);
+      partial = next;
+    }
+    expect(partial).toMatchObject({ agents: work.agents, ended: true, seq: work.seq });
+  }
+
+  const session = receipts[0]!;
+  const abort = new AbortController();
+  const api = reopened.harness.evidence!;
+  let details = 0;
+  reopened.harness.evidence = { ...api, async range(...args) {
+    const part = await api.range(...args);
+    expect(part.unavailable).toBeUndefined();
+    expect(part.field).toBe("event");
+    details++;
+    if (details === 1) abort.abort(Error("cancelled"));
+    else await reopened.app.auth.endSession(reopened.auth.credential!.hash);
+    return part;
+  } };
+  await expect(read("GET", "/:talk/work", session, {}, undefined, abort.signal)).rejects.toThrow("cancelled");
+  expect(details).toBe(1);
+  await expect(read("GET", "/:talk/work", session)).rejects.toThrow("stale");
+  expect(details).toBe(2);
+});
+
+test("mounted Assistant retains a stored post after disconnect and serializes identical admissions", async () => {
+  const owner = await mounted(await bed());
+  const { harness } = owner;
+  const { call, completions, receipts } = assistant(owner);
+  const api = harness.talks!;
+  const disconnected = new AbortController();
+  let first = true;
+  harness.talks = { ...api, async head(scope, budget) {
+    if (first) {
+      first = false;
+      expect(receipts).toEqual(["thread"]);
+      disconnected.abort(Error("disconnected"));
+    }
+    return api.head!(scope, budget);
+  } };
+  const post = (abort?: AbortSignal) => call("POST", "/:talk/messages", "thread", {}, { message: "bay" }, abort);
+  const one = post(disconnected.signal);
+  const two = post();
+  await expect(one).rejects.toThrow("disconnected");
+  expect((await two).talk.id).toBe("thread");
+  await Promise.all(completions);
+  expect(receipts).toEqual(["thread", "thread"]);
+  expect(owner.model.requests).toHaveLength(2);
+  const detail = await call("GET", "/:talk", "thread");
+  expect(detail.entries.filter(e => e.kind === "user").map(e => e.text)).toEqual(["bay", "bay"]);
+  await expect(post(disconnected.signal)).rejects.toThrow("disconnected");
+  expect(completions).toHaveLength(2);
+  await expect(call("POST", "/:talk/messages", "thread", {}, { message: "pier" })).rejects.toThrow("forbidden");
+  expect(receipts).toHaveLength(2);
+  expect(owner.model.requests).toHaveLength(2);
+  const entry = detail.entries.find(item => item.kind === "user")!;
+  let revoked = false;
+  const old = harness.talks;
+  harness.talks = { ...old, async entryRange(...args) {
+    const part = await api.entryRange!(...args);
+    expect(part.text).toBe("bay");
+    await owner.app.auth.endSession(owner.auth.credential!.hash);
+    revoked = true;
+    return part;
+  } };
+  await expect(call("GET", "/:talk/entries/:entry/range", "thread", { field: "text", revision: entry.revision,
+    generation: detail.pageGeneration, epoch: detail.talk.epoch, from: 0, to: 3 }, undefined, signal, entry.id)).rejects.toThrow("stale");
+  expect(revoked).toBe(true);
 });

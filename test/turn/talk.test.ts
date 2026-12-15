@@ -868,6 +868,7 @@ test("bounded Assistant detail keeps a change page on its invocation beside dupl
     expect(request.limit).toBe(3);
     expect(request.signal).toBeInstanceOf(AbortSignal);
     if (request.cursor === "next") return { ...cut, items: [] };
+    if (request.cursor) return { ...cut, items: [], unavailable: "stale" };
     return { ...cut, items, more: true, next: "next" };
   };
   api.entryRange = async (at, id, field, revision, from, to, budget) => {
@@ -888,7 +889,7 @@ test("bounded Assistant detail keeps a change page on its invocation beside dupl
     return reply.body;
   };
   const result = await read();
-  expect(result).toMatchObject({ before: null, next: "next", asOf: "cut" });
+  expect(result).toMatchObject({ before: "next", next: "next", asOf: "cut" });
   expect(result.entries[0]).toMatchObject({ partial: true, changeState: "uncertain", changes: [], answer: "" });
   expect(counts.ranges).toBe(1);
   const first = result.entries[1]!;
@@ -911,6 +912,8 @@ test("bounded Assistant detail keeps a change page on its invocation beside dupl
     expect(isolated.entries[2]).toMatchObject({ changeState: "oversize", changes: [] });
   }
   expect((await read("&after=next")).entries).toEqual([]);
+  expect((await read("&before=next")).entries).toEqual([]);
+  expect((await b.page("GET", path + "?before=next&after=next")).status).toBe(409);
   expect((await b.page("GET", path + "?before=long")).status).toBe(409);
   const request = path + "/entries/long/range?generation=arrival&epoch=spring&revision=entry&field=answer&from=0&to=6";
   state.pageOnly = true;
@@ -1293,4 +1296,60 @@ test("mounted native item Undo checks links inside the writer and keeps a linked
   expect((await b.turns.talks.undoThread(scope, ids[1]!)).changes).toHaveLength(2);
   expect([entities().pov_keys?.name, entities().pov_phone?.name]).toEqual(["Ring", "Phone"]);
   expect((await take(linked)).body.applied).toBe(false);
+});
+
+test("bounded Assistant work carries a verified invocation across pages and rejects a different result on the same call", async () => {
+  const { b, scope: thread } = await reviewBed();
+  const head = headOf(thread);
+  const { scope, cut, binding } = bindReaders(b, thread, head);
+  const { generation, path } = scope;
+  const run = "work";
+  head.latestRun = head.view.run = run;
+  head.stoppable = { run, generation };
+  const agent = { id: "one", definition: "assistant" };
+  const ref = (rev: string) => ({ kind: "trace", id: rev, space: path.space, rev, digest: rev });
+  let answer = "other";
+  let checkpoint = false;
+  const tool = { agent, run, callId: "shared" };
+  b.turns.harness.watches.tracePage = async (_, request) => {
+    expect(request.after).toBe(checkpoint ? 2 : 0);
+    expect(request.limit).toBe(2);
+    if (!checkpoint && request.cursor === undefined) return { ...cut, run, high: 3, through: 2, more: true, next: "end",
+      items: [
+        { run, seq: 1, at: 1, kind: "run_started", lifecycle: { kind: "run_started", run: "talk" }, detail: ref("start") },
+        { ...tool, seq: 2, at: 2, kind: "tool_started", invocation: "first", detail: ref("opened") },
+      ] };
+    if (!checkpoint) expect(request.cursor).toBe("end");
+    return { ...cut, run, high: 3, through: 3, items: [
+      { ...tool, seq: 3, at: 3, kind: "tool_ended", invocation: answer, result: ref("result"), detail: ref("ended") },
+    ] };
+  };
+  binding.project = async (_, page) => page.items.map(item => {
+    const event: TraceRecord["event"] = item.kind === "run_started" ? { kind: item.kind, run: "talk", lead: "assistant" }
+      : item.kind === "tool_started" ? { kind: item.kind, invocation: "first", callId: tool.callId, tool: "todo", args: {} }
+      : { kind: "tool_ended", invocation: answer, callId: tool.callId, tool: "todo", resultRef: ref("result"),
+        result: { content: [] }, clean: true, endedRun: false, ms: 1 };
+    return { event, run, agent: item.agent, at: item.at, seq: item.seq, scope: thread, path, generation, revision: item.detail!.rev };
+  });
+  const url = "/api/v1/talks/" + thread.session + "/work?limit=2";
+  const start = await b.page<{ next: string; agents: ApiRoutes["GET /api/v1/talks/:talk/work"]["reply"]["agents"] }>("GET", url);
+  expect(start.body).toMatchObject({ seq: 2, unavailable: true, agents: [{ tools: [{ call: tool.callId }] }] });
+  expect(start.body.next).toBeTruthy();
+  const next = url + "&after=" + start.body.next;
+  expect((await b.page("GET", next)).body).toMatchObject({ seq: 2, reason: "unknown", unavailable: true });
+  answer = "first";
+  expect((await b.page("GET", next)).body).toMatchObject({ seq: 3, agents: [{ tools: [] }] });
+  head.workRev = "changed";
+  expect((await b.page("GET", next)).status).toBe(409);
+  checkpoint = true;
+  const prefix = { run, agents: start.body.agents, asks: [], seq: 2, ended: false };
+  let pending = [{ stint: prefix.agents[0]!.stint, call: tool.callId, invocation: "first" }];
+  binding.checkpoint = async (target, rev) => {
+    expect(target).toEqual({ run, generation, scope });
+    expect(rev).toBe(head.workRev);
+    return { generation, path, rev, work: prefix, pending };
+  };
+  expect((await b.page("GET", url)).body).toMatchObject({ seq: 3, agents: [{ tools: [] }] });
+  pending = [];
+  expect((await b.page("GET", url)).body).toMatchObject({ unavailable: true, reason: "unknown" });
 });

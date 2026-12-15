@@ -4,7 +4,7 @@
 // its Stop and its Close; and the Undo of a change a tool of the thread made. A thread is its user's alone: one of another's is not
 // there. The work is RPH's (`harness.talk`, `harness.talks`); what RPE keeps of it is `talk.ts`'s.
 
-import type { RunScope, TalkView } from "rp-harness/contract";
+import type { CallAuth } from "../app";
 import { type Infer, route, RouteError, shape } from "../app";
 import { agentRef } from "../app/live";
 import { isRecord } from "../shared/json";
@@ -67,7 +67,7 @@ const workAsk = shape.named(
 const workShape = shape.named(
   "TalkWork",
   "The current or latest recorded Assistant run, through seq inclusive. Null run means no record was found. Read again on reconnect.",
-  shape.object({ run: nullable(T), seq: N, now: opt(N, "Server time in milliseconds when read, for elapsed waits."), ended: shape.yesNo(), unavailable: opt(shape.literal(true)), reason: opt(T), generation: opt(T), high: opt(N),
+  shape.object({ run: nullable(T), seq: N, now: opt(N, "Server time in milliseconds when read, for elapsed waits."), ended: shape.yesNo(), unavailable: opt(shape.literal(true)), reason: opt(T), generation: opt(T), high: opt(N), next: opt(T), asOf: opt(T),
     gaps: opt(shape.list(shape.object({ from: N, to: N, reason: T }))), agents: shape.list(workAgent), asks: shape.list(workAsk) }),
 );
 const opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat) and his first message.", shape.object({ chat: nullable(T), message: shape.text({ blank: false }) }));
@@ -75,18 +75,18 @@ const message = shape.named("TalkMessage", "A message to a thread.", shape.objec
 const stopped = shape.named("TalkStopped", "Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.", shape.object({ stopped: shape.yesNo(), talk: talkShape, op: T, state: T }));
 
 export function talkRoutes(turns: TalkTurns) {
-  /** RPH's talks; refused where the harness has none. */
-  const api = () => {
-    const talks = turns.harness.talks;
-    if (talks === undefined || turns.harness.talk === undefined) throw new RouteError(503, "This RPE's harness keeps no threads: the Assistant needs RPH's build 3.");
-    return talks;
-  };
-  /** The user's thread of that id and its view; another's, or one never opened, is not there. */
-  const thread = async (user: string, id: string): Promise<{ scope: RunScope; view: TalkView }> => {
+  const thread = (user: string, id: string) => {
     const scope = turns.talks.scopeOf(user, id);
-    const view = scope === null ? undefined : await api().get(scope);
-    if (scope === null || view === undefined) throw new RouteError(404, `There is no thread ${id} of yours.`);
-    return { scope, view };
+    if (!scope) throw new RouteError(404, `There is no thread ${id} of yours.`);
+    return scope;
+  };
+  const send = async (call: { user: string; auth: CallAuth; signal: AbortSignal }, message: string,
+    target: { chat: string | null } | { id: string }) => {
+    const reader = turns.authority && talkReader(turns, call);
+    const page = reader && { auth: call.auth, signal: call.signal, view: reader.view };
+    const posted = "id" in target ? turns.talks.send(thread(call.user, target.id), message, page)
+      : turns.talks.open(call.user, target.chat, message, page);
+    return { talk: await (reader ? reader.authorized(posted) : posted) };
   };
 
   return [
@@ -109,7 +109,7 @@ export function talkRoutes(turns: TalkTurns) {
       does: "Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message. Answers the thread at once; the agent's answer comes on the live socket as it is written.",
       body: opening,
       reply: talkReply,
-      handle: async ({ user, body }) => ({ talk: await turns.talks.open(user, body.chat, body.message) }),
+      handle: call => send(call, call.body.message, { chat: call.body.chat }),
     }),
     route({
       method: "GET",
@@ -128,7 +128,7 @@ export function talkRoutes(turns: TalkTurns) {
       handle: async call => {
         const { user, params, query, signal } = call;
         const reader = talkReader(turns, call);
-        if (query.before !== undefined) throw new RouteError(409, "stale");
+        if (query.before !== undefined && query.after !== undefined) throw new RouteError(409, "stale");
         return reader.read({ ...reader.destination(params.talk), operation: "talk-head", depth: "summary" }, async scope => {
           const head = await reader.head(scope);
           if ("unavailable" in head) throw new RouteError(head.unavailable === "forbidden" || head.unavailable === "absent" ? 404 : 503, head.unavailable);
@@ -136,7 +136,8 @@ export function talkRoutes(turns: TalkTurns) {
           const limits = await turns.talks.limits(scope);
           signal.throwIfAborted();
           const limit = Math.min(query.limit ?? limits.entries, limits.entries);
-          const page = await reader.entries(scope, limit, query.after, query.changeEntry);
+          const page = await reader.entries(scope, limit, query.after ?? query.before, query.changeEntry);
+          if (page.unavailable === "stale" || page.unavailable === "expired") throw new RouteError(409, page.unavailable);
           const calls: DisplayedCall[] = [];
           const uncertain = new Set<string>();
           for (const e of page.items) {
@@ -205,7 +206,7 @@ export function talkRoutes(turns: TalkTurns) {
             return { ...visibleEntry, changes: made, undone: made.filter((id) => units.get(id)!.undone), worded,
               ...(changeState ? { changeState } : {}), ...(changeNext ? { changeNext } : {}) };
           });
-          return { talk, entries, before: null, pageGeneration: scope.generation, next: page.next, asOf: page.asOf, gaps: page.gaps, unavailable: page.unavailable };
+          return { talk, entries, before: page.next ?? null, pageGeneration: scope.generation, next: page.next, asOf: page.asOf, gaps: page.gaps, unavailable: page.unavailable };
         });
       },
     }),
@@ -215,8 +216,9 @@ export function talkRoutes(turns: TalkTurns) {
       access: "page",
       group: "talks",
       does: "The work of his Assistant and its helpers in this thread's current or latest recorded run, with the questions they asked.",
+      query: { after: opt(T), limit: opt(shape.whole({ least: 1 })) },
       reply: workShape,
-      handle: async call => talkReader(turns, call).work(call.params.talk),
+      handle: async call => talkReader(turns, call).work(call.params.talk, call.query.after, call.query.limit),
     }),
     route({
       method: "GET",
@@ -247,10 +249,7 @@ export function talkRoutes(turns: TalkTurns) {
       body: message,
       reply: talkReply,
       accepted: true,
-      handle: async ({ user, params, body }) => {
-        const { scope } = await thread(user, params.talk);
-        return { talk: await turns.talks.send(scope, body.message) };
-      },
+      handle: call => send(call, call.body.message, { id: call.params.talk }),
     }),
     route({
       method: "POST",
@@ -269,9 +268,16 @@ export function talkRoutes(turns: TalkTurns) {
       group: "talks",
       does: "Closes one of his threads and its session, as his own close: it stays listed, and his next message to it opens it again. A run going on in it goes on.",
       reply: talkReply,
-      handle: async ({ user, params }) => {
-        const { scope } = await thread(user, params.talk);
-        return { talk: talkShown(await api().close(scope)) };
+      handle: async call => {
+        const scope = thread(call.user, call.params.talk);
+        if (turns.authority) {
+          await talkReader(turns, call).view(scope.session);
+          // Stock refuses the legacy close and has no closeTalk command.
+          throw new RouteError(503, "unavailable");
+        }
+        const api = turns.harness.talks;
+        if (!api) throw new RouteError(503, "unavailable");
+        return { talk: talkShown(await api.close(scope)) };
       },
     }),
     route({
@@ -281,9 +287,11 @@ export function talkRoutes(turns: TalkTurns) {
       group: "talks",
       does: "Undoes one change a tool call of his thread made, as his own: the changes reversing it are recorded at the chat's head, citing it. Says what was recorded and what is left, as report codes and in the play answers' words.",
       reply: undoReply,
-      handle: async ({ user, params, signal }) => {
+      handle: async call => {
+        const { user, params, signal } = call;
         signal.throwIfAborted();
-        const { scope } = await thread(user, params.talk);
+        const scope = thread(user, params.talk);
+        if (turns.authority) await talkReader(turns, call).view(scope.session);
         signal.throwIfAborted();
         const id = Number(params.change);
         if (!Number.isSafeInteger(id) || !turns.talks.madeIn(user, params.talk, id)) throw new RouteError(404, `No tool call of thread ${params.talk} made change ${params.change}.`);

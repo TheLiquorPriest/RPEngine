@@ -1,28 +1,20 @@
 // §5.resiliency, §5.3 and §5.7. The Assistant reads one authenticated catalog,
 // thread or run at a time. Stock owns the durable cut and the opaque cursors.
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import type {
-  Control, LiveCommand, OwnerCommand, OwnerScope, ReadBudget, ReadRange, Ref, ScopeRef,
+  LiveCommand, ReadBudget, ReadRange, ScopeRef,
   TalkEntrySummary, TalkField, TalkHead, Target, TracePage, TrustedRunScope, Unavailable,
 } from "rp-harness/contract";
-import { type CallAuth, RouteError } from "../app";
+import { type CallAuth, problemsOf, RouteError, traceRecord } from "../app";
 import type { TalkWork, TraceRecord } from "../shared/api";
 import { advanceWork, emptyWork } from "../shared/talk-work";
+import type { Destination, LaneCalls, ReadTarget } from "./authority";
 import { digest, EvidenceError, same } from "./evidence/scope";
 import type { Turns } from "./lane";
 import { talkShown } from "./talk";
 
-// Structural subset of the lane adapter at the composition boundary.
-type Destination = { chat: string | null; session?: string; turn?: string; run?: string; generation?: string; kind: string; id: string; rev?: string };
-type ReadTarget = Destination & { depth: "summary" | "detail"; field?: string; operation: string; entry?: string };
-interface LaneCalls {
-  read<T>(auth: CallAuth, target: ReadTarget, signal: AbortSignal, call: (scope: TrustedRunScope) => Promise<T>): Promise<T>;
-  command<T>(auth: CallAuth, target: Destination & { generation: string; rev: string }, control: Control, variant: OwnerCommand, signal: AbortSignal, call: (scope: TrustedRunScope & OwnerScope) => Promise<T>): Promise<T>;
-}
-
-// Required subset of the paired live wire, pending shared API generation.
 type WorkRow = TraceRecord & {
-  path: ScopeRef; generation: string; revision: string; attempt?: number;
-  event: TraceRecord["event"] & { invocation?: string | null; resultRef?: Ref | null };
+  path: ScopeRef; generation: string; revision: string;
 };
 
 export interface TalkReadBinding {
@@ -31,10 +23,11 @@ export interface TalkReadBinding {
   // fields. TraceSummary alone cannot prove which helper produced an answer.
   checkpoint?(target: Target, rev: string, budget: ReadBudget): Promise<{
     generation: string; path: ScopeRef; rev: string; work: TalkWork;
+    pending?: { stint: string; call: string; invocation: string }[];
   } | undefined>;
   project?(target: Target, page: TracePage, budget: ReadBudget): Promise<WorkRow[] | undefined>;
 }
-export type TalkTurns = Turns & { authority?: LaneCalls; talkRead?: TalkReadBinding };
+export type TalkTurns = Omit<Turns, "authority"> & { authority?: LaneCalls };
 type PageCall = { user: string; auth: CallAuth; signal: AbortSignal };
 type EntryRequest = { field: TalkField; revision: string; generation: string; epoch: string; from: number; to: number; after?: string };
 type Position = { generation: string; scope: ScopeRef; epoch: string };
@@ -59,7 +52,7 @@ function verify(scope: TrustedRunScope, page: Position, generation = scope.gener
 }
 
 function sameReader(a: TrustedRunScope, b: TrustedRunScope) {
-  return a.generation === b.generation && a.host === b.host && a.principal === b.principal &&
+  return a.user === b.user && a.session === b.session && a.chat === b.chat && a.generation === b.generation && a.host === b.host && a.principal === b.principal &&
     same(a.path, b.path) && same(a.grant, b.grant);
 }
 
@@ -218,8 +211,50 @@ export function talkReader(turns: TalkTurns, call: PageCall) {
     return { items, next: page.next, gaps: page.gaps, unavailable: page.unavailable, asOf: page.asOf };
   }
 
+  async function project({ scope, run, generation }: Target, page: TracePage) {
+    const { evidence } = turns.harness;
+    if (!evidence) return;
+    let remaining = bytes - size(page);
+    const rows: WorkRow[] = [];
+    for (const item of page.items) {
+      signal.throwIfAborted();
+      const ref = item.detail;
+      const field = item.truncated?.find(part => part.field === "event");
+      // Stock has no helper parent edge in a summary. Require the full
+      // projection for helpers instead of assigning them to the lead.
+      if (item.agent?.parent || !ref || ref.part !== undefined || ref.digest !== ref.rev ||
+          !field || !same(field.ref, ref) || !Number.isSafeInteger(field.size) ||
+          field.size <= 0 || field.size > remaining) return;
+      const part = await read({ kind: "run", id: run, session: scope.session, chat: scope.chat ?? null,
+        run, generation, operation: "trace-detail", depth: "detail", field: "event", parts: ref }, async current => {
+        if (!sameReader(scope, current)) refuse("stale");
+        return evidence.range(current, ref, "event", { from: 0, to: field.size, bytes: remaining, scan, signal });
+      });
+      verify(scope, part, generation);
+      if (part.unavailable || part.missing.length || part.next !== undefined || part.field !== "event" ||
+          part.revision !== ref.rev || part.from !== 0 || part.to !== field.size || part.total !== field.size ||
+          part.text?.length !== field.size) return;
+      remaining -= size(part);
+      if (remaining < 0) return;
+      let event: unknown;
+      try { event = JSON.parse(part.text); } catch { return; }
+      const row: unknown = { run, generation, path: scope.path, revision: ref.rev, seq: item.seq, at: item.at,
+        scope: { user: scope.user, session: scope.session, chat: scope.chat }, agent: item.agent, attempt: item.attempt, event };
+      if (!verifiedRow(row)) return;
+      rows.push(row);
+    }
+    return rows;
+  }
+
   return {
-    read, destination, head, entries, entry,
+    read, destination, head, entries, entry, authorized,
+    async view(id: string) {
+      return read({ ...destination(id), operation: "talk-head", depth: "summary" }, async scope => {
+        const value = await head(scope);
+        if ("unavailable" in value) return refuse(value.unavailable);
+        return shown(value, scope.path.epoch);
+      });
+    },
     async list(chat: string | null, after?: string, limit?: number) {
       return read({ kind: "talks", id: chat ?? user, chat, operation: "talk-heads", depth: "summary" }, async scope => {
         if (!talks?.heads) return refuse("unavailable");
@@ -270,7 +305,7 @@ export function talkReader(turns: TalkTurns, call: PageCall) {
         return { stopped, talk: stopped ? { ...talk, run: null } : talk, op, state: valid ? receipt.state : "uncertain" as const };
       }));
     },
-    async work(id: string) {
+    async work(id: string, after?: string, limit = scan) {
       const dest = destination(id);
       return read({ ...dest, operation: "talk-head", depth: "summary" }, async scope => {
         const value = await head(scope);
@@ -281,11 +316,47 @@ export function talkReader(turns: TalkTurns, call: PageCall) {
         const target = { run, generation: value.generation };
         return read({ ...dest, ...target, id: run, kind: "run", operation: "trace-page", depth: "summary" }, async current => {
           if (!sameReader(scope, current)) return refuse("stale");
-          return workAt(turns, binding, { scope: current, ...target }, value, budget);
+          return workAt(turns, { ...binding, project: binding.project ?? project }, { scope: current, ...target },
+            value, budget, auth, after, Math.min(limit, scan));
         });
       });
     },
   };
+}
+
+function verifiedRow(row: unknown): row is WorkRow {
+  return problemsOf(traceRecord, row).length === 0;
+}
+
+// Work pages must carry the folded prefix and unresolved invocations with
+// Stock's pinned cursor. No page may submit its own projection or approvals.
+interface Prefix {
+  work: TalkWork;
+  open: [string, string][];
+  after: number;
+  cursor: string;
+  asOf: string;
+  high: number;
+}
+
+const secret = randomBytes(32);
+
+function seal(query: Buffer, prefix: Prefix) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", secret, nonce);
+  cipher.setAAD(query);
+  return Buffer.concat([nonce, cipher.update(JSON.stringify(prefix)), cipher.final(), cipher.getAuthTag()]).toString("base64url");
+}
+
+function resume(query: Buffer, token: string): Prefix {
+  try {
+    const data = Buffer.from(token, "base64url");
+    if (data.toString("base64url") !== token) return refuse("stale");
+    const cipher = createDecipheriv("aes-256-gcm", secret, data.subarray(0, 12));
+    cipher.setAAD(query);
+    cipher.setAuthTag(data.subarray(-16));
+    return JSON.parse(Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()]).toString());
+  } catch { return refuse("stale"); }
 }
 
 function missing(run: string | null, reason: string) {
@@ -294,25 +365,43 @@ function missing(run: string | null, reason: string) {
 
 // A checkpoint includes any verified restart prefix. Never join two exchanges
 // on the basis of TalkHead.previousRun, agent handles or provider call IDs.
-async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, head: TalkHead,
-  budget: { bytes: number; scan: number; signal: AbortSignal }) {
+async function workAt(turns: TalkTurns, binding: TalkReadBinding, target: Target, head: TalkHead,
+  budget: { bytes: number; scan: number; signal: AbortSignal }, auth: CallAuth, token: string | undefined, limit: number) {
   const { scope, generation, run } = target;
   const { signal, bytes, scan } = budget;
   const { watches } = turns.harness;
-  const base = await binding.checkpoint?.(target, head.workRev, budget);
+  if ((token?.length ?? 0) > bytes) refuse("overloaded");
+  const query = Buffer.from(digest([auth, target, head.workRev, bytes, scan, limit]));
+  const saved = token === undefined ? undefined : resume(query, token);
+  const base = saved ? undefined : await binding.checkpoint?.(target, head.workRev, budget);
   signal.throwIfAborted();
   if (base && (base.work.unavailable || base.work.run !== run || base.generation !== generation || base.rev !== head.workRev ||
       !same(base.path, scope.path) || !Number.isSafeInteger(base.work.seq) || base.work.seq < 1 ||
       base.work.agents.length + base.work.asks.length > scan || size(base) > bytes)) return missing(run, "stale");
-  let work = base?.work ?? emptyWork(run);
-  const page = await watches.tracePage!(target, { ...budget, limit: scan, after: work.seq, fields: "summary" });
+  let work = saved?.work ?? base?.work ?? emptyWork(run);
+  const open = new Map(saved?.open);
+  if (base) {
+    const pending = base.pending ?? [];
+    if (pending.length > scan || pending.length !== work.agents.reduce((n, a) => n + a.tools.length, 0)) return missing(run, "unknown");
+    for (const edge of pending) {
+      const agent = work.agents.find(a => a.stint === edge.stint);
+      if (!edge.invocation || !agent?.tools.some(tool => tool.run === run && tool.call === edge.call)) return missing(run, "unknown");
+      const key = JSON.stringify([agent.id, agent.parent?.run, agent.parent?.agent, agent.parent?.call, edge.call]);
+      if (open.has(key)) return missing(run, "unknown");
+      open.set(key, edge.invocation);
+    }
+  }
+  const after = saved?.after ?? work.seq;
+  const page = await watches.tracePage!(target, { ...budget, limit, after, cursor: saved?.cursor, fields: "summary" });
   signal.throwIfAborted();
   verify(scope, page, generation);
-  if (page.run !== run || page.items.length > scan || size(page) > bytes) return missing(run, "stale");
+  if (page.run !== run || page.items.length > limit || size(page) > bytes) return missing(run, "stale");
+  if (page.unavailable === "stale" || page.unavailable === "expired") refuse(page.unavailable);
   if (page.unavailable) return missing(run, page.unavailable);
+  if (saved && (saved.asOf !== page.asOf || saved.high !== page.high)) refuse("stale");
   if (page.high === null || page.high < work.seq || !page.asOf) return missing(run, "unknown");
   const first = page.items[0]?.lifecycle;
-  if (!base && (first?.kind !== "run_started" || first.run !== "talk" || page.items[0]?.kind !== first.kind)) return missing(run, "unknown");
+  if (!saved && !base && (first?.kind !== "run_started" || first.run !== "talk" || page.items[0]?.kind !== first.kind)) return missing(run, "unknown");
   if (page.items.some(item => item.run !== run || !item.detail?.rev || !item.detail.digest || item.detail.kind !== "trace" ||
       item.detail.space !== scope.path.space)) return missing(run, "unknown");
   const rows = page.items.length ? await binding.project?.(target, page, budget) : [];
@@ -328,7 +417,6 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
     reason ??= "unavailable";
   } else if (rows.length !== page.items.length || size(rows) > bytes) reason ??= "unavailable";
   else {
-    const open = new Map<string, string>();
     const gapStart = page.gaps.reduce((first, gap) => Math.min(first, gap.from), Infinity);
     for (const [index, row] of rows.entries()) {
       signal.throwIfAborted();
@@ -340,17 +428,19 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
           row.at !== item.at || row.scope.user !== scope.user || row.scope.chat !== scope.chat || row.scope.session !== scope.session ||
           row.scope.turn !== undefined || !same(row.agent ?? null, item.agent ?? null) || event.kind !== item.kind || work.ended ||
           (event.kind === "run_started" && (event.run !== "talk" || work.seq !== 0)) ||
-          (event.kind === "resumed" && "run" in event && (event.run !== "talk" || (event.previousRun && !base))) ||
+          (event.kind === "resumed" && "run" in event && (event.run !== "talk" || event.previousRun !== undefined)) ||
           (event.kind === "agent_ended" && (item.lifecycle?.kind !== event.kind || item.lifecycle.status !== event.status)) ||
           (event.kind === "run_ended" && (item.lifecycle?.kind !== event.kind ||
             item.lifecycle.status !== event.outcome.status || item.lifecycle.released !== event.outcome.released))) {
         reason = "unknown";
         break;
       }
-      if (event.kind === "tool_started" || event.kind === "tool_ended") {
-        if ((item.kind !== "tool_started" && item.kind !== "tool_ended") || event.callId !== item.callId ||
+      if (event.kind === "tool_started" || event.kind === "tool_update" || event.kind === "tool_ended") {
+        if ((item.kind !== "tool_started" && item.kind !== "tool_update" && item.kind !== "tool_ended") ||
+            !row.agent || event.callId !== item.callId ||
             !item.invocation || item.invocation !== event.invocation ||
-            (item.kind === "tool_ended" && (!item.result || !same(item.result, event.resultRef ?? null)))) {
+            (event.kind === "tool_ended" && (item.kind !== event.kind || !item.result || !item.result.id ||
+              !item.result.digest || !item.result.rev || item.result.space !== scope.path.space || !same(item.result, event.resultRef ?? null)))) {
           reason = "unknown";
           break;
         }
@@ -360,7 +450,7 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
           break;
         }
         if (item.kind === "tool_started") open.set(key, item.invocation);
-        else open.delete(key);
+        else if (item.kind === "tool_ended") open.delete(key);
       }
       if ((event.kind === "approval_answered" || event.kind === "approval_asked") && event.question) {
         const prior = work.asks.find(a => a.question === event.question);
@@ -373,12 +463,15 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
       work = advanceWork(work, row);
     }
   }
+  if (work.ended && open.size) reason ??= "unknown";
+  const next = !reason && page.more && page.next && work.seq === page.through && !work.ended && work.seq < page.high
+    ? seal(query, { work, open: [...open], after, cursor: page.next, asOf: page.asOf, high: page.high }) : undefined;
   if (page.more || work.seq !== page.high || (page.through !== null && page.through !== work.seq)) reason ??= "indexing";
   if (!work.ended && !consistent(head)) reason ??= "unknown";
   if (work.ended && consistent(head)) reason ??= "stale";
   const active = !reason && !work.ended && head.view.run === run && consistent(head);
   const asks = work.asks.map(ask => ({ ...ask, approval:
     active && ask.answer === null && ask.question && turns.talks.waiting(scope, ask, bytes) ? ask.question : null }));
-  return { ...work, asks, generation, now: Date.now(), high: page.high, gaps: page.gaps,
+  return { ...work, asks, generation, next, asOf: page.asOf, now: Date.now(), high: page.high, gaps: page.gaps,
     ...(reason ? { unavailable: true as const, reason } : {}) };
 }

@@ -15,7 +15,8 @@ import type { AgentRef, FilesPort, Harness, JsonObject, JsonValue, Log, ReplyErr
 import { changeUnits, type ChangeLimits, type ChangeUnit } from "../store/change-units";
 import type { TalkAsk } from "../shared/api";
 import { harnessSettings } from "../app/setting-list";
-import { shape } from "../app";
+import { type CallAuth, RouteError, shape } from "../app";
+import type { LaneAuthority } from "./authority";
 import { portTexts, readConfig, type ConfigRead } from "../app/config-read";
 import { LIVE_JOBS, type LiveHub, liveKind } from "../app/live";
 import { TALK_SESSION } from "../assistant";
@@ -53,6 +54,7 @@ export const TALK_KIND = liveKind("talk", {
 const CHAT_VIEWS = /^(world|story|cast|turn|index|ruleset)(:|$)/;
 
 export interface TalksDeps {
+  authority(): LaneAuthority | undefined;
   db: Database;
   writes: Writes;
   store: Store;
@@ -79,6 +81,12 @@ export interface TalkShown {
   state: "open" | "closed";
   run: string | null;
   first: string;
+}
+
+interface PostingPage {
+  auth: CallAuth;
+  signal: AbortSignal;
+  view(id: string): Promise<TalkShown>;
 }
 
 /** A thread's view as the page is given it. */
@@ -140,21 +148,26 @@ export class Talks {
   }
 
   /** A new thread of the chat (null: of no chat), opened by its first message; answered once RPH has the thread. */
-  async open(user: string, chat: string | null, message: string): Promise<TalkShown> {
+  async open(user: string, chat: string | null, message: string, page?: PostingPage): Promise<TalkShown> {
+    page?.signal.throwIfAborted();
+    if (this.#d.authority() && page?.auth.user !== user) throw new RouteError(404, "forbidden");
     if (chat !== null) await this.#d.place(user, chat);
     const id = `${TALK_SESSION}${crypto.randomUUID()}`;
-    await this.#d.writes.run((db) => db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, ?)", [user, id, chat, this.#d.now()]), "opening a thread of the Assistant");
+    await this.#d.writes.run((db) => {
+      page?.signal.throwIfAborted();
+      return db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, ?)", [user, id, chat, this.#d.now()]);
+    }, "opening a thread of the Assistant");
     const scope: RunScope = chat === null ? { user, session: id } : { user, chat, session: id };
-    return await this.send(scope, message);
+    return await this.send(scope, message, page);
   }
 
   /**
    * A message to the thread: RPH runs it, or, where the agent is at work, gives it to that work as
    * `talk.whileBusy` says. Order the messages before looking up the agent, even when two are the same.
    */
-  send(scope: RunScope, message: string): Promise<TalkShown> {
+  send(scope: RunScope, message: string, page?: PostingPage): Promise<TalkShown> {
     const key = `${scope.user}\u0000${scope.session}`;
-    const sent = (this.#sending.get(key) ?? Promise.resolve()).then(() => this.#send(scope, message));
+    const sent = (this.#sending.get(key) ?? Promise.resolve()).then(() => this.#send(scope, message, page));
     const settled = sent.catch(() => undefined);
     this.#sending.set(key, settled);
     void settled.then(() => {
@@ -164,20 +177,44 @@ export class Talks {
   }
 
   /** The thread record predates storage of the message. Only RPH's receipt for this send lets the page proceed. */
-  async #send(scope: RunScope, message: string): Promise<TalkShown> {
+  async #send(scope: RunScope, message: string, page?: PostingPage): Promise<TalkShown> {
+    page?.signal.throwIfAborted();
     const { harness, log } = this.#d;
     const { talk, talks } = harness();
     if (talk === undefined || talks === undefined) throw new Error("RPH gives no talks: the Assistant needs RPH's build 3.");
-    const config = await this.#config(scope);
-    const agent = await this.agent(scope, config);
+    const authority = this.#d.authority();
     const receipt = Promise.withResolvers<void>();
     let stored = false;
-    const going = talk(scope, agent, message, this.#sink(scope), undefined, {
-      stored() {
-        stored = true;
-        receipt.resolve();
-      },
-    });
+    const accept = () => {
+      stored = true;
+      receipt.resolve();
+    };
+    let going: Promise<void>;
+    if (authority) {
+      const current = this.scopeOf(scope.user, scope.session);
+      if (!page || page.auth.user !== scope.user || !current || current.chat !== scope.chat) throw new RouteError(404, "forbidden");
+      // Cancellation applies to admission. After storage only the owner can
+      // interrupt the run. The page socket no longer owns the producer signal.
+      const admission = new AbortController();
+      const abort = () => admission.abort(page.signal.reason);
+      page.signal.addEventListener("abort", abort, { once: true });
+      const detach = () => page.signal.removeEventListener("abort", abort);
+      // The paired trace and stream already publish with a delivery grant.
+      const sink: ReplySink = {
+        progress() {}, content() {}, finish() {},
+        error(error) {
+          if (error.code === "failed" || error.code === "provider")
+            log.error("A message to one of the Assistant's threads failed in RPH.", { talk: scope.session, error: error.code });
+        },
+      };
+      going = authority.post(page.auth, scope.session, message, sink, admission.signal, () => {
+        detach();
+        accept();
+      }).finally(detach);
+    } else {
+      const agent = await this.agent(scope, await this.#config(scope));
+      going = talk(scope, agent, message, this.#sink(scope), undefined, { stored: accept });
+    }
     void going.then(
       () => {
         if (!stored) receipt.reject(new Error(`RPH ended the talk without storing the message for ${scope.session}.`));
@@ -188,6 +225,8 @@ export class Talks {
       },
     );
     await receipt.promise;
+    if (authority && page) return page.view(scope.session);
+    // The unconfigured host still uses the original single-key write receipt.
     const view = await talks.get(scope);
     if (view === undefined) throw new Error(`RPH kept no thread ${scope.session} for the message it was given.`);
     return talkShown(view);
