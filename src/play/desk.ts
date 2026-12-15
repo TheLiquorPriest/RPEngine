@@ -39,8 +39,8 @@ export function gmDesk(deps: GmReadDeps, play: PlayService, own: OwnService) {
     ...gmReads(deps),
 
     /** The GM page's operations in order, all or none, as one edit of his with its Undo: a refusal is answered in words with nothing changed. */
-    async edit(user: string, chat: string, ops: JsonValue[], tell?: boolean): Promise<Desked> {
-      return desked(user, chat, await play.tap(user, chat, { kind: "ops", ops, ...(tell === undefined ? {} : { tell }) }));
+    async edit(user: string, chat: string, ops: JsonValue[], tell?: boolean, routineOnly = false): Promise<Desked> {
+      return desked(user, chat, await play.tap(user, chat, { kind: "ops", ops, routineOnly, ...(tell === undefined ? {} : { tell }) }));
     },
 
     /** The Undo of an edit of his by its own id, at once. */

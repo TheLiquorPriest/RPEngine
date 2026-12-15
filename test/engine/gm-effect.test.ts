@@ -3,6 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { parseEditOps, resolveEdit } from "../../src/engine/edits";
+import type { EditOp } from "../../src/shared/edit-ops";
 import type { PackDef } from "../../src/engine/registry";
 import { baseWorld, POV, registryOf, startState } from "../packs/support";
 
@@ -27,6 +28,17 @@ describe("a GM effect op", () => {
   const reg = registryOf([pack]);
   const world = baseWorld();
   const state = startState(world, reg);
+
+  test("public ingress checks the registration and required arguments without resolving an effect", () => {
+    const positions: number[] = [];
+    const ingress = { registry: reg, routineOnly: false, unread: (n: number) => positions.push(n) };
+    const ops: EditOp[] = [{ op: "spawn", kind: "person", name: "Finn" }, { op: "put", entity: "book", into: null }, { op: "effect", effect: "gmfx.skill", args: { to: 4 } }];
+    expect(parseEditOps(ops, 3, ingress)).toEqual(ops);
+    for (const effect of ["gmfx.hidden", "gmfx.nothing", "gmfx.skill"]) {
+      expect(parseEditOps([...ops, { op: "effect", effect, args: effect === "gmfx.skill" ? {} : { to: 4 } }], 4, ingress)).toBeNull();
+    }
+    expect(positions).toEqual([4, 4, 4]);
+  });
 
   test("runs an effect registered for GM edits, with its arguments as given", () => {
     const out = resolveEdit(reg, world, state, [{ op: "effect", effect: "gmfx.skill", args: { to: 4 } }], { gm: true, runSeed: "r" });
