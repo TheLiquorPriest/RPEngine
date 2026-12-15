@@ -137,7 +137,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     cursorKey, catalog, inventory, limits: () => input.limits(), registry: () => input.registry(),
     writer: owner => address(owner)?.writer, store: owner => address(owner)?.store, seat: owner => input.seat(owner),
     pending: (...args) => input.pending(...args), recover: (...args) => input.recover(...args),
-    work: current => input.work(current), open: () => input.open(),
+    work: (current, connect) => input.work(current, connect), open: () => input.open(),
     async close() { cursorKey.fill(0); key.fill(0); await input.close(); },
     async hold(locator, signal, auth, definition) {
       if (locator.kind === "recover" || locator.kind === "producer") return input.hold(locator, signal);

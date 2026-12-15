@@ -164,6 +164,26 @@ export function assignments(app: App, source: WorkMount, get: WorkCurrent, open:
       return { node: caller.node, task: caller.tool, control };
     },
     async member(id, by) {
+      const operation = get();
+      const request = operation?.facts.deliveryProof;
+      if (operation && request) {
+        const { actor, agent, use, producer, limits } = operation.facts;
+        const member = request.admission?.member;
+        if (by || id !== actor || !agent || !producer || !member || use.kind !== "evidence" ||
+          member.supervisor.principal !== agent.parent || !same(agent, member.agent)) return;
+        if (use.action === "record") {
+          const identity = source.member(producer, actor);
+          if (!identity || !fits(identity, limits.inputBytes) || identity.recipient !== id ||
+            identity.generation !== operation.facts.scope.generation || !same(identity.agent, agent) ||
+            !same(identity.grant, operation.facts.scope.grant)) return;
+        } else {
+          const { host, binding } = open();
+          current(host, binding, "record");
+        }
+        const route = source.enrollment(producer, id);
+        if (route && fits(route, limits.inputBytes) && same(route, member) && operation.current()) return structuredClone(route);
+        return;
+      }
       const a = active();
       const { producer } = a.original;
       const { evidence, facts } = a.operation;

@@ -19,6 +19,7 @@ export interface WorkBinding {
   incarnation: string;
   reader: string;
   store: string;
+  requestClock?: true;
   origin: WorkOrigin;
   seat: { kind: "talk" } | { kind: "job"; job: string } | { kind: "turn"; run: string };
 }

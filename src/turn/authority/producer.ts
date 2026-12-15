@@ -16,17 +16,71 @@ function index(n: number) {
 
 export function enrolled(a: Admission, writer: string, session = a.scope.session) {
   const { enrollment, producer, origin, use, scope, agent, run } = a;
-  if (!enrollment) return;
+  if (!enrollment) {
+    requireEvidence(!a.deliveryProof, "forbidden");
+    return;
+  }
   const { request, record, basis, submission, checkpoint } = enrollment;
-  requireEvidence(producer && agent && a.recipient === agent.id && use.kind === "evidence" && use.action === "record" && !("root" in origin)
-    && sameScope(request.scope, scope) && request.writer === writer && request.run === run && request.root === a.root
-    && request.store === a.store && same(request.agent, agent) && request.inputDigest === use.target.digest
+  requireEvidence(producer && agent && a.recipient === agent.id && use.kind === "evidence" && !("root" in origin), "forbidden");
+  if (a.deliveryProof) {
+    const { admission, packet, lead } = a.deliveryProof;
+    const { target } = use;
+    requireEvidence(!a.assignment && !a.binding && !a.catalog && !a.commandDigest && !producer.phase &&
+      nonblank(request.inputDigest) && checkpoint === a.checkpoint, "forbidden");
+    // The evidence origin stays on the parent session. Only the retained
+    // admission can bind that producer to a different, placed executor.
+    if (admission) {
+      const { member, placement, locator, work, issuer, sponsor, reporter, original } = admission;
+      requireEvidence(!lead && member && placement && sponsor && agent.parent && agent.parent !== agent.id && agent.id === scope.principal &&
+        member.supervisor.principal === agent.parent && issuer.principal === agent.parent && member.agent && same(agent, member.agent) &&
+        !member.peer && member.run === run && member.parent !== member.conversation &&
+        nonblank(member.key) && nonblank(member.node) && Object.hasOwn(member.scope, "chat") && Object.hasOwn(member.supervisor, "chat") &&
+        sameScope(scope, { ...member.supervisor, principal: agent.id, grant: scope.grant }) &&
+        same(member.scope, { ...scope, session, grant: member.scope.grant }) && !same(member.scope.grant, scope.grant) &&
+        !same(member.supervisor.grant, scope.grant) && !same(member.supervisor.grant, member.scope.grant) &&
+        record.role === "task" && session !== scope.session &&
+        admission.writer === writer && original.session === scope.session && original.run === run &&
+        original.attempt === scope.path.attempt && sponsor.attempt === original.attempt && sponsor.store === a.store &&
+        sponsor.run === run && nonblank(sponsor.checkpoint) && sponsor.checkpoint !== checkpoint &&
+        nonblank(sponsor.submission) && sponsor.submission !== submission && !admission.steering &&
+        locator.action === "admit" && locator.reporting === false && !locator.event && locator.store === a.store &&
+        nonblank(locator.checkpoint) && nonblank(locator.assignment) && nonblank(session) &&
+        reporter.kind === "reporter" && locator.task === reporter.task && locator.generationTask !== reporter.task &&
+        locator.assignment === work.assignment && work.session === session && nonblank(work.piece) && nonblank(work.attempt) &&
+        work.run === run && work.job === agent.job && placement.executor === agent.id && placement.generation === scope.generation &&
+        placement.conversation === member.conversation && work.conversation === String(member.conversation) &&
+        work.conversation === origin.conversation && locator.conversation === member.conversation &&
+        locator.submission === placement.submission && nonblank(placement.submission) && placement.submission !== submission &&
+        locator.input === placement.input && locator.generationTask === placement.generationTask &&
+        [locator.input, locator.generationTask, locator.task, reporter.conversation, member.parent, member.conversation]
+          .every(n => n && index(n)), "forbidden");
+    } else {
+      requireEvidence(lead && !agent.parent && scope.principal !== agent.id && record.role === "lead" &&
+        origin.talk === scope.session && (!origin.conversation || origin.conversation === String(lead.conversation)) &&
+        [lead.task, lead.input, lead.conversation].every(n => index(n) && n > 0), "forbidden");
+    }
+    if (use.action === "coverage") {
+      requireEvidence(!packet && !a.eventDigest && same(target, { space: scope.path.space, kind: "coverage", id: agent.id,
+        rev: scope.generation, digest: digest(["coverage", agent.id, [origin, agent.id, null]]) }), "forbidden");
+    } else {
+      requireEvidence(use.action === "publish" && packet && packet.task === (lead?.task ?? admission?.locator.generationTask) &&
+        packet.input === (lead?.input ?? admission?.locator.input) &&
+        packet.delivery.conversation === (lead ? String(lead.conversation) : origin.conversation) && packet.delivery.recipient === agent.id &&
+        same(packet.event.audience, [agent.id]) && same(packet.event.work, origin) && packet.event.sourceStore === a.store &&
+        packet.event.kind === "delivery" && packet.event.generation === scope.generation && same(packet.event.scope, scope.path) &&
+        basis.sources.some(source => same(source, packet.delivery.source)) && a.eventDigest === digest(packet.event) &&
+        same(target, { space: scope.path.space, kind: "delivery", id: packet.event.id, rev: packet.event.rev,
+          digest: a.eventDigest, part: digest(packet) }), "forbidden");
+    }
+  } else requireEvidence(use.action === "record" && request.inputDigest === use.target.digest, "forbidden");
+  requireEvidence(sameScope(request.scope, scope) && request.writer === writer && request.run === run && request.root === a.root
+    && request.store === a.store && same(request.agent, agent)
     && same(origin, enrollment.origin) && same(basis, a.basis) && nonblank(checkpoint) && nonblank(submission)
     && producer.submission === submission && producer.attempt === origin.attempt && producer.store === a.store
     && producer.run === run && producer.checkpoint === a.checkpoint
     && origin.session === scope.session && origin.job === agent.job && origin.run === run
     && (origin.conversation === undefined || /^[1-9][0-9]*$/.test(origin.conversation))
-    && (use.target.kind === "talk" ? origin.talk === scope.session && record.role === "lead"
+    && (use.target.kind === "talk" || a.deliveryProof?.lead ? origin.talk === scope.session && record.role === "lead"
       : !!origin.conversation && !origin.talk && checkpoint === a.checkpoint)
     && record.session === session && nonblank(record.role)
     && record.parts.length <= a.limits.scan && record.withdrawn.length <= a.limits.scan
@@ -254,19 +308,20 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       (!approval.plan.approvals.length || parent.evidence.compare({ ...facts.basis, sources: approval.plan.approvals }).status === "current");
     requireEvidence(check(), "forbidden");
     const enter = (owner: Operation, valid: () => boolean) => {
+      const captured = owner === active && placed ? { ...next, deliveryProof: { admission: placed } } : next;
       const prior = owner.children.get(key);
       if (prior) {
-        requireEvidence(same(prior.facts, next) && prior.current(), "forbidden");
+        requireEvidence(same(prior.facts, captured) && prior.current(), "forbidden");
         return prior;
       }
       requireEvidence(capture && owner.children.size < limits.scan, "forbidden");
       const childHold: Held = {
-        current: () => valid() ? next : undefined, release() {},
+        current: () => valid() ? captured : undefined, release() {},
         visible: (db, s, to, ref) => issuer.visible(db, s, to, ref), external: (db, ref) => issuer.external(db, ref),
         provenance: () => undefined, destination: () => undefined, attest: () => false, observed: () => false,
         intake() { requireEvidence(false, "forbidden"); },
       };
-      const op = new Operation(app, clock, next, childHold, peer, valid, retained);
+      const op = new Operation(app, clock, captured, childHold, peer, valid, retained);
       owner.children.set(key, op);
       requireEvidence(op.current(), "forbidden");
       return op;

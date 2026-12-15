@@ -53,10 +53,10 @@ async function fixture(preview = false) {
   let placed = false, conversation: number | undefined, task: number | undefined;
   const bindings: ReadBinding[] = [];
   const owner: RetentionOwner = {
-    current: () => account, async close() {},
+    current: () => account, opened() {}, refresh() {}, refreshed() {}, async close() {},
     async resolve(location) {
       if (location.chat !== chat || location.session) return;
-      return { file: { dev, ino }, history: [], catalog: false,
+      return { file: { dev, ino }, history: [], catalog: false, origin: { kind: "talk", opened: 1 },
         writer: {
           current: () => ({ user: OWNER, chat, session, store, writer, generation: account.scope.generation, attempt }),
           check(key) {

@@ -319,9 +319,9 @@ test("the installed writer guards independent runner holds on chat and chatless 
   let current: Parameters<AuthorityMount["work"]>[0];
   const first = await mounted(b, input => {
     const work = input.work;
-    input.work = read => {
+    input.work = (read, connect) => {
       current = read;
-      return work(read);
+      return work(read, connect);
     };
     const issue = input.enroll!;
     input.enroll = async (request, signal) => {

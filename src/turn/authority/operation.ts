@@ -172,7 +172,7 @@ export class Operation {
       external: (db, ref) => held.external(db, ref),
       attest: (db, r) => !!producer && held.attest(db, r),
       observed: (db, r) => !!producer && held.observed(db, r),
-      producer: (_, event) => use.kind === "evidence" && use.action === "publish" && event.sourceStore === store
+      producer: (_, event) => !facts.deliveryProof && use.kind === "evidence" && use.action === "publish" && event.sourceStore === store
         && event.id === use.target.id && event.rev === use.target.rev && same(event.work, facts.origin)
         && event.audience.includes(recipient) && digest(event) === facts.eventDigest,
       intake: (db, event) => held.intake(db, event),
@@ -268,7 +268,7 @@ export class Operation {
     return this.valid();
   }
 
-  lease(key: Uint8Array): AuthorityLease & { catalog?: Catalog } {
+  lease(key: Uint8Array, registered?: (evidence: EvidenceService) => boolean): AuthorityLease & { catalog?: Catalog } {
     const { root, store, actor, run, agent, origin, checkpoint, basis, use, limits, catalog, binding } = this.facts;
     const start = this.#step;
     const snapshot = { scope: this.scope, root, store, actor, run, agent, origin, checkpoint, basis, use, limits, catalog };
@@ -277,7 +277,7 @@ export class Operation {
     let live = true;
     const current = () => {
       try {
-        if (live && this.current() && this.approvalsSince(start) && sameScope(data.scope, snapshot.scope)
+        if (live && this.current() && (!registered || registered(this.evidence)) && this.approvalsSince(start) && sameScope(data.scope, snapshot.scope)
           && same(data, snapshot) && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
           && Buffer.compare(key, cursorKey) === 0) return live;
       } catch { /* Invalidated below. */ }

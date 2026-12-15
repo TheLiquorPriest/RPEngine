@@ -2,7 +2,7 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
-  AgentRef, ArtifactRevision, AssignmentChild, AssignmentLocator, AssignmentMember, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
+  AgentRef, ArtifactRevision, AssignmentChild, AssignmentLocator, AssignmentMember, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, DeliveryPacket, EvidencePort, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   JsonValue, ReplySink, RunScope, StockTraceRecord, ToolAdmission, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
 import type { CallAuth } from "../../app/routes";
@@ -120,6 +120,10 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   commandDigest?: string;
   producer?: Producer;
   assignment?: AssignmentProof;
+  // Independently held take-up and the original producer, even on replay.
+  deliveryProof?: {
+    packet?: DeliveryPacket;
+  } & ({ admission: AssignmentProof; lead?: never } | { admission: null; lead: { conversation: number; task: number; input: number } });
   enrollment?: Enrollment;
   traceAttempt?: number;
   field?: string;
@@ -153,7 +157,8 @@ export interface AuthorityMount {
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
   recover(scope: TrustedRunScope, key: Recovery): Promise<"settled" | "unresolved">;
   hold(locator: Background, signal: AbortSignal): Promise<Held | undefined>;
-  work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; child: ChildCapture; current(): boolean } | undefined): WorkPort;
+  work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; child: ChildCapture; current(): boolean } | undefined,
+    connect: (publish: EvidencePort["publish"], current: (evidence: EvidenceService) => boolean) => void): WorkPort;
   // The destination retains the independently observed press and revision.
   original?(call: { user: string; auth: CallAuth; signal: AbortSignal }, op: string): Promise<{
     current(): Original | undefined; release(): void;

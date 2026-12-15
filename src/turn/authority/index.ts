@@ -2,7 +2,7 @@
 // per operation. The private participant never appears on the Harness.
 import { AsyncLocalStorage } from "node:async_hooks";
 import type {
-  AuthorityPort, Clock, ContractFences, Control, Environment, Harness, HostUserScope, RunScope, OwnerCommand, TrustedScope,
+  AuthorityPort, Clock, ContractFences, Control, DeliveryOutbox, Environment, EvidencePort, Harness, HostUserScope, RunScope, OwnerCommand, TrustedScope,
 } from "rp-harness/contract";
 import type { App } from "../../app";
 import type { CallAuth } from "../../app/routes";
@@ -29,6 +29,9 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   const active = new Set<Operation>();
   const legacy = env.trace;
   let peer: ContractFences | undefined;
+  let outbox: DeliveryOutbox | undefined;
+  let publishDelivery: EvidencePort["publish"] | undefined;
+  let checkDelivery: ((evidence: Operation["evidence"]) => boolean) | undefined;
   requireEvidence(env.durable && !env.durable.readOnly && source.cursorKey.length >= 32, "unavailable");
   const cursorKey = Uint8Array.from(source.cursorKey);
   let draining = false;
@@ -77,7 +80,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     producer,
     async acquire() {
       const op = local.getStore();
-      if (op?.current()) return op.lease(cursorKey);
+      if (op?.current()) return op.lease(cursorKey, op.facts.deliveryProof && op.facts.use.kind === "evidence"
+        && op.facts.use.action !== "record" ? checkDelivery : undefined);
     },
     inventory(scope) {
       if (stop.signal.aborted) return "closed";
@@ -120,6 +124,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     },
   };
   env.evidence = {
+    connectOutbox(handle) {
+      requireEvidence(!outbox && !stop.signal.aborted, "conflict");
+      outbox = handle;
+    },
     async validate(scope, basis) {
       const op = bound(scope);
       requireEvidence(op.facts.use.kind !== "recover" && requestBasis(op.facts, basis), "forbidden");
@@ -131,7 +139,13 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       return op.evidence.resolve(scope, refs, recipient);
     },
     async publish(scope, event) {
-      return bound(scope).evidence.publish(scope, event);
+      const op = bound(scope);
+      if (op.facts.deliveryProof) {
+        const { packet } = op.facts.deliveryProof;
+        requireEvidence(publishDelivery && packet && same(event, packet.event), "forbidden");
+        return publishDelivery(scope, event);
+      }
+      return op.evidence.publish(scope, event);
     },
   };
   env.contracts = {
@@ -194,7 +208,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const owner = writer(facts);
         const aggregate = facts.catalog && writer(facts.catalog);
         requireEvidence(owner && (!facts.catalog || aggregate), "unavailable");
-        enrolled(facts, owner);
+        enrolled(facts, owner, facts.deliveryProof?.admission?.member?.scope.session);
+        requireEvidence(!facts.deliveryProof || publishDelivery && checkDelivery, "forbidden");
         const sponsor = sponsorOf(active, facts);
         const stamp = digest(facts);
         const original = recovery ? undefined : chatStamp(store, facts.scope);
@@ -205,8 +220,9 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
             || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
+            const principal = now.assignment?.member?.supervisor.principal ?? now.deliveryProof?.admission?.issuer.principal ?? now.scope.principal;
             if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
-              || account.host !== env.id || account.user !== now.scope.user || account.principal !== (now.assignment?.member?.supervisor.principal ?? now.scope.principal)
+              || account.host !== env.id || account.user !== now.scope.user || account.principal !== principal
               || account.generation !== now.scope.generation) return false;
             if (page?.target.kind === "talks" && !catalog(resolver, { scope: now.scope, store: now.store, root: now.root })) return false;
           }
@@ -225,7 +241,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         op = new Operation(app, clock, facts, held, handle, check, retained, candidate, deliver, sponsor);
         requireEvidence(op.current(), "forbidden");
         active.add(op);
-        const result = await local.run(op, call, op);
+        const result = await local.run(op, async (operation: Operation) => {
+          requireEvidence(!facts.deliveryProof || checkDelivery?.(operation.evidence), "forbidden");
+          return call(operation);
+        }, op);
         if (auth) requireEvidence(op.current(), "stale");
         completed = true;
         return result;
@@ -245,6 +264,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     const op = local.getStore();
     if (!op?.facts.producer || op.facts.use.kind === "recover" || !op.current()) return;
     return { child, facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
+  }, (publish, check) => {
+    requireEvidence(!publishDelivery, "conflict");
+    publishDelivery = publish;
+    checkDelivery = check;
   });
   const lane: LaneAuthority = {
     current() {
@@ -403,5 +426,27 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     },
     record: item => trace()?.record(item), stream: item => trace()?.stream(item),
   };
-  return { lane, drain() { draining = true; }, close };
+  // Only the original producer can inspect a head. Its independently issued
+  // publication hold selects a single immutable packet, including on retry.
+  const deliveries: DeliveryOutbox = {
+    async pending(scope, signal) {
+      const op = bound(scope);
+      const { use, deliveryProof: request } = op.facts;
+      requireEvidence(outbox && request && use.kind === "evidence" && use.action === "coverage", "forbidden");
+      const packet = await outbox.pending(scope, signal);
+      requireEvidence(op.current() && checkDelivery?.(op.evidence), "forbidden");
+      if (packet) {
+        const { admission, lead } = request;
+        requireEvidence(packet.task === (lead?.task ?? admission?.locator.generationTask) &&
+          packet.input === (lead?.input ?? admission?.locator.input), "forbidden");
+      }
+      return packet;
+    },
+    async flush(scope, signal) {
+      const { use, deliveryProof: request } = bound(scope).facts;
+      requireEvidence(outbox && request?.packet && use.kind === "evidence" && use.action === "publish", "forbidden");
+      return outbox.flush(scope, signal);
+    },
+  };
+  return { lane, deliveries, drain() { draining = true; }, close };
 }
