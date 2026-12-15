@@ -1,8 +1,8 @@
 // The world state (plan §6.9) compiled for a reader that is not a turn's briefing: the views an agent is given by name
 // (`world:scene(full)`, `world:due`, `events.ts`), and the World page's Overview (`world-routes.ts`). The briefing compiles its own in
 // the turn lane (`turns.ts`); this is the same compile, on the same layout file in force for the chat and the chat's settings, at the
-// scope's turn, or at the chat's head where the scope names none. The views take it as they always have, at the newest turn on the
-// chat's path. The page takes it as the briefing has it, with each place's own lines and the holds the tidy-up finds, and at the head
+// scope's turn, or at the chat's head where the scope names none. An off-turn view includes edits after the newest turn.
+// The page takes it as the briefing has it, with each place's own lines and the holds the tidy-up finds, and at the head
 // with his edits since that turn (`UserStore.afterHead`), so what he changed since shows before the next turn begins. Nothing is written:
 // the page's read keeps no rendered values and gives no drawn layer to any session.
 
@@ -106,7 +106,7 @@ export async function compiledWorld(deps: WorldCompileDeps, scope: Scope, guidan
 }
 
 /** Options for compiling `world:spot(...)`. */
-export interface CompileSpotOptions {
+export interface CompileSpotOptions extends Pick<CompileOptions, "head"> {
   /** Resolves a beat or table name to its staged spot tree ref (`place:<id>` or `entity:<id>`). */
   spotOf?: (user: string, turn: string, key: string) => Promise<string | null> | string | null;
   /** Optional trial / table window name whose open trial state should be read. */
@@ -170,14 +170,16 @@ export async function compiledSpot(
           : null;
 
   const env = deps.store.envOf(scope.user);
+  // The newest turn still supplies staged names and place history. A named trial owns its snapshot.
+  const atHead = options.head && scope.turn === undefined && trialCandidate === null;
   const { state, view } = await deps.store.afar(() => {
     const st =
-      turn === null
+      turn === null || atHead
         ? store.headState(scope.chat).state
         : trialCandidate !== null
           ? foldInputsOnto(env, trialCandidate.baseState, trialCandidate.changes, turn)
           : store.stateFor(turn, null).state;
-    const v = turn === null || trialCandidate !== null ? store.viewIn(st) : store.viewFor(turn, null);
+    const v = atHead || turn === null || trialCandidate !== null ? store.viewIn(st) : store.viewFor(turn, null);
     return { state: st, view: v };
   });
 
@@ -201,7 +203,7 @@ export async function compiledSpot(
   const times = new Map<string, string | null>();
   let timesMark: string | null = null;
   return await deps.store.afar(() => {
-    const mark = store.stateKey(scope.chat, turn);
+    const mark = store.stateKey(scope.chat, atHead ? null : turn);
     if (mark !== timesMark) {
       times.clear();
       timesMark = mark;
@@ -229,7 +231,7 @@ export async function compiledPromises(
   scope: Scope,
   guidance: Guidance,
   rawWhere: readonly string[] = [],
-  options: Pick<CompileSpotOptions, "spotOf"> = {},
+  options: Pick<CompileSpotOptions, "spotOf" | "head"> = {},
 ): Promise<string | null> {
   const layout = await guidance.part(PARTS.worldPromises);
   if (layout?.format !== "template") return null;
@@ -238,11 +240,12 @@ export async function compiledPromises(
   if (turn === null) return layout.render({ none: true }).text.trim();
   const env = deps.store.envOf(scope.user);
   const read = await deps.store.afar(() => {
-    const state = store.stateFor(turn, null).state;
+    const atHead = options.head && scope.turn === undefined;
+    const state = atHead ? store.headState(scope.chat).state : store.stateFor(turn, null).state;
     const doc = env.worlds(state.world.revision);
     if (doc === undefined) return null;
     const ctx = env.registry.context(doc, state.world);
-    const view = store.viewFor(turn, null);
+    const view = atHead ? store.viewIn(state) : store.viewFor(turn, null);
     const all = livePromises(state, ctx);
     return { state, ctx, view, all };
   });
