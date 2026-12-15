@@ -41,7 +41,7 @@ import { firstMeta, inReality, sceneOf, sliceOf } from "./realities";
 import { changeLines } from "./change-words";
 import type { ChangeRead, ChangeResult, PreparedUndo } from "./away";
 import { reversal, type UndoPlan } from "./undo";
-import type { ChangeLimits, ChangeUnit } from "./change-units";
+import { changeUnits, type ChangeLimits, type ChangeUnit } from "./change-units";
 import { checkChange, validStoredChange } from "./input";
 import { chainOf, comparePaths, keptOf, matchTurn, mergeKept, nodeKey, toldWith, turnByHash, turnsShown, type ShowingTurn } from "./path";
 import { BLANK_REVISION, blankWorld } from "./blank";
@@ -4488,17 +4488,23 @@ export class UserStore {
     // The change with the rest of its unit: the changes of its turn, or his own, that share its group.
     const group = isRecord(c.value) && typeof c.value.group === "string" ? c.value.group : null;
     const refused = { plan: { inputs: [], left: [{ code: "not_reversible", values: { change: c.id, op: c.op } }] }, chat: null };
-    const proof = turn === null ? this.store.ownerUnit?.(this.id, c.id, limits) : undefined;
-    if (turn === null && this.store.ownerUnit && (!proof || proof.issue)) return refused;
-    if (proof?.undone) return { plan: { inputs: [], left: [] }, chat: null };
+    // A tap includes the openings and bookkeeping beside the requested edit.
+    // Even without the invocation provider, check every member for an earlier
+    // reversal, including one recorded by a previous id in this same write.
+    const tapped = turn === null && isRecord(c.cite) && typeof c.cite.tap === "string";
+    let proof: ChangeUnit | undefined;
+    if (turn === null && (this.store.ownerUnit || tapped)) {
+      proof = this.store.ownerUnit
+        ? this.store.ownerUnit(this.id, c.id, limits)
+        : changeUnits(this.db, this.id, [c.id], limits).units.get(c.id);
+      if (!proof || proof.issue) return refused;
+      if (proof.undone) return { plan: { inputs: [], left: [] }, chat: null };
+    }
     const selected = proof ? new Set(proof.members) : null;
-    const tap = turn === null && isRecord(c.cite) && typeof c.cite.tap === "string" ? c.cite.tap : null;
-    // A standalone store has no invocation provider. An explicit edit still
-    // proves a unit. A content hash alone cannot prove a multi-row owner write.
+    // A content hash alone cannot prove a multi-row owner write.
     const unit = selected ? own.filter((x) => selected.has(x.id)) :
-      tap ? own.filter((x) => isRecord(x.cite) && x.cite.tap === tap) :
       group === null ? [c] : own.filter((x) => isRecord(x.value) && x.value.group === group);
-    if ((!selected && turn === null && !tap && unit.length > 1) ||
+    if ((!selected && turn === null && unit.length > 1) ||
         (selected && (!selected.has(c.id) || unit.length !== selected.size)) ||
         unit.some((x) => x.reality !== c.reality || x.job !== c.job || !validStoredChange(x, this.store.env.areas))) return refused;
     const first = unit[0] ?? c;

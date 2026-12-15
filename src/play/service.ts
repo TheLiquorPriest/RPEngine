@@ -822,12 +822,8 @@ export class PlayService {
   }
 
   /**
-   * Records the reversal of every change of an edit (his own, and what the world's defaults gave with it), each unit the last first,
-   * in one write. What is taken back is taken back; a part a later change has written since, and a part the store keeps no reverse
-   * for, are left as they are and said by name (`left`), never the reason to refuse the rest. Only when nothing at all can be
-   * taken back is nothing recorded, and the answer says what stayed and why. A reversal the world does not take is a fault, and the write fails with
-   * it, taking back what the units before recorded. Whether anything was recorded: nothing, for an edit undone already. It finds the
-   * edit among his own changes of the chat, which keep their place whatever turns left the path since, and waits for no run.
+   * Take back one tap under the writer lock. The store checks and reverses the full edit, including what
+   * the world opened with it, as one unit. A later write to a protected part leaves the unit in place.
    */
   private async undone(user: string, chat: string, undo: string): Promise<{ done: boolean; left: readonly Report[] }> {
     const s = this.deps.store.user(user);
@@ -845,14 +841,14 @@ export class PlayService {
     return await this.deps.writes.run(() => {
       const own = s.ownerChanges(chat);
       const all = own.filter((c) => isRecord(c.cite) && c.cite.tap === edit);
-      if (all.length === 0) throw new Refused("not_found", { line: "no_undo" });
+      const first = all[0];
+      if (!first) throw new Refused("not_found", { line: "no_undo" });
       // Undone already: a change of his cites one of the edit's as the one it undoes.
       const ids = new Set(all.map((c) => c.id));
       if (own.some((c) => isRecord(c.cite) && typeof c.cite.undoes === "number" && ids.has(c.cite.undoes))) return { done: false, left: [] };
-      // The store undoes a change with the rest of its unit: one change of each unit is enough.
-      const units = new Map<string, number>();
-      for (const c of all) if (!units.has(unitOf(c))) units.set(unitOf(c), c.id);
-      const { changes, left } = s.undo([...units.values()].reverse(), PLAYER);
+      // The payment and each opening can have different groups but share one tap.
+      const requested = all.find((c) => isRecord(c.cite) && c.cite.request !== undefined);
+      const { changes, left } = s.undo((requested ?? first).id, PLAYER);
       if (changes.some((c) => !c.applied)) throw new Refused("conflict", { line: "undo_not_applied" });
       // What stayed is named by what it was done to, as the world calls it now.
       const entities = s.headState(chat).state.world.entities;
