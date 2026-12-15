@@ -9,7 +9,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { JsonObject, ToolCtx } from "rp-harness/contract";
+import type { ApprovalSettled, HostTool, JsonObject, ToolCtx } from "rp-harness/contract";
 import type { Answer, RecordedRequest, Reply } from "rp-harness/testing/rig";
 import { asCommand, setSwitch } from "../../src/app/switches";
 import { TALK_SESSION } from "../../src/assistant";
@@ -93,7 +93,8 @@ describe("reviewed world writes through the mounted approval gate", () => {
   // Read the proof on this turn and stop at the real Pi question.
   async function pending(
     t: Awaited<ReturnType<typeof itemTurn>>, lead: string,
-    { direct = false, mixed = false, wake = false }: { direct?: boolean; mixed?: boolean; wake?: boolean },
+    { direct = false, mixed = false, wake = false, purpose = lead === "keeper" ? "owed" : "turn" }:
+      { direct?: boolean; mixed?: boolean; wake?: boolean; purpose?: string },
   ) {
     const { b, scope, rows, run } = t;
     if (direct) await held(b, lead);
@@ -114,7 +115,7 @@ describe("reviewed world writes through the mounted approval gate", () => {
     );
     if (wake) b.model.add(replying("Cask"));
     let finished = false;
-    const turn = (wake ? run("author", "turn") : run(lead, lead === "keeper" ? "owed" : "turn")).finally(() => { finished = true; });
+    const turn = (wake ? run("author", "turn") : run(lead, purpose)).finally(() => { finished = true; });
     const question = await b.until("item approval", () => {
       const row = b.turns.approvals.waitingIn(USER, CHAT)[0];
       if (!row && finished) throw new Error("missing item approval");
@@ -172,40 +173,100 @@ describe("reviewed world writes through the mounted approval gate", () => {
     expect(t.store.stateAt(t.scope.turn).state.world.entities.copy?.fields.merged_into).toBe("cask");
   });
 
-  for (const purpose of ["owed", "review"]) {
-    test(`an approval resumed for ${purpose} is bound to its original purpose`, async () => {
+  for (const { purpose, resume, delivered } of [
+    { purpose: "owed", resume: "review" },
+    { purpose: "review", resume: "owed" },
+    { purpose: "review", resume: "owed", delivered: true },
+    { purpose: "owed", resume: "owed" },
+    { purpose: "review", resume: "review" },
+  ]) {
+    test(`a parked Keeper write requires the original purpose: ${purpose} to ${resume}${delivered ? " with answer delivered" : ""}`, async () => {
       const t = await itemTurn();
       const { b, scope, run, rows } = t;
-      const { turn, question, before } = await pending(t, "keeper", { direct: true });
+      const { turn, question, before } = await pending(t, "keeper", { direct: true, purpose });
       // A direct harness request has no generation socket to close when the host restarts.
       await b.turns.harness.close();
       expect(await turn).toMatchObject({ status: "failed", error: { code: "closed" } });
+      const requests = b.model.requests.length;
+      expect(rows()).toEqual(before);
       await b.restart();
+
+      // Observe actual dispatch independently of the trace and the answer saved by the host.
+      const tools = b.turns.env.tools;
+      const all = tools.all.bind(tools);
+      const dispatches: string[] = [];
+      tools.all = async (at) => (await all(at)).map((tool): HostTool => tool.name !== "world_apply" ? tool : {
+        ...tool,
+        run(args, ctx) {
+          dispatches.push(ctx.callId);
+          return tool.run(args, ctx);
+        },
+      });
       const port = b.turns.approvals;
       const asked = port.asked.bind(port);
+      const settled = port.settled.bind(port);
+      const reissues: string[] = [];
+      const settlements: { id: string; how: ApprovalSettled }[] = [];
       const retold = Promise.withResolvers<string>();
       port.asked = async (at, ask) => {
+        reissues.push(ask.id);
         const result = await asked(at, ask);
         retold.resolve(ask.id);
         return result;
       };
-      const again = run("keeper", purpose, true);
-      const next = await Promise.race([retold.promise, again.then(() => null)]);
-      if (next !== null) {
-        expect(next).toBe(question.id);
-        expect(await port.answer(USER, next, { go: true })).toEqual({ ok: true });
-      }
-      expect(await again).toMatchObject({ status: "released" });
-      const events = (await b.turns.trace.records(scope)).map((r) => r.event);
-      if (purpose === "owed") {
-        expect(next).toBe(question.id);
-        expect(b.turns.store.user(USER).stateAt(scope.turn).state.world.entities.cask?.fields.qty).toBe(2);
-        expect(port.ofTurn(USER, CHAT, scope.turn)).toMatchObject([{ state: "answered", id: question.id }]);
-      } else {
+      port.settled = (at, id, how) => {
+        settlements.push({ id, how });
+        return settled(at, id, how);
+      };
+      const answer = () => port.answer(USER, question.id, { go: true });
+      const approvals = () => port.ofTurn(USER, CHAT, scope.turn);
+      const events = async () => (await b.turns.trace.records(scope)).map((r) => r.event).filter((e) =>
+        e.kind === "call_started" || e.kind === "tool_started" || e.kind === "tool_ended" || e.kind === "approval_asked" || e.kind === "approval_answered");
+      expect(approvals()).toEqual([question]);
+      const parked = await events();
+      if (delivered) expect(await answer()).toEqual({ ok: true });
+      const waiting = approvals();
+      if (delivered) expect(waiting).toMatchObject([{ id: question.id, state: "answered", answer: { go: true } }]);
+      else expect(waiting).toEqual([question]);
+
+      if (resume !== purpose) {
+        const rejected = run("keeper", resume, true);
+        expect(await Promise.race([rejected, retold.promise])).toMatchObject({ status: "failed", error: { code: "failed" } });
+        expect(await events()).toEqual(parked);
+        expect(approvals()).toEqual(waiting);
+        expect(b.model.requests).toHaveLength(requests);
+        expect(reissues).toEqual([]);
+        expect(settlements).toEqual([]);
+        expect(dispatches).toEqual([]);
         expect(rows()).toEqual(before);
-        expect(next).toBeNull();
-        expect(events.filter((e) => e.kind === "tool_ended" && e.tool === "world_apply")).toMatchObject([{ refused: { by: "right" } }]);
       }
+
+      const matching = run("keeper", purpose, true);
+      if (!delivered) {
+        expect(await Promise.race([matching, retold.promise])).toBe(question.id);
+        expect(approvals()).toEqual([question]);
+        expect(dispatches).toEqual([]);
+        expect(rows()).toEqual(before);
+        expect(await answer()).toEqual({ ok: true });
+      }
+      expect(await matching).toMatchObject({ status: "released" });
+      const after = rows();
+      expect(after.slice(before.length)).toMatchObject([
+        { applied: true, value: { entity: "cask", field: "qty", value: 2 } },
+        { applied: true, value: { entity: "copy", field: "merged_into", value: "cask" } },
+        { applied: true, value: { entity: "copy", field: "gone", value: true } },
+      ]);
+      expect(b.turns.store.user(USER).stateAt(scope.turn).state.world.entities.cask?.fields.qty).toBe(2);
+      expect(await answer()).toEqual({ ok: false, why: "settled" });
+      expect(rows()).toEqual(after);
+      expect(dispatches).toEqual([question.call]);
+      expect(b.model.requests).toHaveLength(requests + 1);
+      expect(approvals()).toMatchObject([{ id: question.id, state: "answered", answer: { go: true } }]);
+      expect(reissues).toEqual(delivered ? [] : [question.id]);
+      expect(settlements).toEqual([{ id: question.id, how: { answered: { go: true } } }]);
+      const complete = await events();
+      expect(complete.filter((e) => e.kind === "approval_answered")).toMatchObject([{ question: question.id, answer: { go: true } }]);
+      expect(complete.filter((e) => e.kind === "tool_ended" && e.tool === "world_apply")).toMatchObject([{ callId: question.call, clean: true }]);
     });
   }
 
