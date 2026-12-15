@@ -390,8 +390,11 @@ export interface StagedPress {
   label: string;
 }
 
+/** An omitted step runs on the books. Only an explicit world step runs the full simulation. */
+export type TimelapseStep = "books" | "world";
+
 /**
- * The Timelapse sheet. Its request is `lre.action {action, params: {target, overrides, followRoutine?}}`:
+ * The Timelapse sheet. Its request is `lre.action {action, params: {target, overrides, followRoutine?, step?}}`:
  * `followRoutine` true lets the POV live its routine through the skip; false holds it where the story
  * has it, as a typed span does (DESIGN §8, §9.2). Absent, the world's `paletteFollowsRoutine` decides.
  */
