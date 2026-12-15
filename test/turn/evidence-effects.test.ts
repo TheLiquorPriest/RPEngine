@@ -9,13 +9,21 @@ import type {
   AcceptedPart, Basis, Check, ContractFences, Delivery, EffectIntent, Fence, FenceDecision, JsonValue, Receipt, Ref, ReleaseCut, TrustedScope, WorkEvent,
 } from "rp-harness/contract";
 import { openDatabase, WriteQueue } from "../../src/app/database";
+import { familyTools } from "../../src/assistant/kit";
+import { ASSISTANT_DEFAULTS } from "../../src/assistant/settings";
+import { family } from "../../src/assistant/tools/revisions";
 import { migrate, Migrations } from "../../src/app/migrations";
+import { isRecord } from "../../src/shared/json";
 import { STORE_MIGRATIONS } from "../../src/store/schema";
 import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
 import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
 import { EvidenceService, type RevisionRecord } from "../../src/turn/evidence";
+import { CorrectionPreview, type CorrectionReader } from "../../src/turn/correction-preview";
+import { evidenceRoutes } from "../../src/turn/evidence-routes";
 import { EffectService, effectIntent, reversalArgs, type Command, type Writer } from "../../src/turn/effects";
 import { engine, pay, testStore, USER } from "../store/fixtures";
+import { callRoute } from "../app/call";
+import { makeBed } from "../app/helpers";
 
 const ref = (id: string, rev = "1"): Ref => ({ space: "harbor", id, rev, kind: "record", digest: id + "-" + rev });
 const work = { assignment: "trip", attempt: "first", talk: "desk" };
@@ -834,5 +842,213 @@ test("a lost host prepare reply can be explicitly aborted after revocation witho
   } finally {
     await b.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the page and revisions family walk the same scoped correction graph without changing the story", async () => {
+  const bed = await makeBed();
+  const b = open(":memory:");
+  const { writes, db, evidence: e, state } = b;
+  const [hint, heard, witness, note, plan, lost, book, backstage, door, intercept, secret] =
+    ["hint", "heard", "witness", "note", "storm", "lost", "book", "backstage", "door", "intercept", "secret"].map(id => ref(id));
+  const edge = (id: string, from: Ref, to: Ref) => ({ id, from, to, audience, producer: work });
+  try {
+    const app = await bed.open();
+    await writes.run(into => {
+      for (const r of [heard, witness, book, backstage, door]) e.append(into, revision(r), null);
+      e.append(into, { ...revision(hint), type: "release" }, null);
+      e.append(into, { ...revision(secret), audience: ["pilot"] }, null);
+      e.append(into, { ...revision(intercept), type: "action" }, null);
+      e.append(into, { ...revision(plan), type: "proposal" }, null);
+      e.append(into, { ...revision(note), type: "note" }, null);
+      e.append(into, { ...revision(lost), type: "unknown", unavailable: "removed" }, null);
+      e.link(into, { ...edge("spoken", hint, heard), relation: "excerpt", strength: "direct" });
+      e.link(into, { ...edge("saw", witness, heard), relation: "support", strength: "independent" });
+      e.link(into, { ...edge("remembered", heard, note), relation: "derivation", strength: "direct" });
+      e.link(into, { ...edge("possible", hint, plan), relation: "possible_match", strength: "candidate" });
+      e.link(into, { ...edge("missing", hint, lost), relation: "support", strength: "unknown" });
+      e.link(into, { ...edge("private", hint, secret), relation: "support", strength: "independent" });
+      e.link(into, { ...edge("concealed", hint, book), reasonRef: secret, relation: "support", strength: "independent" });
+      e.link(into, { ...edge("offstage", hint, backstage), audience: ["pilot"], relation: "support", strength: "independent" });
+      e.link(into, { ...edge("move", door, intercept), relation: "use", strength: "direct" });
+    });
+
+    let stamp = "first";
+    let mounted = true;
+    const reader: CorrectionReader = {
+      evidence: e,
+      version: () => stamp,
+      revision: (id, rev) => id === "wrong" ? hint : ref(id, rev),
+      coverage(source) {
+        if (source.id === "note") return;
+        if (source.id !== "heard") return { active: [], owed: [], unknown: false };
+        return {
+          active: [{ id: "recorder", source, delivery: { source, status: "transport", form: "range",
+            span: { part: "first", from: 2, to: 5, digest: "unprojected" } } }],
+          owed: [{ id: "relief", source, delivery: { source, status: "offered", form: "pointer" } }],
+          unknown: false,
+        };
+      },
+    };
+    const preview = new CorrectionPreview(caller => {
+      if (!mounted || (caller.kind === "assistant" && caller.scope.session !== "talk-desk")) return;
+      return reader;
+    });
+    const routes = evidenceRoutes(preview);
+    app.routes.add("turn", routes);
+    const [route] = routes;
+    expect(route.path).toBe("/api/v1/chats/:chat/evidence/:id/impact");
+    expect(route.method).toBe("GET");
+    const read = (id: string, cursor?: string, rev = "1", user = USER) => callRoute(route, {
+      params: { chat: "c", id }, user, query: cursor === undefined ? { rev } : { rev, cursor },
+    });
+    const tools = await familyTools([family], {
+      app, services: { correctionPreview: () => preview }, turns: () => { throw Error(); }, chatName: async () => null,
+    }, { read: async (kind, name) => kind === "tools" && name === "correction_preview" ? "" : undefined }, { ...ASSISTANT_DEFAULTS });
+    const [tool] = tools;
+    expect(tool).toMatchObject({ name: "correction_preview", tier: "read", replay: "safe", reading: true });
+    const ask = (args: JsonValue, session = "talk-desk") => tool.run(args, {
+      scope: { user: USER, chat: "c", session }, agent: { id: "desk", definition: "assistant" }, run: "first",
+      callId: "read", signal: new AbortController().signal, onUpdate: () => undefined,
+    });
+    const changes = () => db.query("SELECT total_changes() AS n").get();
+    const before = changes();
+    const args = { ref: hint.id, rev: hint.rev };
+    const first = await read("hint");
+    const reply = await ask(args);
+    expect(reply.error).toBeUndefined();
+    expect(reply.details).not.toHaveProperty("receipt");
+    if (!isRecord(reply.data)) throw Error();
+    expect(reply.data.items).toEqual(first.items);
+    expect(first.items[0].edges.map(x => [x.id, x.category, x.related.type])).toEqual([
+      ["spoken", "dependent", "observation"], ["possible", "candidate", "proposal"], ["missing", "unknown", "unknown"],
+    ]);
+    expect(first.items[0].uncertain).toBe(true);
+    expect(first.items[0].edges[2].related.unavailable).toBe(true);
+    expect(JSON.stringify(first)).not.toMatch(/secret|private|concealed|offstage|book|backstage|pilot|digest|harbor|audience|grant/);
+    expect(changes()).toEqual(before);
+    const cursor = first.next;
+    const next = reply.data.next;
+    if (!cursor || typeof next !== "string") throw Error();
+    expect(Buffer.byteLength(JSON.stringify(first)) + Math.ceil(cursor.length / 3) + 44).toBeLessThanOrEqual(e.host.bytes);
+    expect((await read("hint")).next?.length).toBe(cursor.length);
+
+    // A later edge must not enter either reader's cut. Independent evidence
+    // appears only as support, never as another consequence to traverse.
+    await writes.run(into => e.link(into, { ...edge("late", heard, book), relation: "support", strength: "independent" }));
+    const after = changes();
+    const second = await read("hint", cursor);
+    const continued = await ask({ ...args, cursor: next });
+    expect(continued.data).toMatchObject({ items: second.items });
+    expect(second.items[0]).toMatchObject({
+      path: ["spoken"], focus: { ref: { id: "heard" } }, uncertain: false,
+      active: [{ id: "recorder", delivery: { form: "range", status: "transport", span: { part: "first", from: 2, to: 5 } } }],
+      owed: [{ id: "relief", delivery: { form: "pointer", status: "offered" } }],
+    });
+    expect(second.items[0].edges.map(x => [x.id, x.direction, x.category, x.related.type])).toEqual([
+      ["remembered", "from", "dependent", "note"], ["spoken", "to", "dependent", "release"],
+      ["saw", "to", "independent", "observation"],
+    ]);
+    expect(JSON.stringify(second)).not.toMatch(/unprojected|digest|book|late"|pilot|secret/);
+    const last = await read("hint", second.next!);
+    expect(last.items[0]).toMatchObject({ path: ["spoken", "remembered"], coverageUnknown: true, uncertain: true });
+    expect(last.next).toBeNull();
+    expect((await read("door")).items[0].edges[0].related.type).toBe("action");
+    expect((await read("book")).items[0].edges.every(x => x.direction === "to")).toBe(true);
+
+    await expect(read("hint", cursor + "!")).rejects.toThrow("correction_stale");
+    await expect(read("book", cursor)).rejects.toThrow("correction_stale");
+    await expect(read("hint", next)).rejects.toThrow("correction_stale");
+    await expect(read("secret")).rejects.toThrow("correction_unavailable");
+    await expect(read("wrong")).rejects.toThrow("correction_unavailable");
+    await expect(read("hint", undefined, "1", "visitor")).rejects.toThrow("correction_unavailable");
+    await expect(read("hint", undefined, "bad")).rejects.toThrow("correction_unavailable");
+    await expect(read("hint", undefined, "")).rejects.toThrow();
+    for (const request of [{ ...args, chat: "elsewhere" }, { ...args, recipient: "pilot" }, { ...args, rev: 1 },
+      { ...args, cursor: "x".repeat(e.host.bytes + 1) }, { ...args, ref: "secret" }]) {
+      expect((await ask(request)).error).toBe(true);
+    }
+    expect((await ask(args, "talk-other")).error).toBe(true);
+    reader.evidence = new EvidenceService({ ...e.host, recipient: "visitor", visible: () => true });
+    await expect(read("witness")).rejects.toThrow("correction_unavailable");
+    await expect(read("hint", cursor)).rejects.toThrow("correction_unavailable");
+    reader.evidence = e;
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await expect(preview.read({ kind: "page", auth: { user: USER, access: "page", listener: "tcp", credential: null } },
+      "c", args, cancelled.signal)).rejects.toThrow();
+    const coverage = reader.coverage;
+    reader.coverage = () => ({ active: [{ id: "wrong", source: secret }], owed: [], unknown: false });
+    await expect(read("hint")).rejects.toThrow("correction_unavailable");
+    reader.coverage = () => { throw Error("private"); };
+    const refused = await ask(args);
+    expect(refused.error).toBe(true);
+    expect(JSON.stringify(refused)).not.toContain("private");
+    reader.coverage = coverage;
+    state.grant = "other";
+    await expect(read("hint", cursor)).rejects.toThrow("correction_unavailable");
+    state.grant = "1";
+    stamp = "next";
+    expect((await ask({ ...args, cursor: next })).details).toMatchObject({ refused: { code: "correction_stale" } });
+    state.allowed = false;
+    await expect(read("hint", cursor)).rejects.toThrow("correction_unavailable");
+    state.allowed = true;
+    mounted = false;
+    expect((await ask(args)).error).toBe(true);
+    mounted = true;
+    expect(changes()).toEqual(after);
+
+    const previous = await read("hint");
+    await writes.run(into => {
+      e.append(into, { ...revision(ref("hint", "2")), type: "edit" }, hint);
+      e.append(into, revision(ref("door", "2")), door);
+    });
+    expect(e.compare(basis(heard)).status).toBe("conflict");
+    expect(e.compare(basis(note)).status).toBe("conflict");
+    expect(e.compare(basis(intercept)).status).toBe("conflict");
+    for (const r of [witness, book, backstage, plan]) expect(e.compare(basis(r)).status).toBe("current");
+    expect((await read("hint")).items[0].source.type).toBe("release");
+    expect((await read("hint", undefined, "2")).items[0].source.type).toBe("edit");
+    await expect(read("hint", previous.next!, "2")).rejects.toThrow("correction_stale");
+
+    await writes.run(into => {
+      const corrected = ref("door", "2");
+      e.append(into, { ...revision(ref("intercept", "2")), type: "action", basis: basis(corrected) }, intercept);
+      e.append(into, { ...revision(ref("reply-two")), type: "release", basis: basis(ref("intercept", "2")) }, null);
+      e.link(into, { ...edge("return", ref("intercept", "2"), corrected), relation: "use", strength: "direct" });
+    });
+    const corrected = await read("door", undefined, "2");
+    expect(corrected.items[0].edges[0].related.ref.rev).toBe("2");
+    const refreshed = await read("door", corrected.next!, "2");
+    expect(refreshed.items[0].edges[0].related.type).toBe("release");
+    const final = await read("door", refreshed.next!, "2");
+    expect(final.items[0].focus.ref.id).toBe("reply-two");
+    expect(final.next).toBeNull();
+
+    // Continued adjacency stays on one snapshot even after a filtered page.
+    // Limit the frontier independently of the number of visible edges.
+    await writes.run(into => {
+      for (let i = 0; i < 8; i++) {
+        const child = ref("page-" + i);
+        e.append(into, revision(child), null);
+        e.link(into, { ...edge("read-" + i, book, child), relation: "use", strength: "direct" });
+      }
+    });
+    reader.evidence = new EvidenceService({ ...e.host, rows: 5 });
+    const small = await read("book");
+    expect(small.items[0].edges.filter(x => x.direction === "from")).toHaveLength(2);
+    const more = await read("book", small.next!);
+    expect(more.items[0].edges.map(x => x.id)).toEqual(["read-2", "read-3"]);
+    const bounded = await read("book", more.next!);
+    expect(bounded.items[0]).toMatchObject({ truncated: true, uncertain: true });
+    reader.evidence = new EvidenceService({ ...e.host, bytes: 4600 });
+    const narrow = await read("book");
+    expect(narrow.items[0]).toMatchObject({ truncated: true, uncertain: true });
+    expect(Buffer.byteLength(JSON.stringify(narrow)) + Math.ceil((narrow.next?.length ?? 0) / 3) + 44).toBeLessThanOrEqual(4600);
+    reader.evidence = new EvidenceService({ ...e.host, bytes: 128 });
+    await expect(read("book")).rejects.toThrow("correction_unavailable");
+  } finally {
+    await b.close();
+    await bed.remove();
   }
 });
