@@ -44,7 +44,7 @@ export type ChangeResult = { kind: "words"; lines: [number, string][]; oversized
  * A fold to run on a worker thread:
  * - `node`: the state at one stored path node
  * - `revision`: the initial state of one stored world revision
- * - `startOf`: a turn's starting state (including placed job/owner changes)
+ * - `startOf`: a turn's starting state (including placed job/owner changes), at `atNode` when rebased
  * - `head`: a chat's head state with trailing owner (and optional pending job) changes
  * - `end`/`nodes`: the state at the end of an unstored path (a question's, a swipe flipped, or inside an uncommitted write)
  */
@@ -52,7 +52,7 @@ export type FoldJob =
   | { user: string; changes: ChangeRead }
   | { user: string; node: string }
   | { user: string; revision: string }
-  | { user: string; startOf: string }
+  | { user: string; startOf: string; atNode?: string }
   | { user: string; head: string; node: string | null; jobs: boolean }
   | { user: string; end: string; turn: string; nodes: readonly (readonly [key: string, prev: string | null, turn: string, depth: number])[] };
 
@@ -61,7 +61,7 @@ export function foldJobKey(job: FoldJob): string {
   if ("changes" in job) return JSON.stringify(job);
   if ("node" in job && !("head" in job)) return `node:${job.node}`;
   if ("revision" in job) return `rev:${job.revision}`;
-  if ("startOf" in job) return `start:${job.startOf}`;
+  if ("startOf" in job) return job.atNode === undefined ? `start:${job.startOf}` : `start-node:${job.atNode}`;
   if ("head" in job) return `head:${job.head}:${job.node ?? "~"}:${job.jobs ? 1 : 0}`;
   return `path:${job.end}`;
 }

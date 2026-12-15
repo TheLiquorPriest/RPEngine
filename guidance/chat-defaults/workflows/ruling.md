@@ -2,6 +2,10 @@
 # A workflow the Author chooses from the index of workflows in its opening. `when` says when it fits; the
 # composer's Depth control offers it by the same line.
 when: a question out of character - a rule, a number, what the player's character would know
+contracts:
+  version: 1
+  definitions: {}
+  uses: []
 # Its phases, in order, each a name and one line; the Author marks each with `workflow` as it enters it.
 phases:
   ask: The answer found, from the GM, the Co-writer or the record, and what of it may be told without giving a secret away.

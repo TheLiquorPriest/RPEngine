@@ -17,6 +17,7 @@ const ctxOf = (turn: string, job?: string): ToolCtx => ({
   run: "run-1",
   callId: `call-${Math.random()}`,
   signal: new AbortController().signal,
+  right: "yes",
   onUpdate: () => undefined,
 });
 

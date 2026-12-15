@@ -140,6 +140,8 @@ describe("the scenario-aware six-part inspector, words editor, and before-first-
     expect(FAMILY_STATE_WORDS).toEqual({ reach: "within reach", out: "out of reach" });
     expect(SKILL_STATE_WORDS).toEqual({ off: "off", listed: "listed", brief: "in brief", always: "whole", when: "loaded when asked for" });
     expect(LAID_STATE_WORDS).toEqual({ on: "on", off: "off", first: "at its first piece", "at-hand": "at hand", "first-at-hand": "at hand at its first piece" });
+    expect(RIGHT_LABELS.filter(({ values }) => values.includes("merge")).map(({ key }) => key)).toEqual(["records.world"]);
+    expect(RIGHT_STATE_WORDS.merge).toBe("merge only");
     expect(RIGHT_STATE_WORDS.own).toBe("its own person's");
     expect(RIGHT_STATE_WORDS.perceive).toBe("what reached a person");
     expect(RIGHT_STATE_WORDS["own-table"]).toBe("its own table");

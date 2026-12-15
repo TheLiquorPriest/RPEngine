@@ -10,6 +10,7 @@ import type { Answer, Reply } from "rp-harness/testing/rig";
 import type { ApiRoutes } from "../../src/shared/api";
 import { FIRST_REALITY, STORE_OPS, type ChangeInput } from "../../src/store/types";
 import { replyProblems } from "../app/call";
+import { STARTER_WORLDS } from "../../src/packs/index";
 import { asUnit, posting } from "../../src/packs/economy/core/pay";
 import { ownerJobOps } from "../../src/turn/owner-jobs";
 import { engine, inventedWorld, make, play, shown } from "../store/fixtures";
@@ -973,4 +974,45 @@ test("destination protection keeps independent relation endpoints actionable", a
   const links = s.headState(CHAT).state.world.entities.wren!.relations;
   expect(links.some((r) => r.type === "knows" && r.to === "market_square")).toBe(true);
   expect(links.some((r) => r.type === "knows" && r.to === "cellar")).toBe(false);
+});
+
+test("mounted native item Undo checks links inside the writer and keeps a linked tap whole", async () => {
+  const b = await openTurnBed({ answers: [], off: ["rules/unsourced"] });
+  beds.push(b);
+  await playsWorld(b, STARTER_WORLDS.modern_slice_of_life("harbour", "Harbour"));
+  const s = b.turns.store.user(USER);
+  const scope = { user: USER, chat: CHAT, session: "talk-dock" };
+  await b.app.writes.run((db) => db.run("INSERT INTO talk (user,id,chat,opened) VALUES (?,?,?,1)", [USER, scope.session, CHAT]));
+  const path = `/api/v1/chats/${CHAT}`;
+  const fix = async (fix: object) => {
+    const reply = await b.page<{ applied: boolean; undo: string }>("POST", path + "/taps", { kind: "fix", fix });
+    expect(reply.body.applied).toBe(true);
+    return reply.body.undo;
+  };
+  const label = (item: string, name: string) => ({ do: "label", item, name });
+  const take = (id: string) => b.page<{ applied: boolean }>("POST", path + "/edits/" + id + "/undo");
+  const first = await fix({ things: [label("pov_keys", "Spare"), label("pov_phone", "Handset")], label: "First" });
+  await fix({ thing: label("pov_keys", "Ring") });
+  expect((await take(first)).body.applied).toBe(true);
+  expect((await take(first)).body.applied).toBe(false);
+  const entities = () => s.headState(CHAT).state.world.entities;
+  expect([entities().pov_keys?.name, entities().pov_phone?.name]).toEqual(["Ring", "Phone"]);
+  const linked = await fix({ things: [label("pov_keys", "Spare"), label("pov_phone", "Handset")], label: "Second" });
+  const ids = s.ownerChanges(CHAT).slice(-2).map((c) => c.id);
+  const rows = s.ownerChanges(CHAT);
+  const queue = b.app.writes;
+  const run = queue.run.bind(queue);
+  queue.run = async <T>(work: (db: Database) => T, name?: string) => run((db) => {
+    if (name === "undoing an edit of yours") b.turns.talks.keepChanges(db, scope, "edit", "one", "unit", ids);
+    return work(db);
+  }, name);
+  try {
+    expect((await take(linked)).body.applied).toBe(false);
+  } finally {
+    queue.run = run;
+  }
+  expect(s.ownerChanges(CHAT)).toEqual(rows);
+  expect((await b.turns.talks.undoThread(scope, ids[1]!)).changes).toHaveLength(2);
+  expect([entities().pov_keys?.name, entities().pov_phone?.name]).toEqual(["Ring", "Phone"]);
+  expect((await take(linked)).body.applied).toBe(false);
 });
