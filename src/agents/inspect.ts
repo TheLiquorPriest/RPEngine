@@ -16,7 +16,7 @@
 
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentWay, DefinitionKeySource, JsonValue, LayerLevel, ListedDefinition } from "rp-harness/contract";
+import type { AgentWay, DefinitionKeySource, HostTool, JsonValue, LayerLevel, ListedDefinition } from "rp-harness/contract";
 import { movesOf as readMoved, type Moves } from "rp-harness/helpers";
 import { RouteError } from "../app";
 import { isMissing, readText } from "../app/disk";
@@ -436,10 +436,15 @@ export async function inspectAgentFolder(
   return { files, scenarios, shadowed, ownWords, shippedParts };
 }
 
+/** Definition sources keep the winning scenario prefix on the effective key. */
+function effectiveKey(key: string): string {
+  return key.replace(/^(?:as|for|playing|session)\.(?:"(?:[^"\\]|\\.)*"|[^.]+)\./, "");
+}
+
 /** Evaluates whether a `permissions.yml` right key is open according to `agent.sources`. */
-function isRightOpen(agent: ListedDefinition, right: string): boolean | null {
+function isRightOpen(agent: ListedDefinition, right: string, states?: readonly string[]): boolean | null {
   const sources = agent.sources ?? [];
-  const findSource = (key: string): DefinitionKeySource | undefined => sources.find((s) => s.heldBy === undefined && s.key === key);
+  const findSource = (key: string): DefinitionKeySource | undefined => sources.find((s) => s.heldBy === undefined && effectiveKey(s.key) === key);
 
   if (right === "draw") {
     const src = findSource("draw");
@@ -464,6 +469,7 @@ function isRightOpen(agent: ListedDefinition, right: string): boolean | null {
   }
   const src = findSource(right);
   if (src === undefined) return false;
+  if (right === "records.world") return src.value === "yes" || (src.value === "merge" && states?.includes("merge") === true);
   return src.value === "yes" || src.value === "own" || src.value === "perceive" || src.value === "lent" || src.value === "own-table" || src.value === "write" || src.value === "reply";
 }
 
@@ -473,18 +479,19 @@ function isRightOpen(agent: ListedDefinition, right: string): boolean | null {
  * - `"Held, and its right is closed"` when a tool is `held` in `tools.yml` and its right is closed.
  * - `"Its right is open, and it is off"` when a tool is `off` in `tools.yml` and its right is open.
  */
-export function findToolRightDisagreements(agent: ListedDefinition, hostToolRights: ReadonlyMap<string, string>): ToolDisagreementView[] {
+export function findToolRightDisagreements(agent: ListedDefinition, hostToolRights: ReadonlyMap<string, Pick<HostTool, "right" | "rightStates">>): ToolDisagreementView[] {
   const out: ToolDisagreementView[] = [];
   const sources = agent.sources ?? [];
-  const rightOf = (tool: string): string | undefined => hostToolRights.get(tool) ?? RPH_TOOL_RIGHTS[tool];
 
   for (const src of sources) {
-    if (src.heldBy !== undefined || !src.key.startsWith("tools.")) continue;
-    const tool = unquoteSegment(src.key.slice("tools.".length));
+    const key = effectiveKey(src.key);
+    if (src.heldBy !== undefined || !key.startsWith("tools.")) continue;
+    const tool = unquoteSegment(key.slice("tools.".length));
     if (tool === "*") continue;
-    const right = rightOf(tool);
+    const host = hostToolRights.get(tool);
+    const right = host?.right ?? RPH_TOOL_RIGHTS[tool];
     if (right === undefined) continue;
-    const open = isRightOpen(agent, right);
+    const open = isRightOpen(agent, right, host?.rightStates);
     if (open === null) continue;
     if (src.value === "held" && !open) {
       out.push({ tool, right, kind: "held-closed", message: "Held, and its right is closed" });

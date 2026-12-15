@@ -33,6 +33,7 @@ import type { IndexFeed } from "../adapter/lumiverse/index-feed";
 import type { LumiverseReads } from "../adapter/lumiverse/reads";
 import type { Stores } from "../adapter/lumiverse/stores";
 import { type App, LIVE_JOBS, RouteError, WritesClosed } from "../app";
+import { readMark, ReadRefused } from "../app/workers/reads";
 import { writeSetting } from "../app/settings-routes";
 import type { JobTools } from "../app/hooks";
 import { portTexts, readConfig } from "../app/config-read";
@@ -386,7 +387,7 @@ export interface TurnsOptions {
 
 /** Everything the turn lane made, for the composition and the routes. */
 export interface Turns {
-  authority: LaneAuthority;
+  authority?: LaneAuthority;
   lane: TurnLane;
   store: Store;
   harness: PlacingHarness;
@@ -729,8 +730,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     lines: (at) => loreLines(loadGuidance(files, chatLevels(at))),
     away: (input) => app.workers.run("catalogue", input),
     meaning: {
-      find: (at, text, limit) =>
-        meaning.nearest(at.user, at.chat, "lore", text, limit, async () => (await lore.catalog(at)).map((e) => ({ id: e.id, revision: hashJson([e.revision, e.title, e.text]), text: `${e.title}\n${e.text}` }))),
+      find: (at, text, limit, catalogue) =>
+        meaning.nearest(at.user, at.chat, "lore", text, limit, async () => (await (catalogue ? catalogue() : lore.catalog(at))).map((e) => ({ id: e.id, revision: hashJson([e.revision, e.title, e.text]), text: `${e.title}\n${e.text}` }))),
     },
   });
   // RPH's small durable state, which also keeps an indexing job's plan with the job (plan 3.2 §7.5).
@@ -1131,7 +1132,34 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return null;
     },
     reads,
+    (user, brief, signal) => {
+      const source = options.lumiverse()?.reads;
+      const mounted = () => user === owner() && source === options.lumiverse()?.reads;
+      if (!mounted()) throw new ReadRefused("stale");
+      const snapshot = source?.bookFile?.(user);
+      if (snapshot) return { file: snapshot.file, current: () => mounted() && snapshot.current() };
+      return source?.httpBooks?.(user, brief, app.workers, signal, mounted) ?? null;
+    },
   );
+  // A continued turn can be joined again while a read is pending. Fence both the
+  // original request and the joined target (the latter also has the worker snapshot).
+  const joinedLore = async <T>(scope: Scope, signal: AbortSignal | undefined, read: (at: Scope) => Promise<T>) => {
+    signal?.throwIfAborted();
+    if (scope.user !== owner()) throw new ReadRefused("stale");
+    const at = joined(scope);
+    const mark = (target: Scope) => {
+      const generation = target.turn === undefined ? null : store.db.query(
+        "SELECT speaker, persona FROM turn_prompt WHERE user = ? AND chat = ? AND turn = ?",
+      ).get(target.user, target.chat, target.turn);
+      return JSON.stringify([readMark(store, target, {}), generation]);
+    };
+    const before = mark(scope);
+    const target = at === scope ? before : mark(at);
+    const result = await read(at);
+    signal?.throwIfAborted();
+    if (scope.user !== owner() || before !== mark(scope) || (at !== scope && target !== mark(at)) || joined(scope).turn !== at.turn) throw new ReadRefused("stale");
+    return result;
+  };
   // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.
   const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
@@ -1327,11 +1355,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     lore: {
       activated: lorePorts.activated,
-      // Older harnesses cap tool ids themselves and give no signal for either use.
-      // Prompt activation and attachments must not inherit a tool's selector count.
-      read: (scope, ids, reader, signal?: AbortSignal, purpose?: "tool" | "activation") =>
-        lorePorts.read(joined(scope), ids, reader, signal, purpose ?? (signal ? "tool" : "activation")),
-      search: (scope, query, reader, signal?: AbortSignal) => lorePorts.search(joined(scope), query, reader, signal),
+      read: (scope, ids, reader, signal, purpose) => joinedLore(scope, signal, (at) => lorePorts.read(at, ids, reader, signal, purpose)),
+      search: (scope, query, reader, signal) => joinedLore(scope, signal, (at) => lorePorts.search(at, query, reader, signal)),
     },
     prompt: prompts,
     stores: {
@@ -1589,7 +1614,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const picturesWorker = assetPath(process.env.RPH_IMAGES_WORKER);
   const codemodeModule = assetPath(process.env.RPH_CODEMODE_WASM);
   const codemodeWorker = assetPath(process.env.RPH_CODEMODE_WORKER);
-  const authority = mountAuthority(app, store, clock, env, options.authority);
+  const authority = options.authority && mountAuthority(app, store, clock, env, options.authority,
+    () => harness, scope => talks.agent(scope));
   const harness = placingJobs(
     createHarness(env, {
       appName: "RPE",
@@ -1600,10 +1626,13 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     place,
   );
   const close = harness.close.bind(harness);
-  harness.close = () => {
-    authority.close();
-    return close();
-  };
+  if (authority) {
+    let closing: Promise<void> | undefined;
+    harness.close = () => {
+      authority.drain();
+      return closing ??= close().finally(authority.close);
+    };
+  }
   approvals.bind(harness.approvals);
   trace.attachWatches(harness.watches, owner(), async (scope) => (await harness.jobs.list({ user: scope.user })).jobs.filter((j) => j.scope.session === scope.session && (scope.chat === undefined || j.scope.chat === scope.chat)).map((j) => j.id));
   const resumes = (options.resumes ?? harnessResumes)(() => harness);
@@ -1762,6 +1791,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { authority: authority.lane, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
+  built = { authority: authority?.lane, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }

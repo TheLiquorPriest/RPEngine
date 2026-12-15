@@ -2,10 +2,11 @@
 // per operation. The private participant never appears on the Harness.
 import { AsyncLocalStorage } from "node:async_hooks";
 import type {
-  AuthorityPort, Clock, ContractFences, Control, Environment, HostUserScope, OwnerCommand, TrustedScope,
+  AuthorityPort, Clock, ContractFences, Control, Environment, Harness, HostUserScope, RunScope, OwnerCommand, TrustedScope,
 } from "rp-harness/contract";
 import type { App } from "../../app";
 import type { CallAuth } from "../../app/routes";
+import { liveTrace } from "../../app/live";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
@@ -16,30 +17,36 @@ import { discover, observer, unsettled } from "./recovery";
 import type { AuthoritySource, Catalog, LaneAuthority, Lookup, Press, ReadTarget, Recovery, SeatOwner } from "./types";
 
 export type * from "./types";
+export { bindAuthority, takeAuthority } from "./source";
 
 type Page = { auth: CallAuth } & ({ target: ReadTarget } | { target: Press; control: Control; variant: OwnerCommand });
 
-export function mountAuthority(app: App, store: Store, clock: Clock, env: Environment, initial?: AuthoritySource) {
+export function mountAuthority(app: App, store: Store, clock: Clock, env: Environment, source: AuthoritySource,
+  harness: () => Harness, definition: (scope: RunScope) => Promise<string>) {
   const local = new AsyncLocalStorage<Operation>();
   const stop = new AbortController();
   const active = new Set<Operation>();
   const legacy = env.trace;
   let peer: ContractFences | undefined;
-  let source: AuthoritySource | undefined;
-  let cursorKey: Uint8Array | undefined;
+  requireEvidence(env.durable && !env.durable.readOnly && source.cursorKey.length >= 32, "unavailable");
+  const cursorKey = Uint8Array.from(source.cursorKey);
+  let draining = false;
   let starting = false;
-  let startup: HostUserScope | undefined;
+  let installation: HostUserScope | undefined;
   let ready = false;
   let opening = 0;
+  const drained = Promise.withResolvers<void>();
 
-  function close() {
+  async function close() {
     stop.abort();
     ready = false;
     peer = undefined;
-    cursorKey?.fill(0);
+    installation = undefined;
+    cursorKey.fill(0);
     for (const op of active) op.close();
+    if (opening) await drained.promise;
+    await source.close();
   }
-  app.builds.stopping.addEventListener("abort", close, { once: true });
 
   function user() {
     const owner = app.config.lumiverse.user;
@@ -67,15 +74,15 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   const port = {
     async acquire() {
       const op = local.getStore();
-      if (cursorKey && op?.current()) return op.lease(cursorKey);
+      if (op?.current()) return op.lease(cursorKey);
     },
     inventory(scope) {
       if (stop.signal.aborted) return "closed";
-      if (!source || !ready || !peer) return "unavailable";
+      if (draining || !ready || !peer) return "unavailable";
       try {
         if (scope.user !== user() || scope.host !== env.id) return "forbidden";
         const view = source.inventory(scope.user);
-        if (!same(scope, view.scope)) return "stale";
+        if (!same(scope, view.scope) || !same(view.scope, installation)) return "stale";
         if (!view.barred || opening || active.size || app.db.inTransaction || app.writes.waiting
           || unsettled(app, scope.user)) return "unresolved";
         return view.state;
@@ -83,13 +90,21 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     },
     seat(owner: SeatOwner) {
       try {
-        if (!ready || owner.user !== user() || !Object.hasOwn(owner, "chat")) return;
+        if (!(starting || ready) || owner.user !== user() || !Object.hasOwn(owner, "chat")) return;
         const frozen = structuredClone(owner);
-        const writer = source?.seat?.(structuredClone(frozen));
+        const writer = source.seat(structuredClone(frozen));
         if (writer) {
-          const store = source?.store(frozen);
-          if (store && writer.current()?.store === store) return observer(frozen, writer,
-            () => ready && user() === frozen.user && !app.builds.barred && source?.store(frozen) === store);
+          const store = source.store(frozen);
+          const identity = writer.current();
+          if (store && identity && identity.store === store && identity.generation === installation?.generation
+            && identity.writer === source.writer(frozen)) {
+            const id = identity.writer;
+            return observer(frozen, writer, () => {
+              const view = source.inventory(frozen.user);
+              return (starting || ready && view.state === "ready") && user() === frozen.user
+                && same(installation, view.scope) && source.store(frozen) === store && source.writer(frozen) === id;
+            });
+          }
         }
       } catch { /* No verified writer. */ }
     },
@@ -134,48 +149,57 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     async decision(s, op, i) { return bound(s).match(s, op, i).decision(s, op, i); },
   };
 
-  async function run<T>(locator: Lookup, signal: AbortSignal, call: (op: Operation) => Promise<T>, page?: Page) {
+  async function run<T>(locator: Lookup, signal: AbortSignal, call: (op: Operation) => Promise<T>, page?: Page, auth = page?.auth) {
     const resolver = source;
     const handle = peer;
     const recovery = locator.kind === "recover";
-    requireEvidence(resolver && handle && (recovery ? starting : ready), "unavailable");
+    requireEvidence(!draining && handle && (recovery ? starting : ready && !app.builds.barred), "unavailable");
     const allowed = () => {
-      if (!(recovery ? starting : ready) || resolver !== source || handle !== peer || app.builds.barred
-        || locator.user !== user() || signal.aborted || stop.signal.aborted || page && !authenticated(app, page.auth)
-        || !cursorKey || Buffer.compare(cursorKey, resolver.cursorKey) !== 0) return false;
+      if (!(recovery ? starting : ready) || handle !== peer || recovery && app.builds.stopping.aborted
+        || locator.user !== user() || signal.aborted || stop.signal.aborted || auth && !authenticated(app, auth)
+        || Buffer.compare(cursorKey, resolver.cursorKey) !== 0) return false;
       const inventory = resolver.inventory(locator.user);
-      return inventory.barred === recovery && (recovery || inventory.state === "ready")
+      return same(installation, inventory.scope) && inventory.barred === recovery && (recovery || inventory.state === "ready")
         && inventory.scope.user === locator.user && inventory.scope.host === env.id;
     };
     requireEvidence(allowed(), "forbidden");
+    if (!recovery) app.builds.admitted();
     opening++;
     try {
-      const held = await resolver.hold(structuredClone(locator), AbortSignal.any([signal, stop.signal]));
+      const interrupts = [signal, stop.signal];
+      if (page || recovery) interrupts.push(app.builds.stopping);
+      const held = await resolver.hold(structuredClone(locator), AbortSignal.any(interrupts), auth, definition);
       requireEvidence(held, "forbidden");
       let op: Operation | undefined;
       try {
-        requireEvidence(allowed(), "forbidden");
+        requireEvidence(!draining && (recovery || !app.builds.barred) && allowed(), "forbidden");
         const facts = structuredClone(held.current(app.db));
         requireEvidence(facts, "forbidden");
         validate(facts, locator);
+        const writer = ({ scope, root }: Catalog) =>
+          resolver.writer({ user: scope.user, chat: scope.chat, session: root });
+        const owner = writer(facts);
+        const aggregate = facts.catalog && writer(facts.catalog);
+        requireEvidence(owner && (!facts.catalog || aggregate), "unavailable");
         const stamp = digest(facts);
         const original = recovery ? undefined : chatStamp(store, facts.scope);
         const check = () => {
           if (!allowed()) return false;
           const now = held.current(app.db);
-          if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)) return false;
-          if (page) {
+          if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)
+            || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
+          if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
-            if (account.host !== env.id || account.user !== now.scope.user || account.principal !== now.scope.principal
+            if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
+              || account.host !== env.id || account.user !== now.scope.user || account.principal !== now.scope.principal
               || account.generation !== now.scope.generation) return false;
-            if (page.target.kind === "talks" && !catalog(resolver, { scope: now.scope, store: now.store, root: now.root })) return false;
+            if (page?.target.kind === "talks" && !catalog(resolver, { scope: now.scope, store: now.store, root: now.root })) return false;
           }
           const c = now.catalog?.scope;
           if (now.catalog && !catalog(resolver, now.catalog)) return false;
           if (c && (!Object.hasOwn(c, "chat") || !held.visible(app.db, c, now.recipient, c.grant)
             || held.external(app.db, c.grant) !== "current")) return false;
-          return recovery ? same(resolver.inventory(locator.user).scope, startup)
-            : chatStamp(store, facts.scope) === original;
+          return recovery || chatStamp(store, facts.scope) === original;
         };
         const candidate = page && "control" in page ? press(facts, page.target, page.control, page.variant) : undefined;
         if (page && !("control" in page)) readDestination(facts, page.target);
@@ -183,7 +207,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         requireEvidence(op.current(), "forbidden");
         active.add(op);
         const result = await local.run(op, call, op);
-        if (page && !candidate) requireEvidence(op.current(), "stale");
+        if (auth) requireEvidence(op.current(), "stale");
         return result;
       } finally {
         if (op) {
@@ -192,35 +216,39 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         }
         held.release();
       }
-    } finally { opening--; }
+    } finally {
+      if (--opening === 0 && stop.signal.aborted) drained.resolve();
+    }
   }
 
-  function attach(input: AuthoritySource) {
-    requireEvidence(!source && input.cursorKey instanceof Uint8Array && input.cursorKey.length >= 32, "unavailable");
-    source = input;
-    cursorKey = Uint8Array.from(input.cursorKey);
-    if (input.work) env.work = input.work(port.acquire);
-    if (input.trace) env.trace = input.trace(legacy, lane.trace);
-  }
-
+  env.work = source.work(() => {
+    const op = local.getStore();
+    if (!op?.facts.producer || op.facts.use.kind === "recover" || !op.current()) return;
+    return { facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
+  });
   const lane: LaneAuthority = {
-    async activate(input) {
-      requireEvidence(!starting && !ready && !stop.signal.aborted && env.durable && !env.durable.readOnly, "unavailable");
-      if (input && input !== source) attach(input);
+    current() {
+      if (!ready || draining) return;
+      try {
+        const view = source.inventory(user());
+        if (view.state === "ready" && same(installation, view.scope)) return structuredClone(view.scope);
+      } catch { /* A lost grant cannot certify idle. */ }
+    },
+    async activate() {
+      requireEvidence(peer && !starting && !ready && !draining && !stop.signal.aborted, "unavailable");
       const resolver = source;
-      requireEvidence(resolver && peer, "unavailable");
       const owner = user();
       const scan = app.config.workers.readSources;
       const barrier = () => {
         const state = resolver.inventory(owner);
         const { principal, generation, grant } = state.scope;
-        requireEvidence(!stop.signal.aborted && state.barred && state.scope.user === owner
+        requireEvidence(!stop.signal.aborted && !app.builds.stopping.aborted && !draining && state.barred && state.scope.user === owner
           && state.scope.host === env.id && user() === owner && [principal, generation, grant?.space,
             grant?.id, grant?.kind, grant?.rev, grant?.digest].every(nonblank), "unresolved");
         return state;
       };
       const identity = structuredClone(barrier().scope);
-      startup = identity;
+      installation = identity;
       starting = true;
       try {
         let unresolved = false;
@@ -236,24 +264,57 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           } catch { unresolved = true; }
         };
         await discover(app, owner, recover);
-        for await (const batch of resolver.pending(owner, scan, stop.signal)) {
+        const signal = AbortSignal.any([stop.signal, app.builds.stopping]);
+        for await (const batch of resolver.pending(owner, scan, signal)) {
+          requireEvidence(!signal.aborted && same(identity, barrier().scope), "unresolved");
           requireEvidence(batch.length <= scan, "unavailable");
           for (const key of batch) await recover(key);
         }
         const end = barrier();
         requireEvidence(!unresolved && end.state === "ready" && same(identity, end.scope) && !unsettled(app, owner)
           && !app.db.inTransaction && !app.writes.waiting && !opening, "unresolved");
+        resolver.open();
+        const opened = resolver.inventory(owner);
+        requireEvidence(!opened.barred && opened.state === "ready" && same(identity, opened.scope), "unresolved");
         ready = true;
       } catch (error) {
         throw error instanceof EvidenceError ? error : new EvidenceError("unresolved");
       } finally {
         starting = false;
-        startup = undefined;
+        if (!ready) installation = undefined;
       }
+    },
+    async post(auth, session, message, sink, signal, stored) {
+      const locator = { kind: "post", user: user(), session, run: crypto.randomUUID(), message } satisfies Lookup;
+      await run(locator, signal, async op => {
+        const api = harness();
+        const { user, chat, session } = op.scope;
+        requireEvidence(api.talk && op.facts.agent, "unavailable");
+        await api.talk({ user, session, ...(chat && { chat }) }, op.facts.agent.definition, message, sink, signal,
+          { stored: () => { requireEvidence(op.current(), "stale"); stored?.(); } });
+      }, undefined, structuredClone(auth));
     },
     async read(auth, target, signal, call) {
       const page = structuredClone({ auth, target });
-      return run({ kind: "page", user: user(), target: page.target }, signal, op => call(structuredClone(op.scope)), page);
+      const selected = page.target;
+      if (selected.kind === "run" && selected.operation !== "run-heads") {
+        const { chat, session, turn, run, id, generation } = selected;
+        requireEvidence(run && run === id && generation && authenticated(app, page.auth), "forbidden");
+        const heads: ReadTarget = { chat, session, turn, run, kind: "run", id, depth: "summary",
+          operation: "run-heads", generation: source.inventory(user()).scope.generation };
+        const found = await lane.read(page.auth, heads, signal, async scope => {
+          const rows = await harness().watches.runHeads?.(scope, run, { signal });
+          return rows && !rows.unavailable && rows.items.some(row => row.run === run && row.generation === generation)
+            ? scope : undefined;
+        });
+        requireEvidence(found, "forbidden");
+        return runRead(scope => { requireEvidence(sameScope(scope, found), "stale"); return call(scope); });
+      }
+      return runRead(call);
+
+      function runRead(read: typeof call) {
+        return run({ kind: "page", user: user(), target: selected }, signal, op => read(structuredClone(op.scope)), page);
+      }
     },
     async command(auth, target, control, variant, signal, call) {
       const page = structuredClone({ auth, target, control, variant });
@@ -269,6 +330,23 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     trace: target => local.getStore()?.trace(target) === true,
     beatCount: (scope, work) => local.getStore()?.beatCount(scope, work),
   };
-  if (initial) attach(initial);
-  return { lane, close };
+  app.builds.pending(() => opening + Number(starting));
+  // A receiver can drain a buffered event on a different async stack.
+  // Keep the original publisher's predicate through that final delivery.
+  const traces = new WeakMap<Operation, Required<Environment["trace"]>>();
+  function trace() {
+    const op = local.getStore();
+    if (!op) return;
+    let port = traces.get(op);
+    if (!port) {
+      port = liveTrace(app.live, legacy, target => op.trace(target));
+      traces.set(op, port);
+    }
+    return port;
+  }
+  env.trace = {
+    event: record => legacy.event(record), delta: delta => legacy.delta(delta), flush: () => legacy.flush(),
+    record: item => trace()?.record(item), stream: item => trace()?.stream(item),
+  };
+  return { lane, drain() { draining = true; }, close };
 }

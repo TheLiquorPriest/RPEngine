@@ -125,7 +125,7 @@ export function servedRpe(): ServedRpe {
       const s = bed.store.user(USER);
       const tools = new Map((await engineTools({ store: s, env: bed.store.env, writes: bed.writes, files: shippedTexts(), search: stateScan, ...PORTS })).map((t) => [t.name, t]));
       const tool = tools.get("world_apply") as HostTool;
-      const call: ToolCtx = { scope: { user: USER, chat, session: "session-1", turn }, agent: { id: "author-1", definition: "author" }, run: turn, callId: `call-${++asked}`, signal: new AbortController().signal, onUpdate: () => undefined };
+      const call: ToolCtx = { scope: { user: USER, chat, session: "session-1", turn }, agent: { id: "author-1", definition: "author" }, run: turn, callId: `call-${++asked}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
       const out = await tool.run(asHarnessPasses(tool, { operations }), call);
       expect(out.error).toBeUndefined();
     },

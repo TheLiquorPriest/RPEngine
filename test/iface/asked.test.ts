@@ -33,7 +33,7 @@ async function gated(t: Rig, approvals: ApprovalsPort, name: string, args: JsonO
   const tool = t.tools.get(name);
   if (!tool) throw new Error(`no tool ${name}`);
   const scope = { user: "user-a", chat: "chat-a", session: "s-1", turn: t.turn.id };
-  const ctx: ToolCtx = { scope, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: "call-1", signal: new AbortController().signal, onUpdate: () => undefined };
+  const ctx: ToolCtx = { scope, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: "call-1", signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
   if (tool.tier === "write" && tool.lane !== undefined) {
     const setting = await approvals.permission(scope, tool.lane);
     if (setting === "never") return null;
