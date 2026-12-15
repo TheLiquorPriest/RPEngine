@@ -27,7 +27,7 @@ import type { Holding, MindEditOp, MindLengths } from "../shared/minds";
 import type { EditOp } from "../shared/edit-ops";
 import { isBlobHash, isWorkspacePath } from "../shared/stores";
 import type { ChatScheduleChange, RoutineEntry } from "../shared/routines";
-import { blockShapeProblems, ROUTINE_AWARENESS, ROUTINE_MODES, ROUTINE_ROLES, SKIP_LIVES } from "../shared/routines";
+import { blockShapeProblems, validScheduleChange, ROUTINE_AWARENESS, ROUTINE_MODES, ROUTINE_ROLES, SKIP_LIVES } from "../shared/routines";
 import { isBand, tierOf } from "../shared/tiers";
 import type { EffectSpec, FieldDef, FieldType, WorldDoc } from "../shared/world";
 import { BUILTIN_RELATIONS, formatMoney, readSectionFeed, spanRecords } from "../shared/world";
@@ -811,26 +811,6 @@ interface EditIngress {
 
 const nonblank = (v: unknown): v is string => str(v) && v.trim() !== "";
 
-function scheduleChange(v: unknown): boolean {
-  if (!isRecord(v)) return false;
-  if (v.off === true) return v.until === null || Number.isFinite(v.until);
-  const time = (t: unknown) => str(t) && /^([01]\d|2[0-4]):[0-5]\d$/.test(t);
-  const weighted = (xs: unknown) => Array.isArray(xs) && xs.every((x) => isRecord(x) && hasOwn(x, "value") && Number.isFinite(x.weight));
-  if (!Array.isArray(v.slots) || !v.slots.length || !v.slots.every((s) => isRecord(s) && time(s.start) && time(s.end)
-    && (s.weighted === undefined || weighted(s.weighted)) && (s.given === undefined || (isRecord(s.given) && Object.values(s.given).every(weighted))))) return false;
-  const r = v.recurrence;
-  return r === undefined || (isRecord(r) && ["day", "week", "month", "year"].some((every) => r.every === every)
-    && [r.weekdays, r.days].every((days) => days === undefined || (Array.isArray(days) && days.every(Number.isInteger)))
-    && (r.except === undefined || (Array.isArray(r.except) && r.except.every(nonblank)))
-    && [r.from, r.until].every((date) => date === undefined || nonblank(date)));
-}
-
-function readOrg(change: unknown) {
-  const inner = isRecord(change) && change.do === "propose" ? change.change : change;
-  if (isRecord(inner) && inner.do === "found" && !str(inner.type)) return null;
-  return parseOrgOp(change);
-}
-
 /** Check the GM registration before any earlier operation runs. The effect keeps its world-dependent checks. */
 function allowedEffect(reg: Registry, op: Extract<EditOp, { op: "effect" }>): boolean {
   const def = reg.effects.get(op.effect);
@@ -841,22 +821,7 @@ function allowedEffect(reg: Registry, op: Extract<EditOp, { op: "effect" }>): bo
     if (optional) key = key.slice(0, -1);
     if (!hasOwn(op.args, key)) return optional;
     const value = op.args[key];
-    // The registry declares presence only. Shipped GM effects also share argument forms.
-    if (!op.effect.startsWith("orgs.") && !op.effect.startsWith("economy.")) return value !== undefined && (!str(value) || nonblank(value));
-    if (optional && key !== "powers") {
-      if (["account", "asset", "owner", "by", "party", "org", "worker", "from", "buyer", "holder", "founder", "trustee", "beneficiary", "product", "approver", "who"].includes(key)) return nonblank(value);
-      if (["cents", "units", "price", "asking_price", "value"].includes(key)) return Number.isFinite(value);
-      return true;
-    }
-    switch (key) {
-      case "change": return readOrg(value) !== null;
-      case "atm": return value === null || typeof value === "boolean";
-      case "cents":
-      case "units":
-      case "price": return Number.isFinite(value);
-      case "powers": return nonblank(value) || (Array.isArray(value) && value.every(nonblank));
-      default: return nonblank(value);
-    }
+    return value !== undefined && (def.gmArg?.(key, value) ?? true);
   });
 }
 
@@ -877,7 +842,7 @@ export function parseEditOps(raw: unknown, most?: number, ingress?: EditIngress)
       if (blockShapeProblems(value, false).length) return null;
       return { ...op, value };
     }
-    if (op.op === "schedule_override" && op.value !== null && !scheduleChange(op.value)) return null;
+    if (op.op === "schedule_override" && op.value !== null && !validScheduleChange(op.value)) return null;
     if (op.op === "item" || op.op === "place") {
       const c = op.change;
       for (const [key, value] of Object.entries(c)) {
@@ -1033,7 +998,7 @@ function parseEditOp(o: Record<string, unknown>, str: typeof nonblank): EditOp |
       return change ? { op: "place", change } : null;
     }
     case "org": {
-      const change = readOrg(o.change);
+      const change = parseOrgOp(o.change);
       return change ? { op: "org", change } : null;
     }
     default:

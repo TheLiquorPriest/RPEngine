@@ -97,6 +97,22 @@ test("Assistant threads and jobs see an edit since the last turn and its Undo wh
   expect(done.body.applied).toBe(true);
   expect((await historical())?.text).toBe(original);
 
+  // A named trial still reads its own snapshot when an off-turn reader requests the head.
+  const baseState = structuredClone(await store.afar(() => u.stateAt(turn).state));
+  baseState.world.entities.bram!.fields.description = "Keeps the trial ledger.";
+  const trial = await b.turns.writes.run(() => u.trials.open({
+    turn, chat: CHAT, name: "ledger", owner: "gm", who: "gm", seed: "trial-1", baseUpto: 0, openState: baseState, baseState,
+    atClock: null, atLabel: null, beat: null, purpose: "ledger", isTable: false, now: 1,
+  }));
+  try {
+    const offTurn = { user: USER, chat: CHAT, session: "ledger" };
+    const spot = await compiledSpot({ store, files, due: timeDue(store), log: b.app.log }, offTurn, loadGuidance(files, offTurn), [], { head: true, trial: trial.name });
+    expect(spot?.text).toContain("Keeps the trial ledger.");
+    expect(spot?.text).not.toContain(changed);
+  } finally {
+    await b.turns.writes.run(() => u.trials.setStatus(trial.id, "dropped", 2));
+  }
+
   const given = async () => {
     const before = b.model.requests.length;
     const started = await b.page<{ job: JobView }>("POST", `/api/v1/chats/${CHAT}/jobs`, { definition: "assistant", brief: "List what is going on." });

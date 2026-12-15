@@ -18,6 +18,7 @@
 // Demotion stops processes and narrows rendering; balances stay live, so promotion restores
 // nothing stale. The trial balance is 0 at every level mix.
 
+import { validProjectSteps } from "../../../shared/projects";
 import type { JsonObject, JsonValue } from "../../../shared/json";
 import { hasOwn, isRecord } from "../../../shared/json";
 import type { EntityId } from "../../../shared/ids";
@@ -1221,13 +1222,33 @@ function registerActions(r: CoreRegistry): void {
   r.action({ id: "set_pay_prefs", pack: "economy", params: { tiers: { type: "text", example: [{ use: "debit", max: 100 }, { use: "cash" }] } }, requires: ["money_feature('payment_prefs', self)"], outcomes: { default: [{ type: "economy.set_pay_prefs", args: { tiers: "=params.tiers", who: "self" } }] }, lexicon: ["i'd rather pay with"], ...phone });
 }
 
+/** Literal argument shapes for GM edits, including the resets used by the money controls. */
+function gmArg(type: string, key: string, value: JsonValue): boolean {
+  switch (key) {
+    case "remove": case "story": return typeof value === "boolean";
+    case "elect": return typeof value === "boolean" || (typeof value === "string" && ["yes", "on", "true", "start", "no", "off", "false", "stop"].includes(value.trim().toLowerCase()));
+    case "steps": return validProjectSteps(value);
+    case "due_day": case "statement_day": return value === null || (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 31);
+    case "cents": case "rate": case "pct": case "hours_per_week": case "year": case "price": case "value": case "asking_price":
+    case "share": case "units": case "votes": case "factor": case "days": return Number.isFinite(value);
+    case "name": case "memo": case "clear": case "label": case "title": return typeof value === "string";
+    case "status": if (type === "economy.tax_status") return value === null || typeof value === "string"; break;
+    case "to": if (type === "economy.route") return value === null || typeof value === "string"; break;
+  }
+  return typeof value === "string" && value.trim() !== "";
+}
+
 export const economyPack: PackDef = {
   id: "economy",
   label: "Economy",
   version: 1,
   domain: "money",
   requires: ["space"],
-  register(r) {
+  register(core) {
+    const r: CoreRegistry = {
+      ...core,
+      effect: (def) => core.effect(def.gm && !def.gmArg ? { ...def, gmArg: (key, value) => gmArg(def.type, key, value) } : def),
+    };
     for (const t of TABLES) r.table({ id: t.id, schema: t.schema, columns: t.columns, defaults: t, shipped: SHIPPED[t.id] ?? [] });
     for (const def of EVENTS) r.event(def);
     registerCashRule(r);
