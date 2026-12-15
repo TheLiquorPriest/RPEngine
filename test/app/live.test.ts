@@ -4,10 +4,11 @@
 // socket tests start the server in-process on a free loopback port.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { TraceRecord } from "rp-harness/contract";
+import type { StockTraceRecord, StreamPiece, TracePort, TraceRecord } from "rp-harness/contract";
 import type { App, LiveBatch, LiveData, LiveEvent, LivePublish, RunningServer } from "../../src/app";
 import { LIVE_KINDS, LIVE_PATH, LIVE_PROTOCOL, LIVE_TOKEN_ENDED, LiveHub, problemsOf, TOKEN_PROTOCOL_PREFIX } from "../../src/app";
-import { LIVE_SOCKET } from "../../src/app/live";
+import { gatherLiveKinds, LIVE_JOBS, LIVE_SOCKET, liveTrace } from "../../src/app/live";
+import { TALK_KIND } from "../../src/turn/talk";
 import { isRecord } from "../../src/shared/json";
 import { type Bed, makeBed, makeKey, rawSocket } from "./helpers";
 
@@ -25,8 +26,8 @@ function reader(): { batches: LiveBatch[]; full: boolean; take(batch: LiveBatch)
 }
 
 /** A piece of a model call's text as it streams, the `i`th. */
-function delta(i: number, text = `The tide comes in over the harbor wall, piece ${i}.`): LivePublish<"delta"> {
-  return { kind: "delta", data: { run: "turn-harbor", agent: "author-1", call: 1, text, at: i } };
+function delta(i: number, text = `The tide comes in over the harbor wall, piece ${i}.`) {
+  return { kind: "delta", data: { run: "turn-harbor", agent: "author-1", call: 1, text, at: i } } satisfies LivePublish<"delta">;
 }
 
 /** A record of RPH's trace as the turn lane publishes it. */
@@ -115,6 +116,170 @@ describe("the live hub", () => {
     for (const event of each) live.publish("chat-a", event);
     expect(new Set<string>(each.map((e) => e.kind))).toEqual(new Set(Object.keys(LIVE_KINDS)));
     expect(r.batches.flatMap((b) => b.events.map((e) => ({ kind: e.kind, key: e.key, data: e.data }))) as unknown[]).toEqual(each.map((e) => ({ kind: e.kind, key: e.kind === "state" ? "state" : undefined, data: e.data })));
+  });
+});
+
+const source = {
+  run: "run-a", scope: { user: "guest", chat: "chat-a", session: "session-a" },
+  path: { space: "world", branch: "main", epoch: "one" }, generation: "g1",
+};
+
+function piece(seq: number, textAt: number, text: string, agent = "lead") {
+  return { ...source, agent, call: 1, at: seq, attempt: 1, fromSeq: seq, toSeq: seq, text, textAt } satisfies StreamPiece;
+}
+
+describe("paired live delivery", () => {
+  const legacy: TracePort = { event() {}, delta() {}, async flush() {} };
+
+  test("one delayed reader joins only adjacent matching slices without slowing another", () => {
+    const hub = new LiveHub({ queueEvents: 12, now: () => 0 });
+    const slow = reader();
+    const fast = reader();
+    const following = hub.follow("chat-a", { ...slow, writable: () => !slow.full });
+    const open = hub.follow("chat-a", fast);
+    slow.full = true;
+    const port = liveTrace(hub, legacy, () => true);
+    port.stream(piece(1, 0, "A🌊"));
+    port.stream(piece(2, 1, "🌊B"));
+    port.stream({ ...piece(3, 4, "C"), thinking: "🌑", thinkingAt: 6 });
+    port.stream({ ...piece(4, 5, "D"), thinking: "E", thinkingAt: 8 });
+    port.stream(piece(5, 0, "x", "other"));
+    port.stream(piece(6, 6, "F"));
+    port.stream({ ...piece(7, 0, "G"), attempt: 2 });
+    port.record({ ...source, seq: 8, at: 8, event: { kind: "tried_again", call: 1, how: "now" } });
+    port.stream({ ...piece(9, 1, "H"), attempt: 2 });
+    port.stream({ ...piece(10, 2, "I"), generation: "g2", attempt: 2 });
+    expect(fast.batches.map((b) => b.events[0]?.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(slow.batches).toHaveLength(0);
+    slow.full = false;
+    following.ready();
+    const batch = slow.batches[0]!;
+    expect(batch.missed).toBeUndefined();
+    expect(batch.events.map((e) => e.seq)).toEqual([4, 5, 6, 7, 8, 9, 10]);
+    expect(batch.events[0]?.data).toEqual({ ...piece(4, 0, "A🌊BCD"), thinking: "🌑E", thinkingAt: 6, fromSeq: 1 });
+    following.stop();
+    open.stop();
+    expect(hub.heldNow()).toEqual({ follows: 0, held: 0 });
+  });
+
+  test("completion permits guarded delivery only for admitted events", () => {
+    const hub = new LiveHub({ queueEvents: 2, now: () => 0 });
+    const accepted = reader();
+    const denied = reader();
+    let complete = false;
+    let revoked = false;
+    const a = hub.follow("chat-a", { ...accepted, writable: () => complete });
+    const b = hub.follow("chat-a", { ...denied, writable: () => complete });
+    const port = liveTrace(hub, legacy, {
+      trace: target => !complete && target.kind === "run_started",
+      delivery: target => !revoked && target.generation === source.generation,
+    });
+    const start = { ...source, seq: 1, at: 1, event: { kind: "run_started", run: "talk", lead: "pilot" } } satisfies StockTraceRecord;
+    port.record(start);
+    complete = true;
+    port.record({ ...start, seq: 2 });
+    a.ready();
+    expect(accepted.batches).toMatchObject([{ events: [{ seq: 1, data: start }] }]);
+    revoked = true;
+    b.ready();
+    expect(denied.batches).toEqual([{ chat: "chat-a", events: [], missed: { from: 1, to: 1 } }]);
+    a.stop();
+    b.stop();
+    expect(hub.heldNow()).toEqual({ follows: 0, held: 0 });
+  });
+
+  test("replayed bytes, holes, conflicting bytes and revoked producer grants", () => {
+    const hub = new LiveHub({ queueEvents: 8, now: () => 0 });
+    const page = reader();
+    const following = hub.follow("chat-a", page);
+    let generation = "g1";
+    const port = liveTrace(hub, legacy, (target) => target.generation === generation && target.path.epoch === "one");
+    page.full = true;
+    hub.publish("chat-a", { kind: "state", data: {} });
+    port.stream(piece(1, 0, "🌊"));
+    port.stream(piece(1, 0, "🌊"));
+    port.stream(piece(2, 0, "other"));
+    port.stream(piece(4, 12, "gap"));
+    following.ready();
+    expect(page.batches[1]?.events.map((e) => e.seq)).toEqual([3, 4, 5]);
+    expect(page.batches[1]?.missed).toEqual({ from: 2, to: 5, run: "run-a", generation, agent: "lead" });
+    port.stream(piece(5, 15, "discard"));
+    generation = "g2";
+    port.stream(piece(6, 22, "stale"));
+    port.stream({ ...piece(7, 0, "new"), generation });
+    following.ready();
+    expect(page.batches[2]?.missed).toEqual({ from: 6, to: 6 });
+    expect(page.batches[2]?.events).toHaveLength(1);
+    expect(JSON.stringify(page.batches)).not.toMatch(/discard|stale/);
+    expect(() => port.stream({ ...piece(8, -1, "bad"), generation })).toThrow("live.trace");
+    following.stop();
+  });
+
+  test("run, agent and talk queues share space and retain global transport order", () => {
+    const hub = new LiveHub({ queueEvents: 2, now: () => 0, kinds: gatherLiveKinds([{ name: "talks", liveKinds: [TALK_KIND] }]) });
+    const page = reader();
+    const following = hub.follow("chat-a", page);
+    const port = liveTrace(hub, legacy, () => true);
+    page.full = true;
+    hub.publish("chat-a", { kind: "state", data: {} });
+    port.stream(piece(1, 0, "A"));
+    port.stream(piece(2, 1, "B"));
+    port.stream(piece(3, 0, "quiet", "helper"));
+    port.stream(piece(4, 2, "C"));
+    port.record({ ...source, seq: 5, at: 5, event: { kind: "player_answered", call: "ask", text: "a" } });
+    port.stream(piece(6, 3, "D"));
+    const talk = (agent: string, text: string) => TALK_KIND.publish(hub, "chat-a", { talk: "t", say: "thinking", agent, text });
+    talk("lead", "one");
+    talk("lead", "two");
+    talk("helper", "three");
+    TALK_KIND.publish(hub, "chat-a", { talk: "t", say: "finish" });
+    hub.publish("chat-a", { kind: "reply", data: { run: "r", from: 3, text: "🌊" } });
+    hub.publish("chat-a", { kind: "reply", data: { run: "r", from: 5, text: "C" } });
+    following.ready();
+    const batch = page.batches[1]!;
+    expect(batch.missed).toEqual({ from: 2, to: 3, run: "run-a", generation: "g1", agent: "lead" });
+    expect(batch.events.map((e) => e.seq)).toEqual([4, 5, 6, 7, 9, 10, 11, 13]);
+    expect(batch.events[4]?.data).toMatchObject({ text: "onetwo" });
+    expect(batch.events.at(-1)?.data).toEqual({ run: "r", from: 3, text: "🌊C" });
+    following.stop();
+  });
+
+  test("paired chatless records are whitelisted and historic callbacks still reach the existing sink", async () => {
+    const hub = new LiveHub({ queueEvents: 2, now: () => 0 });
+    const other = reader();
+    const page = reader();
+    hub.follow("chat-a", other);
+    hub.follow(LIVE_JOBS, page);
+    const calls: string[] = [];
+    const port = liveTrace(hub, {
+      event(r) { calls.push(r.run); }, delta(d) { calls.push(d.agent); }, async flush() { calls.push("flush"); },
+    }, (target) => target.scope.chat === undefined && target.scope.session === "job");
+    const base = { ...source, at: 2, scope: { user: "guest", session: "job" } };
+    const ref = { space: "world", kind: "result", id: "public", rev: "1", digest: "d" };
+    const result = { content: [], details: { private: true }, data: { private: true }, boundary: "private" };
+    const record = {
+      ...base, seq: 1, sources: [{ ...ref, id: "private" }], membershipRev: "private",
+      event: { kind: "tool_ended", invocation: "a", resultRef: ref, callId: "c", tool: "list", result,
+        clean: true, endedRun: false, ms: 1, receipts: ["private"] },
+    };
+    const tool: StockTraceRecord = { ...record, event: { ...record.event, kind: "tool_ended" } };
+    port.record(tool);
+    port.record({ ...base, seq: 2, event: { kind: "tool_started", invocation: null, callId: "c", tool: "list", args: { private: true } } });
+    port.record({ ...base, seq: 3, event: { kind: "runs_on", call: 1, effort: "high" } });
+    port.stream({ ...piece(4, 0, "A"), scope: base.scope });
+    port.record({ ...base, seq: 5, event: { kind: "window_changed", window: "w", life: "chat", op: "members", members: { removed: ["private"] } } });
+    port.stream(piece(5, 1, "private"));
+    port.event({ ...base, seq: 6, event: { kind: "paused", call: 1 } });
+    port.delta(delta(1).data);
+    await port.flush();
+    expect(calls).toEqual(["run-a", "author-1", "flush"]);
+    expect(other.batches).toEqual([]);
+    expect(page.batches).toHaveLength(5);
+    expect(JSON.stringify(page.batches)).not.toContain("private");
+    expect(page.batches[0]?.events[0]?.data).toMatchObject({ event: { invocation: "a", resultRef: ref, result: { content: [] } } });
+    expect(page.batches[1]?.events[0]?.data).toMatchObject({ event: { invocation: null, args: null } });
+    for (const batch of page.batches) expect(problemsOf(LIVE_SOCKET.answers, { type: "events", ...batch })).toEqual([]);
+    expect(() => hub.publish("chat-b", { kind: "trace", data: RECORD })).toThrow("live.scope");
   });
 });
 
@@ -299,6 +464,51 @@ describe("the live socket's bounds", () => {
     page.close();
     const later = page.messages.flatMap((m) => (JSON.parse(m) as { events?: LiveEvent[] }).events ?? []).map((e) => e.seq);
     expect(later.slice(-3)).toEqual([newest + 1, newest + 2, newest + 3]);
+  });
+
+  test("a shared socket preserves quiet streams and reports oversized messages under its effective settings", async () => {
+    const app = await bed.open({ config: { live: { queueEvents: 3, messageBytes: 1024 } } });
+    const server = await app.start();
+    const p = await page(server, await makeKey(app, "web"));
+    for (const chat of ["chat-a", "chat-b"]) {
+      const following = p.next("following");
+      p.socket.send(JSON.stringify({ op: "follow", chat }));
+      await following;
+    }
+    const port = liveTrace(app.live, { event() {}, delta() {}, async flush() {} }, (target) => target.path.epoch === "one");
+    const missed = p.next("events");
+    port.stream(piece(1, 0, "🌊".repeat(1024)));
+    expect(await missed).toMatchObject({ chat: "chat-a", events: [], missed: { from: 1, to: 1, run: "run-a", agent: "lead", generation: "g1" } });
+    const quiet = p.next("events");
+    app.live.publish("chat-b", delta(1));
+    expect(await quiet).toMatchObject({ chat: "chat-b", events: [{ seq: 1, data: delta(1).data }] });
+    const next = p.next("events");
+    port.stream(piece(2, 2048, "B"));
+    expect(await next).toMatchObject({ chat: "chat-a", events: [{ seq: 2, data: piece(2, 2048, "B") }] });
+    p.socket.close();
+    await p.closed;
+    expect(app.live.heldNow()).toEqual({ follows: 0, held: 0 });
+  });
+
+  test("a revoked address loses its subscription and a later grant cannot revive it", async () => {
+    const app = await bed.open();
+    const server = await app.start();
+    const p = await page(server, await makeKey(app, "web"));
+    let granted = true;
+    const chat = "~to:slot";
+    app.live.addresses((name) => granted && name === "slot");
+    const following = p.next("following");
+    p.socket.send(JSON.stringify({ op: "follow", chat }));
+    await following;
+    granted = false;
+    const refused = p.next("refused");
+    app.live.publish(chat, delta(1));
+    await refused;
+    granted = true;
+    app.live.publish(chat, delta(2));
+    expect(app.live.readers(chat)).toBe(0);
+    expect(p.messages.map((m) => m.type)).toEqual(["following", "refused"]);
+    p.socket.close();
   });
 
   test("a page follows at most liveSocket.maxFollows chats at once: one more is refused in words that name the setting, and after an unfollow it may follow another", async () => {

@@ -331,7 +331,7 @@ describe("Verified footing: passing time in pieces equals passing time whole", (
         const tool = tools.get("world_apply")!;
         return tool.run(
           { operations: [op] },
-          { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId, signal: new AbortController().signal, onUpdate: () => undefined },
+          { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined },
         );
       };
       return { s, turn, call };

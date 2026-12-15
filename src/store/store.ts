@@ -40,8 +40,8 @@ import { readSnapshot, snapshotRows, type SnapshotDoc, type SnapshotRows } from 
 import { firstMeta, inReality, sceneOf, sliceOf } from "./realities";
 import { changeLines } from "./change-words";
 import type { ChangeRead, ChangeResult, PreparedUndo } from "./away";
-import { reversal, type UndoPlan } from "./undo";
-import type { ChangeLimits, ChangeUnit } from "./change-units";
+import { reversal, type ItemProof, type UndoPlan } from "./undo";
+import { changeUnits, type ChangeLimits, type ChangeUnit } from "./change-units";
 import { checkChange, validStoredChange } from "./input";
 import { chainOf, comparePaths, keptOf, matchTurn, mergeKept, nodeKey, toldWith, turnByHash, turnsShown, type ShowingTurn } from "./path";
 import { BLANK_REVISION, blankWorld } from "./blank";
@@ -1013,7 +1013,7 @@ export class Store {
       storedBefore = new Set(this.storedAncestors(job.user, job.node));
     } else if ("startOf" in job) {
       isStoredNodeJob = true;
-      const node = this.db.query<{ node: string }, [string, string]>("SELECT node FROM turn WHERE user = ?1 AND id = ?2").get(job.user, job.startOf)?.node;
+      const node = job.atNode ?? this.db.query<{ node: string }, [string, string]>("SELECT node FROM turn WHERE user = ?1 AND id = ?2").get(job.user, job.startOf)?.node;
       storedBefore = node === undefined ? new Set() : new Set(this.storedAncestors(job.user, node));
     } else if ("head" in job) {
       isStoredNodeJob = true;
@@ -3132,12 +3132,21 @@ export class UserStore {
 
   // ------------------------------------------------------------ state
 
+  /** The turn at its own node or another stored position of that same turn on a served path. */
+  private turnAtNode(turnId: string, atNode?: string): Pick<TurnRow, "id" | "chat" | "node" | "depth"> {
+    const turn = this.turnToWrite(turnId);
+    if (atNode === undefined || atNode === turn.node) return turn;
+    const position = this.db.query<{ depth: number }, [string, string, string]>("SELECT depth FROM path_node WHERE user = ? AND key = ? AND turn = ?").get(this.id, atNode, turnId);
+    if (!position) throw new StoreInputError(`${atNode} is not a path node of turn ${turnId}`);
+    return { id: turn.id, chat: turn.chat, node: atNode, depth: position.depth };
+  }
+
   /**
-   * State at a turn, along the path it was made on; inside an open turn, with its staged changes. A turn joined to another holds no
+   * State at a turn on its original path or at the given path node; inside an open turn, with its staged changes. A turn joined to another holds no
    * changes of its own any more: reading it is refused, naming the turn it joined.
    */
-  stateAt(turnId: string): Folded {
-    return this.foldNode(this.turnToWrite(turnId).node).folded;
+  stateAt(turnId: string, atNode?: string): Folded {
+    return this.foldNode(this.turnAtNode(turnId, atNode).node).folded;
   }
 
   /**
@@ -3185,12 +3194,12 @@ export class UserStore {
   }
 
   /**
-   * The state a turn started from, along the path it was made on: before any change of its own. What
+   * The state a turn started from, on its original path or at the given path node: before any change of its own. What
    * a briefing at its start was shown, whatever the turn recorded since. A joined turn is refused, as
    * every reading of one is, naming the turn it joined.
    */
-  startOf(turnId: string): Folded {
-    const t = this.turnToWrite(turnId);
+  startOf(turnId: string, atNode?: string): Folded {
+    const t = this.turnAtNode(turnId, atNode);
     const current = this.store.markOf(this.id, t.chat);
     const mark = this.store.nodeMark(this.id, t.chat, t.node, current);
     const startKey = `${this.cacheKey(t.node)}\u0000^`;
@@ -3203,7 +3212,7 @@ export class UserStore {
     if (jobs.length === 0 && owner.length === 0) return before;
     const placedCount = jobs.length + owner.length;
     if (this.store.thread === "rpe" && placedCount > this.store.workerFoldAt) {
-      if (this.store.refusesLong()) throw new FoldAway({ user: this.id, startOf: t.id }, placedCount, this.store);
+      if (this.store.refusesLong()) throw new FoldAway({ user: this.id, startOf: t.id, ...(atNode === undefined ? {} : { atNode }) }, placedCount, this.store);
       this.store.log?.("A fold over the bar ran on RPE's thread: what asked for it cannot wait for a worker thread.", { node: t.node, changes: placedCount, asked: askersOf(new Error().stack) });
     }
     const state = draft(before.state);
@@ -3974,15 +3983,16 @@ export class UserStore {
     }
     if ("startOf" in job) {
       const t = this.turnToWrite(job.startOf);
-      const prev = this.db.query<{ prev: string | null }, [string, string]>("SELECT prev FROM path_node WHERE user = ? AND key = ?").get(this.id, t.node)?.prev ?? null;
-      this.startOf(job.startOf);
+      const node = job.atNode ?? t.node;
+      this.startOf(job.startOf, job.atNode);
+      const prev = this.db.query<{ prev: string | null }, [string, string]>("SELECT prev FROM path_node WHERE user = ? AND key = ?").get(this.id, node)?.prev ?? null;
       const out: { key: string; node: string | null }[] = [];
       if (prev !== null) out.push({ key: prev, node: prev });
       else {
         const rev = this.chatOrThrow(t.chat).revision;
         if (rev !== null) out.push({ key: `~${rev}`, node: null });
       }
-      out.push({ key: `${t.node}\u0000^`, node: t.node });
+      out.push({ key: `${node}\u0000^`, node });
       return out;
     }
     if ("head" in job) {
@@ -4099,11 +4109,11 @@ export class UserStore {
   }
 
   /**
-   * What stands just before each of `turns` on the path it was made on: jobs' changes placed there, and his own (plan §10.9, §6.3
+   * What stands just before each of `turns` at the given node: jobs' changes placed there, and his own (plan §10.9, §6.3
    * l.632). The paths are read once for all of them, a stretch two of them share once, and each path's jobs are placed in one pass
    * (`jobsAlong`), where a node on it gets the placing the path that ends at it would give it.
    */
-  private placedAt(turns: readonly TurnRow[]): Map<string, { jobs: JobChange[]; owner: OwnerChange[] }> {
+  private placedAt(turns: readonly Pick<TurnRow, "id" | "chat" | "node">[]): Map<string, { jobs: JobChange[]; owner: OwnerChange[] }> {
     const out = new Map<string, { jobs: JobChange[]; owner: OwnerChange[] }>();
     if (turns.length === 0) return out;
     const ends = [...new Set(turns.map((t) => t.node))];
@@ -4473,22 +4483,28 @@ export class UserStore {
    * none for a change no longer on its chat's path. `turn` is the change's turn, null for one of his own; `own` the changes of the
    * same turn, or his own of the same chat, among which its unit (the changes sharing its group) is.
    */
-  private undoPlan(c: ChangeRow, turn: TurnRow | null, own: readonly ChangeRow[], limits?: ChangeLimits): { plan: UndoPlan; chat: string | null } {
+  private undoPlan(c: ChangeRow, turn: TurnRow | null, own: readonly ChangeRow[], limits?: ChangeLimits, items?: ItemProof): { plan: UndoPlan; chat: string | null } {
     const offPath = { plan: { inputs: [], left: [{ code: "not_on_path", values: { change: c.id, op: c.op } }] }, chat: null };
     // The change with the rest of its unit: the changes of its turn, or his own, that share its group.
     const group = isRecord(c.value) && typeof c.value.group === "string" ? c.value.group : null;
     const refused = { plan: { inputs: [], left: [{ code: "not_reversible", values: { change: c.id, op: c.op } }] }, chat: null };
-    const proof = turn === null ? this.store.ownerUnit?.(this.id, c.id, limits) : undefined;
-    if (turn === null && this.store.ownerUnit && (!proof || proof.issue)) return refused;
-    if (proof?.undone) return { plan: { inputs: [], left: [] }, chat: null };
+    // A tap includes the openings and bookkeeping beside the requested edit.
+    // Even without the invocation provider, check every member for an earlier
+    // reversal, including one recorded by a previous id in this same write.
+    const tapped = turn === null && isRecord(c.cite) && typeof c.cite.tap === "string";
+    let proof: ChangeUnit | undefined;
+    if (turn === null && (this.store.ownerUnit || tapped)) {
+      proof = this.store.ownerUnit
+        ? this.store.ownerUnit(this.id, c.id, limits)
+        : changeUnits(this.db, this.id, [c.id], limits).units.get(c.id);
+      if (!proof || proof.issue) return refused;
+      if (proof.undone) return { plan: { inputs: [], left: [] }, chat: null };
+    }
     const selected = proof ? new Set(proof.members) : null;
-    const tap = turn === null && isRecord(c.cite) && typeof c.cite.tap === "string" ? c.cite.tap : null;
-    // A standalone store has no invocation provider. An explicit edit still
-    // proves a unit. A content hash alone cannot prove a multi-row owner write.
+    // A content hash alone cannot prove a multi-row owner write.
     const unit = selected ? own.filter((x) => selected.has(x.id)) :
-      tap ? own.filter((x) => isRecord(x.cite) && x.cite.tap === tap) :
       group === null ? [c] : own.filter((x) => isRecord(x.value) && x.value.group === group);
-    if ((!selected && turn === null && !tap && unit.length > 1) ||
+    if ((!selected && turn === null && unit.length > 1) ||
         (selected && (!selected.has(c.id) || unit.length !== selected.size)) ||
         unit.some((x) => x.reality !== c.reality || x.job !== c.job || !validStoredChange(x, this.store.env.areas))) return refused;
     const first = unit[0] ?? c;
@@ -4496,7 +4512,11 @@ export class UserStore {
     const reverse = (before: StoreState, now: StoreState, later: readonly ChangeRow[] = []): UndoPlan => {
       const was = inReality(before, first.reality);
       const is = inReality(now, first.reality);
-      return was === undefined || is === undefined ? { inputs: [], left: [{ code: "unknown_reality", values: { change: c.id, op: c.op, reality: first.reality } }] } : reversal(unit, was, is, this.store.env, later);
+      if (was === undefined || is === undefined) return { inputs: [], left: [{ code: "unknown_reality", values: { change: c.id, op: c.op, reality: first.reality } }] };
+      if (!items) return reversal(unit, was, is, this.store.env, later);
+      const owners = tapped && selected ? items(unit, was.world) : null;
+      if (!owners || unit.some((x) => !owners.has(x.id))) return refused.plan;
+      return reversal(unit, was, is, this.store.env, later, false, owners);
     };
     if (turn === null) {
       const chat = c.chat ?? "";
@@ -4547,7 +4567,7 @@ export class UserStore {
    * away. What would be left is listed; when a later change has written the same part since, nothing is recorded for it. A change
    * still staged in an open turn is taken back with `dropStaged` instead.
    */
-  undo(changeIds: number | readonly number[], by: string | null = "player", limits?: ChangeLimits): { changes: ChangeRow[]; left: Report[] } {
+  undo(changeIds: number | readonly number[], by: string | null = "player", limits?: ChangeLimits, items?: ItemProof): { changes: ChangeRow[]; left: Report[] } {
     const changes: ChangeRow[] = [];
     const left: Report[] = [];
     for (const id of typeof changeIds === "number" ? [changeIds] : changeIds) {
@@ -4555,10 +4575,10 @@ export class UserStore {
       const turn = c.chat === null ? this.turnOrThrow(c.turn) : null;
       if (turn?.status === "open") throw new StoreInputError(`change ${id} is staged in an open turn: dropStaged takes it back`);
       const own = turn === null ? this.ownerChanges(c.chat ?? "") : this.changes(turn.id);
-      const { plan, chat } = this.undoPlan(c, turn, own, limits);
+      const { plan, chat } = this.undoPlan(c, turn, own, limits, items);
       left.push(...plan.left);
       if (chat === null || plan.inputs.length === 0) continue;
-      changes.push(...this.addOwnerChanges(chat, plan.inputs.map((i): ChangeInput => ({ ...i, by, source: "player", cite: { ...(isRecord(i.cite) ? i.cite : {}), undoes: id }, reality: c.reality }))).changes);
+      changes.push(...this.addOwnerChanges(chat, plan.inputs.map((i, index): ChangeInput => ({ ...i, by, source: "player", cite: { ...(isRecord(i.cite) ? i.cite : {}), undoes: plan.origins?.[index] ?? id }, reality: c.reality }))).changes);
     }
     return { changes: changes.map(shownChange), left };
   }

@@ -107,7 +107,9 @@ taken_from: Operation {{n}} ({{op}}): {{what}} was taken from {{holder}}, who is
 in_two_places: Operation {{n}} ({{op}}): {{what}} was lying at {{where}} and in {{holder}} at once; it is moved as asked.
 not_taken_in_hand: Operation {{n}} ({{op}}): {{what}} is a vehicle and was not taken in hand: it changed hands where it stands.
 no_condition: Operation {{n}} ({{op}}): {{what}} has no condition recorded and its field gives none to start from, so nothing was changed.
-same_name: Operation {{n}} ({{op}}): {{name}} was made as asked; {{same}} stood under that name already{{#where}} {{where}}{{/where}}. If they are one thing, world_apply with {{merge}} makes the two one; if the new one was made in error, world_apply with {{remove}} takes it away.
+same_name: Operation {{n}} ({{op}}) made {{name}}. {{same}} stood under that name already{{#where}} {{where}}{{/where}}. Check whether they are distinct.{{#merge}} If they are one, review the suggested change {{merge}}.{{/merge}}{{#remove}} If the new record was a mistake, review {{remove}}.{{/remove}} Check the named tool and give the source before acting.
+tidy_item: Check {{name}} [{{item}}]. The item check reported {{kind}}. Compare its size, where it is kept and who has it with what happened.
+tidy_duplicate: {{keep_name}} [{{keep}}] and {{drop_name}} [{{drop}}] may be the same item.{{#exact}} Their names match.{{/exact}} Check both records against the source. If the evidence settles it, add the source to {{merge}} and send it in world_apply. No merge has been made.
 place_past_cap: Operation {{n}} ({{op}}): {{name}} was made; this chat had made {{made}} places in play already, and the world's number is {{cap}}. A place built by stage or deliver is not counted.
 made_as_thing: Operation {{n}} ({{op}}): {{name}} was made as a thing, since this world plays no vehicles; its class, {{class}}, is kept on it.
 holder_nowhere: Operation {{n}} ({{op}}): {{holder}} is at no place, so {{name}} was made at none.

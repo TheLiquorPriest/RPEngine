@@ -25,8 +25,10 @@ import { calendarOf, formatClock, placeOffset, placeZone } from "../engine/calen
 import { ENGINE_EVENTS } from "../engine/engine-pack";
 import { own } from "../engine/pack-kit";
 import { presetOf } from "../engine/realism";
+import { AWAY_AS_FIELD, AWAY_FIELD, awayTo, GONE_FIELD, isGone } from "../engine/scope";
 import { clockPaused } from "../engine/time";
 import { wayOn, wayOnFields } from "../engine/tracks";
+import { canSeePlace, couldSeeEntity } from "../engine/visibility";
 import { BLANK_REVISION, clockRecorded } from "./blank";
 import { answers } from "./due";
 import { standing } from "./facts";
@@ -276,8 +278,11 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
   // his order, each at the depth he set for it (full when he set none); then his character, in full, where neither shows him. An entry
   // inside one shown in full is shown with it, and one that names nothing in the world is shown as his own words, once. It is never cut.
   const entries = view.horizon();
-  const scenePlace = scenePlaceOf(view);
+  // A traveller's retained parent is not a scene location. Keep the stored tree for history and queries.
+  const absent = (ref: string): boolean => ref.startsWith("entity:") && isGone(state.world, ref.slice("entity:".length));
   const pov = view.resolve(`entity:${view.world.pov}`);
+  const first = entries.find((h) => h.ref !== null && !absent(h.ref))?.ref;
+  const scenePlace = openScenePlaceOf(view) ?? placeAbove(view, first ?? null) ?? (pov !== null && !absent(pov) ? ownerPlaceOf(view) : null);
   const depthOf = new Map<string, number | "full">();
   if (scenePlace !== null) depthOf.set(scenePlace, "full");
   for (const h of entries) if (h.ref !== null && !depthOf.has(h.ref)) depthOf.set(h.ref, h.depth);
@@ -286,13 +291,17 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
   // What the horizon shows: each entry, and its levels down to its depth.
   const within = new Set<string>();
   const gather = (ref: string, depth: number | "full"): void => {
+    if (absent(ref)) return;
     within.add(ref);
     if (depth === "full" || depth > 0) for (const c of view.childrenOf(ref)) gather(c, depth === "full" ? depth : depth - 1);
   };
   for (const ref of horizon) gather(ref, depthOf.get(ref) ?? "full");
   // Every entry brings the chain above it up to the world, nearest first; a parent shared by several, or shown on the horizon, once (R-63).
   const chain: string[] = [];
-  for (const ref of horizon) for (const a of ancestorsOf(view, ref)) if (!within.has(a) && !chain.includes(a)) chain.push(a);
+  for (const ref of horizon) {
+    if (absent(ref)) continue;
+    for (const a of ancestorsOf(view, ref)) if (!within.has(a) && !chain.includes(a)) chain.push(a);
+  }
   const nameOf = (ref: string): string => view.nameOf(ref) ?? ref.replace(/^(place|entity):/, "");
 
   const sections: Partial<Record<WorldStateSection, ViewLine[]>> = {};
@@ -316,11 +325,14 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
       ...(pov === null ? [] : show(pov)),
     ];
   }
-  if (want("above")) sections.above = chain.flatMap((ref) => view.level(ref, 0, "own", reading) ?? []);
+  if (want("above")) sections.above = presenceLines(view, chain.flatMap((ref) => view.level(ref, 0, "own", reading) ?? []));
   const budget = settings.budget * input.charsPerToken;
   // The places beside the scene's place: around it, and the due list's middle list.
   const beside = around(view, scenePlace, new Set([...within, ...chain]));
-  if (want("around")) sections.around = [...beside.flatMap((ref) => view.level(ref, 0, "none", reading) ?? []), ...onTheWay(view, scenePlace === null ? [] : [scenePlace, ...beside], input.due, settings.dueAhead, budget, nameOf)];
+  if (want("around")) {
+    const visible = beside.filter((ref) => visiblePlace(view, ref));
+    sections.around = [...visible.flatMap((ref) => view.level(ref, 0, "none", reading) ?? []), ...onTheWay(view, scenePlace === null ? [] : [scenePlace, ...visible], input.due, settings.dueAhead, budget, nameOf)];
+  }
   const before = head !== undefined ? turn : turn.parent === null ? null : store.turn(turn.parent);
   const lastRows = before === null ? [] : store.changes(before.id);
   // How many more a section's span holds than its lines list (null: more, uncounted); its cut counts them with what it leaves out.
@@ -647,10 +659,50 @@ function mapLine(view: TreeView, place: string, maps: Maps): ViewLine | null {
   return { kind: "map", depth: 1, fields: { text: both.text } };
 }
 
+function visiblePlace(view: TreeView, ref: string): boolean {
+  return canSeePlace(view.env.registry, view.world, view.state.world, view.world.pov, ref.slice("place:".length));
+}
+
+/**
+ * A gone person's stored place, position and possessions are not current occupants. Keep just their
+ * own line outside the place, with the last visible place for a traveller. Never follow a travel
+ * mark into another reality or pass its id or alias through as an ordinary value. Tree lines are shared.
+ */
+function presenceLines(view: TreeView, lines: ViewLine[]): ViewLine[] {
+  const here: ViewLine[] = [];
+  const absent: ViewLine[] = [];
+  const { world, state, env } = view;
+  let skipBelow = Infinity;
+  for (const line of lines) {
+    if (line.depth <= skipBelow) skipBelow = Infinity;
+    const { ref, id, name, what, gone, key } = line.fields;
+    if (line.kind === "level_place" && typeof ref === "string" && !visiblePlace(view, ref)) {
+      skipBelow = Math.min(skipBelow, line.depth);
+      continue;
+    }
+    if (line.kind === "value" && (key === AWAY_FIELD || key === AWAY_AS_FIELD)) continue;
+    if (line.kind !== "level_entity" || !gone || typeof ref !== "string" || typeof id !== "string" || !view.isPerson(ref)) {
+      if (line.depth <= skipBelow) here.push(line);
+      continue;
+    }
+    skipBelow = Math.min(skipBelow, line.depth);
+    if (!couldSeeEntity(env.registry, world, state.world, world.pov, id)) continue;
+    const person = own(state.world.entities, id);
+    const fields: JsonObject = { ref, id, name, what, gone };
+    if (person?.fields[GONE_FIELD] !== true && awayTo(person) !== null) {
+      fields.away = true;
+      const place = placeAbove(view, ref);
+      if (place !== null && visiblePlace(view, place)) fields.lastPlace = view.nameOf(place);
+    }
+    absent.push({ kind: line.kind, depth: 0, fields });
+  }
+  return here.concat(absent);
+}
+
 /** A horizon entry at its depth; one shown in full that is a place, with its map after its own values. */
 function horizonLines(view: TreeView, ref: string, depth: number | "full", maps: Maps, reading: ViewReading | undefined, placeLines: WorldStateInput["placeLines"]): ViewLine[] {
-  const lines = view.query(ref, depth, reading)?.lines ?? [];
-  if (depth !== "full" || !ref.startsWith("place:")) return lines;
+  const lines = presenceLines(view, view.query(ref, depth, reading)?.lines ?? []);
+  if (depth !== "full" || !ref.startsWith("place:") || !visiblePlace(view, ref)) return lines;
   const given = placeLines?.(ref, lines) ?? lines;
   const map = mapLine(view, ref, maps);
   if (map === null) return given;
@@ -708,7 +760,7 @@ function onTheWay(view: TreeView, places: readonly string[], due: DueSource | un
   const seen = new Set<string>();
   const add = (who: string, to: string, at: number | null): void => {
     const key = `${who}\u0000${to}`;
-    if (seen.has(key) || ancestorsOf(view, `entity:${who}`).includes(to)) return;
+    if (seen.has(key) || isGone(view.state.world, who) || ancestorsOf(view, `entity:${who}`).includes(to)) return;
     seen.add(key);
     out.push({ kind: "on_the_way", depth: 0, fields: { who: nameOf(`entity:${who}`), to: nameOf(to), ...(at !== null && at > now ? { after: at - now } : {}) } });
   };
@@ -782,6 +834,8 @@ function changedLines(view: TreeView, rows: readonly { change: ChangeRow; applie
       for (const at of aboutOf(view.env, r.change.op, r.change.value)) {
         const ref = view.resolve(at);
         if (ref === null) continue;
+        // Count the journey once even when the reader cannot know every traveller.
+        if (r.change.op === STORE_OPS.travel && !couldSeeEntity(view.env.registry, view.world, view.state.world, view.world.pov, ref.slice("entity:".length))) continue;
         const name = nameOf(ref);
         if (touched.includes(name)) continue;
         touched.push(name);
@@ -882,5 +936,5 @@ function outline(view: TreeView, part: Part, room: number, horizon: ReadonlySet<
     for (const k of view.childrenOf(ref)) walk(k);
   };
   for (const ref of root ? ["world"] : first.map((x) => x.ref)) walk(ref);
-  return fit(part, "outline", out, room, 0).lines;
+  return fit(part, "outline", presenceLines(view, out), room, 0).lines;
 }

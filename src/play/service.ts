@@ -29,7 +29,7 @@ import { parseEditOps, resolveEdit } from "../engine/edits";
 import { ENGINE_EVENTS } from "../engine/engine-pack";
 import { materializeIfNeeded } from "../engine/materialize";
 import { optionalQuery, own } from "../engine/pack-kit";
-import { baseWorld } from "../engine/places-in-play";
+import { baseWorld, playedWorld } from "../engine/places-in-play";
 import type { Registry } from "../engine/registry-impl";
 import { resolveAction } from "../engine/resolve";
 import { createRng } from "../engine/rng";
@@ -54,7 +54,7 @@ import type { AccessChip } from "../shared/thing-view";
 import { GEAR_USE_PANEL } from "../packs/gear/core/view";
 import type { StateView } from "../shared/state-view";
 import type { MapConfig } from "../shared/map-config";
-import { type ItemFix, parseItemFix } from "../shared/things";
+import { parseItemFix } from "../shared/things";
 import { formatMoney, type ParamDef, type WorldDoc } from "../shared/world";
 import { type ChangeRow, factStore, JoinedTurnError, type Part, readPart, type Report, type Store, type UserStore } from "../store";
 import { FACT_ABOUT } from "../store/facts";
@@ -64,7 +64,7 @@ import { RunEnds, stateChanged } from "./live";
 import type { PanelAsk, RequestRecord, Requests, TapFrom } from "../turn/requests";
 import type { DeskWrite, DeskUndo } from "../turn/desk-effects";
 import { OwnService, type OwnChange } from "./own";
-import { editId, type Head, headOf, PLAYER, recordOwnerEdit, Refused, type Resolved } from "./owner-edits";
+import { editId, editSeed, type Head, headOf, PLAYER, recordOwnerEdit, Refused, type Resolved } from "./owner-edits";
 import { type GuidanceFiles, historyTexts } from "../iface";
 import { afterTurns, type KeepTurnReads, turnReadKeeper } from "../store/turn-reads";
 import { journalNotes, type JournalWords, storeEndedNotes } from "./journal";
@@ -215,6 +215,13 @@ export interface TapAnswer {
   undo: string | null;
   words: string;
   asked?: { held: RequestRecord | null } | Played;
+}
+
+// Recognize a damaged batch even if one of the two pieces of evidence is missing.
+function itemBatch(c: ChangeRow): boolean {
+  const request = isRecord(c.cite) ? c.cite.request : null;
+  return (isRecord(request) && isRecord(request.fix) && "things" in request.fix) ||
+    (isRecord(c.value) && typeof c.value.group === "string" && c.value.group.startsWith("thing:"));
 }
 
 /** A tap of his alone, which opens nothing of the world's. */
@@ -707,7 +714,7 @@ export class PlayService {
   }
 
   /** One of the ✎ forms, under his rules: a locked field is refused, as on today's ✎. A cash ✎ opens only what the world gave. */
-  private fix({ registry, world, state, seed }: Head, r: FixAsk, settings: PlaySettings): Resolved {
+  private fix({ registry, world, state, seed }: Head, r: FixAsk, settings: PlaySettings): Resolved & { items?: Map<string, string> } {
     const edited = (ops: FixOp[], on: Readonly<WorldState> = state): LedgerEvent[] => {
       const edit = resolveEdit(registry, world, on, ops, { gm: false, runSeed: seed, opened: true });
       if ("rejection" in edit) throw new Refused("validation", { words: edit.rejection.reason });
@@ -736,18 +743,26 @@ export class PlayService {
       // is resolved on the state the one before left and is a unit of its own, so an Undo that cannot take one back (something changed it
       // since) still takes back the others and says which stayed.
       const most = settings.taps.thingsMost;
-      const changes = Array.isArray(r.things) ? r.things.map(parseItemFix) : [];
-      if (changes.length === 0 || changes.length > most || changes.some((c) => c === null) || typeof r.label !== "string") throw new Refused("bad_request", { line: "things_count", fields: { most } });
+      const invalid = () => new Refused("bad_request", { line: "things_count", fields: { most } });
+      if (!Array.isArray(r.things) || !r.things.length || r.things.length > most || typeof r.label !== "string") throw invalid();
+      const changes = r.things.map((raw) => {
+        const change = parseItemFix(raw);
+        if (!change) throw invalid();
+        return change;
+      });
       const w = new Working(registry, world, state);
       const events: LedgerEvent[] = [];
-      for (const [i, change] of (changes as ItemFix[]).entries()) {
+      const items = new Map<string, string>();
+      for (const [i, change] of changes.entries()) {
         const made = edited([{ op: "fix_item", change }], w.state);
         const bad = made.map((e) => w.apply(e)).find((rejected) => rejected !== null);
         if (bad) throw new Refused("validation", { words: bad.reason });
         const group = `thing:${hashParts(seed, String(i)).slice(0, 12)}`;
+        const item = change.do === "make" ? made.find((e) => e.type === "spawn")?.entity.id : change.item;
+        if (item) items.set(group, item);
         events.push(...made.map((e): LedgerEvent => ({ ...e, group })));
       }
-      return played(events);
+      return { ...played(events), items };
     }
     // A field's ✎. A place fixed so is a real move, through the one move path, and leaves the activity behind; only a place the
     // player character may know, for someone it can see: anything else reads as no place at all, as the ✎ never offered it.
@@ -842,13 +857,50 @@ export class PlayService {
   }
 
   /**
-   * Records the reversal of every change of an edit (his own, and what the world's defaults gave with it), each unit the last first,
-   * in one write. What is taken back is taken back; a part a later change has written since, and a part the store keeps no reverse
-   * for, are left as they are and said by name (`left`), never the reason to refuse the rest. Only when nothing at all can be
-   * taken back is nothing recorded, and the answer says what stayed and why. A reversal the world does not take is a fault, and the write fails with
-   * it, taking back what the units before recorded. Whether anything was recorded: nothing, for an edit undone already. It finds the
-   * edit among his own changes of the chat, which keep their place whatever turns left the path since, and waits for no run.
+   * The only native tap whose entries can stand independently. Replay the saved request at its
+   * original prefix and require the exact sequence, including every per-entry group. The same
+   * item can occur at several positions. Neither the request nor a group alone proves a split.
    */
+  private itemOwners(user: string, chat: string, edit: string, unit: readonly ChangeRow[], before: WorldState, settings: PlaySettings): Map<number, string> | null {
+    const first = unit[0];
+    const cite = first?.cite;
+    if (!first || !isRecord(cite) || cite.tap !== edit || !isRecord(cite.request) ||
+        !isRecord(cite.request.fix) || !Array.isArray(cite.request.fix.things) || typeof cite.request.fix.label !== "string" ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(edit) ||
+        Object.keys(cite.request).some((key) => key !== "fix") ||
+        Object.keys(cite.request.fix).some((key) => key !== "things" && key !== "label") ||
+        Object.keys(cite).some((key) => key !== "tap" && key !== "request" && key !== "tell") ||
+        (cite.tell !== undefined && typeof cite.tell !== "boolean")) return null;
+    const linked = this.deps.db.query("SELECT 1 FROM talk_change INDEXED BY talk_change_origin WHERE user = ? AND change = ? LIMIT 1");
+    const original = JSON.stringify(cite);
+    if (unit.some((c, i) => c.chat !== chat || c.turn !== "" || c.job !== null || c.handle !== null ||
+        !c.applied || c.by !== PLAYER || c.source !== PLAYER || c.lane !== "engine" || c.ord !== first.ord + i ||
+        JSON.stringify(c.cite) !== original || linked.get(user, c.id))) return null;
+
+    const { registry, worlds } = this.deps.store.env;
+    const doc = worlds(before.revision);
+    if (!doc) return null;
+    const seed = editSeed(chat, edit);
+    const fix = { things: cite.request.fix.things, label: cite.request.fix.label };
+    const owners = new Map<number, string>();
+    try {
+      const { events, items } = this.fix({ registry, world: playedWorld(doc, before), state: before, seed }, fix, settings);
+      if (events.length !== unit.length || items?.size !== fix.things.length) return null;
+      for (const [i, row] of unit.entries()) {
+        const event = events[i];
+        const item = event?.group && items.get(event.group);
+        if (!event || !item || event.tiedTo || row.op !== event.type || JSON.stringify(row.value) !== JSON.stringify(event)) return null;
+        owners.set(row.id, item);
+      }
+    } catch (error) {
+      if (error instanceof Refused) return null;
+      throw error;
+    }
+    return owners;
+  }
+
+  /** Check the entire tap under the writer lock. Only a verified native batch of
+   * independent item fixes may leave a stale item and take back its siblings. */
   private async undone(user: string, chat: string, undo: string): Promise<{ done: boolean; left: readonly Report[] }> {
     const s = this.deps.store.user(user);
     const edit = editId(undo);
@@ -857,6 +909,7 @@ export class PlayService {
     const matching = pre.filter((c) => isRecord(c.cite) && c.cite.tap === edit);
     const matchingIds = new Set(matching.map((c) => c.id));
     const alreadyUndone = pre.some((c) => isRecord(c.cite) && typeof c.cite.undoes === "number" && matchingIds.has(c.cite.undoes));
+    const settings = !alreadyUndone && matching.some(itemBatch) ? await this.deps.settings(user, chat) : null;
     if (matching.length > 0 && !alreadyUndone && s.chat(chat)?.world != null) {
       await this.deps.store.afar(() => {
         if (s.chat(chat)?.world != null) s.headState(chat);
@@ -865,21 +918,26 @@ export class PlayService {
     return await this.deps.writes.run(() => {
       const own = s.ownerChanges(chat);
       const all = own.filter((c) => isRecord(c.cite) && c.cite.tap === edit);
-      if (all.length === 0) throw new Refused("not_found", { line: "no_undo" });
+      const first = all[0];
+      if (!first) throw new Refused("not_found", { line: "no_undo" });
       // Undone already: a change of his cites one of the edit's as the one it undoes.
       const ids = new Set(all.map((c) => c.id));
       if (own.some((c) => isRecord(c.cite) && typeof c.cite.undoes === "number" && ids.has(c.cite.undoes))) return { done: false, left: [] };
-      // The store undoes a change with the rest of its unit: one change of each unit is enough.
-      const units = new Map<string, number>();
-      for (const c of all) if (!units.has(unitOf(c))) units.set(unitOf(c), c.id);
-      const { changes, left } = s.undo([...units.values()].reverse(), PLAYER);
+      // The payment and each opening can have different groups but share one tap.
+      const requested = all.find((c) => isRecord(c.cite) && c.cite.request !== undefined);
+      const items = settings || all.some(itemBatch) ? (unit: readonly ChangeRow[], before: WorldState) => {
+        if (!settings || unit.length !== all.length || unit.length !== matching.length ||
+            unit.some((c, i) => c.id !== matching[i]?.id || !ids.has(c.id))) return null;
+        return this.itemOwners(user, chat, edit, unit, before, settings);
+      } : undefined;
+      const { changes, left } = s.undo((requested ?? first).id, PLAYER, undefined, items);
       if (changes.some((c) => !c.applied)) throw new Refused("conflict", { line: "undo_not_applied" });
       // What stayed is named by what it was done to, as the world calls it now.
       const entities = s.headState(chat).state.world.entities;
       const named = left.map((l): Report => {
         const value = own.find((c) => c.id === l.values?.change)?.value;
         const data = isRecord(value) && isRecord(value.data) ? value.data : {};
-        const about = isRecord(value) ? [value.entity, value.from, data.entity] : [];
+        const about = isRecord(value) ? [l.values?.item, value.entity, value.from, data.entity] : [];
         const id = about.find((x): x is string => typeof x === "string");
         const name = id === undefined ? undefined : entities[id]?.name;
         return name === undefined ? l : { ...l, values: { ...l.values, on: name } };

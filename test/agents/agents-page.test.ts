@@ -91,6 +91,48 @@ test("a change on the Agents page writes one key and leaves the rest of the file
   ].join("\n"));
 });
 
+test("the shipped Keeper can reach only the opted-in world writer and the inspector preserves its restricted state", async () => {
+  const b = await openTurnBed({ global: "", answers: [] });
+  beds.push(b);
+  const get = async (agent: string, scenario = "") => {
+    const res = await b.page<AgentDetailReply>("GET", `/api/v1/agents/${agent}/detail?chat=${CHAT}${scenario}`);
+    expect(res.status).toBe(200);
+    return res.body;
+  };
+  const keeper = await get("keeper");
+  const heldTools = async () => (await b.turns.harness.definitions.declared({ user: USER, chat: CHAT, session: "review" }, "keeper")).tools.map((tool) => tool.name);
+  expect(await heldTools()).not.toContain("world_apply");
+  const value = (d: AgentDetailReply, key: string) => d.agent.sources?.find((s) => s.key === key && !s.heldBy)?.value;
+  expect(value(keeper, "records.world")).toBe("merge");
+  expect(value(keeper, "tools.world_apply")).toBe("reach");
+  expect(value(await get("author"), "records.world")).toBe("yes");
+  for (const purpose of ["table", "scene-end", "chapter", "known"]) {
+    const helper = await get("keeper", `&for=${purpose}`);
+    expect(value(helper, `for.${purpose}.records.world`)).toBe("no");
+    expect(value(helper, `for.${purpose}.tools.world_apply`)).toBe("off");
+    expect(helper.disagreements.some((d) => d.tool === "world_apply")).toBe(false);
+  }
+  for (const way of ["helper", "job-helper"]) expect(value(await get("author", `&as=${way}`), `as.${way}.records.world`)).toBe("no");
+
+  for (const tool of ["world_apply", "item_merge"]) {
+    const res = await b.page("PUT", "/api/v1/agents/keeper/key", { level: "global", file: "tools", key: "tools." + tool, value: "held" });
+    expect(res.status).toBe(200);
+  }
+  const held = await get("keeper");
+  const declared = await heldTools();
+  expect(declared).toContain("world_apply");
+  expect(declared).not.toContain("item_merge");
+  expect(held.disagreements.filter((d) => d.right === "records.world").map((d) => d.tool)).toEqual(["item_merge"]);
+  for (const state of ["yes", "no", "merge"]) {
+    const res = await b.page("PUT", "/api/v1/agents/keeper/key", { level: "global", file: "permissions", key: "records.world", value: state });
+    expect(res.status).toBe(200);
+    const d = await get("keeper");
+    expect(value(d, "records.world")).toBe(state);
+    expect(d.disagreements.some((x) => x.tool === "world_apply")).toBe(state === "no");
+    expect(d.disagreements.some((x) => x.tool === "item_merge")).toBe(state !== "yes");
+  }
+});
+
 test("two scenarios of one agent resolve to two different lists with file and level, plus shadowed keys and tool/right disagreements", async () => {
   const b = await openTurnBed({ global: "", answers: [] });
   beds.push(b);

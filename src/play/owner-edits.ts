@@ -33,7 +33,7 @@ import { realitiesShown } from "./realities";
 export const PLAYER = "player";
 
 /** What every draw of an edit is seeded from, with the chat and the edit: each edit draws on its own. */
-const SEED = "rpe.play";
+export const editSeed = (chat: string, edit: string) => hashParts("rpe.play", chat, edit);
 
 /** How what the world's defaults give with an edit is recorded: as the engine's own tools record what they fill in. */
 const DEFAULTS: Pick<ChangeInput, "source" | "standing" | "precision"> = { source: FILLED_IN.source?.from ?? null, standing: FILLED_IN.standing, precision: FILLED_IN.precision };
@@ -133,7 +133,7 @@ export async function recordOwnerEdit(deps: OwnerEditDeps, user: string, chat: s
     const state = head.world;
     const doc = env.worlds(state.revision);
     if (doc === undefined) throw new Refused("unavailable", { line: "no_revision" });
-    const { opened, events, store = [], advised = [] } = resolve({ registry: env.registry, world: playedWorld(doc, state), state, seed: hashParts(SEED, chat, edit) });
+    const { opened, events, store = [], advised = [] } = resolve({ registry: env.registry, world: playedWorld(doc, state), state, seed: editSeed(chat, edit) });
     if (events.length === 0 && store.length === 0) return { undo: null, advised, changes: [] };
     const group = events.length > 1 && events.every((e) => e.group === undefined) ? `tap:${edit}` : undefined;
     const cite = { tap: edit, request, ...(tell !== null ? { tell } : {}), ...(advised.length > 0 ? { advised } : {}) } as unknown as JsonValue;

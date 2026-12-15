@@ -1,7 +1,15 @@
 ---
-description: The sentences the Assistant's turns tools answer with (turns_list, turn_read, turn_usage, turn_change_undo, usage_read, turn_file_read, turn_request_read, usage_read_in). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
+description: The answers for scene_dependency and the Assistant’s turn tools (turns_list, turn_read, turn_usage, turn_change_undo, usage_read, turn_file_read, turn_request_read, usage_read_in). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Keep the dependency lines together. The tool checks them before taking a decision.
 format: lines
 ---
+dependency_list: This page has {{count}} choices.{{#next}} To read on, give {{next}} as cursor.{{/next}}
+dependency_item: {{id}} for scene {{scene}}, beat {{beat}}, input {{consumingInput}}. {{owner}} chose {{mode}} at {{stage}} with minimum {{minimum}}. Assignment {{assignment}}, piece {{piece}}, attempt {{attempt}}, version {{version}}. Reason {{reasonRef}} from {{sourceRefs}}. Decision {{decisionRev}} is {{state}} ({{freshness}}){{#result}} with result {{result}}{{/result}}{{#request}} in request {{request}}{{/request}}. Waited {{waitMs}} ms.{{#backgroundMs}} Time on the background work was {{backgroundMs}} ms.{{/backgroundMs}}{{#inputToReleaseMs}} Input to release took {{inputToReleaseMs}} ms.{{/inputToReleaseMs}}{{#repair}} You can {{.}}.{{/repair}}
+dependency_saved: Recorded the choice {{id}}. For scene {{scene}}, beat {{beat}}, input {{consumingInput}}. {{owner}} chose {{mode}} at {{stage}} with minimum {{minimum}}. Assignment {{assignment}}, piece {{piece}}, attempt {{attempt}}, version {{version}}. Reason {{reasonRef}} from {{sourceRefs}}. Decision {{decisionRev}} is {{state}} ({{freshness}}){{#result}} with result {{result}}{{/result}}{{#request}} in request {{request}}{{/request}}. Waited {{waitMs}} ms.{{#backgroundMs}} Time on the background work was {{backgroundMs}} ms.{{/backgroundMs}}{{#inputToReleaseMs}} Input to release took {{inputToReleaseMs}} ms.{{/inputToReleaseMs}}{{#repair}} You can {{.}}.{{/repair}}
+dependency_invalid: Check the action and its fields. Use the exact input and distinct source handles.
+dependency_forbidden: You cannot read or change that choice here.
+dependency_stale: Read the beat and its work again before choosing. A new attempt needs a fresh decision.
+dependency_conflict: This request already names a different choice. Read the current decision before taking another action.
+dependency_unavailable: The current choice could not be verified. Check the list before acting again.
 turns_listed: {{n}} {{#one}}turn{{/one}}{{^one}}turns{{/one}}, newest first{{#more}}; older ones follow: give the id of the last as `before`{{/more}}.
 turns_none: This chat has played no turn.
 turn_read: Turn {{turn}} is {{status}}; it has {{runs}} {{#one}}run{{/one}}{{^one}}runs{{/one}}, and its folder holds {{files}} {{#oneFile}}file{{/oneFile}}{{^oneFile}}files{{/oneFile}}. Its record, what it changed by lane and its folder are in the data.

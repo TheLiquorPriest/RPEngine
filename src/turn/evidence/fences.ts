@@ -5,13 +5,15 @@ import type { Database } from "bun:sqlite";
 import type {
   AcceptedPart, Span, ContractFences, ContractsPort, EffectIntent, Fence, FenceDecision, TrustedScope,
 } from "rp-harness/contract";
-import { Journal, type Entry, type Request } from "./journal";
+import { Journal, checkDecision, checksFor, nonblank, type Entry, type Request } from "./journal";
 import { digest, EvidenceError, requireEvidence, same } from "./scope";
 
 type Prepared = Awaited<ReturnType<ContractFences["prepare"]>>;
+type Proof = Parameters<ContractFences["prepare"]>[3];
 
 function matches(fence: Fence, pin: Fence): boolean {
-  return Array.isArray(fence.pinned) && same({ ...fence, pinned: pin.pinned }, pin);
+  return Array.isArray(fence?.pinned) && Object.keys(fence).length === 9
+    && same({ ...fence, pinned: [] }, { ...pin, pinned: [] });
 }
 
 export class Participants extends Journal implements ContractsPort {
@@ -19,7 +21,12 @@ export class Participants extends Journal implements ContractsPort {
 
   connect(harness: ContractFences): void {
     requireEvidence(!this.#peer, "conflict");
-    this.#peer = harness;
+    // A reconnect invalidates outstanding lookups even if the adapter is reused.
+    this.#peer = {
+      prepare: (...args) => harness.prepare(...args),
+      decision: (...args) => harness.decision(...args),
+      finish: (...args) => harness.finish(...args),
+    };
   }
 
   disconnect(): void {
@@ -38,37 +45,92 @@ export class Participants extends Journal implements ContractsPort {
     return registry;
   }
 
-  async prepare(scope: TrustedScope, intent: EffectIntent, action: string): Promise<Prepared> {
+  private checkProof(scope: TrustedScope, request: Request, proof: Proof): Fence {
+    const e = this.evidence;
+    requireEvidence(proof && !Array.isArray(proof) && nonblank(proof.bindingRev), "conflict");
+    e.bounded([scope, request.intent, request.action, proof]);
+    e.check("recover", scope);
+    const fence = this.fence(request, proof.bindingRev);
+    if (Object.hasOwn(proof, "decision")) {
+      const d = proof.decision;
+      requireEvidence(Object.keys(proof).length === 2 && !Array.isArray(d) && d?.state === "aborted" && nonblank(d.cause)
+        && Object.keys(d).length === 3 && d.fence === fence.id, "conflict");
+    } else requireEvidence(Object.keys(proof).length === 1, "conflict");
+    return fence;
+  }
+
+  async prepare(scope: TrustedScope, intent: EffectIntent, action: string, supplied: Proof): Promise<Prepared> {
     const caller = structuredClone(scope);
     const request: Request = { intent: structuredClone(intent), action, mode: "peer" };
     const peer = this.connected();
     const e = this.evidence;
+    const proof = structuredClone(supplied);
+    const expected = this.checkProof(caller, request, proof);
+    if (proof.decision) {
+      const remote = await this.lookup(peer, expected);
+      requireEvidence(remote?.state === "aborted", "unresolved");
+      requireEvidence(same(remote, proof.decision), "conflict");
+    }
     return e.host.writes.run(db => {
-      e.check("recover", caller);
-      requireEvidence(peer === this.connected(), "unresolved");
-      e.bounded(request);
+      const fence = this.checkProof(caller, request, proof);
+      requireEvidence(peer === this.connected() && same(fence, expected), "unresolved");
       const old = this.original(request.intent);
       if (old) {
-        requireEvidence(same(old.request, request) && !old.decision && !old.settled, "conflict");
-        return { prepared: true, fence: old.pin, checks: [] };
+        // A racing affirmative is never a refusal. Only finish may release it.
+        requireEvidence(same(old.request, request) && !old.decision && !old.settled && matches(old.pin, fence), "conflict");
+        if (!proof.decision) {
+          // Replaying an acknowledgement does not authorize another effect.
+          // An inconsistent ordinary checkpoint still blocks the replay.
+          const checkpoint = this.policy.approve(db, e.scope, request);
+          requireEvidence(checkpoint?.bindingRev === fence.bindingRev, "unresolved");
+          e.bounded(checkpoint, checkpoint.checks.length);
+          checksFor(checkpoint.checks, fence, request.intent);
+        }
+        return { prepared: true, fence, checks: [] };
       }
-      if (this.refused(request)) return { prepared: false, checks: [] };
-      // Serialize the negative with every admission for this key. Transport,
-      // contention, identity conflicts and incomplete proofs never count as denial.
+      const denied = fence.id;
+      if (proof.decision) {
+        this.refuse(request, denied, digest(proof.decision));
+        return { prepared: false, denied, checks: [] };
+      }
+      if (this.refusal(request, denied)) return { prepared: false, denied, checks: [] };
+
+      // A caller's binding cannot authenticate even an early denial. Obtain
+      // the independently admitted revision before any irreversible exclusion.
+      e.write(db);
+      const admitted = this.policy.approve(db, e.scope, request);
+      requireEvidence(admitted && admitted.bindingRev === fence.bindingRev, "unresolved");
+      e.bounded(admitted, admitted.checks.length + admitted.pinned.length + admitted.resources.length);
+      checksFor(admitted.checks, fence, request.intent);
+      if (admitted.checks.some(c => c.status !== "satisfied")) {
+        this.refuse(request, denied);
+        return { prepared: false, denied, checks: admitted.checks };
+      }
       let approval;
       try {
-        approval = this.assess(request);
+        approval = this.assess(request, undefined, admitted);
       } catch (error) {
-        if (!(error instanceof EvidenceError && (error.code === "forbidden" || error.code === "stale"))) throw error;
+        if (!(error instanceof EvidenceError && error.code === "stale")) throw error;
+        this.refuse(request, denied);
+        return { prepared: false, denied, checks: [] };
       }
-      if (!approval || approval.checks.some(c => c.status !== "satisfied")) {
-        requireEvidence(!approval?.checks.some(c => c.status === "unresolved"), "unresolved");
-        db.run("INSERT INTO effect_refusal VALUES(?,?,?,?,?)", [...e.intentKey(request.intent), digest([caller, request])]);
-        return { prepared: false, checks: approval?.checks ?? [] };
-      }
-      const entry = this.insert(request, approval);
-      return { prepared: true, fence: entry.pin, checks: approval.checks };
+      this.insert(request, approval);
+      return { prepared: true, fence, checks: approval.checks };
     });
+  }
+
+  // Absence on this authenticated channel has exactly one representation.
+  private async lookup(peer: ContractFences, fence: Fence): Promise<FenceDecision | undefined> {
+    const e = this.evidence;
+    e.check("recover");
+    requireEvidence(!this.db.inTransaction && peer === this.connected(), "unresolved");
+    const value = structuredClone(await peer.decision(e.scope, fence.op, fence.index));
+    e.check("recover");
+    requireEvidence(peer === this.connected(), "unresolved");
+    if (value === undefined) return;
+    e.bounded(value);
+    checkDecision(value, fence);
+    return value;
   }
 
   async decision(scope: TrustedScope, op: string, index: number): Promise<FenceDecision | undefined> {
@@ -88,6 +150,7 @@ export class Participants extends Journal implements ContractsPort {
     const entry = this.original(fence);
     if (!entry || entry.request.mode !== "peer" || entry.decision || entry.settled || !matches(fence, entry.pin)) return false;
     const approval = this.approval(entry.request);
+    checksFor(approval.checks, entry.pin, entry.request.intent);
     return approval.bindingRev === entry.pin.bindingRev && same(approval.release, entry.release)
       && approval.checks.every(c => c.status === "satisfied")
       && same(approval.resources, entry.resources) && same(approval.pinned, entry.pin.pinned);
@@ -103,13 +166,14 @@ export class Participants extends Journal implements ContractsPort {
     e.check("recover", caller);
     e.bounded(answer);
     const old = this.original({ op, index });
-    requireEvidence(old && old.request.mode === "peer" && answer.fence === old.pin.id, "conflict");
+    requireEvidence(old && old.request.mode === "peer" && answer?.fence === old.pin.id, "conflict");
+    checkDecision(answer, old.pin);
     if (answer.state === "unresolved") return old.decision ?? answer;
     if (old.decision) {
       requireEvidence(same(old.decision, answer), "conflict");
       return old.decision;
     }
-    const remote = await peer.decision(caller, op, index);
+    const remote = await this.lookup(peer, old.pin);
     requireEvidence(remote && same(remote, answer), "conflict");
     return this.confirm(peer, op, index, answer);
   }
@@ -129,7 +193,7 @@ export class Participants extends Journal implements ContractsPort {
         requireEvidence(receipt.state === "committed" && this.attributed(entry, receipt), "conflict");
         this.record(entry, { ...entry.outcome, receipt });
       } else {
-        requireEvidence(answer.state === "aborted" && answer.cause);
+        requireEvidence(answer.state === "aborted" && nonblank(answer.cause));
         this.record(entry, { ...entry.outcome, receipt: { ...entry.outcome.receipt, state: "refused", cause: answer.cause } });
       }
       this.decide(entry, answer);
@@ -155,26 +219,41 @@ export class Participants extends Journal implements ContractsPort {
       && createHash("sha256").update(text).digest("hex") === part.digest, "conflict");
   }
 
-  // A lost prepare answer can only be recovered by the same idempotent prepare.
-  // Never interpret a transport exception as a refusal.
   protected async acquire(entry: Entry): Promise<void> {
     const peer = this.connected();
+    const e = this.evidence;
     const { intent, action } = entry.request;
-    const result = structuredClone(await peer.prepare(entry.scope, structuredClone(intent), action));
-    this.evidence.bounded(result);
-    requireEvidence(peer === this.connected(), "unresolved");
+    const { bindingRev } = entry.pin;
+    const abort = entry.decision;
+    const proof: Proof = { bindingRev };
+    if (abort) {
+      requireEvidence(abort.state === "aborted" && !entry.peer && !entry.settled, "conflict");
+      proof.decision = abort;
+    } else e.check("write");
+    const fence = this.checkProof(entry.scope, entry.request, proof);
+    requireEvidence(!this.db.inTransaction && matches(entry.pin, fence), "conflict");
+    const result = structuredClone(await peer.prepare(e.scope, structuredClone(intent), action, structuredClone(proof)));
+    requireEvidence(peer === this.connected() && result && !Array.isArray(result) && Object.keys(result).length === 3
+      && (result.prepared === true || result.prepared === false), "unresolved");
+    e.bounded(result, result.checks?.length);
+    checksFor(result.checks, fence, intent);
     if (result.prepared === false) {
-      requireEvidence(!result.checks.some(c => c.status === "unresolved")
-        && !await peer.decision(entry.scope, intent.op, intent.index), "unresolved");
+      requireEvidence(nonblank(result.denied) && result.denied === fence.id && (!result.checks.length
+        || !abort && result.checks.some(c => c.status !== "satisfied")), "unresolved");
+      requireEvidence(await this.lookup(peer, fence) === undefined, "unresolved");
+    } else {
+      requireEvidence(matches(result.fence, fence) && result.checks.every(c => c.status === "satisfied"), "conflict");
     }
-    await this.evidence.host.writes.run(db => {
-      this.evidence.check("recover");
+    await e.host.writes.run(db => {
+      e.check("recover");
       requireEvidence(peer === this.connected(), "unresolved");
       const current = this.original(intent);
-      requireEvidence(current && current.id === entry.id && current.request.mode === "paired", "conflict");
-      if (current.settled || current.decision?.state === "committed") return;
+      requireEvidence(current && current.id === entry.id && current.request.mode === "paired"
+        && same(current.request, entry.request) && matches(current.pin, fence), "conflict");
+      if (abort) requireEvidence(same(current.decision, abort), "conflict");
       if (result.prepared === false) {
-        requireEvidence(!current.peer, "conflict");
+        requireEvidence(!current.peer && current.decision?.state !== "committed", "conflict");
+        if (current.settled) return;
         if (!current.decision) {
           this.record(current, { ...current.outcome, receipt: { ...current.outcome.receipt, state: "refused", cause: "contract" } });
           this.decide(current, { state: "aborted", fence: current.pin.id, cause: "contract" });
@@ -182,10 +261,7 @@ export class Participants extends Journal implements ContractsPort {
         this.settle(current);
         return;
       }
-      const f = result.fence;
-      requireEvidence(result.prepared === true && matches(f, current.pin)
-        && result.checks.every(c => c.status === "satisfied" && c.bindingRev === f.bindingRev
-          && c.action === f.action && same(c.work, intent.origin) && (!c.fence || c.fence === f.id)), "conflict");
+      if (current.settled || current.decision?.state === "committed") return;
       db.run("UPDATE effect_fence SET peer=1 WHERE user=? AND intent=?", [this.user, entry.id]);
     });
   }
@@ -198,33 +274,30 @@ export class Participants extends Journal implements ContractsPort {
     if (current.settled) return decision;
     if (request.mode === "peer") {
       const peer = this.connected();
-      const answer = structuredClone(await peer.decision(scope, op, index));
-      requireEvidence(peer === this.connected(), "unresolved");
-      if (answer) {
-        this.evidence.bounded(answer);
-        requireEvidence(answer.fence === current.pin.id, "conflict");
-        if (answer.state !== "unresolved") return this.confirm(peer, op, index, answer);
-      }
+      const answer = await this.lookup(peer, current.pin);
+      if (answer && answer.state !== "unresolved") return this.confirm(peer, op, index, answer);
     } else if (request.mode === "paired") {
       if (decision) {
         const peer = this.connected();
-        let found = await peer.decision(scope, op, index);
+        let found = await this.lookup(peer, current.pin);
         requireEvidence(peer === this.connected(), "unresolved");
-        if (!found && !current.peer) {
+        if (found === undefined && !current.peer) {
           // Cancellation can precede a lost prepare answer. Only an exact
           // durable negative can settle without the peer acknowledging our abort.
           requireEvidence(decision.state === "aborted", "conflict");
-          await this.acquire(current);
+          this.evidence.check("recover");
+          const latest = this.original({ op, index });
+          requireEvidence(latest && latest.id === current.id && same(latest.decision, decision), "conflict");
+          if (!latest.peer && !latest.settled) await this.acquire(latest);
           if (this.original({ op, index })?.settled) return decision;
           requireEvidence(peer === this.connected(), "unresolved");
-          found = await peer.decision(scope, op, index);
+          found = await this.lookup(peer, current.pin);
         }
-        requireEvidence(!found || found.fence === decision.fence, "conflict");
-        if (!found || found.state === "unresolved") {
+        if (found === undefined || found.state === "unresolved") {
           requireEvidence(peer === this.connected(), "unresolved");
           const answer = await peer.finish(scope, op, index, structuredClone(decision));
           requireEvidence(peer === this.connected() && same(answer, decision), "unresolved");
-          found = await peer.decision(scope, op, index);
+          found = await this.lookup(peer, current.pin);
         }
         requireEvidence(found && same(found, decision), "unresolved");
         await this.evidence.host.writes.run(() => {
@@ -235,7 +308,17 @@ export class Participants extends Journal implements ContractsPort {
           if (!latest.settled) this.settle(latest);
         });
       } else if (!current.peer) {
-        await this.acquire(current);
+        // A pending owner still needs the original binding and current admission.
+        const retry = await this.evidence.host.writes.run(() => {
+          const latest = this.original({ op, index });
+          requireEvidence(latest && latest.id === current.id, "conflict");
+          if (latest.peer || latest.decision || latest.settled) return;
+          const approval = this.assess(latest.request, latest.id);
+          requireEvidence(approval.bindingRev === latest.pin.bindingRev && approval.checks.every(c => c.status === "satisfied")
+            && same(approval.pinned, latest.pin.pinned) && same(approval.resources, latest.resources), "unresolved");
+          return latest;
+        });
+        if (retry) await this.acquire(retry);
       }
     }
     return this.decision(scope, op, index);
@@ -251,7 +334,8 @@ export class Participants extends Journal implements ContractsPort {
         requireEvidence(entry.decision.state === "aborted" && entry.decision.cause === cause, "conflict");
         return;
       }
-      requireEvidence(entry.outcome.receipt.state === "pending" && cause, "conflict");
+      requireEvidence(entry.outcome.receipt.state === "pending" && nonblank(cause), "conflict");
+      this.evidence.bounded(cause);
       this.record(entry, { ...entry.outcome, receipt: { ...entry.outcome.receipt, state: "refused", cause } });
       this.decide(entry, { state: "aborted", fence: entry.pin.id, cause });
       if (entry.request.mode === "local") this.settle(entry);

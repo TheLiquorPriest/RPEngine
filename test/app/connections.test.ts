@@ -16,7 +16,7 @@ import type { OAuthCredential, ProviderAuthInteraction, ProviderStreams } from "
 import { createProvider } from "@earendil-works/pi-ai/models";
 import { YAML } from "bun";
 import { createHarness } from "rp-harness";
-import type { ConnectionsDoc, SecretsDoc } from "rp-harness/contract";
+import type { ConnectionsDoc, ModelChoice, SecretsDoc } from "rp-harness/contract";
 import { createFolderHost } from "rp-harness/hosts/folder";
 import { createTestHarness } from "rp-harness/testing/rig";
 import type { App, ConnectionShown, ConnectionsShown, RunningServer } from "../../src/app";
@@ -475,6 +475,22 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
         expect(astra).toBeDefined();
         expect(astra?.name).toBe("GPT-6.3 Astra");
         expect(astra?.efforts).toContain("xhigh");
+        expect(astra).toMatchObject({ maxReply: 128_000, maxReplySource: "catalog" });
+
+        const saved = await harness!.models.save(OWNER, {
+          name: provider, provider, auth: "signin", model: "gpt-6.3-astra",
+          limits: { "gpt-6.3-astra": { maxTokens: 12_345 } },
+        });
+        const base = `${server.url}/api/v1/connections`;
+        for (const response of [
+          await fetch(`${base}/${saved.id}/models`, { headers }),
+          await fetch(`${base}/models`, { method: "POST", headers, body: JSON.stringify({ provider, connection: saved.id, auth: "signin" }) }),
+        ]) {
+          expect(response.status).toBe(200);
+          const reply: { models: ModelChoice[] } = await response.json();
+          expect(reply.models.find((m) => m.id === "gpt-6.3-astra")).toMatchObject({ maxReply: 12_345, maxReplySource: "override" });
+          expect(reply.models.some((m) => m.id !== "gpt-6.3-astra" && m.maxReplySource === "catalog")).toBe(true);
+        }
       }
     } finally {
       await server?.stop();

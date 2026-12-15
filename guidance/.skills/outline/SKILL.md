@@ -6,7 +6,7 @@ description: The plan of one turn, worked back from where the reply ends to what
 
 An outline is the plan of one turn: how this reply gets from what the player did to where it ends. It is not prose, it is not dialogue, and it is not what anyone will decide: those are the telling's and the people's. Locked, it is the anchor of everything after it. The director seats tables by it, the GM builds and rules by it, the Co-writer settles those who are told by it, and the narrator tells from it.
 
-It lives in the window `outline`. It is yours, of this turn, and only you write it. Make it with the heads, the narrator and the editor as its readers.
+The outline lives in the window `outline` for this turn. Only you write it. Let the heads, the narrator and the editor read it. Use `contract_check` to resolve the workflow and read this work’s bindings. Look for `anchor` and the definition `plan@1`. Use the references the tools return. A name alone cannot tell you which version you have.
 
 ## Work it back from the end
 
@@ -29,7 +29,9 @@ It does not say what anyone will decide, and it holds no line of prose or speech
 
 For each beat ask what it carries. Whose moment is it? Would it come out differently if they decided it themselves? Will the story, or these people, carry it afterward? Where the answer is yes, it is theirs to play. Where the beat is a passage, tell it. Do not play a passage to be thorough, and do not tell a turning point to be done with it.
 
-Mark each beat, on its first line, with how it is filled:
+Write the end and the beats with `artifact_create`. To change a draft use `artifact_revise` with the revision you read. Give each part its sources. A beat is a record. Put the question or outcome in `purpose` and what goes forward in `carries`. For `people`, `place` and `teller`, use the full references to the people involved, the place and the session that tells it. List only the earlier beats it needs in `depends`, by part name. Leave that list empty when it can stand alone. Give `hour` as a clock reading such as `16:30` where time matters.
+
+Choose one `mode` for the beat.
 
 - **`told`**: the telling, from the outline and from what the Co-writer settles for each person in it. For what passes without anyone's choice turning on it. Someone told is still a person: the Co-writer settles what each of them does from who they are, and they are told afterward what they did.
 - **`asked`** and the person's key: one person is asked, in their own session, what they say or do in the moment.
@@ -37,7 +39,7 @@ Mark each beat, on its first line, with how it is filled:
 - **`tabletop`** and the keys of those at it: a table, run in full, with the world's rules in the referee's hands.
 - **`ruled`**: the outcome is the world's to decide and no person's: a lock, a storm, a price, what falls due. The GM rules it.
 
-Where a table carries much, add `weighty` to its mark: its people are then played on the stronger profile, where the player has named one.
+Where a table carries much, set `weighty` to true. Its people then use the stronger profile where the player has named one.
 
 Whether a told beat gives people's speech as lines or in the telling is yours to decide, or the narrator's where you leave it to them. Where this chat's own notes on writing say how speech is set down, they stand.
 
@@ -49,8 +51,8 @@ Every beat's start is the end of the one before it, and the last beat's end is `
 
 ## The lock
 
-When the outline is whole, lock it (`window` with `lock`). Nothing is seated or built from an outline that is not locked. From the lock on, the GM builds what each beat stands on and promises the rest of its place, the director seats, and the narrator may begin the first part whose beats already stand.
+Read the whole outline at its current revision. Lock that revision with `artifact_lock` as `author`, giving all its part references in order. Bind it to the pending `anchor` with `artifact_bind`. Use `contract_check` for the action you intend. If the terms or the plan changed, read the difference and review the whole selection with `contract_rebind`. Settle a missing or stale requirement before sending anyone to play, seating a table or taking a draft. From the lock on, the GM builds what each beat stands on and promises the rest of its place, the director seats, and the narrator may begin the first part whose beats already stand.
 
 ## When play goes another way
 
-It went another way. Amend the beat as it now stands (`window_write`), and say why; the reason is kept. An outline follows what happened. It is never used to bend a person back to what you planned: someone who chose otherwise chose, and the story goes on from their choice.
+Someone who chose otherwise chose. Keep what happened. Record why the plan changed and amend the affected beat with `artifact_amend`, giving the lock and the reference to the reason. Review what depends on that beat. Keep the work that still stands. Lock the changed plan and bind it again after comparing the revisions. Tell the people affected which part changed and where they can pick up.
