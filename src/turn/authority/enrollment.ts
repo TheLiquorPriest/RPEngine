@@ -26,7 +26,7 @@ export type OriginalTalk = Omit<Enrollment, "authorization"> & {
 export type ReadBinding = {
   template: string; checkpoint: string; authorization: string; op: string; invocation: string;
 };
-export interface RetainedTalk extends Pick<RunnerHold, "provenance" | "visible" | "external" | "delivery" | "release" | "issue" | "dispatchTalk" | "finishTalk"> {
+export interface RetainedTalk extends Pick<RunnerHold, "liveActor" | "provenance" | "visible" | "external" | "delivery" | "release" | "issue" | "dispatchTalk" | "finishTalk"> {
   // The original is immutable. Only its writer can attach a unique task
   // to a template. On resume it must return the already retained bindings.
   current(db: Database): { original: OriginalTalk; bindings: readonly ReadBinding[] } | undefined;
@@ -199,6 +199,7 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
           return false;
         };
         const runner: RunnerHold = {
+          liveActor: held.liveActor,
           ...(held.issue && { issue: held.issue.bind(held) }),
           ...(held.dispatchTalk && { dispatchTalk: held.dispatchTalk.bind(held) }),
           ...(held.finishTalk && { finishTalk: held.finishTalk.bind(held) }),

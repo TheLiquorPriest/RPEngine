@@ -28,6 +28,17 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   const local = new AsyncLocalStorage<Operation>();
   const stop = new AbortController();
   const active = new Set<Operation>();
+  source.observeTalk?.((scope, run) => {
+    if (!ready || draining || active.size > source.limits().scan) return;
+    const matching = [...active].filter(op => op.facts.enrollment && op.facts.run === run && sameScope(op.scope, scope));
+    const [op] = matching;
+    if (matching.length !== 1 || !op?.current()) return;
+    const { actor, basis, checkpoint, origin, agent } = op.facts;
+    const member = op.held.liveActor?.member();
+    if (!member || !same(member.agent, agent) || member.kind !== "talk" || member.run !== run
+      || "root" in origin || !op.current()) return;
+    return structuredClone({ member, custody: { actor, basis, checkpoint, origin } });
+  });
   const legacy = env.trace;
   let peer: ContractFences | undefined;
   requireEvidence(env.durable && !env.durable.readOnly && source.cursorKey.length >= 32, "unavailable");
@@ -266,6 +277,16 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     return { facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
   });
   const lane: LaneAuthority = {
+    ...(source.openThread && {
+      async openThread(auth, chat, signal) {
+        requireEvidence(ready && peer && !draining && !app.builds.barred && authenticated(app, auth), "forbidden");
+        const made = await source.openThread!(structuredClone(auth), chat,
+          AbortSignal.any([signal, stop.signal, app.builds.stopping]));
+        requireEvidence(ready && peer && !draining && !signal.aborted && authenticated(app, auth), "stale");
+        return made;
+      },
+      withdrawThread: source.withdrawThread,
+    }),
     steering: source.steering, closeIntent: source.closeIntent,
     current() {
       if (!ready || draining) return;
@@ -344,8 +365,14 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const api = harness();
         const { user, chat, session } = op.scope;
         requireEvidence(api.talk && op.facts.agent, "unavailable");
+        let placed = false;
         await api.talk({ user, session, ...(chat && { chat }) }, op.facts.agent.definition, message, sink, signal,
-          { stored: () => { requireEvidence(op.current(), "stale"); stored?.(); } });
+          { stored: () => {
+            requireEvidence(!placed && op.current(), "stale");
+            placed = true;
+            stored?.();
+          } });
+        requireEvidence(placed, "unavailable");
         await op.held.finishTalk?.(() => op.current());
       }, undefined, structuredClone(auth));
     },

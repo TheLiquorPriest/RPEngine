@@ -176,7 +176,18 @@ export class Talks {
   /** A new thread of the chat (null: of no chat), opened by its first message; answered once RPH has the thread. */
   async open(user: string, chat: string | null, message: string, page?: PostingPage): Promise<TalkShown> {
     page?.signal.throwIfAborted();
-    if (this.#d.authority() && page?.auth.user !== user) throw new RouteError(404, "forbidden");
+    const authority = this.#d.authority();
+    if (authority && page?.auth.user !== user) throw new RouteError(404, "forbidden");
+    if (authority?.openThread && page) {
+      // Creator publication already owns the row and its physical pins.
+      // Losing a page response must never delete this signed membership.
+      const made = await authority.openThread(page.auth, chat, page.signal);
+      page.signal.throwIfAborted();
+      const scope = this.scopeOf(user, made.session);
+      if (!scope || (scope.chat ?? null) !== chat || this.#d.authority() !== authority)
+        throw new RouteError(404, "forbidden");
+      return this.#queue(scope, message, page);
+    }
     if (chat !== null) await this.#d.place(user, chat);
     const id = `${TALK_SESSION}${crypto.randomUUID()}`;
     const opened = this.#d.now();
