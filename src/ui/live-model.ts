@@ -25,6 +25,8 @@
 // new objects only along its path (run, session, agent and the agents it works under, step), so a view
 // can tell what changed by identity.
 
+import type { BoardKey, BoardRead, BoardRow, BoardRun, BoardStream } from "../shared/board";
+import { check, samePath, sourceId, streamId } from "./board/read";
 import type { AgentStatus, TodoItem } from "rp-harness/contract";
 import type { AgentRef, JobView, LiveEvent, Release, ReplyPiece, RunOutcome, RunScope, ToolResult, TraceDelta, TraceEvent, TraceRecord, TurnReply, TurnRunKind, Usage } from "../shared/api";
 import { isRecord } from "../shared/json";
@@ -183,7 +185,19 @@ export interface RunNode {
   readonly lastAt: number | null;
 }
 
+/** Additional facts present on the live wire, absent on abbreviated history. */
+export interface LiveRow extends BoardRow {
+  phase?: string;
+  operation?: EventOf<"agent_started">["operation"];
+}
+
+interface LiveBoard extends BoardRead {
+  rows: LiveRow[];
+}
+
 export interface LiveModel {
+  /** Bounded summaries, including positions that had no visible record. */
+  readonly board?: LiveBoard;
   /** In the order each run was first heard of. */
   readonly runs: readonly RunNode[];
   /** The runs of the host's word outside any agent's work, in the order each was first heard of. */
@@ -466,7 +480,7 @@ function isAgentRecord(record: TraceRecord): record is AgentRecord {
 export function applyDelta(model: LiveModel, delta: TraceDelta): LiveModel {
   const run = runOf(model, delta.run);
   const agent = run?.agents.get(delta.agent);
-  if (run === undefined || agent === undefined) return model;
+  if (run === undefined || agent === undefined || run.outcome !== null || delta.generation !== undefined) return model;
   const i = lastIndex(agent.steps, (s) => s.kind === "call" && s.call === delta.call && s.answer === null);
   const step = agent.steps[i];
   if (step?.kind !== "call" || (delta.text === undefined && delta.thinking === undefined)) return model;
@@ -564,15 +578,14 @@ export function holeIn(run: RunNode): number | null {
   return run.waiting.length > 0 || run.reply.held.length > 0 ? run.seq + 1 : null;
 }
 
-/** Whether the run is held by his pause, by the newest `paused` or `resumed` record it holds; null where it holds neither (the page then asks RPE). */
+/** Only an observed run hold proves the run itself was paused. */
+export function heldOf(run: BoardRun): boolean | null {
+  return run.holds?.includes("run") ?? null;
+}
+
+/** Historic call holds have no information about the run's own hold. */
 export function pausedIn(run: RunNode): boolean | null {
-  let newest: { seq: number; paused: boolean } | null = null;
-  const notes = [...run.agents.values()].flatMap((agent) => agent.steps.filter((s): s is NoteStep => s.kind === "note"));
-  for (const { record } of notes) {
-    const { kind } = record.event;
-    if ((kind === "paused" || kind === "resumed") && (newest === null || record.seq > newest.seq)) newest = { seq: record.seq, paused: kind === "paused" };
-  }
-  return newest === null ? null : newest.paused;
+  return run.outcome === null ? null : false;
 }
 
 /** The runs the Live page shows, in the order it shows them: those going on first, as each began, then those that ended, the one that ended last first. */
@@ -726,4 +739,132 @@ export function windowsSeen(runs: readonly RunNode[], outside: readonly ToldRun[
   for (const told of outside) for (const note of told.notes) if (note.record.event.kind === "window_changed") add({ seq: note.record.seq, at: note.record.at, by: byOf(note.record), event: note.record.event });
   for (const changes of out.values()) changes.sort((a, b) => a.at - b.at);
   return out;
+}
+
+// §5.3. Board rows carry summaries, never invented TraceEvents. A source
+// position is independent of the last visible row and the transport counter.
+export function applyBoard(model: LiveModel, page: BoardRead, limit: number, mode: "snapshot" | "next" | "repair" = "snapshot"): LiveModel {
+  const prior = model.board;
+  const base = mode === "snapshot" ? undefined : prior;
+  check(page.asOf && page.scope.space && page.scope.branch && page.epoch && page.epoch === page.scope.epoch
+    && page.more === !!page.next);
+  if (base) {
+    check(base.scope.space === page.scope.space && base.scope.branch === page.scope.branch && base.epoch === page.epoch);
+    if (mode === "next") check(samePath(base.scope, page.scope) && base.asOf === page.asOf
+      && base.waitingRev === page.waitingRev && (!page.next || page.next !== base.next));
+  }
+  const runs = new Map(base?.runs.map(r => [sourceId(r), r]));
+  const marks = new Map(base?.watermarks.map(w => [sourceId(w), w]));
+  const rows = new Map<string, LiveRow>(base?.rows.map(r => [rowId(r), r]));
+  const streams = new Map(base?.streamHeads.map(h => [streamId(h), h]));
+  const seen = new Set<string>();
+  const user = base?.runs[0]?.scope.user ?? page.runs[0]?.scope.user;
+  for (const run of page.runs) {
+    const id = sourceId(run);
+    check(run.scope.user && run.scope.user === user && run.scope.session && run.run && run.generation
+      && run.path.space === page.scope.space && run.path.branch === page.scope.branch && run.path.epoch === page.epoch);
+    const old = runs.get(id) ?? prior?.runs.find(r => sourceId(r) === id && samePath(r.path, run.path));
+    if (old) check(samePath(run.path, old.path));
+    seen.add(id);
+    // A historical append after the terminal cannot undo it.
+    runs.set(id, old?.state === "ended" && run.state !== "ended" ? { ...run, state: "ended", ended: old.ended } : run);
+  }
+  if (mode === "repair") {
+    for (const [id, h] of streams) if (seen.has(sourceId(h))) streams.delete(id);
+  }
+  for (const mark of page.watermarks) {
+    const id = sourceId(mark);
+    const old = marks.get(id);
+    check(seen.has(id) && mark.epoch === page.epoch && mark.asOf
+      && (mark.through === null || Number.isSafeInteger(mark.through) && mark.through >= 0));
+    if (old && mode === "next") check(mark.asOf === old.asOf);
+    if (!old || (mark.through ?? -1) >= (old.through ?? -1)) marks.set(id, mark);
+  }
+  for (const row of page.rows) {
+    const id = sourceId(row);
+    check(seen.has(id) && Number.isSafeInteger(row.seq) && row.seq > 0 && row.seq <= (marks.get(id)?.through ?? 0));
+    const old = rows.get(rowId(row));
+    check(!old || old.kind === row.kind && (!old.detail || !row.detail || old.detail.rev === row.detail.rev));
+    rows.set(rowId(row), old ? { ...old, ...row } : row);
+    const run = runs.get(id);
+    if (run && row.kind === "run_ended") runs.set(id, { ...run, state: "ended", ended: run.ended ?? row.at });
+  }
+  for (const h of page.streamHeads) {
+    check(seen.has(sourceId(h)) && h.agent && [h.call, h.attempt, h.textAt ?? 0, h.thinkingAt ?? 0]
+      .every(n => Number.isSafeInteger(n) && n >= 0));
+    streams.set(streamId(h), h);
+  }
+  const kept = [...runs.values()].slice(-limit);
+  const visible = new Set(kept.map(sourceId));
+  const gaps = [...(base?.gaps ?? []), ...page.gaps];
+  if (runs.size > limit || rows.size > limit || streams.size > limit) gaps.push({ reason: "oversize" });
+  const heldRows = [...rows.values()].filter(r => visible.has(sourceId(r))).slice(-limit);
+  const board: LiveBoard = {
+    ...(mode === "repair" && base ? base : page), runs: kept,
+    rows: heldRows,
+    watermarks: [...marks.values()].filter(w => visible.has(sourceId(w))),
+    gaps: gaps.slice(-limit),
+    streamHeads: [...streams.values()].filter(h => visible.has(sourceId(h)) && runs.get(sourceId(h))?.state === "active"
+      && !heldRows.some(r => closes(r, h))).slice(-limit),
+  };
+  return { ...model, board };
+}
+
+function rowId(row: BoardRow) {
+  return JSON.stringify([sourceId(row), row.seq]);
+}
+
+export function streamOf(row: BoardRow): BoardStream | undefined {
+  if (!row.agent || row.call === undefined || row.attempt === undefined) return;
+  const { scope, run, generation, agent, call, attempt } = row;
+  return { scope, run, generation, agent: agent.id, call, attempt };
+}
+
+export function closes(row: BoardRow, stream: BoardStream): boolean {
+  if (sourceId(row) !== sourceId(stream)) return false;
+  if (row.kind === "run_ended") return true;
+  if (row.agent?.id !== stream.agent) return false;
+  return row.kind === "agent_ended" || ((row.kind === "call_failed" || row.kind === "call_ended")
+    && row.call === stream.call && (row.attempt === undefined || row.attempt === stream.attempt));
+}
+
+/** Apply a consecutive, pinned record without retaining model traffic. */
+export function applyBoardTrace(model: LiveModel, key: BoardKey, record: TraceRecord, limit: number): LiveModel {
+  const board = model.board;
+  const id = sourceId(key);
+  const run = board?.runs.find(r => sourceId(r) === id);
+  const mark = board?.watermarks.find(w => sourceId(w) === id);
+  check(board && run && mark && mark.through !== null && record.seq === mark.through + 1
+    && record.generation && sourceId({ ...record, generation: record.generation }) === id && record.path && samePath(record.path, run.path));
+  const { event, seq, agent, at, attempt } = record;
+  const row: LiveRow = { scope: key.scope, generation: key.generation, run: key.run, seq, at, agent, attempt, kind: event.kind };
+  if ("call" in event && typeof event.call === "number") row.call = event.call;
+  if (event.kind === "workflow" && event.by === "chosen") row.phase = event.phase;
+  if (event.kind === "agent_started") row.operation = event.operation;
+  if ("callId" in event) row.callId = event.callId;
+  if ("invocation" in event) row.invocation = event.invocation;
+  if (event.kind === "tool_ended") row.result = event.resultRef;
+  if (event.kind === "call_ended") row.usage = event.usage;
+  if (event.kind === "run_ended") row.lifecycle = { kind: event.kind, status: event.outcome.status, released: event.outcome.released };
+  if (event.kind === "agent_ended") row.lifecycle = { kind: event.kind, status: event.status };
+  if (event.kind === "paused" || event.kind === "resumed" && "call" in event) row.lifecycle = { kind: event.kind, call: event.call };
+  const started = event.kind === "run_started" || event.kind === "resumed" && "run" in event;
+  if (started) row.lifecycle = event.kind === "run_started" ? { kind: event.kind, run: event.run }
+    : { kind: event.kind, run: event.run, after: event.after, previousRun: event.previousRun };
+  let view = run;
+  if (started && run.state !== "ended") view = { ...run, state: "active" };
+  if (event.kind === "run_ended") view = { ...run, state: "ended", ended: at, usage: event.outcome.usage, liveRev: undefined };
+  if (event.kind === "call_ended" && event.usage && run.usage && run.state !== "ended") view = { ...run, usage: addUsage(run.usage, event.usage) };
+  const heads = board.streamHeads.filter(h => !closes(row, h));
+  const start = event.kind === "call_started" && view.state === "active" ? streamOf(row) : undefined;
+  if (start && !board.rows.some(r => closes(r, start))) {
+    const previous = heads.findIndex(h => sourceId(h) === id && h.agent === start.agent && h.call === start.call);
+    if (previous === -1) heads.push(start);
+    else if (heads[previous]!.attempt < start.attempt) heads[previous] = start;
+  }
+  return { ...model, board: { ...board,
+    runs: board.runs.map(r => r === run ? view : r),
+    watermarks: board.watermarks.map(w => w === mark ? { ...w, through: seq } : w),
+    rows: [...board.rows, row].slice(-limit), streamHeads: heads.slice(-limit),
+  } };
 }

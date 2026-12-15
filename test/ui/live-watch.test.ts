@@ -3,6 +3,22 @@
 // what the hub dropped is read again; and the page is redrawn at most once each `renderMs` while events
 // stream. For the Turn page: one turn, kept up to date live, read again when a run of it begins or ends.
 
+import type { BoardKey, BoardRead, BoardRow, BoardStream } from "../../src/shared/board";
+import type { TraceEvent } from "../../src/shared/api";
+import { boardOf } from "../../src/ui/board/model";
+import type { BoardWatch } from "../../src/ui/board/watch";
+import { applyBoard, applyBoardTrace } from "../../src/ui/live-model";
+import { watchRun } from "../../src/ui/live-watch";
+import { watchJob } from "../../src/ui/job-watch";
+import { AUTHOR, GM, USER, SESSION, TOTAL } from "./recorded";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { openPage } from "./kept/dom";
+import { AppContext, type UiApp } from "../../src/ui/app";
+import { useBoard } from "../../src/ui/board/data";
+import type { BoardItem, BoardProps } from "../../src/ui/board/model";
+import { useWhole } from "../../src/ui/whole";
+import { useStreamed } from "../../src/ui/streams";
 import { describe, expect, test } from "bun:test";
 import { createStore } from "../../src/ui/store";
 import type { LiveEvent, MissingPermissionShown, TraceRecord, TurnReply, TurnsReply } from "../../src/shared/api";
@@ -42,6 +58,7 @@ function manualTimers(): Timers & { advance(ms: number): void } {
 
 interface Asked {
   key: RouteKey;
+  signal?: AbortSignal;
   params: Record<string, string>;
   query: Record<string, unknown>;
   answer(value: unknown): void;
@@ -60,7 +77,7 @@ function heldClient(): RpeClient & { asked: Asked[]; listener(): LiveListener; c
       // The jobs the Live page reads beside the turns are none here: answered at once, so the calls the test counts are the chat's.
       if (key === "GET /api/v1/jobs") return Promise.resolve({ items: [], next: null } as never);
       const { promise, resolve } = Promise.withResolvers<never>();
-      asked.push({ key, params: params as Record<string, string>, query: (options?.query ?? {}) as Record<string, unknown>, answer: (value) => resolve(value as never) });
+      asked.push({ key, signal: options?.signal, params: params as Record<string, string>, query: (options?.query ?? {}) as Record<string, unknown>, answer: (value) => resolve(value as never) });
       for (const w of waiting.filter((x) => x.n < asked.length)) w.resolve(asked[w.n] as Asked);
       return promise;
     },
@@ -109,7 +126,7 @@ describe("watching a chat", () => {
     const client = heldClient();
     const timers = manualTimers();
     const seen: Watched[] = [];
-    const stop = watchChat(client, CHAT, timers, (w) => seen.push(w), held(50));
+    const stop = watchChat(client, CHAT, timers, (w) => seen.push(w), held(50), { traceMode: "all" });
     const list = await client.call_(0);
     expect(list.key).toBe("GET /api/v1/chats/:chat/turns");
     expect(list.query).toEqual({ limit: 1 });
@@ -143,7 +160,7 @@ describe("watching a chat", () => {
     const client = heldClient();
     const timers = manualTimers();
     const seen: Watched[] = [];
-    const stop = watchChat(client, CHAT, timers, (w) => seen.push(w), held(50));
+    const stop = watchChat(client, CHAT, timers, (w) => seen.push(w), held(50), { traceMode: "all" });
     (await client.call_(0)).answer({ turns: [], more: false } satisfies TurnsReply);
     await flush();
     client.listener().events(RECORDED.slice(0, 30), null);
@@ -167,7 +184,7 @@ describe("watching a chat", () => {
     const client = heldClient();
     const timers = manualTimers();
     const seen: Watched[] = [];
-    const stop = watchChat(client, CHAT, timers, (w) => seen.push(w), held(100));
+    const stop = watchChat(client, CHAT, timers, (w) => seen.push(w), held(100), { traceMode: "all" });
     (await client.call_(0)).answer({ turns: [], more: false } satisfies TurnsReply);
     await flush();
     const before = seen.length;
@@ -187,7 +204,7 @@ describe("watching one turn, for its page", () => {
     const client = heldClient();
     const timers = manualTimers();
     const seen: Watched[] = [];
-    const stop = watchTurn(client, CHAT, RUN, timers, (w) => seen.push(w), held(50));
+    const stop = watchTurn(client, CHAT, RUN, timers, (w) => seen.push(w), held(50), { traceMode: "all" });
     const first = await client.call_(0);
     expect(first.key).toBe("GET /api/v1/chats/:chat/turns/:turn");
     expect(first.query).toEqual({ from: 1 });
@@ -223,7 +240,7 @@ describe("watching one turn, for its page", () => {
     const client = heldClient();
     const timers = manualTimers();
     const seen: Watched[] = [];
-    const stop = watchTurn(client, CHAT, RUN, timers, (w) => seen.push(w), held(50));
+    const stop = watchTurn(client, CHAT, RUN, timers, (w) => seen.push(w), held(50), { traceMode: "all" });
     (await client.call_(0)).answer(turnAt());
     await flush();
     client.listener().events(CONTINUED.slice(0, 3), null);
@@ -246,7 +263,7 @@ describe("watching one turn, for its page", () => {
     const seen: Watched[] = [];
     const first = underRun(RECORDED, "run-31a");
     const again = underRun(CONTINUED, "run-31b");
-    const stop = watchTurn(client, CHAT, RUN, timers, (w) => seen.push(w), held(50));
+    const stop = watchTurn(client, CHAT, RUN, timers, (w) => seen.push(w), held(50), { traceMode: "all" });
     const opened = await client.call_(0);
     expect([opened.params, opened.query]).toEqual([{ chat: CHAT, turn: RUN }, { from: 1 }]);
     opened.answer(turnOf(first.slice(0, 30), { run: RUN, chat: CHAT, received: T0 }));
@@ -286,4 +303,396 @@ describe("watching one turn, for its page", () => {
     ]);
     stop();
   });
+});
+
+const key: BoardKey = { run: RUN_FIRST, generation: "g1", scope: { user: USER, session: SESSION, chat: CHAT, turn: RUN } };
+const path = { space: "one", branch: "main", turn: RUN, epoch: "epoch", attempt: "request" };
+const agent = { ...AUTHOR, key: "author", agentLane: "lead", tier: "head" };
+const head: BoardStream = { ...key, agent: agent.id, call: 1, attempt: 2 };
+const first: BoardRow = { ...key, seq: 1, at: T0, agent, call: 1, attempt: 2, kind: "call_started" };
+function page(through = 1): BoardRead {
+  return {
+    scope: path, epoch: path.epoch, asOf: "inventory", waitingRev: "wait", more: false, gaps: [],
+    runs: [{ ...key, path, what: "turn", source: "live", state: "active", liveRev: "live", agents: [agent, GM], holds: ["lane"],
+      waits: [{ id: "before", rev: "2", since: T0, ended: T0, reason: { on: "held" } },
+        { id: "now", rev: "3", since: T0, reason: { on: "player", question: "q", call: "c" }, agent }],
+      asking: [{ id: "q", rev: "ask", call: "c", agent, at: T0, size: 5 }] }],
+    watermarks: [{ ...key, through, high: through, oldest: 1, asOf: "cut", epoch: path.epoch }],
+    rows: [{ ...first }], streamHeads: [{ ...head }],
+  };
+}
+function trace(seq: number, event: TraceEvent = { kind: "intent_began" }): LiveEvent & { kind: "trace" } {
+  return { chat: CHAT, kind: "trace", at: T0 + seq, seq, data: { ...key, seq, at: T0 + seq, path, agent, attempt: 2, event } };
+}
+function delta(textAt: number, text: string, attempt = 2): LiveEvent {
+  return { chat: CHAT, kind: "delta", at: T0, seq: 9,
+    data: { ...head, path, attempt, fromSeq: 2, toSeq: 3, text, textAt, at: T0 } };
+}
+const part = { ...head, scope: path, epoch: path.epoch, revision: "r", field: "text", missing: [] };
+
+describe("the bounded board", () => {
+  test("one follow, a buffered record over a scanned cut, active waits and a single redraw clock", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchChat(client, CHAT, timers, value => seen.push(value), held(50));
+    const other = watchChat(client, CHAT, timers, () => {}, held(50));
+    expect(client.asked.map(a => a.key)).toEqual(["GET /api/v1/chats/:chat/board"]);
+    client.listener().events([trace(4), trace(5), trace(5)], null);
+    client.asked[0]!.answer(page(4));
+    await flush();
+    timers.advance(50);
+    const view = seen.at(-1)!;
+    const board = boardOf(view.model, false);
+    expect(board.rows.map(r => r.seq)).toEqual([1, 5]);
+    expect(view.model.board?.watermarks[0]?.through).toBe(5);
+    expect(board.heads[0]?.waits?.map(w => w.id)).toEqual(["now"]);
+    expect(board.commands.map(c => c.press.rev)).toEqual(["live", "ask"]);
+    expect(boardOf(view.model, true).commands).toEqual([]);
+    expect(board.sessions[1]?.parentId).toBe(board.sessions[0]?.id);
+    const count = seen.length;
+    for (let n = 0; n < 200; n++) client.listener().events([delta(n, "t")], null);
+    timers.advance(49);
+    expect(seen.length).toBe(count);
+    timers.advance(1);
+    expect(seen.length).toBe(count + 1);
+    expect(view.streams?.get(head)?.text).toHaveLength(200);
+    other();
+    client.listener().reset();
+    const pending = client.asked.at(-1)!;
+    stop();
+    expect(pending.signal?.aborted).toBe(true);
+    expect(() => client.listener()).toThrow();
+    pending.answer(page());
+    await flush();
+    timers.advance(50000);
+    expect(seen.length).toBe(count + 1);
+  });
+
+  test("late opening, Unicode overlap, independent thinking, bounded holes and final detail in place", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchRun(client, key, timers, w => seen.push(w), held(20));
+    const snapshot = page();
+    snapshot.streamHeads = [{ ...head, textAt: 3, thinkingAt: 1 }];
+    client.asked[0]!.answer(snapshot);
+    await flush();
+    const request = client.asked[1]!;
+    expect(request.key).toBe("GET /api/v1/runs/:run/stream");
+    expect(request.query).toMatchObject({ from: 0, to: 3, generation: "g1", attempt: 2, field: "text" });
+    client.listener().events([delta(3, "bc"), delta(4, "cd"), delta(3, "bc"), delta(0, "different", 3)], null);
+    request.answer({ ...part, from: 0, to: 1, next: 1, cursor: "more", text: "a" });
+    await flush();
+    expect(client.asked[2]?.query).toMatchObject({ from: 1, to: 3, cursor: "more" });
+    client.asked[2]!.answer({ ...part, from: 1, to: 3, text: "🌊" });
+    await flush();
+    expect(client.asked[3]?.query.field).toBe("thinking");
+    client.asked[3]!.answer({ ...part, field: "thinking", from: 0, to: 1, text: "x" });
+    await flush();
+    timers.advance(20);
+    const streams = seen.at(-1)?.streams;
+    expect(streams?.get(head)).toMatchObject({ text: "a🌊bcd", thinking: "x", missing: false });
+    const id = boardOf(seen.at(-1)!.model).rows[0]?.id;
+    client.listener().events([delta(8, "z"), delta(7, "yz")], null);
+    expect(client.asked[4]?.query).toMatchObject({ from: 6, to: 8 });
+    client.asked[4]!.answer({ ...part, from: 6, to: 8, text: "xy" });
+    await flush();
+    expect(streams?.get(head)?.text).toBe("a🌊bcdxyz");
+    client.listener().events([trace(2, { kind: "call_ended", call: 1, text: "full", model: "one", usage: TOTAL,
+      stop: "stop", ms: 5, toolCalls: [] }), delta(0, "late")], null);
+    timers.advance(20);
+    expect(streams?.get(head)).toBeNull();
+    const view = seen.at(-1)!;
+    const row = boardOf(view.model).rows[0]!;
+    expect(row.id).toBe(id);
+    expect(row.seq).toBe(2);
+    const read = view.whole!.read(row, "text", new AbortController().signal);
+    expect(client.asked[5]?.query.seqs).toBe("2");
+    const detail = { space: path.space, kind: "trace", id: "two", rev: "r", digest: "r" };
+    const final = { ...first, kind: row.kind, seq: 2, detail, truncated: [{ field: "text", size: 4, ref: detail }] };
+    client.asked[5]!.answer({ ...page(2), rows: [final] });
+    await flush();
+    expect(client.asked[6]?.query).toMatchObject({ rev: "r", seq: 2, field: "text", from: 0, to: 4 });
+    client.asked[6]!.answer({ ...part, seq: 2, text: "full", from: 0, to: 4 });
+    expect(await read).toEqual({ text: "full" });
+    expect(await view.whole!.read({ ...row, ...final }, "text", new AbortController().signal)).toEqual({ text: "full" });
+    expect(client.asked).toHaveLength(7);
+    client.listener().refused("forbidden");
+    expect(seen.at(-1)?.model.board).toBeUndefined();
+    await expect(view.whole!.read(row, "text", new AbortController().signal)).rejects.toThrow("forbidden");
+    stop();
+  });
+
+  test("recover a run from the scanned cursor, coalesce lost frames and reset a wrong scope", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchTurn(client, CHAT, RUN, timers, w => seen.push(w), held(10));
+    expect(client.asked[0]?.query.turn).toBe(RUN);
+    client.asked[0]!.answer(page(5));
+    await flush();
+    client.listener().events([trace(8), trace(9)], null);
+    expect(client.asked[1]?.query).toMatchObject({ from: 6, generation: key.generation });
+    client.asked[1]!.answer({ ...page(7), rows: [] });
+    await flush();
+    timers.advance(10);
+    expect(seen.at(-1)?.model.board?.watermarks[0]?.through).toBe(9);
+    client.listener().events([], { from: 31, to: 36 });
+    client.listener().events([], { from: 37, to: 38 });
+    expect(client.asked.length).toBe(3);
+    client.asked[2]!.answer(page(9));
+    await flush();
+    expect(client.asked.length).toBe(4);
+    client.asked[3]!.answer(page(9));
+    await flush();
+    const bad = trace(10);
+    bad.data.path = { ...path, branch: "other" };
+    client.listener().events([bad], null);
+    expect(client.asked[4]?.key).toBe("GET /api/v1/chats/:chat/board");
+    client.asked[4]!.answer(page(10));
+    await flush();
+    timers.advance(10);
+    expect(seen.at(-1)?.behind).toBe(8);
+    expect(seen.at(-1)?.model.board?.rows.map(r => r.seq)).toEqual([1]);
+    stop();
+  });
+
+  test("terminal generations cannot be revived, and call resumes do not release other holds", () => {
+    const cut = page();
+    cut.runs[0]!.holds = ["run", "lane"];
+    let m = applyBoard(EMPTY_LIVE, cut, 4);
+    m = applyBoardTrace(m, key, trace(2, { kind: "paused", call: 1 }).data, 4);
+    m = applyBoardTrace(m, key, trace(3, { kind: "resumed", call: 2, ms: 1 }).data, 4);
+    expect(boardOf(m).heads[0]?.callHolds.length).toBe(1);
+    expect(boardOf(m, false).commands[0]?.kind).toBe("run");
+    m = applyBoardTrace(m, key, trace(4, { kind: "run_ended", outcome: { status: "released", released: true, usage: TOTAL } }).data, 4);
+    for (let n = 5; n < 105; n++) m = applyBoardTrace(m, key, trace(n, { kind: "resumed", run: "turn", after: "restart", agents: [] }).data, 4);
+    expect(m.board?.rows).toHaveLength(4);
+    expect(m.board?.streamHeads).toEqual([]);
+    expect(boardOf(m, false).commands).toEqual([]);
+    expect(boardOf(m).heads[0]?.active).toBe(false);
+    const replacement = page();
+    for (const list of [replacement.runs, replacement.watermarks, replacement.rows, replacement.streamHeads]) list[0]!.generation = "g2";
+    expect(boardOf(applyBoard(m, replacement, 4)).heads[0]?.active).toBe(true);
+  });
+});
+
+describe("board recovery boundaries", () => {
+  test("switches generation only on a fresh cut, aborts old ranges and expires a pinned continuation", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchChat(client, CHAT, timers, w => seen.push(w), held(10));
+    client.asked[0]!.answer({ ...page(), streamHeads: [{ ...head, textAt: 3 }] });
+    await flush();
+    const changed = trace(2);
+    changed.data.generation = "g2";
+    client.listener().events([changed], null);
+    expect(client.asked[1]?.signal?.aborted).toBe(true);
+    expect(client.asked[2]?.key).toBe("GET /api/v1/chats/:chat/board");
+    const fresh = page();
+    for (const list of [fresh.runs, fresh.watermarks, fresh.rows, fresh.streamHeads]) list[0]!.generation = "g2";
+    client.asked[2]!.answer({ ...fresh, more: true, next: "older" });
+    client.asked[1]!.answer({ ...part, from: 0, to: 3, text: "old" });
+    await flush();
+    timers.advance(10);
+    expect(seen.at(-1)?.streams?.get(head)).toBeNull();
+    expect(seen.at(-1)?.model.board?.runs[0]?.generation).toBe("g2");
+    seen.at(-1)!.next();
+    expect(client.asked[3]?.query.cursor).toBe("older");
+    client.asked[3]!.answer({ ...fresh, gaps: [{ reason: "expired" }] });
+    await flush();
+    expect(client.asked[4]?.query.cursor).toBeUndefined();
+    client.asked[4]!.answer(fresh);
+    await flush();
+    timers.advance(10);
+    expect(seen.at(-1)?.problem).toBeNull();
+    stop();
+  });
+
+  test("invalid Unicode or conflicting overlaps reset rather than overwrite", async () => {
+    for (const bad of [delta(1, "z"), delta(0, "\ud83d")]) {
+      const client = heldClient();
+      const timers = manualTimers();
+      const seen: BoardWatch[] = [];
+      const stop = watchChat(client, CHAT, timers, w => seen.push(w), held(10));
+      client.asked[0]!.answer(page());
+      await flush();
+      client.listener().events([delta(0, "ab"), bad], null);
+      expect(client.asked[1]?.key).toBe("GET /api/v1/chats/:chat/board");
+      expect(seen[0]?.streams?.get(head)).toBeNull();
+      client.asked[1]!.answer(page());
+      await flush();
+      timers.advance(10);
+      expect(seen.at(-1)?.streams?.get(head)?.text).toBe("");
+      stop();
+    }
+  });
+
+  test("silence disables controls, then refusal clears a pending expansion and stops recovery", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchChat(client, CHAT, timers, w => seen.push(w), () => ({ ...held(10)(), silenceMs: 50 }));
+    client.asked[0]!.answer(page());
+    await flush();
+    client.listener().attached?.();
+    client.asked[1]!.answer(page());
+    await flush();
+    timers.advance(10);
+    expect(seen.at(-1)?.stale).toBe(false);
+    timers.advance(50);
+    const view = seen.at(-1)!;
+    expect(view.stale).toBe(true);
+    const row = boardOf(view.model).rows[0]!;
+    const pending = view.whole!.read(row, "event", new AbortController().signal);
+    client.listener().refused("forbidden");
+    expect(client.asked[2]?.signal?.aborted).toBe(true);
+    client.asked[2]!.answer(page());
+    await expect(pending).rejects.toThrow();
+    client.listener().events([trace(3)], { from: 1, to: 2 });
+    expect(client.asked).toHaveLength(3);
+    expect(seen.at(-1)?.model).toEqual(EMPTY_LIVE);
+    stop();
+  });
+
+  test("chatless job metadata skips trace and a pending request cannot outlive the last listener", async () => {
+    const client = heldClient();
+    const spent: number[] = [];
+    const stop = watchJob(client, { id: RUN_FIRST, chat: null }, w => { if (w.spent) spent.push(w.spent.calls); });
+    expect(client.asked[0]?.query).toEqual({ trace: "none" });
+    client.asked[0]!.answer({ job: { id: RUN_FIRST, scope: { user: USER, session: SESSION }, state: "running" }, usage: { run: RUN_FIRST, total: TOTAL } });
+    await flush();
+    expect(spent).toEqual([TOTAL.calls]);
+    client.listener().reset();
+    stop();
+    expect(client.asked[1]?.signal?.aborted).toBe(true);
+  });
+});
+
+describe("scanned gaps and recovery budgets", () => {
+  test("one pinned seek advances past an empty filtered page, exposing the missing span separately", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchRun(client, key, timers, w => seen.push(w), held(10));
+    client.asked[0]!.answer(page(3));
+    await flush();
+    client.listener().events([trace(8)], null);
+    client.asked[1]!.answer({ ...page(5), rows: [], more: true, next: "continuation",
+      gaps: [{ ...key, from: 4, to: 5, reason: "removed" }] });
+    await flush();
+    expect(client.asked[2]?.query).toMatchObject({ from: 4, generation: "g1", cursor: "continuation" });
+    client.asked[2]!.answer({ ...page(7), rows: [] });
+    await flush();
+    timers.advance(10);
+    const board = boardOf(seen.at(-1)!.model, false);
+    expect(board.heads[0]).toMatchObject({ scanned: 8, covered: 3 });
+    expect(board.commands).toEqual([]);
+    expect(board.gaps[0]?.reason).toBe("removed");
+    stop();
+  });
+
+  test("a stale range retries one clean snapshot and stops on the second refusal", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchRun(client, key, timers, w => seen.push(w), held(10));
+    for (const offset of [0, 2]) {
+      client.asked[offset]!.answer({ ...page(), streamHeads: [{ ...head, textAt: 4 }] });
+      await flush();
+      client.asked[offset + 1]!.answer({ ...part, from: 0, to: 0, unavailable: "stale" });
+      await flush();
+    }
+    timers.advance(10);
+    expect(client.asked).toHaveLength(4);
+    expect(seen.at(-1)?.problem).toBe("stale");
+    stop();
+  });
+
+  test("a deadline aborts the read, including a late answer", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchRun(client, key, timers, w => seen.push(w), () => ({ ...held(10)(), readMs: 50 }));
+    timers.advance(50);
+    expect(client.asked[0]?.signal?.aborted).toBe(true);
+    client.asked[0]!.answer(page());
+    await flush();
+    expect(seen.at(-1)?.model.board).toBeUndefined();
+    stop();
+  });
+});
+
+test("two mounted views share one watch, closed rows read nothing and navigation tears down an expansion", async () => {
+  const dom = openPage();
+  const root = document.createElement("div");
+  const client = heldClient();
+  const timers = manualTimers();
+  const app: UiApp = {
+    client, timers, shell: "web", route: createStore({ page: "live" }),
+    go() {}, keptHost() { throw new Error(); }, kept() { throw new Error(); },
+  };
+  function Item({ value, item, open }: { value: BoardProps; item: BoardItem; open: boolean }) {
+    const live = useStreamed(value.streams, item.stream);
+    const whole = useWhole(value.whole, item, open);
+    return h("span", {}, whole.text ?? live?.text ?? item.kind);
+  }
+  function View({ chat, open }: { chat: string; open: boolean }) {
+    const value = useBoard({ chat });
+    const item = value.board.rows[0];
+    return item ? h(Item, { value, item, open }) : null;
+  }
+  const mount = (chat: string, open: boolean) => act(() => render(h(AppContext.Provider, { value: app },
+    h(View, { chat, open }), h(View, { chat, open: false })), root));
+  try {
+    await mount(CHAT, false);
+    expect(client.asked.length).toBe(1);
+    await act(async () => {
+      client.asked[0]!.answer(page());
+      await flush();
+      client.listener().events([delta(0, "wind")], null);
+      timers.advance(100);
+    });
+    expect(root.textContent).toBe("windwind");
+    expect(client.asked.length).toBe(1);
+    await mount(CHAT, true);
+    expect(client.asked[1]?.key).toBe("GET /api/v1/runs/:run/whole");
+    await mount("chat-next", true);
+    expect(client.asked[1]?.signal?.aborted).toBe(true);
+    expect(root.textContent).toBe("");
+    expect(client.asked[2]?.params.chat).toBe("chat-next");
+  } finally {
+    await act(() => render(null, root));
+    dom.close();
+  }
+  expect(client.asked.at(-1)?.signal?.aborted).toBe(true);
+  expect(() => client.listener()).toThrow();
+});
+
+test("complete fields are cached by immutable revision within a bounded selection", async () => {
+  const client = heldClient();
+  const timers = manualTimers();
+  const seen: BoardWatch[] = [];
+  const stop = watchRun(client, key, timers, w => seen.push(w), () => ({ ...held(10)(), pieceBytes: 4 }));
+  client.asked[0]!.answer(page());
+  await flush();
+  const view = seen.at(-1)!;
+  const base = boardOf(view.model).rows[0]!;
+  const signal = new AbortController().signal;
+  function read(rev: string) {
+    const detail = { space: path.space, kind: "trace", id: "row", rev, digest: rev };
+    return view.whole!.read({ ...base, detail, truncated: [{ field: "event", size: 4, ref: detail }] }, "event", signal);
+  }
+  for (const rev of ["a", "b", "a"]) {
+    const request = read(rev);
+    const last = client.asked.at(-1)!;
+    expect(last.query.rev).toBe(rev);
+    last.answer({ ...part, revision: rev, seq: 1, field: "event", from: 0, to: 4, text: "wind" });
+    expect((await request).text).toBe("wind");
+    expect((await read(rev)).text).toBe("wind");
+  }
+  expect(client.asked).toHaveLength(4);
+  stop();
 });

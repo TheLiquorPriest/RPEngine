@@ -1,19 +1,7 @@
-// Watching a chat as its pages show it. The Live page watches every run of the chat: whichever turn is
-// its latest, and any run going on beside it (a job a turn started, or one the user did); with no chat,
-// the jobs of no chat, which the live hub tells the pages that follow his jobs (`LIVE_JOBS`). A job's run
-// is read whole from its job, so a page opened after a job began shows all it did from its start: each
-// job of the chat (or of no chat) going on, and the newest. The Turn page
-// watches one turn, and every run of it (a continue runs it again), each under RPH's own id for it: a
-// run is the turn's when its records' scope names the turn, and its streaming text and what it sent to
-// the chat are known by that run. Either way: follow the chat's live events, read at once (so the page
-// shows something even while the live road is not up) and again once following has begun, and read
-// again wherever something was lost on the way (a hole in a run's records, read by that run, events the
-// hub dropped for a page that fell behind, a relay frame lost). The Turn page also reads its turn again
-// when one of its runs begins or ends, since what a read says beside the records (how the turn stands,
-// its moments, what it spent) changes then. What the page is shown changes at most once each
-// `renderMs`, however fast the events come, but a read's result shows at once. The Live page keeps
-// `keepRuns` runs: past that the oldest that ended is let go, and named, so its Turn page stays in reach.
-
+// Live §5.3. The board uses bounded reads by default. Explicit trace
+// consumers retain the turn and job reader below.
+import type { BoardKey } from "../shared/board";
+import { type BoardWatch, observe } from "./board/watch";
 import type { RunStatus } from "rp-harness/contract";
 import { type JobState, LIVE_JOBS, type LiveEvent, type TurnReply } from "../shared/api";
 import { isRecord } from "../shared/json";
@@ -64,6 +52,10 @@ export const NOTHING_WATCHED: Watched = { model: EMPTY_LIVE, loading: true, prob
 /** What a watch is held to, read each time it is used so a change of the setting holds at once: the most often it redraws (ms) and the runs the Live page keeps. */
 export interface WatchLimits {
   readonly renderMs: number;
+  readonly boardRows?: number;
+  readonly pieceBytes?: number;
+  readonly silenceMs?: number;
+  readonly readMs?: number;
   readonly keepRuns: number;
   /** The most handler failures the Live page holds; the oldest are let go past it. */
   readonly keepFailures: number;
@@ -125,22 +117,33 @@ export function onChatChange(client: Pick<RpeClient, "follow">, chat: string, on
   });
 }
 
-/** Options for `watchChat`: `traceMode` defaults to `"all"` for full trace watching; `"none"` or `"line"` avoids downloading full trace payloads. */
 export interface WatchChatOptions {
   readonly traceMode?: "all" | "line" | "none";
 }
 
-/** Watches a chat's runs, every one going on, the latest turn's and the newest job's, for the Live page; with no chat (null), the jobs of no chat. */
-export function watchChat(client: RpeClient, chat: string | null, timers: Timers, onChange: (watched: Watched) => void, limits: () => WatchLimits, options?: WatchChatOptions): () => void {
-  return watch(client, chat, null, timers, onChange, limits, options?.traceMode ?? "all");
+type Listener = (value: BoardWatch) => void;
+type WatchArgs = [change: Listener, limits: () => WatchLimits]
+  | [change: (value: Watched) => void, limits: () => WatchLimits, options: WatchChatOptions];
+
+export function watchChat(client: RpeClient, chat: string | null, timers: Timers, change: Listener, limits: () => WatchLimits): () => void;
+export function watchChat(client: RpeClient, chat: string | null, timers: Timers, change: (value: Watched) => void, limits: () => WatchLimits, options: WatchChatOptions): () => void;
+export function watchChat(client: RpeClient, chat: string | null, timers: Timers, ...args: WatchArgs) {
+  if (args.length === 3 && args[2].traceMode) return watch(client, chat, null, timers, args[0], args[1], args[2].traceMode);
+  return observe(client, { chat }, timers, args[0], args[1]);
 }
 
-/** Watches one turn of a chat, each of its runs, for the Turn page. */
-export function watchTurn(client: RpeClient, chat: string, turn: string, timers: Timers, onChange: (watched: Watched) => void, limits: () => WatchLimits): () => void {
-  return watch(client, chat, turn, timers, onChange, limits, "all");
+export function watchTurn(client: RpeClient, chat: string, turn: string, timers: Timers, change: Listener, limits: () => WatchLimits): () => void;
+export function watchTurn(client: RpeClient, chat: string, turn: string, timers: Timers, change: (value: Watched) => void, limits: () => WatchLimits, options: WatchChatOptions): () => void;
+export function watchTurn(client: RpeClient, chat: string, turn: string, timers: Timers, ...args: WatchArgs) {
+  if (args.length === 3 && args[2].traceMode) return watch(client, chat, turn, timers, args[0], args[1], args[2].traceMode);
+  return observe(client, { chat, turn }, timers, args[0], args[1]);
 }
 
-function watch(client: RpeClient, chat: string | null, only: string | null, timers: Timers, onChange: (watched: Watched) => void, limits: () => WatchLimits, traceMode: "all" | "line" | "none" = "all"): () => void {
+export function watchRun(client: RpeClient, target: BoardKey, timers: Timers, change: Listener, limits: () => WatchLimits) {
+  return observe(client, { chat: target.scope.chat ?? null, target }, timers, change, limits);
+}
+
+function watch(client: RpeClient, chat: string | null, only: string | null, timers: Timers, onChange: (watched: Watched) => void, limits: () => WatchLimits, traceMode: "all" | "line" | "none"): () => void {
   let model: LiveModel = EMPTY_LIVE;
   let loading = true;
   let problem: string | null = null;
