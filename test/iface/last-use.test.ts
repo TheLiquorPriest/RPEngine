@@ -15,7 +15,7 @@ test("a refusal said in chat A is kept with its fields for chat A, and chat B ha
     },
   });
   const tools = new Map((await engineTools(t.deps)).map((x) => [x.name, x]));
-  const run = (chat: string) => tools.get("world_apply")!.run({ operations: [{ op: "move", who: "nobody_here", to: "the cellar" }] }, { scope: { user: USER, chat, session: "s-1", turn: t.turn.id }, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, onUpdate: () => undefined });
+  const run = (chat: string) => tools.get("world_apply")!.run({ operations: [{ op: "move", who: "nobody_here", to: "the cellar" }] }, { scope: { user: USER, chat, session: "s-1", turn: t.turn.id }, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined });
   await run(CHAT);
   const a = kept.get(`${CHAT}/engine-answers`);
   expect(a).toBeDefined();

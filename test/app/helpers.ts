@@ -11,6 +11,7 @@ import { join } from "node:path";
 import type { ConnectionsDoc, ConnectionView, ModelsPort, SecretsDoc, StoredConnection } from "rp-harness/contract";
 import type { App, AppConfig, Area, ConnectionsApi, DataPaths, RunningServer, TagChecks } from "../../src/app";
 import { dataPaths, lineLog, openApp } from "../../src/app";
+import type { AppFile } from "../../src/app/update";
 import type { KeyKind } from "../../src/app/auth";
 import type { CliIO } from "../../src/app/cli";
 import { configOf } from "../../src/app/config";
@@ -25,7 +26,7 @@ export interface Bed {
   clock: { now: number };
   logs: string[];
   config(extra?: Record<string, unknown>): AppConfig;
-  open(options?: { version?: string; areas?: readonly Area[]; config?: Record<string, unknown>; ui?: string | null }): Promise<App>;
+  open(options?: { appFile?: AppFile; version?: string; areas?: readonly Area[]; config?: Record<string, unknown>; ui?: string | null }): Promise<App>;
   remove(): Promise<void>;
 }
 
@@ -43,7 +44,7 @@ export async function makeBed(): Promise<Bed> {
     logs,
     config,
     async open(options = {}) {
-      const app = await openApp({ paths, config: config(options.config), version: options.version ?? "1.0.0", areas: options.areas ?? [], ui: options.ui ?? null, now: () => clock.now, log: lineLog((line) => logs.push(line), () => clock.now) });
+      const app = await openApp({ paths, appFile: options.appFile, config: config(options.config), version: options.version ?? "1.0.0", areas: options.areas ?? [], ui: options.ui ?? null, now: () => clock.now, log: lineLog((line) => logs.push(line), () => clock.now) });
       opened.push(app);
       return app;
     },

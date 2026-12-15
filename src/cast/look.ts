@@ -226,7 +226,7 @@ async function callerCharacter(call: CastCall, reply: Reply, who: JsonValue | un
   const asked = typeof who === "string" ? who.trim() : "";
   const { db } = call.deps.store;
   if (playsGroup(call.agent)) {
-    const members = groupsOn(reading.record, charactersOf(db, call.scope.user, reading.chats)).get(groupKey(plays))?.members ?? [];
+    const members = call.agent.job !== undefined ? reading.jobMembers ?? [] : groupsOn(reading.record, charactersOf(db, call.scope.user, reading.chats)).get(groupKey(plays))?.members ?? [];
     const found = asked === "" ? null : (memberNamed({ members }, asked)?.character ?? null);
     if (found === null) {
       if (asked === "") {

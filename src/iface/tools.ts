@@ -9,7 +9,7 @@ import type { HostTool } from "rp-harness/contract";
 import { ReadRefused } from "../app/workers/reads";
 import { JoinedTurnError } from "../store/types";
 import { readPart } from "../store/words";
-import { WORLD_APPLY } from "./apply";
+import { beforeWorldApply, WORLD_APPLY } from "./apply";
 import { ROLL, WORLD_QUERY, WORLD_SEARCH } from "./fixed";
 import { ANSWERS_PART, type AreaWords, type Call, type EngineDeps, hostTool, IFACE_DEFAULTS, type IfaceSettings, TEXT, type ToolSpec, type Words } from "./kit";
 import { MAP_TOOLS } from "./maptools";
@@ -43,6 +43,34 @@ export async function realityWords(deps: Pick<EngineDeps, "files">): Promise<str
   if (text === undefined) return undefined;
   const said = readPart(text, `.prompts/${REALITY_PART}.md`).body.render().trim();
   return said === "" ? undefined : said;
+}
+
+/** A restricted grant belongs only to the host implementation which explicitly accepts it. */
+function worldWriter(spec: ToolSpec): ToolSpec {
+  if (spec.right !== "records.world") return spec;
+  const allowed = (call: Call) => {
+    if (call.right !== "yes" && !(call.right === "merge" && spec.rightStates?.includes("merge"))) return false;
+    const at = call.deps.reads?.scope?.();
+    const { scope } = call;
+    return call.deps.store.id === scope.user && (!at || (at.user === scope.user && at.chat === scope.chat && at.session === scope.session && at.turn === scope.turn));
+  };
+  return {
+    ...spec,
+    ...(spec.lanes && {
+      async lanes(args, call) {
+        if (!allowed(call) || (args.reality && await beforeWorldApply(args, call))) return [];
+        return spec.lanes!(args, call);
+      },
+    }),
+    async run(args, call) {
+      if (!allowed(call)) return call.reply().line("not_applicable", { n: 1, op: call.tool, code: "not_held" }).line("nothing_recorded", {}).fail();
+      if (spec.name === "world_apply" && args.reality) {
+        const denied = await beforeWorldApply(args, call);
+        if (denied) return denied;
+      }
+      return spec.run(args, call);
+    },
+  };
 }
 
 /**
@@ -156,11 +184,11 @@ export async function engineTools(deps: EngineDeps): Promise<HostTool[]> {
     if (file === undefined) continue;
     const text = toolText(file, `.tools/${spec.name}.md`);
     if (spec.ownWorld === true) {
-      out.push(hostTool(spec, text, area));
+      out.push(hostTool(worldWriter(spec), text, area));
       continue;
     }
     const worded = reality === undefined || Object.hasOwn(text.arguments, REALITY_ARG) ? text : { ...text, arguments: { ...text.arguments, [REALITY_ARG]: reality } };
-    out.push(hostTool(withReality(withTrialRead(spec)), worded, area));
+    out.push(hostTool(worldWriter(withReality(withTrialRead(spec))), worded, area));
   }
   return out;
 }

@@ -6,6 +6,10 @@ import type { EntryNow, PlaceSourcesReader } from "../places/sources";
 import { hashJson } from "../shared/hash";
 import { timeDue } from "../store/due";
 import type { Store } from "../store/store";
+import { attachItemAdvice, itemAdvice } from "./apply";
+import { isItemReviewer, reviewHead } from "./ops-things";
+import { Reading } from "./reading";
+import { reachable, realityNamed } from "./reality";
 import { spotsOf, WORLD_QUERY } from "./fixed";
 import { ANSWERS_PART, type Call, type EngineDeps, Reply } from "./kit";
 import { MAP_LAYOUT } from "./map/layout";
@@ -28,14 +32,17 @@ export interface WorldQueryInput {
   spots: Map<string, string | null>;
   texts: Map<string, string | undefined>;
   sources?: Map<string, EntryNow | null>;
+  /** Host-only. A post-commit projection gets just the exact stored ids, never a fresh turn listing. */
+  review?: { kind: "turn" } | { kind: "write"; ids: number[]; reality: string };
 }
 
 export type WorldQueryOutput = { entries: string[] } | {
   fields: Map<string, Record<string, unknown>>;
+  advice?: NonNullable<ReturnType<typeof itemAdvice>>;
   reply: Pick<Reply, "parts" | "kinds" | "values" | "trees" | "details" | "failed">;
 };
 
-export async function queryAway(reads: ToolReads, args: JsonObject, call: Call): Promise<Reply> {
+export async function queryAway(reads: ToolReads, args: JsonObject, call: Call, after?: { ids: number[]; reality: string; reply: Reply }): Promise<Reply> {
   const { scope, agent, settings, wakingWindow, trial, callId, tool, deps } = call;
   const name = typeof trial === "string" ? trial : trial === undefined ? wakingWindow : undefined;
   const version = { ...(name && { trial: name }), ...(agent.job && { job: agent.job }) };
@@ -58,9 +65,21 @@ export async function queryAway(reads: ToolReads, args: JsonObject, call: Call):
       signal.throwIfAborted();
       texts.set(name, await deps.files.read("prompts", name));
     }
+    let review: WorldQueryInput["review"];
+    if (reads.scope && scope.turn && !name && !call.forReader && isItemReviewer(call) && settings.itemAdviceChanges > 0) {
+      if (after) review = { kind: "write", ids: after.ids, reality: after.reality };
+      else if (args.at === "world" && !keys.length) {
+        try {
+          if (await deps.files.read("tools", "world_apply") !== undefined && await deps.files.read("tools", "item_merge") !== undefined) review = { kind: "turn" };
+        } catch {
+          signal.throwIfAborted();
+        }
+      }
+    }
+    if (after && !review) return after.reply;
     const { mapSettings, worldState, dueAhead, places, quests } = deps;
     const input: WorldQueryInput = {
-      brief, args, spots, texts, person: bound, bindings: !!deps.placeSources, holders: !!deps.questHolders, tokens: !!deps.tokens,
+      brief, args, spots, texts, ...(review && { review }), person: bound, bindings: !!deps.placeSources, holders: !!deps.questHolders, tokens: !!deps.tokens,
       context: { scope, agent, settings, callId, tool, ...(wakingWindow !== undefined && { wakingWindow }), ...(trial !== undefined && { trial }) },
       options: { ...(mapSettings && { mapSettings }), ...(worldState && { worldState }), ...(dueAhead !== undefined && { dueAhead }), ...(places && { places }), ...(quests && { quests }) },
     };
@@ -100,7 +119,9 @@ export async function queryAway(reads: ToolReads, args: JsonObject, call: Call):
   call.signal.throwIfAborted();
   if (result instanceof Reply) return result;
   for (const [name, fields] of result.fields) call.lines.line(name, fields);
-  return Object.assign(call.reply(), result.reply);
+  const reply = after?.reply ?? Object.assign(call.reply(), result.reply);
+  if (result.advice) attachItemAdvice(reply, result.advice);
+  return reply;
 }
 
 /** On the reader thread. The only asynchronous dependencies are already in the request. */
@@ -130,12 +151,46 @@ export async function projectWorld(input: WorldQueryInput, store: Store,
       },
     } }),
   };
-  const reply = await withReality(WORLD_QUERY).run(args, {
+  const call: Call = {
     ...context, deps, tree: words.tree, signal: new AbortController().signal, lines, reply: () => new Reply(lines),
-  });
+  };
+  const reply = input.review?.kind === "write" ? call.reply() : await withReality(WORLD_QUERY).run(args, call);
   if (entries.size > limits.readSources) throw new ReadRefused("oversized");
   if (!input.sources && entries.size) return { entries: [...entries] };
   if (input.sources && (input.sources.size !== entries.size || [...entries].some((id) => !input.sources!.has(id)))) throw new ReadRefused("stale");
   const { parts, kinds, values, trees, details, failed } = reply;
-  return { reply: { parts, kinds, values, trees, details, failed }, fields };
+  const output: WorldQueryOutput = { reply: { parts, kinds, values, trees, details, failed }, fields };
+  if (input.review && !failed && isItemReviewer(call)) {
+    const advice = reviewItems(store, call, args, input.review);
+    if (advice) output.advice = advice;
+  }
+  return output;
+}
+
+/** Read the tail by the existing (user, turn, ord) index inside this same guarded SQLite snapshot. */
+function reviewItems(store: Store, call: Call, args: JsonObject, review: NonNullable<WorldQueryInput["review"]>) {
+  const reading = Reading.of(call);
+  if ("missing" in reading || !reading.turn || reading.fromTrial || reviewHead(call, reading.turn) === undefined) return;
+  const { turn } = reading;
+  const named = review.kind === "write" ? review.reality : args.reality;
+  let selected = reading;
+  if (typeof named === "string" && named !== "") {
+    const reality = realityNamed(reachable(reading.whole, call), named);
+    if (Array.isArray(reality)) return;
+    const other = reading.in(reality.id);
+    if (!other) return;
+    selected = other;
+  }
+  const limit = call.settings.itemAdviceChanges;
+  const ids = review.kind === "write" ? review.ids : store.db.query<{ id: number }, [string, string, number]>(
+    "SELECT id FROM change WHERE user = ? AND turn = ? ORDER BY ord DESC LIMIT ?",
+  ).all(call.scope.user, turn.id, limit).map(({ id }) => id).reverse();
+  if (!ids.length || ids.length > limit) return;
+  const rows = [];
+  for (const id of ids) {
+    const row = call.deps.store.change(id);
+    if (!row || row.turn !== turn.id) return;
+    rows.push(row);
+  }
+  return itemAdvice(call, selected, rows);
 }

@@ -14,6 +14,7 @@
 // Which turns stand at a turn's start is the turn lane's to say: the tree knows no turn tree.
 
 import type { Database } from "bun:sqlite";
+import { retainedSources } from "../app/retained";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isMissing, oneFileAtATime, writeWhole } from "../app/disk";
@@ -159,7 +160,7 @@ export class TreeNotes {
    */
   foldable(user: string, chat: string, kept: number): { ids: number[]; bytes: number } {
     const stored = (name: string): boolean => this.#d.db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.n === 1;
-    if (!stored("path_node") || !stored("turn")) return { ids: [], bytes: 0 };
+    if (retainedSources(this.#d.db, user, chat, "notes") || !stored("path_node") || !stored("turn")) return { ids: [], bytes: 0 };
     const nodes = this.#d.db
       .query<{ key: string; prev: string | null; turn: string; depth: number }, [string, string]>("SELECT n.key, n.prev, n.turn, n.depth FROM path_node n JOIN turn t ON t.user = n.user AND t.id = n.turn WHERE n.user = ? AND t.chat = ?")
       .all(user, chat);
@@ -186,11 +187,12 @@ export class TreeNotes {
   async fold(user: string, chat: string, kept: number): Promise<number> {
     const { ids } = this.foldable(user, chat, kept);
     if (ids.length === 0) return 0;
-    await this.#d.writes.run((db) => {
+    return await this.#d.writes.run((db) => {
+      if (retainedSources(db, user, chat, "notes")) return 0;
       db.run("DELETE FROM tree_applied WHERE user = ?1 AND chat = ?2 AND write_id IN (SELECT value FROM json_each(?3))", [user, chat, JSON.stringify(ids)]);
       db.run("DELETE FROM note_version WHERE user = ?1 AND chat = ?2 AND id IN (SELECT value FROM json_each(?3))", [user, chat, JSON.stringify(ids)]);
+      return ids.length;
     }, "folding old note versions into the notes");
-    return ids.length;
   }
 
   /**

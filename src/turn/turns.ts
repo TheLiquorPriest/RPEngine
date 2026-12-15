@@ -756,6 +756,12 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     }
   }
 
+  /** Host generations can remain active after our own run has ended. */
+  get generating(): boolean {
+    for (const generations of this.#generating.values()) if (generations.size) return true;
+    return false;
+  }
+
   /** Pending changes and final callbacks, including those whose runs already ended. */
   get pending(): number {
     return this.#intakes.size + this.#recording.size + this.#callbacks.size;
