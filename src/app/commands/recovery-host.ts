@@ -4,8 +4,7 @@ import { dirname, format, join } from "node:path";
 import { lstat, readFile } from "node:fs/promises";
 import { isRecord, safeKey } from "../../shared/json";
 import { pinned, recoveryPin, type RecoveryBinding } from "../../shared/recovery";
-import { LIGHT_PERMISSIONS } from "../../migrate/going-back";
-import { installedExtension } from "../../adapter/lumiverse/install-calls";
+import { enrollmentSession, grants } from "../../adapter/lumiverse/recovery-install";
 import { EXTENSION_IDENTIFIER } from "../../adapter/lumiverse/pipe-wire";
 import type { CliIO } from "../cli";
 import type { AppConfig, DataPaths } from "../config";
@@ -15,7 +14,6 @@ import { SIGN_IN_PART } from "../command-routes";
 import { SecretsFile } from "../secrets";
 import { requireFact, safePath } from "../recovery/unit";
 import { lumiverseFolderOf } from "./lumiverse-folder";
-import { keptSession } from "./sign-in";
 
 export async function saved(paths: DataPaths, user: string) {
   const value = await new SecretsFile(paths.secrets).read(SIGN_IN_PART);
@@ -24,44 +22,14 @@ export async function saved(paths: DataPaths, user: string) {
   return { user, username: value.username, savedAt: value.savedAt, token: value.token };
 }
 
-function hasGrants(value: unknown) {
-  return Array.isArray(value) && LIGHT_PERMISSIONS.every(name => value.includes(name));
-}
-
-export async function installation(paths: DataPaths, config: AppConfig, io: CliIO, user: string) {
+export async function installation(paths: DataPaths, config: AppConfig, io: CliIO, user: string, expected?: Record<string, unknown>) {
   const base = config.lumiverse.url;
   requireFact(base && safeKey(user) && config.lumiverse.user === user);
   const url = new URL(base);
   requireFact(base === url.origin && (url.protocol === "https:" ||
     (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))));
   const signIn = await saved(paths, user);
-  let checkingLogin = true;
-  const session = await keptSession(base, signIn.username, paths, config, {
-    ...io, async fetch(address, init) {
-      const response = await io.fetch(address, init);
-      if (!checkingLogin) return response;
-      const login = await response.clone().json().catch(() => null);
-      requireFact(isRecord(login) && isRecord(login.user) && login.user.id === user);
-      checkingLogin = false;
-      return response;
-    },
-  });
-  requireFact(session && !checkingLogin);
-  const entries: Record<string, unknown>[] = [];
-  const extension = await installedExtension(async (method, path) => {
-    const res = await session.request(method, path);
-    const body = await res.clone().json().catch(() => null);
-    requireFact(isRecord(body) && Array.isArray(body.extensions));
-    for (const row of body.extensions) if (isRecord(row)) entries.push(row);
-    return res;
-  }, EXTENSION_IDENTIFIER);
-  const info = entries.find(row => row.identifier === EXTENSION_IDENTIFIER);
-  requireFact(extension?.on && info && entries.filter(row => row.id === info.id || row.identifier === EXTENSION_IDENTIFIER).length === 1 &&
-    isRecord(info.metadata) && info.status === "running" &&
-    safeKey(info.id) && /^[\w-]+$/.test(info.id) && hasGrants(info.granted_permissions));
-  const scope = info.metadata.install_scope;
-  requireFact(scope === "operator" || (scope === "user" && info.metadata.installed_by_user_id === user));
-  return { base, user, installation: info.id, scope } satisfies Omit<RecoveryBinding, "publicKey">;
+  return enrollmentSession(base, signIn, (url, init) => io.fetch(url, { ...init, signal: AbortSignal.timeout(config.commandLine.signInMs) }), expected);
 }
 
 export async function manifest(source: string, uid: number) {
@@ -76,13 +44,13 @@ export async function manifest(source: string, uid: number) {
   const text = await readFile(file, "utf8");
   const value: unknown = JSON.parse(text);
   requireFact(isRecord(value) && value.identifier === EXTENSION_IDENTIFIER && value.entry_backend === "dist/backend.js" &&
-    value.entry_frontend === "dist/frontend.js" && hasGrants(value.permissions));
+    value.entry_frontend === "dist/frontend.js" && grants(value.permissions));
   return { file, stat, text, value };
 }
 
 // Across data folders of the same service account. The only host file replaced
 // is the verified manifest, and only after an explicit local consent or denial.
-export async function changePin(home: string, source: string, uid: number, binding: RecoveryBinding, add: boolean, expected?: string) {
+export async function changePin(home: string, source: string, uid: number, binding: RecoveryBinding, add: boolean, expected?: string, valid?: () => boolean) {
   const lock = await takeFolderLock(join(home, ".rpe-pins"), "pin", { waitMs: 0 });
   try {
     const current = await manifest(source, uid);
@@ -110,6 +78,7 @@ export async function changePin(home: string, source: string, uid: number, bindi
     const again = await manifest(source, uid);
     requireFact(again.stat.dev === stat.dev && again.stat.ino === stat.ino && again.text === current.text);
     const text = JSON.stringify(value, null, 2) + "\n";
+    requireFact(!valid || valid());
     await writeWhole(file, text, stat.mode & 0o777);
     const actual = await manifest(source, uid);
     requireFact(actual.text === text && await pinned(actual.value, binding) === add);

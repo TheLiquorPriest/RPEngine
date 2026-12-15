@@ -1,12 +1,12 @@
 import { RecoveryProtocol } from "../../app/recovery/protocol";
 import type { RecoveryTransportOptions } from "../../app/recovery/transport-port";
-import { missing } from "../../ext/permissions";
+import { grants, recoveryInstallation } from "./recovery-install";
 import { isRecord, safeKey } from "../../shared/json";
 import { pinned, type RecoveryBinding } from "../../shared/recovery";
 import { RECOVERY, isId, isKey, readRecoveryRequest, recoveryId, recoveryRoute, same, signRecovery, type MonitorBody, type RecoveryFault, type RecoveryRoute } from "../../shared/recovery-wire";
 import { EXTENSION_IDENTIFIER } from "./pipe-wire";
-import { LumiverseError, LumiverseSession, type StoredSignIn } from "./session";
-import { bunSocket, LumiverseSocket, newFrontendSession, SOCKET_DEFAULTS } from "./socket";
+import { LumiverseError, LumiverseSession, type Fetch, type StoredSignIn } from "./session";
+import { bunSocket, LumiverseSocket, newFrontendSession, SOCKET_DEFAULTS, type LumiverseSocketDeps, type OpenSocket } from "./socket";
 
 const clock = {
   now: Date.now,
@@ -14,7 +14,13 @@ const clock = {
   clearTimeout: (timer: unknown) => clearTimeout(timer as Timer),
 };
 
-function recoveryConnection(binding: RecoveryBinding, signIn: StoredSignIn, allowed: () => Promise<boolean>) {
+interface RecoveryIO {
+  fetch: Fetch;
+  open: OpenSocket;
+  sessionClock: LumiverseSocketDeps["clock"];
+}
+
+function recoveryConnection(io: RecoveryIO, binding: RecoveryBinding, signIn: StoredSignIn, allowed: () => Promise<boolean>) {
   const { base, user, installation, publicKey, scope } = binding;
   const url = new URL(base);
   if (url.origin !== base || (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))) ||
@@ -23,42 +29,50 @@ function recoveryConnection(binding: RecoveryBinding, signIn: StoredSignIn, allo
   const monitor = newFrontendSession();
   const shutdown = new AbortController();
   const session = new LumiverseSession({
-    base, signIn: { ...signIn }, clock, owner: () => user, save: async () => {}, log: () => {},
+    base, signIn: { ...signIn }, clock: io.sessionClock, owner: () => user, save: async () => {}, log: () => {},
     async fetch(url, init) {
       if (url.endsWith("/api/v1/ws-ticket") && !(await allowed())) throw new Error();
-      return fetch(url, { ...init, signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(SOCKET_DEFAULTS.openMs)]) });
+      return io.fetch(url, { ...init, signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(SOCKET_DEFAULTS.openMs)]) });
     },
   });
-  const socket = new LumiverseSocket({ clock, session, open: bunSocket, frontendSession: monitor, log: () => {} });
-  async function verify(): Promise<RecoveryFault | null> {
+  const socket = new LumiverseSocket({ clock, session, open: io.open, frontendSession: monitor, log: () => {} });
+  session.keep();
+  const off = session.onChange(state => {
+    if (state.state !== "signed-in") {
+      socket.stop();
+      session.stop();
+    }
+  });
+  async function verify(refresh?: (manifest: unknown) => Promise<void>): Promise<RecoveryFault | null> {
     try {
-      const login = await session.json("GET", "/api/auth/get-session");
-      if (!isRecord(login) || !isRecord(login.user) || login.user.id !== user) return "authentication";
-      const list = await session.json("GET", "/api/v1/spindle");
-      if (!isRecord(list) || !Array.isArray(list.extensions)) return "unavailable";
-      const found = list.extensions.filter((e) => isRecord(e) && (e.id === installation || e.identifier === EXTENSION_IDENTIFIER));
-      const info = found[0];
-      if (found.length !== 1 || info.id !== installation || info.identifier !== EXTENSION_IDENTIFIER || info.enabled !== true ||
-        info.status !== "running" || info.metadata?.install_scope !== scope || (scope === "user" && info.metadata.installed_by_user_id !== user)) return "unpaired";
-      const manifest = await session.json("GET", "/api/v1/spindle/" + installation + "/manifest");
-      if (!isRecord(manifest) || manifest.identifier !== EXTENSION_IDENTIFIER || !(await pinned(manifest, binding))) return "unpaired";
-      if (!Array.isArray(info.granted_permissions) || !Array.isArray(manifest.permissions) ||
-        missing(info.granted_permissions).length || missing(manifest.permissions as string[]).length) return "permission";
+      const result = await recoveryInstallation(session, user, installation);
+      if (result.reason) return result.reason;
+      if (result.binding.scope !== scope) return "unpaired";
+      const read = () => session.json("GET", "/api/v1/spindle/" + installation + "/manifest");
+      let manifest = await read();
+      if (!isRecord(manifest) || manifest.identifier !== EXTENSION_IDENTIFIER || !grants(manifest.permissions)) return "permission";
+      if (refresh) {
+        await refresh(manifest);
+        manifest = await read();
+      }
+      if (!isRecord(manifest) || manifest.identifier !== EXTENSION_IDENTIFIER || !grants(manifest.permissions) ||
+        !(await pinned(manifest, binding))) return "unpaired";
       return null;
     } catch (e) {
       return e instanceof LumiverseError && (e.status === 401 || e.status === 403 || e.problem === "signed-out") ? "authentication" : "unavailable";
     }
   }
-  return { monitor, socket, verify, stop() { shutdown.abort(); socket.stop(); session.stop(); } };
+  return { monitor, socket, verify, stop() { shutdown.abort(); off(); socket.stop(); session.stop(); } };
 }
 
 export type { RecoveryTransportOptions, RecoveryAdmission, RecoveryService } from "../../app/recovery/transport-port";
 
 /** Outbound only. No seat, ordinary relay, page token, RPE listener or secrets writer. */
-export function startRecoveryTransport({ binding, signIn, privateKey, service }: RecoveryTransportOptions) {
+export function startRecoveryTransport({ binding, signIn, privateKey, service, linked, refresh, registered }: RecoveryTransportOptions,
+  io: RecoveryIO = { fetch, open: bunSocket, sessionClock: clock }) {
   if (privateKey.extractable || privateKey.type !== "private" || privateKey.algorithm.name !== "Ed25519" || !privateKey.usages.includes("sign")) throw new Error("Invalid recovery signing key");
   const { base, scope, publicKey, user, installation } = binding;
-  const connection = recoveryConnection({ base, scope, publicKey, user, installation }, signIn, () => service.allowed());
+  const connection = recoveryConnection(io, { base, scope, publicKey, user, installation }, signIn, linked ?? (() => service.allowed()));
   const { socket, monitor } = connection;
   let epoch = "";
   let route: RecoveryRoute | null = null;
@@ -90,6 +104,7 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service }:
   }
 
   function drop() {
+    registered?.(false);
     clearTimeout(retry);
     check?.finish(false);
     protocol?.drop();
@@ -116,7 +131,14 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service }:
     if (msg.kind === "wake" && !protocol) return register();
     if (r.epoch !== epoch) return;
     if (msg.kind === "challenge" && !route) {
-      if (await authority() || r.epoch !== epoch || route) return;
+      const current = () => socket.open && r.epoch === epoch && !route;
+      const hash = msg.stated;
+      const instance = msg.instance;
+      if (refresh && linked) {
+        if (!isKey(hash) || !isId(instance) || !await linked() || !current()) return;
+        if (await connection.verify(live => refresh(hash, live, current, instance))) return;
+      }
+      if (await authority() || !current()) return;
       route = r;
       return signed({ kind: "register", route });
     }
@@ -125,6 +147,7 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service }:
     if (msg.kind === "ready" && !protocol) {
       clearTimeout(retry);
       protocol = new RecoveryProtocol(route, service, { authority, connected, now: Date.now });
+      registered?.(true);
       return;
     }
     if (!protocol) return;

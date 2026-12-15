@@ -18,6 +18,8 @@ export interface Manager {
   /** Synchronous fence, immediately before dispatch. */
   authorized(): boolean;
   allowed(): Promise<boolean>;
+  /** A submitted job can still be reconciled after disconnection or deny. */
+  returning?(): Promise<boolean>;
   activeSession(user: string): ReturnType<RecoveryService["activeSession"]>;
   sample(hold?: { id: string; until: number }): Promise<Sample>;
   release(id: string): Promise<void>;
@@ -186,13 +188,13 @@ export class LocalRecovery implements RecoveryService {
         continue;
       }
       const view = this.history.observe(next, true);
-      if (next.invocation === before.returned && returned(before, next, view) && await this.allowed()) {
+      if (next.invocation === before.returned && returned(before, next, view) && await (m.returning?.() ?? this.allowed())) {
         if (next.build === before.build) return this.journal.done(id, "recovered");
         if (await m.fallback(before.build, next.build)) return this.journal.done(id, "fallback");
       }
       if (next.invocation && next.invocation !== before.returned) break;
       await Bun.sleep(Math.min(service.heartbeatMs, Math.max(1, end - performance.now())));
     }
-    this.journal.done(id, "unknown");
+    if (!this.stopped) this.journal.done(id, "unknown");
   }
 }

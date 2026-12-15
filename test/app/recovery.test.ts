@@ -1,15 +1,24 @@
 // 5.resiliency. Invented private folders and manager observations. No systemd calls.
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, readFile, symlink, writeFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rename, symlink, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { takeFolderLock } from "../../src/app/data-folder";
 import { runCli } from "../../src/app/cli";
-import { sha256 } from "../../src/app/build-statement";
+import { appCopyPlaces } from "../../src/app/app-copy";
+import { approvedRuntime, consentFile, initializeInstallation, manifestShape, recordRecoverySwap, refreshPin, repository, restoreRecoverySwap, verifyPin, type Consent } from "../../src/app/recovery/enrollment";
+import { sha256, STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
 import { SIGN_IN_PART } from "../../src/app/command-routes";
 import { removeManaged, revoke } from "../../src/app/commands/recovery";
+import { startRecoveryTransport } from "../../src/adapter/lumiverse/recovery";
+import { recoveryPage } from "../../src/adapter/lumiverse/recovery-page";
+import { KEEP_EVERY_MS } from "../../src/adapter/lumiverse/session";
+import { startRecoveryWorker } from "../../src/ext/recovery";
+import { ALL, Rig, USER } from "../ext/rig";
+import { FakeClock, settle } from "../standin/clock";
+import { isRecord } from "../../src/shared/json";
 import { sessionState } from "../../src/adapter/lumiverse/recovery-session";
-import { rpeService } from "../../src/app/up";
+import { rpeService, rpeUnitText } from "../../src/app/up";
 import { changePin, manifest, installation } from "../../src/app/commands/recovery-host";
 import { lineLog } from "../../src/app/app";
 import { Builds } from "../../src/app/update";
@@ -21,8 +30,8 @@ import { control, controlPath, newId, pulseFile } from "../../src/app/recovery/r
 import { initializeJournal, Journal } from "../../src/app/recovery/enrollment-journal";
 import { LocalRecovery, type Manager } from "../../src/app/recovery/service";
 import { RecoveryProtocol } from "../../src/app/recovery/protocol";
-import { signRecovery, verifyRecovery, type RecoveryAnswer, type RecoveryRoute } from "../../src/shared/recovery-wire";
-import { hex, pinned, type RecoveryBinding } from "../../src/shared/recovery";
+import { RECOVERY, signRecovery, verifyRecovery, type RecoveryAnswer, type RecoveryRoute } from "../../src/shared/recovery-wire";
+import { hex, pinned, recoveryPin, type RecoveryBinding } from "../../src/shared/recovery";
 import { cliIo, makeBed, type Bed } from "./helpers";
 
 let bed: Bed;
@@ -78,6 +87,7 @@ test("two public pins coexist, a changed key conflicts and extension replacement
   await writeFile(file, original);
   const secrets = new SecretsFile(bed.paths.secrets);
   const publicKey = await rotateRecovery(secrets);
+  const firstKey = await secrets.read(RECOVERY_KEY);
   const a: RecoveryBinding = { base: "https://example.invalid", user: "one", installation: "fixture", scope: "operator", publicKey };
   const b = { ...a, user: "two", publicKey: await rotateRecovery(secrets) };
   const change = (binding: RecoveryBinding, add = true) => changePin(bed.root, source, uid, binding, add);
@@ -100,6 +110,7 @@ test("two public pins coexist, a changed key conflicts and extension replacement
   const deny = (user: string) => exclusive(data, "deny", () => revoke(bed.paths, bed.config(), io, user));
   await expect(deny("two")).rejects.toThrow();
   expect(await present(a)).toBeTrue();
+  await secrets.write(RECOVERY_KEY, firstKey);
   const run = () => runCli(["deny", "--recovery", "--data", data, "--user", "one"], io, { version: "fixture" });
   await exclusive(data, "recovery", async () => {
     expect(await run()).toBe(1);
@@ -567,4 +578,242 @@ test("removal resumes after disable only for the verified inactive unit and unch
   await remove();
   expect(await Bun.file(unit.file).exists()).toBeFalse();
   expect(called.filter(c => c !== "show")).toEqual(["daemon-reload"]);
+});
+
+test("verified source and runtime transitions preserve independent consent, two pins and a pending receipt", async () => {
+  const data = bed.paths.root;
+  const uid = process.getuid!();
+  const p = appCopyPlaces(data);
+  const repo = join(bed.root, "extensions/lumi_rp_engine/repo");
+  const source = join(repo, "dist/rpe.js");
+  const file = join(repo, "spindle.json");
+  const base = { identifier: "lumi_rp_engine", entry_backend: "dist/backend.js", entry_frontend: "dist/frontend.js",
+    permissions: ["interceptor", "generation_parameters", "generation", "cors_proxy", "ui_panels"] };
+  const put = async (dir: string, build: string) => {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "rpe.js"), build);
+    const statement = statementText(await statementOf(dir, build));
+    await writeFile(join(dir, STATEMENT_FILE), statement);
+    return sha256(statement);
+  };
+  const reset = async (version: string) => {
+    await rm(repo, { force: true, recursive: true });
+    const hash = await put(join(repo, "dist"), version);
+    await writeFile(file, JSON.stringify({ ...base, version }));
+    return hash;
+  };
+  const original = await reset("A");
+  await put(p.current, "A");
+  await writeFile(p.source, JSON.stringify({ file: source }));
+  const unit = (folder: string, memory = "1G") => rpeUnitText({ name: "fixture", bun: process.execPath, data: folder,
+    memory, startLimit: { tries: 3, windowMs: 60000 }, restartWait: 2, timeout: 30 });
+  const setup = async (user: string, folder: string) => {
+    await mkdir(operationRoot(folder), { recursive: true, mode: 0o700 });
+    await mkdir(appCopyPlaces(folder).root, { recursive: true });
+    await writeFile(appCopyPlaces(folder).source, JSON.stringify({ file: source }));
+    const publicKey = newId() + newId();
+    const binding = { base: "https://fixture.invalid", user, installation: "fixed", publicKey, scope: "operator" } as const;
+    const runtime = { ...rpeService("fixture", {}, bed.root), file: join(folder, "runtime.service") };
+    const c: Consent = { data: folder, source, uid, binding, device: "fixture", bun: process.execPath, manager: "fixed",
+      target: "fixed", text: unit(folder), runtime, monitor: rpeService("watch", {}, bed.root), monitorText: "fixed",
+      journal: initializeJournal(folder, publicKey), statement: original, build: "A", manifest: manifestShape(base),
+      program: sha256("A"), executable: "fixed", repository: await repository(source) };
+    await writeFile(runtime.file, c.text);
+    await initializeInstallation(c);
+    await writeFile(consentFile(folder), JSON.stringify(c));
+    await changePin(bed.root, source, uid, binding, true);
+    return c;
+  };
+  const first = await setup("first", data);
+  const second = await setup("second", join(bed.root, "second"));
+  const id = newId();
+  const journal = new Journal(data, first.binding.publicKey, first.journal, 5);
+  journal.record(id, running());
+  journal.close();
+  let instance = newId();
+  const refresh = (c: Consent, hash: string, valid = true) => exclusive(c.data, "pin", async () =>
+    refreshPin(c, bed.root, hash, JSON.parse(await readFile(file, "utf8")), () => valid, instance));
+  await refresh(first, original);
+  await reset("A");
+  await expect(refresh(first, original)).rejects.toThrow();
+  instance = newId();
+  await expect(verifyPin(first)).rejects.toThrow();
+  await expect(refresh(first, original, false)).rejects.toThrow();
+  await refresh(first, original);
+  await refresh(second, original);
+  await verifyPin(first);
+  await verifyPin(second);
+  const next = await reset("B");
+  instance = newId();
+  await expect(refresh(first, original)).rejects.toThrow();
+  await expect(refresh({ ...first, binding: { ...first.binding, installation: "replacement" } }, next)).rejects.toThrow();
+  expect((await manifest(source, uid)).value.rpeRecovery).toBeUndefined();
+  await refresh(second, next);
+  await refresh(first, next);
+  await verifyPin(first);
+  await verifyPin(second);
+  expect((await approvedRuntime(first)).build).toBe("A");
+  await rename(p.current, p.knownGood);
+  await put(p.current, "B");
+  const text = unit(data, "768M");
+  await writeFile(first.runtime.file, text);
+  await writeFile(p.swapped, JSON.stringify({ from: "A", to: "B", starts: 0, at: Date.now() }));
+  await expect(approvedRuntime(first)).rejects.toThrow();
+  await exclusive(data, "update", () => recordRecoverySwap(data, next, text));
+  expect(await approvedRuntime(first)).toMatchObject({ build: "B", text, failed: null });
+  await rm(p.current, { recursive: true });
+  await rename(p.knownGood, p.current);
+  await writeFile(first.runtime.file, first.text);
+  await rm(p.swapped);
+  await expect(approvedRuntime(first)).rejects.toThrow();
+  await writeFile(p.fellBack, JSON.stringify({ from: "B", to: "A", starts: 3, at: Date.now() }));
+  expect(await approvedRuntime(first)).toMatchObject({ build: "A", text: first.text, failed: "B" });
+  await exclusive(data, "update", () => restoreRecoverySwap(data, original, first.text));
+  expect((await approvedRuntime(first)).failed).toBeNull();
+  await verifyPin(first);
+  await verifyPin(second);
+  const reopened = new Journal(data, first.binding.publicKey, first.journal, 5);
+  expect(reopened.read(id)?.result).toBe("pending");
+  reopened.close();
+  await writeFile(source, "unexpected");
+  await expect(refresh(first, next)).rejects.toThrow();
+  expect(await readFile(source, "utf8")).toBe("unexpected");
+});
+
+test("the real transport registers before the runtime answers, renews, drops expiry and rejoins after worker replacement", async () => {
+  const rig = await new Rig().start();
+  const { manager, state } = fixture();
+  const clock = new FakeClock();
+  const secrets = new SecretsFile(bed.paths.secrets);
+  manager.user = USER;
+  manager.publicKey = await rotateRecovery(secrets);
+  manager.journal = initializeJournal(manager.data, manager.publicKey);
+  const privateKey = await signingKey(secrets, manager.publicKey);
+  const service = new LocalRecovery(manager, burst);
+  const binding = { user: USER, installation: "fixture", base: "https://fixture.invalid",
+    publicKey: manager.publicKey, scope: "operator" } as const;
+  const pin = await recoveryPin(binding);
+  const id = binding.installation;
+  const identifier = "lumi_rp_engine";
+  const stated = sha256("installed");
+  const manifest = { identifier, permissions: ALL, rpeRecovery: [] as (typeof pin)[] };
+  const host = { extensionInstallationId: id, capabilities: { "frontend-session-routing-v1": 1 } };
+  const startWorker = () => startRecoveryWorker({ ...rig.ext, host, manifest: { identifier } }, stated);
+  let worker = startWorker();
+  const storage = new Map<string, string>();
+  let document = newId();
+  let receive: ((message: unknown) => void) | undefined;
+  let event: (name: string, payload: object) => void;
+  let live = false;
+  let lost = false;
+  let renewals = 0;
+  let ready = Promise.withResolvers<void>();
+  let dropReply = false;
+  let controller = new AbortController();
+  let patches = 0;
+  function connect() {
+    return startRecoveryTransport({
+      binding, privateKey, service, signIn: { username: "fixture", user: USER, savedAt: clock.now(), token: newId() },
+      linked: async () => true,
+      async refresh(hash, value, current) {
+        expect(current()).toBeTrue();
+        expect(hash).toBe(stated);
+        expect(value).toEqual(manifest);
+        manifest.rpeRecovery = [pin];
+        patches++;
+      },
+      registered(on) { live = on; if (on) ready.resolve(); },
+    }, {
+      sessionClock: clock,
+      async fetch(address) {
+        const path = new URL(address).pathname;
+        if (path === "/api/v1/ws-ticket") return Response.json({ ticket: newId() });
+        if (path === "/api/auth/get-session") {
+          renewals++;
+          return Response.json(lost ? null : { user: { id: USER } });
+        }
+        if (path === "/api/v1/spindle") return Response.json({ extensions: [
+          { id, identifier, status: "running", enabled: true, metadata: { install_scope: "operator" }, granted_permissions: ALL },
+        ] });
+        expect(path).toBe("/api/v1/spindle/fixture/manifest");
+        return Response.json(manifest);
+      },
+      open(url, events) {
+        const query = new URL(url).searchParams;
+        const monitor = query.get("frontend_session")!;
+        expect(query.get("frontend_runtime")).toBe("widget");
+        event = (name, payload) => events.message(JSON.stringify({ event: name, payload }));
+        rig.lv.frontends = message => {
+          if (!isRecord(message.payload) || message.payload.recovery !== RECOVERY || message.user !== USER) return false;
+          if (message.session === monitor) event("SPINDLE_FRONTEND_MSG", { extensionId: id, identifier, data: message.payload });
+          if (message.session === document) {
+            if (dropReply) controller.abort();
+            else receive?.(message.payload);
+          }
+          return true;
+        };
+        queueMicrotask(() => event("CONNECTED", {}));
+        return {
+          send(raw) {
+            const frame = JSON.parse(raw);
+            expect(frame.type).toBe("SPINDLE_BACKEND_MSG");
+            rig.ext.fromFrontend(frame.payload, USER, monitor);
+          },
+          close() {},
+        };
+      },
+    });
+  }
+  const page = () => recoveryPage({
+    host, frontendSessionId: document,
+    onBackendMessage(handler) { receive = handler; return () => { receive = undefined; }; },
+    sendToBackend(payload) { rig.ext.fromFrontend(payload, USER, document); },
+  }, {
+    origin: binding.base,
+    storage: () => ({ getItem: key => storage.get(key) ?? null, setItem: (key, raw) => { storage.set(key, raw); }, removeItem: key => { storage.delete(key); } }),
+    async fetch(path) { return Response.json(path.endsWith("get-session") ? { user: { id: USER }, session: { id: "session" } } : manifest); },
+  });
+  let handle = connect();
+  try {
+    await ready.promise;
+    const first = page();
+    expect(await first.ask("status", 3000, controller.signal)).toMatchObject({ observed: { action: "start" } });
+    expect((await first.ask("prepare", 3000, controller.signal)).kind).toBe("prepared");
+    dropReply = true;
+    expect((await first.ask("confirm", 3000, controller.signal)).kind).toBe("error");
+    await service.settled();
+    expect(state.executions).toBe(1);
+    manifest.rpeRecovery = [];
+    worker.stop();
+    worker = startWorker();
+    ready = Promise.withResolvers<void>();
+    event!("SPINDLE_EXTENSION_LOADED", { extensionId: id, identifier });
+    await ready.promise;
+    document = newId();
+    dropReply = false;
+    controller = new AbortController();
+    expect(await page().ask("outcome", 3000, controller.signal)).toEqual({ kind: "outcome", outcome: "recovered" });
+    expect(patches).toBe(2);
+    const prior = renewals;
+    await clock.advance(KEEP_EVERY_MS);
+    expect(renewals).toBe(prior + 1);
+    lost = true;
+    await clock.advance(KEEP_EVERY_MS);
+    await settle();
+    expect(live).toBeFalse();
+    expect(clock.pending).toBe(0);
+    handle.stop();
+    lost = false;
+    ready = Promise.withResolvers<void>();
+    handle = connect();
+    await ready.promise;
+    expect(live).toBeTrue();
+    expect(state.executions).toBe(1);
+  } finally {
+    handle.stop();
+    worker.stop();
+    rig.running.stop();
+    await service.close();
+  }
+  expect(clock.pending).toBe(0);
 });

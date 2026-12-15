@@ -1,10 +1,10 @@
 // §4.6, §16 and 5.resiliency. Local consent binds exactly one account to
 // one verified runtime. The monitor never opens the runtime or writes secrets.
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, statSync } from "node:fs";
 import { lstat, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isRecord } from "../../shared/json";
-import { pinned, type RecoveryBinding } from "../../shared/recovery";
+import { type RecoveryBinding } from "../../shared/recovery";
 import { appCopyPlaces, copiedFile, copyBuild, recordedSource } from "../app-copy";
 import { sha256, STATEMENT_FILE, verifyBuild } from "../build-statement";
 import type { CliIO } from "../cli";
@@ -16,9 +16,10 @@ import { mustRun, rpeService, rpeServiceOf, unitNameRefusal, type Systemctl, typ
 import { digest, localManager, managerPath, monitorFile, monitorUnit, runningProcess, runtimeBuild, sampleRuntime, submit } from "../recovery/manager";
 import { exclusive, operationRoot } from "../recovery/operation";
 import { control, target } from "../recovery/runtime";
-import { initializeJournal, type JournalRef } from "../recovery/enrollment-journal";
+import { initializeJournal } from "../recovery/enrollment-journal";
+import { approvedRuntime, consentFile, initializeInstallation, manifestShape, refreshPin, repository, verifyPin, type Consent } from "../recovery/enrollment";
 import { LocalRecovery, type Manager } from "../recovery/service";
-import { effective, inspect, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
+import { effective, field, inspect, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
 import type { RecoveryTransportOptions } from "../recovery/transport-port";
 import { changePin, installation, manifest, saved } from "./recovery-host";
 import { sessionState } from "../../adapter/lumiverse/recovery-session";
@@ -27,39 +28,9 @@ import { unitFor } from "./up-service";
 
 export type RecoveryFactory = (options: RecoveryTransportOptions) => { stop(): void };
 
-interface Consent {
-  data: string;
-  device: string;
-  uid: number;
-  bun: string;
-  manager: string;
-  source: string;
-  target: string;
-  binding: RecoveryBinding;
-  journal: JournalRef;
-  runtime: RpeService;
-  monitor: RpeService;
-  text: string;
-  monitorText: string;
-  build: string;
-  statement: string;
-  executable: string;
-  program: string;
-  fallback?: { build: string; hash: string };
-  manifest: string;
-  repository: string;
-}
-
-const consentFile = (data: string) => join(operationRoot(data), "allowed.json");
 const deniedFile = (data: string) => join(operationRoot(data), "revoked.json");
 const stagingFile = (data: string) => join(operationRoot(data), "enrolling.json");
 const startedFile = (data: string) => join(operationRoot(data), "started");
-
-async function repository(source: string) {
-  const st = await lstat(dirname(dirname(source)), { bigint: true });
-  requireFact(st.isDirectory());
-  return st.dev + "/" + st.ino;
-}
 
 async function identity(data: string, uid: number) {
   safePath(data, uid, true);
@@ -93,39 +64,18 @@ async function verifyLocal(paths: DataPaths, io: CliIO, config: AppConfig, c: Co
     binding.user === config.lumiverse.user && await recordedSource(data) === source);
   requireFact((await rpeServiceOf(data, io.env, io.home))?.file === runtime.file);
   const update = await settings(paths);
-  requireFact(c.text === unitFor({ config, bun: c.bun, service: runtime, update, data }));
+  const copy = await approvedRuntime(c);
+  requireFact(Number(field(copy.text, "TimeoutStopSec")) * 1000 > config.service.stopWaitMs);
   const command = monitorUnit(data, c.bun, config, update.startTries, update.startWindowMs);
   requireFact(c.monitorText === command.text);
   for (const file of [runtime.file, monitor.file, appCopyPlaces(data).beforeStart, paths.secrets]) safePath(file, uid);
   requireFact(c.manager === await digest(managerPath, 0) && c.executable === await digest(c.bun, uid));
-  const installed = await manifest(source, uid);
-  requireFact(await pinned(installed.value, binding) && c.repository === await repository(source));
-  delete installed.value.rpeRecovery;
-  requireFact(sha256(JSON.stringify(installed.value)) === c.manifest);
-  requireFact(await digest(join(dirname(source), STATEMENT_FILE), uid) === c.statement);
-  const build = await runtimeBuild(data, uid);
-  requireFact(c.program === await digest(monitorFile(data), uid) && c.program === await digest(source, uid));
-  const places = appCopyPlaces(data);
-  if (build.hash === c.statement && build.build === c.build) {
-    if (existsSync(places.swapped)) {
-      const marker = JSON.parse(await readFile(places.swapped, "utf8"));
-      requireFact(c.fallback && marker.from === c.fallback.build && marker.to === c.build &&
-        Number.isSafeInteger(marker.starts) && marker.starts >= 0 && marker.starts <= update.startTries &&
-        c.fallback.hash === await digest(join(places.knownGood, STATEMENT_FILE), uid));
-      safePath(join(places.knownGood, "rpe.js"), uid);
-      requireFact("statement" in await verifyBuild(places.knownGood, c.fallback.hash));
-    }
-  } else {
-    const record = JSON.parse(await readFile(places.fellBack, "utf8"));
-    requireFact(!existsSync(places.swapped) && c.fallback && build.hash === c.fallback.hash &&
-      build.build === c.fallback.build && record.from === c.build && record.to === build.build &&
-      Number.isSafeInteger(record.at) && record.starts === update.startTries);
-  }
+  requireFact(c.program === await digest(monitorFile(data), uid));
   const ctl = localManager(uid, config.commandLine.waitMs);
   const loaded = await effective(ctl, monitor, command.text, [command.command]);
   const proc = await runningProcess(loaded, uid, command.command);
   requireFact(proc.pid === process.pid && proc.invocation === io.env.INVOCATION_ID);
-  const live = await verifyRuntime(ctl, runtime, c.text, data, c.bun);
+  const live = await verifyRuntime(ctl, runtime, copy.text, data, c.bun);
   if (live("ActiveState") === "active") await runningProcess(live, uid, [c.bun, copiedFile(data), "serve", "--data", data]);
 }
 
@@ -165,8 +115,8 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
   await exclusive(data, "enroll", async () => {
     const current = await check();
     requireFact(before.invocation === current.invocation && before.ready?.boot === current.ready?.boot);
-    const host = await installation(paths, config, io, user);
     const installed = await manifest(source, uid);
+    const host = await installation(paths, config, io, user, installed.value);
     const location = await repository(source);
     delete installed.value.rpeRecovery;
     const build = await runtimeBuild(data, uid);
@@ -175,14 +125,6 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
     requireFact(!existsSync(folder));
     const places = appCopyPlaces(data);
     requireFact(!existsSync(places.swapped));
-    let fallback: Consent["fallback"];
-    if (existsSync(join(places.knownGood, STATEMENT_FILE))) {
-      safePath(join(places.knownGood, "rpe.js"), uid);
-      const hash = await digest(join(places.knownGood, STATEMENT_FILE), uid);
-      const checked = await verifyBuild(places.knownGood, hash);
-      requireFact("statement" in checked);
-      fallback = { build: checked.statement.build, hash };
-    }
     let undo: (() => Promise<void>) | undefined;
     let binding: RecoveryBinding | undefined;
     let amended = false;
@@ -198,14 +140,17 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
       const consent: Consent = {
         data, device, uid, bun, manager: await digest(managerPath, 0), source, target: target(config), binding,
         journal: initializeJournal(data, binding.publicKey), runtime, monitor, text, monitorText, build: build.build, statement: build.hash,
-        repository: await repository(source), fallback, program, executable: await digest(bun, uid), manifest: sha256(JSON.stringify(installed.value)),
+        repository: await repository(source), program, executable: await digest(bun, uid), manifest: manifestShape(installed.value),
       };
       const last = await check();
       requireFact(last.ready?.boot === current.ready?.boot && last.invocation === current.invocation);
       requireFact(location === consent.repository && await recordedSource(data) === source);
+      await initializeInstallation(consent);
       await writeWhole(stagingFile(data), JSON.stringify(consent));
       amended = true;
       await changePin(io.home, source, uid, binding, true, installed.text);
+      const actual = await installation(paths, config, io, user, (await manifest(source, uid)).value);
+      requireFact(actual.installation === host.installation && actual.scope === host.scope);
       await rm(startedFile(data), { force: true });
       await rename(stagingFile(data), consentFile(data));
       undo = await replaceUnit(ctl, monitor, monitorText, () => effective(ctl, monitor, monitorText, [command]), true, true);
@@ -286,12 +231,15 @@ export async function revoke(paths: DataPaths, config: AppConfig, io: CliIO, use
     await removeManaged(ctl, c.monitor, c.monitorText, () => effective(ctl, c.monitor, c.monitorText, [command]));
   }
   const secrets = new SecretsFile(paths.secrets);
-  if (await secrets.read(RECOVERY_KEY) !== null) {
+  const current = await secrets.read(RECOVERY_KEY);
+  if (isRecord(current) && current.publicKey === c.binding.publicKey) {
     try {
       requireFact(await control(data, config.commandLine.waitMs, "erase") === true);
     } catch {
       const lock = await takeFolderLock(data, "deny", { waitMs: 0 });
       try {
+        const held = await secrets.read(RECOVERY_KEY);
+        requireFact(isRecord(held) && held.publicKey === c.binding.publicKey);
         await secrets.write(RECOVERY_KEY, null);
       } finally {
         lock.release();
@@ -320,56 +268,98 @@ async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start:
   const data = resolve(paths.root);
   const raw = await readFile(consentFile(data), "utf8");
   const c = JSON.parse(raw) as Consent;
-  const { uid, binding, runtime, text, bun } = c;
-  await verifyLocal(paths, io, config, c);
-  const signIn = await saved(paths, binding.user);
+  const { uid, binding, runtime, bun } = c;
+  checkOwner(data, process.getuid?.() ?? 0, c, io);
   const secrets = new SecretsFile(paths.secrets);
-  const privateKey = await signingKey(secrets, binding.publicKey);
+  const stop = new AbortController();
+  void io.stopped().then(() => stop.abort());
+  const permission = () => {
+    try { return !stop.signal.aborted && readFileSync(consentFile(data), "utf8") === raw && !existsSync(deniedFile(data)); }
+    catch { return false; }
+  };
+  const stamp = () => {
+    const st = statSync(paths.secrets, { bigint: true });
+    return [st.dev, st.ino, st.ctimeNs].join("/");
+  };
+  let snapshot: string | undefined;
+  const authorized = () => {
+    try { return permission() && snapshot === stamp(); }
+    catch { return false; }
+  };
+  const local = async () => verifyLocal(paths, io, await loadConfig(paths, io.env), c);
+  const linked = async () => {
+    if (!authorized()) return false;
+    await local();
+    await signingKey(secrets, binding.publicKey);
+    return authorized();
+  };
   const ctl = localManager(uid, config.commandLine.waitMs);
   const manager: Manager = {
     data, config, user: binding.user, publicKey: binding.publicKey, journal: c.journal,
-    authorized() {
-      try { return readFileSync(consentFile(data), "utf8") === raw && !existsSync(deniedFile(data)) && !existsSync(stagingFile(data)); }
-      catch { return false; }
-    },
+    authorized,
     async allowed() {
       try {
-        if (await readText(consentFile(data)) !== raw) return false;
-        await verifyLocal(paths, io, await loadConfig(paths, io.env), c);
-        await signingKey(secrets, binding.publicKey);
-        return JSON.stringify(await saved(paths, binding.user)) === JSON.stringify(signIn);
-      } catch {
-        return false;
-      }
+        if (!await linked()) return false;
+        await verifyPin(c);
+        return authorized();
+      } catch { return false; }
     },
+    async returning() { await local(); return true; },
     async activeSession(user) {
       return sessionState(config.lumiverse.database, binding.user, user, Date.now(), config.service.sessionRows);
     },
-    sample: hold => sampleRuntime(ctl, runtime, text, config, data, bun, uid, hold),
+    sample: async hold => sampleRuntime(ctl, runtime, (await approvedRuntime(c)).text, config, data, bun, uid, hold),
     async release(id) { await control(data, config.commandLine.waitMs, "release", id); },
     execute: command => submit(localManager(uid, config.service.managerStopMs + config.commandLine.startMs), runtime, command),
     async fallback(from, to) {
-      const file = await readText(appCopyPlaces(data).fellBack);
-      if (!file) return false;
-      const record = JSON.parse(file);
-      return record.from === from && record.to === to && from === c.build && to === c.fallback?.build;
+      const copy = await approvedRuntime(c);
+      return from === copy.failed && to === copy.build;
     },
   };
   const service = new LocalRecovery(manager, await settings(paths));
   let handle: ReturnType<RecoveryFactory> | undefined;
-  const stop = new AbortController();
-  void io.stopped().then(() => stop.abort());
+  let registered = false;
+  let started = false;
+  const disconnect = () => {
+    snapshot = undefined;
+    handle?.stop();
+    handle = undefined;
+    registered = false;
+  };
   try {
-    requireFact(await service.allowed());
-    handle = start({ binding, signIn, privateKey, service });
-    await writeWhole(startedFile(data), String(io.env.INVOCATION_ID));
     let backoff = config.service.heartbeatMs;
     while (!stop.signal.aborted) {
-      if (!await service.allowed()) return 1;
+      if (!permission()) return 0;
       try {
+        if (handle && !authorized()) disconnect();
+        await local();
+        if (registered && !await service.allowed()) disconnect();
+        if (!handle) {
+          snapshot = stamp();
+          const signIn = await saved(paths, binding.user);
+          const privateKey = await signingKey(secrets, binding.publicKey);
+          requireFact(authorized());
+          handle = start({
+            binding, signIn, privateKey, service, linked,
+            registered(ready) { registered = ready; },
+            async refresh(hash, live, current, instance) {
+              await exclusive(data, "pin", async () => {
+                requireFact(current() && await linked());
+                await refreshPin(c, io.home, hash, live, () => current() && authorized(), instance);
+              });
+            },
+          });
+          if (!started) {
+            await writeWhole(startedFile(data), String(io.env.INVOCATION_ID));
+            started = true;
+          }
+        }
         await service.observe();
         backoff = config.service.heartbeatMs;
       } catch {
+        // A temporary update, lost login or unavailable manager is not a
+        // process crash. Remain disarmed until the original binding verifies.
+        disconnect();
         backoff = Math.min(config.service.lossMs, backoff * 2);
       }
       if (stop.signal.aborted) break;
@@ -385,6 +375,6 @@ async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start:
     }
     return 0;
   } finally {
-    try { handle?.stop(); } finally { await service.close(); }
+    try { disconnect(); } finally { await service.close(); }
   }
 }

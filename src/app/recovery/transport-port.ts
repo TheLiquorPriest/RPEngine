@@ -31,4 +31,8 @@ export interface RecoveryTransportOptions {
   signIn: { username: string; token: string; user: string; savedAt: number };
   privateKey: CryptoKey;
   service: RecoveryService;
+  /** Provisional access authorizes only the host-verified installation challenge. */
+  linked?(): Promise<boolean>;
+  refresh?(hash: string, manifest: unknown, current: () => boolean, instance: string): Promise<void>;
+  registered?(ready: boolean): void;
 }

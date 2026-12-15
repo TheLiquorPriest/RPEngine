@@ -10,6 +10,7 @@ export function startRecoveryWorker(spindle: ExtSpindle, stated = process.env.RP
   // It provides addressed delivery, never an account-wide first-sender slot.
   // Both endpoints authenticate the *live* manifest. Legacy calls can address
   // only the verified pin from the immutable startup manifest.
+  const instance = recoveryId();
   const legacy = new Map<string, string>();
   const documents = new Map<string, Set<string>>();
   const slot = (user: string, address: string) => JSON.stringify([user, address]);
@@ -54,7 +55,7 @@ export function startRecoveryWorker(spindle: ExtSpindle, stated = process.env.RP
       const route = { base, scope, publicKey, user, installation, monitor: document, epoch: p.epoch, worker: recoveryId() };
       if (!recoveryRoute(route) || (!isKey(stated) && !(await pinned(spindle.manifest, route))) || !receiving.has(sender)) return;
       pending.set(origin, route);
-      toMonitor({ kind: "challenge", route, stated });
+      toMonitor({ kind: "challenge", route, stated, instance });
       return;
     }
     if (p.kind === "signed" && isRecord(p.body)) {
