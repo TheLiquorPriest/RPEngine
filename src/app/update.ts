@@ -19,6 +19,7 @@
 // it, each under way, passed or where it stopped and why, so the Runtime page shows it from its arrival to the
 // restart and a refused one beside the build that goes on running.
 
+import type { Arrival } from "./recovery/unit-install";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, realpath, rm, stat, statfs } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
@@ -262,7 +263,7 @@ export interface CopyUpdate {
   /** What the unit's pre-start step did last when a swapped-in build did not come up, in words; null where it did nothing. */
   fellBack(): Promise<string | null>;
   /** This build has come up: the mark of a swap is let go. */
-  cameUp(): Promise<void>;
+  cameUp(arrival?: Arrival): Promise<void>;
 }
 
 /** The app file this process was started from, and what a restart onto another build of it needs. */
@@ -365,8 +366,12 @@ export class Builds {
     this.#recovery = read;
   }
 
+  get returning() {
+    return !!this.deps.file?.returning?.();
+  }
+
   get maintenance() {
-    return !!this.deps.file?.returning?.() || this.#reserving || !!this.#reservation || this.#arrivals > 0 || this.#restart === "waiting" || this.#restart === "restarting";
+    return this.returning || this.#reserving || !!this.#reservation || this.#arrivals > 0 || this.#restart === "waiting" || this.#restart === "restarting";
   }
 
   held(id: string): boolean {
@@ -485,7 +490,7 @@ export class Builds {
   }
 
   get #blocked() {
-    return this.stopping.aborted || this.#restart === "restarting" || (this.#barrier !== null && performance.now() < this.#barrier.deadline && (this.deps.now ?? Date.now)() < this.#barrier.until);
+    return this.returning || this.stopping.aborted || this.#restart === "restarting" || (this.#barrier !== null && performance.now() < this.#barrier.deadline && (this.deps.now ?? Date.now)() < this.#barrier.until);
   }
 
   admitted(): void {
@@ -562,8 +567,8 @@ export class Builds {
   }
 
   /** This build is up and listening: the mark of the swap that brought it is let go. */
-  async cameUp(): Promise<void> {
-    await this.deps.file?.copy?.cameUp();
+  async cameUp(arrival?: Arrival): Promise<void> {
+    await this.deps.file?.copy?.cameUp(arrival);
   }
 
   /** An area's turns or jobs, counted each time a restart waits for them to end. */

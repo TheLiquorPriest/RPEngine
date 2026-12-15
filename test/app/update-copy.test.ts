@@ -4,7 +4,7 @@
 // swapped-in build that does not come up is put back by the unit's pre-start step.
 
 import { monitorFile, monitorUnit } from "../../src/app/recovery/manager";
-import { exclusive } from "../../src/app/recovery/operation";
+import { exclusive, expectReturn, finishReturn, acquire } from "../../src/app/recovery/operation";
 import { journal, transition } from "../../src/app/recovery/unit-transition";
 import { target, pulseFile } from "../../src/app/recovery/runtime";
 import { install, type Driver, reserveStarts } from "../../src/app/recovery/unit-install";
@@ -134,7 +134,7 @@ describe("RPE's own copy takes a new build", () => {
       expect(await new Response(run.stderr).text()).toBe("");
       expect(await run.exited).toBe(0);
     };
-    return { p, old, text, service, bun, config, fields, overrides, ctl, actions, swap, prestart, source, processOf };
+    return { p, old, text, hash, copy, service, bun, config, fields, overrides, ctl, actions, swap, prestart, source, processOf };
   }
 
   test("readback, lossless command values, time units, pending work and refused ambiguity", async () => {
@@ -304,13 +304,33 @@ describe("RPE's own copy takes a new build", () => {
         const build = (await current()).includes("new2") ? "new2" : "old1";
         const pulse = { invocation: fields.InvocationID, pid: Number(fields.MainPID), boot: starts.length.toString().padStart(32, "d"),
           target: target(cfg), sequence: stale && build === "new2" ? 1 : ++sequence, build };
-        return { ...pulse, pulse, ready: { ...pulse, work: "idle", updating: false }, state: "running", maintenance: "none" };
+        const returning = fields.InvocationID !== "a".repeat(32) && transition(data) !== null;
+        return { ...pulse, pulse, ready: { ...pulse, work: returning ? "unknown" : "idle", updating: returning, returning }, state: "running", maintenance: "none" };
       },
     };
     const request = { data, config: { ...config, commandLine: { ...config.commandLine, startMs: 200, askEveryMs: 2 } },
       appFile: source, service, existing: service, bun, now: 1, version: "new2", keep: 1, text };
     return { ...m, d, request, starts, holds, stall: () => { stale = true; } };
   }
+
+  test("one owner confirms an Update through the actual installed copy under the return reservation", async () => {
+    const { hash, copy, swap, prestart, request, d, service, config, fields, p } = await replacement();
+    const prior = await Bun.file(pulseFile(data)).json();
+    await exclusive(data, "update", async () => {
+      await expectReturn(data, prior, "new2", hash, await copy.installed());
+      await swap();
+    });
+    await prestart();
+    const pulse = { boot: "0".padStart(32, "d"), invocation: "e".repeat(32), pid: process.pid, sequence: 2, target: target(config), build: "new2" };
+    fields.InvocationID = pulse.invocation;
+    await finishReturn(data, pulse, hash, async handoff => {
+      await expect(acquire(data, "recovery")).rejects.toThrow();
+      await copy.cameUp({ handoff, d, service, config: request.config, pulse, hash, signal: new AbortController().signal });
+    });
+    expect(transition(data)).toBeNull();
+    expect(await Bun.file(p.swapped).exists()).toBeFalse();
+    (await acquire(data, "recovery")).release();
+  });
 
   test("an earlier installation needs an explicit local stop, then bootstrap verifies a fresh boot and retires the previous script", async () => {
     const { old, p, d, request, fields, actions, starts } = await replacement();

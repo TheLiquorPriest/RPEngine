@@ -1,10 +1,11 @@
 // `rpe serve`: RPE in the foreground.
 
-import { acquire, expectReturn, finishReturn } from "../recovery/operation";
+import { acquire, expectReturn, finishReturn, pendingOperation } from "../recovery/operation";
+import { driver } from "../recovery/unit-install";
 import { localManager } from "../recovery/manager";
 import type { Pulse } from "../recovery/runtime";
 import { verifyBuild } from "../build-statement";
-import { managedSwap, requireFact } from "../recovery/unit";
+import { managedSwap, requireFact, verifyRuntime, fragment } from "../recovery/unit";
 import { unitFor } from "./up-service";
 import { loadConfig } from "../config";
 import { existsSync } from "node:fs";
@@ -154,6 +155,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
   }
   try {
     if (life.signal.aborted) return 0;
+    if (!managed && (pendingOperation(paths.root) || copy && io.env.INVOCATION_ID)) throw new Error("Cannot verify the managed startup.");
     const running = await Promise.race([app.start(), life.stopped]);
     if (!running || life.signal.aborted) return 0;
     if (managed) {
@@ -166,9 +168,18 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
         requireFact("statement" in current && current.statement.build === pulse.build);
       }
       requireFact(await service());
-      await finishReturn(paths.root, pulse, hash, async () => {
+      await finishReturn(paths.root, pulse, hash, async handoff => {
         life.signal.throwIfAborted();
-        await app.builds.cameUp();
+        const unit = await rpeServiceOf(paths.root, io.env, io.home);
+        const d = driver(manager);
+        requireFact(unit);
+        const file = fragment(unit.file);
+        requireFact(file);
+        const loaded = await verifyRuntime(manager, unit, file.text, paths.root, process.execPath);
+        const proc = await d.process(loaded, process.getuid?.() ?? -1, [process.execPath, options.appFile!, "serve", "--data", paths.root]);
+        requireFact(copy && hash && proc.pid === pulse.pid && proc.invocation === pulse.invocation && loaded("ActiveState") === "active");
+        await app.builds.cameUp({ d, service: unit, config, pulse, hash, handoff, signal: life.signal });
+        life.signal.throwIfAborted();
       });
     }
     returning = false;

@@ -1,5 +1,6 @@
 // §4.6, 5.resiliency. One short-lived manager lock, separate from the lifetime writer lock.
 import { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { readText, writeWhole } from "../disk";
 import { isRecord } from "../../shared/json";
@@ -33,14 +34,19 @@ export function sameOwner(owner: LockHolder, current: LockHolder | null): boolea
   return current !== null && current.pid === owner.pid && current.since === owner.since && current.what === owner.what;
 }
 
-const returning = (data: string) => join(operationRoot(data), "return");
+export const returning = (data: string) => join(operationRoot(data), "return");
+
+export function pendingOperation(data: string) {
+  return existsSync(returning(data)) || existsSync(join(data, "app", "transition.json"));
+}
 
 /** SQLite releases the old process's lock at exit. Preserve its reservation
  * across the gap before the manager starts the replacement. */
 export async function acquire(data: string, why: string): Promise<FolderLock> {
   const lock = await takeFolderLock(operationRoot(data), why, { waitMs: 0 });
   try {
-    if (why !== "deny" && why !== "remove" && await readText(returning(data)) !== null) throw new Error("RPE is still returning from maintenance.");
+    if (!["deny", "remove", "repair"].includes(why) &&
+        (await readText(returning(data)) !== null || why !== "return" && pendingOperation(data))) throw new Error("RPE is still returning from maintenance.");
     return lock;
   } catch (error) {
     lock.release();
@@ -56,15 +62,27 @@ export async function expectReturn(data: string, prior: Pulse, build: string, ha
 
 /** A failed swap may leave the previous verified copy in place. This clears
  * only the local exclusion. It never attributes a manager job or reports success. */
-export async function finishReturn(data: string, current: Pulse, installed: string | null, settled: () => Promise<void>) {
+export interface Handoff {
+  prior: Pulse;
+  build: string;
+  hash: string | null;
+  previous: string | null;
+  check(): Promise<void>;
+}
+
+export async function finishReturn(data: string, current: Pulse, installed: string | null, settled: (handoff?: Handoff) => Promise<void>) {
   const path = returning(data);
   const pending = await readText(path);
   if (pending === null) return await settled();
   const lock = await takeFolderLock(operationRoot(data), "return", { waitMs: 0 });
+  let held = true;
   try {
     const marker: unknown = JSON.parse(pending);
     if (await readText(path) !== pending || !isRecord(marker) || !isRecord(marker.prior) ||
-        !current.invocation || !current.boot || current.sequence < 2 ||
+        !current.invocation || !current.boot || !Number.isSafeInteger(current.sequence) || current.sequence < 2 ||
+        !Number.isSafeInteger(marker.prior.sequence) || Number(marker.prior.sequence) < 1 ||
+        typeof marker.build !== "string" || !marker.build || typeof marker.prior.build !== "string" ||
+        (marker.hash !== null && typeof marker.hash !== "string") || (marker.previous !== null && typeof marker.previous !== "string") ||
         typeof marker.prior.invocation !== "string" || !marker.prior.invocation || marker.prior.invocation === current.invocation ||
         typeof marker.prior.boot !== "string" || !marker.prior.boot || marker.prior.boot === current.boot ||
         marker.prior.target !== current.target ||
@@ -72,13 +90,18 @@ export async function finishReturn(data: string, current: Pulse, installed: stri
           (installed && marker.prior.build === current.build && marker.previous === installed))) {
       throw new Error("Cannot verify the returning runtime.");
     }
-    await settled();
+    const check = async () => {
+      if (!held || await readText(path) !== pending) throw new Error("The return reservation changed.");
+    };
+    await settled({ ...marker as unknown as Handoff, check });
+    await check();
     // A verified previous copy can also mean rollback. Never restage the
     // failed candidate just because the new process can read its old inbox.
     const inbox = join(operationRoot(data), "arrival");
     if (typeof marker.hash === "string" && await readText(inbox) === marker.hash) await rm(inbox);
     await rm(path);
   } finally {
+    held = false;
     lock.release();
   }
 }

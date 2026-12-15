@@ -5,10 +5,10 @@ import { mkdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { APP_FILE, appCopyPlaces, BEFORE_START, checkedTree, copiedFile, isInstalledCopy, LEGACY_START, recordedSource, stageCopy } from "../app-copy";
 import { type AppConfig, dataPaths, loadConfig } from "../config";
-import { mustRun, rpeServiceOf, type RpeService, type Systemctl } from "../up";
+import { mustRun, type RpeService, type Systemctl } from "../up";
 import { matches, type Sample } from "./health";
-import { localManager, runningProcess, sampleRuntime } from "./manager";
-import { exclusive } from "./operation";
+import { runningProcess, sampleRuntime } from "./manager";
+import { exclusive, type Handoff } from "./operation";
 import { control, newId, pulseFile, target, type Pulse } from "./runtime";
 import { field, fragment, generated, inspect, micros, quiet, requireFact, safePath, unchanged, vacant, verifyRuntime, type Loaded } from "./unit";
 import { applyUnit, commitReturn, finish, prepare, restore, returning, swapTrees, testing, transition, type Transition } from "./unit-transition";
@@ -69,15 +69,17 @@ export function reserveStarts(get: Loaded, text: string, elapsed = process.uptim
     throw new Error("The start window has not cleared. Leave room for the previous build to start.");
 }
 
-function ready(sample: Sample, config: AppConfig, build: string) {
+function ready(sample: Sample, config: AppConfig, build: string, startup = false) {
   return /^[0-9a-f]{32}$/.test(sample.invocation) && sample.pid > 1 && sample.state === "running" && sample.maintenance === "none" && sample.target === target(config) &&
-    sample.build === build && matches(sample, sample.ready) && ["idle", "busy"].includes(sample.ready.work) && !sample.ready.updating &&
+    sample.build === build && matches(sample, sample.ready) && !sample.issue &&
+    (startup && sample.ready.returning === true && sample.ready.updating && sample.ready.work === "unknown" ||
+      !sample.ready.returning && !sample.ready.updating && ["idle", "busy"].includes(sample.ready.work)) &&
     matches(sample, sample.pulse) && sample.ready.boot === sample.pulse.boot;
 }
 
 type Boot = Pick<Transition, "kind" | "service" | "bun" | "candidate" | "original" | "text" | "previous" | "invocation" | "boot">;
 
-async function healthy(d: Driver, data: string, t: Boot, config: AppConfig, rollback = false, same = false) {
+async function healthy(d: Driver, data: string, t: Boot, config: AppConfig, rollback = false, same = false, self?: Arrival) {
   const { startMs, askEveryMs } = config.commandLine;
   const end = performance.now() + startMs;
   const tree = rollback ? t.original! : t.candidate;
@@ -89,7 +91,10 @@ async function healthy(d: Driver, data: string, t: Boot, config: AppConfig, roll
       const state = await verifyRuntime(d.ctl, t.service, text, data, t.bun);
       if (state("ActiveState") === "failed" || state("SubState") === "auto-restart") break;
     }
-    if (s && ready(s, config, tree.build) && (s.invocation === t.invocation) === same && (s.ready!.boot === t.boot) === same) {
+    self?.signal.throwIfAborted();
+    if (s && ready(s, config, tree.build, !same) &&
+        (!self || s.invocation === self.pulse.invocation && s.pid === self.pulse.pid && s.pulse!.boot === self.pulse.boot &&
+          s.pulse!.sequence >= self.pulse.sequence && s.ready!.returning === true) && (s.invocation === t.invocation) === same && (s.ready!.boot === t.boot) === same) {
       if (last && s.pid === last.pid && s.invocation === last.invocation && s.ready!.boot === last.ready!.boot &&
           s.pulse!.sequence > last.pulse!.sequence && s.ready!.sequence > last.ready!.sequence) {
         await checkedTree(appCopyPlaces(data).current, tree.hash);
@@ -394,26 +399,64 @@ export async function managedSwap(ctl: Systemctl, service: RpeService, text: str
   }
 }
 
-// Called from copy.cameUp after the private socket opens. External installs
-// keep the operation lock and are verified by the CLI, never by this call.
-export async function confirmManagedReturn(data: string) {
+export interface Arrival {
+  d: Driver;
+  service: RpeService;
+  config: AppConfig;
+  pulse: Pulse;
+  hash: string;
+  handoff?: Handoff;
+  signal: AbortSignal;
+}
+
+// The CLI owns an external install through its private readiness check. Keep
+// the gate shut, but let that owner sample us without waiting for its lock.
+export async function confirmManagedReturn(data: string, arrival?: Arrival) {
   const pending = transition(data);
-  if (!pending || pending.kind !== "update" || pending.phase === "returning") return;
-  await exclusive(data, "update", async () => {
-    const t = transition(data);
-    requireFact(t && t.kind === "update" && t.bun === process.execPath && process.env.INVOCATION_ID);
-    const service = await rpeServiceOf(data, process.env, process.env.HOME ?? "");
-    requireFact(service?.file === t.service.file && service.unit === t.service.unit);
-    const config = await loadConfig(dataPaths(data), process.env);
-    const d = driver(localManager(owner(), config.commandLine.waitMs));
-    if (t.phase !== "confirmed") {
-      requireFact(t.phase === "testing" && t.target === target(config));
-      const settings = await managedSettings(service, t.text, data, t.bun);
-      requireFact(settings.update.keepCopies === t.keep && target(settings.config) === t.target);
-      const get = await verifyRuntime(d.ctl, service, t.text, data, t.bun);
-      requireFact(get("MainPID") === String(process.pid) && get("InvocationID") === process.env.INVOCATION_ID);
-      await healthy(d, data, t, config);
+  if (!pending) return;
+  requireFact(arrival);
+  const { d, service, config, pulse, hash, handoff, signal } = arrival;
+  requireFact(pending.service.file === service.file && pending.service.unit === service.unit &&
+    pending.bun === process.execPath && pulse.pid === process.pid && pulse.target === target(config));
+  if (pending.kind !== "update") {
+    const tree = pending.phase === "returning" ? pending.original : pending.candidate;
+    requireFact(tree?.hash === hash && tree.build === pulse.build);
+    const end = performance.now() + config.commandLine.startMs;
+    while (transition(data)) {
+      signal.throwIfAborted();
+      requireFact(performance.now() < end);
+      await Bun.sleep(Math.min(config.commandLine.askEveryMs, end - performance.now()));
     }
-    await commitReturn(data, t);
-  });
+    await checkedTree(appCopyPlaces(data).current, hash);
+    return;
+  }
+  const settle = async () => {
+    const t = transition(data);
+    requireFact(t && JSON.stringify(t) === JSON.stringify(pending) && t.original && t.previous);
+    if (handoff) {
+      await handoff.check();
+      requireFact(handoff.prior.boot === t.boot && handoff.prior.invocation === t.invocation &&
+        handoff.prior.build === t.original.build && handoff.previous === t.original.hash &&
+        handoff.build === t.candidate.build && handoff.hash === t.candidate.hash);
+    }
+    const rollback = t.phase === "returning";
+    const tree = rollback ? t.original : t.candidate;
+    requireFact(tree.hash === hash && tree.build === pulse.build && (rollback || t.phase === "testing" || t.phase === "confirmed"));
+    if (!rollback) {
+      if (t.phase === "testing") {
+        const marker = JSON.parse(fragment(appCopyPlaces(data).swapped)?.text ?? "null");
+        requireFact(marker?.from === t.original.build && marker.to === t.candidate.build && Number.isSafeInteger(marker.starts) &&
+          marker.starts > 0 && marker.starts < Number(t.candidateLimits?.StartLimitBurst));
+      }
+      const settings = await managedSettings(service, t.text, data, t.bun);
+      requireFact(settings.update.keepCopies === t.keep && target(settings.config) === t.target && t.target === pulse.target);
+    }
+    await healthy(d, data, t, config, rollback, false, arrival);
+    await handoff?.check();
+    signal.throwIfAborted();
+    if (rollback) finish(data);
+    else await commitReturn(data, t);
+  };
+  if (handoff) await settle();
+  else await exclusive(data, "return", settle);
 }

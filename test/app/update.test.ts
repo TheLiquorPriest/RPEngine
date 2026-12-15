@@ -16,6 +16,7 @@ import { runCli } from "../../src/app/cli";
 import { readConfig } from "../../src/app/config-read";
 import { type AppFile, Builds, type BuildsStatus, startCheck, UPDATE_SETTINGS, updateSettings, type UpdateSettings, versionOf } from "../../src/app/update";
 import { treeSums } from "../migrate/fixture";
+import { control, newId } from "../../src/app/recovery/runtime";
 import { acquire, operationRoot, expectReturn, finishReturn } from "../../src/app/recovery/operation";
 import { bindHostActivity, type HostActivity } from "../../src/turn/area";
 import { serviceRoutes } from "../../src/app/service-routes";
@@ -64,10 +65,11 @@ afterEach(async () => {
 });
 
 /** RPE on the bed's data folder, run from the invented app file, its service and settings the stand-in's. */
-async function rpe(copy?: AppFile["copy"]): Promise<App> {
+async function rpe(copy?: AppFile["copy"], hooks?: Partial<AppFile>): Promise<App> {
   const appFile: AppFile = {
     path: file,
     ...(copy && { copy }),
+    ...hooks,
     buildOf: (path, waitMs) => versionOf(process.execPath, path, waitMs),
     startsOn: (path, waitMs) => startCheck(process.execPath, path, bed.paths.root, waitMs),
     settings: async () => stand.settings,
@@ -537,4 +539,31 @@ test("a retained arrival is rechecked after reopening and an explicit Update wai
   }
   await second.builds.now();
   expect(stand.restarts).toBe(1);
+});
+
+test("the returning process answers private readiness while admission stays closed and work stays unknown", async () => {
+  const before = process.env.INVOCATION_ID;
+  process.env.INVOCATION_ID = newId();
+  let returning = true;
+  try {
+    const running = await rpe(undefined, { returning: () => returning });
+    const { builds, runtime, config } = running;
+    builds.recoveryActivity(() => "idle");
+    const pulse = await runtime!.returned(builds.stopping);
+    expect(pulse.sequence).toBeGreaterThanOrEqual(2);
+    const read = () => control(bed.paths.root, config.commandLine.waitMs, "ready");
+    expect(await read()).toMatchObject({ boot: pulse.boot, updating: true, returning: true, work: "unknown" });
+    expect(builds.barred).toBeTrue();
+    const result = await fetch("http://127.0.0.1:" + port + "/api/v1/service/restart", {
+      method: "POST", headers: bearer(await makeKey(running, "web")),
+    });
+    expect(result.ok).toBeFalse();
+    expect((await builds.restartHere()).restart).toBe("none");
+    expect(stand.restarts).toBe(0);
+    returning = false;
+    expect(await read()).toMatchObject({ boot: pulse.boot, updating: false, returning: false, work: "idle" });
+  } finally {
+    if (before === undefined) delete process.env.INVOCATION_ID;
+    else process.env.INVOCATION_ID = before;
+  }
 });

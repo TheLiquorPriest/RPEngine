@@ -5,7 +5,7 @@ import type { RecoveryObservation, RecoveryOutcome } from "../../shared/recovery
 import { permitted } from "../../shared/recovery";
 import type { AppConfig } from "../config";
 import { lockHolder } from "../data-folder";
-import { acquire, operationRoot } from "./operation";
+import { acquire, operationRoot, pendingOperation } from "./operation";
 import { HealthHistory, type Sample } from "./health";
 import type { RecoveryAdmission, RecoveryService } from "./transport-port";
 
@@ -82,8 +82,8 @@ export class LocalRecovery implements RecoveryService {
     // A holder file can survive a crash. Only a failed attempt to take the
     // real lock indicates maintenance. A confirmation always takes that lock.
     const lock = holder ? await acquire(this.manager.data, "status").catch(() => undefined) : undefined;
-    if (holder && !lock) {
-      const why = holder.what;
+    if (holder && !lock || !holder && pendingOperation(this.manager.data)) {
+      const why = holder?.what ?? "update";
       sample.maintenance = why === "backup" || why === "migration" || why === "update" ? why : "unknown";
       // Do not disturb the ongoing confirmation or return's continuity.
       return (why === "recovery" ? this.inFlight : this.history).observe(sample, true);

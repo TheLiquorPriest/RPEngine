@@ -259,10 +259,10 @@ export function copyUpdate(data: string, source: string, startsOn: (file: string
       await writeWhole(places.swapped, `${JSON.stringify({ from, to, starts: 0, at: Date.now() })}\n`);
     },
     fellBack: () => fellBackWords(places),
-    async cameUp() {
+    async cameUp(arrival) {
       if (existsSync(join(places.root, "transition.json"))) {
         const { confirmManagedReturn } = await import("./recovery/unit-install");
-        await confirmManagedReturn(data);
+        await confirmManagedReturn(data, arrival);
       } else await rm(places.swapped, { force: true });
     },
   };
