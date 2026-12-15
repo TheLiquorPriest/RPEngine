@@ -11,7 +11,7 @@ import { isRecord } from "../../shared/json";
 import { matches, type Sample } from "./health";
 import { control, newId, pulseFile, target, type Health, type Pulse } from "./runtime";
 import { operationRoot } from "./operation";
-import { requireFact, safePath, verifyRuntime, type Loaded } from "./unit";
+import { field, requireFact, safePath, verifyRuntime, type Loaded } from "./unit";
 
 export const managerPath = "/usr/bin/systemctl";
 
@@ -112,4 +112,18 @@ export async function sampleRuntime(ctl: Systemctl, service: RpeService, text: s
     sample.ready = ready;
   }
   return sample;
+}
+
+// systemctl waits for its own job by default. Never infer completion from a
+// later boot if the client was killed, a job conflicted or the result was lost.
+export async function submit(ctl: Systemctl, service: RpeService, command: "start" | "restart") {
+  const reply = await ctl(["--job-mode=fail", command, service.unit]);
+  if (reply.code !== 0) return "unknown" as const;
+  const result = await ctl(["show", "--all", "--no-pager", "--property=Id,InvocationID,ActiveState,SubState,Job,NRestarts", service.unit]);
+  if (result.code !== 0) return "unknown" as const;
+  const get = (name: string) => field(result.out, name);
+  const invocation = get("InvocationID");
+  if (get("Id") !== service.unit || get("ActiveState") !== "active" || get("SubState") !== "running" ||
+      get("NRestarts") !== "0" || !["", "0"].includes(get("Job")) || !/^[a-f0-9]{32}$/.test(invocation)) return "unknown" as const;
+  return { invocation };
 }

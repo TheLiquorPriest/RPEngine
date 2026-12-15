@@ -1,7 +1,6 @@
 // 5.resiliency. Serialize a single confirmed action through its return check.
 // Never dispatch from a receipt, even if the recording process died mid-action.
-import { Database } from "bun:sqlite";
-import { join } from "node:path";
+import { Journal, type JournalRef, type Receipt } from "./enrollment-journal";
 import type { RecoveryObservation, RecoveryOutcome } from "../../shared/recovery";
 import { permitted } from "../../shared/recovery";
 import type { AppConfig } from "../config";
@@ -15,46 +14,15 @@ export interface Manager {
   config: AppConfig;
   user: string;
   publicKey: string;
+  journal: JournalRef;
+  /** Synchronous fence, immediately before dispatch. */
+  authorized(): boolean;
   allowed(): Promise<boolean>;
   activeSession(user: string): ReturnType<RecoveryService["activeSession"]>;
   sample(hold?: { id: string; until: number }): Promise<Sample>;
   release(id: string): Promise<void>;
-  execute(command: "start" | "restart"): Promise<boolean>;
+  execute(command: "start" | "restart"): Promise<{ invocation: string } | "unknown" | "refused" | "failed">;
   fallback(from: string, to: string): Promise<boolean>;
-}
-
-type Receipt = { id: string; result: RecoveryOutcome; invocation: string; boot: string | null; build: string; at: number };
-
-// One private database per installation. Rotation cuts off old signed requests,
-// so only then can we forget their ids. At capacity refuse instead of evicting.
-class Journal {
-  readonly db: Database;
-  constructor(data: string, private key: string, private capacity: number) {
-    this.db = new Database(join(operationRoot(data), "operations.db"), { create: true });
-    this.db.run("PRAGMA synchronous = FULL");
-    this.db.run("CREATE TABLE IF NOT EXISTS receipts (owner TEXT, id TEXT, result TEXT, invocation TEXT, boot TEXT, build TEXT, at INTEGER, PRIMARY KEY(owner, id))");
-  }
-  read(id: string) {
-    return this.db.query<Receipt, [string, string]>("SELECT * FROM receipts WHERE owner=? AND id=?").get(this.key, id);
-  }
-  blocked(cooldown: number, limit: number, window: number) {
-    const now = Date.now();
-    const counts = this.db.query<{ total: number; recent: number; last: number; open: number }, [number, string]>(
-      "SELECT count(*) total, sum(at>=?) recent, max(at) last, sum(result IN ('unknown','pending')) open FROM receipts WHERE owner=?"
-    ).get(now - window, this.key)!;
-    return counts.total >= this.capacity || counts.open > 0 || counts.recent >= limit || (counts.total > 0 && now - counts.last < cooldown);
-  }
-  record(request: RecoveryAdmission, sample: Sample) {
-    this.db.transaction(() => {
-      this.db.run("DELETE FROM receipts WHERE owner<>?", [this.key]);
-      this.db.run("INSERT INTO receipts VALUES (?,?, 'pending', ?,?,?,?)", [
-        this.key, request.id, sample.invocation, request.observed.boot, sample.build, Date.now(),
-      ]);
-    }).immediate();
-  }
-  done(id: string, result: RecoveryOutcome) {
-    this.db.run("UPDATE receipts SET result=?, at=? WHERE owner=? AND id=? AND result='pending'", [result, Date.now(), this.key, id]);
-  }
 }
 
 export function returned(previous: Pick<Receipt, "invocation" | "boot">, next: Sample, view: RecoveryObservation) {
@@ -71,7 +39,7 @@ export class LocalRecovery implements RecoveryService {
   private stopped = false;
 
   constructor(private manager: Manager, private burst: { startTries: number; startWindowMs: number }) {
-    this.journal = new Journal(manager.data, manager.publicKey, manager.config.service.receipts);
+    this.journal = new Journal(manager.data, manager.publicKey, manager.journal, manager.config.service.receipts);
     this.history = new HealthHistory(manager.config);
     this.inFlight = new HealthHistory(manager.config);
   }
@@ -83,10 +51,11 @@ export class LocalRecovery implements RecoveryService {
   async close() {
     this.stopped = true;
     await Promise.allSettled([this.active, this.sampling]);
-    this.journal.db.close();
+    this.journal.close();
   }
 
   async allowed() {
+    this.journal.check();
     return !this.stopped && await this.manager.allowed();
   }
 
@@ -125,14 +94,21 @@ export class LocalRecovery implements RecoveryService {
   }
 
   async outcome(id: string): Promise<RecoveryOutcome | null> {
-    const receipt = this.journal.read(id);
-    if (!receipt || receipt.result !== "pending" || this.active) return receipt?.result ?? null;
-    const lock = await acquire(this.manager.data, "rejoin").catch(() => undefined);
+    const known = this.journal.read(id);
+    if (known && (known.result !== "pending" || this.active)) return known.result;
+    const lock = await acquire(this.manager.data, "rejoin").catch(error => {
+      if (known) return null;
+      throw error;
+    });
     if (!lock) return "pending";
     try {
-      // There is no job receipt proving attribution after this process died.
-      // A later healthy boot alone cannot turn that into success.
-      await this.manager.sample().catch(() => null);
+      const receipt = this.journal.read(id);
+      if (!receipt || receipt.result !== "pending") return receipt?.result ?? null;
+      if (receipt.returned) {
+        const { service, commandLine } = this.manager.config;
+        const left = receipt.at + service.managerStopMs + commandLine.startMs - Date.now();
+        if (left > 0) await this.reconcile(receipt, performance.now() + Math.min(left, commandLine.startMs));
+      }
       this.journal.done(id, "unknown");
       return this.journal.read(id)?.result ?? "unknown";
     } finally {
@@ -144,8 +120,8 @@ export class LocalRecovery implements RecoveryService {
     const { id, action, observed, expires } = request;
     const m = this.manager;
     if (!/^[a-f0-9]{32}$/.test(id) || !Number.isSafeInteger(expires) || !await this.allowed()) return "refused";
-    const joined = await this.outcome(id);
-    if (joined) return joined;
+    const joined = this.journal.read(id);
+    if (joined) return await this.outcome(id) ?? "unknown";
     if (this.active || this.blocked() || Date.now() >= expires || permitted(observed) !== action) return "refused";
     const lock = await acquire(m.data, "recovery").catch(() => undefined);
     if (!lock) return "refused";
@@ -162,15 +138,32 @@ export class LocalRecovery implements RecoveryService {
       const prior = this.journal.read(id);
       if (prior) return prior.result;
       if (this.blocked() || !await this.allowed() || await this.activeSession(m.user) === "inactive") return "refused";
-      const sample = await m.sample(action === "restart" ? { id, until } : undefined);
+      const hold = action === "restart" ? { id, until } : undefined;
+      const sample = await m.sample(hold);
       const current = this.history.observe(sample, false);
       if (current.revision !== observed.revision || current.boot !== observed.boot || permitted(current) !== action ||
+          !await this.allowed() || await this.activeSession(m.user) === "inactive" ||
           Date.now() >= expires || !await request.admit(current)) return "refused";
-      if (this.stopped || Date.now() >= Math.min(until, expires)) return "refused";
-      this.journal.record(request, sample);
+      // All slow local and host checks precede this cut. No await from the
+      // final document and consent fence through creation of the manager job.
+      const valid = () => !this.stopped && Date.now() < Math.min(until, expires) &&
+        m.authorized() && (request.valid?.() ?? true);
+      if (!valid()) return "refused";
+      this.journal.record(id, sample);
+      if (!valid()) {
+        this.journal.done(id, "refused");
+        return "refused";
+      }
+      const end = performance.now() + m.config.service.managerStopMs + m.config.commandLine.startMs;
+      const submission = m.execute(action === "start" ? "start" : "restart");
       transferred = true;
-      this.active = this.finish(request, sample, until).catch(() => {
-        this.journal.done(id, "unknown");
+      this.active = submission.then(async result => {
+        if (typeof result === "string") return this.journal.done(id, result);
+        this.journal.completed(id, result.invocation);
+        await this.reconcile(this.journal.read(id)!, end);
+      }).catch(() => {
+        // Storage loss is not a negative receipt. All subsequent reads check continuity.
+        try { this.journal.done(id, "unknown"); } catch {}
       }).finally(async () => {
         await release();
         this.active = undefined;
@@ -181,19 +174,11 @@ export class LocalRecovery implements RecoveryService {
     }
   }
 
-  private async finish(request: RecoveryAdmission, before: Sample, until: number) {
-    const { id, action } = request;
+  private async reconcile(before: Receipt, end: number) {
+    const { id } = before;
     const m = this.manager;
-    const { commandLine, service } = m.config;
-    if (Date.now() >= Math.min(request.expires, until)) return this.journal.done(id, "refused");
-    const fresh = await m.sample(action === "restart" ? { id, until } : undefined);
-    const view = this.history.observe(fresh, false);
-    if (view.revision !== request.observed.revision || permitted(view) !== action ||
-        !await this.allowed() || await this.activeSession(m.user) === "inactive" ||
-        this.stopped || Date.now() >= Math.min(request.expires, until)) return this.journal.done(id, "refused");
-    const end = performance.now() + service.managerStopMs + commandLine.startMs;
-    const accepted = await m.execute(action === "start" ? "start" : "restart");
-    // A command error can also mean a lost reply. Check the same manager, never issue it again.
+    const { service, commandLine } = m.config;
+    // Only the invocation witnessed at completion of our blocking job can return.
     while (!this.stopped && performance.now() < end) {
       const next = await m.sample().catch(() => null);
       if (!next) {
@@ -201,11 +186,11 @@ export class LocalRecovery implements RecoveryService {
         continue;
       }
       const view = this.history.observe(next, true);
-      if (returned({ invocation: before.invocation, boot: request.observed.boot }, next, view) && await this.allowed()) {
+      if (next.invocation === before.returned && returned(before, next, view) && await this.allowed()) {
         if (next.build === before.build) return this.journal.done(id, "recovered");
         if (await m.fallback(before.build, next.build)) return this.journal.done(id, "fallback");
       }
-      if (!accepted && next.state === "failed" && next.invocation !== before.invocation) return this.journal.done(id, "failed");
+      if (next.invocation && next.invocation !== before.returned) break;
       await Bun.sleep(Math.min(service.heartbeatMs, Math.max(1, end - performance.now())));
     }
     this.journal.done(id, "unknown");

@@ -6,6 +6,8 @@ export interface RecoveryAdmission {
   observed: RecoveryObservation;
   /** Milliseconds since epoch. Check again before recording the intent. */
   expires: number;
+  /** Cancellation fence, also checked synchronously after recording. */
+  valid?(): boolean;
   /** Call once under the service lock, after draining and observing again, immediately before durable admission. */
   admit(current: RecoveryObservation): Promise<boolean>;
 }
@@ -17,7 +19,7 @@ export interface RecoveryService {
   /** A read-only account-level check. Unavailable is allowed only when the local session table cannot be read. */
   activeSession(user: string): Promise<"active" | "inactive" | "unavailable">;
   observe(): Promise<RecoveryObservation>;
-  /** Look up only this enrollment's durable operation. Null means unknown, never permission to retry. */
+  /** Look up only this enrollment's durable operation. Null certifies absence under lock. Throw on lost continuity. Never retry a missing operation. */
   outcome(id: string): Promise<RecoveryOutcome | null>;
   /** Under the shared lock check local consent, maintenance and idempotency, then call admit.
    * Record the intent before acting and expose the durable outcome even if delivery fails. */

@@ -14,11 +14,14 @@ import { lineLog } from "../../src/app/app";
 import { Builds } from "../../src/app/update";
 import { RECOVERY_KEY, SecretsFile, rotateRecovery, signingKey } from "../../src/app/secrets";
 import { HealthHistory, type Sample } from "../../src/app/recovery/health";
-import { monitorUnit } from "../../src/app/recovery/manager";
+import { monitorUnit, submit } from "../../src/app/recovery/manager";
 import { exclusive, operationRoot } from "../../src/app/recovery/operation";
 import { control, controlPath, newId, pulseFile } from "../../src/app/recovery/runtime";
+import { initializeJournal, Journal } from "../../src/app/recovery/enrollment-journal";
 import { LocalRecovery, type Manager } from "../../src/app/recovery/service";
-import { pinned, type RecoveryBinding } from "../../src/shared/recovery";
+import { RecoveryProtocol } from "../../src/app/recovery/protocol";
+import { signRecovery, verifyRecovery, type RecoveryAnswer, type RecoveryRoute } from "../../src/shared/recovery-wire";
+import { hex, pinned, type RecoveryBinding } from "../../src/shared/recovery";
 import { cliIo, makeBed, type Bed } from "./helpers";
 
 let bed: Bed;
@@ -229,9 +232,11 @@ function fixture() {
   config.service.managerStopMs = 60;
   config.commandLine.startMs = 80;
   const state = { current: { ...running(), state: "stopped" as Sample["state"], pulse: undefined, ready: undefined } as Sample,
-    allowed: true, executions: 0, session: true, answered: false };
+    allowed: true, executions: 0, session: true };
+  const publicKey = newId() + newId();
   const manager: Manager = {
-    data: bed.paths.root, config, user: "one", publicKey: newId() + newId(),
+    data: bed.paths.root, config, user: "one", publicKey, journal: initializeJournal(bed.paths.root, publicKey),
+    authorized: () => state.allowed && state.session,
     allowed: async () => state.allowed,
     activeSession: async () => state.session ? "active" : "inactive",
     sample: async () => {
@@ -242,7 +247,7 @@ function fixture() {
     async execute() {
       state.executions++;
       state.current = running();
-      return state.answered;
+      return { invocation: state.current.invocation };
     },
     fallback: async () => false,
   };
@@ -282,10 +287,10 @@ test("confirmation is exclusive, lost reply rejoins after monitor restart, coold
 test("an interrupted intent is ambiguous, never replayed even after the lock releases", async () => {
   const { manager, state } = fixture();
   const service = new LocalRecovery(manager, burst);
-  const db = new Database(join(operationRoot(manager.data), "operations.db"));
+  const journal = new Journal(manager.data, manager.publicKey, manager.journal, 10);
   const id = newId();
-  db.run("INSERT INTO receipts VALUES (?,?,'pending',?,NULL,'test',1)", [manager.publicKey, id, newId()]);
-  db.close();
+  journal.record(id, state.current);
+  journal.close();
   expect(await service.outcome(id)).toBe("unknown");
   expect(await service.outcome(newId())).toBeNull();
   expect((await service.observe()).action).toBeNull();
@@ -295,7 +300,7 @@ test("an interrupted intent is ambiguous, never replayed even after the lock rel
 
 test("a manager timeout cannot count as a new boot or be retried", async () => {
   const { manager, state } = fixture();
-  manager.execute = async () => { state.executions++; return false; };
+  manager.execute = async () => { state.executions++; return "unknown"; };
   const service = new LocalRecovery(manager, burst);
   const observed = await service.observe();
   const request = { id: newId(), observed, action: "start" as const, expires: Date.now() + 1000, admit: async () => true };
@@ -316,21 +321,25 @@ test("a late busy transition, a changed invocation or withdrawal invalidates a c
     expect(observed.action).toBe("restart");
     let calls = 0;
     const id = newId();
+    const sample = manager.sample;
+    manager.sample = async hold => {
+      if (cause === "busy") state.current.ready!.work = "busy";
+      if (cause === "invocation") state.current = running();
+      return sample(hold);
+    };
     const result = await service.perform({ id, observed, action: "restart", expires: Date.now() + 10000,
       admit: async () => {
         calls++;
-        if (cause === "busy") state.current.ready!.work = "busy";
-        if (cause === "invocation") state.current = running();
         if (cause === "deny") state.allowed = false;
         if (cause === "login") state.session = false;
         return true;
       },
     });
-    expect(result).toBe("pending");
+    expect(result).toBe("refused");
     await service.settled();
-    expect(await service.outcome(id)).toBe("refused");
+    expect(await service.outcome(id)).toBeNull();
     expect(state.executions).toBe(0);
-    expect(calls).toBe(1);
+    expect(calls).toBe(cause === "busy" || cause === "invocation" ? 0 : 1);
     await service.close();
   }
 });
@@ -352,7 +361,7 @@ test("restart admits once under a barrier and verifies a different known-good bu
     state.executions++;
     state.current = running();
     state.current.build = state.current.pulse!.build = state.current.ready!.build = "previous";
-    return true;
+    return { invocation: state.current.invocation };
   };
   manager.fallback = async (from, to) => from === "test" && to === "previous";
   const service = new LocalRecovery(manager, burst);
@@ -364,4 +373,138 @@ test("restart admits once under a barrier and verifies a different known-good bu
   expect(await service.outcome(id)).toBe("fallback");
   expect(state.executions).toBe(1);
   await service.close();
+});
+
+test("an unrelated automatic boot cannot prove that a lost manager request ran", async () => {
+  const { manager } = fixture();
+  manager.execute = async () => { state.current = running(); return "unknown"; };
+  const state = { current: await manager.sample() };
+  manager.sample = async () => {
+    if (state.current.pulse) state.current.pulse.sequence++;
+    return structuredClone(state.current);
+  };
+  const service = new LocalRecovery(manager, burst);
+  const observed = await service.observe();
+  const id = newId();
+  try {
+    await service.perform({ id, action: "start", observed, expires: Date.now() + 10000, admit: async () => true });
+    await service.settled();
+    expect(await service.outcome(id)).toBe("unknown");
+  } finally { await service.close(); }
+});
+
+test("reopening checks the exact enrollment, independent intent list and receipt table", async () => {
+  for (const loss of ["missing", "table", "rows", "generation", "list"]) {
+    const { manager, state } = fixture();
+    const ref = manager.journal;
+    const journal = new Journal(manager.data, manager.publicKey, ref, 10);
+    journal.record(newId(), state.current);
+    journal.close();
+    const stem = join(operationRoot(manager.data), "operations-" + ref.generation);
+    if (loss === "missing") await rm(stem + ".db");
+    else if (loss === "list") await rm(stem + ".ids");
+    else {
+      const db = new Database(stem + ".db");
+      try {
+        db.run(loss === "generation" ? "UPDATE enrollment SET generation='other'" :
+          loss === "table" ? "DROP TABLE receipts" : "DELETE FROM receipts");
+      } finally { db.close(); }
+    }
+    expect(() => new LocalRecovery(manager, burst)).toThrow();
+    if (loss === "missing") expect(await Bun.file(stem + ".db").exists()).toBeFalse();
+  }
+});
+
+test("absence needs the lock and completion survives monitor loss before return verification", async () => {
+  const { manager, state } = fixture();
+  const service = new LocalRecovery(manager, burst);
+  const other = new LocalRecovery(manager, burst);
+  const id = newId();
+  await exclusive(manager.data, "recovery", async () => {
+    await expect(other.outcome(id)).rejects.toThrow();
+    const journal = new Journal(manager.data, manager.publicKey, manager.journal, 10);
+    try {
+      journal.record(id, state.current);
+      expect(await other.outcome(id)).toBe("pending");
+      state.current = running();
+      journal.completed(id, state.current.invocation);
+    } finally { journal.close(); }
+  });
+  await service.close();
+  expect(await other.outcome(id)).toBe("recovered");
+  expect(state.executions).toBe(0);
+  await other.close();
+});
+
+test("a manager failure or an automatic restart after job completion is ambiguous", async () => {
+  const service = rpeService("example", {}, bed.root);
+  const invocation = newId();
+  for (const condition of ["failed", "automatic", "completed"]) {
+    const result = await submit(async args => {
+      if (args[0] === "show") return { code: 0, err: "", out: [
+        "Id=" + service.unit, "InvocationID=" + invocation, "ActiveState=active", "SubState=running", "Job=",
+        "NRestarts=" + (condition === "automatic" ? "1" : "0"),
+      ].join("\n") };
+      expect(args).toEqual(["--job-mode=fail", "start", service.unit]);
+      return { code: condition === "failed" ? 1 : 0, err: "", out: "" };
+    }, service, "start");
+    expect(result).toEqual(condition === "completed" ? { invocation } : "unknown");
+  }
+});
+
+test("the real admission and protocol honor cancellation through dispatch and sign rejoined results", async () => {
+  for (const change of ["grant", "document", "registration", "local", "lost-reply"]) {
+    const { manager, state } = fixture();
+    const signer = new SecretsFile(bed.paths.secrets);
+    manager.publicKey = await rotateRecovery(signer);
+    manager.journal = initializeJournal(manager.data, manager.publicKey);
+    const secret = await signingKey(signer, manager.publicKey);
+    const service = new LocalRecovery(manager, burst);
+    const route: RecoveryRoute = { user: manager.user, publicKey: manager.publicKey, base: "https://example.invalid",
+      scope: "operator", installation: "fixture", worker: newId(), epoch: newId(), monitor: newId() };
+    let grant = true;
+    const checks = { authority: async () => grant ? null : "permission" as const, connected: async () => true, now: Date.now };
+    const protocol = new RecoveryProtocol(route, service, checks);
+    const document = newId();
+    const pair = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
+    const key = hex(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const id = newId();
+    const observed = await service.observe();
+    const prepared = await protocol.handle(document, { rid: newId(), key, command: {
+      op: "prepare", action: "start", id, revision: observed.revision, boot: null, worker: route.worker,
+    } });
+    if (prepared.kind !== "prepared") throw new Error();
+    const sample = manager.sample;
+    manager.sample = async hold => {
+      const result = await sample(hold);
+      if (change === "grant") grant = false;
+      if (change === "document") protocol.drop(document);
+      if (change === "registration") protocol.drop();
+      if (change === "local") state.allowed = false;
+      return result;
+    };
+    const execute = manager.execute;
+    manager.execute = command => {
+      const reply = execute(command);
+      protocol.drop();
+      return reply;
+    };
+    const { challenge } = prepared;
+    await protocol.handle(document, { rid: newId(), key, command: {
+      op: "confirm", id, challenge: challenge.nonce, proof: await signRecovery(pair.privateKey, challenge),
+    } });
+    await service.settled();
+    await service.close();
+    const reopened = new LocalRecovery(manager, burst);
+    const next = { ...route, worker: newId(), monitor: newId(), epoch: newId() };
+    const fresh = new RecoveryProtocol(next, reopened, checks);
+    const request = { rid: newId(), key, command: { op: "outcome", id } } as const;
+    const result = await fresh.handle(document, request);
+    const body: RecoveryAnswer = { kind: "answer", result, document, route: next, request };
+    expect(await verifyRecovery(route.publicKey, body, await signRecovery(secret, body))).toBeTrue();
+    if (change === "lost-reply") expect(result).toEqual({ kind: "outcome", outcome: "recovered" });
+    else expect(await reopened.outcome(id)).toBeNull();
+    expect(state.executions).toBe(change === "lost-reply" ? 1 : 0);
+    await reopened.close();
+  }
 });

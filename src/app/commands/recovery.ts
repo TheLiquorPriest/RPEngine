@@ -1,6 +1,6 @@
 // §4.6, §16 and 5.resiliency. Local consent binds exactly one account to
 // one verified runtime. The monitor never opens the runtime or writes secrets.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { lstat, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isRecord } from "../../shared/json";
@@ -13,9 +13,10 @@ import { takeFolderLock } from "../data-folder";
 import { readText, writeWhole } from "../disk";
 import { RECOVERY_KEY, SecretsFile, signingKey } from "../secrets";
 import { mustRun, rpeService, rpeServiceOf, unitNameRefusal, type RpeService } from "../up";
-import { digest, localManager, managerPath, monitorFile, monitorUnit, runningProcess, runtimeBuild, sampleRuntime } from "../recovery/manager";
+import { digest, localManager, managerPath, monitorFile, monitorUnit, runningProcess, runtimeBuild, sampleRuntime, submit } from "../recovery/manager";
 import { exclusive, operationRoot } from "../recovery/operation";
 import { control, target } from "../recovery/runtime";
+import { initializeJournal, type JournalRef } from "../recovery/enrollment-journal";
 import { LocalRecovery, type Manager } from "../recovery/service";
 import { effective, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
 import type { RecoveryTransportOptions } from "../recovery/transport-port";
@@ -35,6 +36,7 @@ interface Consent {
   source: string;
   target: string;
   binding: RecoveryBinding;
+  journal: JournalRef;
   runtime: RpeService;
   monitor: RpeService;
   text: string;
@@ -184,7 +186,7 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
       await signingKey(new SecretsFile(paths.secrets), binding.publicKey);
       const consent: Consent = {
         data, device, uid, bun, manager: await digest(managerPath, 0), source, target: target(config), binding,
-        runtime, monitor, text, monitorText, build: build.build, statement: build.hash,
+        journal: initializeJournal(data, binding.publicKey), runtime, monitor, text, monitorText, build: build.build, statement: build.hash,
         repository: await repository(source), fallback, program, executable: await digest(bun, uid), manifest: sha256(JSON.stringify(installed.value)),
       };
       const last = await check();
@@ -265,7 +267,11 @@ export async function monitorCommand(paths: DataPaths, config: AppConfig, io: Cl
   const privateKey = await signingKey(secrets, binding.publicKey);
   const ctl = localManager(uid, config.commandLine.waitMs);
   const manager: Manager = {
-    data, config, user: binding.user, publicKey: binding.publicKey,
+    data, config, user: binding.user, publicKey: binding.publicKey, journal: c.journal,
+    authorized() {
+      try { return readFileSync(consentFile(data), "utf8") === raw && !existsSync(deniedFile(data)); }
+      catch { return false; }
+    },
     async allowed() {
       try {
         if (await readText(consentFile(data)) !== raw) return false;
@@ -281,10 +287,7 @@ export async function monitorCommand(paths: DataPaths, config: AppConfig, io: Cl
     },
     sample: hold => sampleRuntime(ctl, runtime, text, config, data, bun, uid, hold),
     async release(id) { await control(data, config.commandLine.waitMs, "release", id); },
-    async execute(command) {
-      const result = await ctl(["--no-block", command, runtime.unit]);
-      return result.code === 0;
-    },
+    execute: command => submit(localManager(uid, config.service.managerStopMs + config.commandLine.startMs), runtime, command),
     async fallback(from, to) {
       const file = await readText(appCopyPlaces(data).fellBack);
       if (!file) return false;

@@ -93,6 +93,7 @@ export class RecoveryProtocol {
         this.pending = null;
         if (command.worker !== this.route.worker || await this.service.outcome(command.id) !== null) return error("stale");
         const observed = await this.observe();
+        if (await this.checks.authority() || !(await this.accountActive())) return error("authentication");
         if (!active.valid || !this.fresh(observed) || command.boot !== observed.boot || command.revision !== observed.revision || command.action !== permitted(observed)) return error("stale");
         const challenge = { route: this.route, document, key, id: command.id, observed, nonce: recoveryId(), expires: this.checks.now() + RECOVERY_LIFE_MS };
         this.pending = challenge;
@@ -114,7 +115,7 @@ export class RecoveryProtocol {
       performing.add(this.service);
       ownsAdmission = true;
       const outcome = await this.service.perform({
-        id, action, observed, expires,
+        id, action, observed, expires, valid: current,
         admit: async (state) => {
           if (tried || !current()) return false;
           tried = true;
