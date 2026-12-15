@@ -10,10 +10,11 @@ import { mkdirSync } from "node:fs";
 import { oneFileAtATime } from "../disk";
 import { withKeyAt } from "../yaml";
 import { memoryRefusal } from "../service-memory";
-import { recoverySnapshot, restoreRecoverySwap, type Approval } from "./enrollment";
+import { deniedFile } from "./lease";
+import { consentFile, recoverySnapshot, restoreRecoverySwap, type Approval } from "./enrollment";
 import type { RpeService, Systemctl } from "../up";
 import { mustRun } from "../up";
-import { fragment, generated, owns, publish, publishOwned, type Receipt, requireFact, safePath, unchanged, verifyRuntime, type Fragment } from "./unit";
+import { fragment, generated, owns, publish, publishOwned, type Receipt, requireFact, safePath, unchanged, verifyRuntime, type Fragment, type Loaded } from "./unit";
 
 export interface Tree { hash: string; build: string }
 export interface Transition {
@@ -25,6 +26,7 @@ export interface Transition {
   previous: Fragment | null;
   limits: Record<string, string>;
   cutover?: Cutover;
+  inactive?: { generation: string; result: string; invocation: string; source: string; pre: string; marker: string };
   candidateLimits?: Record<string, string>;
   target?: string;
   publishing?: string;
@@ -42,6 +44,7 @@ export interface Transition {
   keep: number;
   memory?: { before: string; next: string; source?: string | null; effect?: Receipt };
   approval?: Approval;
+  consent?: string | null;
   failedStarts?: number;
   damaged?: boolean;
   running: boolean;
@@ -190,18 +193,44 @@ export async function applyUnit(data: string, ctl: Systemctl, t: Transition) {
   return verifyRuntime(ctl, t.service, t.text, data, t.bun);
 }
 
-export async function testing(data: string, candidateLimits: Record<string, string>, target: string) {
+export async function testing(data: string, candidateLimits: Record<string, string>, target: string, loaded?: Loaded) {
   const t = transition(data);
   requireFact(t?.phase === "prepared");
   requireFact(stamp(appCopyPlaces(data).current) === t.candidateStamp);
   await checkedTree(appCopyPlaces(data).current, t.candidate.hash);
   unchanged(t.service.file, t.written ?? t.previous);
   requireFact(fragment(appCopyPlaces(data).source)?.text === t.nextSource);
+  if (t.cutover && loaded && loaded("ActiveState") === "inactive" && loaded("SubState") === "dead" && loaded("MainPID") === "0") {
+    const p = appCopyPlaces(data);
+    const generation = loaded("InactiveEnterTimestampMonotonic");
+    requireFact(/^\d+$/.test(generation));
+    t.inactive = { generation, result: loaded("Result"), invocation: loaded("InvocationID"), source: fragment(p.source)!.stamp,
+      pre: fragment(p.beforeStart)!.stamp, marker: fragment(p.swapped)!.stamp };
+  }
   t.candidateLimits = candidateLimits;
   t.target = target;
   t.phase = "testing";
   save(data, t);
   return t;
+}
+
+// Testing was published but the switch never delegated a start. Require
+// the same untouched instance and counter, including on a second inspection.
+export async function neverLaunched(data: string, t: Transition, get: Loaded) {
+  const p = appCopyPlaces(data);
+  const was = t.inactive;
+  const cut = t.cutover;
+  requireFact(was && cut && !cut.launch && !cut.candidate && !cut.qualified &&
+    get("ActiveState") === "inactive" && get("SubState") === "dead" && get("MainPID") === "0" &&
+    ["", "0"].includes(get("Job")) && get("InvocationID") === was.invocation &&
+    get("InactiveEnterTimestampMonotonic") === was.generation && get("UnitFileState") === "enabled" && get("Result") === was.result);
+  await checkedTree(p.current, t.candidate.hash);
+  const file = fragment(p.swapped);
+  const marker = JSON.parse(file?.text ?? "null");
+  requireFact(stamp(p.current) === t.candidateStamp && fragment(p.source)?.stamp === was.source &&
+    fragment(p.beforeStart)?.stamp === was.pre && file?.stamp === was.marker &&
+    marker?.starts === 0 && marker.to === t.candidate.build && marker.from === (t.original?.build ?? ""));
+  unchanged(t.service.file, t.written ?? t.previous);
 }
 
 // The only global setting the installer publishes is the requested memory
@@ -322,7 +351,14 @@ export function finish(data: string) {
   sync(appCopyPlaces(data).root);
 }
 
-export async function commitReturn(data: string, t: Transition, verify?: () => Promise<void>, admission?: () => Promise<void>) {
+export function installationStamps(data: string) {
+  const paths = dataPaths(data);
+  const p = appCopyPlaces(data);
+  return { config: fragment(paths.config)!.stamp, settings: fragment(paths.globalConfig)?.stamp ?? null,
+    source: fragment(p.source)!.stamp, pre: fragment(p.beforeStart)!.stamp };
+}
+
+export async function verifyCandidate(data: string, t: Transition) {
   const p = appCopyPlaces(data);
   requireFact(t.phase === "testing" || t.phase === "confirmed");
   requireFact(stamp(p.current) === t.candidateStamp);
@@ -333,23 +369,47 @@ export async function commitReturn(data: string, t: Transition, verify?: () => P
   }
   unchanged(t.service.file, t.written ?? t.previous);
   requireFact(fragment(p.source)?.text === t.nextSource && fragment(p.beforeStart)?.text === BEFORE_START);
-  if (t.approval) {
+  if (t.cutover) {
+    requireFact(!t.approval || !fragment(deniedFile(data)));
+    requireFact((fragment(consentFile(data))?.stamp ?? null) === t.consent);
+    const marker = fragment(p.swapped);
+    requireFact(t.cutover.launch?.marker && (marker ? marker.stamp === t.cutover.launch.marker : t.cutover.admission?.open));
+  }
+  if (t.approval || t.cutover) {
     requireFact(t.target);
     const state = await recoverySnapshot(data, t.service, t.text, t.candidate, t.target);
-    requireFact(!state || state.generation === t.approval.generation);
+    requireFact(t.cutover ? state?.generation === t.approval?.generation : !state || state.generation === t.approval?.generation);
   }
+}
+
+export async function commitReturn(data: string, t: Transition, verify?: () => Promise<void>, admission?: () => Promise<void>) {
+  const p = appCopyPlaces(data);
+  await verifyCandidate(data, t);
   if (t.phase !== "confirmed") {
     await settleMemory(data, t, true);
+    const committed = t.cutover ? installationStamps(data) : undefined;
     await verify?.();
     if (t.memory) requireFact(owns(fragment(dataPaths(data).globalConfig), t.memory.effect));
     unchanged(t.service.file, t.written ?? t.previous);
-    if (t.cutover) requireFact(JSON.stringify(transition(data)) === JSON.stringify(t));
-    save(data, { ...t, phase: "confirmed" });
+    if (t.cutover) {
+      const cut = t.cutover;
+      requireFact(cut.launch && cut.candidate && JSON.stringify(transition(data)) === JSON.stringify(t));
+      requireFact(JSON.stringify(committed) === JSON.stringify(installationStamps(data)));
+      const next = { ...cut, committed, admission: { owner: cut.launch.owner, lease: cut.launch.lease, open: false } };
+      save(data, { ...t, phase: "confirmed", cutover: next });
+      Object.assign(cut, next);
+    } else save(data, { ...t, phase: "confirmed" });
     t.phase = "confirmed";
   }
   if (t.cutover) {
     requireFact(admission);
     await admission();
+    await verifyCandidate(data, t);
+    requireFact(t.cutover.admission && JSON.stringify(transition(data)) === JSON.stringify(t));
+    if (!t.cutover.admission.open) {
+      t.cutover.admission.open = true;
+      checkpoint(data, t, t.cutover);
+    }
   }
   if (t.replace && t.original) {
     // Descending and idempotent. A later attempt sees each moved inode at

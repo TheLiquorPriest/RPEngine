@@ -7,14 +7,15 @@ import { basename, dirname, resolve } from "node:path";
 import { APP_FILE, appCopyPlaces, BEFORE_START, checkedTree, copiedFile, isInstalledCopy, LEGACY_START, recordedSource, stageCopy } from "../app-copy";
 import { type AppConfig, dataPaths, loadConfig } from "../config";
 import { mustRun, type RpeService, type Systemctl } from "../up";
-import { recordRecoverySwap, recoverySnapshot } from "./enrollment";
+import { lease, deniedFile } from "./lease";
+import { consentFile, recordRecoverySwap, recoverySnapshot } from "./enrollment";
 import { matches, type Sample } from "./health";
 import { sha256 } from "../build-statement";
 import { arm, submit, runningProcess, sampleRuntime } from "./manager";
 import { activeOwner, sameOwner, exclusive, returning as returnPath, type Handoff } from "./operation";
 import { control, newId, pulseFile, target, type Pulse } from "./runtime";
 import { field, fragment, generated, inspect, micros, quiet, requireFact, safePath, unchanged, vacant, verifyRuntime, type Loaded } from "./unit";
-import { applyUnit, checkpoint, commitReturn, finish, prepare, restore, returning, swapTrees, testing, transition, verifyRestored, type Transition } from "./unit-transition";
+import { applyUnit, checkpoint, commitReturn, finish, installationStamps, neverLaunched, prepare, restore, returning, swapTrees, testing, transition, verifyCandidate, verifyRestored, type Transition } from "./unit-transition";
 
 export interface Driver {
   ctl: Systemctl;
@@ -76,11 +77,12 @@ export function reserveStarts(get: Loaded, text: string, elapsed = process.uptim
     throw new Error("The start window has not cleared. Leave room for the previous build to start.");
 }
 
-function ready(sample: Sample, config: AppConfig, build: string, startup = false) {
+function ready(sample: Sample, config: AppConfig, build: string, startup = false, admissionOnly = false) {
   return /^[0-9a-f]{32}$/.test(sample.invocation) && sample.pid > 1 && sample.state === "running" && sample.maintenance === "none" && sample.target === target(config) &&
     sample.build === build && matches(sample, sample.ready) && !sample.issue &&
     (startup && sample.ready.returning === true && sample.ready.updating && sample.ready.work === "unknown" ||
-      (!startup || sample.ready.returning === undefined) && !sample.ready.returning && !sample.ready.updating && ["idle", "busy"].includes(sample.ready.work)) &&
+      (!startup || sample.ready.returning === undefined) && !sample.ready.returning && sample.ready.updating === false &&
+        (["idle", "busy"].includes(sample.ready.work) || admissionOnly && sample.ready.work === "unknown")) &&
     matches(sample, sample.pulse) && sample.ready.boot === sample.pulse.boot && sample.ready.sequence <= sample.pulse.sequence;
 }
 
@@ -125,7 +127,8 @@ async function healthy(d: Driver, data: string, t: Boot, config: AppConfig, roll
 // the same bytes, command or even PID is insufficient after a lost reply.
 async function launchMigration(d: Driver, data: string, t: Transition, config: AppConfig, free?: () => boolean) {
   const cut = t.cutover;
-  requireFact(cut && t.phase === "testing" && t.target === target(config));
+  const restart = t.phase === "confirmed";
+  requireFact(cut && (t.phase === "testing" || restart && free) && t.target === target(config));
   const end = performance.now() + config.commandLine.startMs;
   const until = Date.now() + config.commandLine.startMs;
   const { service, text, bun } = t;
@@ -133,10 +136,16 @@ async function launchMigration(d: Driver, data: string, t: Transition, config: A
   quiet(get);
   stopped(get);
   const generation = get("InactiveEnterTimestampMonotonic");
-  if (cut.launch) requireFact(cut.returning === "responder" && cut.launch.stopped === generation);
+  if (!cut.launch) await neverLaunched(data, t, get);
+  const departed = cut.candidate;
+  if (restart) {
+    requireFact(departed && cut.launch?.process?.invocation === departed.invocation && cut.launch.process.pid === departed.pid &&
+      !cut.launch.stopped && generation !== cut.launch.generation && (!get("InvocationID") || get("InvocationID") === departed.invocation));
+  } else if (cut.launch) requireFact(cut.returning === "responder" && cut.launch.stopped === generation);
   const marker = JSON.parse(fragment(appCopyPlaces(data).swapped)?.text ?? "null");
   requireFact(marker?.to === t.candidate.build && marker.from === (t.original?.build ?? "") &&
     Number.isSafeInteger(marker.starts) && marker.starts >= 0 && marker.starts + 1 < Number(get("StartLimitBurst")));
+  if (restart) requireFact(cut.launch && marker.starts === cut.launch.starts + 1);
   await checkedTree(appCopyPlaces(data).current, t.candidate.hash);
   const sample: Sample = { state: "stopped", pid: 0, invocation: "", generation, target: t.target, maintenance: "none",
     build: t.candidate.build, statement: t.candidate.hash, unit: sha256(JSON.stringify([service, text])) };
@@ -145,7 +154,11 @@ async function launchMigration(d: Driver, data: string, t: Transition, config: A
     const id = newId();
     const holder = await activeOwner(data);
     requireFact(holder?.pid === process.pid && ["migration", "repair"].includes(holder.what));
-    cut.launch = { owner: holder, id, generation, starts: marker.starts };
+    if (restart) {
+      requireFact(holder.what === "repair" && free?.() && JSON.stringify(transition(data)) === JSON.stringify(t));
+      delete cut.admission;
+    }
+    cut.launch = { owner: holder, lease: lease(data), id, generation, starts: marker.starts, departed };
     delete cut.candidate;
     checkpoint(data, t, cut);
     const valid = () => {
@@ -156,11 +169,16 @@ async function launchMigration(d: Driver, data: string, t: Transition, config: A
       requireFact(performance.now() < end);
       return d.ctl(args);
     }, service, config, data, { guard, id, action: "start", until, sample, valid });
-    requireFact(typeof launched === "object" && sameOwner(holder, await activeOwner(data)));
+    requireFact(typeof launched === "object" && sameOwner(holder, await activeOwner(data)) && lease(data) === cut.launch.lease);
+    const consumed = fragment(appCopyPlaces(data).swapped);
+    requireFact(consumed && consumed.text === JSON.stringify({ ...marker, starts: marker.starts + 1 }));
+    cut.launch.marker = consumed.stamp;
+    requireFact(!departed || departed.invocation !== launched.invocation);
     cut.launch.process = launched;
     checkpoint(data, t, cut);
     const booted = await healthy(d, data, t, config, false, false, undefined, end);
     requireFact(booted.invocation === launched.invocation && booted.pid === launched.pid);
+    requireFact(!departed || departed.boot !== booted.boot);
     cut.candidate = booted;
     checkpoint(data, t, cut);
   } finally { guard.close(); }
@@ -176,7 +194,9 @@ async function candidateReady(d: Driver, data: string, t: Transition, config: Ap
     const sample = await d.sample(d.ctl, t.service, t.text, config, data, t.bun, owner());
     requireFact(sample.pid === expected.pid && sample.invocation === expected.invocation &&
       sample.ready?.boot === expected.boot && performance.now() < end);
-    if (ready(sample, config, t.candidate.build, !admitted) && sample.ready.returning === !admitted) break;
+    // An open, authenticated gate proves admission even without an activity
+    // source. It grants no permission to hold, stop or restart this service.
+    if (ready(sample, config, t.candidate.build, !admitted, admitted) && sample.ready.returning === !admitted) break;
     requireFact(admitted && sample.ready.returning && ready(sample, config, t.candidate.build, true));
     await Bun.sleep(Math.min(config.commandLine.askEveryMs, end - performance.now()));
   }
@@ -211,11 +231,14 @@ export async function rescueMigration(d: Driver, data: string, cut: Cutover, fre
 
 async function stopCandidate(d: Driver, data: string, t: Transition, retire = true, inspectOnly = false) {
   const { service, text, bun } = t;
-  if (!t.written && !t.previous) return;
+  if (!t.written && !t.previous) {
+    requireFact(!t.cutover || t.phase !== "testing");
+    return;
+  }
   unchanged(service.file, t.written ?? t.previous);
   const state = await inspect(d.ctl, service, true);
   if (!t.previous && state("LoadState") === "not-found") {
-    requireFact(!t.cutover?.launch);
+    requireFact(!t.cutover?.launch && !(t.phase === "testing" && t.cutover));
     return;
   }
   const enabled = state("UnitFileState") === "enabled";
@@ -223,8 +246,12 @@ async function stopCandidate(d: Driver, data: string, t: Transition, retire = tr
   requireFact(["", "0"].includes(get("Job")));
   const launch = t.cutover?.launch;
   if (t.cutover && t.phase === "testing") {
-    requireFact(launch?.process && JSON.stringify(transition(data)) === JSON.stringify(t));
-    if (launch.stopped) requireFact(get("InactiveEnterTimestampMonotonic") === launch.stopped);
+    if (!launch) await neverLaunched(data, t, get);
+    else {
+      requireFact(launch.process);
+      if (launch.stopped) requireFact(get("InactiveEnterTimestampMonotonic") === launch.stopped);
+    }
+    requireFact(JSON.stringify(transition(data)) === JSON.stringify(t));
   }
   const restarting = get("ActiveState") === "activating" && get("SubState") === "auto-restart" && get("MainPID") === "0";
   if (get("ActiveState") === "active" || restarting) {
@@ -313,18 +340,85 @@ export interface Lifecycle {
   undo(): Promise<void>;
 }
 
+interface CommittedSwitch {
+  check(pending: boolean): Promise<void>;
+  free(config: AppConfig): boolean;
+}
+
+// Repair may release the exact committed boot or request a fresh start
+// after independent evidence of retirement and a free listener.
+async function repairAdmission(d: Driver, data: string, t: Transition,
+  committed: CommittedSwitch) {
+  const cut = t.cutover;
+  const holder = await activeOwner(data);
+  const repairLease = lease(data);
+  requireFact(cut?.committed && cut.launch?.process && !cut.launch.stopped && holder?.what === "repair" && holder.pid === process.pid);
+  const expected = cut.candidate;
+  const processId = cut.launch.process;
+  requireFact(expected ? expected.pid === processId.pid && expected.invocation === processId.invocation :
+    !cut.admission && cut.launch.owner.what === "repair" && cut.launch.departed && cut.launch.departed.invocation !== processId.invocation);
+  const config = await loadConfig(dataPaths(data), process.env);
+  requireFact(target(config) === t.target);
+  const check = async (pending: boolean) => {
+    await verifyCandidate(data, t);
+    await committed.check(pending);
+    if (pending) {
+      const settings = await managedSettings(t.service, t.text, data, t.bun);
+      requireFact(settings.update.keepCopies === t.keep && target(settings.config) === t.target &&
+        JSON.stringify(installationStamps(data)) === JSON.stringify(cut.committed));
+    }
+    requireFact(sameOwner(holder, await activeOwner(data)) && lease(data) === repairLease && JSON.stringify(transition(data)) === JSON.stringify(t));
+  };
+  const get = await verifyRuntime(d.ctl, t.service, t.text, data, t.bun);
+  quiet(get);
+  const finish = () => commitReturn(data, t, undefined, () => candidateReady(d, data, t, config, true));
+  if (get("ActiveState") === "active") {
+    const proc = await d.process(get, owner(), [t.bun, copiedFile(data), "serve", "--data", data]);
+    requireFact(get("SubState") === "running" && proc.pid === processId.pid && proc.invocation === processId.invocation);
+    const current = await d.sample(d.ctl, t.service, t.text, config, data, t.bun, owner());
+    requireFact(current.pid === proc.pid && current.invocation === proc.invocation && current.ready &&
+      (!expected || current.ready.boot === expected.boot));
+    if (current.ready.returning === false) {
+      // A lost reply may hide a gate that already opened. Cleanup may not
+      // reapply committed settings or erase a subsequent operator edit.
+      requireFact(expected && cut.admission && ready(current, config, t.candidate.build, false, true));
+      await check(false);
+      return finish();
+    }
+    requireFact(!cut.admission?.open && current.ready.returning === true && ready(current, config, t.candidate.build, true));
+    await check(true);
+    const boot = await healthy(d, data, t, config);
+    requireFact(boot.pid === proc.pid && boot.invocation === proc.invocation && boot.boot === current.ready.boot &&
+      boot.boot !== cut.launch.departed?.boot);
+    if (!expected) {
+      cut.candidate = boot;
+      checkpoint(data, t, cut);
+    }
+  } else {
+    requireFact(expected && get("ActiveState") === "inactive" && get("SubState") === "dead" && get("MainPID") === "0");
+    await check(true);
+    await launchMigration(d, data, t, config, () => committed.free(config));
+  }
+  await check(true);
+  await candidateReady(d, data, t, config, false);
+  cut.admission = { owner: holder, lease: repairLease, open: false };
+  checkpoint(data, t, cut);
+  await finish();
+}
+
 // Only the explicit migration command may compensate a pending switch.
 // It must verify and prepare the earlier runtime before stopping this one.
-export async function repairMigration(d: Driver, data: string, t: Transition, compensate: (stop: () => Promise<void>) => Promise<AppConfig | null>) {
+export async function repairMigration(d: Driver, data: string, t: Transition,
+  compensate: (stop: () => Promise<void>) => Promise<AppConfig | null>,
+  committed: CommittedSwitch) {
   requireFact(t.kind === "migration" && JSON.stringify(transition(data)) === JSON.stringify(t));
   if (t.phase === "confirmed") {
-    const config = await loadConfig(dataPaths(data), process.env);
-    return commitReturn(data, t, undefined, () => candidateReady(d, data, t, config, true));
+    return repairAdmission(d, data, t, committed);
   }
   if (t.phase === "testing") await stopCandidate(d, data, t, false, true);
   const before = await compensate(async () => {
     if (t.phase === "testing") {
-      await stopCandidate(d, data, t, !t.cutover?.candidate);
+      await stopCandidate(d, data, t, !t.cutover || !!t.cutover.launch && !t.cutover.candidate);
       if (!t.cutover) t.phase = "restoring";
     }
   });
@@ -417,7 +511,12 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
   const original = lstatSync(p.current, { throwIfNoEntry: false }) ? await checkedTree(p.current) : null;
   requireFact(!old || original);
   const running = old?.("ActiveState") === "active";
+  const consent = i.cutover ? fragment(consentFile(data)) : null;
   const approval = await recoverySnapshot(data, service, previous?.text, original, target(config));
+  if (i.cutover) {
+    unchanged(consentFile(data), consent);
+    requireFact(!approval || !fragment(deniedFile(data)));
+  }
   const id = newId();
   let boot: string | undefined;
   if (running) {
@@ -462,7 +561,7 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
   unchanged(p.source, savedSource);
   await i.verifySettings?.(config);
   const t = await prepare(data, {
-    cutover: i.cutover, approval, memory: i.memory, kind: migrate ? "migration" : "install", service, bun, text, previous, original, candidate, replace, keep: i.keep,
+    cutover: i.cutover, consent: consent?.stamp ?? null, approval, memory: i.memory, kind: migrate ? "migration" : "install", service, bun, text, previous, original, candidate, replace, keep: i.keep,
     running, invocation: old?.("InvocationID") ?? "", boot, limits: limits(old), wait: config.commandLine.waitMs,
     nextSource: source ? fragment(p.source)!.text : JSON.stringify({ file, recorded: i.now }, null, 2) + "\n",
   });
@@ -531,7 +630,7 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
       requireFact(!approval || target(nextConfig) === target(config));
       await recordRecoverySwap(data, candidate.hash, text, approval);
       const cutover = t.cutover;
-      Object.assign(t, await testing(data, limits(loaded), target(nextConfig)), { cutover });
+      Object.assign(t, await testing(data, limits(loaded), target(nextConfig), loaded), { cutover });
       await i.verifySettings?.(nextConfig);
       unchanged(service.file, t.written ?? previous);
       if (t.cutover) await launchMigration(d, data, t, nextConfig);
@@ -545,7 +644,7 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
     async stopNew() {
       if (t.phase === "testing") {
         // Keep a verified candidate enabled until its predecessor answers.
-        await stopCandidate(d, data, t, !t.cutover?.candidate);
+        await stopCandidate(d, data, t, !t.cutover || !!t.cutover.launch && !t.cutover.candidate);
         if (!t.cutover) t.phase = "restoring";
       }
     },
@@ -765,17 +864,23 @@ export async function confirmManagedReturn(data: string, arrival?: Arrival) {
       if (pending.cutover && pending.phase !== "returning") {
         const owner = await activeOwner(data);
         requireFact(live?.cutover?.owner === pending.cutover.owner && live.candidateStamp === pending.candidateStamp &&
-          live.cutover.launch && sameOwner(live.cutover.launch.owner, owner));
+          live.cutover.launch && owner && live.cutover.launch.id === pending.cutover.launch?.id &&
+          live.target === pulse.target && live.candidate.hash === hash);
+        const cut = live.cutover;
         if (live.phase === "confirmed") {
-          const expected = live.cutover.candidate;
-          requireFact(expected && expected.pid === pulse.pid && expected.invocation === pulse.invocation &&
-            expected.boot === pulse.boot && live.target === pulse.target && live.cutover.launch?.process?.invocation === pulse.invocation &&
-            !live.cutover.launch.stopped && pulse.sequence >= 2);
-          unchanged(service.file, live.written ?? live.previous);
-          await checkedTree(appCopyPlaces(data).current, hash);
-          return;
-        }
-        requireFact(live.phase === "testing");
+          const expected = cut.candidate;
+          requireFact(!cut.admission?.open && (owner.what === "repair" || sameOwner(live.cutover.launch.owner, owner)));
+          if (cut.admission && sameOwner(cut.admission.owner, owner) && lease(data) === cut.admission.lease) {
+            requireFact(expected && expected.pid === pulse.pid && expected.invocation === pulse.invocation &&
+              expected.boot === pulse.boot && live.cutover.launch.process?.invocation === pulse.invocation &&
+              live.cutover.launch.process.pid === pulse.pid && !live.cutover.launch.stopped && pulse.sequence >= 2);
+            await verifyCandidate(data, live);
+            signal.throwIfAborted();
+            requireFact(sameOwner(owner, await activeOwner(data)) && lease(data) === cut.admission.lease && JSON.stringify(transition(data)) === JSON.stringify(live) &&
+              JSON.stringify(installationStamps(data)) === JSON.stringify(cut.committed));
+            return;
+          }
+        } else requireFact(live.phase === "testing" && sameOwner(live.cutover.launch.owner, owner) && lease(data) === live.cutover.launch.lease);
       }
       requireFact(performance.now() < end);
       if (!await activeOwner(data)) {

@@ -324,6 +324,19 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
     await exclusive(data, "repair", () => repairMigration(d, data, t, async stop => {
       if (await restore(cut, selected, config ?? undefined, stop, () => checkpoint(data, t, cut))) return null;
       return loadConfig(paths, io.env);
+    }, {
+      free: next => portFree(next.address, next.port),
+      async check(pending) {
+        if (pending) {
+          requireFact(cut.snapshot);
+          written(data, user, cut.snapshot);
+          for (const mark of cut.marks) {
+            const state = await connectionState(call, mark.id);
+            requireFact(state.identity === mark.identity && state.marked);
+          }
+        }
+        await selected?.retired();
+      },
     }));
     io.err("Reconciled the interrupted switch. Check service status before trying again.");
     return 1;

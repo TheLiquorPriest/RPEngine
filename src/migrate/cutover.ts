@@ -33,12 +33,17 @@ export interface Cutover {
   qualified?: boolean;
   launch?: {
     owner: LockHolder;
+    lease: string;
+    marker?: string;
+    departed?: { invocation: string; boot: string };
     id: string;
     generation: string;
     starts: number;
     process?: { invocation: string; pid: number };
     stopped?: string;
   };
+  admission?: { owner: LockHolder; lease: string; open: boolean };
+  committed?: { config: string; settings: string | null; source: string; pre: string };
   returning?: "preparing" | "prior" | "responder" | "verified";
   resumed?: PriorState;
   candidate?: { invocation: string; pid: number; boot: string };

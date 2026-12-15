@@ -103,7 +103,7 @@ const good = join(app, "known-good"), current = join(app, "current"), next = joi
 const prior = join(app, "previous-good"), back = join(app, "fell-back.json");
 const t = JSON.parse(read(journal));
 const m = JSON.parse(read(marker));
-if (t?.phase === "confirmed" || (!t && !m)) process.exit(0);
+if (t?.phase === "confirmed" && !t.cutover || (!t && !m)) process.exit(0);
 check(/^[1-9]\d*$/.test(tries) && Number.isSafeInteger(+tries));
 if (t) {
   check(t.kind === "update" || t.kind === "install" || t.kind === "migration");
@@ -113,7 +113,8 @@ if (t) {
   // Never start a fallback over a migration's still-published account.
   if (t.cutover && t.phase !== "returning") {
     const launch = t.cutover.launch;
-    check(t.phase === "testing" && launch && !launch.process && launch.starts === m?.starts);
+    check((t.phase === "testing" || t.phase === "confirmed" && launch?.owner.what === "repair" && !t.cutover.admission) &&
+      launch && !launch.process && launch.starts === m?.starts);
   }
   if (t.phase === "returning") {
     check(!m && t.original && t.previous && read(t.service.file) === t.previous.text);
@@ -127,6 +128,27 @@ if (t) {
 // installer. During a CLI start the caller owns the lock and only delegates
 // validation and a single attempt. Restoring a tree always requires ownership.
 const lock = join(data, ".service", "lock.db");
+// A persisted intention is not a delegation after its writer has gone.
+function delegated(owner) {
+  const holder = join(data, ".service", "lock.holder");
+  const same = () => {
+    const text = read(holder);
+    const current = JSON.parse(text);
+    const s = stat(holder);
+    const receipt = current && sha(JSON.stringify({ text, stamp: [s.dev, s.ino, s.ctimeNs].join("/"), mode: Number(s.mode & 0o777n) }));
+    return current && receipt === t.cutover.launch.lease && current.pid === owner.pid && current.since === owner.since && current.what === owner.what;
+  };
+  safe(lock);
+  check(["migration", "repair"].includes(owner.what) && same());
+  const witness = new Database(lock, { readonly: true });
+  try {
+    witness.run("PRAGMA busy_timeout = 0");
+    witness.query("SELECT count(*) FROM sqlite_master").get();
+    return false;
+  } catch (error) {
+    return error.code === "SQLITE_BUSY" && same();
+  } finally { witness.close(); }
+}
 let db;
 function reserve() {
   if (db) return;
@@ -145,7 +167,7 @@ if (t?.kind === "update") reserve();
 const starts = m?.starts ?? t?.failedStarts ?? 0;
 check(Number.isSafeInteger(starts) && starts >= 0);
 let damaged = false;
-if (!t || t.phase === "testing") {
+if (!t || t.phase === "testing" || t.phase === "confirmed") {
   check(m && starts <= +tries);
   if (t) {
     check(m.from === (t.original?.build ?? "") && m.to === t.candidate.build && read(t.service.file) === t.text);
@@ -157,6 +179,8 @@ if (!t || t.phase === "testing") {
     try { verify(current, t.candidate); } catch { damaged = true; }
   }
   if (!damaged && starts < +tries) {
+    if (t?.cutover) check(delegated(t.cutover.launch.owner) &&
+      JSON.stringify(t) === read(journal) && JSON.stringify(m) === read(marker));
     write(marker, JSON.stringify({ ...m, starts: starts + 1 }));
     process.exit(0);
   }

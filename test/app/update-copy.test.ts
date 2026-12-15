@@ -624,7 +624,7 @@ describe("RPE's own copy takes a new build", () => {
           },
         }, { appFile: join(p.current, "rpe.js"), version: "new2", areas: [{ name: "fixture", started(app) {
           expect(app.builds.barred).toBeTrue();
-          app.builds.recoveryActivity(() => "idle" as const);
+          if (mode !== "migration") app.builds.recoveryActivity(() => "idle" as const);
           app.builds.registered("new2");
           expect(app.builds.status().extension).toBe("new2");
         } }] });
@@ -675,6 +675,7 @@ describe("RPE's own copy takes a new build", () => {
             if (mode === "migration" && !observed.ready.returning) {
               expect(transition(data)?.phase).toBe("confirmed");
               expect(observed.ready.updating).toBe(false);
+              expect(observed.ready.work).toBe("unknown");
             } else expect(observed.ready).toMatchObject({ work: "unknown", returning: true, updating: true });
             last = observed.ready.sequence;
           }

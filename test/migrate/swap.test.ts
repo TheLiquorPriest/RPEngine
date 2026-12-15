@@ -21,7 +21,8 @@ import { dataPaths, loadConfig } from "../../src/app/config";
 import { STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
 import type { Host } from "../../src/app/commands/up-service";
 import { copyUpdate } from "../../src/app/app-copy";
-import { activeOwner, finishReturn } from "../../src/app/recovery/operation";
+import { takeFolderLock } from "../../src/app/data-folder";
+import { activeOwner, finishReturn, operationRoot } from "../../src/app/recovery/operation";
 import * as ports from "../../src/app/commands/ports";
 import * as manager from "../../src/app/recovery/manager";
 import { newId, pulseFile, RuntimeControl, target, type Health } from "../../src/app/recovery/runtime";
@@ -206,6 +207,29 @@ describe("the swap, and going back", () => {
   const pid = (prior: boolean) => prior ? 401 + resumes : process.pid;
   const action = (args: string[]) => "{ path=" + bun + " ; argv[]=" + args.join(" ") + " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }";
 
+  // Run the installed script in a separate process so it has to observe
+  // the real lock. Every manager query is answered by this fixture.
+  async function runPre() {
+    const status = await userManager({}).ctl(["show", "--all", "--no-pager", "--property=ExecStart", UNIT]);
+    const preload = join(fixture.root, "manager.mjs");
+    await writeFile(preload, [
+      'import fs from "node:fs";',
+      'const exe = "/usr/bin/systemctl";',
+      'const real = fs.realpathSync, stat = fs.lstatSync;',
+      'fs.realpathSync = (file, ...args) => file === exe ? file : real(file, ...args);',
+      'fs.lstatSync = (file, ...args) => file === exe ? { uid: 0n, mode: 0o755n, nlink: 1n, isFile: () => true } : stat(file, ...args);',
+      'Bun.spawnSync = argv => {',
+      '  if (argv[0] !== exe || argv[1] !== "--user" || argv[2] !== "show" || argv.at(-1) !== ' + JSON.stringify(UNIT) + ') throw Error("action");',
+      '  return { exitCode: 0, stdout: ' + JSON.stringify(status.out) + ' };',
+      '};',
+    ].join("\n"));
+    const limit = Number(transition(data)!.candidateLimits!.StartLimitBurst) - 1;
+    const run = Bun.spawn([bun, "--preload", preload, join(data, "app", "before-start.mjs"), data, String(limit)],
+      { stdout: "ignore", stderr: "pipe" });
+    const error = await new Response(run.stderr).text();
+    return { code: await run.exited, denied: error.includes("Unsafe service transition") };
+  }
+
   function userManager(fault: Record<string, string>): Driver {
     let disabled = false;
     let starting = false;
@@ -240,7 +264,7 @@ describe("the swap, and going back", () => {
           const unlimited = fragment.includes("\nMemoryMax=infinity\n");
           const fields = {
             Id: prior && (fault.wrongUnit || disabled && fault.replaced) ? "lumiah-stranger.service" : name,
-            FragmentPath: file, LoadState: "loaded", DropInPaths: "", Job: "", Result: "success",
+            FragmentPath: file, LoadState: "loaded", DropInPaths: "", Job: !prior && fault.job ? "72" : "", Result: "success",
             NeedDaemonReload: await readFile(file, "utf8").catch(() => null) === fragment ? "no" : "yes",
             UnitFileState: (prior ? existsSync(flags.todayOn) : enabled) ? "enabled" : "disabled",
             Type: "simple", ActiveState: active ? "active" : "inactive", SubState: active ? "running" : "dead",
@@ -306,7 +330,8 @@ describe("the swap, and going back", () => {
               const old = await Bun.file(marker).json();
               expect(t.cutover?.launch?.starts).toBe(old.starts);
               expect(t.cutover?.launch?.process).toBeUndefined();
-              await writeFile(marker, JSON.stringify({ ...old, starts: old.starts + 1 }));
+              expect(await runPre()).toEqual({ code: 0, denied: false });
+              expect((await Bun.file(marker).json()).starts).toBe(old.starts + 1);
               starting = true;
             }
             await writeFile(flags.rpe, "");
@@ -351,6 +376,7 @@ describe("the swap, and going back", () => {
         return { pid: pid(prior), invocation: invocation(prior) };
       },
       async sample(_ctl, service, text, cfg, root, executable, uid, hold) {
+        if (fault.defer && transition(data)?.phase === "confirmed") throw Error("Installer gone");
         observed.push(hold ? "hold" : "ready");
         if (!existsSync(flags.rpe) || service.unit !== UNIT || text !== loaded || uid !== process.getuid!() ||
             root !== data || executable !== bun || cfg.port !== place.port) throw Error("Unexpected readiness probe");
@@ -359,7 +385,7 @@ describe("the swap, and going back", () => {
         } });
         const ready: Health = await (await live!.runtime.answer(request)).json();
         const pulse = await Bun.file(pulseFile(data)).json();
-        if (live!.admit && pulse.sequence >= 2) live!.returned ??= live!.admit().catch(() => false);
+        if (!fault.defer && live!.admit && pulse.sequence >= 2) live!.returned ??= live!.admit().catch(() => false);
         if (fault.stalled) ready.sequence = pulse.sequence = 1;
         if (ready.returning) {
           if (live!.admit && !transition(data)?.cutover?.launch?.process) throw Error("Missing launch proof");
@@ -438,7 +464,7 @@ describe("the swap, and going back", () => {
     let code: number;
     observed.length = 0;
     const driver = userManager(more);
-    const listener = more.startFailure ? spyOn(ports, "portFree").mockImplementation((address, port) => ["127.0.0.1", "localhost"].includes(address) && port === place.port &&
+    const listener = more.startFailure || transition(data)?.phase === "confirmed" ? spyOn(ports, "portFree").mockImplementation((address, port) => ["127.0.0.1", "localhost"].includes(address) && port === place.port &&
       !more.occupied && !existsSync(flags.today) && !existsSync(flags.rpe)) : null;
     const host: Host = { platform: "linux", uid: process.getuid!(), bun, driver };
     // down has no CLI host hook. Stub only its local manager and process
@@ -1513,6 +1539,110 @@ describe("the swap, and going back", () => {
       expect(enabled && existsSync(join(unitFolder, UNIT)) && existsSync(flags.rpe)).toBe(true);
       expect(live!.builds.returning).toBe(true);
       expect(transition(data)?.cutover?.launch).toEqual(cut.launch);
+    });
+  }
+
+  for (const point of ["before", "counter", "generation", "job", "disabled", "intent", "accepted", "proved", "confirmed", "exit",
+    "changed", "drift", "marker", "consent", "retirement", "occupiedAfterCommit", "relaunchLost", "admitted"] as const) {
+    test("a fresh CLI reconciles only proved migration state after interruption at " + point, async () => {
+      await dispose();
+      await initialize();
+      const paths = dataPaths(data);
+      await writeFile(paths.config, JSON.stringify({ port: ownPort, lumiverse: { connection: TODAYS_CONNECTION, user: USER } }));
+      await writeFile(paths.globalConfig, "commandLine:\n  waitMs: 200\n  startMs: 2000\nservice:\n  heartbeatSeconds: 1\n");
+      const beforeIntent = ["before", "counter", "generation", "job", "disabled"].includes(point);
+      const confirmed = !beforeIntent && !["intent", "accepted", "proved"].includes(point);
+      const publish = unit.publish;
+      let stopped = false;
+      const write = spyOn(unit, "publish").mockImplementation((file, previous, text, ...rest) => {
+        if (file !== journal(data)) return publish(file, previous, text, ...rest);
+        if (stopped) throw Error("Installer gone");
+        const entry = JSON.parse(text);
+        const launch = entry.cutover?.launch;
+        if (point === "accepted" && launch?.process) {
+          stopped = true;
+          throw Error("Lost process receipt");
+        }
+        const result = publish(file, previous, text, ...rest);
+        if (beforeIntent && entry.phase === "testing" && !launch || point === "intent" && launch && !launch.process ||
+            point === "proved" && launch?.process && !entry.cutover.candidate || confirmed && entry.phase === "confirmed") {
+          stopped = true;
+          throw Error("Installer gone");
+        }
+        return result;
+      });
+      try {
+        const first = await up(confirmed && point !== "admitted" ? { defer: "1" } : {});
+        expect(first.code).toBe(1);
+        expect(first.out).not.toContain("Started " + UNIT);
+        expect(stopped).toBe(true);
+      } finally { write.mockRestore(); }
+
+      const entry = transition(data)!;
+      expect(await activeOwner(data)).toBeNull();
+      const marker = join(data, "app", "swapped.json");
+      const initial = await readFile(marker);
+      expect(await runPre()).toEqual({ code: 1, denied: true });
+      expect(await readFile(marker)).toEqual(initial);
+      expect(!!entry.cutover!.launch).toBe(!beforeIntent);
+      expect(!!entry.cutover!.launch?.process).toBe(confirmed || point === "proved");
+      if (point === "intent") {
+        const prior = entry.cutover!.launch!.owner;
+        const reused = await takeFolderLock(operationRoot(data), prior.what, { waitMs: 0, now: () => prior.since });
+        try {
+          expect(await activeOwner(data)).toEqual(prior);
+          expect(await runPre()).toEqual({ code: 1, denied: true });
+          expect(await readFile(marker)).toEqual(initial);
+        } finally { reused.release(); }
+      }
+      if (point === "counter" || point === "marker") await writeFile(marker, initial);
+      if (point === "consent") await writeFile(consentFile(data), "{}");
+      if (point === "generation") starts++;
+      if (point === "disabled") enabled = false;
+      if (point === "retirement") await writeFile(flags.todayOn, "");
+      if (point === "drift") await writeFile(paths.globalConfig, await readFile(paths.globalConfig));
+      if (point === "changed") {
+        starts++;
+        await startRuntime();
+      }
+      if (confirmed && point !== "admitted") {
+        expect(entry.cutover!.admission?.open).toBe(false);
+        await expect(live!.admit!()).rejects.toThrow();
+        expect(live!.builds.returning).toBe(true);
+      }
+      if (["exit", "occupiedAfterCommit", "relaunchLost"].includes(point)) {
+        await closeRuntime();
+        await rm(flags.rpe);
+      }
+      const before = await localState();
+      const retry = await up(point === "job" ? { job: "1" } : point === "occupiedAfterCommit" ? { occupied: "1" } :
+        point === "relaunchLost" ? { lostStart: "1" } : {});
+      const actions = observed.filter(op => /^(enable|disable|start|stop|daemon-reload)/.test(op));
+      const reconciled = ["before", "proved", "confirmed", "exit", "admitted"].includes(point);
+      expect(retry.out.includes("Reconciled the interrupted switch")).toBe(reconciled);
+      if (reconciled) {
+        expect(transition(data)).toBeNull();
+        expect(existsSync(flags.today) && existsSync(flags.todayOn)).toBe(!confirmed);
+        expect(existsSync(flags.rpe) && enabled).toBe(confirmed);
+        if (confirmed) {
+          expect(actions).toEqual(point === "exit" ? ["start " + UNIT] : []);
+          expect(await live!.returned).toBe(true);
+          expect(live!.builds.returning).toBe(false);
+          expect(live!.runtime.identity().boot === entry.cutover!.candidate!.boot).toBe(point !== "exit");
+          expect(providerKeys()).toContain(sha256(LOOPBACK_KEY));
+        } else expect(actions.includes("stop " + UNIT)).toBe(point === "proved");
+      } else if (point === "relaunchLost") {
+        expect(actions).toEqual(["start " + UNIT]);
+        expect(transition(data)?.phase).toBe("confirmed");
+        expect(transition(data)?.cutover!.launch!.process).toBeUndefined();
+        expect((await up()).out).not.toContain("Reconciled the interrupted switch");
+        expect(observed.some(op => /^(enable|disable|start|stop)/.test(op))).toBe(false);
+        expect(live!.builds.returning).toBe(true);
+      } else {
+        expect(actions).toEqual([]);
+        expect(transition(data)).toEqual(entry);
+        expect(await localState()).toEqual(before);
+      }
     });
   }
 });
