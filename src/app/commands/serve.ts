@@ -1,6 +1,8 @@
 // `rpe serve`: RPE in the foreground.
 
-import { acquire } from "../recovery/operation";
+import { acquire, expectReturn, finishReturn } from "../recovery/operation";
+import { localManager } from "../recovery/manager";
+import type { Pulse } from "../recovery/runtime";
 import { verifyBuild } from "../build-statement";
 import { managedSwap, requireFact } from "../recovery/unit";
 import { unitFor } from "./up-service";
@@ -11,7 +13,7 @@ import { appCopyPlaces, copyUpdate, isInstalledCopy, recordedSource } from "../a
 import { currentKeys, NO_OWNER } from "../auth";
 import type { CliIO, CliOptions } from "../cli";
 import { type AppConfig, CHECK_ENV, type DataPaths } from "../config";
-import { accountSystemctl, rpeServiceOf } from "../up";
+import { rpeServiceOf, type Systemctl } from "../up";
 import { type AppFile, startCheck, versionOf } from "../update";
 import { beginRun, endRun, type EndingAsk, readRun, startedLine } from "../run-record";
 import { runLine } from "./run-line";
@@ -19,10 +21,11 @@ import { updateSettingsOf } from "./update-settings";
 import { takeLock } from "./writer";
 
 /** Whether this process is the one RPE's service runs (its unit's main process), which the account's manager starts again when it exits. */
-async function runByService(paths: DataPaths, io: CliIO): Promise<boolean> {
+async function runByService(paths: DataPaths, io: CliIO, ctl: Systemctl): Promise<boolean> {
+  if (!io.env.INVOCATION_ID) return false;
   const service = await rpeServiceOf(paths.root, io.env, io.home);
   if (service === null) return false;
-  const ran = await accountSystemctl(io.env, process.getuid?.() ?? null)(["show", "--property=MainPID", "--value", service.unit]);
+  const ran = await ctl(["show", "--property=MainPID", "--value", service.unit]);
   return ran.code === 0 && Number(ran.out.trim()) === process.pid;
 }
 
@@ -34,22 +37,56 @@ async function runByService(paths: DataPaths, io: CliIO): Promise<boolean> {
  */
 export async function serveCommand(paths: DataPaths, config: AppConfig, io: CliIO, options: CliOptions): Promise<number> {
   if (config.lumiverse.user === null || config.lumiverse.user === "") throw new Error(NO_OWNER);
+  const stop = new AbortController();
+  const stopped = Promise.withResolvers<void>();
+  let deadline = Infinity;
+  let finished = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const begin = () => {
+    if (finished || stop.signal.aborted) return;
+    deadline = performance.now() + config.service.stopWaitMs;
+    // Only the foreground CLI owns this process. Keep the failsafe armed
+    // through endRun, any swap and any remaining handles that prevent exit.
+    if (io.env === process.env && options.appFile === Bun.main) {
+      timer = setTimeout(() => process.exit(finished ? (process.exitCode ?? 0) : 1), config.service.stopWaitMs);
+      timer.unref();
+    }
+    stop.abort();
+    stopped.resolve();
+  };
+  void io.stopped().then(begin);
+  const left = () => Math.max(0, Math.ceil(deadline - performance.now()));
   const lock = await takeLock({ paths, config, io, version: options.version, what: "rpe serve" });
   try {
-    return await serving(paths, config, io, options);
+    if (stop.signal.aborted) return 0;
+    return await serving(paths, config, io, options, { signal: stop.signal, stopped: stopped.promise, begin, left });
   } finally {
     lock.release();
+    finished = true;
   }
 }
 
-async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: CliOptions): Promise<number> {
+interface Lifetime {
+  signal: AbortSignal;
+  stopped: Promise<void>;
+  begin(): void;
+  left(): number;
+}
+
+async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: CliOptions, life: Lifetime): Promise<number> {
   const log = lineLog(io.err, io.now);
-  // A restart onto a new build ends `serve` as a stop does, and RPE's service starts the new file; a swap into RPE's own copy is made once the app has closed.
-  const restart = Promise.withResolvers<void>();
+  const within = () => requireFact(life.left() > 0);
+  const manager: Systemctl = args => {
+    within();
+    return localManager(process.getuid?.() ?? -1, Math.min(config.commandLine.waitMs, life.left()))(args);
+  };
+  const service = async () => !life.signal.aborted && await runByService(paths, io, manager) && !life.signal.aborted;
+  let returning = true;
+  let prior: Pulse | undefined;
   const after: { run: (() => Promise<void>) | null } = { run: null };
   /** How this run ends: a stop, unless it restarts (and says why) or fails. */
   const ending: { is: EndingAsk } = { is: { why: "stop" } };
-  const startsOn = (path: string, waitMs: number): Promise<string | null> => startCheck(process.execPath, path, paths.root, waitMs);
+  const startsOn = (path: string, waitMs: number): Promise<string | null> => startCheck(process.execPath, path, paths.root, waitMs, life.signal);
   // Run as RPE's own installed copy, it takes a new build from the one file the install recorded, on the extension's word alone.
   const source = options.appFile !== undefined && isInstalledCopy(options.appFile, paths.root) ? await recordedSource(paths.root) : null;
   const copy = source === null ? undefined : copyUpdate(paths.root, source, startsOn);
@@ -58,19 +95,29 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
       ? null
       : {
           path: options.appFile,
-          buildOf: (path, waitMs) => versionOf(process.execPath, path, waitMs),
+          buildOf: (path, waitMs) => versionOf(process.execPath, path, waitMs, life.signal),
           startsOn,
           settings: () => updateSettingsOf(paths, log),
-          service: () => runByService(paths, io),
-          unit: async () => ((await runByService(paths, io)) ? ((await rpeServiceOf(paths.root, io.env, io.home))?.unit ?? null) : null),
+          returning: () => returning,
+          service,
+          unit: async () => ((await service()) ? ((await rpeServiceOf(paths.root, io.env, io.home))?.unit ?? null) : null),
           restart: (then, why) => {
+            requireFact(!returning && !life.signal.aborted && app.runtime);
+            prior = app.runtime.identity();
             after.run = then ?? null;
             ending.is = why ?? { why: "restart" };
-            restart.resolve();
+            life.begin();
           },
-          sleep: (ms) => Bun.sleep(ms),
+          sleep: (ms) => new Promise(resolve => {
+            const done = () => {
+              clearTimeout(timer);
+              life.signal.removeEventListener("abort", done);
+              resolve();
+            };
+            const timer = setTimeout(done, ms);
+            life.signal.addEventListener("abort", done, { once: true });
+          }),
           ...(copy && {
-            maintenance: () => acquire(paths.root, "update"),
             copy: {
               ...copy,
               async swapIn(from, to, keep, hash) {
@@ -79,10 +126,11 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
                 const config = await loadConfig(paths, io.env);
                 const update = await updateSettingsOf(paths, log);
                 const text = unitFor({ config, bun: process.execPath, service, update, data: paths.root });
-                const ctl = accountSystemctl(io.env, process.getuid?.() ?? null);
-                await managedSwap(ctl, service, text, paths.root, process.execPath, async () => {
+                within();
+                await managedSwap(manager, service, text, paths.root, process.execPath, async () => {
                   const next = await verifyBuild(appCopyPlaces(paths.root).next, hash);
                   requireFact("statement" in next && next.statement.build === to);
+                  within();
                   await copy.swapIn(from, to, keep, hash);
                 });
               },
@@ -94,47 +142,79 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
   const fresh = !existsSync(paths.database);
   const previous = await readRun(paths.root);
   await beginRun(paths.root, options.version, io.now());
-  const started = startedLine(previous, options.version, await runByService(paths, io), fresh);
+  const managed = await service();
+  const started = startedLine(previous, options.version, managed, fresh);
   const failed = (error: unknown): EndingAsk => ({ why: "failed", error: error instanceof Error ? error.message : String(error) });
-  let shutdown: Awaited<ReturnType<typeof acquire>> | undefined;
   let app: App;
   try {
-    app = await openApp({ paths, config, version: options.version, areas: options.areas ?? [], now: io.now, log, appFile, started, check: io.env[CHECK_ENV] === "1" });
+    app = await openApp({ paths, config, version: options.version, areas: options.areas ?? [], now: io.now, log, appFile, started, signal: life.signal, check: io.env[CHECK_ENV] === "1" });
   } catch (error) {
     await endRun(paths.root, failed(error), io.now());
     throw error;
   }
   try {
-    const running = await app.start();
-    // A swapped-in build that is up and listening has come up: the service's pre-start step counts its starts no more.
-    await app.builds.cameUp();
-    // Told to stop from here on, RPE closes and ends cleanly: the wait begins before anything else that takes time.
-    const stop = io.stopped();
+    if (life.signal.aborted) return 0;
+    const running = await Promise.race([app.start(), life.stopped]);
+    if (!running || life.signal.aborted) return 0;
+    if (managed) {
+      requireFact(app.runtime);
+      const pulse = await app.runtime.returned(life.signal);
+      const hash = await copy?.installed() ?? null;
+      if (copy) {
+        requireFact(hash);
+        const current = await verifyBuild(appCopyPlaces(paths.root).current, hash);
+        requireFact("statement" in current && current.statement.build === pulse.build);
+      }
+      requireFact(await service());
+      await finishReturn(paths.root, pulse, hash, async () => {
+        life.signal.throwIfAborted();
+        await app.builds.cameUp();
+      });
+    }
+    returning = false;
+    if (life.signal.aborted) return 0;
+    const stop = life.stopped;
     io.out(`RPE ${options.version} listens on ${running.url} (data folder: ${paths.root}).`);
     if (!currentKeys(app.db, app.auth.owner).some((k) => k.kind === "provider")) io.out(`There is no provider key yet: make one with ${runLine(io, paths, "key", "provider")}`);
     // The listing of the files waits on the disk, a step per stretch of a pass that runs (src/store/prepare.ts): a stop does not wait for it,
     // and one that fails after the stop came is let go.
-    const counted = app.hooks.listFiles().then((files) => app.switches.list(files).filter((s) => s.state === "waiting").length);
+    const counted = app.hooks.listFiles().then((files) => life.signal.aborted ? 0 : app.switches.list(files).filter((s) => s.state === "waiting").length);
     counted.catch(() => undefined);
     const waiting = await Promise.race([counted, stop.then(() => 0)]);
     if (waiting > 0) io.out(`${waiting} waiting to be switched on: \`${runLine(io, paths, "status")}\` lists them.`);
     // The file as it is once RPE listens: a build put there while it started is noticed now.
-    await Promise.race([app.builds.check(), stop]);
-    await Promise.race([stop, restart.promise]);
+    if (!life.signal.aborted) {
+      await Promise.race([app.builds.resumeArrival().catch(() => log.warn("RPE could not resume the pending update.")), stop]);
+      await Promise.race([app.builds.check(), stop]);
+    }
+    await stop;
   } catch (error) {
+    if (life.signal.aborted && error === life.signal.reason) return 0;
     ending.is = failed(error);
     throw error;
   } finally {
-    // A recovery or CLI stop already holds the operation lock through the manager job.
-    shutdown = await acquire(paths.root, "shutdown").catch(() => undefined);
+    life.begin();
+    // A signal is always a stop. Only the reservation taken by this exact
+    // local request can authorize an update, never a competing holder.
+    const local = app.builds.takeReservation();
+    const outside = !local && await app.runtime?.outsideStop().catch(() => false);
+    const shutdown = local ?? (outside ? undefined : await acquire(paths.root, "shutdown").catch(() => undefined));
     try {
-      await app.close();
-      // How this run ended, written for the next start before the process goes.
-      await endRun(paths.root, ending.is, io.now());
-      if (after.run) {
-        shutdown ??= await acquire(paths.root, "update");
-        await after.run();
+      await app.close({ stopTimeoutMs: life.left() });
+      if (!app.settled || !life.left()) throw new Error("RPE did not settle before shutdown.");
+      if (ending.is.why === "restart" || ending.is.why === "update") {
+        requireFact(local && prior && managed);
+        const previous = await copy?.installed() ?? null;
+        within();
+        await expectReturn(paths.root, prior, ending.is.why === "update" ? ending.is.to : options.version, after.run ? app.builds.stagedHash : previous, previous);
+        if (after.run) {
+          within();
+          await after.run();
+        }
       }
+      within();
+      await endRun(paths.root, ending.is, io.now());
+      within();
     } finally {
       shutdown?.release();
     }

@@ -84,7 +84,7 @@ function ServicePart(props: { onBack(): void; update: string }) {
   }, []);
   const restartNow = async (): Promise<void> => {
     if (restart.busy || service.value === null) return;
-    const since = service.value.since;
+    const { since, unit } = service.value;
     const pressed = app.timers.now();
     setRestart({ busy: true, answer: null, problem: null });
     if (recovery) {
@@ -99,6 +99,7 @@ function ServicePart(props: { onBack(): void; update: string }) {
     }
     app.client.call("POST /api/v1/service/restart", {}).then(
       (answer: BuildsStatus) => {
+        if (!mounted.current) return;
         const coming = answer.restart === "waiting" || answer.restart === "restarting";
         setRestart({ busy: false, answer, problem: null, ...(coming ? { waiting: true as const } : {}) });
         if (!coming) {
@@ -106,13 +107,23 @@ function ServicePart(props: { onBack(): void; update: string }) {
           return;
         }
         // RPE goes down and comes back: the page waits for the process that started after this one, then says which build it runs and how long it took, and reads again what it shows.
-        watching.current = watchRestart(app.client, since, pressed, { every: pollMs, timers: app.timers }, (back) => {
+        watching.current = watchRestart(app.client, since, pressed, {
+          every: pollMs, timers: app.timers, unit,
+          stopped() {
+            setRestart({ ...NO_RESTART, problem: "The service did not confirm a restart. Check its current state." });
+            service.again();
+          },
+        }, (back) => {
           setRestart((now) => ({ ...now, back }));
           service.again();
           props.onBack();
         });
       },
-      (error: unknown) => setRestart({ busy: false, answer: null, problem: errorWords(error) }),
+      (error: unknown) => {
+        if (!mounted.current) return;
+        setRestart({ busy: false, answer: null, problem: errorWords(error) });
+        service.again();
+      },
     );
   };
   const [freed, setFreed] = useState<FreedShown>(NOT_FREED);

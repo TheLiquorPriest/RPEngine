@@ -193,7 +193,7 @@ export function serviceRoutes(at: Pick<App, "builds" | "version" | "config" | "l
       does: "The extension's word that a new app file has arrived, with the hash stated for it, answered at once: after the answer RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs; the Runtime page shows each stage.",
       body: shape.object({ hash: shape.optional(shape.text(), "The hash stated for the new app file, as the build states it (the hash of its statement of its files).") }),
       reply: shape.named("Arrived", "Whether RPE took the word in hand, and what it does, in words.", shape.object({ taken: shape.field(shape.yesNo(), "Whether RPE took the word in hand: it runs as its installed copy and a hash was stated, so it checks the build after this answer."), words: shape.field(T, "What RPE does, or why it takes nothing.") })),
-      handle: ({ body }) => builds.told(body.hash ?? null),
+      handle: ({ body }) => builds.receive(body.hash ?? null),
     }),
     route({
       method: "GET",
@@ -229,7 +229,7 @@ export function serviceRoutes(at: Pick<App, "builds" | "version" | "config" | "l
       group: "service",
       does: "Restarts RPE for the values that hold only at a restart, once no turn and no job runs, as \"Update now\" restarts; says it waits while they run, and, run by hand, that it cannot.",
       reply: buildsStatus,
-      handle: () => builds.restartHere(),
+      handle: ({ auth }) => builds.restartHere(auth.credential?.madeBy === "extension"),
     }),
     route({
       method: "GET",

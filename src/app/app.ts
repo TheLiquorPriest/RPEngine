@@ -108,6 +108,8 @@ export interface App {
   readonly now: () => number;
   /** The builds that meet at RPE (its own, its app file's on disk, the extension's), and a restart onto a new app file. */
   readonly builds: Builds;
+  readonly runtime: RuntimeControl | null;
+  readonly settled: boolean;
   /** Refusal from the installed turn-errors part, loaded before listening. */
   stoppingWords?: string;
   /** The worker threads heavy work runs on (plan §4.1): a task of the one list (`workers/tasks.ts`), its answer back. */
@@ -150,6 +152,8 @@ export interface OpenAppOptions {
   started?: { message: string; fields: Record<string, JsonValue> };
   /** This start is `rpe check`'s, on a scratch copy of the data folder: its database is itself a disposable copy, so no copy of it is taken before its migrations. */
   check?: boolean;
+  /** Already armed while waiting for the writer lock and mounting areas. */
+  signal?: AbortSignal;
 }
 
 /** A log of plain lines to `write` (standard error, in the server). Fields carry ids and counts, never a secret. */
@@ -306,7 +310,16 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   // The model layer's documents written before they were kept by user are the install's user's, moved under him before anything reads them.
   await ownModels(paths, secrets, user, log);
   let closedDatabase: ((error: unknown) => boolean) | undefined;
-  const builds = new Builds({ version, file: options.appFile ?? null, log, now, closed: (error) => closedByStop(error, closedDatabase) });
+  let running: RunningServer | null = null;
+  const builds = new Builds({
+    version, log, now, data: paths.root,
+    decisionMs: config.commandLine.waitMs,
+    admitting: () => !!running?.presses,
+    file: options.appFile ?? null,
+    closed: (error) => closedByStop(error, closedDatabase),
+  });
+  if (options.signal?.aborted) builds.close();
+  else options.signal?.addEventListener("abort", () => builds.close(), { once: true });
   await builds.start();
   routes.add(
     "app",
@@ -317,9 +330,10 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   );
   // The server's own command line's routes, which answer on its socket alone: the app's, so every RPE has them. The files that name what runs a command or calls out are looked at before the list of it is read.
   routes.add("command", commandRoutes({ paths, secrets, db, user, webKeyMs: config.auth.webKeyDays === null ? null : config.auth.webKeyDays * 86_400_000, run: (write) => writes.run(write, "the command line's change"), now }, async () => (await builds.check()).words, () => hooks.listFiles()));
-  let running: RunningServer | null = null;
   let starting: Promise<RunningServer> | null = null;
   let closing: Promise<void> | null = null;
+  let settled = false;
+  let failed = false;
   const mounted: Area[] = [];
   const recovery = options.check ? null : new RuntimeControl(paths.root, config, version, builds, secrets);
   /** Runs one area's `started` hook; a throw is logged, and the next goes on. */
@@ -327,6 +341,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     try {
       await area[moment]?.(app);
     } catch (error) {
+      failed = true;
       log.error(moment === "started" ? "an area failed once RPE was listening; RPE goes on serving" : "an area failed as RPE was stopping; RPE goes on stopping", { area: area.name, error: error instanceof Error ? error.message : String(error) });
     }
   };
@@ -350,6 +365,8 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     hooks,
     now,
     builds,
+    runtime: recovery,
+    get settled() { return settled; },
     workers,
     kept,
     index,
@@ -380,7 +397,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
         if (builds.stopping.aborted) return server;
         // This version has started: the copies taken before migrations are kept to the setting, the oldest let go.
         await pruneCopies(paths.backups, config.database.copiesKept, log);
-        if (recovery && process.env.INVOCATION_ID) {
+        if (recovery && process.env.INVOCATION_ID && !failed) {
           await ownerOnlyFolder(operationRoot(paths.root));
           await recovery.start();
         }
@@ -419,6 +436,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
         if (timeoutMs <= 0) expire();
         const wait = async (work: Promise<unknown>, phase: string, area?: string): Promise<void> => {
           const ended = work.then(() => true, (error: unknown) => {
+            failed = true;
             log.error("RPE could not finish a shutdown step", { phase, error: error instanceof Error ? error.message : String(error) });
             return true;
           });
@@ -438,6 +456,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
             await wait(server.stop(), "listeners");
             await wait(server.drained(), "requests");
           }
+          if (recovery) await wait(recovery.drained(), "runtime control");
           await wait(builds.drained(), "update");
           answers.close();
           // Even after expiry, fence both writers now. A queued write may still need the pool for a
@@ -454,6 +473,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
             }
           });
           await Promise.all([wait(database, "database and workers"), wait(index.close(), "index")]);
+          settled = !elapsed && !failed && performance.now() < deadline;
         } finally {
           clearTimeout(timer);
         }
@@ -464,10 +484,14 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   };
   try {
     for (const area of areas) {
+      if (builds.stopping.aborted) break;
       await area.mount?.(app);
       mounted.push(area);
     }
-    for (const area of areas) await area.mounted?.(app);
+    for (const area of mounted) {
+      if (builds.stopping.aborted) break;
+      await area.mounted?.(app);
+    }
   } catch (error) {
     await app.close();
     throw error;
