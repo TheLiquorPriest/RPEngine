@@ -6,6 +6,7 @@
 
 import type { CallAuth } from "../app";
 import { type Infer, route, RouteError, shape } from "../app";
+import { openingThread } from "../app/presses";
 import { agentRef } from "../app/live";
 import { isRecord } from "../shared/json";
 import type { Turns } from "./lane";
@@ -90,7 +91,7 @@ export function talkRoutes(turns: Turns) {
     const reader = turns.authority && talkReader(turns, { user: call.user, auth, signal: call.signal });
     const page = { auth, signal: call.signal, view: reader?.view };
     const posted = "id" in target ? turns.talks.send(thread(call.user, target.id), message, page)
-      : turns.talks.open(call.user, target.chat, message, page);
+      : openingThread(call, () => turns.talks.open(call.user, target.chat, message, page));
     return { talk: await (reader ? reader.authorized(posted) : posted) };
   };
 

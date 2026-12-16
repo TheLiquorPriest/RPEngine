@@ -19,6 +19,7 @@
 // it, each under way, passed or where it stopped and why, so the Runtime page shows it from its arrival to the
 // restart and a refused one beside the build that goes on running.
 
+import type { Presses } from "./presses";
 import type { Arrival, SwapFacts } from "./recovery/unit-install";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, realpath, rm, stat, statfs } from "node:fs/promises";
@@ -300,6 +301,7 @@ export interface BuildsDeps {
   data?: string;
   decisionMs?: number;
   admitting?: () => boolean;
+  presses?: Presses;
   version: string;
   /** Null where the process runs from no single file: it then reads none, and never restarts. */
   file: AppFile | null;
@@ -314,7 +316,7 @@ export interface BuildsDeps {
 const NOT_TOLD = "The extension's build is not the running one, and the extension has not told RPE that a new app file arrived with the hash stated for it, so RPE has taken none: an update of the extension that does not state its hash is not taken.";
 
 /** The app's file and builds: the start's hash, the file as read last, the extension's build, and a restart onto a new one. */
-type Barrier = { id: string; until: number; epoch: number; deadline: number; sampled?: "sync" | "async" };
+type Barrier = { opening?: () => boolean; id: string; until: number; epoch: number; deadline: number; sampled?: "sync" | "async" };
 type Work = "busy" | "idle" | "unknown";
 export type RecoveryActivity = () => Work | Promise<Work>;
 export class Builds {
@@ -328,6 +330,8 @@ export class Builds {
   #checking: Promise<BuildsStatus> | null = null;
   #waiting: PromiseWithResolvers<void> | null = null;
   readonly #stop = new AbortController();
+  readonly #withdraw = new AbortController();
+  #deadline = Infinity;
   readonly #pending: (() => number)[] = [];
   #epoch = 0;
   #barrier: Barrier | null = null;
@@ -397,7 +401,7 @@ export class Builds {
   get inventoryStartup() {
     const returning = this.returning;
     if (this.#initialReturn === null || this.stopping.aborted || this.#deciding || this.#barrier || this.#maintaining ||
-      this.#checking || this.#waiting || this.#preparing || this.deps.admitting?.()) return "blocked";
+      this.#checking || this.#waiting || this.#preparing || this.deps.admitting?.() || this.deps.presses?.count) return "blocked";
     if (!returning) return "open";
     return this.#initialReturn?.epoch === this.#epoch ? "return" : "blocked";
   }
@@ -431,11 +435,19 @@ export class Builds {
     return this.#reserving || !!this.#reservation || this.#arrivals > 0 || this.#restart === "waiting" || this.#restart === "restarting";
   }
 
+  // While replacing the inventory its old snapshot cannot attest activity.
+  // The original reservation and its caller must still be intact.
+  reserved(id: string): boolean {
+    const barrier = this.#barrier;
+    return !!barrier && barrier.id === id && !!barrier.sampled && barrier.epoch === this.#epoch &&
+      !this.stopping.aborted && !this.maintenance && performance.now() < barrier.deadline &&
+      (this.deps.now ?? Date.now)() < barrier.until && !this.#otherPress(barrier);
+  }
+
   held(id: string): boolean {
     const barrier = this.#barrier;
     if (!barrier || barrier.id !== id || !barrier.sampled) return false;
-    const current = () => this.#barrier === barrier && barrier.epoch === this.#epoch &&
-      !this.stopping.aborted && !this.maintenance && performance.now() < barrier.deadline && (this.deps.now ?? Date.now)() < barrier.until;
+    const current = () => this.#barrier === barrier && this.reserved(id);
     let valid = false;
     try {
       if (!current()) return false;
@@ -446,7 +458,7 @@ export class Builds {
         if (work instanceof Promise) void work.catch(() => {});
         if (work !== "idle") return false;
       }
-      valid = !this.#liveBusy() && current();
+      valid = !this.#liveBusy(barrier) && current();
       return valid;
     } catch {
       return false;
@@ -459,19 +471,30 @@ export class Builds {
     if (this.#barrier?.id === id) this.#barrier = null;
   }
 
-  async recoveryWork(hold?: { id: string; until: number }): Promise<Work> {
+  recoveryWork(hold?: { id: string; until: number }): Promise<Work> {
+    return this.#work(hold);
+  }
+
+  refreshWork(hold: { id: string; until: number }, authorized: () => boolean): Promise<Work> {
+    const opening = this.deps.presses?.takeOpening();
+    if (!authorized()) return Promise.resolve("unknown");
+    return this.#work(hold, opening && (() => opening() && authorized()));
+  }
+
+  async #work(hold?: { id: string; until: number }, opening?: () => boolean): Promise<Work> {
     if (this.maintenance || this.stopping.aborted) return "unknown";
     const now = this.deps.now ?? Date.now;
     if (hold) {
       if (hold.until <= now() || !Number.isSafeInteger(hold.until)) return "unknown";
       if (this.barred) {
+        if (opening || this.#barrier?.opening) return "unknown";
         if (!this.held(hold.id) || this.#barrier?.until !== hold.until) {
           this.release(hold.id);
           return "unknown";
         }
       } else {
-        if (this.deps.admitting?.()) return "busy";
-        this.#barrier = { ...hold, epoch: this.#epoch, deadline: performance.now() + (hold.until - now()) };
+        if (this.deps.admitting?.() || (opening ? !opening() : this.deps.presses?.count)) return "busy";
+        this.#barrier = { id: hold.id, until: hold.until, opening, epoch: this.#epoch, deadline: performance.now() + (hold.until - now()) };
       }
     }
     const barrier = this.#barrier;
@@ -487,9 +510,14 @@ export class Builds {
     }
   }
 
+  #otherPress(barrier?: Barrier | null): boolean {
+    return barrier?.opening ? !barrier.opening() : !!this.deps.presses?.count;
+  }
+
   // A missing owner can invalidate a live count after the last asynchronous
   // listing. Refuse the decision instead of waiting for a different owner.
-  #liveBusy(): boolean {
+  #liveBusy(barrier?: Barrier | null): boolean {
+    if (this.#otherPress(barrier)) return true;
     return this.#pending.some(count => {
       const n = count();
       if (!Number.isSafeInteger(n) || n < 0) throw new Error("RPE could not verify that all work settled.");
@@ -504,7 +532,7 @@ export class Builds {
     const counts = await Promise.all(this.#running.map(count => count()));
     if (this.stopping.aborted || (barrier && (this.#barrier !== barrier || !this.barred))) return "unknown";
     if (counts.some(n => !Number.isSafeInteger(n) || n < 0)) return "unknown";
-    if (counts.some(n => n !== 0) || this.#epoch !== epoch || this.#liveBusy()) return "busy";
+    if (counts.some(n => n !== 0) || this.#epoch !== epoch || this.#liveBusy(barrier)) return "busy";
     // Even an observation without a hold needs a barred host inventory.
     // Close only across the synchronous read, never across its caller's wait.
     const deciding = this.#deciding;
@@ -517,7 +545,7 @@ export class Builds {
     }
     const activity = read instanceof Promise ? await read : read;
     if (this.stopping.aborted || (barrier && (this.#barrier !== barrier || !this.barred))) return "unknown";
-    if (this.#epoch !== epoch || this.#liveBusy()) return "busy";
+    if (this.#epoch !== epoch || this.#liveBusy(barrier)) return "busy";
     if (activity === "busy") return "busy";
     // A process with no turn area has no harness to consult for a local restart.
     if (activity !== "idle" && (!local || this.#recovery)) return "unknown";
@@ -587,8 +615,22 @@ export class Builds {
     return this.#deciding || this.#blocked;
   }
 
+  // Admission ends immediately. Only a writer already holding a stored
+  // submission can use the rest of the app's shutdown budget to settle.
+  get withdrawing(): AbortSignal {
+    return this.#withdraw.signal;
+  }
+
+  get writerBarred(): boolean {
+    return this.withdrawing.aborted || performance.now() >= this.#deadline || this.#deciding || this.#reserved;
+  }
+
   get #blocked() {
-    return this.returning || this.stopping.aborted || this.#restart === "restarting" || (this.#barrier !== null && performance.now() < this.#barrier.deadline && (this.deps.now ?? Date.now)() < this.#barrier.until);
+    return this.stopping.aborted || this.withdrawing.aborted || this.#reserved;
+  }
+
+  get #reserved() {
+    return this.returning || this.#restart === "restarting" || (this.#barrier !== null && performance.now() < this.#barrier.deadline && (this.deps.now ?? Date.now)() < this.#barrier.until);
   }
 
   admitted(): void {
@@ -600,7 +642,15 @@ export class Builds {
     this.#pending.push(count);
   }
 
-  close(): void {
+  withdraw(): void {
+    if (!this.withdrawing.aborted) this.#withdraw.abort();
+  }
+
+  close(deadline?: number): void {
+    if (deadline === undefined || !Number.isFinite(deadline) || deadline <= performance.now()
+      || this.#deciding || this.#reserved) this.withdraw();
+    else this.#deadline = Math.min(this.#deadline, deadline);
+    if (this.stopping.aborted) return;
     this.#stop.abort();
     this.#pressed = false;
     if (this.#restart === "waiting") this.#restart = "none";
@@ -700,7 +750,7 @@ export class Builds {
   #busy(epoch: number, counts: number[]): number {
     // A press may have both started and queued new work during the listing. Take another look.
     if (this.barred || this.#epoch !== epoch) return 1;
-    return [...counts, ...this.#pending.map((count) => count())].reduce((sum, n) => sum + (Number.isSafeInteger(n) && n >= 0 ? n : 1), 0);
+    return [...counts, this.deps.presses?.count ?? 0, ...this.#pending.map((count) => count())].reduce((sum, n) => sum + (Number.isSafeInteger(n) && n >= 0 ? n : 1), 0);
   }
 
   /** The extension registered, as `build`; null where it did not say. A file that is its own source reads the file again where it is another build; an installed copy takes nothing on a registration, which states no hash. */

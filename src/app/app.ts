@@ -27,6 +27,7 @@ import { type Exactly, type Holds, type Infer, route, RouteError, RouteTable, sh
 import { APP_MIGRATIONS } from "./schema";
 import { SecretsFile } from "./secrets";
 import type { Setting } from "./setting-list";
+import { Presses } from "./presses";
 import type { RunningServer } from "./server";
 import { closedByStop, startServer } from "./server";
 import { guardSwitches, Switches } from "./switches";
@@ -326,15 +327,19 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   await ownModels(paths, secrets, user, log);
   let closedDatabase: ((error: unknown) => boolean) | undefined;
   let running: RunningServer | null = null;
+  const presses = new Presses();
   const builds = new Builds({
     version, log, now, data: paths.root, running: runningBuild,
     decisionMs: config.commandLine.waitMs,
-    admitting: () => !!running?.presses,
+    presses,
     file: options.appFile ?? null,
     closed: (error) => closedByStop(error, closedDatabase),
   });
+  let mountedAll = false;
   if (options.signal?.aborted) builds.close();
-  else options.signal?.addEventListener("abort", () => builds.close(), { once: true });
+  else options.signal?.addEventListener("abort", () => {
+    builds.close(mountedAll ? performance.now() + config.service.stopWaitMs : undefined);
+  }, { once: true });
   await builds.start();
   routes.add(
     "app",
@@ -361,7 +366,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     }
   };
   const deadlineReached = new AbortController();
-  builds.pending(() => writes.waiting + index.pending + (running?.presses ?? 0));
+  builds.pending(() => writes.waiting + index.pending);
   const app: App = {
     version,
     config,
@@ -392,6 +397,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
       const run = (async () => {
         // A chat a route names is waited for while it is prepared (a page told how far it is), and taken on, by the one area that fills each hook, before the route answers.
         const server = startServer({
+          presses,
           recovery: recovery ? request => recovery.answer(request) : undefined,
           stopping: () => builds.stopping.aborted,
           deadline: deadlineReached.signal,
@@ -440,6 +446,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
         const expire = () => {
           if (elapsed) return;
           elapsed = true;
+          builds.withdraw();
           index.expire();
           writes.expire();
           deadlineReached.abort();
@@ -447,7 +454,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
         };
         const timer = setTimeout(expire, timeoutMs);
         writes.stopping(deadline, config.database.busyMs);
-        builds.close();
+        builds.close(mountedAll ? deadline : undefined);
         if (timeoutMs <= 0) expire();
         const wait = async (work: Promise<unknown>, phase: string, area?: string): Promise<void> => {
           const ended = work.then(() => true, (error: unknown) => {
@@ -490,6 +497,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
           await Promise.all([wait(database, "database and workers"), wait(index.close(), "index")]);
           settled = !elapsed && !failed && performance.now() < deadline;
         } finally {
+          builds.withdraw();
           clearTimeout(timer);
         }
       };
@@ -511,5 +519,6 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     await app.close();
     throw error;
   }
+  mountedAll = true;
   return app;
 }
