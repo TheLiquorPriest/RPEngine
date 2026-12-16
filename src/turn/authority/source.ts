@@ -10,19 +10,27 @@ import { digest, encode, requireEvidence, same } from "../evidence/scope";
 import { waitingApproval } from "../steer";
 import { observation, steering } from "./live";
 import { authenticated } from "./owner";
-import type { Admission, AuthorityMount, AuthoritySource, Catalog, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner } from "./types";
+import type { Admission, AuthorityMount, AuthoritySource, Catalog, Held, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner, Writer } from "./types";
 
-const installations = new WeakMap<App, AuthorityMount | null>();
+type Turn = Extract<Parameters<AuthorityMount["hold"]>[0], { kind: "turn" }>;
+type TurnHold = (lookup: Turn, signal: AbortSignal) => Promise<{
+  held: Held;
+  sampleWriter: Writer["current"];
+  observe(db: App["db"]): { facts: Admission; writer: NonNullable<ReturnType<Writer["current"]>> } | undefined;
+} | undefined>;
+type Installation = { input: AuthorityMount; turnHold?: TurnHold };
+const installations = new WeakMap<App, Installation | null>();
 
-export function bindAuthority(app: App, inputs: AuthorityMount) {
-  requireEvidence(inputs && !installations.has(app), "conflict");
-  installations.set(app, inputs);
+export function bindAuthority(app: App, input: AuthorityMount, turnHold?: TurnHold) {
+  requireEvidence(input && !installations.has(app), "conflict");
+  installations.set(app, { input, turnHold });
 }
 
 export async function takeAuthority(app: App, store: Store) {
-  const input = installations.get(app);
+  const installation = installations.get(app);
   installations.set(app, null);
-  if (!input) return;
+  if (!installation) return;
+  const { input, turnHold } = installation;
   try {
     const user = app.config.lumiverse.user;
     requireEvidence(nonblank(user) && input.inventory(user).barred && [
@@ -36,7 +44,7 @@ export async function takeAuthority(app: App, store: Store) {
       await app.secrets.write(part, key);
     }
     requireEvidence(typeof key === "string" && /^[a-f0-9]{64}$/.test(key), "unavailable");
-    return authoritySource(app, store, input, Buffer.from(key, "hex"), user);
+    return authoritySource(app, store, input, Buffer.from(key, "hex"), user, turnHold);
   } catch (error) {
     await input.close();
     throw error;
@@ -64,7 +72,7 @@ function command(scope: TrustedRunScope, { target, control, variant }: Original)
   return { use, commandDigest, incarnation: control.sessionIncarnation };
 }
 
-function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buffer, owner: string): AuthoritySource {
+function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buffer, owner: string, turnHold?: TurnHold): AuthoritySource {
   const sign = (value: unknown) => createHmac("sha256", key).update(encode(value)).digest("hex");
   const cursorKey = Buffer.from(sign("cursor"), "hex");
   const thread = app.db.query<{ chat: string | null; opened: number }, [string, string]>(
@@ -257,15 +265,22 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const writer = address(owner);
         requireEvidence(writer?.attempt, "forbidden");
         const target = resolve(owner, turn, writer);
-        const held = await input.hold({ ...locator, address: structuredClone(target), writer: writer.writer }, signal);
+        const lookup = { ...locator, address: structuredClone(target), writer: writer.writer };
+        const guarded = turnHold && await turnHold(lookup, signal);
+        const held = turnHold ? guarded?.held : await input.hold(lookup, signal);
         if (!held) return;
         const read = held.current;
-        // Observe the signed turn and its writer together. The application
-        // read may re-enter, so take this sample after it on every call.
-        return { ...held, turnWriter: writer.writer, current(db) {
-          const a = read.call(held, db);
+        // The retained guard samples its bound seat after the issuer read.
+        // A miss must never fall back to a new lease at the same address.
+        // The producer also checks retention independently, on both sides
+        // of placement lookups. Never carry the earlier sample into it.
+        const retainedWriter = guarded && ((at: SeatOwner, store: string) => store === target.store
+          && Bun.deepEquals(at, owner, true) && Bun.deepEquals(writer, guarded.sampleWriter(), true));
+        return { ...held, turnWriter: writer.writer, retainedWriter, current(db) {
+          const sample = guarded?.observe(db);
+          const a = guarded ? sample?.facts : read.call(held, db);
           if (!a || a.root !== session || a.store !== target.store || !Bun.deepEquals(a.scope, target.scope, true)) return;
-          const observed = address(owner);
+          const observed = guarded ? sample?.writer : address(owner);
           if (observed && Bun.deepEquals(writer, observed, true)
             && Bun.deepEquals(target, resolve(owner, turn, observed), true)) return a;
         } };

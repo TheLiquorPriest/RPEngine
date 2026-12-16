@@ -267,7 +267,7 @@ export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "se
   writer(owner: SeatOwner, store?: string): string | undefined;
   catalog(user: string, chat: string | undefined): Catalog | undefined;
   hold(locator: Lookup, signal: AbortSignal, auth?: CallAuth, definition?: (scope: RunScope) => Promise<string>):
-    Promise<(Held & { readonly turnWriter?: string }) | undefined>;
+    Promise<(Held & { readonly turnWriter?: string; readonly retainedWriter?: (owner: SeatOwner, store: string) => boolean }) | undefined>;
   // Enumerate every authenticated root and journal family under the startup
   // barrier. Empty batches are progress. A partial walk must throw.
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;

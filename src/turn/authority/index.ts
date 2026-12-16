@@ -91,7 +91,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   }
 
   const issuer = source.leadIssuer;
-  type TurnStamp = { original: string; pending?: string; writer: string };
+  type TurnStamp = { original: string; pending?: string; writer: string; retainedWriter?: (owner: SeatOwner, store: string) => boolean };
   const stamps = new WeakMap<Operation, TurnStamp>();
   const bind = (op: Operation, chosen = false) => bindReply(app, clock, local, op, () => peer, harness(), chosen);
   const handoff = issuer?.fresh && freshTurn(local, (producer, signal, check, play, pending) =>
@@ -233,6 +233,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     const recovery = locator.kind === "recover";
     requireEvidence(!draining && handle && (recovery ? starting : ready && !app.builds.barred), "unavailable");
     let stored = false;
+    // A fresh turn and its enrolled producer compare the complete
+    // installation captured at startup on every observation.
+    const matches = locator.kind === "turn" || prior
+      ? (a: unknown, b: unknown) => Bun.deepEquals(a, b, true) : same;
     const allowed = (placing?: string) => {
       if (app.builds.stopping.aborted && (!stored || app.builds.writerBarred)) return false;
       if (!(recovery ? starting : ready) || handle !== peer
@@ -247,7 +251,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           "SELECT source FROM evidence_unplaced WHERE user=? LIMIT 2").all(locator.user);
         if (rows.length !== 1 || rows[0]?.source !== placing) return false;
       }
-      return same(installation, inventory.scope) && inventory.barred === recovery
+      return matches(installation, inventory.scope) && inventory.barred === recovery
         && inventory.scope.user === locator.user && inventory.scope.host === env.id;
     };
     requireEvidence(allowed(), "forbidden");
@@ -284,7 +288,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         if (lead) requireEvidence(registration && issuer && leadCurrent(lead, issuer, registration), "forbidden");
         const original = recovery ? undefined : chatStamp(store, facts.scope);
         const stampOfTurn: TurnStamp | undefined = prior ? stamps.get(prior.pending) :
-          locator.kind === "turn" && original ? { original, writer: owner } : undefined;
+          locator.kind === "turn" && original ? { original, writer: owner, retainedWriter: held.retainedWriter } : undefined;
         if (prior) {
           const pending = prior.pending.facts;
           requireEvidence(lead && stampOfTurn?.original === original && stampOfTurn?.writer === owner
@@ -308,7 +312,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
             || !Bun.deepEquals(held.liveActor?.member(), now.leadAccess.member, true))) return false;
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
-            if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
+            if (!matches(now.registry, source.registry()) || !matches(now.limits, source.limits())
               || account.host !== env.id || account.user !== now.scope.user || account.principal !== now.scope.principal
               || account.generation !== now.scope.generation) return false;
             if (page?.target.kind === "talks" && !catalog(resolver, { scope: now.scope, store: now.store, root: now.root })) return false;
@@ -327,10 +331,14 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         };
         const candidate = page && "control" in page ? press(facts, page.target, page.control, page.variant) : undefined;
         if (page && !("control" in page)) readDestination(facts, page.target);
-        const retained = () => !app.builds.stopping.aborted && peer === handle
-          && (lead ? resolver.writer({ user: facts.scope.user, chat: facts.scope.chat, session: facts.root }, facts.store) === owner
-            : writer(facts) === owner && address(resolver, facts))
-          && same(installation, resolver.inventory(locator.user).scope);
+        const retainedWriter = prior && stampOfTurn?.retainedWriter;
+        const currentWriter = () => {
+          if (!lead) return writer(facts) === owner && address(resolver, facts);
+          const at = { user: facts.scope.user, chat: facts.scope.chat, session: facts.root };
+          return retainedWriter ? retainedWriter(at, facts.store) : resolver.writer(at, facts.store) === owner;
+        };
+        const retained = () => !app.builds.stopping.aborted && peer === handle && currentWriter()
+          && matches(installation, resolver.inventory(locator.user).scope);
         const deliver = () => !draining && allowed() && retained()
           && chatStamp(store, facts.scope) === original && held.delivery?.(app.db) === true;
         op = new Operation(app, clock, facts, held, handle, check, retained, candidate, deliver);
