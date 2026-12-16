@@ -9,7 +9,7 @@ import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/ri
 import type { RouteReply } from "../../src/app";
 import type { talkRoutes } from "../../src/turn/talk-routes";
 import { replyProblems } from "../app/call";
-import { insertPageToken } from "../../src/app/auth";
+import { insertPageToken, observePageIssues } from "../../src/app/auth";
 import { storeStamp } from "../../src/app/retained-backup";
 import { admitBackup, retainedDurable } from "../../src/turn/retention";
 import { takeFolderLock } from "../../src/app/data-folder";
@@ -1230,6 +1230,81 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
   }
+});
+
+test("signed page issuance lasts through later sign-ins and their expiry", async () => {
+  const bed = await makeBed();
+  try {
+    const app = await bed.open({ config: { auth: { pageTokenMinutes: 1 } } });
+    const issued = observePageIssues(app.auth, app.db);
+    const session = await app.auth.mintSession("web shell");
+    const credential = app.auth.answer("page", session.token, "tcp")!.credential!;
+    expect(issued(credential, app.now())).toBeTrue();
+    // More than the former eviction threshold, without keeping the
+    // short sessions live for the whole lifetime of the web session.
+    for (let i = 0; i < 10_000; i++) {
+      if (i && i % 1000 === 0) bed.clock.now += 60_000;
+      await app.auth.mintPageToken(OWNER, "extension");
+    }
+    bed.clock.now += 60_000;
+    await app.auth.mintPageToken(OWNER, "extension");
+    expect(app.auth.answer("page", session.token, "tcp")!.credential).toEqual(credential);
+    expect(issued(credential, app.now())).toBeTrue();
+    await app.auth.endSession(credential.hash);
+    expect(issued(credential, app.now())).toBeFalse();
+  } finally { await bed.remove(); }
+});
+
+test("signed page issuance follows the committing writer and mount", async () => {
+  const bed = await makeBed();
+  try {
+    const app = await bed.open({ config: { auth: { pageTokenMinutes: 1 } } });
+    const { auth, db } = app;
+    const login = (page: { token: string }) => auth.answer("page", page.token, "tcp")!.credential!;
+    const ordinary = await auth.mintSession("web shell");
+    const prior = login(ordinary);
+    expect(db.query("SELECT 1 FROM temp.sqlite_schema WHERE name = 'page_issue'").get()).toBeNull();
+    const first = observePageIssues(auth, db);
+    expect(first(prior, app.now())).toBeFalse();
+    const old = login(await auth.mintSession("web shell"));
+    expect(first(old, app.now())).toBeTrue();
+    const pending = auth.mintSession("web shell");
+    const issued = observePageIssues(auth, db);
+    const queued = login(await pending);
+    expect(first(old, app.now())).toBeFalse();
+    const current = login(await auth.mintPageToken(OWNER, "extension"));
+    expect(issued(current, app.now())).toBeTrue();
+    for (const other of [prior, old, queued, { ...current, madeBy: "web shell" }, { ...current, until: old.until }]) {
+      expect(issued(other, app.now())).toBeFalse();
+    }
+    expect(login(ordinary)).toEqual(prior);
+    const counts = () => db.query(`SELECT (SELECT count(*) FROM main.page_token WHERE kind='page') AS pages,
+      (SELECT count(*) FROM temp.page_issue) AS proofs`).get();
+    expect(counts()).toEqual({ pages: 4, proofs: 2 });
+    await app.writes.run(writer => writer.run(`CREATE TEMP TRIGGER cancel_issue AFTER INSERT ON page_issue
+      BEGIN SELECT RAISE(ABORT, 'cancelled'); END;`));
+    await expect(auth.mintSession("web shell")).rejects.toThrow("cancelled");
+    expect(counts()).toEqual({ pages: 4, proofs: 2 });
+    expect(issued(current, app.now())).toBeTrue();
+    await app.writes.run(writer => writer.run("DROP TRIGGER temp.cancel_issue"));
+    bed.clock.now = current.until!;
+    expect(issued(current, app.now())).toBeFalse();
+    const fresh = login(await auth.mintSession("web shell"));
+    expect(counts()).toEqual({ pages: 4, proofs: 2 });
+    expect(issued(fresh, app.now())).toBeTrue();
+    await app.writes.run(writer => writer.run("UPDATE page_token SET made = made - 1 WHERE hash = ?", [fresh.hash]));
+    expect(issued(fresh, app.now())).toBeFalse();
+    await auth.endSession(fresh.hash);
+    expect(counts()).toEqual({ pages: 3, proofs: 1 });
+    expect(issued(fresh, app.now())).toBeFalse();
+    const other = await makeBed();
+    try {
+      const separate = await other.open();
+      const wrong = observePageIssues(auth, separate.db);
+      expect(wrong(login(await auth.mintSession("web shell")), app.now())).toBeFalse();
+      expect(counts()).toEqual({ pages: 4, proofs: 1 });
+    } finally { await other.remove(); }
+  } finally { await bed.remove(); }
 });
 
 for (const root of ["chat", "chatless"] as const) test("a signed " + root + " page recovers only the original lost Close across writers", async () => {
