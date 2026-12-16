@@ -14,11 +14,19 @@ export function requireFact(ok: unknown): asserts ok {
   if (!ok) throw new Error("Cannot verify the managed service.");
 }
 
+/** A user-owned path may inherit group write from a private or primary group. */
+export function safeOwnership(info: { uid: number; gid: number; mode: number }, uid: number, primary: number): boolean {
+  if (info.mode & 0o002 || (info.uid !== uid && info.uid !== 0)) return false;
+  if (!(info.mode & 0o020)) return true;
+  return info.uid !== 0 && info.uid === uid && (info.gid === uid || info.gid === primary);
+}
+
 export function safePath(file: string, uid: number, directory = false): void {
   requireFact(realpathSync(file) === file);
+  const primary = process.getgid?.() ?? -1;
   for (let at = file; ; at = dirname(at)) {
     const info = lstatSync(at);
-    requireFact((info.uid === uid || info.uid === 0) && !(info.mode & 0o022));
+    requireFact(safeOwnership(info, uid, primary));
     requireFact(at !== file || (directory ? info.isDirectory() : info.isFile() && info.nlink === 1));
     if (at === dirname(at)) break;
   }

@@ -10,7 +10,7 @@ import { appCopyPlaces } from "../../src/app/app-copy";
 import { approvedRuntime, consentFile, initializeInstallation, manifestShape, recordRecoverySwap, refreshPin, repository, restoreRecoverySwap, verifyPin, type Consent } from "../../src/app/recovery/enrollment";
 import { sha256, STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
 import { SIGN_IN_PART } from "../../src/app/command-routes";
-import { inspect } from "../../src/app/recovery/unit";
+import { inspect, safeOwnership } from "../../src/app/recovery/unit";
 import { deniedFile, eraseId, stagingFile } from "../../src/app/recovery/lease";
 import { removeManaged, revoke, withdraw, stillWithdrawn } from "../../src/app/commands/recovery";
 import { startRecoveryTransport } from "../../src/adapter/lumiverse/recovery";
@@ -37,6 +37,20 @@ import { RecoveryProtocol } from "../../src/app/recovery/protocol";
 import { RECOVERY, signRecovery, verifyRecovery, type RecoveryAnswer, type RecoveryRoute } from "../../src/shared/recovery-wire";
 import { hex, pinned, recoveryPin, type RecoveryBinding } from "../../src/shared/recovery";
 import { cliIo, makeBed, type Bed } from "./helpers";
+
+test("update paths accept 0775 only for the owner's private or primary group and always reject world write", () => {
+  const owner = 501, primary = 20;
+  const accepts = (uid: number, gid: number, mode: number) => safeOwnership({ uid, gid, mode }, owner, primary);
+  expect(accepts(owner, owner, 0o775)).toBeTrue();
+  expect(accepts(owner, primary, 0o775)).toBeTrue();
+  expect(accepts(owner, 42, 0o775)).toBeFalse();
+  expect(accepts(502, primary, 0o775)).toBeFalse();
+  expect(accepts(0, primary, 0o775)).toBeFalse();
+  expect(accepts(0, 0, 0o755)).toBeTrue();
+  expect(accepts(owner, owner, 0o777)).toBeFalse();
+  expect(accepts(owner, primary, 0o757)).toBeFalse();
+  expect(safeOwnership({ uid: 0, gid: 0, mode: 0o775 }, 0, 0)).toBeFalse();
+});
 
 let bed: Bed;
 beforeEach(async () => {
