@@ -1,12 +1,15 @@
 // §5.3. Mount the same lane as the authority fixture without opening a listener.
 import { expect, spyOn, test } from "bun:test";
-import type { StockTraceRecord, StreamPiece, TrustedRunScope } from "rp-harness/contract";
+import type { LiveSelection, StockTraceRecord, StreamPiece, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel } from "rp-harness/testing/rig";
 import { isRecord } from "../../src/shared/json";
 import { boardLifecycle } from "../../src/turn/board/active";
 import type { App } from "../../src/app";
 import { compose } from "../../src/app/compose";
-import { bindAuthority, type Admission, type AuthorityMount } from "../../src/turn/authority";
+import { bindAuthority, type Admission, type AuthorityMount, type Original } from "../../src/turn/authority";
+import type { RunObservation } from "../../src/turn/board/observations";
+import { controls } from "../../src/turn/board/choices";
+import { steerPlan } from "../../src/turn/steer";
 import { traceScope } from "../../src/turn/trace-projection";
 import { digest, same } from "../../src/turn/evidence/scope";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
@@ -21,7 +24,7 @@ const paths = {
   whole: "/api/v1/runs/:run/whole", range: "/api/v1/runs/:run/range", stream: "/api/v1/runs/:run/stream",
 };
 
-async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tiny = false) {
+async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tiny = false, configure?: (input: AuthorityMount) => void) {
   const bed = existing ?? await makeBed();
   const hold = gate();
   const model = scriptedModel([{ pieces: [{ text: "A" }, { hold }, { text: "1" }] }],
@@ -98,6 +101,7 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
       };
     },
   };
+  configure?.(input);
   const areas = composition.areas.map(area => !enabled || area.name !== "turn" ? area : { ...area, async mount(at: App) {
     bindAuthority(at, input);
     const queries = spyOn(at.db, "query");
@@ -156,17 +160,19 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
         }));
       });
     }
-    async function post() {
+    async function post(parking = false) {
       const token = await app.auth.mintSession("web shell");
       const writer = app.auth.answer("page", token.token, "tcp")!;
       expect(writer.credential?.hash).not.toBe(auth.credential?.hash);
       const signal = new AbortController().signal;
       const posted = turns.authority!.post(writer, session, message, {
-        progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+        progress() {}, content() {}, finish() {}, error(e) {
+          if (!parking || e.code !== "closed") throw Error(JSON.stringify(e));
+        },
       }, signal, () => placed.set(session, null));
       return { posted };
     }
-    return { app, bed, turns, state, auth, read, produce, model, hold, post, lookup, facts: () => currentFacts(), close: () => bed.remove() };
+    return { app, bed, turns, state, auth, placed, read, produce, model, hold, post, lookup, facts: () => currentFacts(), close: () => bed.remove() };
   } catch (error) {
     await bed.remove();
     throw error;
@@ -412,7 +418,7 @@ test("an enrolled talk is visible to a separate page while held and persists acr
       const head = heads.items[0]!;
       expect(head).toMatchObject({ run, generation, state: "active" });
       expect(active.runs).toMatchObject([{ scope: { session, chat, user: OWNER }, path: scope.path,
-        rev: head.rev, liveRev: head.rev }]);
+        rev: head.rev, liveRev: undefined }]);
       expect(active.watermarks).toMatchObject([{ run, generation, high: head.high, through: head.high }]);
       expect(active.rows).toContainEqual(expect.objectContaining({ run, generation, seq: 1, kind: "run_started" }));
       expect(JSON.stringify(active)).not.toContain(scope.grant.digest);
@@ -572,4 +578,276 @@ test("a lost live offset hides the enrolled label while the committed stream rem
     port.stream = stream;
     await m.close();
   }
+});
+
+test("an enrolled page binds commands and waiting items to the reader, writer and current cut", async () => {
+  const signal = new AbortController().signal;
+  const issued = new Map<string, Original>();
+  let member!: LiveSelection;
+  let observe: (() => Promise<string | undefined>) | undefined;
+  let facts: RunObservation | undefined;
+  let serial = 1;
+  let blocked = false;
+  let interrupt: (() => void) | undefined;
+  let task: string | null | undefined;
+  let address = new AbortController();
+  const open = (bed?: Bed) => fixture(true, bed, generation, false, input => {
+    const lifetime = new AbortController();
+    const seat = input.seat;
+    input.seat = owner => {
+      const held = seat(owner);
+      if (!held || !task || owner.session !== session) return held;
+      return { ...held, check: key => digest(key) === task ? "owned" : "unknown", interrupted: run => run === member.run };
+    };
+    input.live = {
+      activation: (_, key) => ({ lifetime: "wave", signal: key?.kind === "run" ? address.signal : lifetime.signal }),
+      board(catalog, budget) {
+        if (blocked || catalog.chat !== chat) return;
+        expect(budget).toMatchObject({ rows: 50, bytes: 65536 });
+        const rev = String(serial);
+        return {
+          rev, waitingRev: "questions", idle: [{ key: "inbox", rev: "empty", incarnation: "new", held: false }],
+          current: () => !blocked && rev === String(serial),
+          async read(scope, run) {
+            if (run !== facts?.run || scope.chat !== chat || scope.session !== session) return;
+            interrupt?.();
+            return facts;
+          },
+        };
+      },
+    };
+    input.original = async (_, op) => {
+      const intent = issued.get(op);
+      if (intent) return { current: () => blocked ? undefined : intent, head: () => intent.live?.head, release() {} };
+    };
+    const enroll = input.enroll!;
+    input.enroll = async (request, signal) => {
+      const runner = await enroll(request, signal);
+      if (!runner) return;
+      const { run, agent, scope: { user, chat, session, generation } } = request;
+      member = { id: "seat", run, agent, scope: { user, chat, session }, generation, kind: "talk" };
+      return { ...runner, liveActor: {
+        member: () => member,
+        observe(read) { observe = read; return () => { observe = undefined; }; },
+        retained(op) {
+          const original = issued.get(op);
+          if (!blocked && original) return { original };
+        },
+      } };
+    };
+  });
+  const first = await open();
+  const head = (m: typeof first) => m.turns.authority!.read(m.auth, {
+    kind: "talk", chat, session, id: session, operation: "talk-head", depth: "summary",
+  }, signal, async scope => {
+    const result = await m.turns.harness.talks!.head!(scope);
+    if ("unavailable" in result) throw Error(result.unavailable);
+    return { scope, rev: result.rev, stoppable: result.stoppable };
+  });
+  try {
+    const { posted } = await first.post(true);
+    try {
+      await Promise.race([first.model.received(1), posted.then(() => { throw Error("ended"); })]);
+      const { run, agent } = member;
+      const { scope, rev, stoppable } = await head(first);
+      expect(stoppable).toEqual({ run, generation });
+      const { attempt, epoch } = scope.path;
+      const actual = await observe!();
+      if (!actual) throw Error("attempt");
+      expect(actual).toMatch(/^[0-9a-f]{64}$/);
+      expect(actual).not.toBe(attempt);
+      const args = { secret: "837429" };
+      const approval = { id: "check", run, generation, agent: agent.id, callId: "call", tool: "tool", lane: "lane",
+        argsDigest: digest(args), rev: "ask" };
+      await first.app.writes.run(db => db.run(`INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+        VALUES(?,?,?,NULL,NULL,?,?,?,?,?,?,'waiting')`,
+      [OWNER, approval.id, chat, JSON.stringify(agent), approval.callId, approval.tool, approval.lane, JSON.stringify(args), 10]));
+      const text = "2".repeat(80);
+      facts = {
+        scope, store: "dock", writer: "first", state: "active", run, members: [member], complete: true,
+        runHold: { rev: "free", holds: [] }, talk: { rev },
+        agents: [{ agent: agent.id, rev: "seat", attempt: actual, change: true, retry: "now",
+          current: { model: "1" }, pending: { connection: "2" }, applied: { effort: "off" } }],
+        windows: [{ name: "glass", rev: "pane" }, { name: "old", rev: "past", expires: 1 }],
+        waiting: { rev: "questions", player: [
+          { run, agent, call: "ask", state: "open", id: "q", rev: "p", at: 11, text, attach: ["file"] },
+          { run, agent, call: "other", state: "open", id: "expired", rev: "x", at: 2, text: "9", expires: 1 },
+        ], approvals: [{ target: approval, text: "0", summary: "3", at: 10 }] },
+      };
+      const page = await first.read("chat");
+      if (!isRecord(page) || !isRecord(page.waiting) || !Array.isArray(page.choices)) throw Error("choices");
+      const { access, waitingRev } = page;
+      expect(access).toBeString();
+      expect(waitingRev).toBeString();
+      const pin = { chat, epoch, run, attempt, generation };
+      expect(page).toMatchObject({ runs: [{ run, state: "active", liveRev: "free", held: false, holds: [],
+        asking: [{ id: "q", preview: text.slice(0, 64), size: 80, attach: ["file"] }] }] });
+      expect(page.waiting).toMatchObject({ rev: waitingRev, items: [
+        { kind: "player", id: "q", press: { ...pin, rev: "p" }, text, attach: ["file"] },
+        { kind: "approval", id: "check", args: "3", press: { ...pin, rev: "ask" } },
+      ] });
+      for (const hidden of [args.secret, approval.argsDigest, first.auth.credential!.hash, "expired"]) {
+        expect(JSON.stringify(page)).not.toContain(hidden);
+      }
+      expect(page.choices).toMatchObject([
+        { kind: "session", idle: true, held: false, key: "inbox", press: { epoch, chat, generation, sessionIncarnation: "new", rev: "empty" } },
+        { kind: "talk", press: { ...pin, rev }, stop: { affected: [session], survivors: [], lead: null } },
+        { kind: "window", name: "glass", press: { ...pin, rev: "pane" } },
+        { kind: "agent", press: { ...pin, attempt: actual, rev: "seat" }, change: true, retry: "now",
+          current: { model: "1" }, pending: { connection: "2" }, applied: { effort: "off" } },
+      ]);
+      expect(await first.read("chat")).toMatchObject({ access, waitingRev, choices: page.choices });
+      const token = await first.app.auth.mintSession("web shell");
+      const reader = first.app.auth.answer("page", token.token, "tcp")!;
+      const another = await first.read("chat", signal, reader);
+      if (!isRecord(another)) throw Error("reader");
+      expect(another.access).not.toBe(access);
+      expect(another.waitingRev).not.toBe(waitingRev);
+      await first.app.auth.endSession(reader.credential!.hash);
+      await expect(first.read("chat", signal, reader)).rejects.toMatchObject({ status: 403 });
+      expect(await first.read("jobs")).toMatchObject({ waitingRev: null });
+      const current = facts;
+      const originalAddress = address;
+      interrupt = () => { address = new AbortController(); };
+      await expect(first.read("chat")).rejects.toMatchObject({ status: 409 });
+      address = originalAddress;
+      const stopped = new AbortController();
+      interrupt = () => stopped.abort(Error("cancelled"));
+      await expect(first.read("chat", stopped.signal)).rejects.toThrow("cancelled");
+      interrupt = () => { blocked = true; };
+      await expect(first.read("chat")).rejects.toMatchObject({ status: 409 });
+      blocked = false;
+      interrupt = () => { serial++; };
+      await expect(first.read("chat")).rejects.toMatchObject({ status: 409 });
+      interrupt = undefined;
+      if (typeof page.next !== "string") throw Error("cursor");
+      await expect(first.read("chat", signal, first.auth, run, { cursor: page.next })).rejects.toMatchObject({ status: 409 });
+      facts = { ...current, scope: { ...scope, session: "other" } };
+      await expect(first.read("chat")).rejects.toMatchObject({ status: 409 });
+      facts = { ...current, complete: false, waiting: { ...current.waiting, rev: "old" } };
+      expect(await first.read("chat")).toMatchObject({ runs: [{ liveRev: undefined, asking: undefined }],
+        choices: [{ kind: "session" }, { kind: "window" }], waiting: { items: [] } });
+      facts = { ...current, windows: Array.from({ length: 51 }, () => ({ name: "x", rev: "1" })) };
+      expect(await first.read("chat")).toMatchObject({ runs: [{ liveRev: undefined }], gaps: [{ reason: "oversize" }],
+        choices: [{ kind: "session" }], waiting: { items: [] } });
+      facts = current;
+      blocked = true;
+      expect(await first.read("chat")).toMatchObject({ waitingRev: null, runs: [{ liveRev: undefined }] });
+      blocked = false;
+      await first.app.writes.run(db => db.run("UPDATE approval SET args='{}' WHERE user=? AND id=?", [OWNER, approval.id]));
+      expect(await first.read("chat")).toMatchObject({ waiting: { items: [{ kind: "player" }] } });
+      for (const kind of ["pause", "letGo"] as const) {
+        const press = { ...pin, rev: facts.runHold!.rev, op: kind };
+        const action = { kind, run };
+        const view = { scope: member.scope, run, generation, rev: press.rev, what: "talk" as const,
+          agents: [agent], started: 1, held: kind === "letGo", sessions: [] };
+        const plan = steerPlan(action, { user: OWNER, session, live: view, observed: { ...pin, rev: press.rev } }, press);
+        issued.set(kind, { ...plan, live: { scope, writer: "first", store: "dock", action, view,
+          head: { generation, rev: press.rev, target: run, run, epoch, attempt, members: [member] } } });
+        const path = "/api/v1/runs/:run/" + (kind === "pause" ? "pause" : "resume");
+        const route = first.app.routes.fix().get(path)?.get("POST")?.route;
+        if (!route || "raw" in route) throw Error("route");
+        const answer = await route.handle({ auth: first.auth, user: OWNER, params: { run }, signal, body: { press }, query: {} });
+        expect(answer).toMatchObject({ done: true });
+        const runHold: RunObservation["runHold"] = { rev: kind, holds: kind === "pause" ? ["run"] : [] };
+        facts = { ...current, runHold };
+        serial++;
+        const updated = await first.read("chat");
+        if (kind === "pause") expect(JSON.stringify(updated)).not.toContain('"retry":"now"');
+        expect(updated).toMatchObject({ access, runs: [{ run, liveRev: kind,
+          holds: runHold.holds, held: kind === "pause" }] });
+      }
+      task = first.placed.get(session);
+      expect(task).toBeString();
+      await first.turns.harness.close();
+      await first.app.close();
+      await posted;
+      const next = await open(first.bed);
+      const parked = await head(next);
+      expect(parked.stoppable).toEqual({ run, generation });
+      facts = { ...current, scope: parked.scope, state: "parked", members: [], talk: { rev: parked.rev } };
+      const exact = () => next.read("run", signal, next.auth, run, { chat, session, generation });
+      expect(await exact()).toMatchObject({ runs: [{ source: "live", state: "parked", agents: undefined, liveRev: undefined }],
+        choices: [{ kind: "talk", press: { rev: parked.rev }, stop: { lead: null } }], waiting: { items: [] } });
+      facts = { ...facts, talk: { rev: "old" } };
+      expect(await exact()).toMatchObject({ runs: [{ source: "history", state: "parked" }] });
+    } finally {
+      first.hold.open();
+      await posted;
+    }
+  } finally { await first.close(); }
+});
+
+test("the writer's complete membership proves the lead, descendants, survivors and current job threshold", async () => {
+  const m = await fixture(true);
+  const limits = { boardReadRows: 20, boardReadBytes: 8192, traceShownChars: 64 };
+  const run = "ship-run", turn = TURN;
+  try {
+    await m.produce(run, false, async trusted => {
+      const scope = { ...trusted, chat, turn, path: { ...trusted.path, turn } };
+      const root = { user: OWNER, chat, session, turn };
+      const lead: LiveSelection = { id: "lead", run, scope: root, generation, tag: turn, kind: "lead", incarnation: "one",
+        agent: { id: "a", key: "chief", definition: "chief", agentLane: "red" } };
+      const wing: LiveSelection = { ...lead, id: "wing", kind: "stretch", incarnation: "two",
+        agent: { id: "b", key: "wing", definition: "wing", agentLane: "blue" } };
+      const child: LiveSelection = { id: "child", kind: "helper", run, scope: root, generation,
+        agent: { id: "c", definition: "child" }, ownedBy: wing.id };
+      const survivor: LiveSelection = { id: "other", kind: "job", job: "other", run: "other", scope: root, generation,
+        agent: { id: "d", definition: "other", job: "other" } };
+      const facts: RunObservation = {
+        run, scope, store: "dock", writer: "first", state: "active", complete: true, members: [lead, wing, child, survivor],
+        turn: { rev: "work", adapterGeneration: "adapter", lead: { key: "chief", standing: true } },
+        sessions: [{ key: "chief", incarnation: "one", rev: "work", held: true, stop: true,
+          work: { key: "chief", agent: "a", agentLane: "red", stretch: "one", state: "paused", since: 10 } }],
+        lanes: [{ lane: "red", rev: "r", held: false, stop: true }, { lane: "blue", rev: "b", held: true, stop: true }],
+      };
+      const project = (input: RunObservation, adapter: boolean) => controls(m.app, limits, input, {
+        what: "turn", live: { scope: root, run, generation, what: "turn" },
+      }, undefined, () => true, () => {}, () => true, adapter).choices;
+      const choices = project(facts, true);
+      const stop = { affected: ["lead", "wing", "child"], survivors: ["other"], lead: { run, turn } };
+      expect(choices).toMatchObject([
+        { kind: "turn", stop },
+        { kind: "session", lead: true, held: true, idle: false, press: { sessionIncarnation: "one" }, stop },
+        { kind: "lane", lane: "red", held: false, stop: { affected: ["lead"], survivors: ["wing", "child", "other"], lead: stop.lead } },
+        { kind: "lane", lane: "blue", held: true, stop: { affected: ["wing", "child"], survivors: ["lead", "other"], lead: null } },
+      ]);
+      const observed = choices![1].press;
+      const choice = { user: OWNER, session, observed, lead: { key: "chief", standing: true }, leads: [stop.lead] };
+      const act = { kind: "stopSession" as const, chat, key: "chief" };
+      expect(() => steerPlan(act, choice, { ...observed, op: "stop" })).toThrow("turn_confirmation");
+      expect(steerPlan(act, choice, { ...observed, op: "stop", confirmTurn: turn })).toMatchObject({
+        target: { kind: "turn", id: turn }, variant: { kind: "stopTurn", turn },
+      });
+      expect(project(facts, false)?.some(item => "stop" in item && item.stop?.lead)).toBeFalse();
+      expect(project({ ...facts, complete: false }, true)?.some(item => "stop" in item && item.stop)).toBeFalse();
+      expect(project({ ...facts, members: [lead, wing, child, { ...survivor, scope: { ...root, chat: "foreign" } }] }, true)).toBeUndefined();
+    });
+    await m.produce("solo-job", true, async scope => {
+      const run = "solo-job", question = "q", questionRev = "ask";
+      const root = { user: OWNER, session: "solo" };
+      const target = { job: run, generation, run, rev: "work" };
+      const ask = { ...target, question, questionRev };
+      const value = { ...jobRecord(run), scope: root, target, state: "asking", asks: { at: 100, tokens: 101, target: ask } };
+      await m.app.writes.run(db => db.run("INSERT INTO job(user,id,chat,turn,started,state,value) VALUES(?,?,'',NULL,?,?,?)",
+        [OWNER, run, value.started, value.state, JSON.stringify(value)]));
+      const checks: (() => boolean)[] = [];
+      const project = () => controls(m.app, limits, {
+        scope, run, state: "active", complete: true, store: "store-solo", writer: "first",
+        members: [{ id: "seat", kind: "job", scope: root, run, generation, job: run, agent: { job: run, id: "a", definition: "a" } }],
+        job: { target, stamp: digest(value), stop: true },
+        waiting: { rev: "w", threshold: { target: ask, text: "1", at: 11, threshold: 100, spent: 101 } },
+      }, { what: "job", live: { scope: root, run, generation, what: "job" } }, "w", () => true, check => checks.push(check), () => true, false);
+      const page = project();
+      expect(page.choices).toMatchObject([{ kind: "job", job: run, stop: { lead: null } }]);
+      expect(page.decisions).toMatchObject([{ kind: "threshold", id: question, questionRev, spent: 101, threshold: 100 }]);
+      const observed = page.decisions![0].press;
+      expect(steerPlan({ kind: "answerJob", job: run, question, questionRev, answer: { go: "end" } },
+        { user: OWNER, session: root.session, threshold: ask, observed }, { ...observed, op: "answer" }))
+        .toMatchObject({ variant: { kind: "answerJob", target: ask } });
+      await m.app.writes.run(db => db.run("UPDATE job SET state='done' WHERE user=? AND id=?", [OWNER, run]));
+      expect(checks[0]()).toBeFalse();
+      expect(project().decisions).toBeUndefined();
+    });
+  } finally { await m.close(); }
 });

@@ -2,6 +2,7 @@
 // Harness holds the physical runner and the Pi writer. The lane keeps the
 // independent producer and the authenticated owner separate throughout.
 import type { ApprovalAsk, LiveAuthority, RunScope, LiveSelection, OwnerCandidate, RunOnChange, TrustedRunScope } from "rp-harness/contract";
+import type { BoardObserver } from "../board/observations";
 import type { App } from "../../app";
 import { steerPlan } from "../steer";
 import type { SteerChoice, SteerSource } from "../steer-binding";
@@ -125,7 +126,8 @@ export function observation(original: Original, scan: number, bytes: number) {
   return live;
 }
 
-export function steering(app: App, input: AuthorityMount, available: () => boolean): SteerSource {
+export function steering(app: App, input: AuthorityMount, available: () => boolean): SteerSource & BoardObserver {
+  const board = input.live?.board;
   const valid = (call: PressRequest) => !call.signal.aborted && available() && call.user === call.auth.user
     && authenticated(app, call.auth);
   async function read(call: PressRequest, op: string) {
@@ -145,6 +147,16 @@ export function steering(app: App, input: AuthorityMount, available: () => boole
     } finally { hold.release(); }
   }
   return {
+    board(call, catalog, budget) {
+      if (!board || !input.original || !valid(call) || catalog.user !== call.user || input.live?.board !== board) return;
+      const cut = board(structuredClone(catalog), budget);
+      if (!cut) return;
+      return {
+        rev: cut.rev, waitingRev: cut.waitingRev, idle: cut.idle,
+        current: () => valid(call) && input.live?.board === board && cut.current(),
+        read: (scope, run, signal) => cut.read(structuredClone(scope), run, signal),
+      };
+    },
     async choice(call, action, op, press, mandate) {
       const item = await read({ ...call, selection: structuredClone({ action, press, mandate }) }, op);
       if (!item || item === "ambiguous") return item;

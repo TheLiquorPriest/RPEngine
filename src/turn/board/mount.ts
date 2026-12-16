@@ -1,7 +1,8 @@
 // §5.3. Keep the inventory grant separate from each historical read. Only
 // the activated lane and its original held writers may supply a board cut.
+import { createHmac } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import type { TrustedRunScope } from "rp-harness/contract";
+import type { LiveSelector, TrustedRunScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import { JoinedTurnError } from "../../store";
 import type { AuthoritySource, SeatOwner } from "../authority";
@@ -10,6 +11,7 @@ import { digest, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
 import { boardLifecycle } from "./active";
 import type { BoardBinding, BoardProjection, BoardSelection } from "./binding";
+import { controls, idleChoices } from "./choices";
 import { exact } from "./inventory";
 
 function selection(db: Database, user: string, q: BoardSelection) {
@@ -58,7 +60,7 @@ function kind(db: Database, scope: TrustedRunScope, run: string, bytes: number):
   if (piece && piece.turn === turn && piece.chat === chat && piece.session === session) return piece.operation === "stretch" ? "stretch" : "turn";
 }
 
-export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace">,
+export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" | "harness" | "runs">,
   source?: AuthoritySource): BoardBinding | undefined {
   const lane = turns.authority;
   if (!lane || !source) return;
@@ -105,7 +107,37 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace">
         SELECT id,started FROM job INDEXED BY job_by_start WHERE user=? AND started IS NOT NULL
         ORDER BY started DESC,id DESC LIMIT 1`).get(user);
       const job = latest();
-      const cut = digest([owner, account, held, selected, active?.revision ?? null, job]);
+      const access = createHmac("sha256", source.cursorKey).update(digest(["board", auth.credential?.hash, account, held])).digest("hex");
+      const checks: (() => boolean)[] = [];
+      // Match the issuer's current activation and address lifetime, including
+      // idle sessions. A replacement with the same name is a different cut.
+      function activated(scope: TrustedRunScope, selector?: LiveSelector) {
+        const pin = source?.activation?.(scope, selector);
+        if (!pin || !pin.lifetime.trim() || pin.signal.aborted) return false;
+        const { lifetime, signal } = pin;
+        checks.push(() => {
+          const now = source?.activation?.(scope, selector);
+          return !signal.aborted && now?.signal === signal && now.lifetime === lifetime;
+        });
+        return true;
+      }
+      const board = active && source.steering?.board?.({ auth, user, signal }, account.scope, {
+        signal, access, rows: limits.boardReadRows, bytes: limits.boardReadBytes,
+      });
+      let expires = Infinity;
+      function fresh(item: { expires?: number }) {
+        if (item.expires === undefined) return true;
+        if (!Number.isSafeInteger(item.expires) || item.expires <= app.now()) return false;
+        expires = Math.min(expires, item.expires);
+        return true;
+      }
+      if (board) requireEvidence(board.rev.trim() && board.current(), "stale");
+      const waitingRev = board?.waitingRev?.trim() ? digest([access, board.rev, board.waitingRev]) : null;
+      const cut = digest([owner, account, held, selected, active?.revision ?? null, job, board?.rev ?? null]);
+      const idle = !q.run && board && activated(account.scope)
+        ? idleChoices(board, account.scope, limits, fresh)?.filter(c => c.kind === "session" && c.press.chat
+          && c.press.sessionIncarnation && activated(account.scope, { kind: "session", chat: c.press.chat,
+            id: c.key, incarnation: c.press.sessionIncarnation })) : undefined;
       const seats = new Map<string, { seat: SeatOwner; stamp: string }>();
       const stamp = (scope: SeatOwner) => {
         const seat = { user, chat: scope.chat, session: scope.session };
@@ -118,11 +150,12 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace">
       const check = () => {
         if (!admitted() || !same(account, source.catalog(user, root.chat)) || held !== writer(root)
           || !same(selected, selection(db, user, q)) || !same(job, latest()) || active && !active.current()) return false;
+        if (app.now() >= expires || board && !board.current() || !checks.every(valid => valid())) return false;
         for (const { seat, stamp } of seats.values()) if (writer(seat) !== stamp) return false;
         return true;
       };
       return {
-        path, asOf: cut, turn: selected.turn, waitingRev: null, current: check,
+        path, access, idle, asOf: cut, turn: selected.turn, waitingRev, current: check,
         callerGeneration: async () => owner.generation,
         writerRev: scope => stamp({ user, chat: scope.chat, session: scope.session }),
         active: async after => active?.next(after) ?? null,
@@ -135,12 +168,45 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace">
           // ownership. The mounted lane only admits indexed Stock targets.
           const what = kind(db, scope, run, limits.boardReadBytes);
           if (!what) return null;
-          if (!generation) return { what };
-          if (head?.state === "active" && generation === owner.generation) {
-            const hint = active?.get(scope, run);
-            if (hint?.what === what) return { what, live: { ...hint, rev: head.rev } };
+          if (!head || generation !== owner.generation || head.generation !== generation || head.run !== run) return { what };
+          const parked = head.state === "parked" && what === "talk";
+          const hint = head.state === "active" && active?.get(scope, run);
+          if (!parked && (!hint || hint.what !== what)) return { what };
+          const plain: BoardProjection = hint ? { what, live: hint } : { what };
+          if (!board || !activated(scope) || !parked && !activated(scope, { kind: "run", id: run, generation })) return plain;
+          const observed = await board.read(scope, run, signal);
+          signal.throwIfAborted();
+          requireEvidence(check(), "stale");
+          if (!observed) return plain;
+          requireEvidence(observed.run === run && observed.state === head.state && same(scope, observed.scope)
+            && observed.store === source.store(scope) && observed.writer === source.writer(scope), "stale");
+          let talkRev: string | undefined;
+          if (what === "talk" && observed.talk && turns.harness.talks?.head) {
+            const { session, chat } = scope;
+            const talk = await lane.read(auth, { kind: "talk", session, chat: chat ?? null, id: session,
+              operation: "talk-head", depth: "summary", generation }, signal, async trusted => {
+              requireEvidence(same(scope, trusted), "stale");
+              return turns.harness.talks!.head!(trusted, { signal, bytes: limits.boardReadBytes, scan: 1 });
+            });
+            signal.throwIfAborted();
+            requireEvidence(check(), "stale");
+            if (!("unavailable" in talk) && talk.view.session === session && talk.generation === generation
+              && talk.stoppable?.run === run && talk.stoppable.generation === generation
+              && talk.view.run === (parked ? undefined : run)) talkRev = talk.rev;
           }
-          return { what };
+          const { turn } = scope;
+          const current = turn && observed.turn && turns.runs.running(user, turn);
+          const adapter = () => !!current && !!turn && turns.runs.running(user, turn) === current
+            && current.user === user && current.turn === turn && current.session === scope.session
+            && current.chat === scope.chat && current.traceRun === run && current.lead === observed.turn?.lead.key
+            && current.generation === observed.turn?.adapterGeneration && current.finished === null && !current.stop.signal.aborted;
+          const canStop = !!observed.turn && fresh(observed.turn) && adapter()
+            && !!scope.chat && !!turn && activated(scope, { kind: "turn", chat: scope.chat, id: turn });
+          if (canStop) checks.push(adapter);
+          const projected = controls(app, limits, observed, parked ? { what, live: { run, scope: { user, chat: scope.chat,
+            session: scope.session }, generation, what } } : plain, board.waitingRev, fresh, valid => checks.push(valid),
+            selector => activated(scope, selector), canStop, talkRev);
+          return parked && !projected.choices?.length ? plain : projected;
         },
       };
     },
