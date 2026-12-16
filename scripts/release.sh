@@ -32,7 +32,7 @@
 # then publish.
 #
 # VERSION (A.B.C.D.aa) at the root names the build. Environment: BUN (the Bun to build with, default bun),
-# RPE_INSTALL_REPO (default ../lumirpengine).
+# RPE_INSTALL_REPO (default ../lumirpengine), RPH_REPO (default ../rpharness).
 set -euo pipefail
 
 say() { printf '%s\n' "$*"; }
@@ -210,6 +210,22 @@ EOF
     checked="$("$BUN" x tsc --noEmit -p . 2>&1 || true)"
     faults="$(printf '%s\n' "$checked" | grep -v '^dev/preview/' | grep 'error TS' || true)"
     [ -z "$faults" ] || { printf '%s\n' "$faults" | head -20 >&2; die "src does not typecheck"; }
+    # Both builds must verify the installed Harness against its own annotated tag.
+    # The sibling checkout may already be on the next version.
+    RPE_RELEASE_PROVENANCE="$("$BUN" -e '
+      import { execFileSync } from "node:child_process";
+      import { parseChangelog } from "./scripts/build-identity";
+      import { tagOf } from "./src/shared/build-identity";
+      const [, version, type, commit, repository] = process.argv;
+      const read = name => Bun.file("node_modules/rp-harness/" + name);
+      const [head] = parseChangelog(await read("CHANGELOG.md").text(), await read("names.json").json());
+      const tag = tagOf(head);
+      const resolve = suffix => execFileSync("git", ["--no-replace-objects", "-C", repository,
+        "rev-parse", "--verify", "refs/tags/" + tag + suffix], { encoding: "utf8" }).trim();
+      const harness = { version: head.version, type: head.type, tag, tagObject: resolve(""), tagCommit: resolve("^{commit}") };
+      console.log(JSON.stringify({ version, type, commit, repository, harness }));
+    ' "$version" "$type" "$src" "${RPH_REPO:-$ROOT/../rpharness}")"
+    export RPE_RELEASE_PROVENANCE
     "$BUN" run build >/dev/null
     [ "$("$BUN" dist/rpe.js --version | head -1)" = "rpe $id" ] || die "the build does not say rpe $id"
     sums dist > "$V.sums-1"
