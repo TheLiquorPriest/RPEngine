@@ -31,7 +31,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   const local = new AsyncLocalStorage<Operation>();
   const stop = new AbortController();
   const active = new Set<Operation>();
-  const questions = jobApprovals(app, source, active);
+  const questions = jobApprovals(app, source);
   source.observeTalk?.((scope, run) => {
     if (!ready || draining || active.size > source.limits().scan) return;
     const matching = [...active].filter(op => op.facts.enrollment && op.facts.run === run && sameScope(op.scope, scope));
@@ -160,7 +160,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   env.owner = {
     live: source.activation && liveAuthority(source, () => local.getStore(), cursorKey,
       () => ready && !draining && !stop.signal.aborted && !app.builds.barred && !!installation
-        && same(installation, source.inventory(user()).scope)),
+        && same(installation, source.inventory(user()).scope), questions),
     async authorize(candidate, phase) {
       try {
         const op = local.getStore();
@@ -307,6 +307,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         requireEvidence(op.current(), "forbidden");
         if (stampOfTurn) stamps.set(op, stampOfTurn);
         active.add(op);
+        questions.track(op, true);
         const result = await local.run(op, call, op, () => {
           requireEvidence(pending && !stored && op?.current(), "stale");
           stored = true;
@@ -316,6 +317,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         return result;
       } finally {
         if (op) {
+          questions.track(op, false);
           active.delete(op);
           op.close(completed);
         }

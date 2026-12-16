@@ -976,4 +976,9 @@ CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
     name: "job_by_chat",
     sql: "CREATE INDEX job_by_chat ON job(user,chat);",
   },
+  {
+    version: 42,
+    name: "approval_by_job",
+    sql: "CREATE INDEX approval_by_job ON approval(user,chat,turn,job,state);",
+  },
 ];

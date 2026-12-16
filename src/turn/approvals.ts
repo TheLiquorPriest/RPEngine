@@ -76,23 +76,23 @@ function rowOf(r: ApprovalDb): ApprovalRow {
   return { id: r.id, chat: r.chat, turn: r.turn, job: r.job, agent: JSON.parse(r.agent) as JsonValue, call: r.call, tool: r.tool, lane: r.lane, args: JSON.parse(r.args) as JsonValue, asked: r.asked, state: r.state as ApprovalState, answer: r.answer === null ? null : (JSON.parse(r.answer) as ApprovalAnswer), answered: r.answered };
 }
 
-// The index predates job questions. Limit the entire chat/turn slice before
-// filtering by job, and charge the selected rows before fetching their JSON.
-// A partial slice cannot establish that there is just one waiting question.
-export function jobQuestions(db: Database, scope: RunScope, job: string, rows: number, bytes: number) {
+// Count the exact slice before transferring any JSON. The decision writer
+// seeks only waiting calls, even when the history no longer fits a page.
+export function jobQuestions(db: Database, scope: RunScope, job: string, rows: number, bytes: number, waiting = false) {
   const selected = db.query<ApprovalDb & { overflow: number }, (string | number | null)[]>(`
     WITH cut AS MATERIALIZED (
-      SELECT rowid AS pos, CASE WHEN job=? THEN
+      SELECT rowid AS pos,
         octet_length(id)+octet_length(chat)+coalesce(octet_length(turn),0)+octet_length(job)+octet_length(agent)
-        +octet_length(call)+octet_length(tool)+octet_length(lane)+octet_length(args)+coalesce(octet_length(answer),0) END AS size
-      FROM approval INDEXED BY approval_turn WHERE user=? AND chat=? AND turn IS ? LIMIT ?
+        +octet_length(call)+octet_length(tool)+octet_length(lane)+octet_length(args)+coalesce(octet_length(answer),0) AS size
+      FROM approval INDEXED BY approval_by_job
+      WHERE user=? AND chat=? AND turn IS ? AND job=? ${waiting ? "AND state='waiting'" : ""} LIMIT ?
     ), budget AS (SELECT count(*)>? OR total(size)>? AS overflow FROM cut)
     SELECT overflow,id,chat,turn,job,agent,call,tool,lane,args,asked,state,answer,answered
-    FROM budget LEFT JOIN cut ON NOT overflow AND size IS NOT NULL
+    FROM budget LEFT JOIN cut ON NOT overflow
       LEFT JOIN approval ON approval.rowid=cut.pos
     WHERE overflow OR pos IS NOT NULL
     ORDER BY CASE state WHEN 'waiting' THEN 0 ELSE 1 END, asked, id
-  `).all(job, scope.user, scope.chat ?? "", scope.turn ?? null, rows + 1, rows, bytes);
+  `).all(scope.user, scope.chat ?? "", scope.turn ?? null, job, rows + 1, rows, bytes);
   if (!selected[0]?.overflow) return selected.map(rowOf);
 }
 

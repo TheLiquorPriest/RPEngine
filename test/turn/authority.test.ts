@@ -3646,6 +3646,21 @@ test("mounted Assistant holds the next admission behind its busy owner and share
 type Mounted = Awaited<ReturnType<typeof mounted>>;
 type Decision = Extract<OwnerCommand, { kind: "approval" | "answerJob" | "cancelJob" }>;
 
+async function busyQuestions({ app, authority }: Mounted, chat: string, job: string) {
+  const { rows } = authority.jobReadLimits();
+  await app.writes.run(db => {
+    db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<=?)
+      INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+      SELECT ?, 'sibling-'||i, ?, NULL, 'sibling-'||i, '{}','other','move','assistant','{}',i,'waiting' FROM n`,
+      [rows, OWNER, chat]);
+    db.run(`INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+      VALUES('other','elsewhere',?,NULL,?,'{}','other','move','assistant','{}',1,'waiting'),
+        (?,'another-chat','other',NULL,?,'{}','other','move','assistant','{}',1,'waiting'),
+        (?,'another-turn',?,'old',?,'{}','other','move','assistant','{}',1,'waiting')`,
+      [chat, job, OWNER, job, OWNER, chat, job]);
+  });
+}
+
 async function readQuestions({ app, auth }: Pick<Mounted, "app" | "auth">, job: string) {
   const path = "/api/v1/jobs/:job/questions";
   const route = app.routes.fix().get(path)?.get("GET")?.route;
@@ -4127,6 +4142,14 @@ test("installed job record bounds a chatless point read and refuses swapped or c
   const write = (value: JobView) => env.store.jobs.set(scope, value);
   const query = { session: scope.session, rev: target.rev, generation: target.generation };
   await write(stored);
+  await busyQuestions(first, "", job);
+  await first.turns.approvals.asked(scope, { id: "held", callId: "one", at: 31, lane: "assistant",
+    agent: { id: "keeper", definition: "keeper", job }, tool: "owner_job_cancel", args: { job: "another" } });
+  const visible = await readQuestions(first, job);
+  expect(visible.questions.map(q => q.id)).toEqual(["held"]);
+  expect(visible.approval).toBeUndefined();
+  await first.turns.approvals.settled(scope, "held", { takenDown: "ended" });
+  expect((await readQuestions(first, job)).questions).toMatchObject([{ id: "held", state: "taken_down" }]);
   const reads = spyOn(app.db, "query");
   try {
     const answer = await readJob(first, job, query);
@@ -4267,12 +4290,24 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
   const variant: Decision = { kind: "approval", target, answer: { go } };
   let item: Original;
   try {
-    const waiting = () => first.turns.approvals.ofJob(OWNER, current.id);
+    const waiting = () => first.turns.approvals.ofJob(OWNER, current.id).filter(row => row.id === target.id);
     expect(waiting()).toMatchObject([{ id: target.id, state: "waiting", tool: "roll" }]);
     // A job observation cannot stand in for the independently enrolled
     // approval, even while that exact question is waiting.
     expect(target.rev).not.toBe(current.target!.rev);
+    await busyQuestions(first, "ship", current.id);
+    if (go) {
+      await first.app.writes.run(db => db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<=?)
+        INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+        SELECT ?, 'past-'||i, 'ship', NULL, ?, '{}','old','roll','engine','{}',i,'waiting' FROM n`,
+        [first.authority.jobReadLimits().rows, OWNER, current.id]));
+      await expect(readQuestions(first, current.id)).rejects.toMatchObject({ status: 413 });
+      await first.app.writes.run(db => db.run(
+        "UPDATE approval SET state='taken_down' WHERE user=? AND job=? AND id LIKE 'past-%'", [OWNER, current.id]));
+    }
     const questions = await readQuestions(first, current.id);
+    expect(questions.questions.map(q => q.id)).toEqual([target.id]);
+    expect(questions.historyOmitted).toBe(go ? true : undefined);
     expect(x.issuer.saved.size).toBe(0);
     expect(questions).toMatchObject({ approval: { id: target.id, call: target.callId,
       press: { generation: target.generation, rev: target.rev, attempt: "one", run: current.id } } });
@@ -4313,7 +4348,9 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
   const second = await reopened(x.b, item);
   expect(await readDecision(second, item)).toMatchObject({ receipt: { target: target.id, state: "effective" } });
   expect(await decide(second, item)).toMatchObject({ answered: true, receipt: { state: "effective" } });
-  expect(second.turns.approvals.ofJob(OWNER, current.id)).toMatchObject([{ state: "answered", answer: { go } }]);
+  const history = second.turns.approvals.ofJob(OWNER, current.id).filter(row => row.chat === "ship" && row.turn === null);
+  expect(history.filter(row => row.id === target.id)).toMatchObject([{ state: "answered", answer: { go } }]);
+  expect(history).toHaveLength(go ? second.authority.jobReadLimits().rows + 2 : 1);
   expect(second.model.requests).toHaveLength(0);
 });
 
@@ -4353,6 +4390,13 @@ test("a helper approval needs one current waiting cut through dispatch", async (
     expect((await read()).approval).toBeUndefined();
     await update(gatekeeper.member.agent);
     expect((await read()).approval).toEqual(chosen);
+    let retained = 0;
+    gatekeeper.allowed = () => { retained++; return true; };
+    gatekeeper.current = () => retained < 2;
+    expect(await decide(first, issue("late-withdrawal", current, variant)))
+      .toMatchObject({ answered: false, receipt: { state: "refused" } });
+    expect(retained).toBe(2);
+    gatekeeper.allowed = () => true;
     let checks = 0;
     gatekeeper.current = () => ++checks <= 2;
     expect(await decide(first, issue("withdraw", current, variant), { ...chosen.press, op: "withdraw" }))

@@ -227,15 +227,18 @@ async function questionsFor(turns: Turns, shared: JobRoutesDeps["shared"] | unde
     });
     signal.throwIfAborted();
     requireEvidence(current() && (!authority || same(owner, authority.current())), "stale");
-    const page = jobQuestions(store.db, job.scope, id, rows, bytes);
-    if (!page) throw new RouteError(413, "oversize");
-    const questions = page.map(questionOf);
+    const history = jobQuestions(store.db, job.scope, id, rows, bytes);
+    const page = history ?? jobQuestions(store.db, job.scope, id, rows, bytes, true);
+    if (!page || !history && !page.length) throw new RouteError(413, "oversize");
     let selected;
     try { if (proof?.current(page)) selected = proof.selection; }
     catch { signal.throwIfAborted(); }
-    const reply = { questions, ...(selected && { approval: selected }) };
-    if (Buffer.byteLength(JSON.stringify(reply)) > bytes) throw new RouteError(413, "oversize");
-    return reply;
+    const reply = { questions: page.map(questionOf), ...(selected && { approval: selected }) };
+    if (history && Buffer.byteLength(JSON.stringify(reply)) <= bytes) return reply;
+    const questions = reply.questions.filter(q => q.state === "waiting");
+    const pending = { ...reply, questions, historyOmitted: true };
+    if (!questions.length || Buffer.byteLength(JSON.stringify(pending)) > bytes) throw new RouteError(413, "oversize");
+    return pending;
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof RouteError) throw error;
@@ -285,7 +288,7 @@ export function reviewRoutes(turns: Turns, shared?: JobRoutesDeps["shared"]) {
       access: "page",
       group: "jobs",
       does: "The questions a job of his asked: each call held for his word (in a job he started himself, the Assistant's tools that destroy or stop wait for it), waiting first, then in the order asked, with his answer once given.",
-      reply: shape.object({ questions: shape.list(question), approval: opt(approval) }),
+      reply: shape.object({ questions: shape.list(question), approval: opt(approval), historyOmitted: opt(shape.yesNo()) }),
       handle: call => questionsFor(turns, shared, call, call.params.job),
     }),
     route({

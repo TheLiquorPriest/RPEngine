@@ -8,6 +8,7 @@ import { steerPlan } from "../steer";
 import type { SteerChoice, SteerSource } from "../steer-binding";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
+import type { jobApprovals } from "./job-approval";
 import type { Operation } from "./operation";
 import { authenticated, sameScope } from "./owner";
 import type { AuthorityMount, AuthoritySource, LiveRecord, Original, PressRequest } from "./types";
@@ -179,7 +180,7 @@ export function steering(app: App, input: AuthorityMount, available: () => boole
   };
 }
 
-function retained(op: Operation, c: OwnerCandidate, on?: Required<RunOnChange>) {
+function retained(op: Operation, c: OwnerCandidate, on?: Required<RunOnChange>, command?: Operation) {
   const { facts } = op;
   if (!facts.producer || !facts.agent || !op.current()) return false;
   const approval = op.held.liveActor?.retained(c.control.op);
@@ -188,6 +189,8 @@ function retained(op: Operation, c: OwnerCandidate, on?: Required<RunOnChange>) 
   const live = observation(original, facts.limits.scan, facts.limits.bytes);
   const { scope, head } = live;
   const { control, variant } = original;
+  if (variant.kind === "approval" && facts.agent.job && (!command?.current()
+    || !same(command.candidate, c) || !same(command.facts.live, live))) return false;
   const intent = { space: scope.path.space, kind: "command", id: control.op, rev: control.expectedRev,
     digest: digest([scope, control, variant]) };
   const expected = { ...scope, intent };
@@ -219,7 +222,7 @@ export function presented(op: Operation | undefined, scope: RunScope, ask: Appro
     && ask.tool === t.tool && ask.callId === t.callId && ask.lane === t.lane && nonblank(t.rev)
     && Buffer.byteLength(encode(ask)) <= op.facts.limits.documentBytes && digest(ask.args) === t.argsDigest
     && actor.approval?.(structuredClone(t)) && op.current(), "forbidden");
-  return structuredClone({ member: m, target: t, at: ask.at });
+  return { actor, ...structuredClone({ member: m, target: t, at: ask.at }) };
 }
 
 export function deferred(op: Operation, c: OwnerCandidate) {
@@ -250,7 +253,7 @@ function selectedStop(live: LiveRecord, candidate: OwnerCandidate, selected: rea
 }
 
 export function liveAuthority(source: AuthoritySource, current: () => Operation | undefined, key: Uint8Array,
-  active: () => boolean): LiveAuthority {
+  active: () => boolean, questions: Pick<ReturnType<typeof jobApprovals>, "allowed">): LiveAuthority {
   return {
     activation(scope, selector) {
       if (!active()) return;
@@ -303,8 +306,12 @@ export function liveAuthority(source: AuthoritySource, current: () => Operation 
           }, structuredClone({ origin, actor, basis, checkpoint }));
         },
         approved(candidate, on) {
-          try { return valid() && retained(op, candidate, on) && valid(); }
-          catch { return false; }
+          try {
+            // Harness asks again on its writer immediately before committing
+            // the signal. The same waiting cut must still authorize this op.
+            const command = candidate.variant.kind === "approval" && member.job ? current() : undefined;
+            return valid() && retained(op, candidate, on, command) && (!command || questions.allowed(command)) && valid();
+          } catch { return false; }
         },
       };
     },

@@ -160,22 +160,21 @@ export function steerPlan(action: SteerAction, choice: SteerChoice, press: Steer
 
 export function waitingApproval(db: Database, scope: TrustedRunScope, action: Extract<SteerAction, { kind: "approval" }>,
   t: ApprovalTarget, bytes: number) {
-  const row = db.query<{ chat: string; turn: string | null; job: string | null; call: string; tool: string; lane: string;
-    agent: string; args: string }, [string, string, number]>(
-    `SELECT chat,turn,job,call,tool,lane,json_extract(agent,'$.id') AS agent,args FROM approval
-     WHERE user=? AND id=? AND state='waiting' AND octet_length(args)+octet_length(agent)<=? AND json_valid(args)`
-  ).get(scope.user, t.id, bytes);
-  return row && row.chat === (scope.chat ?? "") && row.turn === (scope.turn ?? null)
-    && row.job === ("job" in action ? action.job : null)
-    && row.agent === t.agent && row.call === t.callId && row.tool === t.tool && row.lane === t.lane
-    && t.argsDigest === digest(JSON.parse(row.args));
+  const row = db.query<{ args: string }, (string | number | null)[]>(
+    `SELECT args FROM approval WHERE user=? AND id=? AND chat=? AND turn IS ? AND job IS ?
+      AND state='waiting' AND call=? AND tool=? AND lane=? AND octet_length(args)+octet_length(agent)<=?
+      AND json_valid(agent) AND json_extract(agent,'$.id')=? AND json_valid(args)`
+  ).get(scope.user, t.id, scope.chat ?? "", scope.turn ?? null, "job" in action ? action.job : null,
+    t.callId, t.tool, t.lane, bytes, t.agent);
+  return row && t.argsDigest === digest(JSON.parse(row.args));
 }
 
 // Check current domain identity on a new press. H checks again under its
 // writer. A duplicate must instead reach the original receipt after settlement.
 async function current(turns: Turns, scope: Scope, action: SteerAction, { control, variant, lead }: Plan, choice: SteerChoice) {
   if (variant.kind === "approval" && action.kind === "approval") {
-    check(choice.bytes && waitingApproval(turns.store.db, scope, action, variant.target, choice.bytes));
+    const bytes = "job" in action ? turns.authority?.jobReadLimits().bytes : undefined;
+    check(choice.bytes && waitingApproval(turns.store.db, scope, action, variant.target, Math.min(choice.bytes, bytes ?? choice.bytes)));
     if ("job" in action) return; // The waiting cut pins the committed job under the decision writer.
   }
   if ("job" in action) {

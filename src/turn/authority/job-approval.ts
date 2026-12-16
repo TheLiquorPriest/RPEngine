@@ -12,9 +12,26 @@ import type { AuthoritySource, LaneAuthority } from "./types";
 
 // Retain the gate's identity only for the life of the actual enrollment.
 // A new press has its own operation and must independently find that actor.
-export function jobApprovals(app: App, source: AuthoritySource, active: Set<Operation>) {
+export function jobApprovals(app: App, source: AuthoritySource) {
+  const jobs = new Map<string, Set<Operation>>();
   const shown = new WeakMap<Operation, ReturnType<typeof presented>>();
   const guards = new WeakMap<Operation, () => boolean>();
+
+  // Index the held enrollments, never the page operations. A second owner
+  // of the same scope and run makes that selection ambiguous until release.
+  function track(op: Operation, open: boolean) {
+    const { enrollment, run, agent, scope } = op.facts;
+    if (!enrollment || !run || agent?.job !== run) return;
+    const key = digest([scope, run]);
+    const owners = jobs.get(key);
+    if (open) {
+      if (owners) owners.add(op);
+      else jobs.set(key, new Set([op]));
+    } else {
+      shown.delete(op);
+      if (owners?.delete(op) && !owners.size) jobs.delete(key);
+    }
+  }
 
   async function select(op: Operation, call: SteerCall, run: string, limits: ReturnType<LaneAuthority["jobReadLimits"]>) {
     const { scope, live } = op.facts;
@@ -22,14 +39,14 @@ export function jobApprovals(app: App, source: AuthoritySource, active: Set<Oper
     const { rows, preview } = limits;
     const bytes = Math.min(limits.bytes, limits.documentBytes);
     if (!path.attempt || !op.current() || user !== call.user || (live ? live.head.run : op.facts.run) !== run) return;
+    const key = digest([scope, run]);
     const find = () => {
-      if (active.size > rows) return;
-      const matches = [...active].filter(p => p.facts.enrollment && p.facts.run === run && sameScope(p.scope, scope));
-      if (matches.length === 1) return matches[0];
+      const owners = jobs.get(key);
+      if (owners?.size === 1) return owners.values().next().value;
     };
     const producer = find();
     const proof = producer && shown.get(producer);
-    if (!producer || !proof) return;
+    if (!producer || !proof || producer.facts.run !== run || !sameScope(producer.scope, scope)) return;
     const { member, target, at } = proof;
     const { actor, origin, basis, checkpoint } = producer.facts;
     const { id, callId } = target;
@@ -38,7 +55,7 @@ export function jobApprovals(app: App, source: AuthoritySource, active: Set<Oper
       || !same(basis.scope, path)) return;
     const enrolled = () => {
       if (find() !== producer || shown.get(producer) !== proof) return false;
-      if (producer.current() && same(member, producer.held.liveActor?.member())) return true;
+      if (producer.current() && producer.held.liveActor === proof.actor && same(member, proof.actor.member())) return true;
       // Once the member is replaced its original wait cannot revive.
       shown.delete(producer);
       return false;
@@ -100,11 +117,11 @@ export function jobApprovals(app: App, source: AuthoritySource, active: Set<Oper
         && same(row.agent, member.agent) && row.call === callId && row.asked === at && row.tool === target.tool
         && row.lane === target.lane && digest(row.args) === target.argsDigest;
     };
-    if (live) guards.set(op, () => current(jobQuestions(app.db, member.scope, run, rows, bytes) ?? []));
+    if (live) guards.set(op, () => current(jobQuestions(app.db, member.scope, run, rows, bytes, true) ?? []));
     return { selection: { id, call: callId, press: { ...decision.press, run, attempt: path.attempt } }, current };
   }
 
-  return { shown, select, allowed(op: Operation) {
+  return { shown, track, select, allowed(op: Operation) {
     const action = op.facts.live?.action;
     return action?.kind !== "approval" || !("job" in action) || guards.get(op)?.() === true;
   } };
