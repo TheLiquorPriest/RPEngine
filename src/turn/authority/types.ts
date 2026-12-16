@@ -226,12 +226,14 @@ export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | 
 export type CancelAdapter = (current: () => boolean) => Promise<boolean>;
 
 export interface LaneCalls {
-  read<T>(auth: CallAuth, target: ReadTarget, signal: AbortSignal, call: (scope: TrustedRunScope) => Promise<T>): Promise<T>;
+  read<T>(auth: CallAuth, target: ReadTarget, signal: AbortSignal, call: (scope: TrustedRunScope) => Promise<T>,
+    expectedHead?: { limit: number; bytes: number; high: number; rev: string }): Promise<T>;
   command<T>(auth: CallAuth, target: Press, control: Control, variant: OwnerCommand, signal: AbortSignal,
     call: (scope: TrustedRunScope & OwnerScope, bindStop: (cancel: CancelAdapter) => void) => Promise<T>, witness?: string): Promise<T>;
 }
 
 export interface LaneAuthority extends LaneCalls {
+  jobReadLimits(): Pick<AuthorityLimits, "rows" | "bytes" | "preview" | "documentBytes">;
   openThread?: ThreadOwner["open"];
   withdrawThread?: ThreadOwner["withdraw"];
   steering?: SteerSource;
