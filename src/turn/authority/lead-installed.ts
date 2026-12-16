@@ -97,13 +97,20 @@ export function installPlay(app: App, physical: RetentionOwner, ports: Retention
   const other = live?.actor;
   requireEvidence(live && other && threads?.issued && jobRegistration, "unavailable");
   const page = (auth: CallAuth) => auth.user === app.auth.owner && authenticated(app, auth) && threads.issued?.(auth) === true;
+  // Only the digest of the derived policy is stable. Read the mounted
+  // registry and compare all of its inputs on every call.
+  let policy: { base: ReturnType<typeof ports.registry>; roles: string[]; actions: string[]; rev: string } | undefined;
   function registry(outline?: OutlineGrant) {
     const base = ports.registry();
     const actions = [...registeredActions];
     if (!outline) return { ...base, actions, rev: digest([base, actions, registration]) };
     const roles = [...new Set([...base.roles, outline.role])];
     const checks = [...new Set([...actions, ...(outline.before ?? [])])];
-    return { ...base, roles, actions: checks, rev: digest([base, roles, checks, registeredPolicy]) };
+    if (!policy || !Bun.deepEquals(base, policy.base, true) || !Bun.deepEquals(roles, policy.roles, true)
+      || !Bun.deepEquals(checks, policy.actions, true)) {
+      policy = structuredClone({ base, roles, actions: checks, rev: digest([base, roles, checks, registeredPolicy]) });
+    }
+    return { ...base, roles, actions: checks, rev: policy.rev };
   }
   let sign: ((value: unknown) => string) | undefined;
   const key = (turn: string) => "turn.choice." + digest(turn);

@@ -32,6 +32,7 @@ export interface FileEnrollment {
   attempt?: string;
   members: number;
   aliases: PhysicalWriter["aliases"];
+  root?(created: bigint): boolean;
 }
 
 // The creator verifies the original signature and work assignment before
@@ -140,7 +141,7 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
       const current = inventory.current();
       const additions = placement();
       if (current && named(current.stamp) && Number.isSafeInteger(current.stores) && current.stores >= 0 &&
-          additions !== undefined && same(current.scope, scope) && same(account(auth), scope)) {
+          additions !== undefined && Bun.deepEquals(current.scope, scope, true) && Bun.deepEquals(account(auth), scope, true)) {
         return { stamp: current.stamp, stores: current.stores, additions };
       }
     }
@@ -149,7 +150,8 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
     requireEvidence(pinned, "unavailable");
     function current() {
       const now = cut();
-      if (now && (same(now, pinned) || staged && same(now, staged))) return { scope: structuredClone(scope), revision, stores: now.stores };
+      if (now && (Bun.deepEquals(now, pinned, true) || staged && Bun.deepEquals(now, staged, true)))
+        return { scope: { ...scope, grant: { ...scope.grant } }, revision, stores: now.stores };
       lost = true;
     }
     return {
@@ -213,6 +215,7 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
         const attemptId = attempt === undefined ? {} : { attempt };
         const origin = structuredClone(enrollment.origin);
         const catalog = origin.kind === "catalog";
+        const root = catalog && enrollment.root;
         const bytes = config.workers.readBytes;
         const placement = chat === undefined ? null : db.query(`SELECT t.character,t.folder,c.created,c.seed
           FROM tree_chat t JOIN chat c ON c.user=t.user AND c.id=t.chat
@@ -252,8 +255,9 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
           }
           // On this lease the exact signed birth already covers every
           // field. A barred refresh still verifies the new enrollment.
-          if (extended && epoch === revision) {
-            if (extended(now.birthtimeNs)) return true;
+          const signed = extended ?? (!extending && root);
+          if (signed && epoch === revision) {
+            if (signed(now.birthtimeNs) && realpathSync(paths.files) === base) return true;
             lost = true;
             return;
           }

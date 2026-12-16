@@ -440,7 +440,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           && matches(installation, resolver.inventory(locator.user).scope);
         const deliver = () => !draining && allowed() && retained()
           && chatStamp(store, facts.scope) === original && held.delivery?.(app.db) === true;
-        op = new Operation(app, clock, facts, held, handle, check, retained, candidate, deliver, sponsor);
+        op = new Operation(app, clock, facts, held, handle, check, retained, candidate, deliver, sponsor, prior);
         requireEvidence(op.current(), "forbidden");
         if (stampOfTurn) stamps.set(op, stampOfTurn);
         active.add(op);
