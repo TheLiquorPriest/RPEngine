@@ -249,7 +249,7 @@ async function mounted(
     const inventory = input.inventory;
     input.inventory = user => {
       const view = inventory(user);
-      return { ...view, barred: view.barred || at.builds.barred };
+      return { ...view, barred: view.barred || at.builds.writerBarred };
     };
     bindAuthority(at, input);
     await area.mount!(at);
@@ -804,6 +804,79 @@ async function retainedFiles(b: Bed) {
   }
   return files;
 }
+
+for (const session of ["thread", "alone"])
+test("normal shutdown drains the admitted physical Talk writer for " + session, async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  const held = gate();
+  const entering = Promise.withResolvers<AbortSignal>();
+  const resume = Promise.withResolvers<void>();
+  const other = session === "thread" ? "alone" : "thread";
+  let released = 0;
+  const first = await mounted(b, input => {
+    const enroll = input.enroll!;
+    input.enroll = async (request, stop) => {
+      const runner = await enroll(request, stop);
+      if (!runner || request.scope.session !== other) return runner;
+      entering.resolve(stop);
+      await resume.promise;
+      return { ...runner, release() { released++; runner.release(); } };
+    };
+  }, { retained }, false, held);
+  const { app, auth, authority, placed } = first;
+  const sink = { progress() {}, content() {}, finish() {}, error() {} };
+  const post = authority.post(auth, session, "bay", sink, signal, () => placed.set(session, null));
+  const head = { ...target, chat: session === "thread" ? "ship" : null, session, id: session, operation: "talk-head" };
+  try {
+    await Promise.race([first.model.received(1), post.then(() => { throw Error("ended"); })]);
+    const task = placed.get(session);
+    if (!task) throw Error("missing placement");
+    const active = await authority.read(auth, head, signal, scope => first.harness.talks!.head!(scope));
+    if ("unavailable" in active || !active.stoppable) throw Error("missing run");
+    expect(active.view.run).toBe(active.stoppable.run);
+    const pending = authority.post(auth, other, "bay", sink, signal, () => placed.set(other, null));
+    const stop = await Promise.race([entering.promise, pending.then(() => { throw Error("ended"); })]);
+    expect(stop.aborted).toBeFalse();
+    const closing = app.close();
+    expect(stop.aborted).toBeTrue();
+    expect(authority.current()).toBeUndefined();
+    resume.resolve();
+    expect(app.close()).toBe(closing);
+    expect(app.builds.barred).toBeTrue();
+    expect(app.builds.withdrawing.aborted).toBeFalse();
+    const late = authority.post(auth, session, "bay", sink, signal);
+    const [result, end, refused, canceled] = await Promise.allSettled([post, closing, late, pending]);
+    expect(canceled.status).toBe("rejected");
+    expect(released).toBe(1);
+    expect(placed.has(other)).toBeFalse();
+    expect(end.status).toBe("fulfilled");
+    expect(app.builds.withdrawing.aborted).toBeTrue();
+    expect(refused.status).toBe("rejected");
+    expect(first.state.closed).toBe(1);
+    if (result.status === "rejected") throw result.reason;
+    expect(app.settled).toBeTrue();
+    const next = await mounted(b, input => {
+      const seat = input.seat;
+      input.seat = owner => {
+        const writer = seat(owner);
+        if (!writer || owner.session !== session) return writer;
+        return { ...writer, check: key => digest(key) === task ? "owned" : "unknown",
+          interrupted: run => run === active.stoppable?.run };
+      };
+    }, { retained });
+    const parked = await next.authority.read(next.auth, head, signal, scope => next.harness.talks!.head!(scope));
+    if ("unavailable" in parked) throw Error(parked.unavailable);
+    expect(parked.stoppable).toEqual(active.stoppable);
+    expect(parked.view.run).toBeUndefined();
+    expect(first.model.requests).toHaveLength(1);
+    expect(next.model.requests).toHaveLength(0);
+  } finally {
+    held.open();
+    resume.resolve();
+    await Promise.allSettled([post, app.close()]);
+  }
+});
 
 test("the installed writer guards independent runner holds on chat and chatless Talk through reopen", async () => {
   const b = await bed();
@@ -3747,10 +3820,8 @@ test("the registered Stop and Close target one " + phase + (chat ? " chat" : " c
     if (parked) {
       task = first.placed.get(session);
       expect(task).toBeString();
-      // Let Harness publish the parked checkpoint while the writer is still held.
-      if (phase === "parked") await first.harness.close();
-      await first.app.close();
-      await post;
+      if (phase === "interrupted") first.state.revoked = true;
+      await Promise.all([post, first.app.close()]);
       owner = await open();
     }
     const { scope, result } = await head();

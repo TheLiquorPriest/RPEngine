@@ -33,7 +33,7 @@ function resume(query: Buffer, token: string): Cursor {
 
 function empty({ pin }: BoardReader): BoardRead {
   return {
-    scope: pin.path, epoch: pin.path.epoch, asOf: pin.asOf, waitingRev: pin.waitingRev,
+    access: pin.access, scope: pin.path, epoch: pin.path.epoch, asOf: pin.asOf, waitingRev: pin.waitingRev,
     runs: [], watermarks: [], rows: [], streamHeads: [], gaps: [], more: false,
   };
 }
@@ -66,6 +66,7 @@ async function generation(
     // of the same run remain independently readable.
     if (view.source === "live" && (cursor.position.source === "turn" || cursor.position.source === "job")) return;
     page.runs.push(view);
+    if (projection.omitted) page.gaps.push({ ...key, reason: projection.omitted });
     for (const stream of projection.streams ?? []) {
       requireEvidence(view.source === "live" && stream.run === run && stream.generation === generation && same(stream.scope, scope), "stale");
       const { agent, call, attempt, textAt, thinkingAt } = stream;
@@ -77,6 +78,11 @@ async function generation(
       if (file) return { file };
     } else {
       const trace = await reader.rows({ scope: trusted, run, generation }, key, filter, scan, cursor.trace, page, head);
+      if (live && page.runs.length) {
+        requireEvidence(view.what === projection.what && view.state === head?.state, "stale");
+        if (projection.choices?.length) page.choices = projection.choices;
+        if (pin.waitingRev && projection.decisions?.length) page.waiting = { rev: pin.waitingRev, items: projection.decisions };
+      }
       if (trace) return { trace, scan, head };
     }
   });
@@ -166,7 +172,7 @@ async function selected(reader: BoardReader, candidate: Candidate, filter: Filte
   if (head) candidate.generation = head.generation;
   if (!candidate.generation) return { page, next, fetched: true };
   const continuation = await generation(reader, candidate, cursor, filter, page, scan, head);
-  if (activeGeneration) {
+  if (activeGeneration || page.runs.some(run => run.source === "live")) {
     const refused = page.gaps.find(g => g.reason === "forbidden" || g.reason === "stale" || g.reason === "unavailable");
     if (refused) return { page: { ...empty(reader), gaps: [{ reason: refused.reason }] }, next: following, fetched: true };
   }
@@ -180,7 +186,9 @@ export async function boardPage(reader: BoardReader, q: BoardSelection, filter: 
     bytes, rows, binding.limits.traceShownChars]));
   const page = empty(reader);
   const base = size(page);
-  let used = base;
+  if (pin.waitingRev) page.waiting = { rev: pin.waitingRev, items: [] };
+  if (!token && pin.idle?.length) page.choices = [...pin.idle];
+  let used = size(page);
   let cursor: Cursor | undefined = token ? resume(query, token) : { position: { source: q.run ? "single" : "active" } };
   for (let work = 0; cursor && work < rows;) {
     reader.check();
@@ -192,8 +200,13 @@ export async function boardPage(reader: BoardReader, q: BoardSelection, filter: 
     const overhead = !continuation ? 0 : size([q, ask]) > bytes ? Infinity : size({ next: continuation });
     // Charge each child page once. Allow for a joining comma per array.
     const cost = size(part) - base + 5;
-    if (used + cost + overhead > bytes) {
-      if (used > base) break;
+    if (used + cost + overhead > bytes || (page.choices?.length ?? 0) + (part.choices?.length ?? 0) + (part.waiting?.items.length ?? 0) > rows) {
+      if (page.choices?.length && !page.next) {
+        const next = seal(query, cursor);
+        if (used + size({ next }) <= bytes && size([q, { ...ask, cursor: next }]) <= bytes)
+          return { ...page, next, more: true };
+      }
+      if (page.next) break;
       const skipped = part.runs[0];
       const gap = { reason: "oversize" as const, size: size(part) };
       const compact: BoardRead = { ...page, gaps: [skipped
@@ -204,6 +217,8 @@ export async function boardPage(reader: BoardReader, q: BoardSelection, filter: 
       return compact;
     }
     used += cost;
+    if (part.choices) (page.choices ??= []).push(...part.choices);
+    if (part.waiting) page.waiting = part.waiting;
     page.runs.push(...part.runs);
     page.rows.push(...part.rows);
     page.watermarks.push(...part.watermarks);

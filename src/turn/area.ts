@@ -548,9 +548,14 @@ export function turnArea(takes: TurnTakes): TurnArea {
       finishing = turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat)).finally(() => { finishing = undefined; });
     },
     stopping: async () => {
-      await closeLane();
-      await Promise.allSettled([finishing, ...told.values(), ...talks]);
-      await turns?.lane.wound();
+      try {
+        // Harness drains stored posts before closing the installed authority.
+        await closeLane();
+      } finally {
+        if (turns?.authority) app?.builds.withdraw();
+        await Promise.allSettled([finishing, ...told.values(), ...talks]);
+        await turns?.lane.wound();
+      }
     },
   };
   return { area, turns: () => turns, revisions: () => revisions };

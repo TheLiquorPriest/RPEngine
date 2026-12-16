@@ -9,8 +9,7 @@ import type { JobView } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Section } from "../../../frontend/components";
 import { onChatChange } from "../../live-watch";
-import { useRead } from "../../reading";
-import { errorWords } from "../../words";
+import { useJobRead } from "./requests";
 import { type AnswerWord, type BootstrapReader, type BootstrapShown, BootstrapView, NO_BOOTSTRAP, QuestionView, readBootstrap } from "../bootstrap";
 
 /** The bootstrap of one chat: read, started, answered and read again on the live view's word. */
@@ -36,7 +35,7 @@ function ChatBootstrap(props: { chat: string }) {
 /** The bootstrap of the chat open, or of any chat he picks. */
 export function BootstrapPart(props: { chat: string | null }) {
   const app = useApp();
-  const chats = useRead(() => app.client.call("GET /api/v1/chats", {}), []);
+  const chats = useJobRead(signal => app.client.call("GET /api/v1/chats", {}, { signal, singleAttempt: true }), []);
   const [picked, setPicked] = useState<string | null>(null);
   const chat = picked ?? props.chat;
   return (
@@ -59,34 +58,20 @@ export function BootstrapPart(props: { chat: string | null }) {
 }
 
 /** The question of a bootstrap job that asks at its limit, with what it spent and the six facts as they stand now, and his answer. */
-export function BootstrapAsk(props: { chat: string; job: JobView; stamp: number; onChanged(job: JobView): void }) {
+export function BootstrapAsk(props: { chat: string; job: JobView; stamp: number; busy: boolean; onAnswer(go: "on" | "end", askAt?: number): void }) {
   const app = useApp();
   const { chat, job } = props;
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const answer = useRead(() => app.client.call("GET /api/v1/chats/:chat/bootstrap", { chat }), [chat, job.id, job.state, props.stamp]);
-  const question = answer.value?.questions.find((q) => q.job === job.id) ?? null;
+  const answer = useJobRead(signal => app.client.call("GET /api/v1/chats/:chat/bootstrap", { chat }, { signal, singleAttempt: true }), [chat, job.id, job.state, props.stamp]);
+  const question = answer.value?.questions.find(q => q.job === job.id && q.at === job.asks?.at && q.tokens === job.asks.tokens);
   const answered = (word: AnswerWord): void => {
-    if (busy) return;
-    setBusy(true);
-    setProblem(null);
-    app.client.call("POST /api/v1/chats/:chat/bootstrap/:job/answer", { chat, job: job.id }, { body: word.go === "end" ? { go: "end" } : { go: "on", ...(word.more === null ? {} : { more: word.more }) } }).then(
-      (next) => {
-        setBusy(false);
-        props.onChanged(next);
-      },
-      (error: unknown) => {
-        setBusy(false);
-        setProblem(errorWords(error));
-      },
-    );
+    if (props.busy || !question) return;
+    props.onAnswer(word.go, word.go === "on" ? question.tokens + (word.more ?? question.more) : undefined);
   };
   if (answer.problem !== null) return <p class="rpe-line" data-problem>{answer.problem}</p>;
-  if (question === null) return answer.loading ? <p class="lre-muted rpe-line">Reading its question…</p> : null;
+  if (!question) return answer.loading ? <p class="lre-muted rpe-line">Reading its question…</p> : null;
   return (
     <div class="lre-stack" data-bootstrap-ask>
-      <QuestionView question={question} chat={chat} busy={busy} onAnswer={answered} />
-      {problem === null ? null : <p class="rpe-line" data-problem>{problem}</p>}
+      <QuestionView question={question} chat={chat} busy={props.busy} onAnswer={answered} />
     </div>
   );
 }

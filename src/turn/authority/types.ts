@@ -5,6 +5,7 @@ import type {
   AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
+import type { BoardLookup, BoardObserver } from "../board/observations";
 import type { SteerAction, SteerCall, SteerSource } from "../steer-binding";
 import type { SteerPress } from "../../shared/steer";
 import type { CallAuth } from "../../app/routes";
@@ -75,7 +76,7 @@ export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
   dispatchTalk?(call: ProducerCall, live: () => boolean): Promise<boolean>;
-  finishTalk?(live: () => boolean): Promise<void>;
+  finishTalk?(live: (readOp?: string) => boolean): Promise<void>;
   prepareRead?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean): Promise<boolean>;
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
   unit?(db: Database, op: string, index: number): Unit | undefined;
@@ -94,6 +95,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   incarnation?: string;
   catalog?: Catalog;
   commandDigest?: string;
+  receiptOnly?: boolean;
   live?: LiveRecord;
   producer?: Producer;
   enrollment?: Enrollment;
@@ -120,6 +122,7 @@ type Background = Extract<Lookup, { kind: "producer" | "recover" }>;
 export type CloseSelection = { session: string; chat: string | null; generation: string; rev: string; epoch: string; attempt?: string };
 export type Original = {
   target: Press; control: Control; variant: OwnerCommand; live?: LiveRecord;
+  lookup?: string;
   close?: { scope: TrustedRunScope; store: string; writer: string; opened: number; catalog?: Catalog & { writer: string } };
 };
 export type CloseIntent = (call: SteerCall, op: string, close?: CloseSelection) => Promise<Original | undefined>;
@@ -142,6 +145,7 @@ export interface LiveRecord {
 }
 export interface PressHold extends Partial<Pick<EvidenceHost, "visible" | "external">> {
   current(): Original | undefined;
+  prior?: { writer: string; witness: string };
   // Independently observed current selection. A retained receipt needs
   // only current(), including its original immutable selection.
   head?(): LiveObservation | undefined;
@@ -167,6 +171,7 @@ export interface ThreadOwner {
   withdraw(call: SteerCall, op: string): Promise<boolean>;
 }
 export interface LiveInputs {
+  board?: BoardLookup;
   actor?(request: RunnerRequest): ActorProof | undefined;
   activation: LiveAuthority["activation"];
   mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
@@ -205,7 +210,7 @@ export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | 
   withdrawThread?: ThreadOwner["withdraw"];
   readonly cursorKey: Uint8Array;
   receipt?(auth: CallAuth, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
-  steering?: SteerSource;
+  steering?: SteerSource & BoardObserver;
   closeIntent?: CloseIntent;
   activation?: LiveAuthority["activation"];
   // Resolve through the same open writer inventory as seat(), including the

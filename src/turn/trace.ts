@@ -189,6 +189,7 @@ export function resumedLogWords(event: Resumed, resumes: RunResumes | undefined)
 }
 
 interface OpenStream {
+  call: number;
   agent: string;
   attempt: number;
   seq: number;
@@ -268,7 +269,7 @@ function observe(cursor: TraceCursor, item: StockTraceRecord, limit: number): Re
       if (event.kind === "call_started") {
         if (!item.attempt || !Number.isSafeInteger(item.attempt) || item.attempt < 1 || (previous && item.attempt <= previous.attempt)) return "reset";
         if (!previous && cursor.calls.size >= limit) return "gap";
-        cursor.calls.set(id, { agent: agent.id, attempt: item.attempt, seq, text: 0, thinking: 0 });
+        cursor.calls.set(id, { call: event.call, agent: agent.id, attempt: item.attempt, seq, text: 0, thinking: 0 });
       } else {
         if (previous && item.attempt !== previous.attempt) return "reset";
         cursor.calls.delete(id);
@@ -551,7 +552,7 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
       function ingest(owner: TraceOwner, item: StockTraceRecord | StreamPiece): ReturnType<TraceIntake> {
         if (closed) return "duplicate";
         const report = (result: ReturnType<TraceIntake>) => {
-          board?.observe(owner, item, result);
+          board?.observe(owner, item, result, cursor?.calls);
           return result;
         };
         const { scope, run } = item;
