@@ -49,7 +49,10 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
   const { readBytes: bytes, readSources: rows } = config.workers;
   const user = auth.owner;
   const locked = await exclusive(app.paths.root);
-  const live = () => locked() && !signal.aborted && !builds.stopping.aborted &&
+  // Only observation of an already mounted inventory survives admission
+  // closing. Setup and publication still stop at the first barrier.
+  const live = (observing = false) => locked() && !signal.aborted &&
+    (!builds.stopping.aborted || observing && !setup && !builds.writerBarred) &&
     app.db === db && app.auth === auth && app.secrets === secrets && app.builds === builds &&
     !!user && auth.owner === user && app.config.lumiverse.user === user &&
     (!setup || !removing(db, user) && app.listening() === null && builds.inventoryStartup === "open" && authenticated(app, setup));
@@ -78,9 +81,9 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
   const scope = principal(user, generation, sign);
   let closed = false;
   const close = async () => { closed = true; key.fill(0); };
-  const valid = () => !closed && live() && stamp(secrets.path) === identity;
+  const valid = (observing = false) => !closed && live(observing) && stamp(secrets.path) === identity;
   function current() {
-    if (!valid()) { void close(); return; }
+    if (!valid(true)) { void close(); return; }
     const row = read.get(user);
     if (row && row.generation === generation && Number.isSafeInteger(row.stores) && row.stores >= 0 &&
       row.seal === sign(["inventory", scope, row.stamp, row.stores])) {
@@ -94,7 +97,7 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
       +coalesce(octet_length(catalog),0)+octet_length(seal)<=?`;
   function verify(row: StoreRow | null): Birth | undefined {
     if (!row) return;
-    requireEvidence(valid() && row.seal === sign(["birth", scope, row.body]), "forbidden");
+    requireEvidence(valid(true) && row.seal === sign(["birth", scope, row.body]), "forbidden");
     const item: Birth = JSON.parse(row.body);
     requireEvidence(item.store === row.store && item.device === row.device && item.inode === row.inode &&
       row.catalog === (item.catalog ? digest(item.chat) : null), "conflict");
@@ -352,6 +355,11 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
         account: auth => app.auth === auth ? source.current()?.scope : undefined,
         inventory: {
           current: source.current, enrolled: source.enrolled, close: source.close,
+          continuity(store) {
+            const cut = source.current();
+            const birth = cut && source.byStore(store);
+            if (birth) return source.sign(["thread-receipt", cut, birth]);
+          },
           original: (store, op, index) => lookup(store, op, index)?.approval,
         },
         record,

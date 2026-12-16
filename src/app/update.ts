@@ -321,6 +321,8 @@ export class Builds {
   #checking: Promise<BuildsStatus> | null = null;
   #waiting: PromiseWithResolvers<void> | null = null;
   readonly #stop = new AbortController();
+  readonly #withdraw = new AbortController();
+  #deadline = Infinity;
   readonly #pending: (() => number)[] = [];
   #epoch = 0;
   #barrier: Barrier | null = null;
@@ -602,8 +604,22 @@ export class Builds {
     return this.#deciding || this.#blocked;
   }
 
+  // Admission ends immediately. Only a writer already holding a stored
+  // submission can use the rest of the app's shutdown budget to settle.
+  get withdrawing(): AbortSignal {
+    return this.#withdraw.signal;
+  }
+
+  get writerBarred(): boolean {
+    return this.withdrawing.aborted || performance.now() >= this.#deadline || this.#deciding || this.#reserved;
+  }
+
   get #blocked() {
-    return this.returning || this.stopping.aborted || this.#restart === "restarting" || (this.#barrier !== null && performance.now() < this.#barrier.deadline && (this.deps.now ?? Date.now)() < this.#barrier.until);
+    return this.stopping.aborted || this.withdrawing.aborted || this.#reserved;
+  }
+
+  get #reserved() {
+    return this.returning || this.#restart === "restarting" || (this.#barrier !== null && performance.now() < this.#barrier.deadline && (this.deps.now ?? Date.now)() < this.#barrier.until);
   }
 
   admitted(): void {
@@ -615,7 +631,15 @@ export class Builds {
     this.#pending.push(count);
   }
 
-  close(): void {
+  withdraw(): void {
+    if (!this.withdrawing.aborted) this.#withdraw.abort();
+  }
+
+  close(deadline?: number): void {
+    if (deadline === undefined || !Number.isFinite(deadline) || deadline <= performance.now()
+      || this.#deciding || this.#reserved) this.withdraw();
+    else this.#deadline = Math.min(this.#deadline, deadline);
+    if (this.stopping.aborted) return;
     this.#stop.abort();
     this.#pressed = false;
     if (this.#restart === "waiting") this.#restart = "none";

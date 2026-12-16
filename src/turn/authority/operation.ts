@@ -130,12 +130,14 @@ export class Operation {
   #effect = false;
   #closed = false;
   #completed = false;
+  readonly #stopping: AbortSignal;
   get open() { return !this.#closed; }
 
   constructor(app: App, clock: Clock, readonly facts: Admission, readonly held: Held, peer: ContractFences,
     private readonly check: (placing?: string) => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean) {
     const { scope, store, use, recipient, limits, binding, producer } = facts;
     this.scope = candidate?.scope ?? scope;
+    this.#stopping = app.builds.stopping;
     const recovery = use.kind === "recover";
     const provenance = held.provenance;
     const evidence = this.evidence = new EvidenceService({
@@ -205,6 +207,12 @@ export class Operation {
   }
 
   current(): boolean {
+    return !this.#stopping.aborted && this.checkpoint();
+  }
+
+  // Existing leases recheck every dependency through final settlement.
+  // The installation permits that path only for the exact stored post.
+  checkpoint(): boolean {
     if (!this.#live) return false;
     const { scope, basis, use, origin, binding } = this.facts;
     // compare() calls the same synchronous authority check before walking refs.
@@ -234,7 +242,7 @@ export class Operation {
       || !this.current()) return false;
     if (phase === "admission") this.#admitted = true;
     if (phase === "effect") {
-      if (!this.#admitted || this.facts.live && !same(this.held.head?.(), this.facts.live.head)) return false;
+      if (this.facts.receiptOnly || !this.#admitted || this.facts.live && !same(this.held.head?.(), this.facts.live.head)) return false;
       this.#effect = true;
       return this.current();
     }
@@ -305,7 +313,7 @@ export class Operation {
     let live = true;
     const current = () => {
       try {
-        if (live && this.current() && this.approvalsSince(start) && sameScope(data.scope, snapshot.scope)
+        if (live && this.checkpoint() && this.approvalsSince(start) && sameScope(data.scope, snapshot.scope)
           && same(data, snapshot) && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
           && Buffer.compare(key, cursorKey) === 0) return live;
       } catch { /* Invalidated below. */ }

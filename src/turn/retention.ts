@@ -79,7 +79,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
   const { db, builds, writes, paths } = app;
   const { readSources: rows, readBytes: bytes } = app.config.workers;
   const abort = new AbortController();
-  const stopped = AbortSignal.any([signal, builds.stopping, abort.signal]);
+  const stopped = AbortSignal.any([signal, builds.withdrawing, abort.signal]);
   requireEvidence(!starting.has(db) && !mounts.has(db), "conflict");
   starting.add(db);
   let closing: Promise<void> | undefined;
@@ -115,7 +115,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     function inventory(account: string) {
       requireEvidence(user === account && live(), "forbidden");
       const state: InventoryState = scanned && !refreshing && !removing(db, user) && !unplaced(db, user) ? "ready" : "unresolved";
-      return { scope: structuredClone(scope), state, barred: !opened || preparing || refreshing || builds.barred };
+      return { scope: structuredClone(scope), state, barred: !opened || preparing || refreshing || builds.writerBarred };
     }
     complete(live());
     const database = await databaseIdentity(paths.database);

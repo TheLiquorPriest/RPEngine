@@ -320,8 +320,11 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     file: options.appFile ?? null,
     closed: (error) => closedByStop(error, closedDatabase),
   });
+  let mountedAll = false;
   if (options.signal?.aborted) builds.close();
-  else options.signal?.addEventListener("abort", () => builds.close(), { once: true });
+  else options.signal?.addEventListener("abort", () => {
+    builds.close(mountedAll ? performance.now() + config.service.stopWaitMs : undefined);
+  }, { once: true });
   await builds.start();
   routes.add(
     "app",
@@ -428,6 +431,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
         const expire = () => {
           if (elapsed) return;
           elapsed = true;
+          builds.withdraw();
           index.expire();
           writes.expire();
           deadlineReached.abort();
@@ -435,7 +439,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
         };
         const timer = setTimeout(expire, timeoutMs);
         writes.stopping(deadline, config.database.busyMs);
-        builds.close();
+        builds.close(mountedAll ? deadline : undefined);
         if (timeoutMs <= 0) expire();
         const wait = async (work: Promise<unknown>, phase: string, area?: string): Promise<void> => {
           const ended = work.then(() => true, (error: unknown) => {
@@ -478,6 +482,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
           await Promise.all([wait(database, "database and workers"), wait(index.close(), "index")]);
           settled = !elapsed && !failed && performance.now() < deadline;
         } finally {
+          builds.withdraw();
           clearTimeout(timer);
         }
       };
@@ -499,5 +504,6 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     await app.close();
     throw error;
   }
+  mountedAll = true;
   return app;
 }

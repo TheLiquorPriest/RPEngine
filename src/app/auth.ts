@@ -184,6 +184,23 @@ interface TokenRow {
   expires: number | null;
 }
 
+// Only signed thread commands need proof of issuance since their mount.
+// Retain bounded fingerprints, never bearer text or usable credential hashes.
+// Eviction requires another sign-in for those commands alone.
+const MAX_PAGE_ISSUES = 10_000;
+type PageIssues = { db: Database; pages: Map<string, { by: TokenMaker; made: number; until: number }> };
+const issues = new WeakMap<Auth, PageIssues>();
+
+export function observePageIssues(auth: Auth, db: Database) {
+  const current: PageIssues = { db, pages: new Map() };
+  issues.set(auth, current);
+  return (credential: CallCredential, now: number) => {
+    if (credential.kind !== "page" || issues.get(auth) !== current) return false;
+    const page = current.pages.get(secretHash(credential.hash));
+    return !!page && page.by === credential.madeBy && page.until === credential.until && page.made <= now && now < page.until;
+  };
+}
+
 /** The server's checks. Every check reads the database, so a key the command line makes or retires counts at once. */
 export class Auth {
   constructor(private readonly deps: AuthDeps) {}
@@ -226,20 +243,40 @@ export class Auth {
     return this.deps.writes.run((db) => insertKey(db, this.deps.owner, kind, this.deps.now(), undefined, this.deps.webKeyMs), `a new ${kind} key`);
   }
 
+  private async mint(by: TokenMaker, ttl: number, label: string): Promise<PageToken> {
+    const mount = issues.get(this);
+    const { owner } = this.deps;
+    const { page, made, local } = await this.deps.writes.run(db => {
+      const made = this.deps.now();
+      const page = insertPageToken(db, owner, by, ttl, made);
+      return { page, made, local: db === this.deps.db && db === mount?.db };
+    }, label);
+    // Publish only after commit, and only to the observer that saw this
+    // mint begin. A queued issuance cannot cross into a later mount.
+    if (local && mount && issues.get(this) === mount && owner === this.owner) {
+      const { pages } = mount;
+      if (pages.size >= MAX_PAGE_ISSUES) pages.delete(pages.keys().next().value!);
+      const hash = secretHash(page.token);
+      pages.set(secretHash(hash), { by, made, until: page.expires });
+    }
+    return page;
+  }
+
   /** A page token for `user`, refused unless `user` is the one this RPE belongs to. */
   async mintPageToken(user: string, by: TokenMaker): Promise<PageToken> {
     if (user !== this.deps.owner) throw new AuthRefused(403, "Page tokens are made only for the Lumiverse user this RPE belongs to.");
-    return await this.deps.writes.run((db) => insertPageToken(db, user, by, this.deps.pageTokenMs, this.deps.now()), "a page token");
+    return this.mint(by, this.deps.pageTokenMs, "a page token");
   }
 
   /** A session for `client` (a page token of the user this RPE belongs to, held `sessionMs`), which the printed web token or a Lumiverse sign-in is traded for. It says who asked for it. */
   async mintSession(client: Client): Promise<PageToken> {
-    return await this.deps.writes.run((db) => insertPageToken(db, this.deps.owner, client, this.deps.sessionMs, this.deps.now()), "a session");
+    return this.mint(client, this.deps.sessionMs, "a session");
   }
 
   /** Ends the session by its hash: it opens nothing from now on. */
   async endSession(hash: string): Promise<void> {
     await this.deps.writes.run((db) => db.run("DELETE FROM page_token WHERE hash = ? AND user = ? AND kind = 'page'", [hash, this.deps.owner]), "ending a session");
+    issues.get(this)?.pages.delete(secretHash(hash));
   }
 
   /**
