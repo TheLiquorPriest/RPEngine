@@ -252,6 +252,83 @@ test("an approval cannot cross question types, origin or revocation", async () =
   expect(effects).toEqual([{ kind: "approval", target: choice.approval, answer: { go: false, reason: "Wait." } }]);
 });
 
+test("the original turn Stop pins the confirmed observation through page dispatch and never retries a replacement", async () => {
+  const hold = gate();
+  const b = await openTurnBed({ answers: [{ pieces: [{ hold }, { text: "Later." }] }] });
+  beds.push(b);
+  b.host.send(CHAT, "I climb the stairs.");
+  const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  try {
+    const active = await b.until("the lead's first request", () => {
+      const run = b.turns.runs.ofChat(USER, CHAT)[0];
+      return run?.traceRun && b.model.requests.length ? run : undefined;
+    });
+    const { turn, session } = active;
+    const run = active.traceRun!;
+    const path = `/api/v1/chats/${CHAT}/turns/${turn}/stop`;
+    const observed = { run, generation: "gen1", epoch: "branch-1", attempt: "attempt1", rev: "rev1", confirmTurn: turn };
+    const stop = (op: string, change: Record<string, string> = {}) =>
+      b.page("POST", path + "?" + new URLSearchParams({ ...observed, op, ...change }));
+    const original = b.turns.lane.stopAdapter.bind(b.turns.lane);
+    const attempts: string[] = [];
+    b.turns.lane.stopAdapter = (user, id, trace) => {
+      attempts.push(trace);
+      return original(user, id, trace);
+    };
+    // Before activation a guarded request must never reach the compatibility path.
+    expect((await stop("inactive")).status).toBe(503);
+    expect((await b.page("POST", path + "?op=partial")).status).toBe(400);
+    const legacy = b.turns.lane.stop;
+    const options: unknown[] = [];
+    b.turns.lane.stop = (user, selected, option) => {
+      options.push([user, selected, option]);
+      return legacy.call(b.turns.lane, user, selected, option);
+    };
+    try {
+      expect((await b.page("POST", path + "?only=owed&atNextRequest=true")).body).toEqual({ stopped: false });
+      expect(options).toEqual([[USER, turn, { only: "owed", atNextRequest: true }]]);
+    } finally {
+      b.turns.lane.stop = legacy;
+    }
+    const { choice, state, effects } = controls(b, turn, run, session);
+    choice.adapterGeneration = active.generation!;
+    choice.leads = [{ turn, run }];
+    expect((await b.page("POST", path)).status).toBe(409);
+    expect((await b.page("POST", path + "?atNextRequest=false")).status).toBe(409);
+    expect((await stop("mixed", { only: "owed" })).status).toBe(400);
+    expect((await stop("next", { atNextRequest: "true" })).status).toBe(400);
+    expect((await stop("wrong", { confirmTurn: "another" })).status).toBe(400);
+    const { attempt, ...partial } = observed;
+    expect((await b.page("POST", path + "?" + new URLSearchParams({ ...partial, op: "partial" }))).status).toBe(400);
+    state.missing = true;
+    expect((await stop("absent")).status).toBe(404);
+    state.missing = false;
+    state.allowed = false;
+    expect((await stop("revoked")).status).toBe(403);
+    state.allowed = true;
+    for (const field of ["generation", "epoch", "rev", "run", "attempt"]) {
+      expect((await stop("wrong-" + field, { [field]: "replacement" })).status).toBe(409);
+    }
+    // Same chat, turn and trace id, but the adapter changed after the player confirmed.
+    choice.adapterGeneration = "replacement";
+    expect((await stop("replaced")).status).toBe(409);
+    expect(active.stop.signal.aborted).toBe(false);
+    expect(attempts).toHaveLength(0);
+    expect(effects).toHaveLength(0);
+    choice.adapterGeneration = active.generation!;
+    const sent = await stop("actual");
+    expect(sent.body).toMatchObject({ stopped: true, receipt: {
+      op: "actual", observed: "rev1", generation: "gen1", target: turn, requested: "stopTurn", state: "effective",
+    } });
+    expect((await generating).stopped).toBe(true);
+    expect(effects).toEqual([{ kind: "stopTurn", turn }]);
+    expect(attempts).toEqual([run]);
+  } finally {
+    hold.open();
+    await generating;
+  }
+});
+
 for (const lost of [false, true]) test("a standing lead requires confirmation and cancels once on " + (lost ? "uncertain" : "effective") + " Stop", async () => {
   const hold = gate();
   const b = await openTurnBed({ answers: [{ pieces: [{ hold }, { text: "Later." }] }] });

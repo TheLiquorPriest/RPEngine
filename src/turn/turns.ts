@@ -276,7 +276,7 @@ interface Ending {
   notices?: LinesPart | undefined;
   lastText: boolean;
   hold: number | null;
-  heading: ((agent: AgentRef) => string | undefined) | null;
+  heading: ((agent: AgentRef) => readonly string[]) | null;
   thinking: Omit<ThinkingOutOptions, "clock"> | null;
   resumes: boolean;
 }
@@ -301,9 +301,23 @@ export function characterName(store: Store, user: string, chat: string): (id: st
   return (id) => findCharacter(store.db, user, chatLine(store.user(user), chat), id)?.name ?? null;
 }
 
-/** The line that heads a stretch of `agent`'s thinking: the progress part's `thinking` row, filled with what a person calls it (`agentNaming`). */
-export function thinkingHeading(progress: LinesPart | undefined, agent: AgentRef, character: (id: string) => string | null): string | undefined {
-  return progress?.line("thinking", agentNaming(agent, character));
+/** One heading sequence per reply. A missing row suppresses only its own line. */
+export function thinkingHeadings(progress: Pick<LinesPart, "line"> | undefined, character: (agent: AgentRef, id: string) => string | null) {
+  let headed: { lane: string | undefined } | null = null;
+  return (agent: AgentRef): readonly string[] => {
+    const lane = agent.agentLane;
+    const rows: string[] = [];
+    if (headed === null || headed.lane !== lane) {
+      const known = lane !== undefined && ["gm", "story", "record", "reply", "cast", "world"].includes(lane);
+      const fields = lane === undefined ? { is: { other: true } } : { is: { [known ? lane : "other"]: true }, lane };
+      const band = progress?.line("lane", fields);
+      if (band) rows.push(band);
+      headed = { lane };
+    }
+    const name = progress?.line("thinking", agentNaming(agent, (id) => character(agent, id)));
+    if (name) rows.push(name);
+    return rows;
+  };
 }
 
 /**
@@ -1441,7 +1455,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // Each stretch of an agent's thinking is headed in the progress part's words, a character by the name the cast gives it in this chat.
       const progressLines = lines(progress);
       const characterOf = characterName(this.#d.store, user, chat);
-      const heading = (agent: AgentRef): string | undefined => thinkingHeading(progressLines, agent, playsGroup(agent) ? (plays) => groupAt(this.#d.store, user, chat, run.turn, plays)?.name ?? null : characterOf);
+      const heading = thinkingHeadings(progressLines, (agent, plays) => playsGroup(agent) ? groupAt(this.#d.store, user, chat, run.turn, plays)?.name ?? null : characterOf(plays));
       const thinking = { everyMs: settings.thinkingEveryMs, chars: settings.thinkingChars, held: progressLines?.line("thinking_held", {}), still: (fields: { elapsed: string }) => progressLines?.line("still", fields), silenceMs: settings.silenceMs };
       const wholeHoldMs = tagged.whole === true ? (settings.wholeHoldSet ? settings.wholeHoldSeconds * 1000 : (tagged.hold ?? settings.wholeHoldSeconds * 1000)) : null;
       prepared();
@@ -3600,29 +3614,15 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     // The thinking that goes to the chat is gathered and sent at most every so often, and only so much of it (`thinking-out.ts`); every
     // other text sends what is gathered first, so the block reads in the order the harness gave it.
     const thoughts = heading === null || ending.thinking === null ? null : new ThinkingOut(out, { clock, ...ending.thinking });
-    const emit = (delta: string) => {
-      if (heldWhole) {
-        heldRest += delta;
-      } else {
-        if (run.firstWord === null) run.firstWord = clock.now();
-        released();
-        thoughts?.send();
-        out.content(delta);
-        thoughts?.sent();
-      }
-      piece({ from: run.reply.length, text: delta });
-      run.reply += delta;
-    };
     // A protected final part cannot fall back to ordinary content or the
     // held remainder. Record only the destination's positive local result.
     const accept = (text: string, current: () => boolean) => {
       const open = () => !answered && !heldWhole && !signal.aborted && !run.stop.signal.aborted && current();
       if (!open() || !out.acceptContent) return;
-      thoughts?.send();
+      thoughts?.end();
       if (!open()) return;
       const state = out.acceptContent(text);
       if ((state !== "enqueued" && state !== "buffered") || !open()) return;
-      thoughts?.sent();
       run.firstWord = clock.now();
       released();
       piece({ from: 0, text });
@@ -3641,9 +3641,25 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       ...(heading === null || thoughts === null
         ? {}
         : {
-            thinking: (thought: ThinkingPiece) => thoughts.thinking(thought.text, thought.first ? heading(thought.agent) : undefined),
+            thinking: (thought: ThinkingPiece) => {
+              if (answered || run.released !== null || !thought.text) return;
+              thoughts.thinking(thought.text, thought.first ? heading(thought.agent) : undefined);
+            },
           }),
-      content: emit,
+      content: (delta) => {
+        if (heldWhole) {
+          heldRest += delta;
+          piece({ from: run.reply.length, text: delta });
+          run.reply += delta;
+          return;
+        }
+        if (run.firstWord === null) run.firstWord = clock.now();
+        released();
+        thoughts?.end();
+        out.content(delta);
+        piece({ from: run.reply.length, text: delta });
+        run.reply += delta;
+      },
       finish: (usage) => {
         released();
         run.finished = clock.now();
@@ -3672,7 +3688,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       },
       error: (e: ReplyError) => {
         answered = true;
-        thoughts?.send();
+        thoughts?.end();
         // A Settle now run owes no reply: ending with none is how it settles, its own end and no error, and nothing goes out.
         if (run.kind === "settle" && e.code === "no-reply") {
           replied.resolve();

@@ -2,7 +2,8 @@
 // the original enrollment. Harness observes that writer's tasks and journal.
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
-import type { HostUserScope, TrustedScope } from "rp-harness/contract";
+import { observeWriter, type WriterHold } from "rp-harness";
+import type { AgentRef, DurablePort, EffectIntent, HostUserScope, Ref, TrustedRunScope, WorkRef } from "rp-harness/contract";
 import type { App } from "../app/app";
 import { sessionDatabases } from "../tree/session-database";
 import { requireEvidence, same } from "./evidence/scope";
@@ -13,13 +14,6 @@ import { placementStamp } from "./retention-placement";
 type FileId = PhysicalWriter["file"];
 export type AccountReader = (auth: App["auth"]) => HostUserScope | undefined;
 
-export interface WriterHold {
-  current(): {
-    scope: HostUserScope; chat: string | undefined; session: string; store: string; writer: string;
-    attempt?: string; earlier?: boolean; history: readonly string[]; file: FileId; barred: boolean;
-  } | undefined;
-  original(op: string, index: number): TrustedScope | undefined;
-}
 export interface ObservedWriter extends Pick<PhysicalWriter, "writer" | "pending"> {
   close(): void;
 }
@@ -39,18 +33,50 @@ export interface FileEnrollment {
   aliases: PhysicalWriter["aliases"];
 }
 
-export interface HeldInventory {
+// The creator verifies the original signature and work assignment before
+// returning this indexed approval. The current account permits inspection.
+// Only the creator can attest the original agent and signed run grant.
+export interface OriginalApproval {
+  account: HostUserScope;
+  store: string;
+  root: string;
+  scope: TrustedRunScope;
+  agent?: AgentRef;
+  grant: Ref;
+  work: WorkRef;
+  intent: EffectIntent;
+}
+
+export interface CreatorInventory {
   // The creator withdraws the whole stamp before a physical lease changes.
   // A missing or unverifiable original cannot be replaced by a file lookup.
   current(): { scope: HostUserScope; stamp: string; stores: number } | undefined;
   enrolled(file: FileId): FileEnrollment | undefined;
-  original(store: string, op: string, index: number): TrustedScope | undefined;
-  observe(hold: WriterHold, signal: AbortSignal): Promise<ObservedWriter>;
+  continuity?(store: string): string | undefined;
+  original(store: string, op: string, index: number): OriginalApproval | undefined;
   close(): Promise<void>;
 }
 
-function named(value: string) {
+export interface HeldInventory extends CreatorInventory {
+  observe(hold: WriterHold, signal: AbortSignal): Promise<ObservedWriter>;
+}
+
+function named(value: unknown): value is string {
   return typeof value === "string" && !!value.trim() && !value.includes("\0") && value.isWellFormed();
+}
+
+function approvedRun({ scope, agent, grant, work, intent }: OriginalApproval, principal: string) {
+  const { path, session, turn } = scope;
+  if (!named(scope.principal) || !named(session) || intent.actor !== scope.principal ||
+      !same(intent.basis.scope, path) || !same(intent.origin, work) || !same(scope.grant, grant)) return false;
+  if (grant.space !== path.space || (grant.part !== undefined && !named(grant.part)) ||
+      ![grant.space, grant.kind, grant.id, grant.rev, grant.digest, path.branch, path.epoch,
+        work.assignment, work.attempt].every(named) || !Object.values(path).every(named) ||
+      turn !== path.turn || (scope.chat === undefined && turn !== undefined) ||
+      work.attempt !== path.attempt || (work.session !== undefined && work.session !== session)) return false;
+  if (agent === undefined) return scope.principal === principal;
+  return agent.id === scope.principal && named(agent.definition) && named(work.run) &&
+    (agent.parent === undefined || named(agent.parent)) && agent.job === work.job;
 }
 
 function withdraw(held: Set<() => void>) {
@@ -63,8 +89,16 @@ function withdraw(held: Set<() => void>) {
   if (errors.length) throw new AggregateError(errors);
 }
 
-export async function physicalOwner(app: App, account: AccountReader, inventory: HeldInventory,
-  signal: AbortSignal): Promise<RetentionOwner> {
+export function physicalOwner(app: App, account: AccountReader, inventory: HeldInventory, signal: AbortSignal) {
+  return openPhysical(app, account, inventory, signal, (_, hold, stop) => inventory.observe(hold, stop));
+}
+
+export function piPhysicalOwner(app: App, account: AccountReader, inventory: CreatorInventory, signal: AbortSignal) {
+  return openPhysical(app, account, inventory, signal, observeWriter);
+}
+
+async function openPhysical(app: App, account: AccountReader, inventory: CreatorInventory, signal: AbortSignal,
+  observe: (port: DurablePort, hold: WriterHold, stop: AbortSignal) => Promise<ObservedWriter>): Promise<RetentionOwner> {
   const { auth, builds, db, writes, config, paths } = app;
   const stopped = AbortSignal.any([builds.withdrawing, signal]);
   let active = new Set<() => void>(), previous = new Set<() => void>();
@@ -113,7 +147,12 @@ export async function physicalOwner(app: App, account: AccountReader, inventory:
       lost = true;
     }
     return {
-      current,
+      current, durable: disk,
+      ...(inventory.continuity && {
+        continuity: (lease: string, store: string) => opened && !builds.barred && lease === writer && current()
+          ? inventory.continuity?.(store) : undefined,
+      }),
+      issuingWriter: () => opened && builds.barred && current() ? writer : undefined,
       opened() {
         requireEvidence(!opened && current() && !db.inTransaction && !writes.waiting && openingRetention(db), "unresolved");
         opened = true;
@@ -131,7 +170,7 @@ export async function physicalOwner(app: App, account: AccountReader, inventory:
         requireEvidence(builds.barred && current(), "unresolved");
         withdraw(previous);
       },
-      async resolve(location, stop, file) {
+      async resolve(location, stop, file, member) {
         const cancel = AbortSignal.any([stopped, stop]);
         const barred = () => !opened || builds.barred;
         requireEvidence(!builds.stopping.aborted && barred() && current() && !cancel.aborted, "unavailable");
@@ -139,6 +178,7 @@ export async function physicalOwner(app: App, account: AccountReader, inventory:
         requireEvidence(enrollment && Object.hasOwn(enrollment, "chat") && same(enrollment.scope, scope) &&
           enrollment.file.dev === file.dev && enrollment.file.ino === file.ino, "unavailable");
         const { chat, session, store, earlier, attempt, members } = enrollment;
+        const attemptId = attempt === undefined ? {} : { attempt };
         const origin = structuredClone(enrollment.origin);
         const catalog = origin.kind === "catalog";
         const bytes = config.workers.readBytes;
@@ -186,26 +226,28 @@ export async function physicalOwner(app: App, account: AccountReader, inventory:
         const hold: WriterHold = {
           current() {
             if (!held()) return;
-            return { scope: structuredClone(scope), chat, session, store, writer, attempt, earlier, history,
+            return { scope: structuredClone(scope), chat, session, store, writer, ...attemptId, earlier, history,
               file: { ...file }, barred: barred() };
           },
           original(op, index) {
             if (builds.stopping.aborted || !named(op) || !Number.isSafeInteger(index) || index < 0 || !held() || !barred()) return;
-            const original = inventory.original(store, op, index);
-            if (original && original.user === user && original.host === scope.host && original.principal === scope.principal &&
+            const approval = structuredClone(inventory.original(store, op, index));
+            if (!approval || approval.store !== store || approval.root !== session || !same(approval.account, scope)) return;
+            const { scope: original, intent, work } = approval;
+            if (intent.op === op && intent.index === index && original.user === user && original.host === scope.host &&
                 Object.hasOwn(original, "chat") && original.chat === chat && generations.has(original.generation) &&
-                held() && barred()) return structuredClone(original);
+                approvedRun(approval, scope.principal) && member(original.session, work) && held() && barred()) return original;
           },
         };
         requireEvidence(!cancel.aborted && held() && barred(), "unavailable");
-        const observed = await inventory.observe(hold, cancel).catch(error => {
+        const observed = await observe(disk, hold, cancel).catch(error => {
           released = true;
           throw error;
         });
         try {
           const identity = observed.writer.current();
           requireEvidence(!cancel.aborted && held() && barred() && identity && Object.hasOwn(identity, "chat") &&
-            same(identity, { ...owner, store, writer, generation: scope.generation, attempt }), "unavailable");
+            same(identity, { ...owner, store, writer, generation: scope.generation, ...attemptId }), "unavailable");
           active.add(() => { released = true; observed.close(); });
           let count = 1;
           return {

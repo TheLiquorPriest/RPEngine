@@ -1,22 +1,24 @@
-// What the chat's live trace says is going on (plan §14, PlanChatUI-P1): a turn's run begins, who is at
-// work, the newest progress line it gave, whether its model call is held by his pause on Live, and how
-// it ended. Folded from the events the page hears as they come, so the HUD and Now show a turn the moment
-// it starts, name the agent at work and the newest progress line, say Paused while the run is held, and
-// say a failed run failed; and, where a turn ended before a word of its reply went out and the empty reply
-// Lumiverse kept for it stays in the chat, what to do with that reply. A page that was not following when
-// these were told (opened while a turn runs, or after one ended) folds the same from the chat's newest
-// turn as the Live view reads it (`toldOfTurn`): its trace, its newest progress line, and the empty reply
-// it left standing. A failure of RPE's hide of the chat's old messages in Lumiverse after a turn (`history_hide`, plan 3.2.1 item 11)
-// is the line while no run goes on, until a hide ends well or the next run begins. Nothing is read on a timer.
+// Only the current board inventory establishes an active run. Its scanned position,
+// not the number of returned rows, is where live changes start. An older turn
+// read can still describe a failure, but can never authorize a Stop.
 
+import type { BoardKey, BoardPath, BoardRead } from "../../../shared/board";
 import type { Activity } from "../../../shared/turn-activity";
-import type { HaltedTurn, LiveEvent, TurnReply, TurnRow, TurnState } from "../../../shared/api";
+import type { HaltedTurn, LiveEvent, TurnReply } from "../../../shared/api";
 import { endedWords } from "../../trace-view";
+
+/** Keep only the oldest wait's summary and count on the line. */
+interface Waiting {
+  at: number;
+  words: string;
+}
 
 /**
  * What the page knows of the chat's run: the line shown (null when none runs and none failed), whether the run's call is held, and the
  * turn whose empty reply stays in the chat with what to do with it, which the line keeps saying until the next run begins. While a turn
- * runs, RPH's id for its run and the definition of each of its agents by handle, so the line can say whose thinking or writing streams.
+ * runs, RPH's id for its run and the definition of each of its agents by handle, so the line can say whose thinking or writing streams;
+ * its lead's handle, the lane of each of its agents at work (null: unassigned), and the phase its lead entered last. Also the
+ * other live runs whose end invalidates the beside count.
  */
 export interface RunLine {
   activity: Activity | null;
@@ -24,6 +26,11 @@ export interface RunLine {
   empty?: { turn: string; words: string };
   run?: string;
   agents?: Readonly<Record<string, string>>;
+  lead?: string;
+  atWork?: Readonly<Record<string, string | null>>;
+  paused?: readonly string[];
+  phase?: string;
+  beside?: readonly string[];
   /** The line is a failure of RPE's hide of the chat's old messages: a hide that ends well clears it. */
   hide?: true;
 }
@@ -39,30 +46,21 @@ export const NO_RUN: RunLine = { activity: null, held: false };
 export function toldOfTurn(chat: string, turn: TurnReply, halted: readonly HaltedTurn[] = []): LiveEvent[] {
   const events: LiveEvent[] = turn.trace.map((record) => ({ chat, seq: 0, kind: "trace", at: record.at, data: record }));
   const last = turn.trace.at(-1);
-  const progress = turn.reply.progress.at(-1);
-  if (last !== undefined && progress !== undefined) events.push({ chat, seq: 0, kind: "reply", at: last.at, data: { run: last.run, line: turn.reply.progress.length - 1, progress } });
+  const reply = turn.runs?.find((each) => each.run === last?.run)?.reply ?? turn.reply;
+  const progress = reply.progress.at(-1);
+  if (last && progress) events.push({ chat, seq: 0, kind: "reply", at: last.at, data: { run: last.run, line: reply.progress.length - 1, progress } });
   if (turn.emptyReply !== null) events.push({ chat, seq: 0, kind: "empty_reply", at: last?.at ?? 0, data: { turn: turn.id, message: turn.emptyReply, off: true } });
   for (const h of [...halted].reverse()) events.push({ chat, seq: 0, kind: "turn_halted", at: h.at, data: { turn: h.turn, message: h.message, cause: h.cause } });
   return events;
 }
 
-/** A turn's read folded as if heard, with the chat's halted list: a run its trace leaves going on that the turn no longer runs (its end was never told) clears before halted turns are folded in so Resume still shows after a restart. */
+/** Standalone history can describe an outcome or a kept reply, never present authority. */
 export function runOfTurn(chat: string, turn: TurnReply, halted: readonly HaltedTurn[] = []): RunLine {
+  if (turn.chat !== undefined && turn.chat !== chat) return NO_RUN;
   const base = foldRun(chat, NO_RUN, toldOfTurn(chat, turn));
-  const settled = base.activity?.state === "running" && turn.status !== "running" && turn.status !== "released" ? NO_RUN : base;
-  if (halted.length === 0) return settled;
+  const settled = base.activity?.state === "running" ? NO_RUN : base;
   const events: LiveEvent[] = [...halted].reverse().map((h) => ({ chat, seq: 0, kind: "turn_halted", at: h.at, data: { turn: h.turn, message: h.message, cause: h.cause } }));
   return foldRun(chat, settled, events);
-}
-
-/**
- * Whether a turn's row in the chat's list says its run line is none: the turn and each of its runs ended with their reply out, or owing
- * none (a Settle now run settled). Such a turn folds to `NO_RUN` whatever its trace holds; any other (one running, stopped, failed or at a
- * limit, which may have left an empty reply) is read whole for its line.
- */
-export function quietRow(row: TurnRow): boolean {
-  const ended = (status: TurnState): boolean => status === "released" || status === "no-reply";
-  return ended(row.status) && row.runs.every((run) => ended(run.status));
 }
 
 /** The line of a turn that ended before a word of its reply went out, where no failure of its run was told yet. */
@@ -80,10 +78,48 @@ const HALTED_WORDS: Readonly<Record<"failed" | "stopped" | "limit" | "restart", 
 const AGENT_WORDS: Readonly<Record<string, string>> = { author: "The Author", gm: "The GM", narrator: "The narrator", character: "A character" };
 const agentWords = (definition: string | undefined): string => (definition === undefined ? "An agent" : Object.hasOwn(AGENT_WORDS, definition) ? AGENT_WORDS[definition]! : `The ${definition}`);
 
+/** The board's order of the lanes; a lane of the player's own comes after them, by name. */
+const LANE_ORDER = ["gm", "story", "record", "reply", "cast", "world"];
+const laneRank = (lane: string | null): number => {
+  if (lane === null) return LANE_ORDER.length + 1;
+  const at = LANE_ORDER.indexOf(lane);
+  return at === -1 ? LANE_ORDER.length : at;
+};
+
+function lanesAtWork(line: RunLine) {
+  const counts = new Map<string | null, number>();
+  for (const [handle, lane] of Object.entries(line.atWork ?? {})) {
+    if (handle !== line.lead || lane !== null) counts.set(lane, (counts.get(lane) ?? 0) + 1);
+  }
+  return [...counts].map(([lane, count]) => ({ lane, count })).sort((a, b) => laneRank(a.lane) - laneRank(b.lane) || (a.lane ?? "").localeCompare(b.lane ?? ""));
+}
+
+/** The running line as its run's state says it: its phase, lanes, what waits on the player, the runs beside it, and whether its Stop can stop it. */
+function decorated(line: RunLine): RunLine {
+  const activity = line.activity;
+  if (activity?.state !== "running") return line;
+  const lanes = lanesAtWork(line);
+  const { phase: _phase, lanes: _lanes, ...rest } = activity;
+  return {
+    ...line,
+    activity: {
+      ...rest,
+      run: line.run,
+      ...(line.phase === undefined ? {} : { phase: line.phase }),
+      ...(lanes.length === 0 ? {} : { lanes }),
+    },
+  };
+}
+
 /** The run line after `events` (a chat's, in order) came. */
 export function foldRun(chat: string, before: RunLine, events: readonly LiveEvent[]): RunLine {
   let line = before;
   for (const event of events) {
+    if (event.chat !== chat) continue;
+    if (event.kind === "released") {
+      if (line.activity?.state === "running" && line.run === event.data.run && !line.activity.released) line = { ...line, activity: { ...line.activity, released: true } };
+      continue;
+    }
     if (event.kind === "delta") {
       // A model call of the turn's run streams: the line says whose, and whether it thinks or writes, until a progress line comes.
       const delta = event.data;
@@ -95,7 +131,7 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
     }
     if (event.kind === "reply") {
       const piece = event.data;
-      if ("progress" in piece && line.activity?.state === "running") line = { ...line, activity: { ...line.activity, label: piece.progress } };
+      if ("progress" in piece && piece.run === line.run && line.activity?.state === "running") line = { ...line, activity: { ...line.activity, label: piece.progress } };
       continue;
     }
     if (event.kind === "history_hide") {
@@ -106,12 +142,14 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
     }
     if (event.kind === "empty_reply") {
       const { turn, off } = event.data;
+      if (line.activity?.turn && line.activity.turn !== turn) continue;
       // Told as it happened, `off` says the setting was off; read late it is not known, and the reply stands all the same: the offer holds either way.
       const words = off
         ? "Its empty reply stays in your chat: swipe it or delete it in Lumiverse. RPE takes such replies away itself only where “Take away an empty reply a failed or stopped turn left” is on in Settings, and only once Lumiverse says their generation ended."
         : "Its empty reply stays in your chat, as RPE could not take it away: swipe it or delete it in Lumiverse.";
       const ended = line.activity?.state === "failed" && line.activity.turn === turn ? line.activity.label : ENDED_EMPTY;
-      line = { held: false, activity: { chatId: chat, turn, state: "failed", label: `${ended} ${words}`, since: event.at }, empty: { turn, words } };
+      const halted = line.activity?.halted;
+      line = { run: line.run, held: false, activity: { chatId: chat, turn, state: "failed", label: `${ended} ${words}`, since: event.at, ...(halted && { halted }) }, empty: { turn, words } };
       continue;
     }
     if (event.kind === "turn_halted") {
@@ -127,16 +165,32 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
     }
     if (event.kind !== "trace") continue;
     const { event: said, scope, at, agent, run } = event.data;
-    // Each agent of the turn's run, by its handle, as its records name it.
-    if (agent !== undefined && run === line.run && line.agents?.[agent.id] !== agent.definition) line = { ...line, agents: { ...line.agents, [agent.id]: agent.definition } };
-    if (said.kind === "run_started") {
-      if (said.run === "turn") line = { held: false, run, agents: agent === undefined ? {} : { [agent.id]: agent.definition }, activity: { chatId: chat, turn: scope.turn ?? null, state: "running", label: `${agentWords(said.lead)} is starting the turn`, since: at } };
-    } else if (said.kind === "agent_started") {
-      if (line.activity?.state === "running") line = { ...line, activity: { ...line.activity, label: `${agentWords(said.definition)} is at work` } };
-    } else if (said.kind === "paused") {
-      if (line.activity?.state === "running") line = { ...line, held: true };
-    } else if (said.kind === "resumed") {
-      line = { ...line, held: false };
+    if (scope?.chat !== chat || !run) continue;
+    if (line.run === run && line.activity?.turn && scope.turn !== line.activity.turn) continue;
+    if (said.kind === "run_started" || (said.kind === "resumed" && "run" in said)) {
+      if (said.run !== "turn" || run === line.run) continue;
+      const turn = scope.turn ?? null;
+      const label = said.kind === "run_started" ? `${agentWords(said.lead)} is starting the turn` : `${agentWords(agent?.definition)} is going on with the turn`;
+      line = { held: false, run, agents: agent ? { [agent.id]: agent.definition } : {}, lead: agent?.id, activity: { chatId: chat, turn, state: "running", cancellable: false, label, since: at } };
+      continue;
+    }
+    if (run !== line.run) continue;
+    if (said.kind === "agent_started" && agent && line.agents?.[agent.id] !== agent.definition) line = { ...line, agents: { ...line.agents, [agent.id]: agent.definition } };
+    if (said.kind === "agent_started" && line.activity?.state === "running") {
+      line = { ...line, activity: { ...line.activity, label: `${agentWords(said.definition)} is at work` } };
+      if (agent) line = { ...line, atWork: { ...line.atWork, [agent.id]: agent.agentLane ?? null } };
+    } else if (said.kind === "agent_ended" && agent && line.atWork) {
+      const { [agent.id]: _ended, ...rest } = line.atWork;
+      const { [agent.id]: _definition, ...agents } = line.agents ?? {};
+      line = { ...line, atWork: rest, agents };
+    } else if (said.kind === "workflow" && said.by === "chosen" && agent && agent.id === line.lead) {
+      line = { ...line, phase: said.phase };
+    } else if (said.kind === "paused" || (said.kind === "resumed" && "call" in said)) {
+      const key = JSON.stringify([agent?.id, said.call]);
+      const paused = new Set(line.paused);
+      if (said.kind === "paused") paused.add(key);
+      else paused.delete(key);
+      line = { ...line, paused: [...paused], held: paused.size > 0 };
     } else if (said.kind === "run_ended") {
       // A run that failed stays as the line until the next run begins; any other end clears it, but for the empty reply its turn left.
       const outcome = said.outcome;
@@ -147,5 +201,115 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
       else line = failed ? { held: false, activity: { chatId: chat, turn: scope.turn ?? null, state: "failed", label: endedWords(undefined, outcome), since: at } } : NO_RUN;
     }
   }
-  return line;
+  return line === before ? before : decorated(line);
+}
+
+export interface Position extends BoardKey {
+  path: BoardPath;
+  through: number;
+  ended: boolean;
+}
+
+export function sameRun(a: BoardKey, b: BoardKey): boolean {
+  return a.run === b.run && a.generation === b.generation && a.scope.user === b.scope.user &&
+    a.scope.chat === b.scope.chat && a.scope.session === b.scope.session && a.scope.turn === b.scope.turn;
+}
+
+export function samePath(a: BoardPath, b: BoardPath): boolean {
+  return a.space === b.space && a.branch === b.branch && a.epoch === b.epoch &&
+    a.reality === b.reality && a.scene === b.scene && a.input === b.input &&
+    a.turn === b.turn && a.attempt === b.attempt && a.take === b.take;
+}
+
+export interface RunSnapshot {
+  line: RunLine;
+  position?: Position;
+  halted?: string;
+}
+
+/** Consume one authorized page. Never keep the page, its previews, attachment ids or agent payloads. */
+export function boardLine(chat: string, page: BoardRead): RunSnapshot {
+  const { scope, epoch, asOf, runs, rows, watermarks, waitingRev } = page;
+  if (!scope.space || !scope.branch || !epoch || scope.epoch !== epoch || !asOf || page.more || page.next ||
+      page.gaps.length) throw new Error(page.gaps[0]?.reason ?? "unavailable");
+  const live = runs.filter(r => r.source === "live");
+  const seen = new Set<string>();
+  for (const head of runs) {
+    if (head.scope.chat !== chat || !head.scope.user || !head.scope.session || !head.run?.trim() || !head.generation?.trim() ||
+        head.path.space !== scope.space || head.path.branch !== scope.branch || head.path.epoch !== epoch ||
+        head.scope.user !== runs[0]?.scope.user) throw new Error("stale");
+    if (head.source !== "live") continue;
+    if (seen.has(head.run) || head.state !== "active" || head.ended !== undefined ||
+        !head.liveRev?.trim() || !Array.isArray(head.asking) || !Array.isArray(head.waits)) throw new Error("stale");
+    seen.add(head.run);
+  }
+  const turns = live.filter(r => r.what === "turn");
+  if (!turns.length) {
+    const last = runs.findLast(r => r.what === "turn" && (!scope.turn || r.turn === scope.turn));
+    if (!last) return { line: NO_RUN };
+    if (!last.turn || last.state !== "ended") throw new Error("unknown");
+    const end = rows.findLast(row => sameRun(row, last) && row.lifecycle?.kind === "run_ended");
+    const outcome = end?.lifecycle;
+    const position = { run: last.run, generation: last.generation, scope: last.scope, path: last.path, through: end?.seq ?? 0, ended: true };
+    if (outcome?.kind !== "run_ended" || !end) return { line: NO_RUN, position, halted: last.turn };
+    if (outcome.status !== "failed" && outcome.status !== "limit") {
+      return { line: NO_RUN, position, halted: outcome.status === "stopped" ? last.turn : undefined };
+    }
+    const activity: Activity = { state: "failed", chatId: chat, turn: last.turn, since: end.at, label: endedWords(last.kind, outcome) };
+    return { line: { activity, held: false }, position, halted: last.turn };
+  }
+  const selected = scope.turn ? turns.filter(r => r.turn === scope.turn) : turns;
+  const head = selected[0];
+  if (selected.length !== 1 || !head || !head.turn?.trim() || head.scope.turn !== head.turn ||
+      head.path.turn !== undefined && head.path.turn !== head.turn || head.started === undefined ||
+      !Number.isFinite(head.started) || !waitingRev?.trim()) throw new Error("stale");
+  const marks = watermarks.filter(m => sameRun(m, head));
+  const mark = marks[0];
+  // Stock's cut has its own revision, but belongs to the same path epoch.
+  if (marks.length !== 1 || !mark?.asOf || mark.epoch !== epoch || mark.through !== mark.high ||
+      (mark.through !== null && (!Number.isSafeInteger(mark.through) || mark.through < 0))) throw new Error("stale");
+  const position: Position = { run: head.run, scope: head.scope, generation: head.generation, path: head.path, through: mark.through ?? 0, ended: false };
+  let lead: string | undefined;
+  let previous = 0;
+  let released = false;
+  for (const row of rows) {
+    if (!sameRun(row, head)) continue;
+    if (!Number.isSafeInteger(row.seq) || row.seq <= previous || row.seq > position.through || row.kind === "run_ended") throw new Error("stale");
+    previous = row.seq;
+    if (row.lifecycle?.kind === "run_started" || row.lifecycle?.kind === "resumed" && "run" in row.lifecycle) lead = row.agent?.id;
+    if (row.kind === "released" && head.kind !== "settle") released = true;
+  }
+  const waiting = new Map<string, Waiting>();
+  for (const run of live) {
+    const add = (kind: string, id: string, agent: { id: string; definition: string }, at: number, rev: string) => {
+      if (!id || !agent?.id || !rev || !Number.isFinite(at)) throw new Error("stale");
+      const key = JSON.stringify([kind, run.run, run.generation, agent.id, id]);
+      const older = waiting.get(key);
+      if (!older || older.at > at) waiting.set(key, { at, words: agentWords(agent.definition) });
+    };
+    for (const wait of run.waits ?? []) {
+      if (wait.ended !== undefined) continue;
+      const reason = wait.reason;
+      if (reason.on === "approval" || reason.on === "player") {
+        if (!wait.agent) throw new Error("stale");
+        add(reason.on, reason.on === "player" ? reason.question : reason.id, wait.agent, wait.since, wait.rev);
+      }
+    }
+    for (const ask of run.asking ?? []) add("player", ask.id, ask.agent, ask.at, ask.rev);
+  }
+  const agents = Object.fromEntries((head.agents ?? []).map(a => [a.id, a.definition]));
+  const atWork = Object.fromEntries((head.sessions ?? []).map(s => [s.agent, s.agentLane ?? null]));
+  // The selected path and live head must agree. A trace revision is not a control revision.
+  const { attempt } = head.path;
+  const target = scope.turn === head.turn && head.path.turn === head.turn && attempt?.trim() &&
+      (scope.attempt === undefined || scope.attempt === attempt) && epoch.trim() && head.liveRev?.trim()
+    ? Object.freeze({ chat, turn: head.turn, run: head.run, generation: head.generation, epoch, attempt, rev: head.liveRev })
+    : undefined;
+  const label = `${agentWords(lead ? agents[lead] : undefined)} is at work`;
+  const activity: Activity = { chatId: chat, turn: head.turn, state: "running", since: head.started, run: head.run, target, label, released, cancellable: !!target };
+  const beside = live.filter(r => r !== head).map(r => r.run);
+  if (beside.length) activity.beside = beside.length;
+  const first = [...waiting.values()].sort((a, b) => a.at - b.at)[0];
+  if (first) activity.waiting = { count: waiting.size, first: first.words };
+  return { position, line: decorated({ activity, run: head.run, lead, agents, atWork, held: !!head.held, beside }) };
 }

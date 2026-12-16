@@ -7,6 +7,7 @@
 import { COMPONENTS_CSS } from "./styles/components";
 import { TOKENS_CSS } from "./styles/tokens";
 import { SETTINGS_PAGE_CSS } from "./pages/settings/styles";
+import { RUNTIME_PAGE_CSS } from "./pages/runtime/styles";
 import { USAGE_PAGE_CSS } from "./pages/usage/styles";
 
 const OWN_CSS = `
@@ -278,4 +279,4 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-effort-select{display:flex;flex-direction:column;gap:2px;min-width:0}
 `;
 
-export const UI_CSS = [TOKENS_CSS, COMPONENTS_CSS, OWN_CSS, SETTINGS_PAGE_CSS, USAGE_PAGE_CSS].join("\n");
+export const UI_CSS = [TOKENS_CSS, COMPONENTS_CSS, OWN_CSS, SETTINGS_PAGE_CSS, USAGE_PAGE_CSS, RUNTIME_PAGE_CSS].join("\n");

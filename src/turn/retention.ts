@@ -3,7 +3,7 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
-import type { AuthorityPort, HostUserScope, InventoryState } from "rp-harness/contract";
+import type { AuthorityPort, DurablePort, HostUserScope, InventoryState } from "rp-harness/contract";
 import type { App } from "../app/app";
 import { removing, unplaced } from "../app/retained";
 import { databaseIdentity, storeStamp, type BackupAdmission, type BackupPeer } from "../app/retained-backup";
@@ -43,6 +43,7 @@ export interface RetentionIssuer {
 }
 
 const mounts = new WeakMap<Database, {
+  durable?: DurablePort;
   admit(): Promise<BackupAdmission>;
   owner(path: string): CopyOwner | undefined;
   opening(): boolean;
@@ -69,7 +70,12 @@ export function backupOwner(app: Installation, path: string) {
   return mounts.get(app.db)?.owner(path);
 }
 
-export async function mountRetention(app: Installation, issuer: RetentionIssuer, signal: AbortSignal) {
+// Harness observes the same port identity it uses for guarded seat opens.
+export function retainedDurable(db: Database) {
+  return mounts.get(db)?.durable;
+}
+
+export async function mountRetention(app: Installation, issuer: RetentionIssuer, signal: AbortSignal, durable?: DurablePort) {
   const { db, builds, writes, paths } = app;
   const { readSources: rows, readBytes: bytes } = app.config.workers;
   const abort = new AbortController();
@@ -96,7 +102,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     let revision = initial.revision;
     const { user, grant, generation } = scope;
     complete(scope.host === "rpe" && [user, generation, scope.principal, grant.space, grant.kind, grant.id, grant.rev, grant.digest].every(valid));
-    let opened = false, scanned = false, walking = false, refreshing = false, failed = false;
+    let opened = false, scanned = false, walking = false, preparing = false, refreshing = false, failed = false;
     function live() {
       if (failed || stopped.aborted) return false;
       if (user !== app.config.lumiverse.user || user !== app.auth.owner) {
@@ -109,7 +115,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     function inventory(account: string) {
       requireEvidence(user === account && live(), "forbidden");
       const state: InventoryState = scanned && !refreshing && !removing(db, user) && !unplaced(db, user) ? "ready" : "unresolved";
-      return { scope: structuredClone(scope), state, barred: !opened || refreshing || builds.writerBarred };
+      return { scope: structuredClone(scope), state, barred: !opened || preparing || refreshing || builds.writerBarred };
     }
     complete(live());
     const database = await databaseIdentity(paths.database);
@@ -203,6 +209,37 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     }
     type View = Awaited<ReturnType<typeof load>>;
     let view = await load(revision);
+    let lease = Symbol();
+
+    // Harness holds the task observer for as long as the physical seat
+    // stays open. Only an authenticated append with every old binding
+    // verified below may advance that observer to the new inventory.
+    function seat(owner: Owner): RetentionWriter | undefined {
+      const found = lookup(owner);
+      if (!found) return;
+      const at = lease, address = key(owner.chat, owner.session);
+      const store = found.root.store;
+      let active = true;
+      function bound() {
+        if (!active) return;
+        // A missing sample, including one during replacement, retires
+        // this observer even if the same name appears again.
+        active = false;
+        if (at !== lease || refreshing) return;
+        const next = view.seats.get(address);
+        if (next?.root.store !== store) return;
+        const identity = next.writer.current();
+        if (!identity) return;
+        active = true;
+        return { identity, writer: next.writer };
+      }
+      return {
+        current: () => bound()?.identity,
+        check: task => bound()?.writer.check(task) ?? "unknown",
+        until: task => bound()?.writer.until?.(task),
+        interrupted: run => bound()?.writer.interrupted(run) === true,
+      };
+    }
 
     function lookup(owner: Owner) {
       if (owner.user !== user || !Object.hasOwn(owner, "chat") || !valid(owner.session) ||
@@ -288,16 +325,34 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
 
     // Place through the original writer while admission is barred. Only an
     // append is safe in place. A loss or a new pending operation needs startup.
-    async function refresh(place: () => Promise<void>) {
-      complete(opened && !admitted && !refreshing && !builds.barred && live());
+    async function refresh(place: (held: () => boolean, publish: () => void) => Promise<void>, authorized?: () => boolean) {
+      complete(opened && !admitted && !preparing && !refreshing && !builds.barred && live());
+      const deadline = performance.now() + app.config.service.drainWaitMs;
       const hold = { id: randomUUID(), until: app.now() + app.config.service.drainWaitMs };
       let placing = false;
+      const held = () => placing && builds.barred && !builds.maintenance && !stopped.aborted &&
+        performance.now() < deadline && app.now() < hold.until && (refreshing ? builds.reserved(hold.id) : preparing && builds.held(hold.id));
+      // The existing inventory stays barred and intact during exclusive
+      // reservation. Resample its exact activity lease before queueing the
+      // transaction. Once the write begins only the new cut can certify idle.
+      function publish() {
+        complete(preparing && authorized?.() && held() && live());
+        preparing = false;
+        refreshing = true;
+      }
       try {
-        complete(await builds.recoveryWork(hold) === "idle" && builds.held(hold.id) && live());
-        placing = refreshing = true;
-        await place();
+        const work = authorized ? builds.refreshWork(hold, authorized) : builds.recoveryWork(hold);
+        complete(await work === "idle" && builds.held(hold.id) && live());
+        if (authorized) {
+          await verify(view);
+          complete(authorized() && live() && builds.held(hold.id));
+        }
+        placing = true;
+        if (authorized) preparing = true;
+        else refreshing = true;
+        await place(held, publish);
         await writes.settled();
-        complete(builds.barred && !stopped.aborted);
+        complete(refreshing && held() && (!authorized || authorized()));
         issuer.refresh?.();
         const next = issuer.current();
         requireEvidence(next && next.revision !== revision && valid(next.revision) && same(next.scope, scope), "unresolved");
@@ -316,10 +371,18 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           }
         }
         for await (const batch of walk(changed, rows, stopped)) complete(batch.length === 0);
+        // The pending walk can outlive an old observer even when its
+        // replacement still proves the same physical identity.
+        for (const [id, old] of view.roots) {
+          if (++visited % rows === 0) await new Promise<void>(resolve => setImmediate(resolve));
+          complete(heldRoot(old) && same(old.writer.current(), changed.roots.get(id)?.writer.current()));
+        }
+        complete(held() && live() && (!authorized || authorized()));
+        if (!authorized) lease = Symbol();
         issuer.refreshed?.();
         view = changed;
         refreshing = false;
-        complete(live() && builds.held(hold.id) && !db.inTransaction && !writes.waiting);
+        complete(live() && builds.held(hold.id) && !db.inTransaction && !writes.waiting && (!authorized || authorized()));
       } catch (error) {
         if (placing || !live()) {
           failed = true;
@@ -327,14 +390,14 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         }
         throw error;
       } finally {
-        refreshing = false;
+        preparing = refreshing = false;
         builds.release(hold.id);
       }
     }
 
     function provenance(held: Provenance): Provenance {
       return (into, operation, origin) => {
-        if (refreshing || into !== db || !db.inTransaction || !live() || operation.host !== scope.host || operation.user !== user ||
+        if (preparing || refreshing || into !== db || !db.inTransaction || !live() || operation.host !== scope.host || operation.user !== user ||
             !Object.hasOwn(operation, "chat") || removing(db, user)) return;
         // The operation owner rechecks its own (possibly historical) grant,
         // visible closure and approval. Account identity alone cannot do so.
@@ -392,7 +455,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     }
 
     async function admit(): Promise<BackupAdmission> {
-      complete(opened && !admitted && live() && !builds.barred);
+      complete(opened && !admitted && !preparing && !refreshing && live() && !builds.barred);
       const hold = { id: randomUUID(), until: app.now() + app.config.service.drainWaitMs };
       const valid = () => builds.held(hold.id) && !builds.maintenance && !writes.waiting && !db.inTransaction &&
         live() && !removing(db, user) && inventory(user).state === "ready";
@@ -424,13 +487,14 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     }
     let opening: "open" | "return" | undefined;
     mounts.set(db, {
+      durable,
       admit, owner: path => !admitted ? undefined : admitted.valid() ? view.owners.get(path) ?? null : null,
       opening: () => opening !== undefined && !stopped.aborted && builds.inventoryStartup === opening,
     });
     return {
       inventory, pending, provenance, close, refresh,
       store: (owner: Owner) => lookup(owner)?.root.store,
-      seat: (owner: Owner) => lookup(owner)?.writer,
+      seat,
       catalog(account: string, chat: string | undefined) {
         const session = view.catalogs.get(chat);
         if (session && lookup({ user: account, chat, session })) return session;

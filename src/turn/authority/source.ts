@@ -290,6 +290,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const original = press?.current();
         if (op !== undefined && (!original || original.control.op !== op || !same(original.target, target))) return;
         const closing = original?.variant.kind === "closeTalk";
+        const prior = press?.prior;
+        if (!!prior !== !!original?.lookup || prior && !closing) return;
         if (closing) {
           if (original.live || !original.close || !available() || !witness || witness !== digest(original)) return;
         } else if (original?.close || witness !== undefined && (!live || !original?.live)
@@ -370,10 +372,11 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         }
         const run = post?.run ?? target?.run;
         const principal = scope.principal;
-        // Close reauthenticates each page but keeps the writer's original
-        // press as the stable receipt identity across a credential refresh.
+        // Only the receipt uses the prior writer's custody. The page
+        // witness and destination above always belong to the live lease.
+        const identity = closing ? prior?.witness ?? witness : credential;
         const root = { space: scope.path.space, kind: "page", id: scope.session, rev: scope.generation,
-          digest: sign([closing ? witness : credential, scope.grant, record, writer.writer, run ?? null]) };
+          digest: sign([identity, scope.grant, record, prior?.writer ?? writer.writer, run ?? null]) };
         const common = { ...selected, recipient: principal, actor: principal, origin: { root }, run,
           basis: { scope: scope.path, reads: [], contracts: [], sources: [] },
           limits: input.limits(), registry: input.registry() };
@@ -399,7 +402,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         // Stop receipts also pin the original selection and R adapter generation.
         const stop = original?.live && (original.variant.kind === "stopTurn" || original.variant.kind === "stopLane"
           || original.variant.kind === "stopSession");
-        return { ...common, ...action, catalog: aggregate, basis: original?.live?.custody?.basis ?? common.basis, live: original?.live,
+        return { ...common, ...action, ...(prior && { receiptOnly: true }), catalog: aggregate,
+          basis: original?.live?.custody?.basis ?? common.basis, live: original?.live,
           checkpoint: sign(stop ? [root, action, witness] : [root, action]),
           threadRun: target.kind === "run" && !saved && !target.turn };
       }

@@ -43,6 +43,7 @@ interface Page {
   t: Table;
   list(query?: Record<string, string>, user?: string, chat?: string): Promise<CastList>;
   one(character: string, query?: Record<string, string>, user?: string, chat?: string): Promise<Flat>;
+  reword(character: string, body: unknown, user?: string, chat?: string): Promise<{ changed: boolean }>;
   strike(character: string, body: unknown, user?: string, chat?: string): Promise<CastStruck>;
   record(query?: Record<string, string>, user?: string, chat?: string): Promise<PerceptionRecord>;
   perceive(character: string, body: unknown, user?: string, chat?: string): Promise<CastPerceptionWritten>;
@@ -56,13 +57,14 @@ function ownChanges(t: Table): { op: string; source: string | null }[] {
 }
 
 /** The Cast page over a table: the routes as the application mounts them, called through each route's own reader and handler; the chat's jobs are `jobs`, none unless given. */
-function pageOn(t: Table, onStage: CastRoutesDeps["onStage"] = async () => new Map(), jobs: readonly JobRead[] = [], near?: CastRoutesDeps["near"]): Page {
-  const deps: CastRoutesDeps = { store: t.store, writes: t.writes, files: () => shippedTexts(), settings: async () => ({}), onStage, sources: t.shelf.reader, changed: (chat) => told.push(chat), now: () => 7, jobs: async () => jobs, ...(near !== undefined ? { near } : {}) };
-  const [listRoute, oneRoute, strikeRoute, recordRoute, perceiveRoute, castingRoute, baseRoute, sourcesRoute, personRoute] = castRoutes(deps);
+function pageOn(t: Table, onStage: CastRoutesDeps["onStage"] = async () => new Map(), jobs: readonly JobRead[] = [], near?: CastRoutesDeps["near"], onReword?: CastRoutesDeps["onReword"]): Page {
+  const deps: CastRoutesDeps = { ...(onReword ? { onReword } : {}), store: t.store, writes: t.writes, files: () => shippedTexts(), settings: async () => ({}), onStage, sources: t.shelf.reader, changed: (chat) => told.push(chat), now: () => 7, jobs: async () => jobs, ...(near !== undefined ? { near } : {}) };
+  const [listRoute, oneRoute, strikeRoute, recordRoute, perceiveRoute, castingRoute, baseRoute, sourcesRoute, personRoute, rewordRoute] = castRoutes(deps);
   return {
     t,
     list: async (query = {}, user = USER, chat = CHAT) => await callRoute(listRoute, { params: { chat }, query, user }),
     one: async (character, query = {}, user = USER, chat = CHAT) => flat(await callRoute(oneRoute, { params: { chat, character }, query, user })),
+    reword: async (character, body, user = USER, chat = CHAT) => await callRoute(rewordRoute, { params: { chat, character }, body, user }),
     strike: async (character, body, user = USER, chat = CHAT) => await callRoute(strikeRoute, { params: { chat, character }, body, user }),
     record: async (query = {}, user = USER, chat = CHAT) => await callRoute(recordRoute, { params: { chat }, query, user }),
     perceive: async (character, body, user = USER, chat = CHAT) => await callRoute(perceiveRoute, { params: { chat, character }, body, user }),
@@ -455,6 +457,98 @@ describe("striking from the page", () => {
     expect((await page.one(wren, {}, USER, BRANCH)).character.casting?.as).toBe("principal");
   });
 
+  test("only the current owner's exact entry and revision change words, with one private write and no change to links or siblings", async () => {
+    const { page: initial, wren, bram, ids, first } = await played();
+    const receipts: Parameters<NonNullable<CastRoutesDeps["onReword"]>>[1][] = [];
+    const page = pageOn(initial.t, undefined, [], undefined, (_, operation) => receipts.push(operation));
+    const before = await page.one(wren);
+    const mind = before.mind[0]!;
+    const memory = before.memories[0]!;
+    const archived = await page.one(wren, { turn: first.id });
+    expect(archived.memories[0]?.rev).toBeUndefined();
+    expect(archived.mind[0]?.rev).toBeUndefined();
+    expect(before.knowledge[0]?.rev).toBeUndefined();
+    expect((await page.one(bram)).files[0]?.rev).toBeUndefined();
+    const edit = { id: ids.feeling, rev: mind.rev, text: "A doubt about the wax." };
+    const start = told.length;
+    await expect(page.reword(bram, edit)).rejects.toMatchObject({ status: 404 });
+    await expect(page.reword("Wren", edit)).rejects.toMatchObject({ status: 404 });
+    await expect(page.reword(wren, edit, OTHER)).rejects.toMatchObject({ status: 404 });
+    await expect(page.reword(wren, { ...edit, id: ids.seal })).rejects.toMatchObject({ status: 404 });
+    await expect(page.reword(wren, { ...edit, from: ["other"] })).rejects.toMatchObject({ status: 400 });
+    await expect(page.reword(wren, { ...edit, text: "  " })).rejects.toMatchObject({ status: 400 });
+    await expect(page.reword(wren, { ...edit, id: ids.memory })).rejects.toMatchObject({ status: 409 });
+    expect(await page.reword(wren, { ...edit, text: mind.fields.text })).toEqual({ changed: false });
+    expect(told.length).toBe(start);
+    const competing = await Promise.allSettled([page.reword(wren, edit), page.reword(wren, edit)]);
+    expect(competing.filter((x) => x.status === "fulfilled")).toEqual([{ status: "fulfilled", value: { changed: true } }]);
+    expect(competing.find((x) => x.status === "rejected")).toMatchObject({ reason: { status: 409 } });
+    expect(told.slice(start)).toEqual([CHAT]);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatchObject({ character: wren, item: ids.feeling, rev: mind.rev, origin: { surface: "cast" } });
+    expect(page.t.s.change(receipts[0]!.change)).toMatchObject({ source: "player", cite: { tell: false } });
+    expect(JSON.stringify(receipts)).not.toContain(edit.text);
+    const after = await page.one(wren);
+    expect(after.mind[0]?.fields).toEqual({ ...mind.fields, text: edit.text });
+    expect(after.mind[0]?.writes.at(-1)).toMatchObject({ by: "player", wrote: { text: edit.text } });
+    expect(after.memories).toEqual(before.memories);
+    expect(await page.reword(wren, { ...edit, rev: after.mind[0]?.rev, text: mind.fields.text })).toEqual({ changed: true });
+    await expect(page.reword(wren, edit)).rejects.toMatchObject({ status: 409 });
+    // A regroup changes the player, but never moves the item to that group or a sibling's record.
+    await page.edit("casting", wren, { as: "supporting", group: "Ferry", pin: false });
+    await page.edit("casting", bram, { as: "supporting", group: "Ferry", pin: false });
+    await expect(page.reword(bram, { id: ids.memory, rev: memory.rev, text: "Someone else." })).rejects.toMatchObject({ status: 404 });
+    const words = "  I saw a tremor.\n";
+    expect(await page.reword(wren, { id: ids.memory, rev: memory.rev, text: words })).toEqual({ changed: true });
+    const now = await page.one(wren);
+    expect(now.memories[0]).toMatchObject({ by: memory.by, date: memory.date, turn: memory.turn, fields: { ...memory.fields, text: words } });
+    expect(now.memories[0]?.writes[0]).toEqual(memory.writes[0]);
+    expect(now.knowledge).toEqual(before.knowledge);
+    expect((await page.one(bram)).memories).toEqual([]);
+    expect(await page.one(wren, { turn: first.id })).toEqual(archived);
+    await page.strike(wren, { id: ids.feeling, struck: true });
+    expect((await page.one(wren)).mind[0]?.rev).toBeUndefined();
+    await expect(page.reword(wren, edit)).rejects.toMatchObject({ status: 404 });
+  });
+
+  test("a branch edits its inherited memory without accepting the parent's version or changing either sibling", async () => {
+    const { page, wren, ids } = await played();
+    await branchOf(page.t);
+    const original = await page.one(wren);
+    const branch = await page.one(wren, {}, USER, BRANCH);
+    const edit = { id: ids.memory, rev: original.memories[0]?.rev, text: "I remember the rain." };
+    await expect(page.reword(wren, edit, USER, BRANCH)).rejects.toMatchObject({ status: 409 });
+    expect(await page.reword(wren, { ...edit, rev: branch.memories[0]?.rev }, USER, BRANCH)).toEqual({ changed: true });
+    expect((await page.one(wren, {}, USER, BRANCH)).memories[0]?.fields.text).toBe(edit.text);
+    expect(await page.one(wren)).toEqual(original);
+  });
+
+  test("parking follows the resulting player, including a group or pin edit, and stale marks can be removed", async () => {
+    const { page, bram, wren, odile } = await played();
+    const park = { as: null, pin: false, parked: true };
+    await expect(page.edit("casting", odile, park)).rejects.toMatchObject({ status: 400 });
+    await expect(page.edit("casting", wren, { ...park, as: "extra" })).rejects.toMatchObject({ status: 400 });
+    await expect(page.edit("casting", bram, { ...park, group: "Ferry" })).rejects.toMatchObject({ status: 400 });
+    expect((await page.edit("casting", bram, park)).character.casting?.parked).toBe(true);
+    await expect(page.edit("casting", bram, { as: null, pin: false, group: "Ferry" })).rejects.toMatchObject({ status: 400 });
+    expect((await page.edit("casting", bram, { ...park, parked: false, group: "Ferry" })).character.casting?.group).toBe("Ferry");
+    expect((await page.edit("casting", bram, { ...park, group: null })).character.casting?.parked).toBe(true);
+    await page.t.play([
+      { character: bram, part: "casting", item: `casting:${bram}`, value: { group: "Ferry" } },
+      { character: odile, part: "casting", item: `casting:${odile}`, value: { parked: true } },
+    ]);
+    expect((await page.one(odile)).character.obsoleteParked).toBe(true);
+    for (const id of [bram, odile]) {
+      await expect(page.edit("casting", id, park)).rejects.toMatchObject({ status: 400 });
+      expect((await page.edit("casting", id, { ...park, parked: false })).changed).toBe(true);
+    }
+    expect((await page.one(odile)).character.casting).toBeNull();
+    expect((await page.one(odile)).character.obsoleteParked).toBeUndefined();
+    await page.t.writes.run((db) => pinCasting(db, USER, bram, "principal", { chat: CHAT, now: 8 }));
+    await expect(page.edit("casting", bram, park)).rejects.toMatchObject({ status: 400 });
+    expect((await page.edit("casting", bram, { ...park, as: "principal", pin: true })).character.casting?.parked).toBe(true);
+  });
+
   test("in a branch with no turn of its own, a strike lands as his own change of that branch alone; the chat it was branched from keeps its record", async () => {
     const { page, ids } = await played();
     await branchOf(page.t);
@@ -492,7 +586,7 @@ describe("the perception record and the player's own perception", () => {
       { character: wren, part: "perception", item: null, value: { of: first.id, reach: "whole", content: "She sees the seal." } },
     ]);
     await t.tie(first);
-    const page = pageOn(t, async (_scope, turns) => new Map(turns.map((turn) => [turn, { who: ["Wren", "Bram", "Tam"], how: "owner" as const, place: null, time: null }])));
+    const page = pageOn(t, async (_scope, turns) => new Map(turns.map((turn) => [turn, { who: ["Wren"], participants: ["Wren", bram, "Bram", "Tam"], how: "owner" as const, place: null, time: null }])));
     const before = await page.record({ turn: first.id });
     expect(before.turns).toHaveLength(1);
     expect(before.turns[0]).toMatchObject({ turn: first.id, message: 1, read: "owner" });

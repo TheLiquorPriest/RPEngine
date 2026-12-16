@@ -9,6 +9,8 @@ import { ownerOnlyFolder } from "./disk";
 import type { Database } from "bun:sqlite";
 import type { JsonValue, Log, ModelsPort } from "rp-harness/contract";
 import { Answers, answersRoute } from "./answers";
+import { runningBuild } from "./build-identity";
+import { buildSlots, changes } from "./build-identity-wire";
 import { Auth, currentKeys, NO_OWNER } from "./auth";
 import type { AppConfig, DataPaths } from "./config";
 import { CONFIG_DEFAULTS, moveLimits, prepareDataFolder } from "./config";
@@ -25,6 +27,7 @@ import { type Exactly, type Holds, type Infer, route, RouteError, RouteTable, sh
 import { APP_MIGRATIONS } from "./schema";
 import { SecretsFile } from "./secrets";
 import type { Setting } from "./setting-list";
+import { Presses } from "./presses";
 import type { RunningServer } from "./server";
 import { closedByStop, startServer } from "./server";
 import { guardSwitches, Switches } from "./switches";
@@ -38,6 +41,7 @@ import { defaultThreads, Workers } from "./workers/pool";
 export const STATUS_PATH = "/api/v1/status";
 /** A page's: when RPE started, and the builds that meet at it, read again from its app file. */
 export const BUILDS_PATH = "/api/v1/status/builds";
+export const CHANGELOG_PATH = "/api/v1/status/changelog";
 /** A page's: whose its credential is, and when it ends (`ends`, epoch milliseconds; null: no end). */
 export const SESSION_PATH = "/api/v1/status/session";
 /** "Update now" (plan §4.6): RPE restarts onto its new app file once no turn or job runs, whatever `update.restart` says. */
@@ -186,6 +190,7 @@ export const buildsStatus = shape.named(
   "BuildsStatus",
   "The builds that meet at RPE, as its builds route and \"Update now\" give them.",
   shape.object({
+    identities: shape.optional(buildSlots),
     running: shape.field(T, "The build this process runs."),
     disk: shape.field(shape.nullable(T), "The build of the app file on disk; null where there is no file, or it gives none."),
     broken: shape.field(shape.nullable(T), "Why the file on disk gave no build: it is not there, does not start, or says something else."),
@@ -222,7 +227,18 @@ export function appRoutes(version: string, started: number, ui: string | null, b
       group: "service",
       does: "When RPE started, and the builds that meet at it, its app file read again.",
       reply: shape.named("BuildsReply", "When RPE started (epoch milliseconds), and the builds that meet at it.", shape.object({ name: shape.literal("rpe"), version: T, started: shape.number(), builds: buildsStatus })),
-      handle: async () => ({ name: "rpe" as const, version, started, builds: await builds.check() }),
+      handle: async () => ({ name: "rpe" as const, version, started, builds: await builds.runtime() }),
+    }),
+    route({
+      method: "GET",
+      path: CHANGELOG_PATH,
+      access: "page",
+      group: "service",
+      does: "One changelog entry for a verified Runtime build, newest first.",
+      query: { build: shape.text({ blank: false }), project: shape.optional(shape.oneOf("engine", "harness")) },
+      paged: { filtered: true, sizes: () => ({ default: 1, most: 1 }) },
+      reply: changes,
+      handle: ({ query }) => builds.changelog(query.build, query.project ?? "engine", query.after),
     }),
     route({
       method: "GET",
@@ -311,10 +327,11 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   await ownModels(paths, secrets, user, log);
   let closedDatabase: ((error: unknown) => boolean) | undefined;
   let running: RunningServer | null = null;
+  const presses = new Presses();
   const builds = new Builds({
-    version, log, now, data: paths.root,
+    version, log, now, data: paths.root, running: runningBuild,
     decisionMs: config.commandLine.waitMs,
-    admitting: () => !!running?.presses,
+    presses,
     file: options.appFile ?? null,
     closed: (error) => closedByStop(error, closedDatabase),
   });
@@ -349,7 +366,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     }
   };
   const deadlineReached = new AbortController();
-  builds.pending(() => writes.waiting + index.pending + (running?.presses ?? 0));
+  builds.pending(() => writes.waiting + index.pending);
   const app: App = {
     version,
     config,
@@ -380,6 +397,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
       const run = (async () => {
         // A chat a route names is waited for while it is prepared (a page told how far it is), and taken on, by the one area that fills each hook, before the route answers.
         const server = startServer({
+          presses,
           recovery: recovery ? request => recovery.answer(request) : undefined,
           stopping: () => builds.stopping.aborted,
           deadline: deadlineReached.signal,

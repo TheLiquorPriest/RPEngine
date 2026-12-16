@@ -1,12 +1,12 @@
-// The HUD's run line from what RPE tells the page (src/ui/kept/play/source.ts, activity.ts): a turn that
-// starts while the page is open, from the live trace; one already running when the page opens, and one that
-// ended while it was closed, from the chat's newest turn as the Live view reads it.
-
+// The board authorizes the HUD's current line. A historic turn is useful only for its outcome.
 import { describe, expect, test } from "bun:test";
-import type { HaltedTurn, LiveEvent, TurnReply } from "../../../../src/shared/api";
+import type { LimitHit, LiveEvent, RunOutcome, TurnReply } from "../../../../src/shared/api";
 import { chatState } from "../../../../src/ui/kept/play/source";
 import { whyEnded } from "../../../../src/ui/trace-view";
-import { recordedRpe } from "./bed";
+import { elapsedText, runningWords } from "../../../../src/frontend/play/activity";
+import { calls } from "../../../../src/ui/kept/calls/play";
+import { foldRun, NO_RUN, runOfTurn } from "../../../../src/ui/kept/play/activity";
+import { BOARD, board, recordedRpe, stopReply, trace } from "./bed";
 import { CHAT, recordedView } from "./recorded";
 
 async function settle(): Promise<void> {
@@ -14,10 +14,6 @@ async function settle(): Promise<void> {
 }
 
 const VIEW = await recordedView();
-const TURNS = "GET /api/v1/chats/:chat/turns";
-const TURN = "GET /api/v1/chats/:chat/turns/:turn";
-const HALTED = "GET /api/v1/chats/:chat/halted";
-
 /** A record of the newest turn's run, as RPH's trace gives it. */
 function record(seq: number, at: number, event: Record<string, unknown>): Record<string, unknown> {
   return { run: "run-1", seq, at, scope: { user: "user-quill", chat: CHAT, session: "session-1", turn: "turn-1" }, event };
@@ -28,109 +24,391 @@ function turnRead(status: string, trace: Record<string, unknown>[], progress: st
   return { id: "turn-1", status, trace, reply: { text: "", progress }, emptyReply } as unknown as TurnReply;
 }
 
-function opened(newest: TurnReply | null, halted: readonly HaltedTurn[] = []) {
-  const rpe = recordedRpe(CHAT, VIEW);
-  rpe.answer = (key) => {
-    if (key === TURNS) return { turns: newest === null ? [] : [{ id: newest.id, status: newest.status, runs: [] }], more: false };
-    if (key === HALTED) return { halted };
-    if (key === TURN && newest !== null) return newest;
-    throw new Error(`No route ${key}.`);
-  };
-  return { rpe, state: chatState(rpe.client, CHAT) };
-}
+const start = { kind: "run_started", run: "turn", lead: "author" } satisfies import("../../../../src/shared/api").TraceEvent;
+const usage = { calls: 1, input: 1, cacheRead: 0, cacheWrite: 0, output: 1 };
+const end = { kind: "run_ended", outcome: { status: "released", released: true, usage } } satisfies import("../../../../src/shared/api").TraceEvent;
+const agent = { id: "g", definition: "gm", agentLane: "gm" };
+const helper = { kind: "agent_started", definition: "gm", session: "s", connection: "c", model: "m", given: [] } satisfies import("../../../../src/shared/api").TraceEvent;
+const active = () => board(CHAT, "turn-1");
 
 describe("the HUD's run line", () => {
-  test("a turn already running when the page opens shows who is at work and its newest progress line, timed from its start", async () => {
-    const { rpe, state } = opened(turnRead("running", [record(1, 1000, { kind: "run_started", run: "turn", lead: "author" }), record(2, 1100, { kind: "agent_started", definition: "scene-writer" })], ["Weighing the bell"]));
-    await settle();
-    expect(state.get().activity).toMatchObject({ state: "running", turn: "turn-1", label: "Weighing the bell", since: 1000 });
-    expect(rpe.asked.find((c) => c.key === TURN)?.query).toEqual({ trace: "line" });
-    state.stop();
-  });
-
-  test("a turn that failed while the page was closed says so with its reason, and what to do with the empty reply it left", async () => {
-    const failed = turnRead("failed", [record(1, 1000, { kind: "run_started", run: "turn", lead: "author" }), record(2, 2000, { kind: "run_ended", outcome: { status: "failed", error: { code: "provider", detail: "The model could not be reached." } } })], [], "msg-empty");
-    const { state } = opened(failed);
-    await settle();
-    const activity = state.get().activity;
+  test("a historical read keeps the failure and empty reply but never authorizes an old start", () => {
+    const failed = turnRead("failed", [record(1, 1000, start), record(2, 2000, { kind: "run_ended", outcome: { status: "failed", error: { code: "provider", detail: "The model could not be reached." } } })], [], "msg-empty");
+    const activity = runOfTurn(CHAT, failed).activity;
     expect(activity).toMatchObject({ state: "failed", turn: "turn-1" });
     expect(activity?.label).toStartWith("The model's provider failed. The model could not be reached.");
     expect(activity?.label).toContain("Its empty reply stays in your chat");
+    expect(runOfTurn(CHAT, turnRead("running", [record(1, 1000, start)])).activity).toBeNull();
+  });
+
+  test("a kept failure uses the exact halted read and never revives its queued start", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const page = active();
+    const head = page.runs[0]!;
+    head.source = "history";
+    head.state = "ended";
+    head.ended = 2;
+    page.rows.push({ ...page.rows[0]!, at: 2, seq: 2, kind: "run_ended", lifecycle: { kind: "run_ended", status: "failed", released: false } });
+    const pending = Promise.withResolvers<unknown>();
+    rpe.answer = key => key === BOARD ? pending.promise : { halted: [{ turn: "turn-1", message: "m", cause: "failed", at: 3 }] };
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    rpe.publish([trace(CHAT, 1, start)]);
+    pending.resolve(page);
+    await settle();
+    expect(state.get().activity).toMatchObject({ state: "failed", turn: "turn-1", halted: { turn: "turn-1" } });
+    expect(rpe.asked.some(c => c.key.endsWith("/:turn/halted"))).toBe(true);
+    page.rows[1]!.lifecycle = { kind: "run_ended", status: "released", released: true };
+    rpe.reset();
+    await settle();
+    rpe.publish([trace(CHAT, 1, start)]);
+    expect(state.get().activity).toBeNull();
     state.stop();
   });
 
-  test("a turn kept to go on with offers Resume whenever the page reads the chat again, from the chat's halted list", async () => {
-    // The turn was stopped; whichever page opened it last, a page that reads the chat afresh finds it on the halted list.
-    const stopped = turnRead("stopped", [record(1, 1000, { kind: "run_started", run: "turn", lead: "author" }), record(2, 2000, { kind: "run_ended", outcome: { status: "stopped" } })]);
-    const halted = { turn: "turn-1", message: "msg-9", cause: "stopped", at: 2100 } as HaltedTurn;
-    const { state } = opened(stopped, [halted]);
+  test("a halt during a run invalidates Stop and a late empty reply keeps the same turn's Resume", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const page = active();
+    const halt = { turn: "turn-1", message: "empty", cause: "stopped" } satisfies Extract<LiveEvent, { kind: "turn_halted" }>["data"];
+    rpe.answer = key => key === BOARD ? page : { halted: [{ ...halt, at: 3 }] };
+    const state = chatState(rpe.client, CHAT);
     await settle();
-    expect(state.get().activity).toMatchObject({ state: "failed", turn: "turn-1", label: "The turn was stopped before it finished. Its work is kept.", halted: { turn: "turn-1" } });
+    const current = state.get().activity!.target!;
+    rpe.publish([{ kind: "turn_halted", data: { ...halt, turn: "other" } }]);
+    expect(state.get().activity?.target).toBe(current);
+    const head = page.runs[0]!;
+    head.source = "history";
+    head.state = "ended";
+    page.rows.push({ ...page.rows[0]!, at: 2, seq: 2, kind: "run_ended", lifecycle: { kind: "run_ended", status: "stopped", released: false } });
+    rpe.publish([{ kind: "turn_halted", data: halt }]);
+    expect(state.get().activity?.target).toBeUndefined();
+    await settle();
+    rpe.publish([{ kind: "empty_reply", data: { turn: halt.turn, message: halt.message, off: true } }]);
+    expect(state.get().activity).toMatchObject({ state: "failed", halted: { turn: halt.turn } });
+    expect(state.get().activity?.label).toContain("Its empty reply stays in your chat");
+    rpe.publish([{ kind: "turn_halted", data: { turn: halt.turn, gone: true } }]);
+    expect(state.get().activity).toBeNull();
     state.stop();
-    // Not on the list: no Resume.
-    const gone = opened(stopped);
-    await settle();
-    expect(gone.state.get().activity).toBeNull();
-    gone.state.stop();
   });
 
-  test("a run the trace leaves going on that its turn no longer runs shows nothing; a turn that starts while the page is open shows at once", async () => {
-    const { rpe, state } = opened(turnRead("stopped", [record(1, 1000, { kind: "run_started", run: "turn", lead: "author" })]));
+  test("the scanned watermark skips replay while the live generation supplies lanes, phase, streams and end", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const page = board(CHAT, "turn-1", "run-1", "gen", 5);
+    const head = page.runs[0]!;
+    const beside = { ...head, what: "job", run: "beside" } satisfies typeof head;
+    page.runs.push(beside);
+    rpe.answer = () => page;
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    expect(state.get().activity).toMatchObject({ state: "running", since: 1, cancellable: true, beside: 1 });
+    const scope = head.scope;
+    const delta = { run: "run-1", scope, generation: "gen", agent: "lead", call: 1, at: 10 };
+    rpe.publish([{ kind: "delta", data: { ...delta, thinking: "a" } }]);
+    expect(state.get().activity?.label).toBe("The Author is thinking");
+    rpe.publish([{ kind: "delta", data: { ...delta, text: "b" } }]);
+    expect(state.get().activity?.label).toBe("The Author is writing");
+    rpe.publish([
+      trace(CHAT, 4, end),
+      trace(CHAT, 6, helper, agent),
+      trace(CHAT, 7, helper, { ...agent, id: "other" }),
+      trace(CHAT, 8, { kind: "workflow", workflow: "one", by: "chosen", phase: "draft" }),
+      trace(CHAT, 9, { kind: "workflow", workflow: "two", by: "chosen", phase: "fill" }),
+      trace(CHAT, 10, { kind: "workflow", workflow: "group", by: "situation", phase: "ignored" }),
+      trace(CHAT, 11, { kind: "workflow", workflow: "one", by: "chosen", phase: "other" }, agent),
+    ]);
+    expect(runningWords(state.get().activity!)).toEqual({ text: "Fill · GM ×2 · +1 beside", warn: false });
+    expect(elapsedText(-1400)).toBe("0 s");
+    rpe.publish([trace(CHAT, 12, { kind: "agent_ended", status: "done", usage }, agent)]);
+    expect(runningWords(state.get().activity!).text).toBe("Fill · GM · +1 beside");
+    rpe.publish([trace(CHAT, 13, end)]);
+    expect(state.get().activity).toBeNull();
+    rpe.publish([trace(CHAT, 14, start)]);
+    expect(state.get().activity).toBeNull();
+    state.stop();
+  });
+
+  test("only authorized live waits count, with the earliest unresolved question first and no payloads kept", async () => {
+    const page = active();
+    const head = page.runs[0]!;
+    head.sessions = [{ key: "crew", agent: "deck", agentLane: "cast", state: "waiting", since: 1, stretch: "s" }];
+    head.waits = [
+      { id: "w", agent, since: 12, rev: "1", reason: { on: "approval", id: "a", call: "c" } },
+      { id: "old", agent, since: 1, ended: 3, rev: "2", reason: { on: "approval", id: "b", call: "c" } },
+    ];
+    const other = { id: "helper", definition: "narrator" };
+    page.runs.push({ ...head, what: "job", run: "job",
+      waits: [{ id: "w", agent: other, since: 9, rev: "1", reason: { on: "player", question: "q", call: "c" } }],
+      asking: [{ id: "q", call: "c", agent: other, at: 10, rev: "1", size: 8, preview: "withheld", attach: ["omitted"] }],
+    });
+    const rpe = recordedRpe(CHAT, VIEW);
+    rpe.answer = () => page;
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    expect(state.get().activity).toMatchObject({ waiting: { count: 2, first: "The narrator" }, lanes: [{ lane: "cast", count: 1 }], beside: 1 });
+    expect(runningWords(state.get().activity!).warn).toBe(true);
+    expect(JSON.stringify(state.get().activity)).not.toContain("withheld");
+    page.runs.pop();
+    head.waits = [];
+    head.sessions = [];
+    rpe.publish([], { from: 2, to: 8 });
+    expect(state.get().activity).toBeNull();
+    await settle();
+    expect(state.get().activity?.waiting).toBeUndefined();
+    expect(state.get().activity?.lanes).toBeUndefined();
+    state.stop();
+  });
+
+  test("a blocked read coalesces oversized starts, jobs and approvals into one clean cut", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const late = Promise.withResolvers<unknown>();
+    let reads = 0;
+    rpe.answer = () => ++reads === 1 ? late.promise : board(CHAT, "turn-2", "next");
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    const given = ["f".repeat(512 * 1024)];
+    for (let n = 0; n < 1024; n++) {
+      rpe.publish([
+        trace(CHAT, n * 3 + 1, start),
+        trace(CHAT, n * 3 + 2, { ...helper, given }, agent),
+        trace(CHAT, n * 3 + 3, { kind: "approval_asked", lane: "cast", tool: "edit", callId: String(n), question: String(n) }, agent),
+        { kind: "job", data: { job: { id: "job", agent: "gm", scope: active().runs[0]!.scope, state: "asking", brief: given[0]!, started: 5, startedBy: "user", usage } } },
+      ]);
+    }
+    expect(reads).toBe(1);
+    expect(state.get().activity).toBeNull();
+    late.resolve(active());
+    await settle();
+    expect(reads).toBe(2);
+    expect(state.get().activity).toMatchObject({ turn: "turn-2", run: "next", cancellable: true });
+    expect(state.get().activity?.waiting).toBeUndefined();
+    state.stop();
+  });
+
+  test("trace holes, stale scans and changed generations must recover before accepting a target", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    let page = active();
+    rpe.answer = () => page;
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    rpe.publish([trace(CHAT, 3, helper, agent), trace(CHAT, 2, start)]);
+    expect(state.get().activity).toBeNull();
     await settle();
     expect(state.get().activity).toBeNull();
-    rpe.publish([{ kind: "trace", data: record(1, 5000, { kind: "run_started", run: "turn", lead: "author" }) } as unknown as Pick<LiveEvent, "kind" | "data">]);
+    page = board(CHAT, "turn-1", "run-1", "new", 4);
+    rpe.publish([trace(CHAT, 4, start, undefined, "run-1", "turn-1", "new")]);
     await settle();
-    expect(state.get().activity).toMatchObject({ state: "running", label: "The Author is starting the turn", since: 5000 });
+    expect(state.get().activity?.target?.generation).toBe("new");
+    page.runs.push({ ...page.runs[0]!, generation: "other" });
+    rpe.reset();
+    await settle();
+    expect(state.get().activity).toBeNull();
+    page = active();
+    page.gaps = [{ reason: "expired" }];
+    rpe.reset();
+    await settle();
+    expect(state.get()).toMatchObject({ activity: null, failed: "expired" });
     state.stop();
   });
 
-  test("while a model call of the turn streams, the line says whose it is and that it thinks or writes, until a progress line comes", async () => {
-    const { rpe, state } = opened(null);
+  test("an admitted run before its first record needs both a verified board and the same chat state", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const page = board(CHAT, "turn-1", "run-1", "gen", 0);
+    rpe.answer = () => page;
+    const state = chatState(rpe.client, CHAT);
     await settle();
-    const lead = { id: "lead-7", definition: "author" };
-    const gm = { id: "gm-2", definition: "gm" };
-    const said = (events: { kind: string; data: unknown }[]) => rpe.publish(events as unknown as Pick<LiveEvent, "kind" | "data">[]);
-    said([{ kind: "trace", data: { ...record(1, 5000, { kind: "run_started", run: "turn", lead: "author" }), agent: lead } }]);
-    said([{ kind: "delta", data: { run: "run-1", agent: "lead-7", call: 1, thinking: "The lamp first.", at: 5100 } }]);
+    expect(state.get().activity).toMatchObject({ state: "running", turn: "turn-1", cancellable: true });
+    rpe.state = { ...VIEW, chatId: "elsewhere" };
+    rpe.reset();
     await settle();
-    expect(state.get().activity?.label).toBe("The Author is thinking");
-    said([
-      { kind: "trace", data: { ...record(2, 5200, { kind: "agent_started", definition: "gm" }), agent: gm } },
-      { kind: "delta", data: { run: "run-1", agent: "gm-2", call: 1, thinking: "A roll.", at: 5300 } },
-    ]);
+    expect(state.get()).toMatchObject({ view: null, activity: null, failed: "stale" });
+    state.stop();
+  });
+
+  test("a failed or superseded read and a refused follower clear all work and ignore late answers", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const late = Promise.withResolvers<unknown>();
+    const page = active();
+    page.runs[0]!.asking = [{ id: "q", call: "c", agent, at: 10, rev: "1", size: 4 }];
+    rpe.answer = () => page;
+    const state = chatState(rpe.client, CHAT);
     await settle();
-    expect(state.get().activity?.label).toBe("The GM is thinking");
-    // Another run's call, a job's, says nothing of this turn's.
-    said([{ kind: "delta", data: { run: "run-9", agent: "keeper-1", call: 1, text: "Kept.", at: 5400 } }]);
+    expect(state.get().activity?.waiting?.count).toBe(1);
+    rpe.answer = () => { throw new Error("forbidden"); };
+    rpe.reset();
     await settle();
-    expect(state.get().activity?.label).toBe("The GM is thinking");
-    said([{ kind: "delta", data: { run: "run-1", agent: "lead-7", call: 2, text: "<reply>The", at: 5500 } }]);
+    expect(state.get()).toMatchObject({ activity: null, failed: "forbidden" });
+    rpe.answer = () => late.promise;
+    rpe.reset();
     await settle();
-    expect(state.get().activity?.label).toBe("The Author is writing");
+    rpe.answer = () => board(CHAT, "turn-2", "next");
+    rpe.reset();
+    await settle();
+    expect(state.get().activity?.turn).toBe("turn-2");
+    rpe.refused("revoked");
+    expect(state.get()).toMatchObject({ activity: null, failed: "revoked" });
+    late.resolve(page);
+    await settle();
+    expect(state.get()).toMatchObject({ activity: null, failed: "revoked" });
+    state.stop();
+    expect(rpe.followers()).toBe(0);
+  });
+
+  test("missing waits, partial or wrong-epoch pages and an optional tie refusal invalidate the previous observation", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    let page = active();
+    rpe.answer = key => {
+      if (key === BOARD) return page;
+      throw new Error("forbidden");
+    };
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    expect(state.get().activity?.cancellable).toBe(true);
+    delete page.runs[0]!.asking;
+    rpe.reset();
+    await settle();
+    expect(state.get().activity).toBeNull();
+    page = active();
+    page.more = true;
+    page.next = "cursor";
+    rpe.reset();
+    await settle();
+    expect(state.get().activity).toBeNull();
+    page = active();
+    page.watermarks[0]!.epoch = "other";
+    rpe.reset();
+    await settle();
+    expect(state.get().activity).toBeNull();
+    page = active();
+    page.runs[0]!.asking = [{ id: "q", call: "c", agent, at: 10, rev: "1", size: 4 }];
+    rpe.reset();
+    await settle();
+    expect(state.get().activity?.waiting?.count).toBe(1);
+    rpe.publish([{ kind: "released", data: { run: "run-1", at: 14 } }]);
+    await settle();
+    expect(state.get()).toMatchObject({ failed: "forbidden", activity: null });
+    state.stop();
+  });
+
+  test("a late release lookup cannot mark a replacement or validate a settlement", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const late = Promise.withResolvers<unknown>();
+    let page = active();
+    const reply = { message: "m", id: "turn-1", onPath: true, status: "running", timings: { released: 7 }, runs: [{ kind: "new", status: "running", timings: { released: 7, ended: null } }] };
+    rpe.answer = key => key === BOARD ? page : late.promise;
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    rpe.publish([{ kind: "released", data: { run: "run-1", at: 7 } }]);
+    page = board(CHAT, "turn-1", "run-1", "again");
+    rpe.reset();
+    await settle();
+    late.resolve({ turns: [reply] });
+    await settle();
+    expect(state.get().activity?.message).toBeUndefined();
+    reply.runs[0]!.kind = "settle";
+    rpe.publish([{ kind: "released", data: { run: "run-1", at: 7 } }]);
+    await settle();
+    expect(state.get().activity?.message).toBeUndefined();
+    rpe.refused("revoked");
+    expect(state.get().activity).toBeNull();
+    state.stop();
+  });
+
+  test("Stop refuses missing, forged, consumed, stale and joined targets without redirection or retry", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const post = "POST /api/v1/chats/:chat/turns/:turn/stop";
+    rpe.answer = key => key === post ? { joined: { turn: "turn-1", joined: "new" } } : active();
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    const old = state.get().activity!.target!;
+    const stop = (chatId: string, turn: string, target = old, confirmTurn = turn) => calls.serve({ type: "lre.cancel", chatId, turn, target, confirmTurn }, { client: rpe.client, chat: () => CHAT, world: () => null, reality: () => null, looking: () => false });
+    await expect(stop("elsewhere", "turn-1")).rejects.toThrow();
+    await expect(stop(CHAT, "")).rejects.toThrow();
+    await expect(stop(CHAT, "changed")).rejects.toThrow();
+    expect(Object.isFrozen(old)).toBe(true);
+    await expect(stop(CHAT, "turn-1", old, "other")).rejects.toThrow();
+    await expect(stop(CHAT, "turn-1", { ...old })).rejects.toThrow();
+    rpe.reset();
+    await settle();
+    await expect(stop(CHAT, "turn-1")).rejects.toThrow();
+    const current = state.get().activity!.target!;
+    await expect(stop(CHAT, "turn-1", current)).rejects.toThrow("joined");
+    await expect(stop(CHAT, "turn-1", current)).rejects.toThrow();
+    expect(rpe.asked.filter(c => c.key === post)).toEqual([{ key: post, chat: CHAT, turn: "turn-1", singleAttempt: true, body: undefined,
+      query: { run: "run-1", generation: "gen", confirmTurn: "turn-1", epoch: "path", attempt: "attempt", rev: "active", op: expect.any(String) } }]);
+    state.stop();
+  });
+
+  test("Stop needs the selected visible turn, path attempt and live revision, even for a unique head", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    let page = active();
+    delete page.scope.turn;
+    rpe.answer = () => page;
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    expect(state.get().activity?.cancellable).toBe(false);
+    for (const change of [
+      () => { delete page.runs[0]!.path.attempt; },
+      () => { page.scope.attempt = "other"; },
+      () => { page.scope.turn = "other"; },
+      () => { delete page.runs[0]!.liveRev; },
+      () => { delete page.runs[0]!.path.turn; },
+      () => { page = board(CHAT); },
+    ]) {
+      page = active();
+      change();
+      rpe.reset();
+      await settle();
+      expect(state.get().activity?.target).toBeUndefined();
+    }
+    state.stop();
+  });
+
+  test("only a matching receipt can answer one press, even on a refusal or a lost result", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const state = chatState(rpe.client, CHAT);
+    const kinds: ("legacy" | "op" | "generation" | "target" | "observed" | "pending" | "uncertain" | "refused")[] =
+      ["legacy", "op", "generation", "target", "observed", "pending", "uncertain", "refused"];
+    for (const kind of kinds) {
+      rpe.answer = (key, _, query) => {
+        if (key === BOARD) return active();
+        if (kind === "legacy") return { stopped: true };
+        if (kind === "pending" || kind === "uncertain" || kind === "refused") return stopReply(query, kind);
+        const reply = stopReply(query);
+        reply.receipt[kind] = "other";
+        return reply;
+      };
+      rpe.reset();
+      await settle();
+      const target = state.get().activity!.target!;
+      const stop = () => calls.serve({ type: "lre.cancel", chatId: CHAT, turn: target.turn, target, confirmTurn: target.turn },
+        { client: rpe.client, chat: () => CHAT, world: () => null, reality: () => null, looking: () => false });
+      if (kind === "pending" || kind === "uncertain" || kind === "refused")
+        expect(await stop()).toMatchObject({ cancelled: false, receipt: { state: kind } });
+      else await expect(stop()).rejects.toThrow();
+      await expect(stop()).rejects.toThrow();
+    }
+    expect(rpe.asked.filter(c => c.key.endsWith("/stop"))).toHaveLength(kinds.length);
     state.stop();
   });
 
   test("every way a turn ends is said in the Turn page's words: the limit it reached and how far, the tries a provider was given, what was left", async () => {
-    const { rpe, state } = opened(null);
-    await settle();
     let seq = 0;
-    const ended = async (outcome: Record<string, unknown>, after: { kind: string; data: unknown; at?: number }[] = []): Promise<string | null> => {
-      rpe.publish([
-        { kind: "trace", data: record(++seq, 1000 * seq, { kind: "run_started", run: "turn", lead: "author" }) },
-        { kind: "trace", data: record(++seq, 1000 * seq, { kind: "run_ended", outcome: { released: false, usage: {}, ...outcome } }) },
+    const ended = async (outcome: Omit<RunOutcome, "usage" | "released"> & { released?: boolean }, after: LiveEvent[] = []): Promise<string | null> => {
+      const line = foldRun(CHAT, NO_RUN, [
+        trace(CHAT, ++seq, start),
+        trace(CHAT, ++seq, { kind: "run_ended", outcome: { released: false, usage, ...outcome } }),
         ...after,
-      ] as unknown as Pick<LiveEvent, "kind" | "data">[]);
-      await settle();
-      return state.get().activity?.label ?? null;
+      ]);
+      return line.activity?.label ?? null;
     };
-    const calls = { limit: "calls", per: "turn", max: 6, value: 6 };
+    const calls: LimitHit = { limit: "calls", per: "turn", max: 6, value: 6 };
     expect(await ended({ status: "released", released: true })).toBeNull();
     expect(await ended({ status: "stopped" })).toBeNull();
     expect(await ended({ status: "failed", error: { code: "failed", detail: "The session file could not be written." } })).toBe("The harness failed. The session file could not be written.");
     const limit = await ended({ status: "limit", limit: calls, error: { code: "limit", limit: calls } });
     expect(limit).toBe("Reached the limit on model calls in a turn: 6 of 6.");
     // The Turn page says the same of the same turn.
-    expect(whyEnded({ code: "limit", limit: calls } as never, "limit")).toBe(limit);
+    expect(whyEnded({ code: "limit", limit: calls }, "limit")).toBe(limit);
     // A limit reached after the reply went out is the outcome's alone, its error saying nothing.
     expect(await ended({ status: "limit", released: true, limit: { limit: "tokensOut", per: "turn", max: 300, value: 300 } })).toBe(
       "Reply released, then its run stopped at a limit. Reached the limit on tokens written in a turn: 300 of 300.",
@@ -141,8 +419,7 @@ describe("the HUD's run line", () => {
     expect(await ended({ status: "failed", error: { code: "provider", detail: "529: Overloaded", broke: { failure: "overloaded", tries: 3 } } })).toBe(
       "The model's provider failed after 3 tries; the last time, the provider was busy or asked to slow down. 529: Overloaded",
     );
-    const empty = await ended({ status: "limit", limit: calls, error: { code: "limit", limit: calls } }, [{ kind: "empty_reply", data: { turn: "turn-1", off: true }, at: 99_000 }]);
+    const empty = await ended({ status: "limit", limit: calls, error: { code: "limit", limit: calls } }, [{ chat: CHAT, seq: 99, kind: "empty_reply", data: { turn: "turn-1", message: "m", off: true }, at: 99_000 }]);
     expect(empty).toStartWith("Reached the limit on model calls in a turn: 6 of 6. Its empty reply stays in your chat");
-    state.stop();
   });
 });

@@ -870,6 +870,12 @@ for (const lane of [false, true]) for (const joined of [true, false]) test("the 
     return route.handle({ auth, user: OWNER, signal, params: { chat, lane: "gm" }, query: {},
       body: { press: { ...pressOf(item), confirmTurn: item.live!.confirmTurn } } });
   };
+  const chatStop = async (item: Original) => {
+    const route = app.routes.fix().get("/api/v1/chats/:chat/turns/:turn/stop")?.get("POST")?.route;
+    if (!route || !("handle" in route)) throw Error("missing");
+    const { turn: _turn, chat: _chat, ...query } = pressOf(item);
+    return route.handle({ auth, user: OWNER, signal, params: { chat, turn }, query: { ...query, confirmTurn: turn }, body: undefined });
+  };
   if (!joined) turns.lane.stopAdapter = async (user, selected, trace) => {
     const target = turns.runs.running(user, selected);
     if (!target || target.traceRun !== trace || !target.generation) return false;
@@ -890,6 +896,13 @@ for (const lane of [false, true]) for (const joined of [true, false]) test("the 
     await expect(send(changed)).rejects.toThrow("stale");
     issuer.policy.head = original => ({ ...original.live!.head, members: [{ ...member, id: "new" }] });
     expect(await send(issue("replacement"))).toMatchObject({ receipt: { state: "refused" } });
+    if (!lane) {
+      const original = issue("confirmed");
+      expect(await chatStop(original)).toMatchObject({ stopped: false, receipt: { state: "refused", op: "confirmed", requested: "stopTurn" } });
+      issuer.policy.revoked = true;
+      await expect(chatStop(original)).rejects.toThrow();
+      issuer.policy.revoked = false;
+    }
     issuer.policy.head = original => original.live?.head;
     expect(cancelled).toHaveLength(0);
   }
@@ -997,6 +1010,10 @@ for (const lane of [false, true]) for (const joined of [true, false]) test("the 
     };
     expect(await deliver(issue("changed-while-waiting"))).toBeUndefined();
     issuer.policy.head = original => original.live?.head;
+    if (!lane) {
+      issuer.lifetime.abort();
+      expect(await chatStop(issue("expired"))).toMatchObject({ stopped: false, receipt: { state: "refused" } });
+    }
     expect(cancelled).toEqual(Array(4).fill(adapterGeneration));
   } finally {
     over.resolve();
