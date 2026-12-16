@@ -16,6 +16,7 @@ import { compose } from "../../src/app/compose";
 import { lineLog, openApp } from "../../src/app";
 import { makeBed, writeConfig } from "../app/helpers";
 import type { Admission } from "../../src/turn/authority";
+import { originalRecovery } from "../../src/turn/authority/recovery";
 import { digest, same } from "../../src/turn/evidence/scope";
 import type { RetentionOwner } from "../../src/turn/retention-issuer";
 import { physicalOwner, type FileEnrollment, type OriginalApproval } from "../../src/turn/retention-physical";
@@ -30,7 +31,12 @@ import { Builds } from "../../src/app/update";
 import { admitBackup, backupOwner, mountRetention, retainedDurable, type RetentionIssuer, type RetentionRoot } from "../../src/turn/retention";
 import { CONFIG_DEFAULTS, dataPaths } from "../../src/app/config";
 import { openDatabase, WriteQueue } from "../../src/app/database";
+import { familyTools } from "../../src/assistant/kit";
+import { Lines, shippedTexts as guidance } from "../../src/iface/texts";
+import { ASSISTANT_DEFAULTS } from "../../src/assistant/settings";
+import { family } from "../../src/assistant/tools/revisions";
 import { migrate, Migrations } from "../../src/app/migrations";
+import { isRecord } from "../../src/shared/json";
 import { expiryFilter, retainedBackup, retainedSources } from "../../src/app/retained";
 import { TreeChats, TREE_MIGRATIONS } from "../../src/tree/chats";
 import { type PruneDeps, planPrune } from "../../src/tree/prune";
@@ -43,9 +49,12 @@ import { turnPrompts } from "../../src/turn/prompt";
 import { kvStore } from "../../src/turn/kv";
 import { CallRows } from "../../src/turn/usage";
 import { EvidenceService, type RevisionRecord } from "../../src/turn/evidence";
+import { CorrectionPreview, type CorrectionReader } from "../../src/turn/correction-preview";
+import { evidenceRoutes } from "../../src/turn/evidence-routes";
 import { openSet, shippedTexts } from "../guidance/set";
 import { EffectService, effectIntent, reversalArgs, type Command, type Writer } from "../../src/turn/effects";
 import { engine, pay, testStore, USER } from "../store/fixtures";
+import { callRoute } from "../app/call";
 
 const ref = (id: string, rev = "1"): Ref => ({ space: "harbor", id, rev, kind: "record", digest: id + "-" + rev });
 const work = { assignment: "trip", attempt: "first", talk: "desk" };
@@ -113,7 +122,7 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     db.run("RELEASE incomplete");
     const joined = { ...options, version: "joined" };
     const current = migrate(db, registry(), joined);
-    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38], ["harness", 39], ["harness", 40], ["harness", 41], ["retention", 1]]);
+    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38], ["harness", 39], ["harness", 40], ["harness", 41], ["harness", 42], ["retention", 1]]);
     expect(await readdir(options.backups)).toHaveLength(2);
     db.close();
     db = openDatabase(file, 2000);
@@ -121,7 +130,7 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     expect(db.query("SELECT value FROM kv WHERE user=? AND key='original'").get(USER)).toEqual({ value: '{ "amount":25 }' });
     for (const object of ["INDEX work_high", "TRIGGER reclaim_work", "TABLE work_link", "INDEX dependency_required",
       "TRIGGER retain_dependency_choice", "TABLE dependency_choice", "TABLE retention_alias", "TABLE retention_original",
-      "TABLE retention_store", "TABLE retention_owner", "INDEX job_by_state", "INDEX job_by_chat", "INDEX call_dedup",
+      "TABLE retention_store", "TABLE retention_owner", "INDEX job_by_state", "INDEX job_by_chat", "INDEX approval_by_job", "INDEX call_dedup",
       "INDEX turn_ledger_speech_source", "TABLE trace_projection", "INDEX talk_authorization_op",
       "TRIGGER immutable_talk_authorization", "TABLE talk_authorization"]) {
       db.run("SAVEPOINT damaged");
@@ -140,10 +149,12 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
 test("either area can finish the joined upgrade without losing the other area's retained history", () => {
   const options = { user: USER, version: "joined", backups: null, now: () => 1 };
   for (const [version, retained, pending] of [
-    [39, true, [["harness", 40], ["harness", 41]]],
-    [40, true, [["harness", 41]]],
-    [40, false, [["harness", 41], ["retention", 1]]],
-    [41, false, [["retention", 1]]],
+    [39, true, [["harness", 40], ["harness", 41], ["harness", 42]]],
+    [40, true, [["harness", 41], ["harness", 42]]],
+    [40, false, [["harness", 41], ["harness", 42], ["retention", 1]]],
+    [41, true, [["harness", 42]]],
+    [41, false, [["harness", 42], ["retention", 1]]],
+    [42, false, [["retention", 1]]],
   ] satisfies [number, boolean, ["harness" | "retention", number][]][]) {
     const db = openDatabase(":memory:", 2000);
     try {
@@ -152,6 +163,8 @@ test("either area can finish the joined upgrade without losing the other area's 
       migrate(db, prior, options);
       expect(retainedBackup(db, USER)).toBeFalse();
       db.run("INSERT INTO trace_projection VALUES(?,'scope','one',7)", [USER]);
+      db.run(`INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+        VALUES(?,'one','',NULL,'haul','{}','call','move','assistant','{}',1,'waiting')`, [USER]);
       expect(retainedBackup(db, USER)).toBeTrue();
       expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version]))
         .toEqual(pending);
@@ -164,6 +177,13 @@ test("either area can finish the joined upgrade without losing the other area's 
         "DELETE FROM migration WHERE area='harness' AND version=39",
         "DELETE FROM migration WHERE area='harness' AND version=40",
         "DELETE FROM migration WHERE area='harness' AND version=41",
+        "DELETE FROM migration WHERE area='harness' AND version=42",
+        "DROP INDEX approval_by_job",
+        "DROP INDEX approval_by_job; CREATE INDEX approval_by_job ON approval(user,chat,job,turn,state)",
+        "DROP INDEX approval_by_job; CREATE INDEX approval_by_job ON approval(user,chat,turn,job,state) WHERE state='waiting'",
+        "DROP INDEX approval_by_job; CREATE INDEX approval_by_job ON approval(user,chat,turn,job COLLATE NOCASE,state)",
+        "DROP INDEX approval_by_job; CREATE INDEX approval_by_job ON approval(user,chat,turn,job,state DESC)",
+        "DROP INDEX approval_by_job; CREATE UNIQUE INDEX approval_by_job ON approval(user,chat,turn,job,state)",
         "DROP INDEX job_by_chat",
         "DROP INDEX job_by_chat; CREATE INDEX job_by_chat ON job(chat,user)",
         "DROP INDEX job_by_chat; CREATE UNIQUE INDEX job_by_chat ON job(user,chat)",
@@ -184,6 +204,18 @@ test("either area can finish the joined upgrade without losing the other area's 
         db.run("RELEASE damaged");
         expect(retainedBackup(db, USER)).toBeTrue();
       }
+      // Finish the destructive schema checks before preparing an indexed read.
+      const lookup = "SELECT id FROM approval INDEXED BY approval_by_job WHERE user=? AND chat='' AND turn IS NULL AND job='haul' AND state='waiting'";
+      const read = db.prepare<{ id: string }, [string]>(lookup);
+      const plan = db.prepare<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + lookup);
+      try {
+        expect(read.all(USER)).toEqual([{ id: "one" }]);
+        expect(plan.all(USER).map(r => r.detail))
+          .toEqual(["SEARCH approval USING INDEX approval_by_job (user=? AND chat=? AND turn=? AND job=? AND state=?)"]);
+      } finally {
+        plan.finalize();
+        read.finalize();
+      }
       db.run("INSERT INTO trace_projection VALUES('another','scope','one',7)");
       expect(() => retainedBackup(db, USER)).toThrow("forbidden");
     } finally { db.close(); }
@@ -202,7 +234,7 @@ test("fresh and upgraded recovery lookups seek only the owner's queued and runni
       db.run("INSERT INTO job(user,id,state) VALUES('other','one','running'),('other','two','queued')");
       if (upgrade) {
         expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='job_by_state'").get()).toBeNull();
-        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38], ["harness", 39], ["harness", 40], ["harness", 41], ["retention", 1]]);
+        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38], ["harness", 39], ["harness", 40], ["harness", 41], ["harness", 42], ["retention", 1]]);
       }
       expect(migrate(db, registry(), options)).toEqual({ applied: [], backup: null });
       expect(db.query<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + sql).all(USER).map(r => r.detail))
@@ -234,7 +266,7 @@ test("fresh and upgraded first-turn lookups seek the exact chat across all job h
       const prior = rows.all();
       if (upgrade) {
         expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='job_by_chat'").get()).toBeNull();
-        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 41], ["retention", 1]]);
+        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 41], ["harness", 42], ["retention", 1]]);
       }
       expect(migrate(db, registry(), options)).toEqual({ applied: [], backup: null });
       expect(rows.all()).toEqual(prior);
@@ -269,6 +301,7 @@ for (const [step, collision, created] of [
   [36, "work_by_attempt", "work_link"], [37, "dependency_required", "dependency_choice"],
   [38, "job_by_state", "trace_projection"], [39, "trace_projection", "turn_ledger_speech_source"],
   [40, "talk_authorization_op", "talk_authorization"], [41, "job_by_chat", "retention_store"],
+  [42, "approval_by_job", "retention_store"],
 ] as const) {
   test("a failed harness migration " + step + " preserves the earlier prefix and its copy", async () => {
     const root = await mkdtemp(join(tmpdir(), "collision-"));
@@ -1362,7 +1395,16 @@ test.each(["held", "issued"])("installed Pi inspection requires the original app
       },
     };
   };
-  const connect = issued ? createdRetention((_, owner) => authority(owner), value => { control = value; }) : piRetention(async app => ({
+  const connect = issued ? createdRetention((app, owner, _thread, lookup) => {
+    const input = authority(owner);
+    if (!settle) return input;
+    // On cold recovery only the signed writer has the original approval.
+    const recovery = originalRecovery(app, lookup, input);
+    return { ...input, ...recovery, async hold(locator, signal) {
+      if (locator.kind === "recover") attempts.push(JSON.stringify([locator.key.store, locator.key.op, locator.key.index]));
+      return recovery.hold(locator, signal);
+    } };
+  }, value => { control = value; }) : piRetention(async app => ({
     account: auth => auth === app.auth ? account : undefined,
     inventory: {
       current: () => ({ scope: account, stamp: account.generation, stores: files.length }),
@@ -1523,6 +1565,8 @@ test.each(["held", "issued"])("installed Pi inspection requires the original app
           return old.body;
         } finally { db.close(); }
       };
+      active = undefined;
+      approval = undefined;
       settle = true;
       for (const part of ["receipt", "decision"] as const) {
         const saved = alter(part, "{}");
@@ -2346,6 +2390,261 @@ test("a lost host prepare reply can be explicitly aborted after revocation witho
   } finally {
     await b.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the page and revisions family walk the same scoped correction graph without changing the story", async () => {
+  const bed = await makeBed();
+  const b = open(":memory:");
+  const { writes, db, evidence: e, state } = b;
+  const [hint, heard, witness, note, plan, lost, book, backstage, door, intercept, secret] =
+    ["hint", "heard", "witness", "note", "storm", "lost", "book", "backstage", "door", "intercept", "secret"].map(id => ref(id));
+  const edge = (id: string, from: Ref, to: Ref) => ({ id, from, to, audience, producer: work });
+  const offer: Delivery = { ...revision(heard).material, id: "receipt", request: "read", recipient: "watcher",
+    conversation: "first", offeredSeq: "1", status: "offered", form: "unknown" };
+  const accepted: Delivery = { ...offer, status: "admitted", placedSeq: "2", form: "range" };
+  const view: Delivery = { ...accepted, status: "request-visible", visibleSeq: "3", size: 3,
+    span: { part: "first", from: 2, to: 5, digest: "unprojected" } };
+  const sent: Delivery = { ...view, status: "transport", sentSeq: "4" };
+  const pending: Delivery = { ...offer, id: "other", request: "held" };
+  try {
+    const app = await bed.open();
+    await writes.run(into => {
+      for (const r of [heard, witness, book, backstage, door]) e.append(into, revision(r), null);
+      e.append(into, { ...revision(hint), type: "release" }, null);
+      e.append(into, { ...revision(secret), audience: ["pilot"] }, null);
+      e.append(into, { ...revision(intercept), type: "action" }, null);
+      e.append(into, { ...revision(plan), type: "proposal" }, null);
+      e.append(into, { ...revision(note), type: "note" }, null);
+      e.append(into, { ...revision(lost), type: "unknown", unavailable: "removed" }, null);
+      e.link(into, { ...edge("spoken", hint, heard), relation: "excerpt", strength: "direct" });
+      e.link(into, { ...edge("saw", witness, heard), relation: "support", strength: "independent" });
+      e.link(into, { ...edge("remembered", heard, note), relation: "derivation", strength: "direct" });
+      e.link(into, { ...edge("possible", hint, plan), relation: "possible_match", strength: "candidate" });
+      e.link(into, { ...edge("missing", hint, lost), relation: "support", strength: "unknown" });
+      e.link(into, { ...edge("private", hint, secret), relation: "support", strength: "independent" });
+      e.link(into, { ...edge("concealed", hint, book), reasonRef: secret, relation: "support", strength: "independent" });
+      e.link(into, { ...edge("offstage", hint, backstage), audience: ["pilot"], relation: "support", strength: "independent" });
+      e.link(into, { ...edge("move", door, intercept), relation: "use", strength: "direct" });
+      for (const row of [offer, accepted, view, sent, pending]) e.delivery(into, row);
+    });
+
+    let stamp = "first";
+    let mounted = true;
+    const reader: CorrectionReader = {
+      evidence: new EvidenceService({ ...e.host, rows: 24 }),
+      firstInvocation: "original",
+      version: () => stamp,
+      revision: (id, rev) => id === "wrong" ? hint : ref(id, rev),
+      coverage(source) {
+        if (source.id === "note") return;
+        if (source.id !== "heard") return { active: [], owed: [], unknown: false };
+        return {
+          active: [{ id: "recorder", source, recipient: "watcher", delivery: sent }],
+          owed: [{ id: "relief", source, recipient: "watcher", delivery: pending }],
+          unknown: false,
+        };
+      },
+    };
+    const preview = new CorrectionPreview(caller => {
+      if (!mounted || (caller.kind === "assistant" && caller.scope.session !== "talk-desk")) return;
+      return reader;
+    });
+    const routes = evidenceRoutes(preview);
+    app.routes.add("turn", routes);
+    const [route] = routes;
+    expect(route.path).toBe("/api/v1/chats/:chat/evidence/:id/impact");
+    expect(route.method).toBe("GET");
+    const read = (id: string, cursor?: string, rev = "1", user = USER) => callRoute(route, {
+      params: { chat: "c", id }, user, query: cursor === undefined ? { rev } : { rev, cursor },
+    });
+    const texts = guidance(new URL("../../guidance", import.meta.url).pathname);
+    const answers = Lines.parse((await texts.read("prompts", "revisions-answers"))!, "revisions-answers");
+    expect(answers.problems).toEqual([]);
+    for (const key of ["correction_invalid", "correction_unavailable", "correction_stale"]) {
+      expect(answers.line(key)?.trim()).toBeTruthy();
+    }
+    const tools = await familyTools([family], {
+      app, services: { correctionPreview: () => preview }, turns: () => { throw Error(); }, chatName: async () => null,
+    }, texts, { ...ASSISTANT_DEFAULTS });
+    const tool = tools.find(item => item.name === "correction_preview")!;
+    expect(tool).toMatchObject({ name: "correction_preview", tier: "read", replay: "safe", reading: true });
+    const ask = (args: JsonValue, session = "talk-desk") => tool.run(args, {
+      scope: { user: USER, chat: "c", session }, agent: { id: "desk", definition: "assistant" }, run: "first",
+      callId: "read", signal: new AbortController().signal, onUpdate: () => undefined,
+    });
+    const changes = () => db.query("SELECT total_changes() AS n").get();
+    const before = changes();
+    const args = { ref: hint.id, rev: hint.rev };
+    const first = await read("hint");
+    const reply = await ask(args);
+    expect(reply.error).toBeUndefined();
+    const text = answers.line("correction_preview", { ...args, n: 3, one: false, more: true, uncertain: true });
+    if (!text) throw Error();
+    expect(reply.content[0]).toEqual({ type: "text", text });
+    expect(reply.details).not.toHaveProperty("receipt");
+    if (!isRecord(reply.data)) throw Error();
+    expect(reply.data.items).toEqual(first.items);
+    expect(first.items[0].edges.map(x => [x.id, x.category, x.related.type])).toEqual([
+      ["spoken", "dependent", "observation"], ["possible", "candidate", "proposal"], ["missing", "unknown", "unknown"],
+    ]);
+    expect(first.items[0].uncertain).toBe(true);
+    expect(first.items[0].edges[2].related.unavailable).toBe(true);
+    expect(JSON.stringify(first)).not.toMatch(/secret|private|concealed|offstage|book|backstage|pilot|digest|harbor|audience|grant/);
+    expect(changes()).toEqual(before);
+    const cursor = first.next;
+    const next = reply.data.next;
+    if (!cursor || typeof next !== "string") throw Error();
+    expect(Buffer.byteLength(JSON.stringify(first)) + Math.ceil(cursor.length / 3) + 44).toBeLessThanOrEqual(e.host.bytes);
+    expect((await read("hint")).next?.length).toBe(cursor.length);
+
+    // A later edge must not enter either reader's cut. Independent evidence
+    // appears only as support, never as another consequence to traverse.
+    await writes.run(into => e.link(into, { ...edge("late", heard, book), relation: "support", strength: "independent" }));
+    const after = changes();
+    const second = await read("hint", cursor);
+    reader.firstInvocation = "different";
+    expect((await ask({ ...args, cursor: next })).details).toMatchObject({ refused: { code: "correction_stale" } });
+    reader.firstInvocation = "original";
+    const continued = await ask({ ...args, cursor: next });
+    expect(continued.data).toMatchObject({ items: second.items });
+    expect(second.items[0]).toMatchObject({
+      path: ["spoken"], focus: { ref: { id: "heard" } }, uncertain: true,
+      active: [{ id: "recorder", delivery: { form: "range", status: "transport" } }],
+      owed: [{ id: "relief", delivery: { form: "unknown", status: "offered" } }],
+    });
+    expect(second.items[0].edges.map(x => [x.id, x.direction, x.category, x.related.type])).toEqual([
+      ["remembered", "from", "dependent", "note"], ["spoken", "to", "dependent", "release"],
+      ["saw", "to", "independent", "observation"],
+    ]);
+    expect(JSON.stringify(second)).not.toMatch(/unprojected|digest|book|late"|pilot|secret|span|conversation|request/);
+    const last = await read("hint", second.next!);
+    expect(last.items[0]).toMatchObject({ path: ["spoken", "remembered"], coverageUnknown: true, uncertain: true });
+    expect(last.next).toBeNull();
+    expect((await read("door")).items[0].edges[0].related.type).toBe("action");
+    expect((await read("book")).items[0].edges.every(x => x.direction === "to")).toBe(true);
+
+    await expect(read("hint", cursor + "!")).rejects.toThrow("correction_stale");
+    await expect(read("book", cursor)).rejects.toThrow("correction_stale");
+    await expect(read("hint", next)).rejects.toThrow("correction_stale");
+    await expect(read("secret")).rejects.toThrow("correction_unavailable");
+    await expect(read("wrong")).rejects.toThrow("correction_unavailable");
+    await expect(read("hint", undefined, "1", "visitor")).rejects.toThrow("correction_unavailable");
+    await expect(read("hint", undefined, "bad")).rejects.toThrow("correction_unavailable");
+    await expect(read("hint", undefined, "")).rejects.toThrow();
+    for (const request of [{ ...args, chat: "elsewhere" }, { ...args, recipient: "pilot" }, { ...args, rev: 1 },
+      { ...args, cursor: "x".repeat(e.host.bytes + 1) }, { ...args, ref: "secret" }]) {
+      expect((await ask(request)).error).toBe(true);
+    }
+    expect((await ask(args, "talk-other")).error).toBe(true);
+    reader.evidence = new EvidenceService({ ...e.host, recipient: "visitor", visible: () => true });
+    await expect(read("witness")).rejects.toThrow("correction_unavailable");
+    await expect(read("hint", cursor)).rejects.toThrow("correction_unavailable");
+    reader.evidence = new EvidenceService({ ...e.host, rows: 24 });
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await expect(preview.read({ kind: "page", auth: { user: USER, access: "page", listener: "tcp", credential: null } },
+      "c", args, cancelled.signal)).rejects.toThrow();
+    const coverage = reader.coverage;
+    reader.coverage = source => ({
+      active: [{ id: "absent", source, recipient: "watcher", delivery: { ...sent, id: "missing" } }],
+      owed: [], unknown: false,
+    });
+    expect((await read("heard")).items[0]).toMatchObject({ active: [{ id: "absent" }], coverageUnknown: true });
+    reader.coverage = source => ({
+      active: [{ id: "unverified", source, recipient: "watcher", delivery: { ...sent, span: { ...sent.span!, digest: "changed" } } }],
+      owed: [], unknown: false,
+    });
+    expect((await read("heard")).items[0].active).toEqual([{ id: "unverified" }]);
+    reader.coverage = () => ({ active: [{ id: "wrong", source: secret, recipient: "watcher" }], owed: [], unknown: false });
+    await expect(read("hint")).rejects.toThrow("correction_unavailable");
+    reader.coverage = () => { throw Error("private"); };
+    const refused = await ask(args);
+    expect(refused.error).toBe(true);
+    expect(JSON.stringify(refused)).not.toContain("private");
+    reader.coverage = coverage;
+    state.grant = "other";
+    await expect(read("hint", cursor)).rejects.toThrow("correction_unavailable");
+    state.grant = "1";
+    stamp = "next";
+    expect((await ask({ ...args, cursor: next })).details).toMatchObject({ refused: { code: "correction_stale" } });
+    state.allowed = false;
+    await expect(read("hint", cursor)).rejects.toThrow("correction_unavailable");
+    state.allowed = true;
+    mounted = false;
+    expect((await ask(args)).error).toBe(true);
+    mounted = true;
+    expect(changes()).toEqual(after);
+
+    const whole: Delivery = { ...offer, id: "full", request: "full-request" };
+    const placed: Delivery = { ...whole, status: "admitted", placedSeq: "2", form: "whole" };
+    const mapped: Delivery = { ...placed, status: "request-visible", visibleSeq: "3",
+      span: { part: "original", from: 1, to: 13, digest: heard.digest } };
+    const wire: Delivery = { ...mapped, status: "transport", sentSeq: "4" };
+    await writes.run(into => { for (const row of [whole, placed, mapped, wire]) e.delivery(into, row); });
+    reader.coverage = source => ({
+      active: [{ id: "whole", source, recipient: "watcher", delivery: wire }], owed: [], unknown: false,
+    });
+    expect((await read("heard")).items[0]).toMatchObject({ coverageUnknown: false,
+      active: [{ id: "whole", delivery: { form: "whole", status: "transport" } }] });
+    reader.evidence = new EvidenceService({ ...e.host, rows: 6 });
+    await expect(read("heard")).rejects.toThrow("correction_unavailable");
+    reader.evidence = new EvidenceService({ ...e.host, rows: 24 });
+    reader.coverage = coverage;
+
+    const previous = await read("hint");
+    await writes.run(into => {
+      e.append(into, { ...revision(ref("hint", "2")), type: "edit" }, hint);
+      e.append(into, revision(ref("door", "2")), door);
+    });
+    expect(e.compare(basis(heard)).status).toBe("conflict");
+    expect(e.compare(basis(note)).status).toBe("conflict");
+    expect(e.compare(basis(intercept)).status).toBe("conflict");
+    for (const r of [witness, book, backstage, plan]) expect(e.compare(basis(r)).status).toBe("current");
+    expect((await read("hint")).items[0].source.type).toBe("release");
+    expect((await read("hint", undefined, "2")).items[0].source.type).toBe("edit");
+    await expect(read("hint", previous.next!, "2")).rejects.toThrow("correction_stale");
+
+    await writes.run(into => {
+      const corrected = ref("door", "2");
+      e.append(into, { ...revision(ref("intercept", "2")), type: "action", basis: basis(corrected) }, intercept);
+      e.append(into, { ...revision(ref("reply-two")), type: "release", basis: basis(ref("intercept", "2")) }, null);
+      e.link(into, { ...edge("return", ref("intercept", "2"), corrected), relation: "use", strength: "direct" });
+    });
+    const corrected = await read("door", undefined, "2");
+    expect(corrected.items[0].edges[0].related.ref.rev).toBe("2");
+    const refreshed = await read("door", corrected.next!, "2");
+    expect(refreshed.items[0].edges[0].related.type).toBe("release");
+    const final = await read("door", refreshed.next!, "2");
+    expect(final.items[0].focus.ref.id).toBe("reply-two");
+    expect(final.next).toBeNull();
+
+    // Continued adjacency stays on one snapshot even after a filtered page.
+    // Limit the frontier independently of the number of visible edges.
+    await writes.run(into => {
+      for (let i = 0; i < 8; i++) {
+        const child = ref("page-" + i);
+        e.append(into, revision(child), null);
+        e.link(into, { ...edge("read-" + i, book, child), relation: "use", strength: "direct" });
+      }
+    });
+    reader.evidence = new EvidenceService({ ...e.host, rows: 8 });
+    const small = await read("book");
+    expect(small.items[0].edges.filter(x => x.direction === "from")).toHaveLength(2);
+    const more = await read("book", small.next!);
+    expect(more.items[0].edges.filter(x => x.direction === "from").map(x => x.id)).toEqual(["read-2", "read-3"]);
+    const middle = await read("book", more.next!);
+    const bounded = await read("book", middle.next!);
+    expect(bounded.items[0]).toMatchObject({ truncated: true, uncertain: true });
+    reader.evidence = new EvidenceService({ ...e.host, bytes: 4600 });
+    const narrow = await read("book");
+    expect(narrow.items[0]).toMatchObject({ truncated: true, uncertain: true });
+    expect(Buffer.byteLength(JSON.stringify(narrow)) + Math.ceil((narrow.next?.length ?? 0) / 3) + 44).toBeLessThanOrEqual(4600);
+    reader.evidence = new EvidenceService({ ...e.host, bytes: 128 });
+    await expect(read("book")).rejects.toThrow("correction_unavailable");
+  } finally {
+    await b.close();
+    await bed.remove();
   }
 });
 

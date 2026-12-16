@@ -26,6 +26,8 @@ import { Preparer, type Store } from "../store";
 import { storyCoverage } from "../story";
 import { firstHeld, historyWindowWithTokens, type WindowCut, type WindowSettings } from "../story/window";
 import { takeAuthority } from "./authority";
+import { mountCorrection } from "./correction-reader";
+import { evidenceRoutes } from "./evidence-routes";
 import { boardBinding } from "./board/mount";
 import { buildTurns, MACHINE_CLOCK, openAppStore, type Turns, type TurnsOptions } from "./lane";
 import { promptOf } from "./request";
@@ -40,6 +42,7 @@ import { reviseRoutes } from "./revise-routes";
 import { sessionRoutes } from "./session-routes";
 import { globalConfig, passConnection, TURN_SETTINGS, turnSettings, usageWeights, weighedConnections } from "./settings";
 import { namedStretches } from "./stage";
+import { assigningJob } from "./retention-job";
 import { RETENTION_MIGRATIONS } from "./retention-tables";
 import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
 import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource, TURN_HALTED_KIND, turnErrorWords } from "./turns";
@@ -89,7 +92,12 @@ export function bindHostActivity(turns: ActivityHost, current: () => HostUserSco
     }
     const result = activity.call(harness, now);
     if (!installed(host, owner)) return "unknown";
-    if (result.state === "busy") return "busy";
+    if (result.state === "busy") {
+      // Harness charges the exact pending owner start before assignJob.
+      // Only that admission can be present while it reserves its own seat.
+      return app && assigningJob(app.db) && result.uncheckpointed === 1
+        && result.pendingWrites === 0 && result.unresolved === 0 ? "idle" : "busy";
+    }
     return result.state === "idle" && result.uncheckpointed === 0 && result.pendingWrites === 0 && result.unresolved === 0 ? "idle" : "unknown";
   };
   bindings.set(harness, read);
@@ -181,6 +189,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
   let reads: TurnReads | null = null;
   /** The revisions of past turns, made when the lane is. */
   let revisions: RevisionOps | null = null;
+  let correction: ReturnType<typeof mountCorrection> | undefined;
   const made = (): Turns => {
     if (turns === null) throw new Error("RPE's turn lane is not mounted yet.");
     return turns;
@@ -193,6 +202,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
   const told = new Map<string, Promise<void>>();
   const talks = new Set<Promise<void>>();
   let finishing: Promise<void> | undefined;
+  let history: Promise<void> | undefined;
   const changed = (change: ChatChange): void => {
     // Settlement and edits remain ordered during a provisional hold. Either
     // invalidates the sample, even when its write settles before the count.
@@ -304,6 +314,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
       // What the routes of a chat's turns and of the usage read, as functions, which the Assistant's tools of turns and usage call as the
       // pages do; and the revisions of past turns, which the Assistant's family of revisions calls.
       assistant: {
+        correctionPreview: () => correction,
         turnReads: () => {
           if (reads === null) throw new Error("The turn routes are not made yet.");
           return reads;
@@ -518,6 +529,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
         const usageDeps = { calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope, run?: string) => made().trace.kept(scope, run), shared, weights, embeddings: (user: string) => harness.usage.day(user, "embeddings"), log: at.log };
         reads = { turns: turnOps(turnDeps), usage: usageOps(usageDeps) };
         at.routes.add("turn", turnRoutes(turnDeps));
+        correction = mountCorrection(at, turns, authority);
+        at.routes.add("turn", evidenceRoutes(correction));
         at.routes.add("jobs", jobRoutes({ turns, shared }));
         at.routes.add("usage", usageRoutes(usageDeps));
         at.routes.add("sessions", sessionRoutes({ turns, writes: at.writes, files: at.paths.files, log: at.log }));
@@ -545,6 +558,9 @@ export function turnArea(takes: TurnTakes): TurnArea {
     // Lumiverse added before RPE stopped is finished, each chat once it is ready, beside the rest of the start and never holding it.
     started: () => {
       preparer?.start();
+      history = turns?.authority?.prepareHistory?.().catch(() => {
+        // A withdrawn installation leaves the original history untouched.
+      }).finally(() => { history = undefined; });
       finishing = turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat)).finally(() => { finishing = undefined; });
     },
     stopping: async () => {
@@ -553,7 +569,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         await closeLane();
       } finally {
         if (turns?.authority) app?.builds.withdraw();
-        await Promise.allSettled([finishing, ...told.values(), ...talks]);
+        await Promise.allSettled([finishing, history, ...told.values(), ...talks]);
         await turns?.lane.wound();
       }
     },

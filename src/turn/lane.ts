@@ -739,7 +739,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
   });
   // RPH's small durable state, which also keeps an indexing job's plan with the job (plan 3.2 §7.5).
-  const durable = kvStore(app.db, app.writes);
+  const durable = kvStore(app.db, app.writes, options.authority?.jobs?.commit);
   // The index's readable file is written at the top of the chat's folder, worded by the lore's lines in force for the chat.
   const loreIndex = new LoreIndex({
     lore,
@@ -1164,9 +1164,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     return result;
   };
   // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.
+  const ordinaryFiles = sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) });
   const talks: Talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log,
     now: () => clock.now(), harness: () => harness, place, authority: () => authority?.lane,
-    recent: !options.authority && options.seat !== false ? new RecentTalks(app) : undefined });
+    recent: !options.authority && options.seat !== false ? new RecentTalks(app, ordinaryFiles) : undefined });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
   // change of a job's state is told to every page that follows his jobs, by the job's row, its brief cut as the shared levels say now: a
   // page that has the job open reads it whole by its id. What tools an agent's definition holds is RPH's reading of the definition in
@@ -1571,6 +1572,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       },
       // RPH's first word of a job comes as it is queued, before its run builds its tools: a job of his own is known from it (`OwnJobs.told`).
       job: async (scope, job) => {
+        options.authority?.jobs?.told(job);
         ownJobs.told(job);
         const at = joined(scope);
         ledger.onJob(at, job);
@@ -1605,7 +1607,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     clock,
     // Each chat's database and each root session's of no chat (`DurablePort`, 4.113 (a)).
-    ...(options.seat === false ? {} : { durable: retainedDurable(app.db) ?? sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) }) }),
+    ...(options.seat === false ? {} : { durable: retainedDurable(app.db) ?? ordinaryFiles }),
     // RPE's own setting keys, as its list declares them: they share sections with RPH's (`turn.*`, `limits.*`, `tools.*`), and RPH
     // passes them over where it logs a key in its sections that none of its settings names.
     settingKeys: app.settings.filter((s) => !RPH_SETTINGS.some((rph) => rph.key === s.key)).map((s) => s.key),

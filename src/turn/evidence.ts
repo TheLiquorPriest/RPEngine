@@ -5,7 +5,7 @@ import type {
   Basis, BasisCheck, Delivery, EventAck, EvidenceEdge, EvidencePort, Ref, ReleaseCut,
   SourceMaterial, TrustedScope, WorkEvent, WorkRef,
 } from "rp-harness/contract";
-import { digest, encode, EvidenceError, EvidenceScope, ReadBudget, requireEvidence, same, sequence, slot, sources, validSequence } from "./evidence/scope";
+import { digest, encode, EvidenceError, EvidenceScope, ReadBudget, type ReadWitness, requireEvidence, same, sequence, slot, sources, validSequence } from "./evidence/scope";
 import { preview, type PreviewQuery } from "./evidence/preview";
 
 export type RevisionRecord = {
@@ -90,7 +90,9 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
   }
 
   private walk(basis: Basis, pins: Ref[], records: Map<string, RevisionRecord | undefined>): BasisCheck {
-    this.check("read");
+    const witness: ReadWitness = {};
+    this.check("read", this.scope, undefined, witness);
+    let current = witness.refs;
     this.bounded(basis, basis.sources.length + basis.contracts.length + basis.reads.length * 3);
     if (!same(basis.scope, this.scope.path) || basis.reads.some(r => !same(r.scope, basis.scope))) {
       return { status: "forbidden", cause: "scope" };
@@ -110,12 +112,18 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
       const node = digest(ref);
       if (seen.has(node)) continue;
       seen.add(node);
-      if (!this.visible(ref)) return { status: "forbidden", cause: "access" };
+      // Only exact owner refs were established by this walk's check.
+      // Drop the observation before any delegated visibility callback.
+      const known = current?.some(item => same(item, ref)) && this.addressed(ref);
+      if (!known) {
+        current = undefined;
+        if (!this.visible(ref)) return { status: "forbidden", cause: "access" };
+      }
       pins.push(ref);
       const row = this.record(ref, budget);
       records.set(node, row);
       if (!row) {
-        const external = this.head(ref) ? "changed" : this.host.external(this.db, ref);
+        const external = this.head(ref) ? "changed" : known ? "current" : this.host.external(this.db, ref);
         if (external !== "current" && external !== "changed") return { status: "unknown", cause: "unavailable" };
         if (external === "changed") changed.add(node);
         continue;

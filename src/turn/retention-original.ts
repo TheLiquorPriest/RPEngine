@@ -1,12 +1,19 @@
 // Authenticate the journal while the original writer still holds the
 // admission. Rechecking provenance must never issue an approval on replay.
-import type { AgentRef, Fence, FenceDecision, Receipt, TrustedRunScope } from "rp-harness/contract";
+import type { AgentRef, Fence, FenceDecision, Receipt, Ref, TrustedRunScope } from "rp-harness/contract";
 import type { App } from "../app/app";
-import type { Admission, Enrollment } from "./authority";
-import { checkDecision, type Request } from "./evidence/journal";
+import type { Admission, Binding, Enrollment, Held } from "./authority";
+import { checkDecision, type Entry } from "./evidence/journal";
 import { encode, requireEvidence, same, sequence, type EvidenceHost } from "./evidence/scope";
 import type { OriginalApproval } from "./retention-physical";
 import type { Creator } from "./retention-creator";
+
+type Closure = NonNullable<ReturnType<EvidenceHost["provenance"]>>;
+type RecoveryProof = Pick<Admission, "checkpoint" | "run"> & Pick<Binding, "policy" | "empty"> & {
+  checks: Binding["approval"]["checks"];
+  closure: Closure;
+};
+export type OriginalLookup = ReturnType<typeof approvals>["lookup"];
 
 type Seal = { intent: number; seq: number; agent: string; seal: string };
 type Journal = { intent: number; seq: number; body: string; pin: string; result: string; owner: string; path: string };
@@ -34,7 +41,7 @@ export function approvals(app: App, owner: Creator) {
 
   function inspect(store: string, op: string, index: number, row: Journal, agent: string) {
     const birth = owner.byStore(store);
-    const data: { store: string; scope: TrustedRunScope; request: Request; recipient: string } = JSON.parse(row.body);
+    const data: Pick<Entry, "store" | "request" | "recipient" | "resources" | "release"> & { scope: TrustedRunScope } = JSON.parse(row.body);
     const scope = data.scope.chat === undefined ? { ...data.scope, chat: undefined } : data.scope;
     const { session, path, grant } = scope;
     const { intent } = data.request;
@@ -44,13 +51,16 @@ export function approvals(app: App, owner: Creator) {
       intent.op === op && intent.index === index && same(intent.basis.scope, path) &&
       same(grant, { space: path.space, kind: "owner", id: sign([principal, session, store]), rev: generation,
         digest: sign([account, path, session, store]) }), "forbidden");
-    const actor: { agent?: AgentRef; root: string } = JSON.parse(agent);
+    const { recovery, destination, ...actor }: {
+      agent?: AgentRef; root: string; recovery?: RecoveryProof; destination?: Ref;
+    } = JSON.parse(agent);
     // The page principal signed the grant. A delegated runner remains
     // separately bound in actor and must match again on the recovery hold.
     const approval: OriginalApproval = { account, store, root: birth.session, scope, grant, intent, work: intent.origin,
       ...(actor.agent?.id === principal && { agent: actor.agent }) };
     const pin: Fence = JSON.parse(row.pin);
-    return { approval, actor, request: data.request, bindingRev: pin.bindingRev, recipient: data.recipient };
+    return { approval, actor, request: data.request, bindingRev: pin.bindingRev, recipient: data.recipient,
+      recovery, destination, pinned: pin.pinned, resources: data.resources, release: data.release, id: row.intent };
   }
   function signature(store: string, op: string, index: number, row: Journal, actor: string) {
     return sign(["original", account, store, op, index, row, actor]);
@@ -84,12 +94,28 @@ export function approvals(app: App, owner: Creator) {
     const saved = known.get(budget, user, store, op, index);
     if (saved && last.get(user, saved.intent)?.seq === saved.seq) return verified(store, op, index, saved, true);
   }
-  function record(held: Admission | Enrollment, origin: Parameters<EvidenceHost["provenance"]>[2]) {
+  function record(held: Admission | Enrollment, origin: Parameters<EvidenceHost["provenance"]>[2],
+    closure: Closure, observe?: Held["destination"]) {
     if (origin.table !== "effect_receipt" || origin.value.mode !== "paired" && origin.value.mode !== "peer") return;
     const { scope, store, root, agent } = "request" in held ? held.request : held;
     const { op, index } = origin.value.intent;
     const seq = Number(origin.receipt.seq);
-    const actor = encode({ agent, root });
+    // The signed journal already contains the request, grant, pins and
+    // resources. Only retain the missing proof, never arguments or results.
+    const recovery = "binding" in held && held.binding && same(held.binding.request, origin.value) ? {
+      checkpoint: held.checkpoint, run: held.run, policy: held.binding.policy, empty: held.binding.empty,
+      checks: held.binding.approval.checks, closure,
+    } : undefined;
+    // A committed paired decision needs independent attribution when Pi
+    // asks for confirmation after restart. Observe the destination in this
+    // write. Neither a result selected by the caller nor the receipt can
+    // identify the destination on its own.
+    const paired = origin.value.mode === "paired" && origin.receipt.state === "committed";
+    const destination = paired && recovery ? observe?.(db, structuredClone(origin.value.intent)) : undefined;
+    if (paired && recovery) requireEvidence(db.inTransaction && destination && destination.id === origin.value.intent.target &&
+      destination.space === scope.path.space && (origin.receipt.destinationRef ? same(origin.receipt.destinationRef, destination)
+        : [...origin.receipt.changes, ...origin.receipt.resultRefs].some(ref => same(ref, destination))), "unresolved");
+    const actor = encode({ agent, root, recovery, destination });
     const row = journal.get(user, seq, op, index, budget);
     requireEvidence(db.inTransaction && row && owner.current() && Buffer.byteLength(actor) <= budget &&
       last.get(user, row.intent)?.seq === seq, "unresolved");
@@ -103,7 +129,8 @@ export function approvals(app: App, owner: Creator) {
     requireEvidence(db.query("SELECT 1 FROM evidence_unplaced WHERE user=? AND source='effect_receipt' AND record=?")
       .get(user, seq), "unresolved");
     if (saved) {
-      requireEvidence(saved.seq === before?.seq && saved.intent === row.intent && saved.agent === actor, "unresolved");
+      requireEvidence(saved.seq === before?.seq && saved.intent === row.intent &&
+        saved.agent === encode({ agent, root, recovery }), "unresolved");
       verified(store, op, index, saved);
     } else {
       requireEvidence(!before && origin.receipt.state === "pending" &&
@@ -114,7 +141,7 @@ export function approvals(app: App, owner: Creator) {
     requireEvidence(same(request, origin.value) && same(scope, approval.scope) && same(held.origin, approval.work) &&
       same({ ...outcome.receipt, seq: sequence(seq) }, origin.receipt), "unresolved");
     db.run(`INSERT INTO retention_original VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user,store,op,idx) DO UPDATE
-      SET seq=excluded.seq,seal=excluded.seal`, [user, store, op, index, row.intent, seq, actor, signature(store, op, index, row, actor)]);
+      SET seq=excluded.seq,agent=excluded.agent,seal=excluded.seal`, [user, store, op, index, row.intent, seq, actor, signature(store, op, index, row, actor)]);
   }
   return { lookup, record };
 }

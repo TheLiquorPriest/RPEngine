@@ -153,6 +153,32 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
           ? inventory.continuity?.(store) : undefined,
       }),
       issuingWriter: () => opened && builds.barred && current() ? writer : undefined,
+      // Only the Jobs writer calls this after its first insert, inside
+      // the transaction which also signs the actual committed placement.
+      placedJob(account, job, session) {
+        const next = cut();
+        requireEvidence(opened && !closed && !lost && db.inTransaction && account === user && next && pinned
+          && next.stamp === pinned.stamp && next.stores === pinned.stores && next.additions === pinned.additions + 1
+          && db.query("SELECT 1 FROM job WHERE user=? AND id=? AND json_extract(value,'$.scope.session')=?")
+            .get(user, job, session), "conflict");
+        pinned = next;
+      },
+      // The lane creates exactly a new chat and its folder mapping. Existing
+      // roots, replacements and all other placement changes stay fenced.
+      async placeChat(chat, place) {
+        const held = () => opened && builds.barred && !builds.stopping.aborted && !db.inTransaction && !writes.waiting;
+        const present = db.query<{ chat: number; folder: number }, [string, string]>(`
+          SELECT EXISTS(SELECT 1 FROM chat WHERE user=?1 AND id=?2) AS chat,
+            EXISTS(SELECT 1 FROM tree_chat WHERE user=?1 AND chat=?2) AS folder`);
+        const before = pinned;
+        requireEvidence(held() && before && current() && same(present.get(user, chat), { chat: 0, folder: 0 }), "conflict");
+        await place();
+        const next = cut();
+        requireEvidence(held() && next && pinned === before && next.stamp === before.stamp &&
+          next.stores === before.stores && next.additions === before.additions + 2 &&
+          same(present.get(user, chat), { chat: 1, folder: 1 }), "stale");
+        pinned = next;
+      },
       opened() {
         requireEvidence(!opened && current() && !db.inTransaction && !writes.waiting && openingRetention(db), "unresolved");
         opened = true;
@@ -248,16 +274,39 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
           const identity = observed.writer.current();
           requireEvidence(!cancel.aborted && held() && barred() && identity && Object.hasOwn(identity, "chat") &&
             same(identity, { ...owner, store, writer, generation: scope.generation, ...attemptId }), "unavailable");
-          active.add(() => { released = true; observed.close(); });
+          const aliases = new Map<string, ObservedWriter>();
+          active.add(() => {
+            released = true;
+            for (const alias of aliases.values()) alias.close();
+            observed.close();
+          });
           let count = 1;
           return {
             writer: observed.writer, file, catalog, history, origin,
+            comparison: observed.writer.work ? name => name === session ? observed.writer : aliases.get(name)?.writer : undefined,
             async aliases(after, rows, bytes, signal) {
               requireEvidence(held() && barred(), "unresolved");
               const page = await enrollment.aliases(after, rows, bytes, signal);
               count += page.items.length;
               requireEvidence(!signal.aborted && held() && barred() && count <= members &&
                 (!page.done || count === members), "unresolved");
+              // A chat has one physical writer but the committed launch
+              // and outbox bind the signed Talk alias, never its catalog.
+              if (observed.writer.work) for (const item of page.items) {
+                const name = item.session;
+                requireEvidence(chat && !earlier && name !== session && !aliases.has(name) &&
+                  placedMember(app, user, chat, item, false), "unavailable");
+                const alias = await observe(disk, {
+                  current() {
+                    const state = hold.current();
+                    if (state && placedMember(app, user, chat, item, false)) return { ...state, session: name };
+                  },
+                  original: () => undefined,
+                }, cancel);
+                aliases.set(name, alias);
+                requireEvidence(held() && barred() && !signal.aborted && alias.writer.work &&
+                  same(alias.writer.current(), { ...identity, session: name }), "stale");
+              }
               return page;
             },
             async pending(generation, after, rows, bytes, signal) {

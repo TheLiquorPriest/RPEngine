@@ -8,6 +8,10 @@ import { status, watermark, workEvidence } from "./work/intake";
 import { WorkReads } from "./work/reads";
 
 export { WorkError };
+export { assistantWork } from "./work/assistant";
+export { registerWork, type WorkService } from "./work/issuer";
+export type { WorkSelection } from "./work/issuance";
+export { mountWork, type DependencyWork, type MountedWork, type WorkCurrent, type WorkMount, type WorkRecord } from "./work/mount";
 export type { WorkBinding, WorkBounds, WorkClaim, WorkDisclosure, WorkEvidence, WorkHost, WorkInvocation, WorkOrder,
   WorkOutcome, WorkPermit, WorkProjection, WorkTarget } from "./work/authority";
 export type { WorkQuery, WorkRange } from "./work/reads";

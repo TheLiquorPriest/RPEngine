@@ -4,13 +4,14 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import type {
   AssignmentSummary, Basis, BasisCheck, Command, Delivery, EvidencePort, Harness, Receipt, Ref, ResultTarget, Selector,
-  Start, SubmissionTarget, TrustedScope, WatchSpec, WorkAction, WorkEdge, WorkEvent, WorkLimits,
+  Start, SubmissionTarget, TrustedScope, WatchSpec, WorkAction, WorkApi, WorkEdge, WorkEvent, WorkLimits,
   WorkEventSummary, WorkMessage, WorkOrigin, WorkPort, WorkPriority, WorkRef, WorkRow,
 } from "rp-harness/contract";
 import { unplaced } from "../../app/retained";
 import type { EvidenceScope } from "../evidence/scope";
 import type { WriteQueue } from "../../app/database";
 import type { WorkPress } from "../../shared/api/work";
+import { nonblank } from "../evidence/journal";
 
 export interface WorkBinding {
   scope: TrustedScope;
@@ -18,6 +19,7 @@ export interface WorkBinding {
   incarnation: string;
   reader: string;
   store: string;
+  requestClock?: true;
   origin: WorkOrigin;
   seat: { kind: "talk" } | { kind: "job"; job: string } | { kind: "turn"; run: string };
 }
@@ -65,6 +67,8 @@ export interface WorkTarget {
   custody: Ref;
 }
 
+export type StartReceipt = Extract<Awaited<ReturnType<WorkApi["start"]>>, { ok: true }>;
+
 export interface WorkOutcome {
   receipt: Receipt;
   assignment?: string;
@@ -95,7 +99,10 @@ export interface WorkEvidence extends Pick<EvidencePort, "publish">, Pick<Eviden
 export interface WorkHost {
   db: Database;
   writes: WriteQueue;
+  lost: AbortSignal;
   harness: Required<Pick<Harness, "work">>;
+  // A sponsored executor has a separate member session on the native seat.
+  executorSession?(): string | undefined;
   // Re-resolve the original authenticated identity, grant, active audience,
   // session incarnation, path epoch, reality and close barrier on each call.
   current(db: Database, action: WorkAction | "record" | "recipient" | "basis"): WorkBinding | null;
@@ -112,6 +119,7 @@ export interface WorkHost {
   permit(db: Database, op: string): WorkPermit | null;
   target(db: Database, assignment: string, piece?: string): WorkTarget | null;
   approved(db: Database, permit: WorkPermit): boolean;
+  started?(result: StartReceipt): void;
   receipt(db: Database, claim: WorkClaim): WorkOutcome | "pending" | "uncertain";
   visible(db: Database, action: WorkAction, item: WorkDisclosure): boolean;
   result(db: Database, assignment: string, piece: string, attempt: string, revision: string): ResultTarget | null;
@@ -158,25 +166,42 @@ export function limits(host: WorkHost): WorkBounds {
 export function current(host: WorkHost, binding: WorkBinding, action: Parameters<WorkHost["current"]>[1]) {
   const db = host.db;
   const b = limits(host);
+  requireWork(!host.lost.aborted);
   const { scope, session, incarnation, seat, store, reader, origin } = binding;
   const { user, chat, path, generation, grant, principal } = scope;
   requireWork(Object.hasOwn(scope, "chat") && [user, scope.host, principal, session, incarnation, reader, store,
-    generation, path.space, path.branch, path.epoch, grant.id, grant.rev, grant.digest].every(Boolean));
+    generation, path.space, path.branch, path.epoch, path.attempt, grant.id, grant.rev, grant.digest].every(nonblank));
+  requireWork(!("session" in scope) || scope.session === session || nonblank(scope.session) && scope.session === host.executorSession?.());
+  requireWork(!("turn" in scope) || scope.turn === path.turn);
   requireWork(!unplaced(db, user), "unavailable");
   const resolved = host.current(db, action);
   requireWork(grant.space === path.space && resolved && Object.hasOwn(resolved.scope, "chat") &&
     digest(resolved) === digest(binding));
-  if (origin.assignment !== undefined) requireWork(origin.piece && origin.attempt && (!origin.session || origin.session === session));
-  else requireWork(origin.root.space === path.space && origin.root.rev && origin.root.digest);
+  if (origin.assignment !== undefined) {
+    requireWork(nonblank(origin.assignment) && origin.attempt === path.attempt && nonblank(origin.run) &&
+      origin.session === session &&
+      (origin.piece === undefined ? origin.parentPiece === undefined : nonblank(origin.piece)) &&
+      origin.talk === (seat.kind === "talk" ? session : undefined) &&
+      origin.job === (seat.kind === "job" ? seat.job : undefined));
+  } else requireWork(origin.root.space === path.space && [origin.root.kind, origin.root.id,
+    origin.root.rev, origin.root.digest].every(nonblank));
   if (seat.kind === "talk") {
     requireWork(db.query("SELECT 1 FROM talk WHERE user=? AND id=? AND chat IS ?").get(user, session, chat ?? null));
   } else if (seat.kind === "job") {
-    requireWork(db.query(`SELECT 1 FROM job WHERE user=? AND id=? AND chat IS ? AND turn IS ?
-      AND CASE WHEN octet_length(value)<=? THEN CASE WHEN json_valid(value) THEN json_extract(value,'$.scope.session') END END=?`)
-      .get(user, seat.job, chat ?? null, path.turn ?? null, b.inputBytes, session));
+    // kvStore indexes the absence of a job chat with the empty string.
+    requireWork(nonblank(seat.job));
+    const row = db.query<{ body: string | null }, (string | number | null)[]>(`
+      SELECT CASE WHEN octet_length(value)<=? THEN value END AS body FROM job
+      WHERE user=? AND id=? AND chat=? AND turn IS ?`)
+      .get(b.inputBytes, user, seat.job, chat ?? "", path.turn ?? null);
+    requireWork(row?.body);
+    const job: { id: string; scope: { user: string; session: string; chat?: string; turn?: string };
+      work?: WorkRef; carried?: boolean } = JSON.parse(row.body);
+    requireWork(!job.carried && job.id === seat.job && job.scope.user === user && job.scope.session === session &&
+      job.scope.chat === chat && job.scope.turn === path.turn && job.work && digest(job.work) === digest(origin));
   } else requireWork(chat && path.turn);
   if (chat === undefined) {
-    requireWork(!path.turn && !path.attempt);
+    requireWork(path.turn === undefined);
     return b;
   }
   const row = db.query<{ head: string | null }, string[]>(
@@ -188,11 +213,13 @@ export function current(host: WorkHost, binding: WorkBinding, action: Parameters
     WHERE t.user=? AND t.chat=? AND t.id=? AND t.joined IS NULL`).get(user, chat, path.turn);
   requireWork(turn && ["open", "done", "cut"].includes(turn.status), "stale");
   if (seat.kind === "turn") {
-    requireWork(db.query(`SELECT 1 FROM turn_run r JOIN turn_ledger l ON l.user=r.user AND l.turn=r.turn
+    const run = db.query<{ trace_run: string | null }, string[]>(`SELECT r.trace_run FROM turn_run r
+      JOIN turn_ledger l ON l.user=r.user AND l.turn=r.turn
       AND l.chat=r.chat AND l.session=r.session JOIN session s ON s.user=r.user AND s.id=r.session AND s.chat=r.chat
       WHERE r.user=? AND r.chat=? AND r.turn=? AND r.session=? AND r.id=?
       AND r.id=(SELECT id FROM turn_run WHERE user=r.user AND turn=r.turn ORDER BY received DESC,rowid DESC LIMIT 1)`)
-      .get(user, chat, path.turn, session, seat.run), "stale");
+      .get(user, chat, path.turn, session, seat.run);
+    requireWork(run && ("root" in origin || run.trace_run === origin.run), "stale");
   }
   const anchor = turn.status === "open" ? turn.prev : turn.node;
   let head = row.head;

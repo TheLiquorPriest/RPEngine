@@ -7,7 +7,7 @@ import type { App } from "../app/app";
 import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "../tree/layout";
 import { SESSION_DATABASE } from "../tree/session-database";
 import { requireEvidence, same } from "./evidence/scope";
-import type { RetentionIssuer, RetentionRoot, RetentionWriter } from "./retention";
+import { workObserver, type RetentionIssuer, type RetentionRoot, type RetentionWriter } from "./retention";
 
 export type Location = { chat: string; session?: string } | { chat: undefined; session: string };
 type Memo = { op: string; index: number };
@@ -16,11 +16,13 @@ export type Membership =
   | { kind: "catalog" }
   | { kind: "talk"; opened: number }
   | { kind: "session"; scene: string; openedBy: string }
+  | { kind: "job-seat"; job: string }
   | { kind: "job"; job: string; started: number; turn?: string };
 type Member = { session: string; origin: Membership };
 
 export interface PhysicalWriter {
   writer: RetentionWriter;
+  comparison?(session: string): RetentionWriter | undefined;
   file: RetentionRoot["file"];
   history: readonly string[];
   catalog: boolean;
@@ -35,6 +37,8 @@ export interface RetentionOwner {
   readonly durable?: DurablePort;
   /** Only the held physical writer can attest a new file before publication. */
   issuingWriter?(): string | undefined;
+  placedJob?(user: string, job: string, session: string): void;
+  placeChat?(chat: string, place: () => Promise<void>): Promise<void>;
   // Original birth and signed inventory under the currently held writer.
   continuity?(writer: string, store: string): string | undefined;
   current(): { scope: HostUserScope; revision: string; stores: number } | undefined;
@@ -123,7 +127,7 @@ export async function* locations(app: App, user: string, size: number, bytes: nu
 
 // A catalog is a separately authenticated aggregate, never a renamed
 // thread. Jobs have an indexed id, not an index on their serialized session.
-export function placedMember(app: App, user: string, chat: string | undefined, { session, origin }: Member, catalog: boolean) {
+export function placedMember(app: App, user: string, chat: string | undefined, { session, origin }: Member, catalog: boolean): boolean {
   const { db } = app;
   const { readBytes } = app.config.workers;
   if (chat !== undefined && !db.query("SELECT 1 FROM chat WHERE user=? AND id=? AND deleted IS NULL").get(user, chat)) return false;
@@ -136,6 +140,11 @@ export function placedMember(app: App, user: string, chat: string | undefined, {
   if (origin.kind === "session") return !talk && chat !== undefined && !!origin.scene && !!origin.openedBy &&
     !!db.query("SELECT 1 FROM session WHERE user=? AND id=? AND chat=? AND scene=? AND opened_by=?")
       .get(user, session, chat, origin.scene, origin.openedBy);
+  if (origin.kind === "job-seat") {
+    if (talk || scene || !origin.job) return false;
+    const row = db.query<{ started: number }, [string, string]>("SELECT started FROM job WHERE user=? AND id=?").get(user, origin.job);
+    return !row || placedMember(app, user, chat, { session, origin: { kind: "job", job: origin.job, started: row.started } }, false);
+  }
   if (origin.kind !== "job" || !origin.job || !Number.isSafeInteger(origin.started) || talk || scene) return false;
   return !!db.query(`SELECT 1 FROM job WHERE user=? AND id=? AND chat=? AND started=? AND turn IS ?
     AND CASE WHEN octet_length(value)<=? THEN CASE WHEN json_valid(value) THEN
@@ -188,7 +197,7 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
         // has passed placement checks. Never infer membership from a scope.
         const member = (name: string, work?: WorkRef) => {
           const item = membership.get(name);
-          if (item && (work?.job === undefined || item.origin.kind === "job" && item.origin.job === work.job) &&
+          if (item && (work?.job === undefined || (item.origin.kind === "job" || item.origin.kind === "job-seat") && item.origin.job === work.job) &&
               (work?.talk === undefined || item.origin.kind === "talk" && work.talk === name) &&
               placedMember(app, scope.user, chat, item, item.origin.kind === "catalog")) return true;
           lost = true;
@@ -235,14 +244,19 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
         };
         requireEvidence(currentWriter(), "unresolved");
         const writer: RetentionWriter = {
+          ...workObserver(proof.writer, () => !!currentWriter()),
           current: currentWriter,
           check: task => proof.writer.check(task),
           interrupted: run => proof.writer.interrupted(run),
           until: task => proof.writer.until?.(task),
         };
         records.set(writer, proof);
-        yield { owner: root, writer, store: first.store, generation: first.generation, history: proof.history, file,
-          aliases: [...membership.keys()].slice(1), earlier, catalog: proof.catalog, member };
+        const job = (name: string) => {
+          const origin = membership.get(name)?.origin;
+          if (origin?.kind === "job-seat") return origin.job;
+        };
+        yield { owner: root, writer, comparison: proof.comparison, store: first.store, generation: first.generation, history: proof.history, file,
+          aliases: [...membership.keys()].slice(1), earlier, catalog: proof.catalog, member, job };
       }
       check();
       requireEvidence(count === initial.stores, "unresolved");

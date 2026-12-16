@@ -13,16 +13,35 @@ import { requireEvidence, same, type EvidenceHost } from "./evidence/scope";
 type Installation = Pick<App, "db" | "writes" | "config" | "paths" | "auth" | "builds" | "now">;
 type Owner = { user: string; chat: string | undefined; session: string };
 export type RetentionWriter = Omit<NonNullable<ReturnType<NonNullable<AuthorityPort["seat"]>>>, "current"> & {
+  reporter?: import("./authority/types").Writer["reporter"];
   current(): (Owner & { store: string; generation: string; writer: string; attempt?: string }) | undefined;
 };
 type Recovery = { store: string; op: string; index: number };
 type Provenance = EvidenceHost["provenance"];
 type CopyOwner = ReturnType<typeof storeOwner>;
 
+export function workObserver(writer: RetentionWriter, current: () => boolean) {
+  const { work, reporter } = writer;
+  const result: Pick<RetentionWriter, "work" | "reporter"> = {};
+  if (work) result.work = query => {
+    if (!current() || work !== writer.work) return "unknown";
+    const state = work.call(writer, query);
+    return current() && work === writer.work ? state : "unknown";
+  };
+  if (reporter) result.reporter = locator => {
+    if (!current() || reporter !== writer.reporter) return;
+    const key = reporter.call(writer, locator);
+    if (current() && reporter === writer.reporter) return key;
+  };
+  return result;
+}
+
 export type RetentionRoot = Omit<BackupPeer, "path"> & {
   owner: Owner;
   writer: RetentionWriter;
+  comparison?(session: string): RetentionWriter | undefined;
   member?(session: string): boolean;
+  job?(session: string): string | undefined;
   aliases: readonly string[];
   earlier?: boolean;
   catalog?: boolean;
@@ -42,7 +61,17 @@ export interface RetentionIssuer {
   close(): Promise<void>;
 }
 
+type JobMember = { session: string; job: string };
+type Inventory = {
+  store(owner: Owner): string | undefined;
+  seat(owner: Owner): RetentionWriter | undefined;
+  catalog(user: string, chat: string | undefined): string | undefined;
+};
+
 const mounts = new WeakMap<Database, {
+  inventory: Inventory;
+  jobsOnly(owner: Owner): readonly JobMember[] | undefined;
+  address(owner: Owner): { store: string; writer: NonNullable<ReturnType<RetentionWriter["current"]>> } | undefined;
   durable?: DurablePort;
   admit(): Promise<BackupAdmission>;
   owner(path: string): CopyOwner | undefined;
@@ -73,6 +102,25 @@ export function backupOwner(app: Installation, path: string) {
 // Harness observes the same port identity it uses for guarded seat opens.
 export function retainedDurable(db: Database) {
   return mounts.get(db)?.durable;
+}
+
+// Only the original mounted ports can join a store and its physical
+// writer in one lookup. Long-lived observers still use seat().current().
+export function retainedAddress(db: Database, ports: Inventory) {
+  const mount = mounts.get(db);
+  if (!mount) return;
+  const installed = () => mounts.get(db) === mount && ports.seat === mount.inventory.seat
+    && ports.store === mount.inventory.store && ports.catalog === mount.inventory.catalog;
+  if (!installed()) return;
+  return {
+    address(owner: Owner) {
+      const sample = installed() && mount.address(owner);
+      if (sample && installed()) return sample;
+    },
+    jobsOnly(owner: Owner) {
+      if (installed()) return mount.jobsOnly(owner);
+    },
+  };
 }
 
 export async function mountRetention(app: Installation, issuer: RetentionIssuer, signal: AbortSignal, durable?: DurablePort) {
@@ -128,6 +176,9 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     async function load(epoch: string) {
       const seats = new Map<string, { root: RetentionRoot; writer: RetentionWriter }>();
       const catalogs = new Map<string | undefined, string>();
+      // Classify the complete membership during the existing inventory walk.
+      // A chatless catalog has separate physical roots for its members.
+      const jobs = new Map<string | undefined, JobMember[] | null>();
       const owners = new Map<string, CopyOwner>();
       const peers: BackupPeer[] = [];
       const roots = new Map<string, RetentionRoot>();
@@ -135,9 +186,9 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       const generations = new Map<string, Set<string>>();
       let remaining = bytes, count = 0, visited = 0;
       for await (const record of issuer.roots(structuredClone(scope), rows, bytes, stopped)) {
-        const { writer, member, ...metadata } = record;
+        const { writer, member, comparison, job, ...metadata } = record;
         complete(Array.isArray(record.aliases) && record.aliases.length + (record.history?.length ?? 0) < remaining);
-        const root = { ...structuredClone(metadata), writer, member };
+        const root = { ...structuredClone(metadata), writer, member, comparison };
         const { owner, store, aliases, file, history } = root;
         const { chat, session } = owner;
         complete(live() && Object.hasOwn(owner, "chat") && owner.user === user && root.generation === generation);
@@ -180,32 +231,49 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           complete(!catalogs.has(chat));
           catalogs.set(chat, session);
         }
-        function current(name: string) {
+        function current(name: string, observer: RetentionWriter, expected: typeof pinned) {
           if (!live() || revision !== epoch || (member && !member(name))) return false;
-          const now = writer.current();
+          const now = observer.current();
           if (chat !== undefined && !same(placement.get(user, chat), placed)) failed = true;
-          return !failed && !!now && Object.hasOwn(now, "chat") && same(now, pinned);
+          return !failed && !!now && Object.hasOwn(now, "chat") && same(now, expected);
         }
-        complete(current(session));
+        complete(current(session, writer, pinned));
+        if (root.earlier || history?.length || !job) jobs.set(chat, null);
         if (root.earlier) continue;
         for (const name of [session, ...aliases]) {
           if (++visited % rows === 0) await new Promise<void>(resolve => setImmediate(resolve));
           complete(live() && (remaining -= 32) >= 0);
           const address = key(chat, name);
           complete(!seats.has(address));
+          if (jobs.get(chat) !== null && !(root.catalog && name === session)) {
+            const id = job?.(name);
+            const group = jobs.get(chat) ?? [];
+            if (!id || group.length >= rows) jobs.set(chat, null);
+            else {
+              group.push({ session: name, job: id });
+              jobs.set(chat, group);
+            }
+          }
+          // The same signed member must witness a history opening and
+          // answer the physical comparison. Never mix observer identities.
+          const observer = name !== session && root.comparison ? root.comparison(name) : writer;
+          requireEvidence(observer, "unavailable");
+          const identity = { ...pinned, session: name };
+          const held = () => current(name, observer, root.comparison ? identity : pinned);
           seats.set(address, { root, writer: {
-            current: () => current(name) ? { ...pinned, session: name } : undefined,
+            current: () => held() ? { ...identity } : undefined,
             check(task) {
-              if (!current(name)) return "unknown";
-              const state = writer.check(task);
-              return current(name) ? state : "unknown";
+              if (!held()) return "unknown";
+              const state = observer.check(task);
+              return held() ? state : "unknown";
             },
-            until: task => current(name) ? writer.until?.(task) : undefined,
-            interrupted: run => current(name) && writer.interrupted(run) === true && current(name),
+            ...workObserver(observer, held),
+            until: task => held() ? observer.until?.(task) : undefined,
+            interrupted: run => held() && observer.interrupted(run) === true && held(),
           } });
         }
       }
-      return { seats, owners, roots, peers, count, catalogs, earlier, generations };
+      return { seats, owners, roots, peers, count, catalogs, earlier, generations, jobs };
     }
     type View = Awaited<ReturnType<typeof load>>;
     let view = await load(revision);
@@ -234,6 +302,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         return { identity, writer: next.writer };
       }
       return {
+        ...workObserver(found.writer, () => bound()?.writer === found.writer),
         current: () => bound()?.identity,
         check: task => bound()?.writer.check(task) ?? "unknown",
         until: task => bound()?.writer.until?.(task),
@@ -245,7 +314,8 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       if (owner.user !== user || !Object.hasOwn(owner, "chat") || !valid(owner.session) ||
           (owner.chat !== undefined && !valid(owner.chat))) return;
       const found = view.seats.get(key(owner.chat, owner.session));
-      if (found?.writer.current()) return found;
+      const identity = found?.writer.current();
+      if (found && identity) return { ...found, identity };
     }
     function heldRoot(root: RetentionRoot) {
       const now = root.writer.current();
@@ -325,7 +395,8 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
 
     // Place through the original writer while admission is barred. Only an
     // append is safe in place. A loss or a new pending operation needs startup.
-    async function refresh(place: (held: () => boolean, publish: () => void) => Promise<void>, authorized?: () => boolean) {
+    async function refresh(place: (held: () => boolean, publish: () => void) => Promise<void>, authorized?: () => boolean,
+      inspect?: () => Promise<void>) {
       complete(opened && !admitted && !preparing && !refreshing && !builds.barred && live());
       const deadline = performance.now() + app.config.service.drainWaitMs;
       const hold = { id: randomUUID(), until: app.now() + app.config.service.drainWaitMs };
@@ -346,6 +417,12 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         if (authorized) {
           await verify(view);
           complete(authorized() && live() && builds.held(hold.id));
+          // Take the original HTTP press synchronously. An unavailable
+          // read before placement has not changed the current inventory.
+          if (inspect) {
+            await inspect();
+            complete(authorized() && live() && builds.held(hold.id));
+          }
         }
         placing = true;
         if (authorized) preparing = true;
@@ -486,19 +563,33 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       }
     }
     let opening: "open" | "return" | undefined;
-    mounts.set(db, {
-      durable,
-      admit, owner: path => !admitted ? undefined : admitted.valid() ? view.owners.get(path) ?? null : null,
-      opening: () => opening !== undefined && !stopped.aborted && builds.inventoryStartup === opening,
-    });
-    return {
-      inventory, pending, provenance, close, refresh,
+    const ports = {
       store: (owner: Owner) => lookup(owner)?.root.store,
       seat,
       catalog(account: string, chat: string | undefined) {
         const session = view.catalogs.get(chat);
         if (session && lookup({ user: account, chat, session })) return session;
       },
+    };
+    mounts.set(db, {
+      inventory: ports,
+      jobsOnly(owner) {
+        if (!opened || preparing || refreshing || builds.barred || db.inTransaction ||
+          owner.session !== view.catalogs.get(owner.chat) || !lookup(owner)?.root.catalog) return;
+        return view.jobs.get(owner.chat) ?? undefined;
+      },
+      address(owner) {
+        const at = view;
+        const found = !refreshing && lookup(owner);
+        if (found && !refreshing && view === at && !stopped.aborted && !failed)
+          return { store: found.root.store, writer: found.identity };
+      },
+      durable,
+      admit, owner: path => !admitted ? undefined : admitted.valid() ? view.owners.get(path) ?? null : null,
+      opening: () => opening !== undefined && !stopped.aborted && builds.inventoryStartup === opening,
+    });
+    return {
+      inventory, pending, provenance, close, refresh, ...ports,
       open() {
         complete(scanned && !opened && !opening);
         complete(live() && inventory(user).state === "ready");

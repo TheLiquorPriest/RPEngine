@@ -3,9 +3,12 @@
 import type { Database } from "bun:sqlite";
 import type {
   Check, TurnRequest, ProducerTurn, ProducerLeadSession, ContractRegistration, ReplyReleaseCandidate, ReplyRequest, ReplyPermit, WindowDirectoryEntry, AuthorityUse, ContractPermission,
-  AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
-  LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
+  AgentRef, ApprovalTarget, ArtifactRevision, AssignmentChild, AssignmentLocator, AssignmentMember, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, DeliveryPacket, EvidencePort, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
+  LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, RunScope, StockTraceRecord, ToolAdmission, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
+import type { jobOwner, ReserveJob } from "./job-owner";
+import type { ApprovalRow } from "../approvals";
+import type { BoardLookup, BoardObserver } from "../board/observations";
 import type { Run } from "../runs";
 import type { SteerAction, SteerCall, SteerSource } from "../steer-binding";
 import type { SteerPress } from "../../shared/steer";
@@ -13,7 +16,7 @@ import type { CallAuth } from "../../app/routes";
 import type { EvidenceService } from "../evidence";
 import type { EffectService } from "../effects";
 import type { Approval, Request } from "../evidence/journal";
-import type { EvidenceHost } from "../evidence/scope";
+import type { EvidenceHost, ReadWitness } from "../evidence/scope";
 
 export type Destination = {
   chat: string | null; session?: string; turn?: string; run?: string; generation?: string;
@@ -23,19 +26,28 @@ export type ReadTarget = Destination & {
   depth: "summary" | "detail"; field?: string; operation: string; entry?: string; parts?: Ref | [string, number, number];
 };
 export type Press = Destination & { generation: string; rev: string };
-export type Producer = { store: string; checkpoint: string; submission: string; attempt: string; run: string };
+export type Producer = {
+  store: string; checkpoint: string; submission: string; attempt: string; run: string;
+  // A take-up and its reporter can overlap on the very same checkpoint.
+  phase?: "admit" | "deliver" | "settle";
+  generationTask?: number;
+};
 export type Recovery = { store: string; op: string; index: number };
 // A page can request one specific read with its send. It never supplies a
 // plan, work assignment, template, grant or invocation.
-export type TalkRead = { kind: "guide"; tool: string } | { kind: "correction"; source: Ref };
+export type CorrectionSelection = { id: string; rev: string; continuation?: { run: string; cursor: string } };
+export type TalkRead = { kind: "guide"; tool: string }
+  | { kind: "correction"; chat: string; selection: CorrectionSelection };
 export type TalkReceipt = { session: string; chat: string | null; run: string; op: string; invocation: string; checkpoint: string };
 export type TalkOrigin = Catalog & {
   catalog?: Catalog;
   writer: string;
-  live(): boolean;
+  live(placing?: string): boolean;
   seal(value: unknown): string;
+  verifyClosedCorrection(writer: string, run: string, original: string, binding: string, seal: string): boolean;
 };
 export type Lookup =
+  | { kind: "history"; user: string; session: string }
   | { kind: "page"; user: string; target: ReadTarget | Press; op?: string; witness?: string }
   | { kind: "post"; user: string; session: string; run: string; message: string; read?: TalkRead }
   | { kind: "turn"; user: string; scope: TurnRequest["scope"] }
@@ -53,7 +65,32 @@ export type BeatProof = {
 export type Catalog = { scope: TrustedRunScope; root: string; store: string };
 export type SeatOwner = { user: string; chat: string | undefined; session: string };
 export type TaskKey = { task: number; conversation: number; kind: "generation" | "reporter" | "listen" };
+// The writer retains this packet separately from the locator supplied by
+// Harness. A slot attempt and the admitting path attempt have different lives.
+export type AssignmentProof = {
+  issuer: HostUserScope;
+  writer: string;
+  original: WorkRef;
+  work: WorkRef;
+  reporter: TaskKey;
+  member?: AssignmentMember;
+  sponsor?: Producer;
+  steering?: Ref;
+  grantDigest?: string;
+  locator: AssignmentLocator;
+  placement: null | {
+    executor: string;
+    submission: string;
+    conversation: number;
+    generation: string;
+    input?: number;
+    generationTask?: number;
+  };
+};
+type ObservedWriter = Awaited<ReturnType<typeof import("rp-harness").observeWriter>>["writer"];
 export interface Writer {
+  work?: ObservedWriter["work"];
+  reporter?: ObservedWriter["reporter"];
   current(): (SeatOwner & { generation: string; store: string; writer: string; attempt?: string }) | undefined;
   check(key: TaskKey): "unknown" | "held" | "owned";
   until?(key: TaskKey): Promise<void> | undefined;
@@ -69,9 +106,36 @@ export type Enrollment = {
   request: RunnerRequest; origin: WorkRef; submission: string; checkpoint: string; basis: AuthorityLease["basis"];
   record: NonNullable<ReturnType<ProducerPort["record"]>>;
 };
-export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string };
+export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string; firstWriter?: string; rows: number; bytes: number };
 export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
-export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: ReadApproval };
+export type ApprovalPlan = {
+  call: ProducerCall; plan: ProducerPlan;
+  task?: { call: string; settlement?: { approval: string; duplicate: boolean } };
+  read?: ReadApproval;
+};
+// The original issuer holds these records until the parent is released.
+// A rejoining runner also needs the writer's original dispatch receipt.
+export type ChildProof = {
+  parent: Enrollment; approval: ApprovalPlan; launch: AssignmentChild; enrollment: Enrollment; replay?: ToolAdmission;
+};
+export type SavedLaunch = { issuer: HostUserScope; member: AssignmentMember; task: number };
+// One independent record per admitted task. A successor refers to the
+// previous task. A later submission keeps its own, separate grant.
+export type ChildPlacement = {
+  admission: AssignmentProof; proofs: Ref[]; previous?: AssignmentLocator;
+  // The previous generation's exact dispatched read, only within a submission.
+  continued?: ApprovalPlan;
+};
+export type Sponsorship = { pin: ChildProof; saved: SavedLaunch; placements: ChildPlacement[] };
+export interface ChildHold extends Pick<EvidenceHost, "visible" | "external"> {
+  current(db: Database): ChildProof | undefined;
+  saved?(db: Database): void;
+  // The saved generation and a later grant are independent writer records.
+  launch?(db: Database): SavedLaunch | undefined;
+  placement?(db: Database, locator: AssignmentLocator): ChildPlacement | undefined;
+  approved?(db: Database, locator: AssignmentLocator, call: ProducerCall): ApprovalPlan | undefined;
+}
+export type ChildCapture = (launch: AssignmentChild, physical: () => boolean, capture?: () => void, phase?: (placements: readonly ChildPlacement[], right?: string) => void) => string | void;
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
 // The application retains the original assignment and its policy. Neither
 // the requested window nor a Harness-supplied invocation establishes access.
@@ -122,8 +186,11 @@ export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   liveActor?: ActorProof;
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
+  child?(db: Database, invocation: string, slot: number, ids: Pick<AssignmentChild, "parent" | "task" | "conversation">): ChildHold | undefined;
   dispatchTalk?(call: ProducerCall, live: () => boolean): Promise<boolean>;
   finishTalk?(live: (readOp?: string) => boolean): Promise<void>;
+  prepareTask?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean,
+    proof: NonNullable<Parameters<ProducerPort["authorize"]>[2]>): Promise<boolean>;
   prepareRead?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean): Promise<boolean>;
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
   unit?(db: Database, op: string, index: number): Unit | undefined;
@@ -145,6 +212,13 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   receiptOnly?: boolean;
   live?: LiveRecord;
   producer?: Producer;
+  assignment?: AssignmentProof;
+  // Independently held take-up and the original producer, even on replay.
+  deliveryProof?: {
+    packet?: DeliveryPacket;
+    placements?: ChildPlacement[];
+  } & ({ child: ChildProof; launch?: SavedLaunch; admission: AssignmentProof | null; lead?: never }
+    | { admission: null; lead: { conversation: number; task: number; input: number }; child?: never; launch?: never });
   leadAccess?: LeadAccess;
   enrollment?: Enrollment;
   traceAttempt?: number;
@@ -160,7 +234,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
 // Read the original immutable operation and current grant/path/dependencies under
 // the writer. A recovery hold can attest only the original journal identity.
 export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "external" | "attest" | "observed" | "intake"> {
-  current(db: Database): Admission | undefined;
+  current(db: Database, placing?: string, witness?: ReadWitness): Admission | undefined;
   head?(): LiveObservation | undefined;
   destination(db: Database, intent: EffectIntent): Ref | undefined;
   release(): void;
@@ -200,25 +274,35 @@ export interface PressHold extends Partial<Pick<EvidenceHost, "visible" | "exter
   release(): void;
 }
 export interface ActorProof {
-  approval?(target: ApprovalTarget): boolean;
+  approval?(target: ApprovalTarget, at?: number): boolean;
   member(): LiveSelection | undefined;
   observe(read: () => Promise<string | undefined>, custody: NonNullable<LiveRecord["custody"]>): () => void;
   // Exact persisted approval, still visible and usable by this enrollment.
   retained(op: string): { original: Original; on?: Required<RunOnChange> } | undefined;
 }
 export type TalkActor = { member: LiveSelection; custody: NonNullable<LiveRecord["custody"]> };
+export interface JobObserver {
+  board: BoardLookup;
+  lane(scope: TrustedScope, id: string): string | undefined;
+}
 export type ObserveTalk = (scope: TrustedRunScope, run: string) => TalkActor | undefined;
 export interface ThreadWriter {
   active: ObserveTalk;
+  jobPress?(op: string): boolean;
   current(session: string): NonNullable<Original["close"]> | undefined;
   seal(value: unknown): string;
 }
 export interface ThreadOwner {
+  owns?(user: string, op: string): boolean;
+  issued?(auth: SteerCall["auth"]): boolean;
   connect(writer: ThreadWriter): void;
   open(auth: CallAuth, chat: string | null, signal: AbortSignal): Promise<{ session: string; store: string; attempt: string }>;
   withdraw(call: SteerCall, op: string): Promise<boolean>;
 }
 export interface LiveInputs {
+  board?: BoardLookup;
+  /** Return the count of attached members at this catalog, independently of trace intake. */
+  observeTalk?(read: ObserveTalk, stop: AbortSignal, jobs?: JobObserver): (scope: TrustedRunScope) => number;
   actor?(request: RunnerRequest, lead?: ProducerLeadSession): ActorProof | undefined;
   activation: LiveAuthority["activation"];
   mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
@@ -226,6 +310,13 @@ export interface LiveInputs {
 export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
 
 export interface AuthorityMount {
+  history?(writer: string, store: string): string | undefined;
+  taskProvenance?: import("../retention-install").RetentionControl["provenance"];
+  installTasks?(mount: AuthorityMount, cursorKey: Uint8Array,
+    page: (auth: CallAuth, scope: TrustedRunScope, store: string, signal: AbortSignal) =>
+      Pick<TalkOrigin, "scope" | "live" | "writer"> | undefined): import("../work/assistant").TaskIssuer;
+  reserveJob?: ReserveJob;
+  jobRegistration?: import("../retention-job").JobRegistration;
   leadIssuer?: LeadIssuer;
   limits(): AuthorityLimits;
   registry(): Admission["registry"];
@@ -236,9 +327,10 @@ export interface AuthorityMount {
   catalog(user: string, chat: string | undefined): string | undefined;
   seat(owner: SeatOwner): Writer | undefined;
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
-  recover(scope: TrustedRunScope, key: Recovery): Promise<"settled" | "unresolved">;
+  recover(scope: TrustedRunScope, key: Recovery, settle: (id: number) => Promise<void>): Promise<"settled" | "unresolved">;
   hold(locator: Background, signal: AbortSignal): Promise<Held | undefined>;
-  work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean } | undefined): WorkPort;
+  work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; child: ChildCapture; dispatched?(id: string): { approval: ApprovalPlan; receipt: string } | undefined; sponsorship?: Sponsorship; current(): boolean } | undefined,
+    connect: (publish: EvidencePort["publish"], current: (evidence: EvidenceService) => boolean) => void): WorkPort;
   // The destination retains the independently observed press and revision.
   threads?: ThreadOwner;
   original?(call: PressRequest, op: string): Promise<PressHold | "ambiguous" | undefined>;
@@ -253,12 +345,17 @@ export interface AuthorityMount {
 }
 
 export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
-  observeTalk?(read: ObserveTalk): void;
+  emptyTalks?(scope: TrustedRunScope): (() => boolean) | undefined;
+  history?(signal: AbortSignal, batch: (session: string) => Promise<boolean>): Promise<void>;
+  tasks?: import("../work/assistant").TaskIssuer;
+  jobs?: ReturnType<typeof jobOwner>;
+  observeTalk?(read: ObserveTalk, stop: AbortSignal, count: (scope: TrustedRunScope) => number, jobs: JobObserver): void;
+  activeTalks?(scope: TrustedRunScope): number | undefined;
   openThread?: ThreadOwner["open"];
   withdrawThread?: ThreadOwner["withdraw"];
   readonly cursorKey: Uint8Array;
   receipt?(auth: CallAuth, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
-  steering?: SteerSource;
+  steering?: SteerSource & BoardObserver;
   closeIntent?: CloseIntent;
   activation?: LiveAuthority["activation"];
   // Resolve through the same open writer inventory as seat(), including the
@@ -271,7 +368,7 @@ export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "se
   // Enumerate every authenticated root and journal family under the startup
   // barrier. Empty batches are progress. A partial walk must throw.
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
-  recover(scope: TrustedRunScope, key: Recovery): Promise<"settled" | "unresolved">;
+  recover: AuthorityMount["recover"];
   // state covers the validity of the ledger, including its active writers.
   // The lane separately checks the barrier and outstanding work for idle.
   inventory(user: string): { scope: HostUserScope; barred: boolean; state: InventoryState };
@@ -280,16 +377,26 @@ export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "se
 export type CancelAdapter = (current: () => boolean) => Promise<boolean>;
 
 export interface LaneCalls {
-  read<T>(auth: CallAuth, target: ReadTarget, signal: AbortSignal, call: (scope: TrustedRunScope) => Promise<T>): Promise<T>;
+  read<T>(auth: CallAuth, target: ReadTarget, signal: AbortSignal, call: (scope: TrustedRunScope) => Promise<T>,
+    expectedHead?: { limit: number; bytes: number; high: number; rev: string }): Promise<T>;
   command<T>(auth: CallAuth, target: Press, control: Control, variant: OwnerCommand, signal: AbortSignal,
     call: (scope: TrustedRunScope & OwnerScope, bindStop: (cancel: CancelAdapter) => void) => Promise<T>, witness?: string): Promise<T>;
 }
 
 export interface LaneAuthority extends LaneCalls {
+  emptyTalks?: AuthoritySource["emptyTalks"];
+  startJob?: ReturnType<typeof jobOwner>["start"];
+  resumeJob?: ReturnType<ReturnType<typeof jobOwner>["port"]>["resume"];
+  jobApproval(call: SteerCall, job: string): Promise<{
+    selection: { id: string; call: string; press: Omit<SteerPress, "op" | "confirmTurn"> & { run: string; attempt: string } };
+    current(page: ApprovalRow[]): boolean;
+  } | undefined>;
+  jobReadLimits(): Pick<AuthorityLimits, "rows" | "bytes" | "preview" | "documentBytes">;
   openThread?: ThreadOwner["open"];
   withdrawThread?: ThreadOwner["withdraw"];
   steering?: SteerSource;
   closeIntent?: CloseIntent;
+  prepareHistory?(): Promise<void>;
   activate(): Promise<void>;
   current(): HostUserScope | undefined;
   post(auth: CallAuth, session: string, message: string, sink: ReplySink, signal: AbortSignal,

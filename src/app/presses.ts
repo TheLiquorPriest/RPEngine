@@ -3,6 +3,23 @@
 type Dispatch = <T>(open: () => T) => T;
 const openings = new WeakMap<object, Dispatch>();
 
+// Harness names the job after dispatch. Carry only this request's
+// separate chat placement and seat openings into that exact assignment.
+export function jobOpening(call: object) {
+  const dispatch = openings.get(call);
+  openings.delete(call);
+  if (!dispatch) return;
+  function once(run: Dispatch): Dispatch {
+    let used = false;
+    return open => {
+      if (used) throw Error("conflict");
+      used = true;
+      return run(open);
+    };
+  }
+  return { chat: once(dispatch), seat: once(dispatch) };
+}
+
 export function openingThread<T>(call: object, open: () => T): T {
   const dispatch = openings.get(call);
   if (!dispatch) return open();
@@ -47,4 +64,19 @@ export class Presses {
     this.#opening = undefined;
     return check;
   }
+}
+
+// Earlier text is valid only for the original synchronous HTTP handoff.
+// A direct handler call, clone or deferred collector cannot take this hold.
+type Inspection = { current(): boolean; release(): void };
+const inspections = new WeakMap<object, (hold: Inspection) => void>();
+
+export function inspectOnce(call: object, accept: (hold: Inspection) => void) {
+  inspections.set(call, accept);
+}
+
+export function takeInspection(call: object) {
+  const accept = inspections.get(call);
+  inspections.delete(call);
+  return accept;
 }
