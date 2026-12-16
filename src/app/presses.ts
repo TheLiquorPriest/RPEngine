@@ -65,3 +65,18 @@ export class Presses {
     return check;
   }
 }
+
+// Earlier text is valid only for the original synchronous HTTP handoff.
+// A direct handler call, clone or deferred collector cannot take this hold.
+type Inspection = { current(): boolean; release(): void };
+const inspections = new WeakMap<object, (hold: Inspection) => void>();
+
+export function inspectOnce(call: object, accept: (hold: Inspection) => void) {
+  inspections.set(call, accept);
+}
+
+export function takeInspection(call: object) {
+  const accept = inspections.get(call);
+  inspections.delete(call);
+  return accept;
+}

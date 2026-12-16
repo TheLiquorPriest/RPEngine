@@ -341,6 +341,7 @@ export interface AuthorityMount {
 }
 
 export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
+  emptyTalks?(scope: TrustedRunScope): (() => boolean) | undefined;
   history?(signal: AbortSignal, batch: (session: string) => Promise<boolean>): Promise<void>;
   tasks?: import("../work/assistant").TaskIssuer;
   jobs?: ReturnType<typeof jobOwner>;
@@ -378,6 +379,7 @@ export interface LaneCalls {
 }
 
 export interface LaneAuthority extends LaneCalls {
+  emptyTalks?: AuthoritySource["emptyTalks"];
   startJob?: ReturnType<typeof jobOwner>["start"];
   resumeJob?: ReturnType<ReturnType<typeof jobOwner>["port"]>["resume"];
   jobApproval(call: SteerCall, job: string): Promise<{

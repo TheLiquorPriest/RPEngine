@@ -251,8 +251,12 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
           until: task => proof.writer.until?.(task),
         };
         records.set(writer, proof);
+        const job = (name: string) => {
+          const origin = membership.get(name)?.origin;
+          if (origin?.kind === "job-seat") return origin.job;
+        };
         yield { owner: root, writer, comparison: proof.comparison, store: first.store, generation: first.generation, history: proof.history, file,
-          aliases: [...membership.keys()].slice(1), earlier, catalog: proof.catalog, member };
+          aliases: [...membership.keys()].slice(1), earlier, catalog: proof.catalog, member, job };
       }
       check();
       requireEvidence(count === initial.stores, "unresolved");

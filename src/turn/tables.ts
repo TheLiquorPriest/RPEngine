@@ -982,4 +982,9 @@ CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
     sql: "CREATE INDEX approval_by_job ON approval(user,chat,turn,job,state);",
   },
   WORK_ISSUANCE_STEP,
+  {
+    version: 44,
+    name: "talk_by_opening",
+    sql: "CREATE INDEX talk_by_opening ON talk(user,chat,opened DESC,id);",
+  },
 ];

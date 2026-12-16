@@ -51,7 +51,8 @@ const entryShape = shape.named(
   ),
 );
 const talkReply = shape.named("TalkReply", "A thread as it stands.", shape.object({ talk: talkShape }));
-const talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable(T),
+const talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first. A recent page shows only words delivered during this service run. It cannot establish complete history or permission to act.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable(T),
+  source: opt(shape.literal("recent")),
   pageGeneration: opt(T), next: opt(T), asOf: opt(T), unavailable: opt(T), gaps: opt(shape.list(shape.object({ from: T, to: T, reason: T }))) }));
 const workAgent = shape.named(
   "TalkWorker",
@@ -106,10 +107,12 @@ export function talkRoutes(turns: Turns) {
       path: "/api/v1/talks",
       access: "page",
       group: "talks",
-      does: "His Assistant's threads of one chat, or of no chat, the newest opened first, a page at a time: each with its agent, when it opened and was last at work, whether it is closed, its first line, and the run going on in it now.",
+      does: "Lists Assistant threads for this chat or for no chat, newest opening first. An earlier thread shows its opening time without a preview or live status. After a fresh owner sign-in, select it separately to inspect unverified local history.",
       query: { chat: shape.field(T, "A chat's id, or `none` for the threads of no chat.") },
-      reply: shape.page(talkShape),
-      paged: {},
+      reply: shape.page(shape.union(talkShape, shape.object({
+        kind: shape.literal("earlier"), id: T, chat: nullable(T), opened: N, selection: nullable(T),
+      }))),
+      paged: { filtered: true },
       handle: async call => {
         const chat = call.query.chat === "none" ? null : call.query.chat;
         if (!turns.authority && turns.talks.recent) {
@@ -129,6 +132,21 @@ export function talkRoutes(turns: Turns) {
       body: opening,
       reply: talkReply,
       handle: call => send(call, call.body.message, { chat: call.body.chat }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/talks/:talk/earlier",
+      access: "page",
+      group: "talks",
+      does: "Shows completed plain-text exchanges from an earlier local thread to its owner. The wording and completeness are unverified. Opening this view leaves the thread closed.",
+      body: shape.object({ chat: nullable(T), selection: locator, custody: shape.literal(true) }),
+      reply: shape.union(shape.object({ kind: shape.literal("unavailable") }), shape.object({
+        kind: shape.literal("unverified"), exchanges: shape.list(shape.object({ question: T, answer: T })),
+      })),
+      handle: async call => {
+        if (turns.authority || !turns.talks.recent || call.body.custody !== true) return { kind: "unavailable" as const };
+        return turns.talks.recent.inspect(call, call.params.talk, call.body.chat, call.body.selection);
+      },
     }),
     route({
       method: "GET",

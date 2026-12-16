@@ -15,6 +15,7 @@
 // install's database holds them at this build's version whether or not a migration ever ran there. The
 // turn lane reads no migration: what one carried of a chat is handed to it from here.
 
+import { mountEarlierReader } from "../turn/earlier";
 import type { HostTool } from "rp-harness/contract";
 import type { Clock, CreateHarnessOptions } from "rp-harness";
 import { lumiverseAccounts } from "../adapter/lumiverse/accounts";
@@ -342,6 +343,23 @@ export function compose(options: ComposeOptions = {}): Composition {
         if (!retention && ["retention_owner", "retention_store", "retention_alias", "retention_original", "talk_authorization"]
           .some(table => at.db.query(`SELECT 1 FROM ${table} LIMIT 1`).get())) throw new Error("unavailable");
         opened = at;
+        if (!retention && options.seat !== false) mountEarlierReader(at, async (chat, signal) => {
+          const host = door.lumiverse(), lane = made(), user = at.auth.owner;
+          if (!host || !user || lane.writes !== at.writes) throw Error("unavailable");
+          const account = await checkInstallation(at, signal, request, clock);
+          if (chat !== null) {
+            const selected = await host.reads.chat(chat);
+            if (!selected || selected.id !== chat || selected.user !== user ||
+                selected.metadata.branched_from || selected.metadata.branch_at_message) throw Error("forbidden");
+          }
+          const current = () => {
+            const session = host.session.state();
+            return account.current() && session.state === "signed-in" && session.user === user &&
+              at === app() && lane === made() && host === door.lumiverse();
+          };
+          if (!await account.unchanged() || !current()) throw Error("unavailable");
+          return current;
+        });
       },
       // What the files name that runs a command or calls out is listed as waiting when RPE starts.
       listing,
