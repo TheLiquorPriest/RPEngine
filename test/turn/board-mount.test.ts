@@ -10,7 +10,7 @@ import { createUiSettings } from "../../src/ui/ui-settings";
 import { watchChat, watchRun, watchTurn } from "../../src/ui/live-watch";
 import { watchJob, type JobWatched } from "../../src/ui/job-watch";
 import { commandSource } from "../../src/ui/board/command-source";
-import type { Steering } from "../../src/ui/board/steer";
+import { Steering } from "../../src/ui/board/steer";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { handTimers } from "../ui/kept/bed";
@@ -446,6 +446,138 @@ test("the reader lifetime expires without a follow event and navigation cancels 
   } finally {
     release.resolve();
     await act(() => render(null, root));
+    road.client.close();
+    dom.close();
+    await m.close();
+  }
+});
+
+for (const loss of ["point", "page", "turn"] as const) test("the board reader recovers after loss of the " + loss, async () => {
+  const lifetime = new AbortController();
+  const m = await fixture(true, undefined, generation, false, input => {
+    input.live = { activation: () => ({ lifetime: "one", signal: lifetime.signal }) };
+  });
+  const road = pageClient(m);
+  const app: UiApp = { client: road.client, timers: { ...road.timers, now: m.app.now }, shell: "web",
+    route: createStore({ page: "live" }), go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
+  const dom = openPage();
+  const root = document.createElement("div");
+  const release = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<void>();
+  const points = () => road.calls.filter(u => u.pathname === paths.reader).length;
+  road.hold(async url => {
+    if (loss === "page" && url.pathname.endsWith("/board")) throw new RouteError(503, "unavailable");
+    if (url.pathname !== paths.reader || points() !== 1) return;
+    first.resolve();
+    if (loss === "page") return;
+    if (loss === "point") throw new RouteError(503, "unavailable");
+    await release.promise;
+  });
+  let initial = true;
+  const agreed = Promise.withResolvers<Steering>();
+  let shown = Promise.withResolvers<ReturnType<typeof useReaderBoard>>();
+  let latest!: ReturnType<typeof useReaderBoard>;
+  function Live({ turn }: { turn?: string }) {
+    latest = useReaderBoard({ chat, turn });
+    if (initial && latest.problem) shown.resolve(latest);
+    if (!latest.loading && !latest.stale && latest.steer.source.page) {
+      shown.resolve(latest);
+      if (points() >= 2 && latest.steer.source.signal) agreed.resolve(latest.steer);
+    }
+    return null;
+  }
+  const draw = (turn?: string) => act(() => render(h(AppContext.Provider, { value: app }, h(Live, { turn })), root));
+  const flush = () => act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+  try {
+    await draw();
+    await first.promise;
+    const original = await shown.promise;
+    initial = false;
+    await flush();
+    expect(!!original.problem).toBe(loss === "page");
+    expect(latest.steer.source.signal).toBeUndefined();
+    expect(points()).toBe(1);
+    shown = Promise.withResolvers();
+    if (loss === "turn") {
+      await selectedTurn(m);
+      road.receive({ type: "reset", chat });
+      const changed = await shown.promise;
+      expect(changed.steer.source.page?.scope.turn).toBe(TURN);
+      expect(changed.steer.source.signal).toBeUndefined();
+      expect(points()).toBe(1);
+      release.resolve();
+    } else {
+      road.hold();
+      original.refresh();
+      await shown.promise;
+    }
+    const recovered = await agreed.promise;
+    expect(points()).toBe(2);
+    expect(recovered.source.signal?.aborted).toBeFalse();
+    await draw();
+    expect(latest.steer).toBe(recovered);
+    expect(points()).toBe(2);
+    if (loss !== "turn") await selectedTurn(m);
+    const waiting = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    road.hold(async url => {
+      if (url.pathname === paths.reader && !url.searchParams.has("turn")) {
+        waiting.resolve();
+        await resume.promise;
+      }
+    });
+    try {
+      const oldRefresh = latest.refresh;
+      oldRefresh();
+      await waiting.promise;
+      shown = Promise.withResolvers();
+      await draw(TURN);
+      await shown.promise;
+      expect(recovered.source.signal?.aborted).toBeTrue();
+      const selected = latest.steer;
+      expect(selected.source.signal?.aborted).toBeFalse();
+      resume.resolve();
+      oldRefresh();
+      await flush();
+      expect(latest.steer).toBe(selected);
+      expect(points()).toBe(4);
+      expect(road.following.size).toBe(1);
+      selected.save("line", { text: "2" });
+      const retired = Promise.withResolvers<void>();
+      selected.source.signal?.addEventListener("abort", () => retired.resolve(), { once: true });
+      if (loss === "turn") {
+        // A different writer supplies the new page. Replace that writer
+        // again before the independent point can confirm its correlation.
+        const correction = Promise.withResolvers<void>();
+        m.state.writer = "second";
+        road.hold(async url => {
+          if (url.pathname.endsWith("/board")) m.state.writer = "third";
+          if (url.pathname === paths.reader) correction.resolve();
+        });
+        road.receive({ type: "reset", chat });
+        await correction.promise;
+      } else if (loss === "page") {
+        road.hold(async url => {
+          if (url.pathname.endsWith("/board")) throw new RouteError(403, "forbidden");
+        });
+        road.receive({ type: "reset", chat });
+      } else {
+        road.hold();
+        lifetime.abort();
+        latest.refresh();
+      }
+      await retired.promise;
+      await flush();
+      expect(selected.drafts.size).toBe(0);
+      expect(latest.steer.source.signal).toBeUndefined();
+      if (loss === "page") latest.refresh();
+      await draw(TURN);
+      expect(points()).toBe(loss === "page" ? 4 : 5);
+    } finally { resume.resolve(); }
+  } finally {
+    release.resolve();
+    await act(() => render(null, root));
+    expect(road.following.size).toBe(0);
     road.client.close();
     dom.close();
     await m.close();
@@ -1106,6 +1238,20 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
           { kind: "window" }, { kind: "agent", press: { attempt: actual } }]);
         expect(menu.decisions.map(d => d.id)).toEqual(["check", "q"]);
         expect(menu.choices).toHaveLength(4);
+        const pause = menu.run(null);
+        if (!pause) throw Error("hold");
+        for (const failed of [{ ...live, problem: "" }, { ...live, stale: true }]) {
+          let sent = 0;
+          const invalid = new Steering(sourceFor(failed), async () => { sent++; throw Error("unexpected"); },
+            { ...p.timers, now: first.app.now }, 1, 1000);
+          try {
+            expect(failed.current({ chat })).toBeTrue();
+            expect(invalid.stale).toBeTrue();
+            invalid.send({ kind: "pause", target: pause });
+            expect(invalid.entries.size).toBe(0);
+            expect(sent).toBe(0);
+          } finally { invalid.close(); }
+        }
         expect(data.page?.more).toBeTrue();
         ready = Promise.withResolvers<BoardWatch>();
         live.next();
@@ -1224,10 +1370,13 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
         go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
       let displayed = Promise.withResolvers<Steering>();
       const opened: string[] = [];
+      const failed = Promise.withResolvers<ReturnType<typeof useReaderBoard>>();
+      let latest!: ReturnType<typeof useReaderBoard>;
       let reading = true;
       function Live() {
         const data = useReaderBoard({ chat }, (_, ref) => opened.push(ref));
-        if (data.problem) displayed.reject(Error(data.problem));
+        latest = data;
+        if (data.problem) failed.resolve(data);
         if (!data.loading && !data.stale && data.board.heads.length && (reading || !data.steer.stale)) {
           expect(data.steer.board).toBe(data.board);
           displayed.resolve(data.steer);
@@ -1302,10 +1451,43 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
               expect(steer.lastResult).toBeUndefined();
               client.receive({ type: "reset", chat: "elsewhere" });
               expect(steer.stale).toBeFalse();
+              client.hold(async url => {
+                if (url.pathname.endsWith("/board")) throw new RouteError(503, "unavailable");
+              });
               client.client.reconnect();
               expect(steer.stale).toBeTrue();
               expect(steer.entries.size).toBe(1);
               release.resolve();
+              const lost = await failed.promise;
+              expect(lost.steer.stale).toBeTrue();
+              expect(lifetime?.aborted).toBeFalse();
+              expect(steer.entries.size).toBe(1);
+              const receipts = () => client.calls.filter(u => u.pathname.endsWith("/receipts/" + op));
+              reading = true;
+              client.hold(async url => {
+                if (url.pathname === paths.reader) throw new RouteError(503, "unavailable");
+              });
+              displayed = Promise.withResolvers<Steering>();
+              lost.refresh();
+              expect(await displayed.promise).toBe(steer);
+              expect(steer.stale).toBeTrue();
+              expect(steer.entries.get(entry.pin.key)).toBe(entry);
+              expect(steer.menu.choices).toEqual([]);
+              expect(receipts()).toHaveLength(0);
+              const confirm = Promise.withResolvers<void>();
+              client.hold(async url => {
+                if (url.pathname === paths.reader) await confirm.promise;
+              });
+              try {
+                displayed = Promise.withResolvers<Steering>();
+                latest.refresh();
+                expect(await displayed.promise).toBe(steer);
+                expect(steer.stale).toBeTrue();
+                steer.check(entry);
+                expect(receipts()).toHaveLength(0);
+                expect(steer.shortcut("p", null)).toBeFalse();
+                reading = false;
+              } finally { confirm.resolve(); }
             }
             await effective.promise;
             expect(steer.lastResult?.result.receipt).toMatchObject({ op, requested: kind, state: "effective" });
@@ -1316,7 +1498,7 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
           displayed = Promise.withResolvers<Steering>();
           expect(await displayed.promise).toBe(steer);
           expect(steer.source.signal).toBe(lifetime);
-          expect(client.calls.filter(u => u.pathname === paths.reader)).toHaveLength(2);
+          expect(client.calls.filter(u => u.pathname === paths.reader)).toHaveLength(4);
           expect(client.following.size).toBe(1);
           const updated = await first.read("chat");
           if (kind === "pause") expect(JSON.stringify(updated)).not.toContain('"retry":"now"');
