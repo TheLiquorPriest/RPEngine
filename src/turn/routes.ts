@@ -40,6 +40,9 @@ import type { UsageWeights } from "./usage";
 import { givenRoutes } from "./given-routes";
 import { artifactRoutes } from "./artifact-routes";
 import { windowRoutes } from "./window-routes";
+import { ownerPanes } from "./panes/owner";
+import { sceneRoutes } from "./scene-routes";
+import { paneCatalog, readOwnerScene } from "./scene-events/owner";
 import { boardRoutes } from "./board-routes";
 import type { BoardBinding } from "./board/binding";
 import { steerOps } from "./steer";
@@ -711,6 +714,7 @@ export type TurnOps = ReturnType<typeof turnOps>;
 
 export function turnRoutes(deps: TurnRoutesDeps) {
   const { turns } = deps;
+  const panes = turns.panes ?? (!turns.authority && turns.app ? ownerPanes(turns) : undefined);
   const ops = turnOps(deps);
   const { notJoined, turnOf, read: turnRead } = ops;
 
@@ -1088,8 +1092,10 @@ export function turnRoutes(deps: TurnRoutesDeps) {
     ...worldRoutes(turns),
     ...givenRoutes(turns),
     ...boardRoutes({ db: turns.store.db, trace: turns.trace, watches: turns.harness.watches, evidence: turns.harness.evidence }, deps.board),
-    ...windowRoutes(turns.harness, turns.panes),
-    ...artifactRoutes(turns.harness, turns.panes),
+    ...windowRoutes(turns.harness, panes),
+    ...artifactRoutes(turns.harness, panes),
+    paneCatalog(turns),
+    ...sceneRoutes(readOwnerScene(turns)),
     ...liveRoutes(turns),
     ...rulesRoutes(turns),
     ...reviewRoutes(turns, deps.shared),

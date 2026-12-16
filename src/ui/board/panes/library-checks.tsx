@@ -44,7 +44,7 @@ export function Requirement({ use }: { use: PaneUse }) {
 export function Bindings({ reader }: { reader: Reader }) {
   const [action, choose] = useState("");
   const { work, location } = reader;
-  if (!work || work.attempt !== location.attempt || (reader.frozen && !work.at)) return <p>{words.noWork}</p>;
+  if (!work || work.attempt !== (location.attempt ?? location.generation) || (reader.frozen && !work.at)) return <p>{words.noWork}</p>;
   const { assignment, attempt, piece, at } = work;
   const query = { ...location, attempt, piece };
   return <>

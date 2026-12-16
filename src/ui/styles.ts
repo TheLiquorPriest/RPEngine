@@ -7,6 +7,8 @@
 import { commandStyles } from "./board/command-styles";
 import { desktopStyles } from "./board/desktop-styles";
 import { feedStyles } from "./board/feed-styles";
+import { libraryStyles } from "./board/panes/library-styles";
+import { sceneStyles } from "./board/panes/scene-styles";
 import { mobileStyles } from "./board/mobile/styles";
 import { COMPONENTS_CSS } from "./styles/components";
 import { TOKENS_CSS } from "./styles/tokens";
@@ -286,4 +288,4 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-effort-select{display:flex;flex-direction:column;gap:2px;min-width:0}
 `;
 
-export const UI_CSS = [TOKENS_CSS, COMPONENTS_CSS, OWN_CSS, SETTINGS_PAGE_CSS, USAGE_PAGE_CSS, RUNTIME_PAGE_CSS, commandStyles, desktopStyles, mobileStyles, feedStyles].join("\n");
+export const UI_CSS = [TOKENS_CSS, COMPONENTS_CSS, OWN_CSS, SETTINGS_PAGE_CSS, USAGE_PAGE_CSS, RUNTIME_PAGE_CSS, commandStyles, desktopStyles, mobileStyles, feedStyles, libraryStyles, sceneStyles].join("\n");

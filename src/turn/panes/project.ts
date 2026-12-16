@@ -38,7 +38,8 @@ export function attestation(ctx: Context, a: Attestation, expected: Ref): PaneAt
 
 export function selected(ctx: Context, key: Pick<WorkRef, "assignment" | "attempt" | "piece">) {
   const w = ctx.hold.work;
-  requireEvidence(w && w.attempt === ctx.scope.path.attempt && w.assignment === key.assignment && w.attempt === key.attempt && w.piece === key.piece
+  const attempt = ctx.scope.path.attempt ?? (ctx.scope.grant.kind === "local" ? ctx.scope.generation : undefined);
+  requireEvidence(w && w.attempt === attempt && w.assignment === key.assignment && w.attempt === key.attempt && w.piece === key.piece
     && (!w.session || w.session === ctx.scope.session), "stale");
   return w;
 }

@@ -108,7 +108,7 @@ export function windowRoutes(ports: Pick<PanePorts, "windows" | "evidence">, bin
       async handle(call) {
         const { chat } = call.params;
         let selected;
-        try { selected = binding?.locate?.(call.auth, chat, call.signal); }
+        try { selected = await binding?.locate?.(call.auth, chat, call.signal); }
         catch { call.signal.throwIfAborted(); unavailable("forbidden"); }
         if (!selected || selected.location.chat !== chat) unavailable("forbidden");
         const { name, location } = selected;

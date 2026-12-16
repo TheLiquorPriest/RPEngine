@@ -52,13 +52,31 @@ export function saved(app: App, user: string, turn: string, bytes: number) {
   return { key, selection: read(key), placement: read("turn.lead." + id), choice: read("turn.choice." + digest(turn)) };
 }
 
-// stateKey includes a process-local fold cache mark. Across reopen the
-// persistent chat mark covers all folds, including the selected node.
+// Across reopen the persistent chat mark covers all folds, including the selected node.
 export function stateOf(app: App, store: Store, user: string, chat: string, turn: string) {
   const node = app.db.query<{ head: string; node: string; revision: string }, [string, string, string]>(
     `SELECT c.head,t.node,c.revision FROM chat c JOIN turn t ON t.user=c.user AND t.chat=c.id
       WHERE c.user=? AND c.id=? AND t.id=? AND c.deleted IS NULL`).get(user, chat, turn);
   if (node) return digest([node, store.markOf(user, chat)]);
+}
+
+// Placement precedes the save which advances the chat head and its fold mark.
+// Only that run's first observed save can bind the signed cut to the new head.
+export function settleSelection(app: App, store: Store, source: AuthoritySource, scope: Catalog["scope"]) {
+  const origin = origins.get(source);
+  const { user, chat, turn } = scope;
+  if (!origin || !chat || !turn || !app.db.inTransaction) return;
+  const { bytes } = source.limits();
+  const row = saved(app, user, turn, bytes);
+  if (!row.selection || !row.placement || !row.choice) return;
+  const { body, seal }: { body: Selection; seal: string } = JSON.parse(row.selection);
+  if (seal !== origin.seal(["cut", body]) || !same(body.at.scope, scope)
+    || body.choice !== digest(row.choice) || body.placement !== digest(row.placement)) return;
+  const state = stateOf(app, store, user, chat, turn);
+  if (!state || body.state === state) return;
+  body.state = state;
+  const value = encode({ body, seal: origin.seal(["cut", body]) });
+  app.db.run("UPDATE kv SET value=? WHERE user=? AND key=? AND value=?", [value, user, row.key, row.selection]);
 }
 
 export async function retainSelection(app: App, store: Store, source: AuthoritySource, writer: Operation) {

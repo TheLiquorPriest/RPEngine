@@ -1,5 +1,4 @@
 // Live §5.3–5.5. One visible reader, driven by the board's existing follow.
-// Remove this local route declaration when the shared routes are generated.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ScopeRef } from "../../../shared/api";
 import type { SceneEvent, ScenePage, SceneQuery } from "../../../shared/scene-events";
@@ -7,20 +6,6 @@ import { useApp } from "../../app";
 import { isJoined, RpeError } from "../../client";
 import { useUiSetting } from "../../ui-settings";
 import type { SceneAnchor, SceneProps } from "./scene";
-
-declare module "../../../shared/api" {
-  interface ApiRoutes {
-    "GET /api/v1/chats/:chat/scenes/:scene/events": {
-      params: { chat: string; scene: string };
-      query: Pick<SceneQuery, keyof SceneQuery>;
-      body: undefined;
-      reply: ScenePage;
-      paged: false;
-      long: false;
-      joined: true;
-    };
-  }
-}
 
 export function pathKey(p: ScopeRef) {
   return JSON.stringify([p.space, p.branch, p.epoch, p.reality, p.scene, p.input, p.turn, p.attempt, p.take]);

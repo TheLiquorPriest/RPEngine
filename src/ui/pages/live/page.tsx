@@ -2,6 +2,10 @@
 // and current observations determine which controls can be offered.
 import { useLayoutEffect, useState } from "preact/hooks";
 import { Button } from "../../../frontend/components";
+import type { PaneCatalog } from "../../../shared/panes";
+import type { Pane } from "../../board/mobile/navigation";
+import { Library } from "../../board/panes/library";
+import { Scene } from "../../board/panes/scene";
 import { useApp } from "../../app";
 import { Column } from "../../board/column";
 import { one } from "../../board/command-menu";
@@ -58,6 +62,63 @@ interface Place {
   anchor: readonly string[];
 }
 
+type InspectorProps = {
+  data: Data;
+  target?: BoardTarget;
+  cursor: BoardSelection | null;
+  layout: "wide" | "split" | "mobile";
+  pane: Exclude<Pane, "agent" | "waiting">;
+};
+
+function Inspector({ data, target, cursor, layout, pane }: InspectorProps) {
+  const { client } = useApp();
+  const { page, chat, signal } = data.steer.source;
+  const head = target && "run" in target ? target : target && "heads" in target
+    ? one(target.heads.filter(h => !cursor?.head || h.id === cursor.head))
+    : data.board.heads.find(h => cursor?.head === h.id);
+  const turn = head?.turn ?? head?.scope.turn ?? page?.scope.turn;
+  const access = page?.access;
+  const key = JSON.stringify([access, chat, turn, page?.scope.space, page?.scope.epoch, page?.scope.branch]);
+  const [result, set] = useState<{ key: string; reader: AbortSignal; catalog?: PaneCatalog }>();
+  useLayoutEffect(() => {
+    if (!chat || !turn || !signal || signal.aborted || !access) return;
+    const cancel = new AbortController();
+    const stop = AbortSignal.any([signal, cancel.signal]);
+    void client.call("GET /api/v1/chats/:chat/panes", { chat }, { query: { turn }, signal: stop })
+      .then(catalog => {
+        if (stop.aborted) return;
+        if (!("location" in catalog)) return set({ key, reader: signal });
+        const loc = catalog.location;
+        const current = loc.chat === chat && loc.turn === turn && loc.space === page.scope.space
+          && loc.branch === page.scope.branch && loc.epoch === page.scope.epoch;
+        set({ key, reader: signal, catalog: current ? catalog : undefined });
+      }, () => { if (!stop.aborted) set({ key, reader: signal }); });
+    return () => cancel.abort();
+  }, [client, key, signal]);
+  if (!access || signal?.aborted || !signal || data.stale || data.problem) return <p role="status">{events.stale}</p>;
+  if (!turn || !chat) {
+    if (head && !turn && pane === "library")
+      return <Library layout={layout} call={client.call} access={access} stale={false} pane="artifacts"
+        location={{ ...head.path, session: head.scope.session, generation: head.generation, chat: head.scope.chat }}/>;
+    return <p role="status">{words.pick}</p>;
+  }
+  if (result?.key !== key || result.reader !== signal) return <p role="status">{words.reading}</p>;
+  const catalog = result.catalog;
+  if (!catalog) return <p role="status">{words.noPane}</p>;
+  const { location, scene, windows, work } = catalog;
+  const revision = JSON.stringify([page.asOf, head?.scanned, data.board.rows.at(-1)?.id]);
+  if (pane === "campfire" || pane === "tabletop") {
+    if (!scene) return <p role="status">{words.noPane}</p>;
+    return <Scene key={pane} chat={chat} path={scene} layout={layout} access={access} until={data.expires}
+      stale={data.stale} revision={revision} initial={{ view: pane }}/>;
+  }
+  const run = one(data.model.runs.filter(r => r.scope?.chat === chat && r.scope.turn === turn &&
+    r.scope.session === location.session && (!head || r.run === head.run)));
+  return <Library layout={layout} location={location} access={access} stale={data.stale} call={client.call}
+    pane={pane === "library" ? "artifacts" : pane === "reply" ? "reply" : "window"} windows={windows} work={work}
+    invalidation={revision} run={run} selection={pane === "outline" && windows.length ? { name: windows[0] } : undefined}/>;
+}
+
 function Work({ chat, turn, talk, anchor }: Place) {
   const app = useApp();
   const data = useReaderBoard({ chat, turn, talk });
@@ -104,7 +165,8 @@ function Work({ chat, turn, talk, anchor }: Place) {
         column={props => <Column {...props} reader={steer.source}/>}
         inspect={row => app.go({ page: "live", chat,
           at: [...base, "run", row.run, row.generation, row.scope.session, "event", String(row.seq)] })}
-        panes={(_, pane, target) => pane === "agent" ? <Agent data={data} cursor={cursor} target={target}/> : null}/>
+        panes={(layout, pane, target) => pane === "agent" ? <Agent data={data} cursor={cursor} target={target}/>
+          : <Inspector data={data} cursor={cursor} target={target} layout={layout} pane={pane}/>}/>
     </MobileStatus.Provider>}
   </>;
 }

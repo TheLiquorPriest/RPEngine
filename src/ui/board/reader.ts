@@ -208,5 +208,5 @@ export function useReaderBoard(selection: Selection, attachment?: CommandSource[
   // reopening can release it and start a new authenticated lifetime.
   const reopen = watch.refused && !watch.access || data.steer.problem === commandWords.access
     ? () => { if (owner.read) restart(n => n + 1); } : undefined;
-  return { ...data, stale: watch.stale || !watch.current(selection), refresh, reopen };
+  return { ...data, model: watch.model, expires: grant?.expires, stale: watch.stale || !watch.current(selection), refresh, reopen };
 }

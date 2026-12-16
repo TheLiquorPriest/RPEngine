@@ -49,6 +49,12 @@ export interface PaneSelection {
   name: string;
   revision: string;
 }
+export interface PaneCatalog {
+  location: PaneLocation;
+  windows: string[];
+  scene?: ScopeRef;
+  work?: { assignment: string; attempt: string };
+}
 export type PaneWindowRow =
   | { section: "members"; who: string; as: "owner" | "reader" | "writer" }
   | { section: "parts"; name: string; order: number; version: number; detail: Ref }

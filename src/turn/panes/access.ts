@@ -69,6 +69,7 @@ export async function pane<T>(binding: PaneBinding | undefined, call: Call, quer
       requireEvidence(hold.current() && hold.requestDigest === digest(request)
         && scope.host === "rpe" && scope.user === user && nonblank(scope.principal) && hold.actor === scope.principal && Object.hasOwn(scope, "chat")
         && scope.chat === chat && scope.session === session && scope.turn === turn && !("intent" in scope), "forbidden");
+      if (scope.grant.kind === "local" && !scope.path.attempt && attempt === generation) delete path.attempt;
       requireEvidence(scope.generation === generation && Object.values(scope.path).every(nonblank) && same(scope.path, path), "stale");
       reference(scope.grant, space);
       const result = await serve({ hold, scope, rows, bytes, signal });
@@ -105,7 +106,7 @@ export function bound<T>(ctx: Context, expected: AuthorityUse, invoke: () => Pro
     requireEvidence(!entered && ctx.hold.current() && same(use, expected), "forbidden");
     entered = true;
     return invoke();
-  });
+  }, expected);
 }
 
 function verify(ctx: Context, item: Pick<ReadRange, "scope" | "epoch" | "generation" | "unavailable">) {

@@ -25,6 +25,7 @@
 import type { Database } from "bun:sqlite";
 import type { AgentOperation, AgentRef, FilesPort, JobView, LiveApi, Log, Release, ReleasedPart, RunView, Scope, SharedWindowView, TraceRecord, Usage, UsageCost, WaitView, WindowsApi } from "rp-harness/contract";
 import { appendScene, type SceneAdmission, type SceneMark } from "./scene-events/record";
+import { markScene } from "./scene-events/owner-ledger";
 import { portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
 import { groupAt } from "../cast/ensemble";
@@ -2127,11 +2128,13 @@ export class TurnLedgerStore {
       case "spoke": {
         const from = event.from === "owner" ? "owner" : (agent?.key ?? agent?.definition ?? agent?.id ?? "unknown");
         void this.#queue((db) => {
-          db.run(
+          const line = db.run(
             `INSERT INTO turn_ledger_speech (user, turn, run, "from", "to", is_window, text, wait, wake, at${partition ? ", trace_scope, source_seq" : ""})
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?${partition ? ", ?, ?" : ""}) ON CONFLICT DO NOTHING`,
             [user, turn, record.run, from, event.to, event.window === true ? 1 : 0, trimCompact(event.text, MAX_SPEECH_CHARS), event.wait ? 1 : 0, event.wake ? 1 : 0, record.at, ...(partition ? [partition, record.seq] : [])],
           );
+          if (line.changes && !partition && event.window && /^play\/[^/]+$/.test(event.to))
+            markScene(db, record, { speech: Number(line.lastInsertRowid), actor: from });
         }, "recording inter-session speech on ledger");
         if (scope.chat !== undefined && event.from !== "owner" && event.text.trim() !== "") {
           const chatId = scope.chat;
@@ -2374,13 +2377,15 @@ export class TurnLedgerStore {
                writer_words = COALESCE(excluded.writer_words, turn_ledger_part.writer_words)`,
             [user, turn, event.part, event.order, JSON.stringify(event.by), JSON.stringify(beats), event.length, writerWords],
           );
+          if (!partition) markScene(db, record, { part: event.part, order: event.order, stage: event.op === "written" ? "draft"
+            : event.op === "edited" ? "correction" : "replacement", actor: event.by.id, beat: beats.length === 1 ? beats[0] : null });
         }, "recording reply part on ledger");
         return;
       }
 
       case "part_released": {
         const writerWords = this.#lastTextOf(user, scoped(turn), event.by);
-        this.onPartReleased({ user, chat: scope.chat ?? "", session: scope.session, turn }, event, record.at, writerWords);
+        this.onPartReleased({ user, chat: scope.chat ?? "", session: scope.session, turn }, event, record.at, writerWords, partition ? undefined : record);
         return;
       }
 
@@ -2462,12 +2467,14 @@ export class TurnLedgerStore {
   }
 
   /** Records a released reply part (called from trace `part_released` and `TurnEvents.partReleased`). */
-  onPartReleased(scope: Scope & { turn: string }, part: ReleasedPart, at: number = this.d.now(), writerWords: string | null = null): void {
+  onPartReleased(scope: Scope & { turn: string }, part: ReleasedPart, at: number = this.d.now(), writerWords: string | null = null, record?: TraceRecord): void {
     const noted = this.#partBeats.get(`${scope.user}\0${scope.turn}\0${part.part}`);
     const beats = part.beats !== undefined && part.beats.length > 0 ? part.beats : (noted ?? []);
     const existingPlayedFor = this.playedForUser(scope.user, scope.turn, part.part);
     const inferredPlayedFor = existingPlayedFor ?? this.understudyPlayForTurn(scope.user, scope.turn)?.what ?? null;
     void this.#queue((db) => {
+      if (record) markScene(db, record, { part: part.part, order: part.order, stage: "release",
+        actor: part.by?.id ?? null, beat: beats.length === 1 ? beats[0] : null });
       db.run(
         `INSERT INTO turn_ledger_part (user, turn, part, ord, by_ref, beats, released_at, length, writer_words, played_for_user)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

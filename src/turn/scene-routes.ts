@@ -116,14 +116,19 @@ const reply = shape.carried<ScenePage>("ScenePage", "../scene-events", "Recorded
     && typeof v.asOf === "string" && typeof v.through === "string" && typeof v.high === "string" && Array.isArray(v.items)
     && Array.isArray(v.gaps) && typeof v.more === "boolean" && v.more === (typeof v.next === "string"));
 
-export function sceneRoutes(binding: SceneBinding) {
+export type SceneReader = (auth: CallAuth, signal: AbortSignal, chat: string, scene: string, query: SceneQuery,
+  sign: typeof cursorFor) => Promise<ScenePage>;
+
+export function sceneRoutes(binding: SceneBinding | SceneReader) {
   return [route({
     method: "GET", path: "/api/v1/chats/:chat/scenes/:scene/events", access: "page", group: "live", joined: true,
     does: "Read recorded events in a scene.",
     query: { turn: shape.turnId(), beat: optional, take: optional, after: optional, at: optional, cursor: optional }, reply,
     handle: async ({ auth, signal, params, query }) => {
       try {
-        return await page(binding, auth, signal, params.chat, params.scene, query);
+        return typeof binding === "function"
+          ? await binding(auth, signal, params.chat, params.scene, query, cursorFor)
+          : await page(binding, auth, signal, params.chat, params.scene, query);
       } catch (error) {
         signal.throwIfAborted();
         if (error instanceof JoinedTurnError || error instanceof RouteError) throw error;

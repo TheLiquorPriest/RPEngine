@@ -485,7 +485,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const suggestions = new TreeSuggestions({ db: app.db, writes: app.writes, now: () => clock.now(), limits: (user, chat) => chats.suggestionLimits(user, chat) });
   // The tool calls of the agents that play a character, as the trace hears them: each reads its own calls' kept answers.
   const characterCalls = new CharacterCalls();
-  const runs = new Runs(app.db, app.writes, options.authority?.leadIssuer && observeSave(app));
+  const runs = new Runs(app.db, app.writes, options.authority?.leadIssuer && observeSave(app, store, options.authority));
   // A file written with a turn named is told on the chat's live socket, so the Live page shows the turn's folder as it is written.
   const files = servedFiles(
     owner,

@@ -5741,6 +5741,21 @@ Controls the selected lane.
 | Reply | [`SteerReply`](#steerreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
+### `GET /api/v1/chats/:chat/panes`
+
+Locate the work, windows and scene of the selected turn.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | `turn`: [`TurnId`](#turnid) |
+| Body | none |
+| Reply | [`PaneCatalog`](#panecatalog) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
 ### `POST /api/v1/chats/:chat/say`
 
 Sends words to the selected session or window.
@@ -5754,6 +5769,21 @@ Sends words to the selected session or window.
 | Body | `{ press: SteerPress; to: string; text: string; urgent?: boolean; wake?: boolean }` |
 | Reply | [`SteerReply`](#steerreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `GET /api/v1/chats/:chat/scenes/:scene/events`
+
+Read recorded events in a scene.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `scene` |
+| Query | `turn`: [`TurnId`](#turnid)<br>`beat` (may be left out): `string`<br>`take` (may be left out): `string`<br>`after` (may be left out): `string`<br>`at` (may be left out): `string`<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | [`ScenePage`](#scenepage) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
 ### `POST /api/v1/chats/:chat/sessions/:session/pause`
 
@@ -16686,6 +16716,12 @@ The reviewed selection for this work.
 
 Carried as the previous build wrote it: the type `PaneBindings` of `src/shared/panes.ts`.
 
+### `PaneCatalog`
+
+The addresses a reader may inspect.
+
+Carried as the previous build wrote it: the type `PaneCatalog` of `src/shared/panes.ts`.
+
 ### `PaneCheck`
 
 Evidence for a protected operation at a binding revision.
@@ -16751,6 +16787,12 @@ Carried as the previous build wrote it: the type `PaneWindow` of `src/shared/pan
 One section of a selected window revision.
 
 Carried as the previous build wrote it: the type `PaneWindowPage` of `src/shared/panes.ts`.
+
+### `ScenePage`
+
+Recorded events at one scene revision.
+
+Carried as the previous build wrote it: the type `ScenePage` of `src/shared/scene-events.ts`.
 
 ### `StateView`
 

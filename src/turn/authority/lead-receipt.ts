@@ -10,7 +10,9 @@ import { playedService, publish, records, retained, type Played } from "../evide
 import type { RunRecord } from "../runs";
 import type { PreviewReader } from "./enrollment";
 import type { issueLeads, LeadApproval, LeadOwner } from "./lead-issuer";
-import type { Catalog } from "./types";
+import type { Catalog, AuthoritySource } from "./types";
+import type { Store } from "../../store";
+import { settleSelection } from "../panes/selection";
 
 type Scope = TurnRequest["scope"];
 type Seal = (value: unknown) => string;
@@ -216,7 +218,7 @@ function observed(app: App, user: string, chat: string, turn: string) {
   return { at, rows, limits, where, value, message, date, hash, state, id, approval: body.approval };
 }
 
-export function observeSave(app: App) {
+export function observeSave(app: App, store: Store, source: AuthoritySource) {
   const owner = owners.get(app);
   if (!owner) return;
   return (db: Database, run: RunRecord) => {
@@ -227,6 +229,7 @@ export function observeSave(app: App) {
     const current = () => receipt(app, where, limits.bytes) === value && !app.builds.writerBarred;
     publish(app, at, rows, limits, current);
     requireEvidence(owner.status(where) === state && current(), "stale");
+    try { settleSelection(app, store, source, at.scope); } catch { /* An unreadable window must not obstruct the save. */ }
   };
 }
 

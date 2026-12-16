@@ -60,14 +60,15 @@ export interface PaneHold {
   receipt?: Receipt;
   // Run exactly once in the lane's authority context. Revalidate through
   // commit, including membership, grant, original operation and dependencies.
-  run<T>(call: (use: AuthorityUse) => Promise<T>): Promise<T>;
+  run<T>(call: (use: AuthorityUse) => Promise<T>, operation?: AuthorityUse): Promise<T>;
   current(): boolean;
   release(): void;
 }
 
 export interface PaneBinding {
   limits: { boardReadRows: number; boardReadBytes: number };
-  locate?(auth: CallAuth, chat: string, signal: AbortSignal): { location: PaneLocation; name: string } | undefined;
+  locate?(auth: CallAuth, chat: string, signal: AbortSignal): { location: PaneLocation; name: string } | undefined
+    | Promise<{ location: PaneLocation; name: string } | undefined>;
   // Use the original page credential and the bounded indexes, including
   // explicit chatless space, historical path and an exact cut for details.
   hold(auth: CallAuth, request: PaneRequest, signal: AbortSignal): Promise<PaneHold | undefined>;

@@ -7,7 +7,8 @@
 import type { BoardRange, BoardRead } from "../board";
 import type { JournalNote } from "../ledger";
 import type { OrgView } from "../org-view";
-import type { PaneAttestations, PaneBindings, PaneCheck, PaneDefinition, PaneDiff, PaneRange, PaneReceipt, PaneResolution, PaneResult, PaneRevisions, PaneSelection, PaneWindow, PaneWindowPage } from "../panes";
+import type { PaneAttestations, PaneBindings, PaneCatalog, PaneCheck, PaneDefinition, PaneDiff, PaneRange, PaneReceipt, PaneResolution, PaneResult, PaneRevisions, PaneSelection, PaneWindow, PaneWindowPage } from "../panes";
+import type { ScenePage } from "../scene-events";
 import type { StateView } from "../state-view";
 
 /** Any JSON value. */
@@ -8200,6 +8201,16 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Locate the work, windows and scene of the selected turn. */
+  "GET /api/v1/chats/:chat/panes": {
+    params: { chat: string };
+    query: { turn: TurnId };
+    body: undefined;
+    reply: PaneCatalog;
+    paged: false;
+    long: false;
+    joined: true;
+  };
   /** A person's usual day at the chat's head: as far as the player character may know them (`view=player`; one he does not know reads as no one), or the GM's, with why each block is there (`view=gm`, at `day` where given). */
   "GET /api/v1/chats/:chat/people/:entity/day": {
     params: { chat: string; entity: string };
@@ -8469,6 +8480,16 @@ export interface ApiRoutes {
     paged: false;
     long: false;
     joined: false;
+  };
+  /** Read recorded events in a scene. */
+  "GET /api/v1/chats/:chat/scenes/:scene/events": {
+    params: { chat: string; scene: string };
+    query: { turn: TurnId; beat?: string; take?: string; after?: string; at?: string; cursor?: string };
+    body: undefined;
+    reply: ScenePage;
+    paged: false;
+    long: false;
+    joined: true;
   };
   /** A chat's sessions in the order they were opened, a page at a time: scenes, and the sessions of its sub-agents, jobs and talks, each with where it stands. Listed from the chat's index; no session file is read. */
   "GET /api/v1/chats/:chat/sessions": {
