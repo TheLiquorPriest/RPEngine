@@ -92,7 +92,7 @@ function heldClient(holdInventory = false): RpeClient & { asked: Asked[]; listen
     follow(_chat, l) {
       listener = l;
       return () => {
-        listener = null;
+        if (listener === l) listener = null;
       };
     },
     onReset: () => () => undefined,
@@ -342,6 +342,7 @@ describe("the bounded board", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchChat(client, CHAT, timers, value => seen.push(value), held(50));
+    client.listener().attached?.();
     const other = watchChat(client, CHAT, timers, () => {}, held(50));
     expect(client.asked.map(a => a.key)).toEqual(["GET /api/v1/chats/:chat/board"]);
     client.listener().events([trace(4), trace(5), trace(5)], null);
@@ -380,6 +381,7 @@ describe("the bounded board", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchRun(client, key, timers, w => seen.push(w), held(20));
+    client.listener().attached?.();
     const snapshot = page();
     snapshot.streamHeads = [{ ...head, textAt: 3, thinkingAt: 1 }];
     client.asked[0]!.answer(snapshot);
@@ -435,6 +437,7 @@ describe("the bounded board", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchTurn(client, CHAT, RUN, timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
     expect(client.asked[0]?.query.turn).toBe(RUN);
     client.asked[0]!.answer(page(5));
     await flush();
@@ -469,6 +472,7 @@ describe("the bounded board", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchTurn(client, CHAT, "", timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
     expect(client.asked).toEqual([]);
     expect(seen.at(-1)?.model).toEqual(EMPTY_LIVE);
     stop();
@@ -479,6 +483,7 @@ describe("the bounded board", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchTurn(client, CHAT, RUN, timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
     const mixed = page();
     for (const turn of ["unrelated", undefined]) {
       const foreign = { ...key, scope: { ...key.scope, chat: CHAT, turn } };
@@ -504,6 +509,7 @@ describe("the bounded board", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchRun(client, key, timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
     client.asked[0]!.answer(page());
     await flush();
     client.listener().events([trace(3), trace(2), trace(3), trace(5)], null);
@@ -543,6 +549,7 @@ describe("board recovery boundaries", () => {
     const client = heldClient();
     const seen: BoardWatch[] = [];
     const stop = watchChat(client, CHAT, timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
     const press = { chat: CHAT, generation: key.generation, epoch: path.epoch, rev: "one", sessionIncarnation: "one" };
     const cut = page();
     cut.choices = [{ kind: "session", key: "boxes", idle: true, expires: 25, press }];
@@ -550,7 +557,7 @@ describe("board recovery boundaries", () => {
     cut.next = "next";
     client.asked[0]!.answer(cut);
     await flush();
-    client.listener().attached?.();
+    client.listener().reset();
     client.asked[1]!.answer(cut);
     await flush();
     timers.advance(10);
@@ -687,6 +694,7 @@ describe("board recovery boundaries", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchChat(client, CHAT, timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
     client.asked[0]!.answer({ ...page(), streamHeads: [{ ...head, textAt: 3 }] });
     await flush();
     const changed = trace(2);
@@ -720,11 +728,14 @@ describe("board recovery boundaries", () => {
       const timers = manualTimers();
       const seen: BoardWatch[] = [];
       const stop = watchChat(client, CHAT, timers, w => seen.push(w), held(10));
+      client.listener().attached?.();
       client.asked[0]!.answer(page());
       await flush();
+      timers.advance(10);
+      const initial = seen.at(-1);
       client.listener().events([delta(0, "ab"), bad], null);
       expect(client.asked[1]?.key).toBe("GET /api/v1/chats/:chat/board");
-      expect(seen[0]?.streams?.get(head)).toBeNull();
+      expect(initial?.streams?.get(head)).toBeNull();
       client.asked[1]!.answer(page());
       await flush();
       timers.advance(10);
@@ -738,9 +749,10 @@ describe("board recovery boundaries", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchChat(client, CHAT, timers, w => seen.push(w), () => ({ ...held(10)(), silenceMs: 50 }));
+    client.listener().attached?.();
     client.asked[0]!.answer(page());
     await flush();
-    client.listener().attached?.();
+    client.listener().reset();
     client.asked[1]!.answer(page());
     await flush();
     timers.advance(10);
@@ -855,6 +867,7 @@ describe("scanned gaps and recovery budgets", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchRun(client, key, timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
     client.asked[0]!.answer(page(3));
     await flush();
     client.listener().events([trace(8)], null);
@@ -877,6 +890,7 @@ describe("scanned gaps and recovery budgets", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchRun(client, key, timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
     client.asked[0]!.answer(page());
     await flush();
     client.listener().events([delta(1, "1")], null);
@@ -900,6 +914,7 @@ describe("scanned gaps and recovery budgets", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchRun(client, key, timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
     for (const offset of [0, 2]) {
       client.asked[offset]!.answer({ ...page(), streamHeads: [{ ...head, textAt: 4 }] });
       await flush();
@@ -917,6 +932,7 @@ describe("scanned gaps and recovery budgets", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchRun(client, key, timers, w => seen.push(w), () => ({ ...held(10)(), readMs: 50 }));
+    client.listener().attached?.();
     timers.advance(50);
     expect(client.asked[0]?.signal?.aborted).toBe(true);
     client.asked[0]!.answer(page());
@@ -949,6 +965,7 @@ test("two mounted views share one watch, closed rows read nothing and navigation
     h(View, { chat, open }), h(View, { chat, open: false })), root));
   try {
     await mount(CHAT, false);
+    client.listener().attached?.();
     expect(client.asked.length).toBe(1);
     await act(async () => {
       client.asked[0]!.answer(page());
@@ -961,6 +978,7 @@ test("two mounted views share one watch, closed rows read nothing and navigation
     await mount(CHAT, true);
     expect(client.asked[1]?.key).toBe("GET /api/v1/runs/:run/whole");
     await mount("chat-next", true);
+    client.listener().attached?.();
     expect(client.asked[1]?.signal?.aborted).toBe(true);
     expect(root.textContent).toBe("");
     expect(client.asked[2]?.params.chat).toBe("chat-next");
@@ -977,8 +995,10 @@ test("complete fields are cached by immutable revision within a bounded selectio
   const timers = manualTimers();
   const seen: BoardWatch[] = [];
   const stop = watchRun(client, key, timers, w => seen.push(w), () => ({ ...held(10)(), pieceBytes: 4 }));
+  client.listener().attached?.();
   client.asked[0]!.answer(page());
   await flush();
+  timers.advance(10);
   const view = seen.at(-1)!;
   const base = boardOf(view.model).rows[0]!;
   const signal = new AbortController().signal;
@@ -1052,14 +1072,12 @@ test("the open job pins work and a word to the observed execution, leaving a new
     await act(async () => { client.asked[0].answer(record); await flush(); });
     const cut = page();
     cut.runs[0].what = "job";
+    client.listener().attached?.();
     const read = client.asked.find(a => a.key === "GET /api/v1/runs/:run/board");
     expect(read?.query).toMatchObject({ chat: CHAT, turn: RUN, generation: key.generation, session: SESSION });
     expect(client.asked.some(a => a.key === "GET /api/v1/jobs/:job")).toBeFalse();
     await act(async () => {
       read?.answer(cut);
-      await flush();
-      client.listener().attached?.();
-      client.asked.findLast(a => a.key === "GET /api/v1/runs/:run/board")?.answer(cut);
       await flush();
       timers.advance(200);
     });

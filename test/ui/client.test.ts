@@ -10,6 +10,8 @@ import type { ExtensionStatusReply, LiveEvent } from "../../src/shared/api";
 import { type ClientState, createClient, extensionConnector, isJoined, KEY_LET_GO, type LiveListener, pathOf, replyOf, type RpeClient, RpeError, webConnector } from "../../src/ui/client";
 import { type ExtensionHeard, RoadLine, watchExtension } from "../../src/ui/frame";
 import { proofOf, sha256Hex } from "../../src/shared/page-proof";
+import { drawerClient } from "../../src/ui/extension";
+import { createStore } from "../../src/ui/store";
 import { openDesk } from "../../src/ui/pages/assistant/desk";
 import { createUiSettings } from "../../src/ui/ui-settings";
 import type { FetchInit, RelayChannel, RoadDeps, SocketHandlers, StartAnswer, Timers } from "../../src/ui/roads";
@@ -378,6 +380,79 @@ describe("which road the drawer's client takes", () => {
 });
 
 describe("a chat's live updates", () => {
+  test("late listeners get one initial reset or the original refusal", async () => {
+    for (const denied of [true, false]) {
+      const channel = new Channel(() => ({ status: 200, body: {} }));
+      const client = track(createClient(extensionConnector(channel, browser(refused).deps)));
+      if (denied) channel.follow = async () => { throw Error("Denied"); };
+      const first = follower(true);
+      const late = follower(true);
+      client.follow(CHAT, first);
+      await settle();
+      client.follow(CHAT, late);
+      if (!denied) channel.send([], true);
+      await settle();
+      expect(late.resetCount).toBe(denied ? 0 : 1);
+      expect(late.refusals).toEqual(denied ? ["Denied"] : []);
+      expect(first.resetCount).toBe(denied ? 0 : 2);
+    }
+  });
+
+  test("only the last reader cancels a direct first page, and chat, cursor and client isolate reads", async () => {
+    const signals: AbortSignal[] = [];
+    const { deps } = browser(async (_url, init) => {
+      signals.push(init.signal!);
+      return new Promise(() => {});
+    });
+    const open = () => track(createClient(webConnector(ADDRESS, { get: () => "one", set() {} }, deps)));
+    const client = open();
+    const read = (chat: string, cursor?: string, on = client) => {
+      const stop = new AbortController();
+      const answer = on.call("GET /api/v1/chats/:chat/board", { chat },
+        { singleAttempt: true, signal: stop.signal, query: { cursor } }).catch(e => e);
+      return { stop, answer };
+    };
+    const a = read(CHAT);
+    const b = read(CHAT);
+    const other = [read("elsewhere"), read(CHAT, "next"), read(CHAT, undefined, open())];
+    await settle();
+    expect(signals).toHaveLength(4);
+    a.stop.abort();
+    expect(await a.answer).toMatchObject({ name: "AbortError" });
+    expect(signals.some(signal => signal.aborted)).toBe(false);
+    b.stop.abort();
+    expect(await b.answer).toMatchObject({ name: "AbortError" });
+    expect(signals.filter(signal => signal.aborted)).toHaveLength(1);
+    for (const request of other) request.stop.abort();
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+  });
+
+  test("hiding cancels drawer reads, retires old routes and resumes the visible chat only", async () => {
+    const { deps, fetched } = browser(async () => new Promise(() => {}));
+    const client = track(createClient(webConnector(ADDRESS, { get: () => "one", set() {} }, deps)));
+    const visible = createStore(true);
+    const route = createStore({ page: "turns", chat: CHAT });
+    const drawer = drawerClient(client, visible, route);
+    const turns = () => drawer.call("GET /api/v1/chats/:chat/turns", { chat: route.get().chat }).catch(e => e);
+    const old = turns();
+    await settle();
+    visible.set(false);
+    expect(fetched[0]?.init.signal?.aborted).toBe(true);
+    await settle();
+    route.set({ page: "turns", chat: "river" });
+    expect(await old).toMatchObject({ name: "AbortError" });
+    const pending = [turns(), turns()];
+    await settle();
+    expect(fetched).toHaveLength(1);
+    visible.set(true);
+    await settle();
+    expect(fetched).toHaveLength(2);
+    expect(fetched[1]?.url).toEndWith("/chats/river/turns");
+    drawer.close();
+    await Promise.all(pending);
+    expect(fetched[1]?.init.signal?.aborted).toBe(true);
+  });
+
   test("through the relay: in order, to the chat's follower alone, and a lost frame tells it to read afresh", async () => {
     const channel = new Channel(() => ({ status: 200, body: {} }));
     const client = track(createClient(extensionConnector(channel, browser(refused).deps)));
@@ -435,13 +510,22 @@ describe("a chat's live updates", () => {
     await mine.resets(1);
     live.handlers.message(JSON.stringify({ type: "events", chat: CHAT, events: RECORDED.slice(0, 3) }));
     expect(mine.got).toEqual(RECORDED.slice(0, 3));
+    const joined = follower();
+    let suspended = 0;
+    client.follow(CHAT, { ...follower(), suspended: () => { suspended++; } });
+    await settle();
     live.handlers.close(1001);
+    expect(suspended).toBe(1);
+    client.follow(CHAT, joined);
+    await settle();
+    expect(joined.resetCount).toBe(0);
     const reopened = nextSocket();
     timers.advance(1000);
     const again = await reopened;
     expect(again.sent).toEqual([JSON.stringify({ op: "follow", chat: CHAT })]);
     expect(mine.resetCount).toBe(1);
     again.handlers.message(JSON.stringify({ type: "following", chat: CHAT, seq: 3 }));
+    expect(joined.resetCount).toBe(1);
     expect(mine.resetCount).toBe(2);
     again.handlers.message(JSON.stringify({ type: "events", chat: CHAT, events: RECORDED.slice(3, 5) }));
     expect(mine.got).toEqual(RECORDED.slice(0, 5));
@@ -971,7 +1055,8 @@ describe("the page's settings in the drawer's client", () => {
 
   test("a redraw interval coalesces Assistant resets and disposal stops deferred answers", async () => {
     const timers = new ManualTimers();
-    const channel = new Channel(() => ({ status: 202, body: { answer: "pending" } }));
+    // Service health has its own deferred answer alongside the two lists, detail and work.
+    const channel = new Channel(({ path }) => ({ status: 202, body: { answer: path.endsWith("/service") ? "health" : "pending" } }));
     const client = track(createClient(extensionConnector(channel, browser(refused, "open", timers).deps)));
     const desk = openDesk(client, CHAT, () => {}, { timers, redrawMs: () => 100 });
     desk.open("talk-1");
@@ -986,6 +1071,7 @@ describe("the page's settings in the drawer's client", () => {
     timers.advance(1000);
     await settle();
     expect(channel.requests.filter((r) => r.path.endsWith("/answers/pending"))).toHaveLength(4);
+    expect(channel.requests.filter((r) => r.path.endsWith("/answers/health"))).toHaveLength(1);
     const before = channel.requests.length;
     desk.dispose();
     timers.advance(5000);

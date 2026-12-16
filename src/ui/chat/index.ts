@@ -52,6 +52,9 @@ export function chatFrame(env: FrameEnv, surfaces = SURFACES): ChatFrame {
   };
   const offs = [
     env.chat.subscribe(() => {
+      releaseWaitWords(env);
+      releaseWindow(env);
+      releaseReplies(env);
       watch();
       relist();
     }),

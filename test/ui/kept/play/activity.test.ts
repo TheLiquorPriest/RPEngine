@@ -32,6 +32,69 @@ const helper = { kind: "agent_started", definition: "gm", session: "s", connecti
 const active = () => board(CHAT, "turn-1");
 
 describe("the HUD's run line", () => {
+  test("one page describes quiet and active chats over historical gaps without walking history", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const old = { ...active().runs[0]!, run: "past", source: "history" as const, state: "ended" as const,
+      turn: "old", scope: { ...active().runs[0]!.scope, turn: "old" } };
+    for (const current of [false, true]) {
+      const cut = current ? active() : board(CHAT);
+      const page = { ...cut, more: true, next: "older" };
+      for (const reply of [
+        { ...page, activeComplete: true, gaps: [{ reason: "unknown" }] },
+        { ...page, activeComplete: true },
+        { ...page, gaps: [{ reason: "absent", run: "past", scope: old.scope }] },
+        { ...page, gaps: [{ reason: "unknown", run: old.run, scope: old.scope, generation: old.generation }] },
+        { ...page, runs: [...page.runs, old] },
+      ]) {
+        rpe.answer = () => reply;
+        const before = rpe.asked.length;
+        const state = chatState(rpe.client, CHAT);
+        await settle();
+        expect(state.get().failed).toBeNull();
+        if (current) expect(state.get().activity?.target?.run).toBe("run-1");
+        else expect(state.get().activity).toBeNull();
+        expect(rpe.asked.slice(before).filter(c => c.key === BOARD)).toHaveLength(1);
+        state.stop();
+      }
+    }
+  });
+
+  test("no Stop with uncertain discovery, missing access or conflicting identity", async () => {
+    const cut = active();
+    const head = cut.runs[0]!;
+    for (const change of [
+      { activeComplete: false }, { gaps: [{ reason: "unknown" }] }, { access: undefined },
+      { activeComplete: true, gaps: [{ reason: "unknown", run: head.run }] },
+      { activeComplete: true, gaps: [{ reason: "forbidden" }] },
+      { gaps: [{ reason: "oversize", scope: head.scope, run: "unseen", generation: "x" }] },
+      { activeComplete: true, gaps: [{ reason: "unknown", scope: { ...head.scope, chat: "elsewhere" } }] },
+      { watermarks: [{ ...cut.watermarks[0]!, scope: { ...head.scope, user: "elsewhere" } }] },
+      { runs: [head, { ...head, run: "duplicate", scope: { ...head.scope, user: "elsewhere" } }] },
+    ]) {
+      const rpe = recordedRpe(CHAT, VIEW);
+      rpe.answer = () => ({ ...cut, ...change });
+      const state = chatState(rpe.client, CHAT);
+      await settle();
+      expect(state.get().activity?.target).toBeUndefined();
+      expect(state.get().failed).not.toBeNull();
+      state.stop();
+    }
+  });
+
+  test("a contiguous trace received during discovery folds once above the scan", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const read = Promise.withResolvers<unknown>();
+    rpe.answer = () => read.promise;
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    rpe.publish([trace(CHAT, 1, start), trace(CHAT, 2, helper, agent)]);
+    read.resolve(active());
+    await settle();
+    expect(state.get().activity?.lanes).toEqual([{ lane: "gm", count: 1 }]);
+    expect(rpe.asked.filter(c => c.key === BOARD)).toHaveLength(1);
+    state.stop();
+  });
+
   test("a historical read keeps the failure and empty reply but never authorizes an old start", () => {
     const failed = turnRead("failed", [record(1, 1000, start), record(2, 2000, { kind: "run_ended", outcome: { status: "failed", error: { code: "provider", detail: "The model could not be reached." } } })], [], "msg-empty");
     const activity = runOfTurn(CHAT, failed).activity;

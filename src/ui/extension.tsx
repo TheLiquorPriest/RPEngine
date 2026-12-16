@@ -16,7 +16,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { scrollParent } from "../frontend/scroll";
 import { createStore, type Readable, type Store, useSelect } from "./store";
 import { AppContext, type Route, type UiApp, useApp } from "./app";
-import { createClient, extensionConnector } from "./client";
+import { createClient, extensionConnector, type RpeClient } from "./client";
 import { chatFrame, type FrameEnv, type SurfaceList } from "./chat";
 import { chatPlay } from "./chat/chat-play";
 import { CHAT_FRAME_CSS } from "./chat/styles";
@@ -85,15 +85,16 @@ function stickToPanel(el: HTMLElement): () => void {
   };
 }
 
-/** Keep pages mounted once seen. Run recovery checks only while this tab and its document are visible. */
-function useSeen(el: { current: HTMLElement | null }) {
+/** Keep pages mounted once seen. Run body reads and recovery checks only while this tab and its document are visible. */
+function useSeen(el: { current: HTMLElement | null }, shown: Store<boolean>) {
   const [seen, setSeen] = useState(false);
-  const [visible, setVisible] = useState(false);
+  const visible = useSelect(shown, value => value);
   useEffect(() => {
     const target = el.current;
     if (target === null) return;
     let onScreen = false;
-    const update = () => setVisible(onScreen && !document.hidden);
+    const doc = target.ownerDocument ?? document;
+    const update = () => shown.set(onScreen && !doc.hidden);
     const observer = new IntersectionObserver((entries) => {
       const entry = entries.at(-1);
       onScreen = !!entry?.isIntersecting && entry.intersectionRatio > 0;
@@ -101,23 +102,23 @@ function useSeen(el: { current: HTMLElement | null }) {
       update();
     }, { threshold: [0, Number.EPSILON] });
     observer.observe(target);
-    document.addEventListener("visibilitychange", update);
+    doc.addEventListener("visibilitychange", update);
     return () => {
       observer.disconnect();
-      document.removeEventListener("visibilitychange", update);
+      doc.removeEventListener("visibilitychange", update);
     };
   }, []);
   return { seen, visible };
 }
 
 /** The drawer's bar of pages and the page they show, drawn once the drawer is first seen; an entry goes to the chat Lumiverse has open, whatever the page now shows. */
-function DrawerShell(props: { active: Readable<string | null>; recovery?: RecoveryLink; requested: Store<HTMLElement | null> }) {
+function DrawerShell(props: { shown: Store<boolean>; active: Readable<string | null>; recovery?: RecoveryLink; requested: Store<HTMLElement | null> }) {
   const app = useApp();
   const route = useSelect(app.route, (r) => r);
   const active = useSelect(props.active, (chat) => chat);
   const root = useRef<HTMLDivElement>(null);
   // Pinned and detached tabs can be visible even when the main drawer is closed.
-  const { seen, visible } = useSeen(root);
+  const { seen, visible } = useSeen(root, props.shown);
   const [ordinary, setOrdinary] = useState(false);
   const recovery = props.recovery;
   const trigger = useRef<(() => void) | null>(null);
@@ -134,6 +135,76 @@ function DrawerShell(props: { active: Readable<string | null>; recovery?: Recove
       } : null}><Frame route={route} /></RecoveryOpen.Provider> : null}
     </div>
   );
+}
+
+// Keep the page and its edits mounted. Only drawer reads and follows sleep.
+// The chat surfaces keep the underlying client, including any shared Board
+// read they still need. Never repeat a mutation when the pane reappears.
+export function drawerClient(client: RpeClient, visible: Readable<boolean>, route: Readable<Route>): RpeClient {
+  const closed = new AbortController();
+  let stint = new AbortController();
+  const off = visible.subscribe(shown => {
+    if (shown) stint = new AbortController();
+    else stint.abort();
+  });
+  async function read<T>(request: (signal: AbortSignal) => Promise<T>, owner?: AbortSignal): Promise<T> {
+    const place = route.get();
+    for (;;) {
+      closed.signal.throwIfAborted();
+      owner?.throwIfAborted();
+      if (!visible.get()) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const cancel = () => resolve();
+        const wake = visible.subscribe(cancel);
+        const moved = route.subscribe(cancel);
+        closed.signal.addEventListener("abort", cancel);
+        owner?.addEventListener("abort", cancel);
+        await promise;
+        wake();
+        moved();
+        closed.signal.removeEventListener("abort", cancel);
+        owner?.removeEventListener("abort", cancel);
+        if (place !== route.get()) throw new DOMException("Page changed", "AbortError");
+        continue;
+      }
+      const current = stint.signal;
+      const signal = owner ? AbortSignal.any([owner, current]) : current;
+      try {
+        const answer = await request(signal);
+        signal.throwIfAborted();
+        return answer;
+      } catch (error) {
+        if (!current.aborted || place !== route.get()) throw error;
+      }
+    }
+  }
+  return {
+    ...client, visible,
+    call(key, params, options) {
+      if (!key.startsWith("GET ")) return client.call(key, params, options);
+      return read(signal => client.call(key, params, { ...options, signal, surface: !options?.signal }), options?.signal);
+    },
+    raw: (path, owner) => read(signal => client.raw(path, signal), owner),
+    rawBytes: (path, owner) => read(signal => client.rawBytes(path, signal), owner),
+    follow(chat, listener) {
+      let leave: (() => void) | undefined;
+      const update = (shown: boolean) => {
+        if (shown) leave = client.follow(chat, listener);
+        else {
+          leave?.();
+          leave = undefined;
+          listener.suspended?.("hidden");
+        }
+      };
+      if (visible.get()) update(true);
+      const stop = visible.subscribe(update);
+      return () => { stop(); leave?.(); };
+    },
+    onReset(listener) {
+      return client.onReset(() => { if (visible.get()) listener(); });
+    },
+    close() { off(); closed.abort(); stint.abort(); },
+  };
 }
 
 /** Puts RPE's pages in the drawer tab's root. */
@@ -177,9 +248,11 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
     requested.set(origin);
   } : undefined;
   const env: FrameEnv = { openRecovery, client, chat: active, open: go, settings, timers: deps.timers, host: chatHost, kept: keptChunk };
+  const shown = createStore(false);
+  const drawer = drawerClient(client, shown, route);
   const app: UiApp = {
     shell: "drawer",
-    client,
+    client: drawer,
     route,
     build: process.env.LRE_BUILD_ID ?? "dev",
     timers: deps.timers,
@@ -193,7 +266,7 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
   render(
     <UiSettingsContext.Provider value={settings}>
       <AppContext.Provider value={app}>
-        <DrawerShell active={active} recovery={shell.recovery} requested={requested} />
+        <DrawerShell shown={shown} active={active} recovery={shell.recovery} requested={requested} />
       </AppContext.Provider>
     </UiSettingsContext.Provider>,
     root,
@@ -209,6 +282,7 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
       removeChatStyle();
       render(null, root);
       for (const off of offs) off();
+      drawer.close();
       stopSettings();
       client.close();
       removeStyle();

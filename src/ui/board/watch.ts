@@ -138,10 +138,7 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
     else draw = timers.setTimeout(publish, delay);
   }
   function heartbeat() {
-    if (quiet) {
-      quiet = false;
-      if (attached && !request) refresh();
-    }
+    quiet = false;
     if (silence !== null) timers.clearTimeout(silence);
     silence = timers.setTimeout(() => {
       silence = null;
@@ -182,7 +179,7 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
   }
   function deny(words: string | null, reconnecting = false) {
     if (!reconnecting) access = undefined;
-    refused = true;
+    refused = !reconnecting;
     attached = false;
     clear();
     failures = [];
@@ -206,7 +203,7 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
     soon();
   }
   function refresh() {
-    if (!alive || refused) return;
+    if (!alive || !attached || refused) return;
     clear();
     void read();
     soon();
@@ -283,6 +280,8 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
         });
         updated = applyBoard(updated, { ...page, runs }, rows, repair ? "repair" : cursor ? "next" : "snapshot",
           chars, target || turn ? undefined : chat ?? undefined);
+        if ((page as BoardRead & { activeComplete?: boolean }).activeComplete === false && updated.board)
+          updated.board.controlsStale = true;
         if (!repair || !page.more) break;
         if (n >= parallel) {
           const board = updated.board!;
@@ -418,13 +417,17 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
 
   const off = client.follow(channel, {
     attached() {
-      if (!alive) return;
+      if (!alive || attached) return;
       refused = false;
       renewed = false;
       quiet = false;
       attached = true;
       heartbeat();
-      catchUp();
+      refresh();
+    },
+    suspended() {
+      if (!alive || refused) return;
+      deny(null, true);
     },
     reset() {
       if (!alive || refused) return;
@@ -435,20 +438,22 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
       refresh();
     },
     events(events, missed: LiveMissed | null) {
-      if (!alive || refused) return;
+      if (!alive || refused || !attached) return;
       try {
+        let invalid = quiet && !request;
         heartbeat();
-        if (missed) {
-          behind += missed.to - missed.from + 1;
-          const matches = model.board?.runs.filter(r => r.run === missed.run && r.generation === missed.generation);
-          catchUp(matches?.length === 1 ? matches[0] : undefined);
-        }
+        if (missed) behind += missed.to - missed.from + 1;
         for (const e of events) {
           if (e.chat !== channel) continue;
           if (e.kind === "handler_failed" && !target && !talk && !turn) {
             failures = [...failures, { seq: e.seq, at: e.at, ...e.data }].slice(-limits().keepFailures);
           }
-          if (!talk && (e.kind === "requests" || e.kind === "state" || e.kind === "job" && (!turn || e.data.job.scope.turn === turn))) catchUp();
+          if (!talk && (e.kind === "requests" || e.kind === "state" || e.kind === "job" && (!turn || e.data.job.scope.turn === turn))) invalid = true;
+        }
+        if (invalid) catchUp();
+        else if (missed) {
+          const matches = model.board?.runs.filter(r => r.run === missed.run && r.generation === missed.generation);
+          catchUp(matches?.length === 1 ? matches[0] : undefined);
         }
         replay(events);
         soon();
@@ -460,9 +465,8 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
     if (state.phase === "signed-out" || state.phase === "failed") deny(state.error);
     else if (state.phase !== "direct" && state.phase !== "relay") deny(null, state.phase === "connecting");
   });
-  // For an exact thread, attach first so the initial page already
-  // covers the follow boundary. No speculative pre-attachment walk.
-  if (!talk && !request && !refused) void read();
+  // Both a new and an already shared follow acknowledge asynchronously.
+  // In either case the first page must cover that boundary.
   return () => {
     alive = false;
     clear();

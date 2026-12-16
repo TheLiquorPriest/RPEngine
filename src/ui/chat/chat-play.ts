@@ -27,7 +27,10 @@ const made = new WeakMap<FrameEnv, ChatPlay>();
 /** The App for the open chat; null with none open. */
 export function chatPlay(env: FrameEnv): ChatPlay | null {
   const chat = env.chat.get();
-  if (chat === null) return null;
+  if (chat === null) {
+    releasePlay(env);
+    return null;
+  }
   const held = made.get(env);
   if (held?.chat === chat) return held;
   held?.stop();

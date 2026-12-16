@@ -102,6 +102,8 @@ export function isJoined(answer: unknown): answer is JoinedAnswer {
 export interface CallOptions<K extends RouteKey> {
   /** A view-owned request must not join an older view's pending GET or poll after release. */
   signal?: AbortSignal;
+  /** Ordinary GETs share within one visible drawer lifetime. */
+  surface?: boolean;
   /** Opt a read out of retries. Mutations always have a single attempt. */
   singleAttempt?: boolean;
   query?: RouteShapes<K>["query"];
@@ -119,6 +121,8 @@ export interface LiveListener {
   events(events: readonly LiveEvent[], missed: { from: number; to: number } | null): void;
   /** A follow was acknowledged. Listeners that omit this use reset for both notifications. */
   attached?(): void;
+  /** The connection or surface went away. Retire observations until a new acknowledgment. */
+  suspended?(reason: "hidden" | "disconnected"): void;
   /** Following has begun, or begun again after events were lost on the way: read afresh what the page shows. */
   reset(): void;
   /** RPE refused to follow the chat, or its live updates stopped and could not be had again: why, in the words of whoever said. */
@@ -127,6 +131,8 @@ export interface LiveListener {
 
 export interface RpeClient {
   readonly state: Readable<ClientState>;
+  readonly visible?: Readable<boolean>;
+  readonly pageSettings?: UiSettings["values"];
   /** The road can answer before live subscriptions are restored. This
    * acknowledges only the follows, never a seat, approval or receipt. */
   readonly subscriptions?: Readable<"pending" | "attached" | "failed">;
@@ -134,9 +140,9 @@ export interface RpeClient {
   readonly missing: Readable<readonly MissingPermissionShown[] | null>;
   call<K extends RouteKey>(key: K, params: ParamsOf<K>, options?: CallOptions<K>): Promise<Answer<K>>;
   /** A read of a route that answers bytes, not JSON (a file's download), as the text of its body; RPE's refusal is thrown as `call` throws it. `path` is the whole of it, query included. */
-  raw(path: string): Promise<string>;
+  raw(path: string, signal?: AbortSignal): Promise<string>;
   /** A read of a binary route (e.g., a kept picture), returning raw bytes and optional content-type; RPE's refusal is thrown as `call` throws it. */
-  rawBytes(path: string): Promise<{ bytes: Uint8Array; contentType: string | null }>;
+  rawBytes(path: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string | null }>;
   /** Follows a chat's live events; the returned function stops. */
   follow(chat: string, listener: LiveListener): () => void;
   /**
@@ -284,8 +290,11 @@ export function createClient(connector: Connector): RpeClient {
   /** Chats the road in use follows now. */
   const following = new Set<string>();
   const subscriptions = createStore<"pending" | "attached" | "failed">("pending");
-  const refused = new Set<string>();
-  const subscriptionState = () => subscriptions.set(refused.size ? "failed" : road && following.size === listeners.size ? "attached" : "pending");
+  const refused = new Map<string, string>();
+  const interrupted = new Set<string>();
+  const joining = new Set<string>();
+  const queued = new Map<string, Set<LiveListener>>();
+  const subscriptionState = () => subscriptions.set(refused.size ? "failed" : road && !interrupted.size && following.size === listeners.size ? "attached" : "pending");
   let current: Promise<Connection> | null = null;
   let road: Road | null = null;
   let lifetime = new AbortController();
@@ -294,7 +303,44 @@ export function createClient(connector: Connector): RpeClient {
   let closed = false;
   const resets = new Set<() => void>();
   /** The GETs out now, by path: a page that asks the same while one is out shares its answer, one piece of RPE's work. */
-  const out = new Map<string, Promise<RoadAnswer>>();
+  const shared = new Map<string, Promise<RoadAnswer>>();
+  let surfaces = new WeakMap<AbortSignal, typeof shared>();
+  // The widget is a separate bundle. Share only overlapping first pages on
+  // this authenticated client, never a settled cut or a command grant.
+  type Flight = { answer: Promise<RoadAnswer>; stop: AbortController; readers: number; events: LiveEvent[]; bytes: number };
+  const encoder = new TextEncoder();
+  const boards = new Map<string, Flight>();
+  async function board(chat: string, path: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    let flight = boards.get(chat);
+    if (!flight) {
+      const stop = new AbortController();
+      const answer = answered("GET", path, undefined, { singleAttempt: true, signal: stop.signal });
+      flight = { answer, stop, readers: 0, events: [], bytes: 0 };
+      boards.set(chat, flight);
+      const forget = () => { if (boards.get(chat) === flight) boards.delete(chat); };
+      answer.then(forget, forget);
+    }
+    flight.readers++;
+    const cancelled = Promise.withResolvers<never>();
+    const cancel = () => {
+      if (--flight.readers === 0) {
+        if (boards.get(chat) === flight) boards.delete(chat);
+        flight.stop.abort();
+      }
+      cancelled.reject(signal.reason);
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const answer = await Promise.race([flight.answer, cancelled.promise]);
+      signal.throwIfAborted();
+      return answer;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      if (!signal.aborted) flight.readers--;
+    }
+  }
+
   /** The chats RPE is getting ready for its build, as the waiting answers of the page's reads say. */
   const preparing = createStore<ReadonlyMap<string, PreparingShown>>(new Map());
   /** Takes what a waiting answer said of `chat`: how far it is from ready, or (null) that it is ready. */
@@ -326,14 +372,55 @@ export function createClient(connector: Connector): RpeClient {
   }
 
   function deliver(update: LiveUpdate): void {
+    // An observer joining mid-read needs the same tail. A missed batch,
+    // invalidation or overflow closes the flight to new readers.
+    if (update.type === "events") {
+      const held = boards.get(update.chat);
+      if (held) {
+        const { boardRows, filePieceBytes } = connector.settings.values.get();
+        if (update.missed || update.events.some(e => e.kind === "state" || e.kind === "requests" || e.kind === "job"))
+          boards.delete(update.chat);
+        else for (const event of update.events) {
+          if (event.chat !== update.chat || event.kind === "reply" || event.kind === "talk") continue;
+          held.bytes += encoder.encode(JSON.stringify(event)).length;
+          if (held.events.length >= boardRows || held.bytes > filePieceBytes) {
+            boards.delete(update.chat);
+            break;
+          }
+          held.events.push(event);
+        }
+      }
+    } else if ("chat" in update && update.chat !== undefined) boards.delete(update.chat);
+    else boards.clear();
+    if (update.type === "suspended") {
+      if (following.has(update.chat)) {
+        interrupted.add(update.chat);
+        subscriptionState();
+        each(update.chat, l => l.suspended?.("disconnected"));
+      }
+      return;
+    }
     if (update.type === "events") each(update.chat, (l) => l.events(update.events, update.missed ?? null));
     else if (update.type === "reset") {
-      each(update.chat, (l) => l.reset());
+      for (const [chat, set] of listeners) {
+        if (update.chat !== undefined && update.chat !== chat || !following.has(chat)) continue;
+        interrupted.delete(chat);
+        refused.delete(chat);
+        for (const l of [...set]) {
+          if (queued.get(chat)?.delete(l)) attached(l);
+          else l.reset();
+        }
+      }
+      subscriptionState();
       toldToReadAfresh();
-    } else if (update.type === "ended") {
-      if (connector.canSwitch) each(undefined, (l) => l.refused("RPE's live updates stopped: the page's token no longer holds, and no other could be had."));
-      else signOut(new RpeError(401, KEY_LET_GO));
-    } else each(undefined, (l) => l.refused(update.message));
+    } else if (update.type === "ended" && !connector.canSwitch) signOut(new RpeError(401, KEY_LET_GO));
+    else {
+      const words = update.type === "refused" ? update.message : "RPE's live updates stopped: the page's token no longer holds, and no other could be had.";
+      for (const chat of listeners.keys()) refused.set(chat, words);
+      subscriptionState();
+      queued.clear();
+      each(undefined, l => l.refused(words));
+    }
   }
 
   const attached = (listener: LiveListener) => {
@@ -342,22 +429,29 @@ export function createClient(connector: Connector): RpeClient {
   };
 
   function followOn(on: Road, chat: string): void {
+    if (joining.has(chat)) return;
+    joining.add(chat);
     const group = listeners.get(chat);
     subscriptionState();
     on.follow(chat).then(
       () => {
         if (road !== on || listeners.get(chat) !== group) return;
+        joining.delete(chat);
         following.add(chat);
         refused.delete(chat);
         subscriptionState();
+        queued.delete(chat);
         each(chat, attached);
         toldToReadAfresh();
       },
       (error: unknown) => {
         if (road !== on || listeners.get(chat) !== group) return;
-        refused.add(chat);
+        joining.delete(chat);
+        if (refused.has(chat)) return;
+        refused.set(chat, errorWords(error));
         subscriptionState();
-        each(chat, (l) => l.refused(errorWords(error)));
+        queued.delete(chat);
+        each(chat, l => l.refused(errorWords(error)));
       },
     );
   }
@@ -458,6 +552,11 @@ export function createClient(connector: Connector): RpeClient {
   }
 
   function drop(): void {
+    boards.clear();
+    queued.clear();
+    interrupted.clear();
+    joining.clear();
+    each(undefined, l => l.suspended?.("disconnected"));
     lifetime.abort();
     lifetime = new AbortController();
     offLive?.();
@@ -468,7 +567,8 @@ export function createClient(connector: Connector): RpeClient {
     following.clear();
     refused.clear();
     subscriptionState();
-    out.clear();
+    shared.clear();
+    surfaces = new WeakMap();
   }
 
   async function send(connection: Connection, method: string, path: string, body: string | undefined, options?: RequestOptions): Promise<RoadAnswer> {
@@ -477,7 +577,7 @@ export function createClient(connector: Connector): RpeClient {
       signal?.throwIfAborted();
       const answer = connection.road.request(method, path, body, connection.credential.token(), options);
       if (!signal) return await answer;
-      // Neither road can recall a dispatched request. Release its caller now,
+      // Relay requests may already be in progress. Release the caller now,
       // even when no response comes back, without disconnecting other views.
       const cancelled = Promise.withResolvers<never>();
       const cancel = () => cancelled.reject(signal.reason);
@@ -550,8 +650,50 @@ export function createClient(connector: Connector): RpeClient {
     return answer;
   }
 
+  function join(chat: string, listener: LiveListener) {
+    let set = listeners.get(chat);
+    if (set === undefined) {
+      listeners.set(chat, (set = new Set()));
+      if (road !== null) followOn(road, chat);
+      else void connect().catch(() => undefined);
+    } else if (following.has(chat) || refused.has(chat)) {
+      const pending = queued.get(chat) ?? new Set<LiveListener>();
+      queued.set(chat, pending);
+      pending.add(listener);
+      queueMicrotask(() => {
+        if (!set?.has(listener) || queued.get(chat) !== pending) return;
+        if (interrupted.has(chat) && !refused.has(chat) || !pending.delete(listener)) return;
+        const words = refused.get(chat);
+        if (words !== undefined) listener.refused(words);
+        else if (following.has(chat)) {
+          const flight = boards.get(chat);
+          const readers = flight?.readers ?? 0;
+          attached(listener);
+          if (flight?.events.length && flight.readers > readers) listener.events(flight.events, null);
+        }
+      });
+    }
+    set.add(listener);
+    const mine = set;
+    return () => {
+      queued.get(chat)?.delete(listener);
+      mine.delete(listener);
+      if (mine.size > 0 || listeners.get(chat) !== mine) return;
+      listeners.delete(chat);
+      queued.delete(chat);
+      boards.delete(chat);
+      joining.delete(chat);
+      interrupted.delete(chat);
+      following.delete(chat);
+      refused.delete(chat);
+      subscriptionState();
+      void road?.unfollow(chat).catch(() => undefined);
+    };
+  }
+
   const client: RpeClient = {
     state,
+    pageSettings: connector.settings.values,
     subscriptions,
     missing: connector.missing,
     preparing,
@@ -561,11 +703,19 @@ export function createClient(connector: Connector): RpeClient {
       const path = pathOf(key.slice(space + 1), params as Readonly<Record<string, string>>, options.query);
       const body = options.body === undefined ? undefined : JSON.stringify(options.body);
       const asked: Asked = { key, method, path };
+      if (key === "GET /api/v1/chats/:chat/board" && options.signal && options.singleAttempt && !path.includes("?")) {
+        return readAnswer(await board((params as { chat: string }).chat, path, options.signal), asked) as Answer<typeof key>;
+      }
       // A read the page has out already is not asked again: the second asker shares its answer, and reads its own copy of it.
-      if (method !== "GET" || body !== undefined || options.signal || options.singleAttempt) return readAnswer(await answered(method, path, body, { signal: options.signal, singleAttempt: options.singleAttempt }), asked) as Answer<typeof key>;
+      if (method !== "GET" || body !== undefined || options.signal && !options.surface || options.singleAttempt) return readAnswer(await answered(method, path, body, { signal: options.signal, singleAttempt: options.singleAttempt }), asked) as Answer<typeof key>;
+      let out = shared;
+      if (options.signal) {
+        out = surfaces.get(options.signal) ?? new Map();
+        surfaces.set(options.signal, out);
+      }
       let reading = out.get(path);
       if (reading === undefined) {
-        const mine = answered(method, path, body);
+        const mine = answered(method, path, body, { signal: options.signal });
         reading = mine;
         out.set(path, mine);
         const done = (): void => {
@@ -575,34 +725,30 @@ export function createClient(connector: Connector): RpeClient {
       }
       return readAnswer(await reading, asked) as Answer<typeof key>;
     },
-    async raw(path) {
-      const answer = await answered("GET", path, undefined);
+    async raw(path, signal) {
+      const answer = await answered("GET", path, undefined, { signal });
       if (answer.status >= 400) throw refusalOf(answer);
       return answer.text;
     },
-    async rawBytes(path) {
-      const answer = await answered("GET", path, undefined, { binary: true });
+    async rawBytes(path, signal) {
+      const answer = await answered("GET", path, undefined, { binary: true, signal });
       if (answer.status >= 400) throw refusalOf(answer);
       return { bytes: answer.bytes ?? new TextEncoder().encode(answer.text), contentType: answer.contentType ?? null };
     },
     follow(chat, listener) {
-      let set = listeners.get(chat);
-      if (set === undefined) {
-        listeners.set(chat, (set = new Set()));
-        if (road !== null) followOn(road, chat);
-        else void connect().catch(() => undefined);
-      } else if (following.has(chat)) queueMicrotask(() => { if (set?.has(listener) && following.has(chat)) attached(listener); });
-      set.add(listener);
-      const mine = set;
-      return () => {
-        mine.delete(listener);
-        if (mine.size > 0 || listeners.get(chat) !== mine) return;
-        listeners.delete(chat);
-        following.delete(chat);
-        refused.delete(chat);
-        subscriptionState();
-        void road?.unfollow(chat).catch(() => undefined);
+      if (!listener.suspended) return join(chat, listener);
+      let leave: (() => void) | undefined;
+      const update = () => {
+        const missing = connector.missing.get()?.[0];
+        if (missing) {
+          leave?.();
+          leave = undefined;
+          listener.refused(missing.why);
+        } else if (!closed) leave ??= join(chat, listener);
       };
+      update();
+      const stop = connector.missing.subscribe(update);
+      return () => { stop(); leave?.(); };
     },
     onReset(listener) {
       resets.add(listener);

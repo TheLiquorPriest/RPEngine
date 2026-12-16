@@ -8,6 +8,7 @@ import type { BoardRead, BoardRun } from "../../src/shared/board";
 import { AppContext, type Route, type UiApp } from "../../src/ui/app";
 import { PageFor } from "../../src/ui/frame";
 import { hashOf, routeOfHash } from "../../src/ui/web";
+import { drawerClient } from "../../src/ui/extension";
 import { createClient } from "../../src/ui/client";
 import type { LiveUpdate } from "../../src/ui/roads";
 import { isRecord } from "../../src/shared/json";
@@ -206,8 +207,10 @@ async function mount(drawer = false, source = cut(), writable = true, responsive
       show={name => actions.push(name)} inspect={r => actions.push("inspect" + r.seq)}
       focus={id => { props.focusId = id; draw(); }} />;
   }
+  const visible = createStore(true);
+  const shown = registered && drawer ? { ...app, client: drawerClient(app.client, visible, router) } : app;
   function draw() {
-    render(<AppContext.Provider value={app}><UiSettingsContext.Provider value={settings}>
+    render(<AppContext.Provider value={shown}><UiSettingsContext.Provider value={settings}>
       {registered ? <PageFor route={routeOfHash(hashOf(router.get()))}/> : <Live />}
     </UiSettingsContext.Provider></AppContext.Provider>, host);
   }
@@ -219,7 +222,7 @@ async function mount(drawer = false, source = cut(), writable = true, responsive
   await publish();
   if (!registered && !data.board.heads.length) throw Error(data.problem ?? "No page");
   return { get board() { return data.board; }, get steer() { return data.steer; }, live, props, routes, actions,
-    posts, reads, follows, get attached() { return attached; }, ticking: timers.waiting,
+    posts, reads, follows, visible, get attached() { return attached; }, ticking: timers.waiting,
     update: (patch: Partial<typeof props>) => act(() => { Object.assign(props, patch); draw(); }),
     replace: async (next: BoardRead) => {
       source = next;
@@ -270,7 +273,12 @@ test("container thresholds, hidden columns, folded finished work and aggregate l
   expect([...live]).toEqual(ids.slice(3, 5));
   expect(find(".desk-cell").style.width).toBe("340px");
   expect(rail.firstChild instanceof PageElement && rail.firstChild.style.flex).toBe("0 0 1020px");
-  await act(() => void find(".desk-fold").dispatchEvent(new PageEvent("focus")));
+  await act(() => {
+    // The drawer loads Preact compat, which maps onFocus to focusin.
+    const fold = find(".desk-fold");
+    fold.dispatchEvent(new PageEvent("focus"));
+    fold.dispatchEvent(new PageEvent("focusin", { bubbles: false }));
+  });
   expect(props.focusId).toBe(ids[5]);
   expect(live.has(ids[5])).toBe(true);
   await update({ columnPx: 360, panePx: 480, lines: 4, rows: 5 });
@@ -478,10 +486,8 @@ test("the reader owns one follow, a pending hold and the draft through reflow, t
   const owner = ui.steer;
   expect(owner.board).toBe(ui.board);
   expect(ui.attached).toBe(1);
-  // The watcher takes a snapshot on start and catches up on follow attachment.
   const reads = [...ui.reads];
-  expect(reads.length).toBeGreaterThan(0);
-  expect(new Set(reads)).toEqual(new Set(["/api/v1/chats/play/board"]));
+  expect(reads).toEqual(["/api/v1/chats/play/board"]);
   expect(await key("p")).toBe(false);
   await key("1");
   await typeLine("Save this thought");
@@ -990,6 +996,22 @@ test("keyboard focus follows the active surface but leaves another editor and a 
   outside.focus();
   await ui.resize(390);
   expect(document.activeElement === outside).toBe(true);
+  expect(ui.posts).toHaveLength(0);
+});
+
+test("the drawer retains the draft across a hidden interval and revalidates the same reader", async () => {
+  const ui = await mount(true, cut(), true, "page");
+  await key("1");
+  await typeLine("Follow the current");
+  await act(() => ui.visible.set(false));
+  expect(ui.follows.size).toBe(0);
+  await ui.publish();
+  expect(ui.reads.filter(p => p.endsWith("/board"))).toHaveLength(1);
+  await act(() => ui.visible.set(true));
+  await ui.publish();
+  expect(ui.reads.filter(p => p.endsWith("/board"))).toHaveLength(2);
+  expect(ui.reads.filter(p => p.includes("/board-reader?"))).toHaveLength(2);
+  expect(find(".desk-foot textarea").value).toBe("Follow the current");
   expect(ui.posts).toHaveLength(0);
 });
 
