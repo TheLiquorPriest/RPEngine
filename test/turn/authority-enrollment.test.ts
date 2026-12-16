@@ -8,6 +8,7 @@ import { gate, rigModels, scriptedModel } from "rp-harness/testing/rig";
 import type { RouteReply } from "../../src/app";
 import type { talkRoutes } from "../../src/turn/talk-routes";
 import { replyProblems } from "../app/call";
+import { admitBackup } from "../../src/turn/retention";
 import { takeFolderLock } from "../../src/app/data-folder";
 import { createRetainedThread, createdRetention, prepareRetainedOwner, type CreatedControl } from "../../src/turn/retention-creator";
 import { compose } from "../../src/app/compose";
@@ -19,7 +20,7 @@ import { digest, same } from "../../src/turn/evidence/scope";
 import type { Turns } from "../../src/turn/lane";
 import type { RetentionAuthority, RetentionConnect, RetentionControl } from "../../src/turn/retention-install";
 import type { RetentionOwner } from "../../src/turn/retention-issuer";
-import { makeBed, OWNER, type Bed } from "../app/helpers";
+import { bearer, makeBed, OWNER, type Bed } from "../app/helpers";
 
 const beds: Bed[] = [];
 afterEach(async () => { for (const bed of beds.splice(0)) await bed.remove(); });
@@ -754,6 +755,223 @@ async function initialOwner(bed: Bed) {
   const token = await setup.auth.mintSession("web shell");
   const auth = setup.auth.answer("page", token.token, "tcp")!;
   return { setup, first, auth, config, local };
+}
+
+async function servingThread(bed: Bed, mode?: "deferred" | "job") {
+  const { setup, first, auth, config, local } = await initialOwner(bed);
+  const shared = await createRetainedThread(setup, first, auth, chat);
+  // A new job would change physical placement. Switch only progress on
+  // an existing job to test the independent activity check.
+  if (mode === "job")
+    await setup.writes.run(db => db.run("INSERT INTO job(user,id,state) VALUES(?,?,?)", [OWNER, "waiting", "done"]));
+  await setup.close();
+  let turns: Turns | undefined;
+  const model = scriptedModel([{ pieces: [{ text: "B" }] }], { contextWindow: 128_000, maxTokens: 4000 });
+  const retention = createdRetention((app, owner, thread) => originalAuthority(app, {
+    ...authorityInputs(owner, () => turns, () => true), thread,
+  }));
+  const live = compose({ ...local, retention,
+    harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+  const app = await bed.open({ areas: live.areas, config });
+  if (mode === "deferred") app.config.server.answerLateSeconds = 1;
+  turns = live.turns()!;
+  const lane = turns.authority!;
+  const token = await app.auth.mintSession("web shell");
+  const server = await app.start();
+  const headers = { ...bearer(token.token), "content-type": "application/json" };
+  const send = (signal?: AbortSignal) => fetch(server.loopback + "/api/v1/talks", {
+    method: "POST", headers, body: JSON.stringify({ chat, message: "bay" }), signal,
+  });
+  const queued: Promise<void>[] = [];
+  const post = lane.post.bind(lane);
+  spyOn(lane, "post").mockImplementation((...args) => {
+    const result = post(...args);
+    queued.push(result);
+    return result;
+  });
+  return { app, server, headers, send, shared, queued, lane, model, token };
+}
+
+test("the signed Assistant POST publishes one chat alias through its own tracked request", async () => {
+  const bed = await makeBed();
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const { app, server, send, shared, queued, lane, model } = await servingThread(bed);
+    let presses = 0;
+    const open = lane.openThread!;
+    spyOn(lane, "openThread").mockImplementation((...args) => {
+      presses = server.presses;
+      return open(...args);
+    });
+    const response = await send();
+    expect(presses).toBe(1);
+    expect(response.status).toBe(200);
+    const reply = await response.json();
+    expect(replyProblems(app, "POST /api/v1/talks", reply)).toEqual([]);
+    await Promise.all(queued);
+    expect(queued).toHaveLength(1);
+    expect(model.requests).toHaveLength(1);
+    expect(server.presses).toBe(0);
+    expect(lane.current()).toBeDefined();
+    const saved = app.db.query<{ original: string }, [string]>("SELECT original FROM talk_authorization WHERE user=?").all(OWNER);
+    expect(saved).toHaveLength(1);
+    const { original }: { original: OriginalTalk } = JSON.parse(saved[0]!.original);
+    expect(original.request.store).toBe(shared.store);
+    expect(original.request.scope.session).not.toBe(shared.session);
+    expect(retainedLink(app.db, OWNER, "session", original.request.scope.session)).toBeTrue();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+test("the signed Assistant POST keeps its count and reservation across a deferred answer", async () => {
+  const bed = await makeBed();
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const release = Promise.withResolvers<number>();
+  try {
+    const { app, server, send, headers, queued, model } = await servingThread(bed, "deferred");
+    let sampling = false;
+    app.builds.counts(() => {
+      if (sampling) return 0;
+      sampling = true;
+      return release.promise;
+    });
+    const response = await send();
+    expect(response.status).toBe(202);
+    const { answer } = await response.json();
+    const read = () => fetch(server.loopback + "/api/v1/answers/" + answer, { headers });
+    expect((await read()).status).toBe(202);
+    expect(sampling).toBeTrue();
+    expect(server.presses).toBe(1);
+    expect(app.builds.barred).toBeTrue();
+    expect(await app.builds.busy()).toBeGreaterThan(0);
+    expect(await app.builds.recoveryWork()).toBe("busy");
+    expect(await app.builds.recoveryWork({ id: "other", until: bed.clock.now + 1000 })).toBe("unknown");
+    await expect(admitBackup(app)).rejects.toThrow();
+    expect((await app.builds.restartHere()).restart).toBe("none");
+    expect((await app.builds.arrived("a".repeat(64), true)).taken).toBeFalse();
+    expect((await send()).status).toBe(503);
+    expect(server.presses).toBe(1);
+    release.resolve(0);
+    await server.drained();
+    expect(server.presses).toBe(0);
+    const reply = await read();
+    expect(reply.status).toBe(200);
+    expect(replyProblems(app, "POST /api/v1/talks", await reply.json())).toEqual([]);
+    expect((await read()).status).toBe(410);
+    await Promise.all(queued);
+    expect(queued).toHaveLength(1);
+    expect(model.requests).toHaveLength(1);
+    expect(app.db.query("SELECT count(*) AS n FROM retention_alias").get()).toEqual({ n: 2 });
+  } finally {
+    release.resolve(1);
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+test("the signed Assistant POST cannot borrow a simultaneous press or reuse its own dispatch", async () => {
+  const bed = await makeBed();
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    const { app, server, send, lane, queued } = await servingThread(bed);
+    const open = lane.openThread!;
+    const counts: number[] = [];
+    spyOn(lane, "openThread").mockImplementation(async (...args) => {
+      counts.push(server.presses);
+      if (counts.length === 1) {
+        entered.resolve();
+        await release.promise;
+      }
+      return open(...args);
+    });
+    const first = send();
+    await Promise.race([entered.promise, first]);
+    expect(counts).toEqual([1]);
+    expect(await app.builds.recoveryWork()).toBe("busy");
+    expect(await app.builds.recoveryWork({ id: "other", until: bed.clock.now + 1000 })).toBe("busy");
+    await expect(admitBackup(app)).rejects.toThrow();
+    expect((await send()).status).toBe(503);
+    expect(counts).toEqual([1, 2]);
+    release.resolve();
+    expect((await first).status).toBe(503);
+    expect(server.presses).toBe(0);
+    expect(queued).toHaveLength(0);
+    expect(app.db.query("SELECT count(*) AS n FROM retention_alias").get()).toEqual({ n: 1 });
+    expect(await app.builds.recoveryWork()).toBe("idle");
+  } finally {
+    release.resolve();
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+for (const loss of ["work", "placement", "unknown", "epoch", "commit", "expiry", "withdrawal", "owner", "cancel", "shutdown"]) {
+  test("the signed Assistant POST refuses publication on " + loss, async () => {
+    const bed = await makeBed();
+    const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+    const release = Promise.withResolvers<number>();
+    try {
+      const { app, server, send, lane, token, queued } = await servingThread(bed, loss === "work" ? "job" : undefined);
+      const abort = new AbortController();
+      const cancelled = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const open = lane.openThread!;
+      spyOn(lane, "openThread").mockImplementation((auth, chat, signal) => {
+        signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
+        return open(auth, chat, signal);
+      });
+      app.builds.counts(() => {
+        entered.resolve();
+        return release.promise;
+      });
+      const sent = send(abort.signal).catch(() => undefined);
+      await Promise.race([entered.promise, sent]);
+      expect(server.presses).toBe(1);
+      expect(app.builds.barred).toBeTrue();
+      if (loss === "work")
+        await app.writes.run(db => db.run("UPDATE job SET state='queued' WHERE user=? AND id='waiting'", [OWNER]));
+      if (loss === "placement")
+        await app.writes.run(db => db.run("INSERT INTO job(user,id,state) VALUES(?,?,?)", [OWNER, "waiting", "queued"]));
+      if (loss === "unknown") await app.writes.run(db => db.exec("DROP INDEX job_by_state"));
+      if (loss === "epoch") app.builds.admitted();
+      let changed = false;
+      if (loss === "commit") {
+        const reserved = app.builds.reserved.bind(app.builds);
+        spyOn(app.builds, "reserved").mockImplementation(id => {
+          if (app.db.inTransaction) {
+            changed = true;
+            app.builds.admitted();
+          }
+          return reserved(id);
+        });
+      }
+      if (loss === "expiry") bed.clock.now = token.expires;
+      if (loss === "owner") app.config.lumiverse.user = "other";
+      if (loss === "withdrawal") await app.auth.endSession(app.auth.answer("page", token.token, "tcp")!.credential!.hash);
+      if (loss === "shutdown") app.builds.close();
+      if (loss === "cancel") {
+        abort.abort();
+        await cancelled.promise;
+      }
+      release.resolve(0);
+      const response = await sent;
+      if (loss === "cancel") expect(response).toBeUndefined();
+      else expect(response?.status).toBe(loss === "commit" ? 409 : 503);
+      await server.drained();
+      expect(server.presses).toBe(0);
+      if (loss === "commit") expect(changed).toBeTrue();
+      if (loss === "work") expect(await app.builds.recoveryWork()).toBe("busy");
+      if (loss === "unknown" || loss === "placement") expect(await app.builds.recoveryWork()).toBe("unknown");
+      expect(queued).toHaveLength(0);
+      expect(app.db.query("SELECT count(*) AS n FROM retention_alias").get()).toEqual({ n: 1 });
+      expect(app.db.query("SELECT count(*) AS n FROM talk").get()).toEqual({ n: 1 });
+      expect(app.db.query("SELECT count(*) AS n FROM talk_authorization").get()).toEqual({ n: 0 });
+    } finally {
+      release.resolve(1);
+      try { await bed.remove(); } finally { lock.release(); }
+    }
+  });
 }
 
 test("an unexpected physical store prevents a signed alias from being published", async () => {
