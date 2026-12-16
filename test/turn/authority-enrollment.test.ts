@@ -20,6 +20,7 @@ import { takeFolderLock } from "../../src/app/data-folder";
 import { assistantRetention, createRetainedThread, createdRetention, prepareRetainedOwner, type CreatedControl } from "../../src/turn/retention-creator";
 import { assistantWork } from "../../src/turn/work";
 import type { IssuedTask, TaskSelection } from "../../src/turn/work/issuance";
+import { SecretsFile } from "../../src/app/secrets";
 import { compose } from "../../src/app/compose";
 import type { LaneAuthority, Original, ProducerCall, RunnerRequest, TalkRead } from "../../src/turn/authority";
 import { retainedBackup, retainedLink, retainedSources } from "../../src/app/retained";
@@ -1637,6 +1638,42 @@ async function initialOwner(bed: Bed) {
   const auth = setup.auth.answer("page", token.token, "tcp")!;
   return { setup, first, auth, config, local };
 }
+
+test.each(["replacement", "change", "deletion", "missing"])("the installed owner loses file continuity after %s", async fault => {
+  const bed = await makeBed();
+  const { config, local } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const live = compose({ ...local, retention: { work: assistantWork() } });
+    const app = await bed.open({ areas: live.areas, config });
+    const lane = live.turns()!.authority!;
+    const owner = lane.current();
+    expect(owner).toBeDefined();
+    const { secrets } = app;
+    await Promise.all([secrets.write("first", true), secrets.write("second", true)]);
+    expect(await secrets.read("first")).toBeTrue();
+    expect(await secrets.read("second")).toBeTrue();
+    expect((await lstat(secrets.path)).mode & 0o777).toBe(0o600);
+    expect(lane.current()).toEqual(owner);
+    if (fault === "replacement") {
+      // Another instance rewriting identical bytes cannot advance the original observation.
+      const other = new SecretsFile(secrets.path);
+      const original = await lstat(secrets.path);
+      await other.write("second", true);
+      expect((await lstat(secrets.path)).ino).not.toBe(original.ino);
+    } else if (fault === "missing") {
+      await rename(secrets.path, secrets.path + ".moved");
+      await expect(secrets.write("second", null)).rejects.toThrow();
+    } else {
+      await secrets.write("turn.authority", fault === "change" ? "0".repeat(64) : null);
+    }
+    // A later ordinary update must not bridge the missed predecessor.
+    if (fault !== "missing") await secrets.write("first", null);
+    expect(lane.current()).toBeUndefined();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
 
 async function servingThread(bed: Bed, mode?: "deferred" | "job", fresh = false) {
   const { setup, first, auth, config, local } = await initialOwner(bed);

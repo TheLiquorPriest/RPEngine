@@ -87,13 +87,15 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
   requireEvidence(identity && live() && typeof secret === "string" && /^[a-f0-9]{64}$/.test(secret) &&
     await secrets.read(part) === secret && (!account || await account.unchanged()) &&
     identity === stamp(secrets.path) && live(), "unavailable");
+  const observation = setup ? undefined : secrets.observe(part, identity);
   const key = Buffer.from(secret, "hex");
   const sign: Sign = value => createHmac("sha256", key).update(encode(value)).digest("hex");
   const generation = existing?.generation ?? randomUUID();
   const scope = principal(user, generation, sign);
   let closed = false;
-  const close = async () => { closed = true; key.fill(0); };
-  const valid = (observing = false) => !closed && live(observing) && stamp(secrets.path) === identity;
+  const close = async () => { closed = true; observation?.close(); key.fill(0); };
+  const valid = (observing = false) => !closed && live(observing) &&
+    (observation ? observation.current() : stamp(secrets.path) === identity);
   function current() {
     if (!valid(true)) { void close(); return; }
     const row = read.get(user);
