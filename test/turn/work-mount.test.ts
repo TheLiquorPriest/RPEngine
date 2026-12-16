@@ -4,6 +4,7 @@ import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { afterEach, expect, test } from "bun:test";
 import { gate, scriptedModel, rigModels, type ScriptedModel } from "rp-harness/testing/rig";
 import { createHarness } from "rp-harness";
@@ -55,7 +56,7 @@ const assignment = "shipment";
 const denied = async (): Promise<never> => { throw Error("unexpected"); };
 const signal = new AbortController().signal;
 
-async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = false, model?: ScriptedModel, sponsored = false) {
+async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = false, model?: ScriptedModel, sponsored = false, round = false) {
   // The sponsored run belongs to the lead agent. Ordinary owner fixtures
   // continue to use their distinct account.
   const account = sponsored ? { ...holder, principal: "assistant-1", grant: ref("lead") } : holder;
@@ -72,6 +73,16 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
   const env: Environment = { ...folder, id: "rpe", store: kvStore(app.db, app.writes),
     durable: sessionDatabases({ files: app.paths.files, folders: () => null }),
     trace };
+  const reads: string[] = [];
+  if (round) env.tools = { async all() { return [{
+    name: "world_query", family: "world", tier: "read", right: "records.world",
+    description: "", parameters: { type: "object", properties: {} },
+    async run(_, ctx) {
+      reads.push(ctx.agent.id);
+      lead.handover = true;
+      return { content: [{ type: "text", text: "17" }] };
+    },
+  }]; } };
   const { store, revision } = testStore({ db: app.db });
   const owner = store.user(OWNER);
   const base = { space: "bay", branch: "south", reality: "shore", epoch: "high", attempt: producer.attempt };
@@ -142,7 +153,8 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
   const owned: TaskKey[] = [task];
   // The scripted Talk owns the first generation on an empty seat and one
   // continuation on the same conversation after the exact tool approval.
-  const lead: { child?: number; first?: TaskKey; current?: TaskKey; continuation: boolean } = { continuation: false };
+  const lead: { child?: number; first?: TaskKey; successor?: TaskKey; handover?: boolean;
+    current?: TaskKey; continuation: boolean } = { continuation: false };
   const writer: Writer = {
     current: () => ({ user: OWNER, session: scope.session, chat: scope.chat,
       writer: state.writer, generation: queue.generation, store: producer.store }),
@@ -150,7 +162,14 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
       if (model && key.kind === "generation" && key.conversation > 0 && key.task > 0) {
         if (key.conversation === lead.child) {
           lead.first ??= { ...key };
-          return same(key, lead.first) || owned.some(t => same(t, key)) ? "owned" : "unknown";
+          if (isDeepStrictEqual(key, lead.first) || owned.some(t => isDeepStrictEqual(t, key))) return "owned";
+          // Only the one new Pi task following the approved handler can
+          // enter this slot. The placement must independently name it.
+          if (lead.handover && !lead.successor) {
+            lead.successor = { ...key };
+            lead.handover = false;
+          }
+          return same(key, lead.successor) ? "owned" : "unknown";
         }
         if (!lead.current) lead.current = { ...key };
         else if (lead.continuation && key.conversation === lead.current.conversation && key.task !== lead.current.task) {
@@ -159,7 +178,7 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
         }
         return same(key, lead.current) ? "owned" : "unknown";
       }
-      return !owned.some(t => same(t, key)) ? "unknown" : state.held ? "held" : "owned";
+      return !owned.some(t => isDeepStrictEqual(t, key)) ? "unknown" : state.held ? "held" : "owned";
     },
     interrupted: () => state.interrupted,
   };
@@ -178,7 +197,7 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
         current: () => state.revoked ? undefined : ticket?.facts ?? facts,
         visible: (_, s, recipient, r) => s.user === OWNER && r.space === base.space && recipient === (ticket?.facts.recipient ?? facts.recipient),
         external: (_, r) => r.id === "expired" ? "changed" : "current", destination: () => undefined,
-        attest: (_, input) => "origin" in input && (input.origin === "parcel" || !!model && ["change", "extra"].includes(input.origin)) ||
+        attest: (_, input) => "origin" in input && (input.origin === "parcel" || !!model && ["change", "extra", "next"].includes(input.origin)) ||
           "decisionRev" in input && input.scene === "day" && input.consumingInput === "entry",
         observed: (_, observation) => "id" in observation && same(observation, observations.get(digest(observation))),
         provenance(db, s, origin) {
@@ -429,7 +448,7 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     tickets.set(locator.checkpoint, ticket);
     return ticket;
   }
-  return { app, close, acknowledgements, reply, account, outbox: installed.deliveries, issuer, lead, state, start, prepare, enroll, file, tickets, owned, inputs, observed, cancellation, recorded, deliveries, observations, assignments, harness,
+  return { app, close, reads, acknowledgements, reply, account, outbox: installed.deliveries, issuer, lead, state, start, prepare, enroll, file, tickets, owned, inputs, observed, cancellation, recorded, deliveries, observations, assignments, harness,
     get facts() { return facts; }, get scope() { return facts.scope; }, agentRead, original, call, target, binding,
     mounted, lane, entered, release, port, evidencePort: env.evidence!,
     inspect, cancel, command, record, work, reserve, edge, child };
@@ -1168,12 +1187,14 @@ test("the mounted scene gate keeps identical event ids on independent work and c
 });
 
 type ChildFault = "missing" | "parent" | "scope" | "writer" | "piece" | "slot" | "grant" | "revoked";
-async function approvedTalk(b: Bed, issue: boolean, fault?: ChildFault) {
+async function approvedTalk(b: Bed, issue: boolean, fault?: ChildFault, round = false) {
   const hold = gate();
   const argsForTask = { pieces: [{ brief: "7", keep: true }] };
   const model = scriptedModel([{ pieces: [{ call: "task", id: "test", args: argsForTask }] },
-    { pieces: [{ text: "2" }] }, { pieces: [{ hold }, { text: "3" }] }, { pieces: [{ text: "4" }] }], { contextWindow: 128_000, maxTokens: 4000 });
-  const f = await fixture(b, "talk", true, model, true);
+    { pieces: [{ text: "2" }] }, { pieces: [{ hold }, { text: "3" }] },
+    ...(round ? [{ pieces: [{ call: "world_query", id: "step", args: {} }] }] : []),
+    { pieces: [{ text: "4" }] }, ...(round ? [{ pieces: [{ text: "5" }] }] : [])], { contextWindow: 128_000, maxTokens: 4000 });
+  const f = await fixture(b, "talk", true, model, true, round);
   const { scope, tickets, issuer } = f;
   const agent = { id: "assistant-1", definition: "assistant" };
   const input = "1";
@@ -1195,8 +1216,11 @@ async function approvedTalk(b: Bed, issue: boolean, fault?: ChildFault) {
     slot: 0, call: "test", session: "id-2", role: "task" as const,
     kept: true, fork: false, agent: { id: "assistant-2", definition: "assistant", parent: agent.id } };
   let approved: ApprovalPlan | undefined;
+  const placements = new Map<string, ChildPlacement>();
+  let firstAdmission: AssignmentLocator | undefined;
+  const steps: ApprovalPlan[] = [];
   const state: { proof?: ChildProof; saved: number; revoked: boolean; hold?: ChildHold; launch?: SavedLaunch;
-    placement?: ChildPlacement; missing?: boolean } = { saved: 0, revoked: false };
+    placement?: ChildPlacement; missing?: boolean; revokedRead?: boolean } = { saved: 0, revoked: false };
   const approvals: string[] = [];
   const originalHold = issuer.hold;
   issuer.hold = async (...args) => {
@@ -1234,11 +1258,24 @@ async function approvedTalk(b: Bed, issue: boolean, fault?: ChildFault) {
       f.lead.child = state.proof.launch.conversation;
       return state.hold = {
         launch: () => state.launch,
-        placement: (_, checkpoint) => !state.missing && state.placement?.admission.locator.checkpoint === checkpoint ? state.placement : undefined,
+        placement: (_, locator) => {
+          const item = state.missing ? undefined : placements.get(digest(locator));
+          if (item && !item.previous) firstAdmission ??= structuredClone(locator);
+          return item;
+        },
+        approved: (_, locator, call) => {
+          if (!round || state.revokedRead || state.revoked || call.name !== "world_query" || call.from !== "host" || call.tier !== "read" ||
+            call.requiredRight !== "records.world" || call.right !== "yes" || call.parent || !same(call.args, {}) ||
+            !isDeepStrictEqual(locator, firstAdmission)) return;
+          const plan = { call, read: { policy: childScope.grant, requiredRight: call.requiredRight, right: call.right }, plan: { approvals: [], units: [] } };
+          if (steps.length && !isDeepStrictEqual(steps[0], plan)) return;
+          if (steps.length < 2) steps.push(plan);
+          return plan;
+        },
         current: () => state.revoked || fault === "missing" ? undefined : state.proof,
         visible: (_, s, to, r) => {
           if (fault === "revoked") state.revoked = true;
-          return same(s, childScope) && to === child.agent.id && r.space === scope.path.space;
+          return isDeepStrictEqual(s, childScope) && to === child.agent.id && r.space === scope.path.space;
         },
         external: () => "current", saved() { state.saved++; },
       };
@@ -1265,7 +1302,7 @@ async function approvedTalk(b: Bed, issue: boolean, fault?: ChildFault) {
   const talk = f.lane.produce(p, signal, async () => f.harness.talk!({ user: OWNER, chat: scope.chat, session: scope.session }, agent.definition, input, {
     progress() {}, content() {}, finish() {}, error(e) { throw Error(e.code); },
   }));
-  return { f, p, state, facts, talk, hold, model, approvals, initial };
+  return { f, p, state, facts, talk, hold, model, approvals, initial, steps, placements };
 }
 
 test("an authenticated Talk approval does not enroll the kept child as a producer", async () => {
@@ -1296,9 +1333,11 @@ for (const fault of ["missing", "parent", "scope", "writer", "piece", "slot", "g
 test("a kept Talk child captures its own admission through the original writer", () => keptChild(false));
 test("a kept Talk child replays its launch before any sponsorship", () => keptChild(true));
 
-async function keptChild(reopenLaunch: boolean) {
+test("a sponsored tool successor and a further placement retain their own writer proofs", () => keptChild(false, true));
+
+async function keptChild(reopenLaunch: boolean, round = false) {
   const b = await bed();
-  const { f, talk, model, hold, state, p, initial: firstBrief } = await approvedTalk(b, true);
+  const { f, talk, model, hold, state, p, initial: firstBrief, placements, steps } = await approvedTalk(b, true, undefined, round);
   try {
     await Promise.race([model.received(3), talk]);
     expect(model.requests[2]?.messages.at(-1)).toMatchObject({ role: "toolResult", toolName: "task", isError: false });
@@ -1306,7 +1345,7 @@ async function keptChild(reopenLaunch: boolean) {
     const { launch } = state.proof!;
     const { agent, parent, conversation, run } = launch;
     const { scope, inputs, original, facts, account } = f;
-    const limits: WorkLimits = { lifetime: "scoped", budgetLimit: { calls: 2 }, rightsLimit: [] };
+    const limits: WorkLimits = { lifetime: "scoped", budgetLimit: { calls: 2 }, rightsLimit: round ? ["records.world"] : [] };
     const common = { supervisor: scope, run, limits, parent, peer: false, owed: false, expires: Number.MAX_SAFE_INTEGER };
     const executor = { ...scope, principal: agent.id, session: launch.session, grant: ref("executor") };
     const member: AssignmentMember = { ...common, agent, scope: executor, conversation,
@@ -1318,7 +1357,7 @@ async function keptChild(reopenLaunch: boolean) {
     let childRecord = false;
     inputs.enrollment = (_, id) => state.revoked ? undefined : id === agent.id ? member : id === scope.principal ? owner : undefined;
     inputs.member = (p, id) => {
-      if (same(p, child) && id === agent.id && !state.revoked) {
+      if (isDeepStrictEqual(p, child) && id === agent.id && !state.revoked) {
         childRecord = true;
         return { recipient: id, agent, generation: scope.generation, grant: own.request.scope.grant };
       }
@@ -1333,15 +1372,24 @@ async function keptChild(reopenLaunch: boolean) {
     const roster = inputs.member;
     const lookup = inputs.enrollment;
     let placementGrant: ChildPlacement | undefined;
+    const issuedHistory = new Map<string, ChildPlacement>();
+    function historyOf(grant: ChildPlacement) {
+      const chain = [grant];
+      while (chain.at(-1)?.previous) {
+        if (chain.length >= issuedHistory.size) throw Error("cycle");
+        chain.push(issuedHistory.get(digest(chain.at(-1)!.previous))!);
+      }
+      return structuredClone(chain);
+    }
     function attach(g: typeof f) {
       const hold = g.issuer.hold;
       g.issuer.hold = async (...args) => {
         const held = await hold(...args);
         const locator = args[0];
         if (!held || locator.kind !== "producer" || !same(locator.producer, child)) return held;
-        held.approved = (_, call) => same(call, pin.approval.call) && !state.revoked ? pin.approval : undefined;
+        held.approved = (_, call) => isDeepStrictEqual(call, pin.approval.call) && !state.revoked ? pin.approval : undefined;
         held.child = (db, invocation, slot, ids) => db === g.app.db && invocation === pin.approval.call.invocation &&
-          slot === pin.launch.slot && same(ids, { parent, task: pin.launch.task, conversation }) ? state.hold : undefined;
+          slot === pin.launch.slot && isDeepStrictEqual(ids, { parent, task: pin.launch.task, conversation }) ? state.hold : undefined;
         return held;
       };
       g.inputs.member = roster;
@@ -1359,8 +1407,11 @@ async function keptChild(reopenLaunch: boolean) {
         space: s.path.space, kind: "delivery", id: event.id, rev: event.rev, digest: digest(event), part: digest(packet) } }
         : { kind: "evidence", action: "coverage", target: { space: s.path.space, kind: "coverage", id: agent.id,
           rev: s.generation, digest: digest(["coverage", agent.id, [own.origin, agent.id, null]]) } };
-      const deliveryProof = { child: pin, launch: saved, admission: grant?.admission ?? null, packet };
-      const enrollment = grant ? { ...own, record: { ...own.record, proofs: grant.proofs } } : own;
+      const history = grant ? historyOf(grant) : undefined;
+      const deliveryProof = { child: pin, launch: saved, admission: grant?.admission ?? null, placements: history, packet };
+      const proofs = history?.flatMap((entry, i) => i && entry.admission.locator.submission ===
+        history[i - 1].admission.locator.submission ? [] : entry.proofs);
+      const enrollment = grant ? { ...own, record: { ...own.record, proofs } } : own;
       const held: Admission = { ...g.facts, scope: s, use, origin: own.origin, basis: own.basis, actor: agent.id, agent,
         enrollment, producer: child, recipient: agent.id, checkpoint: own.checkpoint, deliveryProof,
         eventDigest: event && digest(event), commandDigest: undefined };
@@ -1378,9 +1429,22 @@ async function keptChild(reopenLaunch: boolean) {
       issue(g);
       return inspectHead(g);
     };
-    const coverage = async (g: typeof f) => {
+    const coverage = async (g: typeof f, cursor?: string) => {
       issue(g);
-      return g.lane.produce(child, signal, s => g.harness.evidence!.coverage(s, { work: own.origin, recipient: agent.id }));
+      return g.lane.produce(child, signal, s => g.harness.evidence!.coverage(s, { work: own.origin, recipient: agent.id, cursor }));
+    };
+    const history = async (g: typeof f) => {
+      const items: Delivery[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await coverage(g, cursor);
+        items.push(...page.items);
+        expect(items.length).toBeLessThanOrEqual(33);
+        if (!page.more) return items;
+        expect(page.items.length).toBeGreaterThan(0);
+        cursor = page.next;
+      } while (cursor);
+      throw Error("missing cursor");
     };
     const flush = (g: typeof f, packet: DeliveryPacket) => {
       issue(g, packet);
@@ -1440,20 +1504,23 @@ async function keptChild(reopenLaunch: boolean) {
       expect(await flush(f, packet)).toBe(1);
     }
     expect(await pending(f)).toBeUndefined();
-    const before = f.state.changed;
     const text = (id: string, value: string) => ({ name: id, text: value,
       source: ref(id, createHash("sha256").update(value).digest("hex")) });
     const brief = text("parcel", "123");
     brief.source = { ...brief.source, id: firstBrief.source.id, part: "placement", rev: "two" };
     const extra = text("extra", "5🍋");
     const change = text("change", "456");
-    const materials = [brief, extra, change];
+    const next = text("next", "8");
+    const materials = round ? [brief, extra, change, next] : [brief, extra, change];
     inputs.material = (owner, to, refs) => {
       if (to !== agent.id || state.revoked) return;
-      if (same(owner, child)) return same(refs, [firstBrief.source, brief.source, extra.source]) ? [firstBrief, brief, extra] : undefined;
+      if (same(owner, child)) {
+        const held = state.placement?.proofs[0].id === next.source.id ? [firstBrief, next, brief, extra] : [firstBrief, brief, extra];
+        return same(refs, held.map(m => m.source)) ? held : undefined;
+      }
       return materials.filter(m => refs.some(r => same(r, m.source)));
     };
-    const basis = { ...facts.basis, sources: materials.map(m => m.source) };
+    const basis = { ...facts.basis, sources: [brief.source, extra.source, change.source] };
     await f.lane.produce(producer, signal, async (_, { evidence }) => f.app.writes.run(db => {
       const personal = new EvidenceService({ ...evidence.host, scope: executor, recipient: agent.id,
         provenance: (d, s) => d === db && same(s, executor) && !state.revoked
@@ -1468,203 +1535,349 @@ async function keptChild(reopenLaunch: boolean) {
       }, null);
     }));
     const root = { root: ref("request") };
-    const start: Start = { op: "offer", origin: root, basis, pieces: [{ ...limits, slot: 0, target: agent.id,
-      briefRef: brief.source, reportTo: scope.principal, material: [extra.source] }] };
-    const sponsor = { id: "assistant-1", definition: "assistant" };
-    const binding = { ...f.binding, reader: agent.id, origin: root };
-    const permit: WorkPermit = { op: start.op, binding, parent: root, basis,
-      order: { action: "start", start }, observed: null, authority: { kind: "delegator", custody: owner.custody } };
-    const commandDigest = digest(permit);
-    const use: Admission["use"] = { kind: "work", action: "start", target: ref(agent.id, commandDigest) };
-    const edge = { origin: root, basis, target: agent.id };
-    Object.assign(original, { agent: sponsor, actor: sponsor.id, binding, permit, use,
-      grant: { edge, limits }, caller: { node: scope.principal } });
-    Object.assign(facts, { agent: sponsor, actor: sponsor.id, recipient: agent.id, origin: root, basis, use, commandDigest });
-    let issued: Parameters<NonNullable<WorkMount["started"]>>[1] | undefined;
-    inputs.started = (_, r) => { issued = r; };
-    const decision = await f.lane.produce(producer, signal, async () => f.mounted.bridge().start(start, signal));
-    expect(decision.state).toBe("committed");
-    if (!issued) throw Error("missing receipt");
-    const item = issued.pieces.items[0];
-    expect(item.state).toBe("queued");
-    const current = item.current!;
-    expect(current).toBeTruthy();
-    Object.assign(f.target, { assignment: issued.assignment, current, piece: current.piece, revision: item.rev,
-      parent: root, executor: agent.id });
-    const grant = { edge: { ...edge, submission: current }, limits, assignment: issued.assignment };
-    original.grant = grant;
-    const receipt = await f.lane.produce(producer, signal, s => f.harness.work!.start(s, start));
-    if (!receipt.ok) throw Error(receipt.cause);
-    expect(receipt).toEqual(issued);
-    const id = receipt.assignment;
-    f.prepare(id, "events");
-    const events = await f.lane.produce(producer, signal, s => f.harness.work!.events(s, id, "0", { signal }));
-    expect(events.items[0].kind).toBe("queued");
-    const supervisor = (action: "admit" | "deliver" | "settle", phase?: AssignmentLocator) => {
-      const checkpoint = phase?.checkpoint ?? "check-" + action;
-      const ticket = { ...producer, checkpoint };
-      const use: Admission["use"] = { kind: "work", action, target: ref(agent.id) };
-      const reporter = phase ? { ...task, task: phase.task } : task;
-      f.owned.push(reporter);
-      const ceiling = action !== "deliver" ? grant : { ...grant, edge: { ...grant.edge, recipient: agent.id } };
-      f.tickets.set(digest(ticket), {
-        facts: { ...f.facts, use, producer: ticket, checkpoint, recipient: agent.id },
-        record: { ...original, phase, grant: ceiling, queue: { ...queue, task: reporter }, use, producer: ticket,
-          binding: { ...f.binding, reader: agent.id } },
-      });
-      return ticket;
-    };
-    const admit = supervisor("admit"), deliver = supervisor("deliver"), settle = supervisor("settle");
-    inputs.secondary = (_, s, a) => same(s, scope) && (a === "admit" || a === "deliver" || a === "settle")
-      ? { admit, deliver, settle }[a] : undefined;
-    const placement = { executor: agent.id, conversation, submission: current.submission, generation: current.generation };
-    const placed = { assignment: id, piece: current.piece, attempt: current.attempt, run,
-      session: launch.session, conversation: String(conversation) };
-    const scheduled = inputs.scheduled;
+    const targets = new Map<string, WorkTarget>();
+    const select = inputs.target;
+    inputs.target = (p, id, piece) => targets.has(id) ? { target: targets.get(id)!, queue } : select(p, id, piece);
     const seen = new Map<string, Producer>();
-    let reporter: AssignmentLocator | undefined;
-    let took: AssignmentLocator | undefined;
-    const settled = Promise.withResolvers<void>();
     const publications = new Map<string, AssignmentLocator>();
+    const scheduled = inputs.scheduled;
     const inspect = inputs.invocation;
-    inputs.invocation = (p, a, writing, hash) => {
-      if (!writing) return inspect(p, a, writing, hash);
-      const ticket = f.tickets.get(digest(p));
-      if (ticket?.facts.assignment?.locator.action === a && (a === "deliver" || a === "settle") &&
-        p.submission === current.submission && !state.revoked) return ref("invocation", hash);
-    };
-    const { detail, ...summary } = events.items[0];
-    const queued = { ...summary, audience: [scope.principal] };
-    expect(digest(queued)).toBe(detail.digest);
-    const initial = await f.observed.promise;
-    expect(initial.event).toEqual(queued);
-    f.enroll(initial, queued, placement);
-    expect(await f.recorded.promise).toEqual(queued);
-    const press = { action: "steer" as const, op: "redirect", ...current, revision: item.rev,
-      recipient: agent.id, recipientGeneration: current.generation };
-    const mandate: WorkPermit = { binding: f.binding, op: press.op, order: { action: "steer", body: change.source,
-      priority: "urgent", recipient: agent.id }, observed: { ...press, assignment: id }, basis, parent: root,
-      authority: { kind: "owner", intent: ref("steer") } };
-    const steer: Admission["use"] = { kind: "work", action: "steer", target: { ...ref(id, digest(mandate)), rev: item.rev } };
-    Object.assign(f.facts, { use: steer, commandDigest: digest(mandate) });
-    Object.assign(original, { use: steer, permit: mandate });
-    const steered = await f.mounted.routes[5].handle({ ...f.call, params: { assignment: id }, body: press });
-    expect(steered.state).toBe("committed");
-    expect(steered.delivery).toBe("queued");
-    f.prepare(id, "events");
-    let notice: AssignmentLocator | undefined;
-    const delivered = Promise.withResolvers<Ref>();
-    const sent = Promise.withResolvers<void>();
-    let steering: Ref | undefined;
     const originalHold = f.issuer.hold;
-    f.issuer.hold = async (...args) => {
-      const [lookup] = args;
-      if (!steering && lookup.kind === "producer" && took && same(lookup.producer, seen.get(digest(took)))) {
-        const offered = await delivered.promise;
-        const page = await f.lane.produce(producer, signal, s => f.harness.work!.events(s, id, "0", { signal }));
-        steering = page.items.find(e => e.kind === "delivery" && e.causeId === steered.message && same(e.payloadRef, offered))?.payloadRef;
-        if (!steering) return;
-      }
-      return originalHold(...args);
-    };
-    // Simulate the external writer's phase credentials. Keep the same
-    // reporter and immutable input even when phases overlap at settlement.
-    inputs.scheduled = locator => {
-      const key = digest(locator);
-      if (seen.has(key)) return seen.get(key);
-      if (locator.event) {
-        publications.set(locator.event.id, structuredClone(locator));
-        if (locator.event.kind === "completed") settled.resolve();
-        if (locator.event.kind === "delivery" && locator.event.causeId === steered.message && locator.event.payloadRef) {
-          if (steering && !same(steering, locator.event.payloadRef)) sent.resolve();
-          delivered.resolve(locator.event.payloadRef);
-        }
-        return scheduled(locator);
-      }
-      if (locator.store !== producer.store || locator.assignment !== id) return;
-      if (locator.action === "deliver" && !locator.reporting && took) {
-        notice ??= locator;
-        if (!same(notice, locator)) return;
-        const ticket = supervisor("deliver", locator);
-        seen.set(key, ticket);
-        return ticket;
-      }
-      const reporting = locator.action === "deliver" && locator.reporting && notice && steering && took &&
-        locator.checkpoint === notice.checkpoint && locator.task === notice.task;
-      if (!reporting && locator.submission !== current.submission) return;
-      if (!locator.input && locator.action === "admit" && !locator.reporting) {
-        reporter ??= locator;
-        if (!same(reporter, locator)) return;
-        const ticket = supervisor("admit", locator);
-        seen.set(key, ticket);
-        return ticket;
-      }
-      if (!reporting && (locator.checkpoint !== reporter?.checkpoint || locator.task !== reporter.task)) return;
-      if (locator.input && locator.action === "admit" && locator.conversation === conversation && locator.generationTask) {
-        took ??= structuredClone(locator);
-        if (!same(took, locator)) return;
-      } else if (!took || !reporting && (locator.action !== "settle" || !locator.reporting)) return;
-      const { checkpoint, action } = locator;
-      if (action !== "deliver" && action !== "admit" && action !== "settle") return;
-      const ticket: Producer = { ...producer, checkpoint, submission: current.submission, phase: action };
-      const use: Admission["use"] = { kind: "work", action, target: ref(agent.id) };
-      const proof = { issuer: account, writer: queue.writer, locator, reporter: { ...task, task: locator.task }, original: f.work,
-        steering: reporting ? steering : undefined,
-        work: placed, member, sponsor: p, placement: { ...placement, input: took.input, generationTask: took.generationTask } };
-      if (locator.input && action === "admit") {
-        state.placement = structuredClone({ admission: proof, proofs: [brief.source, extra.source] });
-        f.owned.push({ kind: "generation", conversation, task: locator.generationTask! });
-      }
-      const identity = { producer: ticket, agent, actor: agent.id, use, assignment: proof };
-      f.tickets.set(digest(ticket), {
-        facts: { ...f.facts, ...identity, scope: executor, checkpoint, recipient: agent.id, origin: placed },
-        record: { ...original, ...identity, queue: { ...queue, task: proof.reporter },
-          grant: reporting ? { ...grant, edge: { ...grant.edge, recipient: agent.id } } : grant,
-          caller: { node: agent.id }, binding: { ...f.binding, scope: executor, reader: agent.id } },
-      });
-      seen.set(key, ticket);
-      return ticket;
-    };
-    await Promise.race([model.received(4), talk]);
-    expect(JSON.stringify(model.requests[3].messages)).toContain(brief.text);
-    expect(JSON.stringify(model.requests[3].messages)).toContain(change.text);
-    expect(model.requests).toHaveLength(4);
-    await Promise.all([settled.promise, sent.promise]);
-    f.prepare(id, "read");
-    const page = await f.lane.produce(producer, signal, s => f.harness.work!.read(s, id));
-    expect(page).toMatchObject({ items: [{ state: "completed", current }] });
-    expect(state.saved).toBe(1);
-    expect(took).toMatchObject({ submission: current.submission, task: reporter!.task, conversation,
-      checkpoint: reporter!.checkpoint, assignment: id });
-    expect(took!.generationTask).not.toBe(reporter!.task);
-    f.prepare(id, "events");
-    const done = await f.lane.produce(producer, signal, s => f.harness.work!.events(s, id, "0", { signal }));
-    expect(done.items.filter(e => e.kind === "completed")).toHaveLength(1);
-    expect(done.items.filter(e => e.kind === "delivery" && e.causeId === steered.message)).toHaveLength(2);
-    const retained = new Map<string, WorkEvent>();
-    const recorded = Promise.withResolvers<void>();
     const changed = inputs.changed;
-    inputs.changed = (db, event, through) => {
-      changed(db, event, through);
-      retained.set(event.id, event);
-      if (through === done.items.at(-1)?.seq) recorded.resolve();
-    };
-    for (const { detail, ...summary } of done.items.slice(1)) {
-      const event = { ...summary, audience: [scope.principal] };
-      expect(digest(event)).toBe(detail.digest);
-      const locator = publications.get(event.id)!;
-      expect(locator.event).toEqual(event);
-      f.enroll(locator, event, placement);
+    async function place(second: boolean) {
+      const before = f.state.changed;
+      const facts = f.facts;
+      const basis = { ...facts.basis, sources: second ? [next.source] : [brief.source, extra.source, change.source] };
+      const start: Start = { op: second ? "next" : "offer", origin: root, basis, pieces: [{ ...limits, slot: 0, target: agent.id,
+        briefRef: second ? next.source : brief.source, reportTo: scope.principal, material: second ? [] : [extra.source] }] };
+      const sponsor = { id: "assistant-1", definition: "assistant" };
+      const binding = { ...f.binding, reader: agent.id, origin: root };
+      const permit: WorkPermit = { op: start.op, binding, parent: root, basis,
+        order: { action: "start", start }, observed: null, authority: { kind: "delegator", custody: owner.custody } };
+      const commandDigest = digest(permit);
+      const use: Admission["use"] = { kind: "work", action: "start", target: ref(agent.id, commandDigest) };
+      const edge = { origin: root, basis, target: agent.id };
+      Object.assign(original, { agent: sponsor, actor: sponsor.id, binding, permit, use,
+        grant: { edge, limits }, caller: { node: scope.principal } });
+      Object.assign(facts, { agent: sponsor, actor: sponsor.id, recipient: agent.id, origin: root, basis, use, commandDigest });
+      let issued: Parameters<NonNullable<WorkMount["started"]>>[1] | undefined;
+      inputs.started = (_, r) => { issued = r; };
+      const decision = await f.lane.produce(producer, signal, async () => f.mounted.bridge().start(start, signal));
+      expect(decision.state).toBe("committed");
+      if (!issued) throw Error("missing receipt");
+      const item = issued.pieces.items[0];
+      expect(item.state).toBe("queued");
+      const current = item.current!;
+      expect(current).toBeTruthy();
+      Object.assign(f.target, { assignment: issued.assignment, current, piece: current.piece, revision: item.rev,
+        parent: root, executor: agent.id });
+      const grant = { edge: { ...edge, submission: current }, limits, assignment: issued.assignment };
+      original.grant = grant;
+      const receipt = await f.lane.produce(producer, signal, s => f.harness.work!.start(s, start));
+      if (!receipt.ok) throw Error(receipt.cause);
+      expect(receipt).toEqual(issued);
+      const id = receipt.assignment;
+      f.prepare(id, "events");
+      const events = await f.lane.produce(producer, signal, s => f.harness.work!.events(s, id, "0", { signal }));
+      expect(events.items[0].kind).toBe("queued");
+      const supervisor = (action: "admit" | "deliver" | "settle", phase?: AssignmentLocator) => {
+        const checkpoint = phase?.checkpoint ?? "check-" + action;
+        const ticket = { ...producer, checkpoint };
+        const use: Admission["use"] = { kind: "work", action, target: ref(agent.id) };
+        const reporter = phase ? { ...task, task: phase.task } : task;
+        f.owned.push(reporter);
+        const ceiling = action !== "deliver" ? grant : { ...grant, edge: { ...grant.edge, recipient: agent.id } };
+        f.tickets.set(digest(ticket), {
+          facts: { ...f.facts, use, producer: ticket, checkpoint, recipient: agent.id },
+          record: { ...original, phase, grant: ceiling, queue: { ...queue, task: reporter }, use, producer: ticket,
+            binding: { ...f.binding, reader: agent.id } },
+        });
+        return ticket;
+      };
+      const admit = supervisor("admit"), deliver = supervisor("deliver"), settle = supervisor("settle");
+      inputs.secondary = (_, s, a) => same(s, scope) && (a === "admit" || a === "deliver" || a === "settle")
+        ? { admit, deliver, settle }[a] : undefined;
+      const placement = { executor: agent.id, conversation, submission: current.submission, generation: current.generation };
+      const placed = { assignment: id, piece: current.piece, attempt: current.attempt, run,
+        session: launch.session, conversation: String(conversation) };
+      let reporter: AssignmentLocator | undefined;
+      let took: AssignmentLocator | undefined;
+      const settled = Promise.withResolvers<void>();
+      inputs.invocation = (p, a, writing, hash) => {
+        if (!writing) return inspect(p, a, writing, hash);
+        const ticket = f.tickets.get(digest(p));
+        if (ticket?.facts.assignment?.locator.action === a && (a === "deliver" || a === "settle") &&
+          p.submission === current.submission && !state.revoked) return ref("invocation", hash);
+      };
+      const { detail, ...summary } = events.items[0];
+      const queued = { ...summary, audience: [scope.principal] };
+      expect(digest(queued)).toBe(detail.digest);
+      const initial = second ? publications.get(queued.id)! : await f.observed.promise;
+      expect(initial.event).toEqual(queued);
+      f.enroll(initial, queued, placement);
+      if (!second) expect(await f.recorded.promise).toEqual(queued);
+      let message: string | undefined;
+      if (!second) {
+        const press = { action: "steer" as const, op: "redirect", ...current, revision: item.rev,
+          recipient: agent.id, recipientGeneration: current.generation };
+        const mandate: WorkPermit = { binding: f.binding, op: press.op, order: { action: "steer", body: change.source,
+          priority: "urgent", recipient: agent.id }, observed: { ...press, assignment: id }, basis, parent: root,
+          authority: { kind: "owner", intent: ref("steer") } };
+        const steer: Admission["use"] = { kind: "work", action: "steer", target: { ...ref(id, digest(mandate)), rev: item.rev } };
+        Object.assign(f.facts, { use: steer, commandDigest: digest(mandate) });
+        Object.assign(original, { use: steer, permit: mandate });
+        const steered = await f.mounted.routes[5].handle({ ...f.call, params: { assignment: id }, body: press });
+        expect(steered.state).toBe("committed");
+        expect(steered.delivery).toBe("queued");
+        message = steered.message;
+        f.prepare(id, "events");
+      }
+      let notice: AssignmentLocator | undefined;
+      const delivered = Promise.withResolvers<Ref>();
+      const sent = Promise.withResolvers<void>();
+      let steering: Ref | undefined;
+      f.issuer.hold = async (...args) => {
+        const [lookup] = args;
+        if (!second && !steering && lookup.kind === "producer" && took && same(lookup.producer, seen.get(digest(took)))) {
+          const offered = await delivered.promise;
+          const page = await f.lane.produce(producer, signal, s => f.harness.work!.events(s, id, "0", { signal }));
+          steering = page.items.find(e => e.kind === "delivery" && e.causeId === message && same(e.payloadRef, offered))?.payloadRef;
+          if (!steering) return;
+        }
+        return originalHold(...args);
+      };
+      // Simulate the external writer's phase credentials. Keep the same
+      // reporter and immutable input even when phases overlap at settlement.
+      inputs.scheduled = locator => {
+        const key = digest(locator);
+        if (seen.has(key)) return seen.get(key);
+        if (locator.event) {
+          publications.set(locator.event.id, structuredClone(locator));
+          if (locator.event.kind === "completed") settled.resolve();
+          if (locator.event.kind === "delivery" && locator.event.causeId === message && locator.event.payloadRef) {
+            if (steering && !same(steering, locator.event.payloadRef)) sent.resolve();
+            delivered.resolve(locator.event.payloadRef);
+          }
+          return scheduled(locator);
+        }
+        if (locator.store !== producer.store || locator.assignment !== id) return;
+        if (locator.action === "deliver" && !locator.reporting && took) {
+          notice ??= locator;
+          if (!same(notice, locator)) return;
+          const ticket = supervisor("deliver", locator);
+          seen.set(key, ticket);
+          return ticket;
+        }
+        const reporting = locator.action === "deliver" && locator.reporting && notice && steering && took &&
+          locator.checkpoint === notice.checkpoint && locator.task === notice.task;
+        if (!reporting && locator.submission !== current.submission) return;
+        if (!locator.input && locator.action === "admit" && !locator.reporting) {
+          reporter ??= locator;
+          if (!same(reporter, locator)) return;
+          const ticket = supervisor("admit", locator);
+          seen.set(key, ticket);
+          return ticket;
+        }
+        if (!reporting && (locator.checkpoint !== reporter?.checkpoint || locator.task !== reporter.task)) return;
+        if (locator.input && locator.action === "admit" && locator.conversation === conversation && locator.generationTask) {
+          took ??= structuredClone(locator);
+          if (!same(took, locator) && !(round && !second && locator.generationTask === f.lead.successor?.task &&
+            same({ ...took, generationTask: locator.generationTask }, locator))) return;
+        } else if (!took || !reporting && (locator.action !== "settle" || !locator.reporting)) return;
+        const { checkpoint, action } = locator;
+        if (action !== "deliver" && action !== "admit" && action !== "settle") return;
+        const ticket: Producer = { ...producer, checkpoint, submission: current.submission, phase: action, generationTask: locator.generationTask };
+        const use: Admission["use"] = { kind: "work", action, target: ref(agent.id, digest(locator)) };
+        const proof = { issuer: account, writer: queue.writer, locator, reporter: { ...task, task: locator.task }, original: f.work,
+          steering: reporting ? steering : undefined, grantDigest: action === "admit" ? digest(grant) : undefined,
+          work: placed, member, sponsor: p, placement: { ...placement, input: took.input, generationTask: locator.generationTask ?? took.generationTask } };
+        if (locator.input && action === "admit") {
+          state.placement = structuredClone({ admission: proof, proofs: second ? [next.source] : [brief.source, extra.source],
+            previous: state.placement?.admission.locator,
+            continued: locator.generationTask === f.lead.successor?.task ? steps[0] : undefined });
+          use.target.digest = digest(state.placement);
+          placements.set(key, state.placement);
+          issuedHistory.set(key, structuredClone(state.placement));
+          f.owned.push({ kind: "generation", conversation, task: locator.generationTask! });
+        }
+        const identity = { producer: ticket, agent, actor: agent.id, use, assignment: proof };
+        f.tickets.set(digest(ticket), {
+          facts: { ...f.facts, ...identity, scope: executor, checkpoint, recipient: agent.id, origin: placed },
+          record: { ...original, ...identity, queue: { ...queue, task: proof.reporter },
+            grant: reporting ? { ...grant, edge: { ...grant.edge, recipient: agent.id } } : grant,
+            caller: { node: agent.id }, binding: { ...f.binding, scope: executor, reader: agent.id } },
+        });
+        seen.set(key, ticket);
+        return ticket;
+      };
+      if (!second) {
+        await Promise.race([model.received(4), talk]);
+        expect(JSON.stringify(model.requests[3].messages)).toContain(brief.text);
+        expect(JSON.stringify(model.requests[3].messages)).toContain(change.text);
+      }
+      if (round) await model.received(second ? 6 : 5);
+      expect(model.requests).toHaveLength(round ? second ? 6 : 5 : 4);
+      await Promise.all(second ? [settled.promise] : [settled.promise, sent.promise]);
+      f.prepare(id, "read");
+      const page = await f.lane.produce(producer, signal, s => f.harness.work!.read(s, id));
+      expect(page).toMatchObject({ items: [{ state: "completed", current }] });
+      expect(state.saved).toBe(1);
+      expect(took).toMatchObject({ submission: current.submission, task: reporter!.task, conversation,
+        checkpoint: reporter!.checkpoint, assignment: id });
+      expect(took!.generationTask).not.toBe(reporter!.task);
+      f.prepare(id, "events");
+      const done = await f.lane.produce(producer, signal, s => f.harness.work!.events(s, id, "0", { signal }));
+      expect(done.items.filter(e => e.kind === "completed")).toHaveLength(1);
+      if (!second) expect(done.items.filter(e => e.kind === "delivery" && e.causeId === message)).toHaveLength(2);
+      const retained = new Map<string, WorkEvent>();
+      const recorded = Promise.withResolvers<void>();
+      inputs.changed = (db, event, through) => {
+        changed(db, event, through);
+        retained.set(event.id, event);
+        if (through === done.items.at(-1)?.seq) recorded.resolve();
+      };
+      for (const { detail, ...summary } of done.items.slice(1)) {
+        const event = { ...summary, audience: [scope.principal] };
+        expect(digest(event)).toBe(detail.digest);
+        const locator = publications.get(event.id)!;
+        expect(locator.event).toEqual(event);
+        f.enroll(locator, event, placement);
+      }
+      await recorded.promise;
+      expect(retained.size).toBe(done.items.length - 1);
+      expect(f.state.changed - before).toBe(done.items.length);
+      expect((await f.assignments.producer(initial, s => f.port.record(s, queued))).status).toBe("duplicate");
+      const take = took!;
+      const ticket = f.tickets.get(digest(seen.get(digest(take))))!;
+      const repeat = () => f.assignments.producer(take, async () => f.assignments.request());
+      expect(same(await repeat(), ticket.facts.use)).toBe(true);
+      const proof = ticket.facts.assignment!;
+      return { proof, take, ticket, repeat, grant, placed, done, id, current, initial, queued, placement };
     }
-    await recorded.promise;
-    expect(retained.size).toBe(done.items.length - 1);
-    expect(f.state.changed - before).toBe(done.items.length);
-    expect((await f.assignments.producer(initial, s => f.port.record(s, queued))).status).toBe("duplicate");
-    const take = took!;
-    const ticket = f.tickets.get(digest(seen.get(digest(take))))!;
-    const repeat = () => f.assignments.producer(take, async () => f.assignments.request());
-    expect(same(await repeat(), ticket.facts.use)).toBe(true);
-    const proof = ticket.facts.assignment!;
+    const { proof, take, ticket, repeat, grant, placed, done, id, current, initial, queued, placement } = await place(false);
+    if (round) {
+      expect(steps.length).toBeGreaterThanOrEqual(2);
+      expect(model.requests[4].messages.at(-1)).toMatchObject({ role: "toolResult", toolName: "world_query", isError: false });
+      expect(placements.size).toBe(2);
+      targets.set(id, structuredClone(f.target));
+      const second = await place(true);
+      expect(second.id).not.toBe(id);
+      expect(second.current.piece).not.toBe(current.piece);
+      expect(placements.size).toBe(3);
+      targets.set(second.id, structuredClone(f.target));
+      const [original, successor, further] = [...placements.values()];
+      expect(successor.admission.locator).toEqual({ ...take, generationTask: f.lead.successor!.task });
+      expect(successor.admission.locator.generationTask).not.toBe(take.generationTask);
+      expect(second.take.input).not.toBe(take.input);
+      expect(second.take.submission).not.toBe(take.submission);
+      expect(f.reads).toEqual([agent.id]);
+      const results = (i: number) => model.requests[i].messages.filter(m => m.role === "toolResult");
+      expect(results(4)).toMatchObject([{ toolCallId: "step", isError: false, content: [{ type: "text", text: "17" }] }]);
+      expect(results(5)).toMatchObject([{ toolCallId: "step", isError: false, content: results(4)[0].content }]);
+      expect(new Set(steps.map(step => digest(step.call))).size).toBe(1);
+      expect(model.requests[5].messages.at(-1)?.content).toContain(next.text);
+      placementGrant = further;
+      const page = await history(f);
+      const visible = page.filter(i => i.status === "request-visible");
+      const launch = firstBrief.source;
+      const earlier = [launch, brief.source, extra.source];
+      expect(visible.map(i => i.source)).toEqual([launch, ...earlier, ...earlier, launch, next.source, brief.source, extra.source]);
+      expect(new Set(visible.map(i => i.request)).size).toBe(4);
+      for (const i of [4, 7]) expect(visible[i].entry).toEqual(visible[0].entry);
+      for (const i of [5, 9]) expect(visible[i].entry).toEqual(visible[2].entry);
+      const drain = async (g: typeof f, selected: ChildPlacement, sources: Ref[], request: string, replay?: DeliveryPacket) => {
+        placementGrant = selected;
+        const { input, generationTask: task } = selected.admission.locator;
+        for (const source of sources) for (const status of ["offered", "admitted", "request-visible"]) {
+          const head = (await pending(g))!;
+          expect(head).toMatchObject({ task, input, delivery: { source, request, status, recipient: agent.id } });
+          expect(head.event.audience).toEqual([agent.id]);
+          expect(await flush(g, head)).toBe(1);
+          expect(g.acknowledgements.at(-1)).toMatchObject({ status: same(head, replay) ? "duplicate" : "recorded",
+            deliveryDigest: digest(head) });
+        }
+      };
+      await drain(f, original, earlier, visible[1].request);
+      placementGrant = successor;
+      const head = (await pending(f))!;
+      expect(head.task).toBe(f.lead.successor!.task);
+      await expect(f.assignments.producer(successor.admission.locator, denied)).rejects.toThrow("forbidden");
+      const selected = f.tickets.get(digest(seen.get(digest(successor.admission.locator))))!;
+      const assignment = selected.record.assignment!;
+      selected.record.assignment = original.admission;
+      await expect(pending(f)).rejects.toThrow();
+      selected.record.assignment = assignment;
+      const key = digest(successor.admission.locator);
+      const changed = structuredClone(successor);
+      changed.proofs = [change.source];
+      placements.set(key, changed);
+      placementGrant = changed;
+      await expect(pending(f)).rejects.toThrow();
+      placements.set(key, successor);
+      placementGrant = successor;
+      await expect(flush(f, { ...head, task: take.generationTask! })).rejects.toThrow();
+      await expect(flush(f, { ...head, delivery: { ...head.delivery, source: extra.source } })).rejects.toThrow();
+      for (const item of [original, successor]) {
+        const key = digest(item.admission.locator);
+        placements.delete(key);
+        await expect(flush(f, head)).rejects.toThrow();
+        placements.set(key, item);
+        const selected = f.tickets.get(digest(seen.get(key)))!;
+        const grant = selected.record.grant!;
+        selected.record.grant = { ...grant, limits: { ...grant.limits, rightsLimit: [] } };
+        await expect(pending(f)).rejects.toThrow();
+        selected.record.grant = null;
+        await expect(pending(f)).rejects.toThrow();
+        selected.record.grant = grant;
+      }
+      state.revokedRead = true;
+      await expect(pending(f)).rejects.toThrow();
+      state.revokedRead = false;
+      expect(await pending(f)).toEqual(head);
+      f.state.lose = true;
+      await expect(flush(f, head)).rejects.toThrow("lost");
+      expect(f.acknowledgements.at(-1)).toMatchObject({ status: "recorded", deliveryDigest: digest(head) });
+      hold.open();
+      await talk;
+      await f.close();
+      const g = await fixture(b, "talk", true, model, true, true);
+      attach(g);
+      expect(g.file).toBe(f.file);
+      g.inputs.target = (_, id) => targets.has(id) ? { target: targets.get(id)!, queue } : undefined;
+      g.inputs.scheduled = locator => seen.get(digest(locator));
+      for (const { admission } of [original, successor, further]) {
+        const key = digest(seen.get(digest(admission.locator)));
+        g.tickets.set(key, structuredClone(f.tickets.get(key)!));
+        g.owned.push(admission.reporter, { kind: "generation", task: admission.locator.generationTask!, conversation });
+      }
+      placementGrant = further;
+      const retained = g.tickets.get(digest(seen.get(digest(original.admission.locator))))!;
+      const priorGrant = retained.record.grant;
+      retained.record.grant = null;
+      await expect(coverage(g)).rejects.toThrow();
+      retained.record.grant = priorGrant;
+      expect(await history(g)).toEqual(page);
+      placementGrant = successor;
+      expect(await pending(g)).toEqual(head);
+      for (const item of [original, successor]) {
+        const key = digest(item.admission.locator);
+        g.reply.after = () => { placements.delete(key); };
+        await expect(flush(g, head)).rejects.toThrow();
+        placements.set(key, item);
+        g.reply.after = undefined;
+        expect(g.state.changed).toBe(0);
+        expect(await pending(g)).toEqual(head);
+      }
+      await drain(g, successor, earlier, visible[4].request, head);
+      await drain(g, further, [launch, next.source, brief.source, extra.source], visible[7].request);
+      expect(await pending(g)).toBeUndefined();
+      expect(g.acknowledgements.filter(a => a.status === "duplicate")).toMatchObject(
+        Array(3).fill({ deliveryDigest: digest(head) }));
+      expect(g.app.db.query("SELECT recipient FROM delivery").all()).toEqual(Array(33).fill({ recipient: agent.id }));
+      expect(model.requests).toHaveLength(6);
+      expect(g.reads).toEqual([]);
+      return;
+    }
     expect(childRecord).toBe(true);
     placementGrant = structuredClone(state.placement!);
     const historyBefore = await coverage(f);
@@ -1731,12 +1944,13 @@ async function keptChild(reopenLaunch: boolean) {
     await expect(flush(f, later)).rejects.toThrow();
     state.missing = false;
     const approved = state.placement!;
-    state.placement = { ...approved, proofs: [extra.source] };
+    placements.set(digest(take), { ...approved, proofs: [extra.source] });
     await expect(coverage(f)).rejects.toThrow();
-    state.placement = structuredClone(approved);
-    state.placement.admission.locator.input = firstPacket.input;
+    const substituted = structuredClone(approved);
+    substituted.admission.locator.input = firstPacket.input;
+    placements.set(digest(take), substituted);
     await expect(flush(f, later)).rejects.toThrow();
-    state.placement = approved;
+    placements.set(digest(take), approved);
     await expect(flush(f, { ...later, task: first.task })).rejects.toThrow();
     await expect(flush(f, { ...later, input: firstPacket.input })).rejects.toThrow();
     expect(await pending(f)).toEqual(later);
@@ -1760,8 +1974,8 @@ async function keptChild(reopenLaunch: boolean) {
       expect(reopened.mounted.bridge().watermark()).toEqual({ through: done.items.at(-1)!.seq, high: done.items.at(-1)!.seq });
     });
     reopened.prepare(id, "events");
-    const history = await reopened.lane.produce(producer, signal, s => reopened.harness.work!.events(s, id, "0", { signal }));
-    expect(history.items).toEqual(done.items);
+    const replay = await reopened.lane.produce(producer, signal, s => reopened.harness.work!.events(s, id, "0", { signal }));
+    expect(replay.items).toEqual(done.items);
     reopened.enroll(initial, queued, placement);
     expect((await reopened.assignments.producer(initial, s => reopened.port.record(s, queued))).status).toBe("duplicate");
     expect(reopened.state.changed).toBe(0);

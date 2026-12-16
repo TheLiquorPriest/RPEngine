@@ -9,18 +9,85 @@ import { digest, requireEvidence, same } from "../evidence/scope";
 import { Operation } from "./operation";
 import { sameScope } from "./owner";
 import { validate } from "./proof";
-import type { Admission, ApprovalPlan, AssignmentProof, ChildCapture, ChildPlacement, CorrectionGrant, Enrollment, Held, ProducerCall, ProducerPort } from "./types";
+import type { Admission, ApprovalPlan, AssignmentProof, ChildCapture, ChildHold, ChildPlacement, CorrectionGrant, Enrollment, Held, ProducerCall, ProducerPort } from "./types";
 
 function index(n: number) {
   return Number.isSafeInteger(n) && n >= 0;
 }
 
-// A placed request borrows neither the executor grant nor the executor's
-// entire basis. The original issuer supplies this exact input's extra refs.
-function placedEnrollment(original: Enrollment, admission: AssignmentProof, grant: ChildPlacement | undefined, scan: number) {
-  requireEvidence(grant && isDeepStrictEqual(grant.admission, admission) && grant.proofs.length <= scan, "forbidden");
-  // A proof for an earlier record cannot authorize this placement.
-  const { proofs } = grant;
+// A placement fixes the previous writer record, never a "latest" task.
+// Re-read each link separately so revoking a predecessor also stops replay.
+function chain(app: App, issuer: ChildHold, admission: AssignmentProof, limits: Admission["limits"]) {
+  const placements: ChildPlacement[] = [];
+  let next: AssignmentProof["locator"] | undefined = admission.locator;
+  let remaining = limits.scan;
+  let bytes = limits.documentBytes;
+  while (next) {
+    requireEvidence(--remaining >= 0, "forbidden");
+    const found: ChildPlacement | undefined = issuer.placement?.(app.db, structuredClone(next));
+    requireEvidence(found && (remaining -= found.proofs.length) >= 0 &&
+      (bytes -= Buffer.byteLength(JSON.stringify(found))) >= 0 &&
+      isDeepStrictEqual(next, found.admission.locator), "forbidden");
+    placements.push(structuredClone(found));
+    next = found.previous;
+  }
+  return placements;
+}
+
+function currentChain(app: App, issuer: ChildHold, placements: readonly ChildPlacement[]) {
+  return placements.every(item => isDeepStrictEqual(item,
+    issuer.placement?.(app.db, structuredClone(item.admission.locator))) &&
+    (!item.continued || item.previous && isDeepStrictEqual(item.continued,
+      issuer.approved?.(app.db, structuredClone(item.previous), structuredClone(item.continued.call)))));
+}
+
+function placedEnrollment(original: Enrollment, admission: AssignmentProof, placements: readonly ChildPlacement[], scan: number) {
+  requireEvidence(isDeepStrictEqual(placements[0]?.admission, admission), "forbidden");
+  const proofs: ChildPlacement["proofs"] = [];
+  const tasks = new Set<number>();
+  const inputs = new Set<number>();
+  const submissions = new Set<string>();
+  let newer: ChildPlacement | undefined;
+  for (const item of placements) {
+    requireEvidence((scan -= 1 + item.proofs.length + (item.continued?.plan.approvals.length ?? 0)) >= 0, "forbidden");
+    const { locator, placement, reporter, member, sponsor, issuer, writer, original: root, work } = item.admission;
+    const { input, generationTask, submission } = locator;
+    const step = item.continued;
+    if (step) {
+      const { call, read, plan } = step;
+      requireEvidence(item.previous && item.previous.submission === submission && read && !step.task && !read.correction &&
+        !plan.units.length && call.from === "host" && call.tier === "read" && !call.parent &&
+        nonblank(call.op) && nonblank(call.invocation) && call.right === "yes" && call.right === read.right &&
+        call.requiredRight && call.requiredRight === read.requiredRight &&
+        member?.limits.rightsLimit.includes(call.requiredRight), "forbidden");
+    }
+    requireEvidence(generationTask && input && submission && !tasks.has(generationTask) &&
+      [generationTask, input, reporter.task, reporter.conversation].every(n => index(n) && n > 0) &&
+      reporter.task !== generationTask && [submission, locator.checkpoint, work.assignment].every(nonblank) &&
+      isDeepStrictEqual(member, admission.member) && isDeepStrictEqual(sponsor, admission.sponsor) &&
+      isDeepStrictEqual(issuer, admission.issuer) && writer === admission.writer && isDeepStrictEqual(root, admission.original) &&
+      placement && placement.input === input && placement.generationTask === generationTask &&
+      placement.submission === submission && placement.conversation === member?.conversation &&
+      placement.executor === member.agent?.id && placement.generation === member.scope.generation &&
+      work.session === member.scope.session && work.conversation === String(member.conversation) &&
+      work.run === member.run && work.job === member.agent.job && nonblank(work.piece) && nonblank(work.attempt) &&
+      locator.assignment === work.assignment && locator.task === reporter.task && reporter.kind === "reporter" &&
+      locator.store === admission.locator.store && locator.conversation === member.conversation &&
+      locator.action === "admit" && locator.reporting === false && !locator.event && !item.admission.steering &&
+      nonblank(item.admission.grantDigest), "forbidden");
+    tasks.add(generationTask);
+    if (newer && newer.admission.locator.submission === submission) {
+      requireEvidence(newer.continued && isDeepStrictEqual({ ...locator, generationTask: newer.admission.locator.generationTask }, newer.admission.locator)
+        && isDeepStrictEqual(reporter, newer.admission.reporter) && isDeepStrictEqual(work, newer.admission.work)
+        && item.admission.grantDigest === newer.admission.grantDigest && isDeepStrictEqual(item.proofs, newer.proofs), "forbidden");
+    } else {
+      requireEvidence(!inputs.has(input) && !submissions.has(submission), "forbidden");
+      inputs.add(input);
+      submissions.add(submission);
+      proofs.push(...item.proofs);
+    }
+    newer = item;
+  }
   requireEvidence(proofs.every(ref => ref.space === original.request.scope.path.space &&
     [ref.id, ref.kind, ref.rev, ref.digest].every(nonblank)), "forbidden");
   return { ...original, record: { ...original.record, proofs } };
@@ -30,16 +97,14 @@ export function deliveryCurrent(app: App, a: Admission, held: Held) {
   const request = a.deliveryProof;
   if (!request?.child) return true;
   const { child, admission, launch } = request;
-  const { approval, launch: pin, enrollment } = child;
+  const { approval, launch: pin } = child;
   const { parent: conversation, task, slot } = pin;
   const { invocation } = approval.call;
   const issuer = held.child?.(app.db, invocation, slot, { parent: conversation, task, conversation: pin.conversation });
   if (!issuer || !launch || !isDeepStrictEqual(issuer.current(app.db), child) || !isDeepStrictEqual(issuer.launch?.(app.db), launch) ||
     !isDeepStrictEqual(held.approved?.(app.db, structuredClone(approval.call)), approval)) return false;
-  const current = admission ? placedEnrollment(enrollment, admission,
-    issuer.placement?.(app.db, admission.locator.checkpoint), a.limits.scan) : enrollment;
-  return isDeepStrictEqual(current, a.enrollment) && (!admission || current.record.proofs?.every(ref =>
-    issuer.visible(app.db, a.scope, a.actor, ref) === true) === true);
+  return !admission || !!request.placements && currentChain(app, issuer, request.placements) &&
+    a.enrollment?.record.proofs?.every(ref => issuer.visible(app.db, a.scope, a.actor, ref) === true) === true;
 }
 
 export function enrolled(a: Admission, writer: string, session = a.scope.session) {
@@ -53,7 +118,7 @@ export function enrolled(a: Admission, writer: string, session = a.scope.session
   if (a.deliveryProof) {
     const { admission, packet, lead, child, launch } = a.deliveryProof;
     const { target } = use;
-    requireEvidence(!a.assignment && !a.binding && !a.catalog && !a.commandDigest && !producer.phase &&
+    requireEvidence(!a.assignment && !a.binding && !a.catalog && !a.commandDigest && !producer.phase && producer.generationTask === undefined &&
       nonblank(request.inputDigest) && checkpoint === a.checkpoint, "forbidden");
     // The evidence origin stays on the parent session. Only the retained
     // admission can bind that producer to a different, placed executor.
@@ -88,6 +153,12 @@ export function enrolled(a: Admission, writer: string, session = a.scope.session
         origin.talk === scope.session && (!origin.conversation || origin.conversation === String(lead.conversation)) &&
         [lead.task, lead.input, lead.conversation].every(n => index(n) && n > 0), "forbidden");
     }
+    const history = a.deliveryProof.placements;
+    requireEvidence(admission ? history && child && history.length <= a.limits.scan &&
+      history.every((p, i) => p.admission.locator.generationTask !== launch?.task &&
+        isDeepStrictEqual(p.previous, history[i + 1]?.admission.locator)) &&
+      isDeepStrictEqual(placedEnrollment(child.enrollment, admission, history, a.limits.scan), enrollment) :
+      !history && (!child || isDeepStrictEqual(child.enrollment, enrollment)), "forbidden");
     if (admission) {
       const { member, placement, locator, work, issuer, sponsor, reporter, original } = admission;
       requireEvidence(child && launch && member && placement && sponsor && same(launch.member, member) &&
@@ -229,7 +300,7 @@ function taskPlan(a: Admission, { call, task, plan }: ApprovalPlan) {
 
 // A take-up, delivery report or settlement for a member session needs the
 // original sponsor on this opening. Do not elect a parent by actor or run.
-export function sponsorOf(operations: ReadonlySet<Operation>, facts: Admission) {
+export function sponsorOf(app: App, operations: ReadonlySet<Operation>, facts: Admission) {
   const proof = facts.assignment;
   if (!proof?.member) return;
   const { member, sponsor, original, writer } = proof;
@@ -255,7 +326,40 @@ export function sponsorOf(operations: ReadonlySet<Operation>, facts: Admission) 
   // A resumed job may recover its original dispatch at runner construction.
   // A Talk admission is single-use and must still hold the first capture.
   requireEvidence(child || parent.facts.agent?.job && proof.locator.action === "admit", "forbidden");
-  return { parent, child };
+  if (!child || proof.locator.action !== "admit") return { parent, child };
+  const pin = child.facts.deliveryProof?.child;
+  requireEvidence(pin, "forbidden");
+  const { slot, task, conversation } = pin.launch;
+  const issuer = parent.held.child?.(app.db, pin.approval.call.invocation, slot, { parent: pin.launch.parent, task, conversation });
+  requireEvidence(issuer, "forbidden");
+  const placements = chain(app, issuer, proof, facts.limits);
+  const saved = structuredClone(issuer.launch?.(app.db));
+  requireEvidence(saved && isDeepStrictEqual(saved.member, member) && isDeepStrictEqual(saved.issuer, proof.issuer) &&
+    index(saved.task) && saved.task > 0 && saved.task !== task &&
+    placements.every(p => p.admission.locator.generationTask !== saved.task), "forbidden");
+  placedEnrollment(pin.enrollment, proof, placements, facts.limits.scan);
+  const head = placements[0];
+  requireEvidence(facts.use.kind === "work" && facts.use.target.digest === digest(head), "forbidden");
+  // A continuation enters while the original operation is still open. A
+  // historical credential alone cannot start the next tool generation.
+  let prior: Operation | undefined;
+  for (const other of operations) {
+    const before = other.facts.assignment;
+    if (!before?.member || before.locator.action !== "admit" || before.locator.submission !== proof.locator.submission) continue;
+    requireEvidence(!prior && head.continued && other.sponsor?.child === child &&
+      isDeepStrictEqual(before, placements[1]?.admission) && isDeepStrictEqual(other.facts.basis, facts.basis), "forbidden");
+    prior = other;
+  }
+  const operation = prior?.children.get(digest([pin.approval.call.invocation, slot]));
+  if (head.continued) requireEvidence(operation && !operation.continuation &&
+    isDeepStrictEqual(operation.dispatched(head.continued.call.op), head.continued), "forbidden");
+  const current = () => (!prior || prior.current()) && isDeepStrictEqual(pin, issuer.current(app.db)) &&
+    isDeepStrictEqual(saved, issuer.launch?.(app.db)) && currentChain(app, issuer, placements);
+  const advance = operation && (() => {
+    requireEvidence(!operation.continuation && operation.current() && current(), "forbidden");
+    operation.continuation = placements;
+  });
+  return { parent, child, current, advance };
 }
 
 export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
@@ -360,15 +464,16 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       isDeepStrictEqual(approval, held.approved?.(app.db, structuredClone(call))) &&
       (!approval.plan.approvals.length || parent.evidence.compare({ ...facts.basis, sources: approval.plan.approvals }).status === "current");
     requireEvidence(check(), "forbidden");
-    const supplement = placed && structuredClone(issuer.placement?.(app.db, placed.locator.checkpoint));
-    if (supplement) {
+    const placements = placed && chain(app, issuer, placed, limits);
+    if (placements) {
       const allowed = new Set(active.facts.basis.sources.map(digest));
-      requireEvidence(supplement.proofs.length <= limits.scan && supplement.proofs.every(ref => allowed.delete(digest(ref))), "forbidden");
+      requireEvidence(active.facts.use.kind === "work" && active.facts.use.target.digest === digest(placements[0]) &&
+        placements[0].proofs.every(ref => allowed.delete(digest(ref))), "forbidden");
     }
-    const enter = (owner: Operation, valid: () => boolean) => {
+    const enter = (owner: Operation, valid: (operation: Operation) => boolean) => {
       const admission = owner === active && placed ? placed : null;
-      const captured: Admission = { ...next, deliveryProof: { child: proof, admission },
-        enrollment: admission ? placedEnrollment(own, admission, supplement, limits.scan) : own };
+      const captured: Admission = { ...next, deliveryProof: { child: proof, admission, placements: admission ? placements : undefined },
+        enrollment: admission && placements ? placedEnrollment(own, admission, placements, limits.scan) : own };
       const prior = owner.children.get(key);
       if (prior) {
         requireEvidence(same(prior.facts, captured) && prior.current(), "forbidden");
@@ -376,12 +481,19 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       }
       requireEvidence(capture && owner.children.size < limits.scan, "forbidden");
       const childHold: Held = {
-        current: () => valid() ? captured : undefined, release() {},
+        current: () => valid(op) ? captured : undefined, release() {},
+        approved(db, call) {
+          if (!admission || !placements || !phase || !call.requiredRight) return;
+          const result = issuer.approved?.(db, structuredClone(admission.locator), call);
+          if (!result?.read || result.task || result.plan.units.length) return;
+          phase(placements, call.requiredRight);
+          return result;
+        },
         visible: (db, s, to, ref) => issuer.visible(db, s, to, ref), external: (db, ref) => issuer.external(db, ref),
         provenance: () => undefined, destination: () => undefined, attest: () => false, observed: () => false,
         intake() { requireEvidence(false, "forbidden"); },
       };
-      const op = new Operation(app, clock, captured, childHold, peer, valid, retained);
+      const op: Operation = new Operation(app, clock, captured, childHold, peer, () => valid(op), retained);
       owner.children.set(key, op);
       requireEvidence(op.current(), "forbidden");
       return op;
@@ -390,10 +502,11 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     // runner additionally loses its authority when that placement ends.
     if (placed && !parent.children.has(key)) requireEvidence(proof.replay, "forbidden");
     const original = enter(parent, check);
-    const op = phase ? enter(active, () => {
-      phase();
-      return active.open && original.current() && check() && !!placed &&
-        isDeepStrictEqual(supplement, issuer.placement?.(app.db, placed.locator.checkpoint));
+    const op = phase ? enter(active, operation => {
+      const history = operation.continuation ?? placements;
+      if (!history || !active.open || !original.current() || !check() || !currentChain(app, issuer, history)) return false;
+      phase(history);
+      return true;
     }) : original;
     if (capture) local.run(op, capture);
     else issuer.saved?.(app.db);
@@ -452,6 +565,10 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
           if (!op.held.prepareRead || !op.facts.enrollment?.authorization || op.facts.use.kind !== "evidence"
             || op.facts.use.target.kind !== "talk" || !same(plan.approvals, [read.policy, read.correction.source])
             || !preview(call, op.scope, read.correction, call.invocation)) return;
+        } else if (op.facts.deliveryProof?.admission) {
+          const member = op.facts.deliveryProof.admission.member;
+          if (call.from !== "host" || call.parent || call.right !== "yes" || !call.requiredRight ||
+            !member?.limits.rightsLimit.includes(call.requiredRight)) return;
         } else if (call.from !== "rph") return;
         refs.push(read.policy);
       } else if (read) return;

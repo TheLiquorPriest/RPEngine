@@ -11,7 +11,7 @@ import { EvidenceService } from "../evidence";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import { type press, sameScope } from "./owner";
 import { beatProof } from "./proof";
-import type { Admission, ApprovalPlan, CancelAdapter, Catalog, Held, ProducerPort, TraceTarget } from "./types";
+import type { Admission, ApprovalPlan, CancelAdapter, Catalog, ChildPlacement, Held, ProducerPort, TraceTarget } from "./types";
 
 function selection(a: Admission) {
   if (!a.beats) return [];
@@ -122,6 +122,9 @@ export class Operation {
   readonly effects: Effects;
   readonly scope;
   readonly children = new Map<string, Operation>();
+  // A completed handover changes which generation can record. It never
+  // changes this operation's identity, original admission or read set.
+  continuation?: readonly ChildPlacement[];
   // The public port re-enters the writer after awaiting its seat. Recheck
   // every approval made during this lease, including concurrent dispatches.
   readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean }>();

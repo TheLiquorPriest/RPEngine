@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import type { AssignmentAuthority, AssignmentChild, Ref, TrustedScope } from "rp-harness/contract";
 import type { App } from "../../app";
-import type { SeatOwner } from "../authority";
+import type { ChildPlacement, SeatOwner } from "../authority";
 import { sameScope } from "../authority/owner";
 import { nonblank } from "../evidence/journal";
 import { same } from "../evidence/scope";
@@ -19,6 +19,7 @@ type Active = {
   original: WorkRecord;
   operation: NonNullable<ReturnType<WorkCurrent>>;
   verified(ref: Ref): boolean;
+  placementsCurrent(entries: readonly ChildPlacement[]): boolean;
 };
 
 export function physical(source: WorkMount, owner: SeatOwner, file?: string) {
@@ -73,7 +74,10 @@ export function assignments(app: App, source: WorkMount, get: WorkCurrent, open:
       const now = physical(source, owner, file.path);
       return !!now && now.store === store && now.writer === file.writer && now.generation === file.generation &&
         now.dev === file.dev && now.ino === file.ino;
-    }, capture, phase ? () => check(phase) : undefined);
+    }, capture, phase ? (entries, right) => {
+      check(phase);
+      requireWork((!right || phase.original.grant?.limits.rightsLimit.includes(right)) && phase.placementsCurrent(entries));
+    } : undefined);
   }
   return {
     async child(input, capture) { bind(input, capture); },

@@ -25,6 +25,7 @@ export type Producer = {
   store: string; checkpoint: string; submission: string; attempt: string; run: string;
   // A take-up and its reporter can overlap on the very same checkpoint.
   phase?: "admit" | "deliver" | "settle";
+  generationTask?: number;
 };
 export type Recovery = { store: string; op: string; index: number };
 // A page can request one specific read with its send. It never supplies a
@@ -65,6 +66,7 @@ export type AssignmentProof = {
   member?: AssignmentMember;
   sponsor?: Producer;
   steering?: Ref;
+  grantDigest?: string;
   locator: AssignmentLocator;
   placement: null | {
     executor: string;
@@ -104,15 +106,22 @@ export type ChildProof = {
   parent: Enrollment; approval: ApprovalPlan; launch: AssignmentChild; enrollment: Enrollment; replay?: ToolAdmission;
 };
 export type SavedLaunch = { issuer: HostUserScope; member: AssignmentMember; task: number };
-export type ChildPlacement = { admission: AssignmentProof; proofs: Ref[] };
+// One independent record per admitted task. A successor refers to the
+// previous task. A later submission keeps its own, separate grant.
+export type ChildPlacement = {
+  admission: AssignmentProof; proofs: Ref[]; previous?: AssignmentLocator;
+  // The previous generation's exact dispatched read, only within a submission.
+  continued?: ApprovalPlan;
+};
 export interface ChildHold extends Pick<EvidenceHost, "visible" | "external"> {
   current(db: Database): ChildProof | undefined;
   saved?(db: Database): void;
   // The saved generation and a later grant are independent writer records.
   launch?(db: Database): SavedLaunch | undefined;
-  placement?(db: Database, checkpoint: string): ChildPlacement | undefined;
+  placement?(db: Database, locator: AssignmentLocator): ChildPlacement | undefined;
+  approved?(db: Database, locator: AssignmentLocator, call: ProducerCall): ApprovalPlan | undefined;
 }
-export type ChildCapture = (launch: AssignmentChild, physical: () => boolean, capture?: () => void, phase?: () => void) => void;
+export type ChildCapture = (launch: AssignmentChild, physical: () => boolean, capture?: () => void, phase?: (placements: readonly ChildPlacement[], right?: string) => void) => void;
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
 export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   liveActor?: ActorProof;
@@ -145,6 +154,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   // Independently held take-up and the original producer, even on replay.
   deliveryProof?: {
     packet?: DeliveryPacket;
+    placements?: ChildPlacement[];
   } & ({ child: ChildProof; launch?: SavedLaunch; admission: AssignmentProof | null; lead?: never }
     | { admission: null; lead: { conversation: number; task: number; input: number }; child?: never; launch?: never });
   enrollment?: Enrollment;

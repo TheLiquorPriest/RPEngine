@@ -124,17 +124,18 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
               return (starting || ready && view.state === "ready") && user() === frozen.user
                 && same(installation, view.scope) && source.store(frozen) === store && source.writer(frozen) === id;
             });
-            // A coverage page can contain the initial request and the
-            // sponsored request. Never attest another placed generation
-            // just because this physical seat still owns it.
+            // Coverage may span several previously admitted generations.
+            // Only tasks in this operation's authenticated chain qualify.
             const operation = local.getStore();
             const request = operation?.facts.deliveryProof;
-            if (!watch || !request?.launch) return watch;
-            const { member, task } = request.launch;
-            const later = request.admission?.locator.generationTask;
+            const member = request?.launch?.member ?? request?.admission?.member;
+            if (!watch || !operation || !request || !member) return watch;
+            const tasks = request.launch
+              ? new Set([request.launch.task, ...(request.placements ?? []).map(p => p.admission.locator.generationTask)])
+              : new Set([(operation.continuation?.[0].admission ?? request.admission)?.locator.generationTask]);
             return { ...watch, check(key) {
               if (local.getStore() === operation && key.kind === "generation" && key.conversation === member.conversation &&
-                key.task !== task && key.task !== later) return "unknown";
+                !tasks.has(key.task)) return "unknown";
               return watch.check(key);
             } };
           }
@@ -256,11 +257,12 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         requireEvidence(owner && (!facts.catalog || aggregate), "unavailable");
         enrolled(facts, owner, facts.deliveryProof?.launch?.member.scope.session);
         requireEvidence(!facts.deliveryProof || publishDelivery && checkDelivery, "forbidden");
-        const sponsor = sponsorOf(active, facts);
+        const sponsor = sponsorOf(app, active, facts);
         const stamp = facts.deliveryProof?.child || facts.assignment?.member ? structuredClone(facts) : digest(facts);
         const original = recovery ? undefined : chatStamp(store, facts.scope);
         const check = (placing?: string) => {
-          if (!allowed(placing) || !deliveryCurrent(app, facts, held) || sponsor && !(sponsor.child ?? sponsor.parent).current()) return false;
+          if (!allowed(placing) || !deliveryCurrent(app, facts, held) ||
+            sponsor && (!(sponsor.child ?? sponsor.parent).current() || sponsor.current && !sponsor.current())) return false;
           const now = held.current(app.db);
           if (!now || (typeof stamp === "string" ? !sameScope(facts.scope, now.scope) || digest(now) !== stamp
             : !isDeepStrictEqual(now, stamp)) || !address(resolver, now)
@@ -293,6 +295,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           return call(operation);
         }, op);
         if (auth) requireEvidence(op.current(), "stale");
+        sponsor?.advance?.();
         completed = true;
         return result;
       } finally {

@@ -33,7 +33,9 @@ function assignment(a: Admission, lookup: Lookup) {
   const sponsor = member?.supervisor ?? scope;
   requireEvidence(!!member === !!proof.sponsor && (!proof.steering || member && locator.action === "deliver"), "forbidden");
   if (member) {
-    requireEvidence(producer?.phase === locator.action && proof.sponsor && proof.sponsor.store === a.store && proof.sponsor.run === a.run &&
+    requireEvidence(producer?.phase === locator.action && producer.generationTask === locator.generationTask &&
+      (locator.action !== "admit" || use.kind === "work" && use.target.id === a.actor && nonblank(proof.grantDigest)) &&
+      proof.sponsor && proof.sponsor.store === a.store && proof.sponsor.run === a.run &&
       proof.sponsor.attempt === scope.path.attempt && nonblank(proof.sponsor.submission) && nonblank(proof.sponsor.checkpoint) &&
       placement && member.agent && !member.peer &&
       valid(sponsor) && same(member.agent, a.agent) && same(member.scope, scope) && Object.hasOwn(member.scope, "chat") &&
