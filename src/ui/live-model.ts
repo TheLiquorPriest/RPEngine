@@ -799,13 +799,27 @@ export function applyBoard(model: LiveModel, page: BoardRead, limit: number, mod
   const gaps = [...(base?.gaps ?? []), ...page.gaps];
   if (runs.size > limit || rows.size > limit || streams.size > limit) gaps.push({ reason: "oversize" });
   const heldRows = [...rows.values()].filter(r => visible.has(sourceId(r))).slice(-limit);
+  // The mounted lifecycle index supplies no offsets. A scanned start can
+  // identify a live attempt, but only positioned pieces can prove its span.
+  const attempts = new Map<string, number>();
+  const callId = (h: BoardStream) => JSON.stringify([sourceId(h), h.agent, h.call]);
+  const note = (h: BoardStream) => attempts.set(callId(h), Math.max(h.attempt, attempts.get(callId(h)) ?? 0));
+  for (const head of streams.values()) note(head);
+  for (const row of heldRows) {
+    if (row.kind !== "call_started" && row.kind !== "call_ended" && row.kind !== "call_failed") continue;
+    const h = streamOf(row);
+    if (!h || !h.agent || !Number.isSafeInteger(h.attempt) || h.attempt < 1 || !Number.isSafeInteger(h.call) || h.call < 1) continue;
+    note(h);
+    if (row.kind === "call_started" && runs.get(sourceId(row))?.source === "live"
+      && !streams.has(streamId(h))) streams.set(streamId(h), h);
+  }
   const board: LiveBoard = {
     ...(mode === "repair" && base ? base : page), runs: kept,
     rows: heldRows,
     watermarks: [...marks.values()].filter(w => visible.has(sourceId(w))),
     gaps: gaps.slice(-limit),
     streamHeads: [...streams.values()].filter(h => visible.has(sourceId(h)) && runs.get(sourceId(h))?.state === "active"
-      && !heldRows.some(r => closes(r, h))).slice(-limit),
+      && h.attempt === attempts.get(callId(h)) && !heldRows.some(r => closes(r, h))).slice(-limit),
   };
   return { ...model, board };
 }

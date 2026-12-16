@@ -4,6 +4,7 @@
 // stream. For the Turn page: one turn, kept up to date live, read again when a run of it begins or ends.
 
 import type { BoardKey, BoardRead, BoardRow, BoardStream } from "../../src/shared/board";
+import { PAGE_DEFAULTS } from "../../src/shared/page-settings";
 import type { TraceEvent } from "../../src/shared/api";
 import { boardOf } from "../../src/ui/board/model";
 import type { BoardWatch } from "../../src/ui/board/watch";
@@ -458,6 +459,59 @@ describe("the bounded board", () => {
     stop();
   });
 
+  test("an empty turn selection never falls through to the whole chat", () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchTurn(client, CHAT, "", timers, w => seen.push(w), held(10));
+    expect(client.asked).toEqual([]);
+    expect(seen.at(-1)?.model).toEqual(EMPTY_LIVE);
+    stop();
+  });
+
+  test("a selected turn excludes other turns and chat-wide jobs even when the run id collides", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchTurn(client, CHAT, RUN, timers, w => seen.push(w), held(10));
+    const mixed = page();
+    for (const turn of ["unrelated", undefined]) {
+      const foreign = { ...key, scope: { ...key.scope, chat: CHAT, turn } };
+      mixed.runs.push({ ...mixed.runs[0]!, ...foreign, what: turn ? "turn" : "job", path: { ...path, turn } });
+      mixed.rows.push({ ...first, ...foreign });
+      mixed.streamHeads.push({ ...head, ...foreign });
+      mixed.watermarks.push({ ...mixed.watermarks[0]!, ...foreign });
+      mixed.gaps.push({ ...foreign, reason: "unknown" });
+      const update = trace(2);
+      update.data.scope = foreign.scope;
+      client.listener().events([update], null);
+    }
+    client.asked[0]!.answer(mixed);
+    await flush();
+    timers.advance(10);
+    expect(seen.at(-1)!.model.board).toEqual(page());
+    expect(client.asked.length).toBe(1);
+    stop();
+  });
+
+  test("a repair reorders pending predecessors and leaves a real hole visible", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchRun(client, key, timers, w => seen.push(w), held(10));
+    client.asked[0]!.answer(page());
+    await flush();
+    client.listener().events([trace(3), trace(2), trace(3), trace(5)], null);
+    client.asked[1]!.answer({ ...page(), rows: [] });
+    await flush();
+    timers.advance(10);
+    const view = seen.at(-1)!.model.board!;
+    expect(view.rows.map(r => r.seq)).toEqual([1, 2, 3]);
+    expect(view.gaps).toEqual([{ ...key, from: 4, to: 5, reason: "unknown" }]);
+    expect(view.watermarks[0]?.through).toBe(3);
+    stop();
+  });
+
   test("terminal generations cannot be revived, and call resumes do not release other holds", () => {
     const cut = page();
     cut.runs[0]!.holds = ["run", "lane"];
@@ -557,12 +611,36 @@ describe("board recovery boundaries", () => {
     stop();
   });
 
+  test("only the observed failure in the selected job lifetime survives the record refresh", async () => {
+    const client = heldClient();
+    const seen: (string | null)[] = [];
+    const stop = watchJob(client, { id: RUN_FIRST, chat: CHAT }, w => seen.push(w.error));
+    const job = { id: RUN_FIRST, scope: key.scope, state: "failed", started: T0, ended: T0 + 5, usage: TOTAL };
+    const call = (seq: number, error: string) => trace(seq, { kind: "call_ended", call: 1, model: "one",
+      usage: TOTAL, text: "", stop: "error", ms: 1, toolCalls: [], error });
+    const prefix = "a".repeat(PAGE_DEFAULTS.filePieceBytes - 1);
+    client.listener().events([call(3, prefix + "🌊")], null);
+    client.asked[0]!.answer({ job });
+    await flush();
+    expect(seen.at(-1)).toBe(prefix);
+    const wrong = call(4, "other");
+    wrong.data.scope = { ...key.scope, session: "other" };
+    client.listener().events([wrong, call(2, "older")], null);
+    client.asked[1]!.answer({ job });
+    await flush();
+    expect(seen.at(-1)).toBe(prefix);
+    client.listener().refused("forbidden");
+    expect(seen.at(-1)).toBeNull();
+    expect(client.asked.at(-1)?.signal?.aborted).toBeTrue();
+    stop();
+  });
+
   test("chatless job metadata skips trace and a pending request cannot outlive the last listener", async () => {
     const client = heldClient();
     const spent: number[] = [];
     const stop = watchJob(client, { id: RUN_FIRST, chat: null }, w => { if (w.spent) spent.push(w.spent.calls); });
-    expect(client.asked[0]?.query).toEqual({ trace: "none" });
-    client.asked[0]!.answer({ job: { id: RUN_FIRST, scope: { user: USER, session: SESSION }, state: "running" }, usage: { run: RUN_FIRST, total: TOTAL } });
+    expect(client.asked[0]?.key).toBe("GET /api/v1/jobs/:job/record");
+    client.asked[0]!.answer({ job: { id: RUN_FIRST, scope: { user: USER, session: SESSION }, state: "running", usage: TOTAL } });
     await flush();
     expect(spent).toEqual([TOTAL.calls]);
     client.listener().reset();
@@ -591,6 +669,29 @@ describe("scanned gaps and recovery budgets", () => {
     expect(board.heads[0]).toMatchObject({ scanned: 8, covered: 3 });
     expect(board.commands).toEqual([]);
     expect(board.gaps[0]?.reason).toBe("removed");
+    stop();
+  });
+
+  test("an unavailable catalog range leaves the hole until a positioned piece covers it", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchRun(client, key, timers, w => seen.push(w), held(10));
+    client.asked[0]!.answer({ ...page(), streamHeads: [] });
+    await flush();
+    client.listener().events([delta(1, "1")], null);
+    client.asked[1]!.answer({ ...part, scope: { ...path, attempt: undefined }, from: 0, to: 0, unavailable: "unknown" });
+    await flush();
+    timers.advance(10);
+    const streams = seen.at(-1)?.streams;
+    expect(streams?.get(head)).toMatchObject({ missing: true, text: "" });
+    client.listener().events([delta(0, "A")], null);
+    expect(streams?.get(head)).toMatchObject({ missing: false, text: "A1" });
+    expect(client.asked.length).toBe(2);
+    client.listener().events([delta(3, "3"), delta(2, "2")], null);
+    client.asked[2]!.answer({ ...part, from: 2, to: 2, unavailable: "unknown" });
+    await flush();
+    expect(streams?.get(head)).toMatchObject({ missing: false, text: "A123" });
     stop();
   });
 

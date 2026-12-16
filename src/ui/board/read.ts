@@ -47,9 +47,11 @@ export function check(ok: unknown): asserts ok {
 }
 
 export function checkedText(part: BoardRange, key: BoardKey, path: BoardPath, field: string, from: number, to: number): string {
-  check(part.run === key.run && part.generation === key.generation && samePath(part.scope, path)
-    && part.epoch === path.epoch && part.field === field && part.from === from && part.to <= to);
+  check(part.run === key.run && part.generation === key.generation && part.field === field && part.from === from && part.to <= to);
+  // An unavailable range carries the catalog path. It supplies no data and
+  // must never be mistaken for an attempt change or hide a refusal.
   if (part.unavailable) throw new RpeError(part.unavailable === "forbidden" ? 403 : part.unavailable === "stale" || part.unavailable === "expired" ? 409 : 503, part.unavailable);
+  check(samePath(part.scope, path) && part.epoch === path.epoch);
   if (part.missing.length || !part.text || part.text.length !== part.to - from || !part.text.isWellFormed()
     || (part.to < to && (!part.cursor || part.next !== part.to))) throw new RpeError(503, "unavailable");
   return part.text;

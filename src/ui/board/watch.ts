@@ -21,6 +21,20 @@ export interface BoardWatch extends Watched {
   refresh(): void;
 }
 
+// The chat route also discovers other active runs and its latest job. A
+// logical turn may include a held run whose recorded turn is different.
+function selected(page: BoardRead, turn: string): BoardRead {
+  const runs = page.runs.filter(run => (run.turn ?? run.scope.turn) === turn);
+  const ids = new Set(runs.map(sourceId));
+  const keep = (key: BoardKey) => ids.has(sourceId(key));
+  return {
+    ...page, runs, rows: page.rows.filter(keep), watermarks: page.watermarks.filter(keep),
+    streamHeads: page.streamHeads.filter(keep),
+    gaps: page.gaps.filter(g => !g.run && !g.scope || g.scope?.turn === turn ||
+      g.scope && g.run && g.generation && keep({ run: g.run, scope: g.scope, generation: g.generation })),
+  };
+}
+
 interface Shared {
   viewers: Set<(value: BoardWatch) => void>;
   current?: BoardWatch;
@@ -174,7 +188,8 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
     const mark = repair && model.board?.watermarks.find(w => sourceId(w) === sourceId(repair));
     const from = (mark?.through ?? 0) + 1;
     try {
-      if (key) check((key.scope.chat ?? null) === chat && key.scope.session && key.run && key.generation && (!turn || key.scope.turn === turn));
+      if (turn !== undefined) check(turn.trim() && chat !== null);
+      if (key) check((key.scope.chat ?? null) === chat && key.scope.session && key.run && key.generation && (!turn || (repair?.turn ?? key.scope.turn) === turn));
       const fetchPage = async (cursor?: string): Promise<BoardRead> => key
         ? replyOf(await client.call("GET /api/v1/runs/:run/board", { run: key.run }, { query: { ...where(key), from, cursor }, singleAttempt: true, signal }))
         : chat === null
@@ -195,7 +210,9 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
           check(page.runs.length && page.runs.every(r => samePath(r.path, repair.path))
             && page.asOf === first.asOf && page.waitingRev === first.waitingRev && samePath(page.scope, first.scope));
         }
-        const runs = page.runs.map((run): BoardRun => {
+        if (turn && !repair) page = selected(page, turn);
+        const runs = page.runs.map((view): BoardRun => {
+          const run = repair?.turn ? { ...view, turn: repair.turn, kind: repair.kind } : view;
           const terminal = ended.get(sourceId(run));
           return terminal && samePath(run.path, terminal.path) ? { ...run, state: "ended", ended: terminal.ended } : run;
         });
@@ -230,7 +247,11 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
         refresh();
         return;
       }
-      replay(held, repair);
+      // A later record can trigger repair before its predecessor arrives.
+      // Fold buffered records by source sequence before their positioned deltas.
+      const records = held.filter(e => e.kind === "trace").sort((a, b) => a.data.seq - b.data.seq);
+      replay(records, repair);
+      replay(held.filter(e => e.kind === "delta"), repair);
       soon();
     } catch (error) {
       if (!signal.aborted || signal.reason instanceof RpeError) failed(error);
@@ -261,6 +282,7 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
       if (event.chat !== channel || event.kind !== "trace" && event.kind !== "delta") continue;
       const data = event.data;
       if (target && data.run !== target.run) continue;
+      if (turn && data.scope?.turn !== turn && !model.board?.runs.some(r => r.run === data.run && r.scope.turn === data.scope?.turn)) continue;
       if (request) {
         hold(event);
         continue;
@@ -275,7 +297,7 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
           if (data.run === target.run && data.generation !== target.generation && model.board?.runs.some(r => r.state === "active")) catchUp();
           continue;
         }
-        if (event.kind === "trace" && (!turn || turn === key.scope.turn || model.board?.runs.some(r => r.run === key.run))) catchUp();
+        if (event.kind === "trace") catchUp();
         continue;
       }
       check(samePath(data.path, run.path));
@@ -341,7 +363,7 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
           if (e.kind === "handler_failed" && !target && !turn) {
             failures = [...failures, { seq: e.seq, at: e.at, ...e.data }].slice(-limits().keepFailures);
           }
-          if (e.kind === "requests" || e.kind === "state" || e.kind === "job") catchUp();
+          if (e.kind === "requests" || e.kind === "state" || e.kind === "job" && (!turn || e.data.job.scope.turn === turn)) catchUp();
         }
         replay(events);
         soon();

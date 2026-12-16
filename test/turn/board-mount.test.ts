@@ -2,6 +2,15 @@
 import { expect, spyOn, test } from "bun:test";
 import type { StockTraceRecord, StreamPiece, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel } from "rp-harness/testing/rig";
+import { readQuery, RouteError } from "../../src/app/routes";
+import { createClient, replyOf } from "../../src/ui/client";
+import { browserDeps, readBatch, type LiveUpdate, type Road } from "../../src/ui/roads";
+import { createStore } from "../../src/ui/store";
+import { createUiSettings } from "../../src/ui/ui-settings";
+import { watchChat, watchRun, watchTurn } from "../../src/ui/live-watch";
+import { watchJob, type JobWatched } from "../../src/ui/job-watch";
+import { boardOf } from "../../src/ui/board/model";
+import type { BoardWatch } from "../../src/ui/board/watch";
 import { isRecord } from "../../src/shared/json";
 import { boardLifecycle } from "../../src/turn/board/active";
 import type { App } from "../../src/app";
@@ -166,12 +175,87 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
       }, signal, () => placed.set(session, null));
       return { posted };
     }
-    return { app, bed, turns, state, auth, read, produce, model, hold, post, lookup, facts: () => currentFacts(), close: () => bed.remove() };
+    return { app, bed, turns, state, auth, token, read, produce, model, hold, post, lookup, facts: () => currentFacts(), close: () => bed.remove() };
   } catch (error) {
     await bed.remove();
     throw error;
   }
 }
+
+type Mounted = Awaited<ReturnType<typeof fixture>>;
+
+async function selectedTurn(m: Mounted) {
+  await m.app.writes.run(db => {
+    db.run("INSERT INTO turn(user,id,chat,node,depth,kind,status,created) VALUES(?,?,?,'node',1,'play','done',10)", [OWNER, TURN, chat]);
+    db.run("INSERT INTO path_node(user,key,turn,depth) VALUES(?,'node',?,1)", [OWNER, TURN]);
+    db.run("UPDATE chat SET head='node' WHERE user=? AND id=?", [OWNER, chat]);
+    db.run("INSERT INTO turn_ledger(user,turn,chat,session,message,created) VALUES(?,?,?,'crew','{}',10)", [OWNER, TURN, chat]);
+    db.run(`INSERT INTO turn_ledger_piece(user,turn,id,run,agent,definition,state,started)
+      VALUES(?,?,'piece','on-deck','lead','lead','done',10)`, [OWNER, TURN]);
+    db.run(`INSERT INTO turn_run(user,id,turn,chat,session,trace_run,kind,status,received)
+      VALUES(?,'one',?,?,'crew','on-deck','play','done',10)`, [OWNER, TURN, chat]);
+  });
+}
+
+// In-process transport only. Use the page credential, declared query decoder,
+// mounted handlers, live hub and client parser without opening a listener.
+function pageClient(m: Mounted) {
+  const routes = m.app.routes.fix();
+  const calls: URL[] = [];
+  const following = new Map<string, () => void>();
+  let deliver: ((update: LiveUpdate) => void) | undefined;
+  let intercept: ((url: URL) => Promise<void>) | undefined;
+  const road: Road = {
+    kind: "direct",
+    async request(method, path, _, token) {
+      const url = new URL(path, "https://fixture.invalid");
+      calls.push(url);
+      const account = m.app.auth.answer("page", token, "tcp");
+      if (!account) return { status: 401, text: "" };
+      const [, , , resource, id, field] = url.pathname.split("/");
+      const key = resource === "jobs" ? "job" : resource === "chats" ? "chat" : "run";
+      const pattern = "/api/v1/" + resource + "/:" + key + (field ? "/" + field : "");
+      if (method !== "GET") throw Error("unexpected write");
+      const route = routes.get(pattern)?.get(method)?.route;
+      if (!id || !route || "raw" in route || route.access !== "page") throw Error("missing route");
+      const parsed = readQuery(route.query ?? {}, url.searchParams, pattern);
+      if (!parsed.ok) throw Error(parsed.why);
+      try {
+        const result = await route.handle({ auth: account, user: account.user, params: { [key]: decodeURIComponent(id) },
+          signal: new AbortController().signal, body: undefined, query: parsed.value });
+        await intercept?.(url);
+        return { status: 200, text: JSON.stringify(result) };
+      } catch (error) {
+        if (!(error instanceof RouteError)) throw error;
+        return { status: error.status, text: JSON.stringify({ error: error.message, ...error.fields }) };
+      }
+    },
+    onLive(next) { deliver = next; return () => { deliver = undefined; }; },
+    async follow(chat) {
+      const link = m.app.live.follow(chat, { take(_, message) {
+        const batch = readBatch(JSON.parse(message));
+        if (!batch) throw Error("invalid batch");
+        deliver?.({ type: "events", ...batch });
+        return true;
+      } });
+      following.set(chat, () => link.stop());
+    },
+    async unfollow(chat) { following.get(chat)?.(); following.delete(chat); },
+    close() { for (const stop of following.values()) stop(); following.clear(); },
+  };
+  const { timers } = browserDeps();
+  const client = createClient({
+    timers, canSwitch: false, missing: createStore(null), settings: createUiSettings(null), close() {},
+    async connect() {
+      return { road, credential: { token: () => m.token.token, async renew() { return false; } },
+        state: { phase: "direct", address: "fixture" } };
+    },
+  });
+  return { client, calls, timers, following, receive: (update: LiveUpdate) => deliver?.(update),
+    hold(next?: (url: URL) => Promise<void>) { intercept = next; } };
+}
+
+const bounds = () => ({ renderMs: 1, keepRuns: 4, keepFailures: 3 });
 
 test("admitted chat and job cuts recheck the mounted grant, writer, generation and page credential", async () => {
   const m = await fixture(true);
@@ -181,16 +265,7 @@ test("admitted chat and job cuts recheck the mounted grant, writer, generation a
     expect(await m.read("jobs")).toMatchObject({ scope: { space: "bay" }, runs: [], gaps: [{ reason: "unknown" }] });
     await expect(m.read("chat", undefined, { ...m.auth, credential: null })).rejects.toMatchObject({ status: 403 });
     await expect(m.read("run")).rejects.toMatchObject({ status: 503, message: "unavailable" });
-    await m.app.writes.run(db => {
-      db.run("INSERT INTO turn(user,id,chat,node,depth,kind,status,created) VALUES(?,?,?,'node',1,'play','done',10)", [OWNER, TURN, chat]);
-      db.run("INSERT INTO path_node(user,key,turn,depth) VALUES(?,'node',?,1)", [OWNER, TURN]);
-      db.run("UPDATE chat SET head='node' WHERE user=? AND id=?", [OWNER, chat]);
-      db.run("INSERT INTO turn_ledger(user,turn,chat,session,message,created) VALUES(?,?,?,'crew','{}',10)", [OWNER, TURN, chat]);
-      db.run(`INSERT INTO turn_ledger_piece(user,turn,id,run,agent,definition,state,started)
-        VALUES(?,?,'piece','on-deck','lead','lead','done',10)`, [OWNER, TURN]);
-      db.run(`INSERT INTO turn_run(user,id,turn,chat,session,trace_run,kind,status,received)
-        VALUES(?,'one',?,?,'crew','on-deck','play','done',10)`, [OWNER, TURN, chat]);
-    });
+    await selectedTurn(m);
     expect(await m.read("chat")).toMatchObject({ rows: [], gaps: [{ reason: "unknown" }, { run: "on-deck", scope: { session: "crew", turn: TURN } }] });
     const statements = new Set(queries.mock.calls.map(([sql]) => sql).filter(s => /path_node|job_by_start|turn_run_turn|FROM turn_ledger_piece p/.test(s)));
     queries.mockRestore();
@@ -572,4 +647,194 @@ test("a lost live offset hides the enrolled label while the committed stream rem
     port.stream = stream;
     await m.close();
   }
+});
+
+test("the mounted client follows one enrolled run through a live cut, continuation, end and revocation", async () => {
+  const m = await fixture(true);
+  const p = pageClient(m);
+  const { client, timers } = p;
+  const signal = new AbortController().signal;
+  const stops: (() => void)[] = [];
+  const arrived = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    const { posted } = await m.post();
+    const terminal = Promise.withResolvers<BoardWatch>();
+    try {
+      await Promise.race([m.model.received(1), posted.then(() => { throw Error("premature"); })]);
+      const { run } = m.state.enrolled!;
+      const key = { run, generation, scope: { user: OWNER, chat, session } };
+      const active = Promise.withResolvers<BoardWatch>();
+      const more = Promise.withResolvers<BoardWatch>();
+      const pinned = Promise.withResolvers<BoardWatch>();
+      stops.push(watchChat(client, chat, timers, watch => {
+        if (watch.loading) return;
+        if (watch.problem) { active.reject(Error(watch.problem)); more.reject(Error(watch.problem)); }
+        else if (watch.model.board?.more) active.resolve(watch);
+        else if (watch.model.board) more.resolve(watch);
+      }, bounds));
+      const first = await active.promise;
+      expect(first.model.board?.runs).toMatchObject([{ ...key, source: "live", state: "active" }]);
+      first.next();
+      const second = await more.promise;
+      expect(second.model.board?.gaps).toEqual([{ reason: "unknown" }]);
+      expect(second.model.board?.runs).toHaveLength(1);
+      stops.push(watchRun(client, key, timers, watch => {
+        if (watch.loading) return;
+        if (watch.problem) { pinned.reject(Error(watch.problem)); terminal.reject(Error(watch.problem)); }
+        else if (watch.model.board?.runs[0]?.state === "ended") terminal.resolve(watch);
+        else if (watch.model.board) pinned.resolve(watch);
+      }, bounds));
+      const live = await pinned.promise;
+      stops[0]!();
+      expect(p.following.size).toBe(1);
+      expect(live.model.board?.runs).toMatchObject([{ ...key, state: "active" }]);
+      const head = boardOf(live.model).rows.find(r => r.kind === "call_started")?.stream;
+      if (!head) throw Error("missing stream");
+      expect(head).toMatchObject({ ...key, call: 1, attempt: 1 });
+      const path = live.model.board!.runs[0]!.path;
+      const deliver = (attempt: number) => p.receive({ type: "events", chat, events: [{
+        chat, at: 1, seq: 4, kind: "delta", data: { ...head, path, attempt, at: 1, fromSeq: 1, toSeq: 1, textAt: 1, text: "1" },
+      }] });
+      deliver(head.attempt + 1);
+      expect(live.streams?.get(head)).toMatchObject({ text: "", missing: false });
+      p.hold(async url => {
+        if (url.pathname.endsWith("/stream")) {
+          arrived.resolve();
+          await release.promise;
+        }
+      });
+      deliver(head.attempt);
+      await arrived.promise;
+      expect(live.streams?.get(head)?.missing).toBeTrue();
+      const seek = p.calls.filter(url => url.pathname.endsWith("/stream"));
+      expect(seek).toHaveLength(1);
+      expect(Object.fromEntries(seek[0]!.searchParams)).toMatchObject({
+        chat, session, generation, agent: head.agent, call: String(head.call), attempt: String(head.attempt), from: "0", to: "1",
+      });
+    } finally {
+      m.hold.open();
+      await posted;
+    }
+    const end = await terminal.promise;
+    release.resolve();
+    expect(end.model.board?.streamHeads).toEqual([]);
+    const board = boardOf(end.model, end.stale);
+    expect(board.commands).toEqual([]);
+    const item = board.rows.find(r => r.kind === "call_ended")!;
+    expect(item).toBeDefined();
+    expect(await end.whole!.read(item, "text", signal)).toEqual({ text: "A1" });
+    expect(p.calls.some(url => url.pathname.endsWith("/whole"))).toBeTrue();
+    expect(p.calls.some(url => url.pathname.endsWith("/range"))).toBeTrue();
+    for (const stop of stops) stop();
+    expect(p.following.size).toBe(0);
+    const history = Promise.withResolvers<BoardWatch>();
+    const denied = Promise.withResolvers<BoardWatch>();
+    stops.push(watchRun(client, item, timers, watch => {
+      if (watch.problem) denied.resolve(watch);
+      else if (!watch.loading && watch.model.board) history.resolve(watch);
+    }, bounds));
+    const saved = await history.promise;
+    expect(saved.model.board?.runs).toMatchObject([{ source: "history", state: "ended" }]);
+    const row = boardOf(saved.model).rows.find(r => r.kind === "call_ended")!;
+    expect(await saved.whole!.read(row, "text", signal)).toEqual({ text: "A1" });
+    const expanded = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<void>();
+    p.hold(async url => {
+      if (url.pathname.endsWith("/range")) {
+        expanded.resolve();
+        await late.promise;
+      }
+    });
+    const response = saved.whole!.read(row, "event", signal);
+    await expanded.promise;
+    m.state.barred = true;
+    p.receive({ type: "reset", chat });
+    try {
+      await expect(response).rejects.toThrow();
+      expect((await denied.promise).model.board).toBeUndefined();
+    } finally {
+      late.resolve();
+    }
+    await expect(saved.whole!.read(row, "text", signal)).rejects.toThrow();
+  } finally {
+    release.resolve();
+    for (const stop of stops) stop();
+    client.close();
+    await m.close();
+  }
+});
+
+test("a mounted turn selection skips another active run and a chat job across discovery pages", async () => {
+  const m = await fixture(true);
+  const p = pageClient(m);
+  let stop: (() => void) | undefined;
+  try {
+    await selectedTurn(m);
+    const job = { ...jobRecord(), scope: { user: OWNER, session, chat } };
+    await m.app.writes.run(db => db.run("INSERT INTO job(user,id,chat,turn,started,state,value) VALUES(?,?,?,NULL,?,?,?)",
+      [OWNER, job.id, chat, job.started, job.state, JSON.stringify(job)]));
+    const { posted } = await m.post();
+    try {
+      await Promise.race([m.model.received(1), posted.then(() => { throw Error("premature"); })]);
+      const { run } = m.state.enrolled!;
+      const raw = replyOf(await p.client.call("GET /api/v1/chats/:chat/board", { chat }, { query: { turn: TURN } }));
+      expect(raw.runs).toMatchObject([{ run, what: "talk" }]);
+      const done = Promise.withResolvers<BoardWatch>();
+      const views: BoardWatch[] = [];
+      stop = watchTurn(p.client, chat, TURN, p.timers, watch => {
+        views.push(watch);
+        if (watch.problem) return done.reject(Error(watch.problem));
+        if (watch.loading || !watch.model.board) return;
+        if (!watch.model.board.more) done.resolve(watch);
+        else if (views.length < 20) watch.next();
+        else done.reject(Error("continuation"));
+      }, bounds);
+      const cut = (await done.promise).model.board!;
+      expect(cut.gaps).toContainEqual(expect.objectContaining({ run: "on-deck", scope: { user: OWNER, chat, session: "crew", turn: TURN } }));
+      for (const view of views) {
+        if (!view.model.board) continue;
+        expect(view.model.board).toMatchObject({ rows: [], runs: [], watermarks: [], streamHeads: [] });
+        expect(view.model.board.gaps.some(g => g.run === job.id || g.run === run)).toBeFalse();
+      }
+      expect(p.calls.every(url => url.searchParams.get("turn") === TURN)).toBeTrue();
+      expect(p.calls.filter(url => url.searchParams.has("cursor")).length).toBeGreaterThanOrEqual(2);
+    } finally {
+      stop?.();
+      m.hold.open();
+      await posted;
+    }
+  } finally { p.client.close(); await m.close(); }
+});
+
+test("the mounted job read omits trace and the job report cannot stand in for a failure", async () => {
+  const m = await fixture(true);
+  const p = pageClient(m);
+  let stop: (() => void) | undefined;
+  try {
+    const job = { ...jobRecord(), state: "failed", scope: { user: OWNER, session: "solo" }, report: "partial" };
+    await m.app.writes.run(db => db.run("INSERT INTO job(user,id,chat,turn,started,state,value) VALUES(?,?,'',NULL,?,?,?)",
+      [OWNER, job.id, job.started, job.state, JSON.stringify(job)]));
+    const record = await p.client.call("GET /api/v1/jobs/:job/record", { job: job.id });
+    expect(record.job.id).toBe(job.id);
+    expect(record.job).toMatchObject({ state: "failed", report: "partial" });
+    expect(record.job).not.toHaveProperty("error");
+    const done = Promise.withResolvers<JobWatched>();
+    const failed = Promise.withResolvers<JobWatched>();
+    stop = watchJob(p.client, { id: job.id, chat: null }, watch => {
+      if (watch.problem) done.reject(Error(watch.problem));
+      if (watch.job) done.resolve(watch);
+      if (watch.error) failed.resolve(watch);
+    });
+    expect(await done.promise).toMatchObject({ spent: job.usage, error: null, job: { state: "failed" } });
+    await m.produce(job.id, true, async (_, send) => {
+      send(1, { kind: "run_started", run: "job", lead: "assistant" }, { at: job.started });
+      send(2, { kind: "call_started", call: 1, model: "one", connection: "one", messages: 1, tools: 0 },
+        { at: job.started + 1 });
+      send(3, { kind: "call_ended", call: 1, model: "one", usage: job.usage, text: "", stop: "error",
+        ms: 1, toolCalls: [], error: "lost link" }, { at: job.started + 2 });
+      expect((await failed.promise).error).toBe("lost link");
+    });
+    expect(p.calls.every(url => url.pathname.endsWith("/record"))).toBeTrue();
+  } finally { stop?.(); p.client.close(); await m.close(); }
 });

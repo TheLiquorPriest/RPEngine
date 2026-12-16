@@ -25,7 +25,8 @@ export function useBoard(selection: Selection): BoardProps {
       set({ id, client, props: { board: boardOf(model, stale), streams, whole, loading, stale,
         problem, behind, failures, more: !!model.board?.more, refresh, next } });
     };
-    if (target && ((target.scope.chat ?? null) !== chat || turn && target.scope.turn !== turn) || chat === null && turn) {
+    if (target && (target.scope.chat ?? null) !== chat || turn !== undefined
+      && (!turn.trim() || chat === null || target && target.scope.turn !== turn)) {
       set({ id, client, props: { ...empty(), loading: false, problem: "unavailable" } });
       return;
     }

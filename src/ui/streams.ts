@@ -112,7 +112,9 @@ export class Streams {
       const to = part.pending[0]?.at ?? part.end;
       this.read(call, field, end(part), to, controller.signal).catch(error => {
         if (!this.current(call)) return;
-        part.missing = true;
+        // A positioned piece may have filled this interval while the
+        // range was in flight. It still cannot override an access refusal.
+        if (end(part) < to) part.missing = true;
         if (error instanceof RpeError && [401, 403, 409, 410].includes(error.status)) this.failed(error);
       }).finally(() => {
         release();
