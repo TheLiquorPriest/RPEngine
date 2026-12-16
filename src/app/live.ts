@@ -26,7 +26,7 @@
 // `liveSocket.maxChatIdChars` is refused.
 
 import type { ServerWebSocket, WebSocketHandler } from "bun";
-import type { JobRefusal, RunView, RunWait, SessionAtWork, StockTraceRecord, StreamPiece, TraceDelta, TracePort, TraceRecord, WaitOn, WaitView } from "rp-harness/contract";
+import type { JobQuestionTarget, JobRefusal, JobTarget, RunView, RunWait, SessionAtWork, StockTraceRecord, StreamPiece, TraceDelta, TracePort, TraceRecord, WaitOn, WaitView } from "rp-harness/contract";
 import { CONFIG_DEFAULTS } from "./config";
 import { isRecord, type JsonObject, type JsonValue } from "../shared/json";
 import { type AnyShape, type CallAuth, type Exactly, type Holds, type Infer, type Mutually, problemsOf, rawRoute, shape } from "./routes";
@@ -327,6 +327,11 @@ const jobStopper = shape.named(
     shape.object({ by: shape.literal("engine"), reason: shape.oneOf("limit", "off-path", "stopping", "restart") }),
   ),
 );
+const jobKeys = { job: T, generation: T, rev: T };
+const jobTarget = shape.object({ ...jobKeys, run: shape.nullable(T) });
+const jobQuestionTarget = shape.object({ ...jobKeys, run: T, question: T, questionRev: T });
+type JobTargetMirror = Holds<Exactly<Infer<typeof jobTarget>, JobTarget>>;
+type JobQuestionTargetMirror = Holds<Exactly<Infer<typeof jobQuestionTarget>, JobQuestionTarget>>;
 export const jobView = shape.named(
   "JobView",
   "A job: its agent, what it was asked, where it stands, its scope, who started it, when, what it spent, its report, the limit it ended at, who ended it, what its start named and gave, the character its agent plays, what it was not given, what it wrote, the job it repeats, where it asks, and what the owner gave it beyond its limits.",
@@ -335,6 +340,7 @@ export const jobView = shape.named(
     agent: T,
     brief: T,
     state: jobState,
+    target: opt(jobTarget),
     scope: runScope,
     startedBy: shape.union(agentRef, shape.literal("user")),
     startedIn: opt(T, "The session it was started in."),
@@ -355,7 +361,7 @@ export const jobView = shape.named(
     missing: opt(shape.list(T), "The names in attach nobody could find."),
     wrote: opt(shape.list(shape.named("JobWrite", "A write a job made: the tool, the lane it writes to where it names one, and the first line of the tool's own answer.", shape.object({ tool: T, lane: opt(T), line: T }))), "Each write it made, its sub-agents' included, in order."),
     repeats: opt(T, "For a job the owner started again: the job it repeats."),
-    asks: opt(shape.object({ at: N, tokens: N }), "For a job that asks: the ask point it reached, and the tokens it had spent when it did."),
+    asks: opt(shape.object({ at: N, tokens: N, target: opt(jobQuestionTarget) }), "For a job that asks: the ask point it reached, and the tokens it had spent when it did."),
     more: opt(jobLimits, "What the owner gave it beyond its limits by carrying it on, added up over every time he did."),
     check: opt(shape.object({ connection: T }), "For a tag check: the connection it measures, by id."),
     afterRestart: opt(shape.literal("interrupted"), "What its start said becomes of it after a restart that cuts it off: never taken up again, listed as interrupted."),

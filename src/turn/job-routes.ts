@@ -33,6 +33,7 @@ import { type ConfigRead, portTexts, readConfig } from "../app/config-read";
 import { harnessSettings } from "../app/setting-list";
 import { toldRows } from "./events";
 import { jobRowOf } from "./jobs";
+import { readJobRecord, recordQuery, recordReply } from "./job-record";
 import type { Turns } from "./lane";
 import { readLiveDoc, readTaskGraph, summarizeLiveDoc, summarizeTaskGraph } from "./watches";
 import type { Expected } from "./own-jobs";
@@ -898,10 +899,18 @@ export function jobRoutes(deps: JobRoutesDeps) {
       },
       reply: jobShownReply,
       long: true,
-      handle: async ({ user, params, query }) => {
+      handle: async call => {
+        const { user, params, query } = call;
+        const traceMode = query.trace ?? "all";
+        if (turns.authority) {
+          // The legacy aggregate has no authenticated agent breakdown,
+          // wait inventory or trace. Only the record can answer this mode.
+          if (traceMode !== "none") throw new RouteError(503, "unavailable");
+          const { job } = await readJobRecord(deps, call, params.job, {});
+          return { job, trace: [], usage: null, windows: [] };
+        }
         const job = await jobOf(user, params.job);
         const { scope } = job;
-        const traceMode = query.trace ?? "all";
         const JOB_LINE_KINDS = new Set(["run_started", "agent_started", "paused", "resumed", "run_ended", "job"]);
         // A job's run is traced under its own id: in its turn's folder for a job a turn started, in its own session's for his own (a job of no chat's at the user's level).
         const readTrace =
@@ -950,8 +959,9 @@ export function jobRoutes(deps: JobRoutesDeps) {
       access: "page",
       group: "jobs",
       does: "One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read apart.",
-      reply: jobReply,
-      handle: async ({ user, params }) => ({ job: await jobOf(user, params.job) }),
+      query: recordQuery,
+      reply: recordReply,
+      handle: call => readJobRecord(deps, call, call.params.job, call.query),
     }),
     route({
       method: "GET",
