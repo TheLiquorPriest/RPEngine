@@ -30,7 +30,7 @@ export interface CommandGrant {
 }
 
 export interface CommandSource {
-  watch: Pick<BoardWatch, "model" | "stale" | "loading" | "problem" | "refresh">;
+  watch: Pick<BoardWatch, "model" | "access" | "current" | "stale" | "loading" | "problem" | "refresh">;
   selection: Selection;
   grant: CommandGrant | null;
   attachment?(item: Extract<Decision, { kind: "player" }>, ref: string): void;

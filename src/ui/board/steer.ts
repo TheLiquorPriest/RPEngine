@@ -56,12 +56,12 @@ export class Steering {
     return this.closed || !!this.disconnected && this.disconnected === this.source.page || !this.source.current(this.timers.now());
   }
   reset() {
-    if (this.closed || !this.entries.size || this.disconnected === this.source.page) return;
+    // The client also notifies us when other chats attach or reset.
+    if (!this.stale || this.closed || !this.entries.size || this.disconnected === this.source.page) return;
     this.disconnected = this.source.page;
     this.last = true;
     this.cancel();
     this.redraw();
-    this.source.refresh();
   }
   get board() { return this.source.board; }
   constructor(public source: ControlSource, public call: SteerCall, readonly timers: Timers,
@@ -226,7 +226,11 @@ export class Steering {
       if (entry.controller !== ctrl) return;
       this.timers.clearTimeout(timeout);
       entry.controller = undefined;
-      if (this.stale) return;
+      // A cut can retire and be replaced between two redraws.
+      if (this.stale) {
+        this.last = true;
+        return;
+      }
       entry.problem = problem;
       if (result) {
         entry.result = result;
@@ -276,9 +280,8 @@ export class Steering {
 
 export function useSteering(input: CommandSource, transport?: SteerCall): Steering {
   const { timers, client } = useApp();
-  const { watch, selection, grant, attachment } = input;
-  const source = useMemo(() => commandSource(input),
-    [watch.model.board, watch.stale, watch.loading, watch.problem, watch.refresh, selection, grant, attachment]);
+  const { grant } = input;
+  const source = commandSource(input, timers.now());
   const call = useMemo(() => transport ?? steerCall(client), [client, transport]);
   const limit = useUiSetting("boardRows");
   const timeout = useUiSetting("startMs");

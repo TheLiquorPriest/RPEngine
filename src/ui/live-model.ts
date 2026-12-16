@@ -744,9 +744,11 @@ export function windowsSeen(runs: readonly RunNode[], outside: readonly ToldRun[
 }
 
 type Observation = BoardChoice | BoardDecision;
-function slot(item: Observation) {
-  const target = "id" in item ? item.id : "key" in item ? item.key : "agent" in item ? item.agent
-    : "name" in item ? item.name : "lane" in item ? item.lane : "job" in item ? item.job : null;
+// The fold and menu must agree on competing targets even if a variant
+// is stale or invalid and would fail the subsequent eligibility checks.
+export function observationSlot(item: Observation | { kind: "run"; press: Observation["press"] }) {
+  const target = "id" in item ? item.id : "key" in item ? item.key : item.kind === "agent" ? item.agent
+    : item.kind === "window" ? item.name : item.kind === "lane" ? item.lane : null;
   return JSON.stringify([item.press.run, item.press.generation, item.kind, target]);
 }
 
@@ -761,7 +763,8 @@ function visiblePress(item: Observation, runs: BoardRun[], epoch: string, idleCh
   }
   const matches = runs.filter(r => r.run === p.run && r.generation === p.generation);
   const h = matches[0];
-  return matches.length === 1 && h && h.source === "live" && h.state === "active" && h.ended === undefined
+  return matches.length === 1 && h && h.source === "live" && h.ended === undefined
+    && (h.state === "active" || h.state === "parked" && h.what === "talk" && item.kind === "talk")
     && (h.scope.chat ?? null) === p.chat && h.scope.turn === p.turn && h.path.turn === p.turn && h.path.epoch === p.epoch
     && (item.kind === "agent" ? !!h.path.attempt && !!p.attempt && /^[0-9a-f]{64}$/.test(p.attempt) : p.attempt === h.path.attempt);
 }
@@ -785,16 +788,22 @@ function controls(board: LiveBoard, base: LiveBoard | undefined, page: BoardRead
   const replaced = (item: Observation) => repair && page.runs.some(r =>
     r.run === item.press.run && r.generation === item.press.generation);
   for (const cut of base ? [base, page] : [page]) {
+    if ((cut.choices?.length ?? 0) + (cut.waiting?.items.length ?? 0) > limit) {
+      board.gaps = [...board.gaps, { reason: "oversize" } satisfies BoardRead["gaps"][number]].slice(-limit);
+      return;
+    }
+    const local = new Set<string>();
     for (const item of [...(cut.choices ?? []), ...(cut.waiting?.items ?? [])]) {
-      if (cut === base && replaced(item) || !visiblePress(item, cut.runs, cut.epoch, idleChat)
-        || !visiblePress(item, board.runs, board.epoch, idleChat)) continue;
-      const key = slot(item);
+      if (cut === base && replaced(item)) continue;
+      const key = observationSlot(item);
       const value = JSON.stringify(item);
-      if (seen.has(key)) {
-        if (seen.get(key) === value) continue;
+      if (local.has(key) || seen.has(key) && seen.get(key) !== value) {
         board.controlsStale = true;
         return;
       }
+      local.add(key);
+      if (seen.has(key) || !visiblePress(item, cut.runs, cut.epoch, idleChat)
+        || !visiblePress(item, board.runs, board.epoch, idleChat)) continue;
       bytes -= encoder.encode(value).length + 1;
       if (seen.size >= limit || bytes < 0) {
         board.gaps = [...board.gaps, { reason: "oversize" } satisfies BoardRead["gaps"][number]].slice(-limit);
@@ -834,7 +843,10 @@ export function applyBoard(model: LiveModel, page: BoardRead, limit: number, mod
       && run.path.space === page.scope.space && run.path.branch === page.scope.branch && run.path.epoch === page.epoch);
     const old = runs.get(id) ?? prior?.runs.find(r => sourceId(r) === id && samePath(r.path, run.path));
     if (old) check(samePath(run.path, old.path));
-    if (mode === "next" && old?.state === "active" && run.state === "active") check(old.liveRev === run.liveRev);
+    if (mode === "next" && old && old.state !== "ended" && run.state !== "ended") {
+      check((old.state === "parked") === (run.state === "parked"));
+      if (old.state === "active" && run.state === "active") check(old.liveRev === run.liveRev);
+    }
     check(!seen.has(id));
     seen.add(id);
     // A historical append after the terminal cannot undo it.
@@ -863,13 +875,14 @@ export function applyBoard(model: LiveModel, page: BoardRead, limit: number, mod
       .every(n => Number.isSafeInteger(n) && n >= 0));
     streams.set(streamId(h), h);
   }
-  const active = new Set<string>();
+  const live = new Set<string>();
   for (const run of runs.values()) {
-    if (run.source !== "live" || run.state !== "active" || run.ended !== undefined) continue;
+    if (run.source !== "live" || run.ended !== undefined
+      || !(run.state === "active" || run.state === "parked" && run.what === "talk")) continue;
     const id = JSON.stringify([run.scope.user, run.scope.chat, run.scope.session, run.scope.turn, run.run]);
     // Never guess which of two live generations of the same execution won.
-    check(!active.has(id));
-    active.add(id);
+    check(!live.has(id));
+    live.add(id);
   }
   const kept = [...runs.values()].slice(-limit);
   const visible = new Set(kept.map(sourceId));
@@ -942,7 +955,7 @@ export function applyBoardTrace(model: LiveModel, key: BoardKey, record: TraceRe
   if (started) row.lifecycle = event.kind === "run_started" ? { kind: event.kind, run: event.run }
     : { kind: event.kind, run: event.run, after: event.after, previousRun: event.previousRun };
   let view = run;
-  if (started && run.state !== "ended") view = { ...run, state: "active" };
+  if (started && run.state !== "ended" && run.state !== "parked") view = { ...run, state: "active" };
   if (event.kind === "run_ended") view = { ...run, state: "ended", ended: at, usage: event.outcome.usage, liveRev: undefined };
   if (event.kind === "call_ended" && event.usage && run.usage && run.state !== "ended") view = { ...run, usage: addUsage(run.usage, event.usage) };
   const heads = board.streamHeads.filter(h => !closes(row, h));

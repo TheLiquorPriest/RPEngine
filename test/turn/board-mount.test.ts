@@ -2,14 +2,20 @@
 import { expect, spyOn, test } from "bun:test";
 import type { LiveSelection, StockTraceRecord, StreamPiece, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel } from "rp-harness/testing/rig";
-import { readQuery, RouteError } from "../../src/app/routes";
+import { bodyProblem, readQuery, RouteError } from "../../src/app/routes";
 import { createClient, replyOf } from "../../src/ui/client";
 import { browserDeps, readBatch, type LiveUpdate, type Road } from "../../src/ui/roads";
 import { createStore } from "../../src/ui/store";
 import { createUiSettings } from "../../src/ui/ui-settings";
 import { watchChat, watchRun, watchTurn } from "../../src/ui/live-watch";
 import { watchJob, type JobWatched } from "../../src/ui/job-watch";
-import { boardData } from "../../src/ui/board/data";
+import { commandSource } from "../../src/ui/board/command-source";
+import type { CommandGrant, Steering } from "../../src/ui/board/steer";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { openPage } from "../ui/kept/dom";
+import { AppContext, type UiApp } from "../../src/ui/app";
+import { useBoard } from "../../src/ui/board/data";
 import { menuOf } from "../../src/ui/board/command-menu";
 import { boardOf } from "../../src/ui/board/model";
 import type { BoardWatch } from "../../src/ui/board/watch";
@@ -228,29 +234,35 @@ function pageClient(m: Mounted, credential = m.token.token) {
   const calls: URL[] = [];
   const following = new Map<string, () => void>();
   let deliver: ((update: LiveUpdate) => void) | undefined;
-  let intercept: ((url: URL) => Promise<void>) | undefined;
+  let intercept: ((url: URL, result: unknown) => Promise<void>) | undefined;
   const road: Road = {
     kind: "direct",
-    async request(method, path, _, token) {
+    async request(method, path, raw, token) {
       const url = new URL(path, "https://fixture.invalid");
       calls.push(url);
       const account = m.app.auth.answer("page", token, "tcp");
       if (!account) return { status: 401, text: "" };
       const [, , , resource, id, field] = url.pathname.split("/");
-      const key = resource === "jobs" ? "job" : resource === "chats" ? "chat" : "run";
-      const pattern = "/api/v1/" + resource + "/:" + key + (field ? "/" + field : "");
-      if (method !== "GET") throw Error("unexpected write");
+      const receipt = resource === "live" && id === "receipts";
+      const key = receipt ? "op" : resource === "jobs" ? "job" : resource === "chats" ? "chat" : "run";
+      const pattern = receipt ? "/api/v1/live/receipts/:op" : "/api/v1/" + resource + "/:" + key + (field ? "/" + field : "");
+      if (method !== "GET" && !(method === "POST" && resource === "runs" && (field === "pause" || field === "resume")))
+        throw Error("unexpected write");
       const route = routes.get(pattern)?.get(method)?.route;
-      if (!id || !route || "raw" in route || route.access !== "page") throw Error("missing route");
+      const param = receipt ? field : id;
+      if (!param || !route || "raw" in route || route.access !== "page") throw Error("missing route");
+      const body: unknown = raw === undefined ? undefined : JSON.parse(raw);
+      if (route.body && bodyProblem(route.body, body)) throw Error("invalid body");
       const parsed = readQuery(route.query ?? {}, url.searchParams, pattern);
       if (!parsed.ok) throw Error(parsed.why);
       try {
-        const result = await route.handle({ auth: account, user: account.user, params: { [key]: decodeURIComponent(id) },
-          signal: new AbortController().signal, body: undefined, query: parsed.value });
-        await intercept?.(url);
+        const result = await route.handle({ auth: account, user: account.user, params: { [key]: decodeURIComponent(param) },
+          signal: new AbortController().signal, body, query: parsed.value });
+        await intercept?.(url, result);
         return { status: 200, text: JSON.stringify(result) };
       } catch (error) {
         if (!(error instanceof RouteError)) throw error;
+        if (method === "POST") await intercept?.(url, { status: error.status });
         return { status: error.status, text: JSON.stringify({ error: error.message, ...error.fields }) };
       }
     },
@@ -276,7 +288,7 @@ function pageClient(m: Mounted, credential = m.token.token) {
     },
   });
   return { client, calls, timers, following, receive: (update: LiveUpdate) => deliver?.(update),
-    hold(next?: (url: URL) => Promise<void>) { intercept = next; } };
+    hold(next?: (url: URL, result: unknown) => Promise<void>) { intercept = next; } };
 }
 
 const bounds = () => ({ renderMs: 1, keepRuns: 4, keepFailures: 3 });
@@ -815,6 +827,9 @@ test("the mounted client follows one enrolled run through a live cut, continuati
 test("an enrolled page binds commands and waiting items to the reader, writer and current cut", async () => {
   const signal = new AbortController().signal;
   const issued = new Map<string, Original>();
+  // The authenticated issuer holds this separately from the page payload.
+  const grants = new Map<string, CommandGrant>();
+  let issue: ((op: string) => void) | undefined;
   let member!: LiveSelection;
   let observe: (() => Promise<string | undefined>) | undefined;
   let facts: RunObservation | undefined;
@@ -836,6 +851,8 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
       board(catalog, budget) {
         if (blocked || catalog.chat !== chat) return;
         expect(budget).toMatchObject({ rows: 50, bytes: 65536 });
+        grants.set(budget.access, { access: budget.access, user: catalog.user, chat,
+          scope: catalog.path, signal: lifetime.signal });
         const rev = String(serial);
         return {
           rev, waitingRev: "questions", idle: [{ key: "inbox", rev: "empty", incarnation: "new", held: false }],
@@ -848,7 +865,8 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
         };
       },
     };
-    input.original = async (_, op) => {
+    input.original = async (call, op) => {
+      if (call.selection?.press?.op === op && !issued.has(op)) issue?.(op);
       const intent = issued.get(op);
       if (intent) return { current: () => blocked ? undefined : intent, head: () => intent.live?.head, release() {} };
     };
@@ -949,27 +967,33 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
       const stop = watchChat(p.client, chat, p.timers, show, bounds);
       try {
         const live = await ready.promise;
-        const data = boardData(chat, live);
-        expect(data.source.stale).toBeFalse();
-        expect(data.source.access).toBeTruthy();
-        expect(data.source.access).not.toBe(access);
-        expect(data.source.waitingRev).toBeTruthy();
-        expect(data.source.waitingRev).not.toBe(waitingRev);
-        expect(data.source.choices).toMatchObject([{ kind: "session", key: "inbox", idle: true }, { kind: "talk", session },
+        const held = live.access && grants.get(live.access);
+        if (!held) throw Error("grant");
+        const grant = { ...held, scope: { ...held.scope, turn: TURN } };
+        const sourceFor = (watch: BoardWatch, turn?: string) =>
+          commandSource({ watch, selection: { chat, turn }, grant }, p.timers.now());
+        const data = sourceFor(live);
+        expect(data.current(p.timers.now())).toBeTrue();
+        expect(data.page?.access).toBeTruthy();
+        expect(data.page?.access).not.toBe(access);
+        expect(data.waitingRev).toBeTruthy();
+        expect(data.waitingRev).not.toBe(waitingRev);
+        const menu = menuOf(data, p.timers.now());
+        expect(menu.choices).toMatchObject([{ kind: "session", key: "inbox", idle: true }, { kind: "talk", session },
           { kind: "window" }, { kind: "agent", press: { attempt: actual } }]);
-        const menu = menuOf(data.source, p.timers.now());
         expect(menu.decisions.map(d => d.id)).toEqual(["check", "q"]);
         expect(menu.choices).toHaveLength(4);
-        expect(data.more).toBeTrue();
+        expect(data.page?.more).toBeTrue();
         ready = Promise.withResolvers<BoardWatch>();
-        data.next();
+        live.next();
+        expect(data.current(p.timers.now())).toBeFalse();
         const second = await ready.promise;
         expect(p.calls.some(url => url.searchParams.has("cursor"))).toBeTrue();
         expect(second.model.board?.choices).toEqual(live.model.board?.choices);
         expect(second.model.board?.waiting).toEqual(live.model.board?.waiting);
         // An incomplete inventory cannot certify the line's default target.
         expect(second.model.board?.gaps).toContainEqual({ reason: "unknown" });
-        expect(menuOf(boardData(chat, second).source, p.timers.now()).choices).toEqual([]);
+        expect(menuOf(sourceFor(second), p.timers.now()).choices).toEqual([]);
         const prior = facts;
         facts = { ...prior, windows: [], waiting: { rev: "questions", records: [], player: [], approvals: [] } };
         serial++;
@@ -981,13 +1005,13 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
         expect(current.behind).toBe(3);
         expect(p.calls.some(url => url.pathname.endsWith("/board") && url.searchParams.has("from")
           && url.searchParams.get("generation") === generation)).toBeTrue();
-        expect(current.model.board?.waitingRev).not.toBe(data.source.waitingRev);
+        expect(current.model.board?.waitingRev).not.toBe(data.waitingRev);
         expect(current.model.board?.waiting?.items).toEqual([]);
         expect(current.model.board?.choices?.map(c => c.kind)).toEqual(["session", "talk", "agent"]);
         for (const w of watches.slice(begin)) {
-          const source = boardData(chat, w).source;
-          expect(source.waiting?.items ?? []).toEqual([]);
-          expect(source.choices?.some(c => c.kind === "window")).toBeFalse();
+          const offered = menuOf(sourceFor(w), p.timers.now());
+          expect(offered.decisions).toEqual([]);
+          expect(offered.choices.some(c => c.kind === "window")).toBeFalse();
         }
         facts = prior;
         serial++;
@@ -999,7 +1023,7 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
           expect(chosen.model.board?.runs).toEqual([]);
           expect(chosen.model.board?.choices ?? []).toEqual([]);
           expect(chosen.model.board?.waiting?.items).toEqual([]);
-          expect(boardData(chat, chosen).source.choices).toEqual([]);
+          expect(menuOf(sourceFor(chosen, TURN), p.timers.now()).choices).toEqual([]);
           expect(p.following.size).toBe(1);
         } finally { endTurn(); }
         ready = Promise.withResolvers<BoardWatch>();
@@ -1010,7 +1034,9 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
         const denied = await ready.promise;
         expect(denied.problem).toBeTruthy();
         expect(denied.model.board).toBeUndefined();
-        expect(boardData(chat, denied).source).toMatchObject({ access: "", choices: [], stale: true });
+        expect(denied.access).toBeUndefined();
+        expect(sourceFor(denied).current(p.timers.now())).toBeFalse();
+        expect(menuOf(sourceFor(denied), p.timers.now()).choices).toEqual([]);
       } finally {
         stop();
         p.client.close();
@@ -1060,26 +1086,115 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
       blocked = false;
       await first.app.writes.run(db => db.run("UPDATE approval SET args='{}' WHERE user=? AND id=?", [OWNER, approval.id]));
       expect(await first.read("chat")).toMatchObject({ runs: [{ waits: undefined }], waiting: { items: [{ kind: "player" }] } });
-      for (const kind of ["pause", "letGo"] as const) {
-        const press = { ...pin, rev: facts.runHold!.rev, op: kind };
-        const action = { kind, run };
-        const view = { scope: member.scope, run, generation, rev: press.rev, what: "talk" as const,
-          agents: [agent], started: 1, held: kind === "letGo", sessions: [] };
-        const plan = steerPlan(action, { user: OWNER, session, live: view, observed: { ...pin, rev: press.rev } }, press);
-        issued.set(kind, { ...plan, live: { scope, writer: "first", store: "dock", action, view,
-          head: { generation, rev: press.rev, target: run, run, epoch, attempt, members: [member] } } });
-        const path = "/api/v1/runs/:run/" + (kind === "pause" ? "pause" : "resume");
-        const route = first.app.routes.fix().get(path)?.get("POST")?.route;
-        if (!route || "raw" in route) throw Error("route");
-        const answer = await route.handle({ auth: first.auth, user: OWNER, params: { run }, signal, body: { press }, query: {} });
-        expect(answer).toMatchObject({ done: true });
-        const runHold: RunObservation["runHold"] = { rev: kind, holds: kind === "pause" ? ["run"] : [] };
-        facts = { ...current, runHold };
-        serial++;
-        const updated = await first.read("chat");
-        if (kind === "pause") expect(JSON.stringify(updated)).not.toContain('"retry":"now"');
-        expect(updated).toMatchObject({ access, runs: [{ run, liveRev: kind,
-          holds: runHold.holds, held: kind === "pause" }] });
+      const client = pageClient(first);
+      const held = typeof access === "string" && grants.get(access);
+      if (!held) throw Error("missing grant");
+      const grant = { ...held, scope: { ...held.scope, turn: TURN } };
+      const dom = openPage();
+      const root = document.createElement("div");
+      const app: UiApp = { client: client.client, timers: client.timers, shell: "web", route: createStore({ page: "live" }),
+        go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
+      let displayed = Promise.withResolvers<Steering>();
+      const opened: string[] = [];
+      function Live({ reader }: { reader: CommandGrant | null }) {
+        const data = useBoard({ chat }, reader, (_, ref) => opened.push(ref));
+        if (data.problem) displayed.reject(Error(data.problem));
+        if (!data.loading && !data.stale && data.board.heads.length) {
+          expect(data.steer.board).toBe(data.board);
+          displayed.resolve(data.steer);
+        }
+        return null;
+      }
+      const draw = (reader: CommandGrant | null) => act(() => {
+        render(h(AppContext.Provider, { value: app }, h(Live, { reader })), root);
+      });
+      const release = Promise.withResolvers<void>();
+      try {
+        await draw(null);
+        const readOnly = await displayed.promise;
+        expect(readOnly.board.heads[0]?.active).toBeTrue();
+        expect(readOnly.board.commands).toEqual([]);
+        expect(readOnly.menu.choices).toEqual([]);
+        const before = client.calls.length;
+        displayed = Promise.withResolvers<Steering>();
+        await draw(grant);
+        const steer = await displayed.promise;
+        expect(client.calls).toHaveLength(before);
+        expect(client.following.size).toBe(1);
+        expect(steer.menu.stop(null)).toMatchObject({ kind: "talk", session });
+        const item = steer.menu.decisions.find(d => d.kind === "player");
+        if (!item || item.kind !== "player" || !item.attach?.[0]) throw Error("attachment");
+        steer.source.attachment?.(item, item.attach[0]);
+        expect(opened).toEqual(["file"]);
+        for (const kind of ["pause", "letGo"] as const) {
+          const request = kind === "pause" ? "pause" : "resume";
+          const target = steer.menu.run(null);
+          if (!target || !facts.runHold) throw Error("missing hold");
+          const observed = { ...pin, rev: facts.runHold.rev };
+          expect(target.press).toMatchObject(observed);
+          const action = { kind, run };
+          const view = { scope: member.scope, run, generation, rev: observed.rev, what: "talk" as const,
+            agents: [agent], started: 1, held: kind === "letGo", sessions: [] };
+          issue = op => {
+            const plan = steerPlan(action, { user: OWNER, session, live: view, observed }, { ...observed, op });
+            issued.set(op, { ...plan, live: { scope, writer: "first", store: "dock", action, view,
+              head: { generation, rev: observed.rev, target: run, run, epoch, attempt, members: [member] } } });
+          };
+          const response = Promise.withResolvers<unknown>();
+          const runHold: RunObservation["runHold"] = { rev: kind, holds: kind === "pause" ? ["run"] : [] };
+          client.hold(async (url, result) => {
+            if (!url.pathname.endsWith("/" + request)) return;
+            facts = { ...current, runHold };
+            serial++;
+            response.resolve(result);
+            if (kind === "pause") await release.promise;
+          });
+          const effective = Promise.withResolvers<void>();
+          const off = steer.updates.subscribe(() => {
+            if (steer.lastResult?.result.receipt.requested === kind) effective.resolve();
+            else if (steer.problem || [...steer.entries.values()].some(e => e.problem)) effective.reject(Error("unresolved"));
+          });
+          try {
+            steer.send({ kind: request, target });
+            const entry = [...steer.entries.values()][0];
+            if (!entry) throw Error("press");
+            const op = entry.pin.op;
+            expect(await Promise.race([response.promise, effective.promise])).toMatchObject({ done: true,
+              receipt: { op, requested: kind, state: "effective", generation, target: run } });
+            if (kind === "pause") {
+              expect(steer.entries.size).toBe(1);
+              expect(steer.lastResult).toBeUndefined();
+              client.receive({ type: "reset", chat: "elsewhere" });
+              expect(steer.stale).toBeFalse();
+              client.receive({ type: "reset", chat });
+              expect(steer.stale).toBeTrue();
+              expect(steer.entries.size).toBe(1);
+              release.resolve();
+            }
+            await effective.promise;
+            expect(steer.lastResult?.result.receipt).toMatchObject({ op, requested: kind, state: "effective" });
+            expect(steer.entries.size).toBe(0);
+            expect(client.calls.filter(u => u.pathname.endsWith("/" + request))).toHaveLength(1);
+            if (kind === "pause") expect(client.calls.filter(u => u.pathname.endsWith("/receipts/" + op))).toHaveLength(1);
+          } finally { off(); }
+          displayed = Promise.withResolvers<Steering>();
+          expect(await displayed.promise).toBe(steer);
+          const updated = await first.read("chat");
+          if (kind === "pause") expect(JSON.stringify(updated)).not.toContain('"retry":"now"');
+          expect(updated).toMatchObject({ access, runs: [{ run, liveRev: kind,
+            holds: runHold.holds, held: kind === "pause" }] });
+        }
+        steer.save("line", { text: "1" });
+        await draw(null);
+        expect(steer.drafts.size).toBe(0);
+        expect(steer.lastResult).toBeUndefined();
+      } finally {
+        issue = undefined;
+        release.resolve();
+        await act(() => render(null, root));
+        expect(client.following.size).toBe(0);
+        client.client.close();
+        dom.close();
       }
       task = first.placed.get(session);
       expect(task).toBeString();
@@ -1093,6 +1208,47 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
       const exact = () => next.read("run", signal, next.auth, run, { chat, session, generation });
       expect(await exact()).toMatchObject({ streamHeads: [], runs: [{ source: "live", state: "parked", agents: undefined, liveRev: undefined }],
         choices: [{ kind: "talk", press: { rev: parked.rev }, stop: { lead: null } }], waiting: { items: [] } });
+      const road = pageClient(next);
+      const target = { run, generation, scope: member.scope };
+      let loaded = Promise.withResolvers<BoardWatch>();
+      const unwatch = watchRun(road.client, target, road.timers, w => {
+        if (w.problem) loaded.reject(Error(w.problem));
+        else if (!w.loading && w.model.board) loaded.resolve(w);
+      }, bounds);
+      try {
+        const original = await loaded.promise;
+        const grant = original.access && grants.get(original.access);
+        if (!grant) throw Error("grant");
+        const selection = { chat, target };
+        const check = (watch: BoardWatch) => {
+          const data = commandSource({ watch, selection, grant }, road.timers.now());
+          const menu = menuOf(data, road.timers.now());
+          expect(data.board.heads[0]).toMatchObject({ state: "parked", active: false, commands: [] });
+          expect(menu.stop(null)).toMatchObject({ kind: "talk", session, press: { ...pin, rev: parked.rev } });
+          expect(menu.choices).toHaveLength(1);
+          expect(menu.decisions).toEqual([]);
+          expect(menu.run(null)).toBeUndefined();
+        };
+        check(original);
+        loaded = Promise.withResolvers<BoardWatch>();
+        road.receive({ type: "events", chat, events: [], missed: { from: 1, to: 2, run, generation } });
+        const repaired = await loaded.promise;
+        expect(repaired.behind).toBe(2);
+        check(repaired);
+        const page = repaired.model.board;
+        if (!page) throw Error("missing page");
+        const seq = (page.watermarks[0]?.through ?? 0) + 1;
+        loaded = Promise.withResolvers<BoardWatch>();
+        road.receive({ type: "events", chat, events: [{ kind: "trace", chat, at: 1, seq, data: {
+          ...target, path: page.runs[0].path, at: 1, seq, event: { kind: "run_started", run: "talk", lead: "voice" },
+        } }] });
+        expect(repaired.current(selection)).toBeFalse();
+        const unsure = await loaded.promise;
+        expect(unsure.model.board?.runs[0]?.state).toBe("parked");
+        expect(unsure.model.board?.gaps).toContainEqual(expect.objectContaining({ reason: "unknown", from: seq }));
+        const stale = commandSource({ watch: unsure, selection, grant }, road.timers.now());
+        expect(menuOf(stale, road.timers.now()).stop(null)).toBeUndefined();
+      } finally { unwatch(); road.client.close(); }
       facts = { ...facts, talk: { rev: "old" } };
       expect(await exact()).toMatchObject({ runs: [{ source: "history", state: "parked" }] });
     } finally {

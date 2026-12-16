@@ -636,6 +636,16 @@ describe("board recovery boundaries", () => {
     const cut = page();
     cut.choices = [{ kind: "window", name: "ship", press }];
     cut.waiting = { rev: "wait", items: [{ kind: "player", agent: agent.id, call: "c", id: "q", press, at: T0, text: "water" }] };
+    for (const variant of [press, { ...press, attempt: "other" }]) {
+      const duplicate = applyBoard(EMPTY_LIVE, { ...cut, choices: [...cut.choices,
+        { kind: "window", name: "ship", press: variant }] }, 4);
+      expect(duplicate.board?.controlsStale).toBeTrue();
+      expect(duplicate.board?.choices).toBeUndefined();
+    }
+    const parked = applyBoard(EMPTY_LIVE, { ...cut, runs: [{ ...cut.runs[0], state: "parked", what: "talk" }] }, 4);
+    const replay = applyBoardTrace(parked, key, trace(2, { kind: "run_started", run: "talk", lead: "voice" }).data, 4);
+    expect(replay.board?.runs[0]?.state).toBe("parked");
+    expect(replay.board?.streamHeads).toEqual([]);
     const before = applyBoard(EMPTY_LIVE, { ...cut, more: true, next: "second" }, 4);
     const next = page();
     next.choices = [...cut.choices, { kind: "lane", lane: "deck", press }];

@@ -1,6 +1,7 @@
 // Live §5.1, §5.6. Resolve against the displayed cut. Never use a row,
 // a display timestamp or a session name as evidence of a current execution.
 import { commandWords as words } from "./command-words";
+import { observationSlot as slot } from "../live-model";
 import { samePath, sourceId } from "./read";
 import type { ControlSource } from "./command-source";
 import type { BoardChoice, BoardRun } from "../../shared/board";
@@ -30,13 +31,6 @@ export function address(t: Target) {
     case "player": return t.agent + " · " + t.call;
     default: return t.kind + " " + t.press.run;
   }
-}
-// Check duplicates before discarding stale or invalid variants. A second
-// revision of the same slot is not permission to pick the first one.
-function slot(t: BoardChoice | Target) {
-  const key = "id" in t ? t.id : "key" in t ? t.key : t.kind === "agent" ? t.agent :
-    t.kind === "window" ? t.name : t.kind === "lane" ? t.lane : null;
-  return JSON.stringify([t.press.run, t.press.generation, t.kind, key]);
 }
 
 export function identity(t: Target) {

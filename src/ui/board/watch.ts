@@ -15,6 +15,8 @@ import { check, deadline, samePath, sourceId, where } from "./read";
 export interface Selection { chat: string | null; turn?: string; target?: BoardKey }
 export interface BoardWatch extends Watched {
   access?: string;
+  /** The observed cut can be retired before the next scheduled redraw. */
+  current(selection: Selection): boolean;
   streams: Streams | null;
   whole: Whole | null;
   stale: boolean;
@@ -86,6 +88,7 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
     parallel: limits().keepRuns, timers, readMs: limits().readMs ?? PAGE_DEFAULTS.startMs,
   });
   const channel = chat ?? LIVE_JOBS;
+  const selectedId = selectionId({ chat, turn, target });
   let alive = true;
   let attached = false;
   let access: string | undefined;
@@ -116,6 +119,8 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
     const stale = !attached || quiet || !!request || !!problem || again || !!model.board?.controlsStale;
     const view = stale && model.board ? { ...model, board: { ...model.board, choices: undefined, waiting: undefined } } : model;
     change({ model: view, access, streams, whole, behind, failures, problem, loading: !!request,
+      current: selection => selectedId === selectionId(selection) && alive && attached && !refused && !quiet
+        && !request && !again && !problem && !stale && view.board === model.board,
       stale, next, refresh, letGo: [], detail: null });
   }
   function soon() {
@@ -368,7 +373,8 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
       renewed = false;
       const through = model.board?.watermarks.find(w => sourceId(w) === id)?.through;
       if (through != null && record.seq <= through) continue;
-      if (through == null || record.seq !== through + 1) {
+      // A trace alone cannot reopen parked work or confirm its Stop.
+      if (run.state === "parked" || through == null || record.seq !== through + 1) {
         if (repaired && sourceId(repaired) === id) {
           const board = model.board!;
           const gap: BoardRead["gaps"][number] = { ...key, from: (through ?? 0) + 1, to: record.seq, reason: "unknown" };

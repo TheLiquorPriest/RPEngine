@@ -12,7 +12,7 @@ import type { LiveUpdate } from "../../src/ui/roads";
 import { createStore } from "../../src/ui/store";
 import { createUiSettings } from "../../src/ui/ui-settings";
 import { boardOf } from "../../src/ui/board/model";
-import { EMPTY_LIVE } from "../../src/ui/live-model";
+import { applyBoard, EMPTY_LIVE } from "../../src/ui/live-model";
 import { CommandLine, QuickSteer } from "../../src/ui/board/line";
 import { Controls, CommandStatus } from "../../src/ui/board/controls";
 import { Waiting } from "../../src/ui/board/waiting";
@@ -89,8 +89,10 @@ async function mount(compact = false, initial = source, answer?: SteerCall,
     if (answer) return answer(...request);
     return Promise.reject(new Error("Connection lost"));
   };
+  let attached = true;
   function Live({ view }: { view: Fixture }) {
-    const watch = { model: { ...EMPTY_LIVE, board: view }, stale: view.stale, refresh: view.refresh, loading: false, problem: null };
+    const watch = { model: { ...EMPTY_LIVE, board: view }, access: view.access, current: () => attached,
+      stale: view.stale, refresh: view.refresh, loading: false, problem: null };
     steer = useSteering({ watch, selection: { chat: view.chat }, grant: view.grant, attachment: view.attachment }, road ? undefined : call);
     const props = { steer, focus: view.chat === null ? { run: focus.run, generation: focus.generation } : focus, onExit };
     return <>
@@ -106,6 +108,7 @@ async function mount(compact = false, initial = source, answer?: SteerCall,
   if (!(root instanceof PageElement)) throw Error("Missing page");
   page.document.body.append(root);
   const draw = (view: Fixture) => act(() => {
+    attached = true;
     render(<AppContext.Provider value={app}><Live view={view} /></AppContext.Provider>, root);
   });
   await draw(initial);
@@ -129,7 +132,7 @@ async function mount(compact = false, initial = source, answer?: SteerCall,
     element("textarea").dispatchEvent(Object.assign(new PageEvent("keydown", { key }), props));
   });
   return { calls, reads, draw, page, timers, button, element, type, key, root,
-    reset: () => act(() => { update?.({ type: "reset" }); }), exits: () => exits, get steer() { return steer; },
+    reset: () => act(() => { attached = false; update?.({ type: "reset" }); }), exits: () => exits, get steer() { return steer; },
     async close() {
       await act(() => { render(null, root); });
       client.close();
@@ -726,6 +729,15 @@ test("an authenticated active or parked Talk stops only its original thread thro
 test("parked work cannot take an active selector, wrong thread, expired or incomplete Stop", async () => {
   const ui = await mount(false, parked);
   try {
+    const first = applyBoard(EMPTY_LIVE, { ...parked, more: true, next: "cursor" }, 5);
+    const paged = applyBoard(first, parked, 5, "next");
+    expect(paged.board?.choices).toEqual(parked.choices);
+    await ui.draw({ ...parked, ...paged.board });
+    expect(ui.steer.menu.stop(focus)).toMatchObject({ kind: "talk", session: "root" });
+    expect(ui.steer.board.heads[0].active).toBeFalse();
+    expect(() => applyBoard(first, { ...parked, runs: [talkHead] }, 5, "next")).toThrow("stale");
+    const newer = { ...talkHead, generation: "next" };
+    expect(() => applyBoard(first, { ...parked, runs: [newer] }, 5, "next")).toThrow("stale");
     const other = { ...parked.runs[0], scope: { ...talkHead.scope, session: "other" } };
     const lost: Fixture[] = [
       { ...parked, choices: undefined }, { ...parked, runs: [other] }, { ...parked, runs: [...parked.runs, other] },
