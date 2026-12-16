@@ -6,6 +6,7 @@ import { Icon } from "../../icons";
 import type { BoardTarget } from "../model";
 import { counted } from "../../words";
 import { MobileStatus, type MobileProps, type Pane, useMobileNavigation } from "./navigation";
+import { waitingCut } from "./selection";
 import { Badge, Page } from "./operator";
 
 const scenes: Pane[] = ["campfire", "tabletop", "window", "reply"];
@@ -30,9 +31,9 @@ export function Status({ data, live, canBack }: { data: MobileProps; live(): voi
   const { board } = data;
   const active = board.heads.filter(h => h.active);
   const questions = active.reduce((n, h) => n + (h.asking?.length ?? 0), 0);
-  const decisions = board.waitingRev && status.decisions !== undefined ? status.decisions : undefined;
+  const decisions = waitingCut(data.steer) ? data.steer.menu.decisions.length : undefined;
   const state = data.problem ? words.unavailable : data.loading ? words.reading : data.stale ? words.stale
-    : board.gaps.length ? words.incomplete : active.length ? counted(active.length, words.active) : words.inactive;
+    : board.gaps.length || data.more ? words.incomplete : active.length ? counted(active.length, words.active) : words.inactive;
   const speakers = data.problem ? undefined : status.speakers;
   return <header class="rm-head">
     <div class="rm-wrap">

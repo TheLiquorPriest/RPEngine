@@ -3,6 +3,7 @@
 import { words } from "./words";
 import { useState } from "preact/hooks";
 import type { BoardRange } from "../../../shared/board";
+import { Controls } from "../controls";
 import { useWhole } from "../../whole";
 import { useUiSetting } from "../../ui-settings";
 import { counted, cut, tokenWords, usageCostWords, when } from "../../words";
@@ -17,17 +18,23 @@ export function Detail({ data, item }: { data: MobileProps; item: BoardTarget })
   const lane = "heads" in item && lanes.find(l => l.sessions.some(s => s.id === item.id));
   const members = "heads" in item ? sessions.filter(s => s.parentId === item.id)
     : "run" in item ? sessions.filter(s => s.heads.some(h => h.id === item.id)) : item.sessions;
-  const controls = nav.blocked ? null : "heads" in item ? data.sessionControls?.(item)
-    : "run" in item ? data.runControls?.(item) : item.name ? data.laneControls?.(item) : null;
+  const partial = nav.blocked || data.more || ("run" in item && item.covered === null);
+  const { focus } = nav;
+  const controls = focus && ("heads" in item ? <>
+    {focus.key && <Controls steer={data.steer} focus={focus} kind="session"/>}
+    {focus.agent && <Controls steer={data.steer} focus={focus} kind="agent"/>}
+  </> : <Controls steer={data.steer} focus={focus} kind={"run" in item ? "run" : "lane"}/>);
   return <div class="lre-stack">
     <div class="rm-entry">
       <strong>{nav.brief(label(item))}</strong>
       <div class="rm-meta">{nav.brief(stateOf(item))}</div>
       {"heads" in item && <div class="rm-meta">
-        {item.tier && nav.brief(item.tier)} {item.operation} · {counted(item.rows.length, words.loaded)}
+        {item.tier && nav.brief(item.tier)} {item.operation} · {partial && !item.rows.length ? words.incomplete : counted(item.rows.length, words.loaded)}
       </div>}
       {"run" in item && <>
-        <div>{counted(item.calls, words.call)} · {counted(item.tools, words.tool)} {words.inView}</div>
+        <div>{partial ? words.incomplete : <>
+          {counted(item.calls, words.call)} · {counted(item.tools, words.tool)} {words.inView}
+        </>}</div>
         {item.started !== undefined && <div>{words.started} {when(item.started)}</div>}
         {item.ended !== undefined && <div>{words.ended} {when(item.ended)}</div>}
         {item.usage && <div>{tokenWords(item.usage)} · {usageCostWords(item.usage)}</div>}

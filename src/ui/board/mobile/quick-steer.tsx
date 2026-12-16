@@ -3,8 +3,10 @@
 import { words } from "./words";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { revealInScroller } from "../../../frontend/scroll";
-import type { BoardTarget } from "../model";
-import { type MobileProps, useMobileNavigation } from "./navigation";
+import { CommandStatus } from "../controls";
+import { QuickSteer } from "../line";
+import type { Focus, Steering } from "../steer";
+import { useMobileNavigation } from "./navigation";
 
 function stops(root: HTMLElement) {
   return Array.from(root.querySelectorAll<HTMLElement>("*")).filter(el =>
@@ -14,24 +16,40 @@ function stops(root: HTMLElement) {
     && getComputedStyle(el).display !== "none" && getComputedStyle(el).visibility !== "hidden");
 }
 
-export function QuickSheet({ data, target, prefix }: { data: MobileProps; target: BoardTarget | null; prefix?: string }) {
+export function QuickSheet({ steer, focus, prefix }: { steer: Steering; focus: Focus | null; prefix?: string }) {
   const sheet = useRef<HTMLDivElement>(null);
   const nav = useMobileNavigation();
+  const trigger = useRef<HTMLElement | null>(null);
+  const panel = !!steer.panel;
+  useLayoutEffect(() => {
+    if (!panel && trigger.current) {
+      const el = trigger.current;
+      trigger.current = null;
+      (el.isConnected && !el.matches(":disabled") ? el : sheet.current)?.focus({ preventScroll: true });
+    }
+  }, [panel]);
   useLayoutEffect(() => {
     const root = sheet.current!;
     const doc = root.ownerDocument;
     const enter = () => {
+      const dialog = root.querySelector<HTMLElement>('[role="dialog"]');
+      if (dialog) return dialog.focus({ preventScroll: true });
       const input = root.querySelector<HTMLElement>("textarea:not(:disabled)");
       (input ?? root).focus({ preventScroll: true });
       if (input) revealInScroller(input);
     };
-    if (!root.contains(doc.activeElement)) enter();
-    if (prefix) data.shortcut(prefix, target);
     const contain = (event: FocusEvent) => {
-      if (event.target instanceof Node && !root.contains(event.target) && !event.composedPath?.().includes(root)) enter();
+      if (event.target instanceof HTMLElement && root.contains(event.target)) {
+        if (!steer.panel) trigger.current = event.target;
+      } else if (!event.composedPath?.().includes(root)) enter();
     };
     doc.addEventListener("focusin", contain);
-    return () => doc.removeEventListener("focusin", contain);
+    if (!root.contains(doc.activeElement)) enter();
+    if (prefix) steer.shortcut(prefix, focus);
+    return () => {
+      doc.removeEventListener("focusin", contain);
+      if (steer.panel) steer.dismiss();
+    };
   }, []);
   return <div class="rm-cover">
     <div class="rm-sheet" ref={sheet} role="dialog" aria-modal="true" aria-label={words.quick} tabIndex={-1}
@@ -41,7 +59,7 @@ export function QuickSheet({ data, target, prefix }: { data: MobileProps; target
           if (sheet.current?.querySelector('[role="dialog"]')) return;
           nav.close();
         } else if (event.key === "Tab") {
-          const items = stops(event.currentTarget);
+          const items = stops(event.currentTarget.querySelector<HTMLElement>('[role="dialog"]') ?? event.currentTarget);
           const at = items.findIndex(el => el === event.currentTarget.ownerDocument.activeElement);
           if (at >= 0 && (event.shiftKey ? at > 0 : at < items.length - 1)) return;
           ((event.shiftKey ? items.at(-1) : items[0]) ?? event.currentTarget).focus();
@@ -49,9 +67,10 @@ export function QuickSheet({ data, target, prefix }: { data: MobileProps; target
         event.preventDefault();
         event.stopPropagation();
       }}>
-      {data.commands?.(data.board.commands)}
-      {data.line?.(target)}
-      <button type="button" onClick={nav.close}>{words.closeQuick}</button>
+      <CommandStatus steer={steer}/>
+      <div inert={panel}>
+        <QuickSteer steer={steer} focus={focus} onExit={nav.close} onWaiting={nav.waiting}/>
+      </div>
     </div>
   </div>;
 }

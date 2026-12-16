@@ -64,6 +64,8 @@ export const mobileStyles = `
   background:var(--lre-bar-bg);box-shadow:var(--lre-shadow-lg);border:1px solid var(--lre-border);
   border-radius:var(--lre-r-xl) var(--lre-r-xl) 0 0
 }
+.rpe-mobile .rm-sheet .rpe-quick{overflow:visible;padding-bottom:0}
+.rpe-mobile .rm-sheet .rpe-command-panel{max-height:calc(var(--rm-room,100dvh) - 2 * var(--lre-s3))}
 .rpe-mobile .rm-sheet :is(select,textarea,input,button),.rpe-mobile .rpe-command :is(select,textarea,button){max-width:100%;min-height:var(--lre-tap-lg)}
 @container live-mobile (max-width: 25rem){
   .rpe-mobile .rm-tabs,.rpe-mobile .rm-dock{grid-template-columns:repeat(2,minmax(0,1fr))}

@@ -3,18 +3,23 @@
 import { words } from "./words";
 import { createContext, type ComponentChildren } from "preact";
 import { useContext } from "preact/hooks";
+import type { useBoard } from "../data";
+import type { Focus } from "../steer";
 import type { Board, BoardItem, BoardProps, BoardTarget } from "../model";
 
 export type Pane = "campfire" | "tabletop" | "window" | "reply" | "outline" | "library" | "waiting" | "agent";
 export type Screen = Pane | "operators" | "feed" | "detail" | "record";
-export interface MobileProps extends BoardProps {
+type Reader = Omit<ReturnType<typeof useBoard>,
+  "line" | "commands" | "waiting" | "sessionControls" | "laneControls" | "runControls">;
+
+export interface MobileProps extends Reader {
   rows: number;
   lines: number;
   focusId?: string;
-  focus(id: string): void;
+  focusPin?: string;
+  focus(id: string, pin?: string): void;
   show(pane: Pane, target?: BoardTarget): void;
   inspect(item: BoardItem): void;
-  shortcut(key: string, target: BoardTarget | null): boolean;
   column(props: {
     data: BoardProps; id: string; title: string; rows: readonly BoardItem[]; active: boolean;
     limit: number; lines: number; selected?: string;
@@ -26,7 +31,6 @@ export const MobileStatus = createContext<{
   pane?: Pane;
   beat?: string;
   speakers?: readonly { name: string; sessionId?: string }[];
-  decisions?: number;
   returnLive?(): void;
 }>({});
 
@@ -35,6 +39,7 @@ export interface Navigation {
   target: BoardTarget | null;
   selected?: string;
   blocked: boolean;
+  focus?: Focus;
   limit: number;
   brief(text: string): string;
   open(id: string): void;
