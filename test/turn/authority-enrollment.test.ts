@@ -1675,6 +1675,164 @@ test.each(["replacement", "change", "deletion", "missing"])("the installed owner
   }
 });
 
+test("the signed Assistant page stops its first silent request and shows the receipt on return", async () => {
+  const bed = await makeBed();
+  const { config, local } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  beds.push(bed);
+  const held = gate();
+  try {
+    const arrived = Promise.withResolvers<void>();
+    const model = scriptedModel([() => {
+      arrived.resolve();
+      return { pieces: [{ hold: held }, { text: "late coast" }] };
+    }], { contextWindow: 128_000, maxTokens: 4000 });
+    const account = crypto.randomUUID();
+    let signedOut = false;
+    const live = compose({ ...local, retention: { work: assistantWork() },
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } },
+      async fetch(url, init) {
+        if (url === LUMIVERSE + "/api/auth/sign-in/username" && init.method === "POST") {
+          expect(JSON.parse(String(init.body))).toEqual({ username: "port", password: "bay" });
+          return Response.json({ token: account, user: { id: OWNER, username: "port" } });
+        }
+        if (url === LUMIVERSE + "/api/auth/sign-out" && init.method === "POST" &&
+            new Headers(init.headers).get("authorization") === "Bearer " + account) {
+          signedOut = true;
+          return Response.json({});
+        }
+        return local.fetch(url, init);
+      },
+    });
+    const app = await bed.open({ areas: live.areas, config });
+    const server = await app.start();
+    const lane = live.turns()!.authority!;
+    const owner = lane.current();
+    expect(owner).toBeDefined();
+    const browser = browserDeps();
+    const timers = { ...browser.timers, now: app.now };
+    const tokens = storedTokens(null);
+    const settings = createUiSettings(null);
+    // Observe only requests the page issues. No extra head or command reads.
+    const posts: URL[] = [];
+    const catalog = Promise.withResolvers<void>();
+    const active = Promise.withResolvers<Record<string, unknown>>();
+    const stopped = Promise.withResolvers<void>();
+    const effective = Promise.withResolvers<void>();
+    const returned = Promise.withResolvers<void>();
+    let lists = 0, returning = false;
+    const client = createClient(webConnector(server.loopback, tokens, {
+      ...browser, timers, async fetch(url, init) {
+        const request = new URL(url);
+        const { pathname } = request;
+        const back = returning;
+        if (init.method === "POST") posts.push(request);
+        const reply = await fetch(url, { ...init, cache: "no-store" });
+        if (pathname === "/api/v1/talks") {
+          // The first enrollment can start from an unavailable catalog.
+          if (init.method === "GET" && ++lists === 2) catalog.resolve();
+          if (init.method === "POST" && !reply.ok) active.reject(Error("opening " + reply.status));
+        } else if (/^\/api\/v1\/talks\/[^/]+$/.test(pathname)) {
+          const page: unknown = await reply.clone().json();
+          if (back && !reply.ok) returned.reject(Error("return " + reply.status));
+          else if (back) returned.resolve();
+          else if (isRecord(page) && isRecord(page.talk)) {
+            if (isRecord(page.talk.stoppable)) active.resolve(page.talk.stoppable);
+            else if (posts.length === 2 && page.talk.run === null) stopped.resolve();
+          }
+        } else if (pathname.endsWith("/stop") || pathname.includes("/live/receipts/")) {
+          if (reply.ok) {
+            const value: unknown = await reply.clone().json();
+            if (!isRecord(value) || !isRecord(value.receipt) || value.receipt.state !== "effective")
+              effective.reject(Error("ineffective command"));
+            else if (!pathname.endsWith("/stop") || isRecord(value.talk) && value.talk.rev === request.searchParams.get("rev"))
+              effective.resolve();
+          } else if (!pathname.endsWith("/stop")) effective.reject(Error("receipt " + reply.status));
+        }
+        return reply;
+      },
+    }, settings));
+    const sessions = createSessions(server.loopback, tokens, null, { ...browser, timers }, settings, () => client.reconnect());
+    const route = createStore<Route>({ page: "assistant", chat: null });
+    const shell: UiApp = {
+      shell: "web", route, timers, webSession: sessions.lifetime, client,
+      keptHost() { throw Error("unexpected"); }, async kept() { throw Error("unexpected"); },
+      go(next) { route.set(next); draw(); },
+    };
+    function draw() {
+      render(h(AppContext.Provider, { value: shell, children: h(UiSettingsContext.Provider, { value: settings,
+        children: h(PageFor, { route: route.get() }) }) }), document.body);
+    }
+    const dom = openPage();
+    const root = dom.document.body;
+    try {
+      await sessions.withAccount("port", "bay");
+      expect(sessions.lifetime.get()?.ends).toBeGreaterThan(app.now());
+      expect(lane.current()).toEqual(owner);
+      client.reconnect();
+      await settle();
+      expect(client.state.get().phase).toBe("direct");
+      await act(draw);
+      await catalog.promise;
+      await act(settle);
+      expect(client.subscriptions?.get()).toBe("attached");
+      expect(lane.current()).toEqual(owner);
+      expect(root.querySelector("[data-talk]")).toBeNull();
+      await act(() => button(root, "New thread").click());
+      const box = root.querySelector("[data-talk-composer] textarea")!;
+      box.value = "shore";
+      await act(() => { box.dispatchEvent(new PageEvent("input")); });
+      await act(() => { root.querySelector("[data-talk-composer]")!.dispatchEvent(new PageEvent("submit")); });
+      const [target] = await Promise.all([active.promise, arrived.promise]);
+      await act(settle);
+      const id = route.get().at?.[0]!;
+      expect(route.get()).toMatchObject({ page: "assistant", chat: null });
+      expect(root.querySelector("[data-talk-entries]")!.textContent).toContain("shore");
+      expect(model.requests[0]!.pushed).toEqual([]);
+      expect(held.isOpen).toBeFalse();
+      await act(() => button(root, "Stop").click());
+      await effective.promise;
+      await stopped.promise;
+      held.open();
+      await act(settle);
+      const op = posts[1]!.searchParams.get("op");
+      if (!op) throw Error("missing operation");
+      expect(Object.fromEntries(posts[1]!.searchParams)).toEqual({ ...target, op });
+      const receipt = () => root.querySelector(`[data-receipt="${op}"]`)?.textContent;
+      const outcome = receipt();
+      expect(outcome).toContain("stopTalk");
+      expect(outcome).toContain("effective");
+      expect(root.textContent).not.toContain("late coast");
+      await act(() => root.querySelectorAll("button").find(b => b.getAttribute("aria-label") === "Back to the threads")!.click());
+      expect(receipt()).toBeUndefined();
+      returning = true;
+      await act(() => root.querySelector(`[data-talk="${id}"] button`)!.click());
+      await returned.promise;
+      await act(settle);
+      expect(receipt()).toBe(outcome);
+      expect(root.querySelector("[data-talk-entries]")!.textContent).toContain("shore");
+      expect(root.textContent).not.toContain("late coast");
+      expect(root.querySelectorAll("button").some(b => b.textContent === "Stop")).toBeFalse();
+      expect(posts.map(url => url.pathname)).toEqual(["/api/v1/talks", "/api/v1/talks/" + id + "/stop"]);
+      expect(model.requests).toHaveLength(1);
+      expect(model.requests[0]!.pushed).toEqual([]);
+      await act(() => sessions.signOut());
+      expect(signedOut).toBeTrue();
+      expect(tokens.get()).toBeNull();
+      expect(sessions.lifetime.get()).toBeNull();
+      expect(lane.current()).toEqual(owner);
+    } finally {
+      held.open();
+      await act(() => render(null, document.body));
+      sessions.stop();
+      client.close();
+      dom.close();
+    }
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
 async function servingThread(bed: Bed, mode?: "deferred" | "job", fresh = false) {
   const { setup, first, auth, config, local } = await initialOwner(bed);
   const shared = fresh ? await prepareRetainedOwner(setup, first, auth)
