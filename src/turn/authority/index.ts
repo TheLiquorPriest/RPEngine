@@ -12,6 +12,9 @@ import type { Store } from "../../store";
 import { boardGroup } from "../board/active";
 import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, type ReadWitness, requireEvidence, same } from "../evidence/scope";
+import { installedPanes } from "../panes/installed";
+import { reads, retainSelection } from "../panes/selection";
+import type { Turns } from "../lane";
 import { bindReply, leadCurrent } from "./contracts";
 import { deferred, liveAuthority, presented } from "./live";
 import { jobApprovals } from "./job-approval";
@@ -21,7 +24,7 @@ import { authenticated, chatStamp, press, readDestination, sameScope } from "./o
 import { correction, deliveryCurrent, enrolled, producerPort, requestBasis, sponsorOf } from "./producer";
 import { validate } from "./proof";
 import { discover, observer, unsettled } from "./recovery";
-import type { AuthoritySource, Catalog, LaneAuthority, Lookup, Press, ReadTarget, Recovery, SeatOwner } from "./types";
+import type { AuthoritySource, Catalog, Held, LaneAuthority, Lookup, Press, ReadTarget, Recovery, SeatOwner } from "./types";
 
 export type * from "./types";
 export { bindAuthority, takeAuthority } from "./source";
@@ -304,7 +307,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   };
 
   async function run<T>(locator: Lookup, signal: AbortSignal, call: (op: Operation, markStored: () => void) => Promise<T>, page?: Page, auth = page?.auth,
-    prior?: { check(placing?: string): boolean; pending: Operation }) {
+    prior?: { check(placing?: string): boolean; pending: Operation }, pane?: Held) {
     const resolver = source;
     const handle = peer;
     const recovery = locator.kind === "recover";
@@ -345,7 +348,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     if (pending) app.builds.stopping.addEventListener("abort", cancel, { once: true });
     try {
       const interrupts = [signal, stop.signal, app.builds.withdrawing, pending?.signal ?? app.builds.stopping];
-      const held = await resolver.hold(structuredClone(locator), AbortSignal.any(interrupts), auth, definition);
+      const held: Awaited<ReturnType<AuthoritySource["hold"]>> = pane ?? await resolver.hold(structuredClone(locator), AbortSignal.any(interrupts), auth, definition);
       requireEvidence(held, "forbidden");
       let op: Operation | undefined;
       let untrack: (() => void) | undefined;
@@ -355,7 +358,9 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const facts = structuredClone(held.current(app.db));
         requireEvidence(facts, "forbidden");
         requireEvidence(typeof held.provenance === "function", "unavailable");
-        validate(facts, locator);
+        const read = pane && reads.get(pane);
+        requireEvidence(!pane || read, "forbidden");
+        validate(facts, locator, read);
         const writer = ({ scope, root }: Catalog) =>
           resolver.writer({ user: scope.user, chat: scope.chat, session: root });
         const owner = writer(facts);
@@ -401,7 +406,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
             const issued = now.assignment?.member ? now.assignment.issuer : now.deliveryProof?.launch?.issuer;
-            if (!matches(now.registry, (turn || lead) && issuer?.registry ? issuer.registry() : source.registry()) || !matches(now.limits, source.limits())
+            if (!matches(now.registry, read ? read.facts.registry : (turn || lead) && issuer?.registry ? issuer.registry() : source.registry()) || !matches(now.limits, source.limits())
               || account.host !== env.id || account.user !== now.scope.user
               || (issued ? !same(issued, account) : account.principal !== now.scope.principal)
               || account.generation !== now.scope.generation) return false;
@@ -429,7 +434,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           return stampOfTurn ? nowStamp === stampOfTurn.original || nowStamp === stampOfTurn.pending : nowStamp === original;
         };
         const candidate = page && "control" in page ? press(facts, page.target, page.control, page.variant) : undefined;
-        if (page && !("control" in page)) readDestination(facts, page.target);
+        if (page && !("control" in page)) readDestination(facts, page.target, read);
         const retainedWriter = prior && stampOfTurn?.retainedWriter;
         const currentWriter = () => {
           if (!lead) return writer(facts) === owner && address(resolver, facts);
@@ -817,7 +822,12 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
                 && writer.current() && writer.facts.run === part.run && writer.facts.use.kind === "effect"
                 && writer.facts.use.action === "reply.release" && same(writer.facts.binding?.approval.release?.part, part.part), "forbidden");
               if (writer.held.placeLead) {
-                return writer.held.placeLead(() => sink.accepted === accepted && op.current() && writer.current(), part, span, delta);
+                const state = await writer.held.placeLead(() => sink.accepted === accepted && op.current() && writer.current(), part, span, delta);
+                if (state === "placed" && writer.held.outline) {
+                  // Failure to retain a read selection cannot undo an accepted answer.
+                  try { await retainSelection(app, store, source, writer); } catch { /* No selection is available for this reply. */ }
+                }
+                return state;
               }
               requireEvidence(!issuer?.launch && accepted, "forbidden");
               return accepted.call(sink, part, span, delta);
@@ -838,5 +848,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       });
     };
   }
-  return { lane, enrolledAnswer, deliveries, drain() { draining = true; }, close };
+  const panes = (turns: Turns) => installedPanes(app, turns, source, (auth, target, signal, held, call) =>
+    run({ kind: "page", user: user(), target }, signal, op => call(op.facts.use), { auth, target }, auth, undefined, held));
+  return { lane, panes, enrolledAnswer, deliveries, drain() { draining = true; }, close };
 }

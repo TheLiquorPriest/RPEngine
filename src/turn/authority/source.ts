@@ -7,6 +7,7 @@ import type { CallAuth } from "../../app/routes";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
+import { origins } from "../panes/selection";
 import { retainedAddress } from "../retention";
 import { waitingApproval } from "../steer";
 import { historyHold, historyPass } from "./history";
@@ -302,7 +303,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     requireEvidence(current(), "unavailable");
     return current;
   }
-  return {
+  const source: AuthoritySource = {
     emptyTalks,
     get leadIssuer() { return input.leadIssuer; },
     ...(threads && {
@@ -710,4 +711,14 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       };
     },
   };
+  if (installed && threads?.issued && input.leadIssuer?.play) {
+    const issued = threads.issued;
+    origins.set(source, {
+      resolve: (seat, turn) => !sourceClosed && available() ? resolve(seat, turn) : undefined,
+      page: auth => !sourceClosed && available() && auth.user === owner && authenticated(app, auth)
+        && threads.issued === issued && issued.call(threads, auth),
+      seal: value => sign(["pane", owner, value]),
+    });
+  }
+  return source;
 }

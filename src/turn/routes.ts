@@ -38,6 +38,8 @@ import { CARRIED_SESSION, playedUnder, type RunRecord } from "./runs";
 import { turnSettings } from "./settings";
 import type { UsageWeights } from "./usage";
 import { givenRoutes } from "./given-routes";
+import { artifactRoutes } from "./artifact-routes";
+import { windowRoutes } from "./window-routes";
 import { boardRoutes } from "./board-routes";
 import type { BoardBinding } from "./board/binding";
 import { steerOps } from "./steer";
@@ -1086,6 +1088,8 @@ export function turnRoutes(deps: TurnRoutesDeps) {
     ...worldRoutes(turns),
     ...givenRoutes(turns),
     ...boardRoutes({ db: turns.store.db, trace: turns.trace, watches: turns.harness.watches, evidence: turns.harness.evidence }, deps.board),
+    ...windowRoutes(turns.harness, turns.panes),
+    ...artifactRoutes(turns.harness, turns.panes),
     ...liveRoutes(turns),
     ...rulesRoutes(turns),
     ...reviewRoutes(turns, deps.shared),

@@ -6,6 +6,7 @@ import type { CallAuth } from "../../app/routes";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same } from "../evidence/scope";
+import type { Read } from "../panes/selection";
 import type { Admission, Destination, Press, ReadTarget } from "./types";
 
 export function authenticated(app: App, auth: CallAuth): boolean {
@@ -41,8 +42,13 @@ function page(facts: Admission, target: Destination) {
     && (target.run === undefined || target.run === run), "forbidden");
 }
 
-export function readDestination(facts: Admission, target: ReadTarget) {
+export function readDestination(facts: Admission, target: ReadTarget, read?: Read) {
   page(facts, target);
+  if (read) {
+    requireEvidence(target.kind === "pane" && same(target, read.target) && same(facts.use, read.facts.use)
+      && facts.checkpoint === read.facts.checkpoint && facts.scope.generation === target.generation, "forbidden");
+    return;
+  }
   const { use, scope, run } = facts;
   requireEvidence((use.kind === "summary" || use.kind === "detail") && use.kind === target.depth
     && use.field === target.field && (use.kind === "detail" ? nonblank(use.field) : use.field === undefined)
