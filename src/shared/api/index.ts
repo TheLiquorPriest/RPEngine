@@ -6739,6 +6739,32 @@ export interface WindowKept {
 /** How long a shared window lives: the turn, the scene, or the chat. */
 export type WindowLife = "turn" | "scene" | "chat";
 
+/** The disposition of a work operation. */
+export interface WorkCommandDecision {
+  op: string;
+  state: "pending" | "staged" | "applied" | "committed" | "placed" | "declined" | "refused" | "conflict" | "uncertain" | "superseded" | "reversed" | "stale" | "cancelled" | "unavailable";
+  assignment?: string;
+  attempt?: string;
+  message?: string;
+  join?: string;
+  subscription?: string;
+  delivery?: "queued" | "admitted" | "sent" | "acknowledged" | "superseded" | "rejected" | "undeliverable";
+  survivors?: { assignment: string; piece?: string; attempt: string }[];
+}
+
+/** One authorized operation on an observed target. */
+export interface WorkCommandPress {
+  op: string;
+  action: "subscribe" | "unsubscribe" | "join" | "detach" | "transfer" | "steer" | "answer" | "cancel" | "resume" | "retry";
+  revision: string;
+  generation: string;
+  piece?: string;
+  attempt?: string;
+  submission?: string;
+  recipient?: string;
+  recipientGeneration?: string;
+}
+
 /** A workflow in force for a chat (its file `<name>.md` in a level's workflows folder, the nearest of its name): its name, file and level, the farther files it replaces, when it fits (listed in the index; absent, never listed), the situations that hand it to the briefing whole, its phases in order (each a name, one line, and the skills it gives whole), and every field of its header as written, a host's own among them. */
 export interface WorkflowView {
   name: string;
@@ -6749,6 +6775,15 @@ export interface WorkflowView {
   situations?: string[];
   phases: { name: string; line: string; skills?: string[] }[];
   header: { [key: string]: JsonValue };
+}
+
+/** One authorized page at its pinned revision. */
+export interface WorkPageView {
+  revision: string;
+  next?: string;
+  incomplete: boolean;
+  state?: string;
+  items: { id: string; revision?: string; state?: string; attempt?: string; generation?: string; submission?: string; piece?: string; slot?: number; at?: number; freshness?: string; result?: { revision: string; attempt: string; provisional: boolean }; partial?: { revision: string; attempt: string; provisional: boolean }; interrupt?: string; nextDue?: number }[];
 }
 
 /** The assignment and attempt that produced this work. */
@@ -10924,7 +10959,7 @@ export interface ApiRoutes {
   /** TalkStopped */
   "POST /api/v1/talks/:talk/stop": {
     params: { talk: string };
-    query: { op: string; run: string; generation: string; rev: string; epoch: string };
+    query: { op?: string; run?: string; generation?: string; rev?: string; epoch?: string };
     body: undefined;
     reply: TalkStopped;
     paged: false;
@@ -10971,6 +11006,36 @@ export interface ApiRoutes {
     long: true;
     joined: false;
   };
+  /** Lists assignments for one session. */
+  "GET /api/v1/work": {
+    params: Record<string, never>;
+    query: { space: string; owner: string; session: string; chat?: string; cursor?: string; limit?: number; revision?: string };
+    body: undefined;
+    reply: WorkPageView;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Reads the pieces of an assignment. */
+  "GET /api/v1/work/:assignment": {
+    params: { assignment: string };
+    query: { space: string; owner: string; session: string; chat?: string; cursor?: string; limit?: number; revision?: string };
+    body: undefined;
+    reply: WorkPageView;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Addresses one work command or rejoins its receipt. */
+  "POST /api/v1/work/:assignment/commands": {
+    params: { assignment: string };
+    query: { space: string; owner: string; session: string; chat?: string };
+    body: WorkCommandPress;
+    reply: WorkCommandDecision;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** Read current or historical requirements for a specific assignment attempt. */
   "GET /api/v1/work/:assignment/contracts": {
     params: { assignment: string };
@@ -11000,6 +11065,36 @@ export interface ApiRoutes {
     paged: false;
     long: false;
     joined: true;
+  };
+  /** Reads a section at its assignment and item revisions. */
+  "GET /api/v1/work/:assignment/details": {
+    params: { assignment: string };
+    query: { space: string; owner: string; session: string; chat?: string; cursor?: string; limit?: number; revision: string; piece?: string; pieceRev?: string; join?: string; joinRev?: string; section: "joins" | "subscriptions" | "ready" | "pending" | "attempts" | "waits" | "partials" | "questions" | "effects" | "deliveries" };
+    body: undefined;
+    reply: WorkPageView;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Reads ordered events for an assignment. */
+  "GET /api/v1/work/:assignment/events": {
+    params: { assignment: string };
+    query: { space: string; owner: string; session: string; chat?: string; cursor?: string; limit?: number; after?: string; check?: boolean };
+    body: undefined;
+    reply: WorkPageView;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Reads a range of one immutable result. */
+  "GET /api/v1/work/:assignment/pieces/:piece/result": {
+    params: { assignment: string; piece: string };
+    query: { space: string; owner: string; session: string; chat?: string; revision: string; attempt: string; from: number; to: number; cursor?: string };
+    body: undefined;
+    reply: { revision: string; from: number; to: number; text?: string; provisional: boolean; missing: { from: number; to: number }[]; next?: number; cursor?: string };
+    paged: false;
+    long: false;
+    joined: false;
   };
   /** His worlds, by name. */
   "GET /api/v1/worlds": {

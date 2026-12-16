@@ -1,7 +1,7 @@
 // §5.revisions. Preserve the original page press apart from the destination's
 // current view. A tool argument, an account id or a copied scope is insufficient.
-import * as harness from "rp-harness";
-import type { Control, OwnerCandidate, OwnerCommand, RunScope, RunView, StandingView, TrustedRunScope, TrustedScope } from "rp-harness/contract";
+import { localScope } from "rp-harness";
+import type { Control, OwnerCandidate, OwnerCommand, RunView, StandingView, TrustedScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import type { CallAuth } from "../../app/routes";
 import type { Store } from "../../store";
@@ -144,8 +144,6 @@ export function ownerPage(app: App, auth: CallAuth, user: string, signal: AbortS
 }
 
 export function ownerScope({ user, session, chat, turn }: { user: string; session: string; chat?: string; turn?: string }) {
-  const { localScope } = harness as typeof harness & { localScope?(host: string, scope: RunScope): TrustedRunScope };
-  requireEvidence(localScope, "unavailable");
   requireEvidence(chat !== undefined || turn === undefined, "forbidden");
   return localScope("rpe", chat === undefined ? { user, session, chat } : { user, session, chat, turn });
 }

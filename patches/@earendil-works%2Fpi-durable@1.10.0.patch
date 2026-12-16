@@ -1,5 +1,5 @@
 diff --git a/dist/env/index.d.ts b/dist/env/index.d.ts
-index e30c237f1916874ff593c7f5fa70c0f5c86c046c..510ef3733d672c05ab6285af3a62839b6b61115f 100644
+index 06d2114a1d5b9bd2d4dbbac93976598f5a1b4f9f..46d5f49e758acbb3e2b86904d19dc2183dfb3529 100644
 --- a/dist/env/index.d.ts
 +++ b/dist/env/index.d.ts
 @@ -32,6 +32,13 @@ export interface FileInfo {
@@ -16,7 +16,7 @@ index e30c237f1916874ff593c7f5fa70c0f5c86c046c..510ef3733d672c05ab6285af3a62839b
  }
  export interface TextLine {
      text: string;
-@@ -186,7 +193,14 @@ export interface FileSystem {
+@@ -236,7 +243,14 @@ export interface FileSystem {
      openBinaryReader(path: string, options: {
          noFollow?: boolean;
      } | undefined, context: Context): Promise<Result<BinaryReader, FileError>>;
@@ -32,7 +32,7 @@ index e30c237f1916874ff593c7f5fa70c0f5c86c046c..510ef3733d672c05ab6285af3a62839b
      appendFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>>;
      /** Truncate or extend a file to exactly `size` bytes. */
      truncateFile(path: string, size: number, context: Context): Promise<Result<void, FileError>>;
-@@ -222,9 +236,19 @@ export interface FileSystem {
+@@ -277,9 +291,19 @@ export interface FileSystem {
      watch(targets: readonly WatchTarget[], onChange: (change: FileChange) => void, context: Context): Promise<Result<FileWatcher, FileError>>;
      canonicalPath(path: string, context: Context): Promise<Result<string, FileError>>;
      exists(path: string, context: Context): Promise<Result<boolean, FileError>>;
@@ -52,7 +52,7 @@ index e30c237f1916874ff593c7f5fa70c0f5c86c046c..510ef3733d672c05ab6285af3a62839b
      remove(path: string, options: {
          recursive?: boolean;
          force?: boolean;
-@@ -263,6 +287,11 @@ export interface ShellExecOptions {
+@@ -318,6 +342,11 @@ export interface ShellExecOptions {
       * as `info.skipped`. Without it, every chunk is delivered.
       */
      window?: ShellOutputWindow;
@@ -158,42 +158,23 @@ index 118ab7a8ef5ad4604ca2b9306c78c93f8ecdaaf7..5cfbf7cbf0a193b81233175b40f28cc4
          }
          catch (error) {
 diff --git a/package.json b/package.json
-index de3d8bc23f5ee29215b5126ac39fef0001951ada..1fed8e25da97a3d9ff191e3e4e0a3681d4bf4d76 100644
+index d17589c581ef4b2c9f7aef454dd90a5ed85bb4b2..13afc35215ed0ffb5fe19a13555227fd188d760a 100644
 --- a/package.json
 +++ b/package.json
-@@ -36,6 +36,12 @@
- 			"import": "./dist/tool-search/index.js",
- 			"default": "./dist/tool-search/index.js"
- 		},
-+		"./search": {
-+			"source": "./src/search.ts",
-+			"types": "./dist/search.d.ts",
-+			"import": "./dist/search.js",
-+			"default": "./dist/search.js"
-+		},
- 		"./tools": {
- 			"source": "./src/tools/index.ts",
- 			"types": "./dist/tools/index.d.ts",
-@@ -78,6 +84,12 @@
- 			"import": "./dist/images/pi-images/node.js",
- 			"default": "./dist/images/pi-images/node.js"
- 		},
+@@ -80,0 +81,6 @@
 +		"./images/pi-images/node-worker": {
 +			"source": "./src/images/pi-images/node-worker.ts",
 +			"types": "./dist/images/pi-images/node-worker.d.ts",
 +			"import": "./dist/images/pi-images/node-worker.js",
 +			"default": "./dist/images/pi-images/node-worker.js"
 +		},
- 		"./images/pi-images/cloudflare": {
- 			"source": "./src/images/pi-images/cloudflare.ts",
- 			"types": "./dist/images/pi-images/cloudflare.d.ts",
 diff --git a/dist/harness/generation.js b/dist/harness/generation.js
-index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55bf11fcb3b 100644
+index e456da6c6d234a6898d34e230f16862e3ea074d0..4b2ab4d2052111c53100795679122e5f0362fd0d 100644
 --- a/dist/harness/generation.js
 +++ b/dist/harness/generation.js
 @@ -11,7 +11,7 @@ import { cutOffCount, cutOffTooOften, endRun, LiveDoc, PROGRESS_COMMIT, salvagea
  import { PartialChanges } from "./partial-changes.js";
- import { planSystemEntries, renderSections, replaySections } from "./prompt.js";
+ import { planSystemEntry, renderSections, replaySections } from "./prompt.js";
  import { ensureProviderSessionId } from "./provider.js";
 -import { endedByCrashes } from "./scheduler.js";
 +import { closeSignal, endedByCrashes } from "./scheduler.js";
@@ -245,10 +226,10 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
              }
 @@ -87,13 +96,13 @@ export const GenerationTask = defineTask({
              }), context);
-             const entries = planSystemEntries(view, desired, agent.tools, runtime.now());
+             const entry = planSystemEntry(view, desired, agent.tools, runtime.now());
              const threshold = compacted === undefined
--                ? thresholdCompaction(view, entries, resolved.contextWindow, compactionPolicy(settings, model, agent.compaction))
-+                ? thresholdCompaction(view, entries, resolved, compactionPolicy(settings, model, agent.compaction))
+-                ? thresholdCompaction(view, entry, resolved.contextWindow, compactionPolicy(settings, model, agent.compaction))
++                ? thresholdCompaction(view, entry, resolved, compactionPolicy(settings, model, agent.compaction))
                  : undefined;
              if (threshold === "blocking") {
                  // Compact first and prepare again; the transcript is unchanged until the compaction appends.
@@ -298,7 +279,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
                  signal: runtime.signal,
                  telemetry: context.telemetry,
                  sessionId: await ensureProviderSessionId(runtime, context),
-@@ -154,12 +168,19 @@ export const GenerationTask = defineTask({
+@@ -154,19 +168,33 @@ export const GenerationTask = defineTask({
                  onPayload: (payload) => providerPayload(runtime, model, payload, context),
              };
              const message = await streamResponse(runtime, model, messages, options, attempt, context);
@@ -312,14 +293,16 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
              await classify(runtime, request, message, context);
 +            held.delete(runtime.taskId);
          },
-         /** After the backoff's sleep; a run before `until` (an early wake, or a record of an earlier version) sleeps again. */
+-        /** After the backoff's sleep; a run before `until` (an early wake, or a record of an earlier version) sleeps again. */
++        /** Only a committed interruption can pass the original backoff early. Its checkpoint ends with this phase. */
          retry: async (task, runtime, context) => {
 -            const { attempt, compacted, until, poll } = task.state.checkpoint;
 +            const { attempt, compacted, until, poll, compact } = task.state.checkpoint;
              if (cutOffTooOften(task, runtime))
                  return endCutOff(runtime, task, context);
-             if (until > runtime.now())
-@@ -167,6 +188,13 @@ export const GenerationTask = defineTask({
+-            if (until > runtime.now())
++            if (task.state.checkpoint.retryNow !== true && until > runtime.now())
+                 return runtime.sleepUntil(until, task.state.checkpoint, context);
              await runtime.commit(async (tx) => {
                  const live = await tx.doc(LiveDoc, runtime.conversationId);
                  const kept = compacted === undefined ? {} : { compacted };
@@ -426,22 +409,18 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
              for (const call of unstarted) {
                  // A call its request did not offer could not have run either way.
                  const unoffered = live.tools?.find((slot) => slot.callId === call.id)?.unoffered === true;
-@@ -346,16 +428,17 @@ function createToolTask(tx, runtime, assistant, callId, unoffered) {
- /**
-  * Which threshold compaction preparation starts before its request (spec §8.3): `blocking` above
-  * `contextWindow - reserveTokens`, `background` above the background threshold, and only when range selection finds a
-- * cut. The caller starts a background one only while no compaction is listed.
-+ * cut. The caller starts a background one only while no compaction is listed. Tokens are estimated as the model's
-+ * `estimate` says.
+@@ -349,14 +431,14 @@ function createToolTask(tx, runtime, assistant, callId, unoffered) {
+  * cut, counting the `pi.system` entry preparation is about to append (`planned`). The caller starts a background one
+  * only while no compaction is listed.
   */
 -function thresholdCompaction(view, planned, contextWindow, policy) {
 -    if (!policy.enabled || contextWindow <= 0)
 +function thresholdCompaction(view, planned, model, policy) {
 +    if (!policy.enabled || model.contextWindow <= 0)
          return undefined;
--    const tokens = estimateContext(view, planned.flatMap((entry) => entry.model ?? []));
+-    const tokens = estimateContext(view, planned?.model ?? []);
 -    const blocking = contextWindow - policy.reserveTokens;
-+    const tokens = estimateContext(view, planned.flatMap((entry) => entry.model ?? []), model.estimate);
++    const tokens = estimateContext(view, planned?.model ?? [], model.estimate);
 +    const blocking = model.contextWindow - policy.reserveTokens;
      const background = blocking - policy.backgroundTokens;
      const over = tokens > blocking ? "blocking" : policy.backgroundTokens > 0 && tokens > background ? "background" : undefined;
@@ -450,7 +429,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
          return undefined;
      return over;
  }
-@@ -385,15 +468,25 @@ async function failModelError(runtime, text, context) {
+@@ -386,16 +468,26 @@ async function failModelError(runtime, text, context) {
  }
  /**
   * The host stopped while this attempt's request or poll was in flight (`TaskRecord.restarts`): a failed attempt under
@@ -464,7 +443,8 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
      const { attempt, compacted } = checkpoint;
      const policy = runtime.settings.retry;
 -    const retry = policy.enabled && attempt <= policy.maxRetries;
--    const until = retry ? runtime.now() + retryDelayMs(policy, attempt) : 0;
+-    const from = runtime.now();
+-    const until = retry ? from + retryDelayMs(policy, attempt) : 0;
      const polled = checkpoint.phase === "poll" ? checkpoint : undefined;
 +    const partial = (await runtime.snapshot(LiveDoc, runtime.conversationId, context))?.generation?.message;
 +    const decided = await failedAttempt(runtime, {
@@ -476,11 +456,12 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
 +        ...(partial === undefined ? {} : { message: { ...copyJson(partial), stopReason: "aborted" } }),
 +    }, context);
 +    const retry = decided !== undefined ? decided.retry : policy.enabled && attempt <= policy.maxRetries;
-+    const until = retry ? runtime.now() + (decided?.retry === true ? decided.delayMs : retryDelayMs(policy, attempt)) : 0;
++    const from = runtime.now();
++    const until = retry ? from + (decided?.retry === true ? decided.delayMs : retryDelayMs(policy, attempt)) : 0;
      const text = polled === undefined
          ? `The host stopped while the model was answering, on attempt ${attempt}`
          : `The host stopped while the deferred answer was fetched, on attempt ${attempt}`;
-@@ -406,6 +499,10 @@ async function interrupted(runtime, checkpoint, context) {
+@@ -408,6 +500,10 @@ async function interrupted(runtime, checkpoint, context) {
          const live = await tx.doc(LiveDoc, runtime.conversationId);
          await convertPartial(tx, live, runtime.conversationId);
          if (failure === undefined) {
@@ -488,10 +469,10 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
 +            if (decided?.retry === true && decided.input !== undefined && polled === undefined) {
 +                await tx.appendEntry(UserEntry, runtime.conversationId, { model: [{ role: "user", content: decided.input, timestamp: runtime.now() }] });
 +            }
-             live.generation = { attempt, retry: { at: until, error: text } };
+             live.generation = { attempt, retry: { from, at: until, error: text } };
              const poll = polled === undefined
                  ? {}
-@@ -415,6 +512,9 @@ async function interrupted(runtime, checkpoint, context) {
+@@ -417,6 +513,9 @@ async function interrupted(runtime, checkpoint, context) {
                          ...(polled.thinkingLevel === undefined ? {} : { thinkingLevel: polled.thinkingLevel }),
                          cutoff: polled.cutoff,
                          handle: polled.handle,
@@ -501,7 +482,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
                      },
                  };
              const next = { phase: "retry", attempt, ...(compacted === undefined ? {} : { compacted }), until, ...poll };
-@@ -466,12 +566,52 @@ async function cancelDeferred(runtime, checkpoint, context) {
+@@ -468,12 +567,52 @@ async function cancelDeferred(runtime, checkpoint, context) {
          await runtime.models.cancelDeferred(model, checkpoint.handle, {
              signal: runtime.signal,
              telemetry: context.telemetry,
@@ -554,7 +535,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
  /** Settle the run's inputs `unanswered` with `no_model` and fail. */
  async function failNoModel(runtime, ref, context) {
      const message = ref === undefined ? "No model is configured" : `Model ${ref.provider}/${ref.modelId} is not available`;
-@@ -522,14 +662,16 @@ async function endFailedRun(tx, runtime, live, failure, end) {
+@@ -524,14 +663,16 @@ async function endFailedRun(tx, runtime, live, failure, end) {
  }
  /**
   * Append a committed partial left by an interrupted, aborted, faulted, or orphaned attempt as an aborted assistant
@@ -576,7 +557,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
  }
  /** The `beforeProviderRequest` replacement chain over one provider request body. */
  async function providerPayload(runtime, model, payload, context) {
-@@ -541,6 +683,25 @@ async function providerPayload(runtime, model, payload, context) {
+@@ -543,6 +684,25 @@ async function providerPayload(runtime, model, payload, context) {
      });
      return current;
  }
@@ -602,7 +583,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
  /**
   * Stream one request and return the terminal message. Partials commit as trailing writes at most every
   * `progress.partialIntervalMs` (default 100 ms) with one commit in flight, deferred (`PROGRESS_COMMIT`); `finally` stops
-@@ -610,6 +771,13 @@ async function streamResponse(runtime, model, messages, options, attempt, contex
+@@ -612,6 +772,13 @@ async function streamResponse(runtime, model, messages, options, attempt, contex
          await inFlight;
      }
  }
@@ -616,7 +597,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
  /** Classify a terminal provider message in one commit that also clears the partial. */
  async function classify(runtime, request, message, context) {
      // An abort mark or close: the abort invocation or the reopened run handles the committed state.
-@@ -621,7 +789,19 @@ async function classify(runtime, request, message, context) {
+@@ -623,7 +790,19 @@ async function classify(runtime, request, message, context) {
          message.thinkingLevel = thinkingLevel;
      if (message.stopReason === "deferred" && message.deferred !== undefined) {
          const handle = message.deferred;
@@ -637,7 +618,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
          await runtime.commit(async (tx) => {
              (await tx.doc(LiveDoc, conversationId)).generation = { attempt, deferred: { pollAt } };
              const checkpoint = {
-@@ -633,8 +813,11 @@ async function classify(runtime, request, message, context) {
+@@ -635,8 +814,11 @@ async function classify(runtime, request, message, context) {
                  cutoff,
                  handle,
                  pollAt,
@@ -650,7 +631,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
          }, context);
          return;
      }
-@@ -644,49 +827,63 @@ async function classify(runtime, request, message, context) {
+@@ -646,50 +828,64 @@ async function classify(runtime, request, message, context) {
          return startToolRound(runtime, request, message, calls, context);
      }
      if (message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse") {
@@ -702,7 +683,6 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
 -        isRetryableAssistantError(message) &&
 -        policy.enabled &&
 -        attempt <= policy.maxRetries;
--    const until = retry ? runtime.now() + retryDelayMs(policy, attempt) : 0;
 +    // An overflow is never retried by the policy: only a compaction can make the next request fit.
 +    const retry = decided !== undefined
 +        ? decided.retry
@@ -711,7 +691,9 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
 +            isRetryableAssistantError(message) &&
 +            policy.enabled &&
 +            attempt <= policy.maxRetries;
-+    const until = retry ? runtime.now() + (decided?.retry === true ? decided.delayMs : retryDelayMs(policy, attempt)) : 0;
+     const from = runtime.now();
+-    const until = retry ? from + retryDelayMs(policy, attempt) : 0;
++    const until = retry ? from + (decided?.retry === true ? decided.delayMs : retryDelayMs(policy, attempt)) : 0;
      await runtime.commit(async (tx) => {
          // Read before the first table write; only a failure uses it.
          const failure = retry ? undefined : await prepareFailure(tx, runtime);
@@ -730,7 +712,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
 +                const checkpoint = { phase: "prepare", attempt: attempt + 1, compacted: child, overflow: message.errorMessage ?? "Context overflow", asked: true };
 +                return { status: "waiting", checkpoint, on: [child], policy: "allSettled" };
 +            }
-             live.generation = { attempt, retry: { at: until, error: message.errorMessage ?? "" } };
+             live.generation = { attempt, retry: { from, at: until, error: message.errorMessage ?? "" } };
              const checkpoint = {
                  phase: "retry",
                  attempt,
@@ -740,7 +722,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
              };
              return { status: "sleeping", checkpoint, until };
          }
-@@ -705,7 +902,7 @@ async function classify(runtime, request, message, context) {
+@@ -708,7 +904,7 @@ async function classify(runtime, request, message, context) {
   * `afterRun` hooks selected the run waits for the tasks they ask for, in `finish` and `drain`, before the final
   * boundary; without, selected user items start the next run now.
   */
@@ -749,7 +731,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
      let decided = false;
      let continuation;
      const prepared = [];
-@@ -726,7 +923,7 @@ async function answer(runtime, message, context) {
+@@ -729,7 +925,7 @@ async function answer(runtime, message, context) {
          // The answer waits for its deciders: appended, no boundary, the inputs still open.
          await runtime.commit(async (tx) => {
              const live = await tx.doc(LiveDoc, conversationId);
@@ -758,7 +740,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
              const tasks = await createHookTasks(tx, runtime, prepared);
              delete live.generation;
              if (live.run?.taskId === runtime.taskId)
-@@ -741,7 +938,7 @@ async function answer(runtime, message, context) {
+@@ -744,7 +940,7 @@ async function answer(runtime, message, context) {
          // Queue modes are read on the Session line, when the boundary is decided.
          const boundary = await prepareBoundary(tx, conversationId, runtime.settings);
          const live = await tx.doc(LiveDoc, conversationId);
@@ -767,7 +749,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
          return concludeAnswer(tx, runtime, live, boundary, entry.id, continuation, afterRun);
      }, context);
  }
-@@ -907,15 +1104,77 @@ async function endAnsweredCutOff(runtime, task, answer, context) {
+@@ -912,15 +1108,77 @@ async function endAnsweredCutOff(runtime, task, answer, context) {
  }
  /**
   * Whether an answer's `onYield` continuation is taken (spec §8.3), decided from the inbox before the final boundary
@@ -848,7 +830,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
  /**
   * Append the tool-calling answer and start its tool round in one commit (spec §8.3). Every call gets a tool task owned by
   * the generation, in call order, only the first one now when the round is sequential; a call to a tool the request did
-@@ -932,7 +1191,7 @@ async function startToolRound(runtime, request, message, calls, context) {
+@@ -937,7 +1195,7 @@ async function startToolRound(runtime, request, message, calls, context) {
          calls.some((call) => offered.has(call.name) && tools.find((tool) => tool.name === call.name)?.executionMode === "sequential");
      await runtime.commit(async (tx) => {
          const live = await tx.doc(LiveDoc, conversationId);
@@ -857,7 +839,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
          const slots = [];
          const tools = [];
          const pending = [];
-@@ -1067,11 +1326,13 @@ async function endToolRound(runtime, assistant, tools, taskTerminates, context)
+@@ -1072,11 +1330,13 @@ async function endToolRound(runtime, assistant, tools, taskTerminates, context)
      }, context);
  }
  /**
@@ -875,7 +857,7 @@ index cb9461c181f2aba124f5a0e57f8f45251026544f..2a06443b70dca91e99cbe675ceacf55b
  }
  /**
 diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
-index b122613225b7b4238ecc80497f726d8efaf5f44d..0ed7976aeb2f2b3dd2783e543dc565daa4f2893e 100644
+index 3f8cb4c526574682416f8b6593a5836deb78d374..88f1d76d757389eb23773a8d97063f34b7be8416 100644
 --- a/dist/harness/types.d.ts
 +++ b/dist/harness/types.d.ts
 @@ -6,7 +6,7 @@ import type { Static } from "@earendil-works/pi-schema";
@@ -889,7 +871,7 @@ index b122613225b7b4238ecc80497f726d8efaf5f44d..0ed7976aeb2f2b3dd2783e543dc565da
  import type { ConversationView, ConversationWindow } from "./view.ts";
 @@ -56,6 +56,14 @@ export type SubmissionDraft = {
      readonly onAbort?: "withdraw" | "keep";
-     /** Place the input as this entry; default `pi.user` without data. The kind must not start with `pi.`. */
+     /** Place the input as this entry; default `pi.user` without data. `pi.` kinds are reserved for pi core. */
      readonly entry?: InputEntry;
 +    /**
 +     * `false`: the input never starts a run of its own. It is queued whether the conversation is idle or busy, and is
@@ -902,7 +884,7 @@ index b122613225b7b4238ecc80497f726d8efaf5f44d..0ed7976aeb2f2b3dd2783e543dc565da
  } | {
      readonly type: "write";
      readonly entry: EntryDraft;
-@@ -227,6 +235,8 @@ export interface ToolExecutionApi<TDetails extends JsonValue = JsonValue, C exte
+@@ -229,6 +237,8 @@ export interface ToolExecutionApi<TDetails extends JsonValue = JsonValue, C exte
      readonly taskId: TaskId;
      readonly conversationId: ConversationId;
      readonly callId: string;
@@ -911,7 +893,7 @@ index b122613225b7b4238ecc80497f726d8efaf5f44d..0ed7976aeb2f2b3dd2783e543dc565da
      /** Why this run started after a park; undefined on a fresh call, and in `cancel`. */
      readonly wake: WakeReason | undefined;
      /** What the call last parked with; undefined on a fresh call or after a park without one. */
-@@ -595,6 +605,8 @@ export type ConversationStreamOptions = {
+@@ -621,6 +631,8 @@ export type ConversationStreamOptions = {
      deferred?: boolean | {
          window?: "15m" | "1h" | "24h";
      };
@@ -920,7 +902,7 @@ index b122613225b7b4238ecc80497f726d8efaf5f44d..0ed7976aeb2f2b3dd2783e543dc565da
  };
  /** Durable generation attempt retries; the JSON shape of pi-ai `RetryPolicy`. */
  export type ConversationRetryPolicy = {
-@@ -942,6 +954,20 @@ export interface Harness extends Session {
+@@ -968,6 +980,20 @@ export interface Harness extends Session {
      inspect(context: Context): Promise<HarnessInspection>;
      /** Reacquire a submission, for example after reopen. */
      submission(id: SubmissionId, context: Context): Promise<Submission | undefined>;
@@ -941,7 +923,27 @@ index b122613225b7b4238ecc80497f726d8efaf5f44d..0ed7976aeb2f2b3dd2783e543dc565da
      /** `not_found` for an unknown submission or one of another conversation than `conversationId`. */
      abortSubmission(id: SubmissionId, context: Context, conversationId?: ConversationId): Promise<"aborted" | "already_placed" | "settled" | "not_found">;
      /**
-@@ -1002,8 +1028,99 @@ export interface HookApi extends DocumentReader {
+@@ -975,6 +1001,19 @@ export interface Harness extends Session {
+      * definition cannot take it settles as `orphaned` instead.
+      */
+     abortTask(id: TaskId, context: Context): Promise<"marked" | "terminal">;
++    /**
++     * Release one still-sleeping generation retry in this Harness's transaction, before other table writes.
++     * The first placed submission identifies the run. Recheck authority synchronously in `owns`.
++     * The scheduler consumes the original checkpoint, including any deferred poll or requested compaction.
++     */
++    interruptGenerationRetry(tx: Tx, expected: {
++        readonly conversationId: ConversationId;
++        readonly taskId: TaskId;
++        readonly submissionId: SubmissionId;
++        readonly attempt: number;
++        readonly from: number;
++        readonly at: number;
++    }, owns: () => boolean): Promise<boolean>;
+     /**
+      * `tx.signal()` in a commit of its own: deliver `value` to task `taskId` under `key`. Enables scheduling, so a host
+      * arms its recovery wakeup first, as before `submit()`. Checks nothing about the caller.
+@@ -1028,8 +1067,99 @@ export interface HookApi extends DocumentReader {
      entries(query: Omit<EntryQuery, "conversationId">, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryRecord, Cursor>>;
  }
  export type HookResult<T> = T | undefined | Promise<T | undefined>;
@@ -1041,7 +1043,7 @@ index b122613225b7b4238ecc80497f726d8efaf5f44d..0ed7976aeb2f2b3dd2783e543dc565da
      /** Before every request attempt, including recovery; the result is used for that request only. */
      beforeRequest(request: {
          readonly messages: readonly Message[];
-@@ -1023,6 +1140,12 @@ export interface GenerationHooks {
+@@ -1049,6 +1179,12 @@ export interface GenerationHooks {
      }>;
      /** Every terminal provider message, before classification. */
      afterResponse(message: AssistantMessage, api: HookApi, context: Context): void | Promise<void>;
@@ -1054,7 +1056,7 @@ index b122613225b7b4238ecc80497f726d8efaf5f44d..0ed7976aeb2f2b3dd2783e543dc565da
      /**
       * A final answer; the first result wins. Kind `continue` appends a user message and continues the run. `tasks` decide
       * whether the answer stands (spec suspendable §6): the answer is appended, the run's inputs stay open
-@@ -1085,10 +1208,13 @@ export type AfterToolsDecision = {
+@@ -1111,10 +1247,13 @@ export type AfterToolsDecision = {
  };
  /** A call as tool hooks see it; `parent` is set for a nested call, one a running tool made through `executeTool()`. */
  export type ToolHookCall = ToolCall & {
@@ -1072,7 +1074,7 @@ index b122613225b7b4238ecc80497f726d8efaf5f44d..0ed7976aeb2f2b3dd2783e543dc565da
  };
  /** What a `beforeTool` hook sleeps for: a deadline, signals, or both. */
  export type GateSleep = {
-@@ -1140,6 +1266,13 @@ export interface CompactionHooks {
+@@ -1166,6 +1305,13 @@ export interface CompactionHooks {
      } | {
          readonly kind: "summary";
          readonly summary: string;
@@ -1087,13 +1089,13 @@ index b122613225b7b4238ecc80497f726d8efaf5f44d..0ed7976aeb2f2b3dd2783e543dc565da
  }
  export {};
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 01315042a755c9225fd17cf5d31442e51c8afe81..cc74beab5acf06f84cf8ea03ffc5b79daedf96a4 100644
+index c89a7ae2ac851a1a3b1020be2532cd6179291dd2..82ffedaf473fcbd77014485c10ff63e9b43cbf49 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
 @@ -18,7 +18,10 @@ export { DURABLE_TELEMETRY_SCHEMA } from "./harness/telemetry.ts";
  export { NestedCallDoc, type NestedCallState, ToolTask, type ToolTaskCheckpoint, type ToolTaskInput, type ToolTaskResult, } from "./harness/tool.ts";
  export { ConversationTranscript, type ConversationTranscriptOptions, type EntryLoader, type TranscriptItem, type TranscriptView, } from "./harness/transcript.ts";
- export type { AfterFailedRun, AfterToolsDecision, Agent, AgentChange, AgentState, AnyTask, CompactionHooks, CompactionPolicy, CompactionReason, CompactionResult, CompactionSettings, ContextView, Conversation, ConversationAbortOptions, ConversationCreateOptions, ConversationHandle, ConversationInit, ConversationRetryPolicy, ConversationStreamOptions, ConversationWatch, EnvTarget, Extension, GenerationHooks, HarnessInspection, HarnessOptions, HarnessSettings, HookApi, HookRegistration, HookResult, HooksOf, HookTask, InputEntry, InputSubmissionDraft, ModelRef, NestedToolCall, NestedToolExecutionResult, ProgressPolicy, PromptInput, PromptSection, QueueMode, Registry, RegistryReader, RegistrySnapshot, RunSummary, Settings, SettledSubmissionRecord, SettledTask, Submission, SubmissionDraft, TaskInspection, ToolControl, ToolDiagnostic, ToolExecutionApi, ToolExecutionMode, ToolExecutionResult, ToolHookCall, ToolHooks, ToolNamespace, ToolPark, ToolRegistration, UserInput, Wake, Wrap, YieldDecision, } from "./harness/types.ts";
+ export type { AfterFailedRun, AfterToolsDecision, Agent, AgentChange, AgentState, AnyTask, CompactionHooks, CompactionPolicy, CompactionReason, CompactionResult, CompactionSettings, ContextView, Conversation, ConversationAbortOptions, ConversationCreateOptions, ConversationHandle, ConversationInit, ConversationRetryPolicy, ConversationStreamOptions, ConversationWatch, EnvTarget, Extension, GenerationHooks, HarnessInspection, HarnessOptions, HarnessSettings, HookApi, HookRegistration, HookResult, HooksOf, HookTask, InputEntry, InputSubmissionDraft, ModelRef, NestedCallOptions, NestedToolCall, NestedToolExecutionResult, ProgressPolicy, PromptInput, PromptSection, QueueMode, Registry, RegistryReader, RegistrySnapshot, RunSummary, Settings, SettledSubmissionRecord, SettledTask, Submission, SubmissionDraft, TaskInspection, ToolControl, ToolDiagnostic, ToolExecutionApi, ToolExecutionMode, ToolExecutionResult, ToolHookCall, ToolHooks, ToolNamespace, ToolPark, ToolRegistration, UserInput, Wake, Wrap, YieldDecision, } from "./harness/types.ts";
 -export { UsageDoc, type UsageState } from "./harness/usage.ts";
 +export type { FailedAttempt, RetryDecision } from "./harness/types.ts";
 +export type { ForgetResult } from "./harness/types.ts";
@@ -1103,14 +1105,14 @@ index 01315042a755c9225fd17cf5d31442e51c8afe81..cc74beab5acf06f84cf8ea03ffc5b79d
  export { createSession } from "./session/session.ts";
  export { defineSignal, type SignalDefinition, type SignalKey, type SignalResult, type SignalState, type SignalToken, SubmissionSettled, } from "./signals.ts";
 diff --git a/dist/harness/harness.js b/dist/harness/harness.js
-index 0d2d784019ed1d09e622dfe1b74571129ffe5111..f13d2ba10e11dfd9e132668db3ac23950af48290 100644
+index 0d2d784019ed1d09e622dfe1b74571129ffe5111..af7899ce486a2eb58165df23629f23e7d8d0a11e 100644
 --- a/dist/harness/harness.js
 +++ b/dist/harness/harness.js
 @@ -9,6 +9,7 @@ import { ROOT_CONVERSATION_ID } from "../types.js";
  import { AgentDoc, configure, createAgent, resolveAgent, resolveSettings } from "./agent.js";
  import { createCompaction } from "./compaction.js";
  import { readContext } from "./context.js";
-+import { gatedTurn } from "./generation.js";
++import { gatedTurn, GenerationTask } from "./generation.js";
  import { InboxDoc, withdrawAbortedInputs } from "./inbox.js";
  import { LIMITS_RESTARTS, LiveDoc, settleSchedulerOutcome } from "./live.js";
  import { ProviderDoc } from "./provider.js";
@@ -1203,8 +1205,47 @@ index 0d2d784019ed1d09e622dfe1b74571129ffe5111..f13d2ba10e11dfd9e132668db3ac2395
      submission(id, context) {
          return this.#submissions.get(id, context);
      }
+@@ -215,6 +289,38 @@ class HarnessImpl extends SessionImpl {
+     abortTask(id, context) {
+         return this.#tasks.abort(id, context);
+     }
++    /** Authorize only the current backoff. The scheduler owns the next reservation and every subsequent gate. */
++    async interruptGenerationRetry(tx, expected, owns) {
++        if (!this.ownsTransaction(tx) || tx.hasTableWrite)
++            return false;
++        const { conversationId, taskId, submissionId, attempt, from, at } = expected;
++        if (![conversationId, taskId, submissionId, attempt].every((id) => Number.isSafeInteger(id) && id > 0) ||
++            !Number.isFinite(from) || !Number.isFinite(at) || from >= at)
++            return false;
++        const [task, submission] = await Promise.all([tx.task(taskId), tx.submission(submissionId)]);
++        if (task?.conversationId !== conversationId || task.kind !== GenerationTask.definition.name ||
++            task.version !== GenerationTask.definition.version || task.owner !== undefined || task.background ||
++            task.abortRequested || task.state.status !== "sleeping" || task.state.until !== at ||
++            task.state.signals !== undefined || submission?.conversationId !== conversationId || submission.status !== "placed")
++            return false;
++        const checkpoint = task.state.checkpoint;
++        if (checkpoint?.phase !== "retry" || checkpoint.attempt !== attempt || checkpoint.until !== at ||
++            checkpoint.retryNow !== undefined)
++            return false;
++        const { run, generation } = await tx.doc(LiveDoc, conversationId);
++        if (run?.taskId !== taskId || run.inputs[0] !== submissionId || run.afterRun || run.yield ||
++            generation?.attempt !== attempt || generation.retry?.from !== from || generation.retry.at !== at ||
++            generation.gate !== undefined || generation.deferred !== undefined)
++            return false;
++        // The host rechecks ownership and holds after the last await, on the same writer as its receipt.
++        if (owns() !== true)
++            return false;
++        const now = this.#host.now();
++        if (!(from <= now && now < at) || tx.context.abortSignal?.aborted || tx.hasTableWrite)
++            return false;
++        tx.setTask({ ...task, state: { status: "pending", checkpoint: { ...checkpoint, retryNow: true } } });
++        return true;
++    }
+     async signal(taskId, token, key, value, context) {
+         this.#tasks.resume();
+         return this.commitWith((tx) => tx.signal(taskId, token, key, value), context);
 diff --git a/dist/harness/live.d.ts b/dist/harness/live.d.ts
-index e3b8d2388633e355a1021c031a238fee940d9aa0..426dce9f8c2f5b4b6466d0dc17239395560baea1 100644
+index d83366f55c0b6397528b3291b52d73b4c5928323..d8ce19948fb70d9e822d1b4c3f6005f0ed93c7e4 100644
 --- a/dist/harness/live.d.ts
 +++ b/dist/harness/live.d.ts
 @@ -4,7 +4,7 @@ import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
@@ -1216,7 +1257,7 @@ index e3b8d2388633e355a1021c031a238fee940d9aa0..426dce9f8c2f5b4b6466d0dc17239395
  /** What a running tool call publishes, shared by model-issued and nested calls. */
  type SlotProgress = {
      callId: string;
-@@ -147,6 +147,8 @@ export type LiveState = {
+@@ -148,6 +148,8 @@ export type LiveState = {
      /** Presentation of the current generation attempt. */
      generation?: {
          attempt: number;
@@ -1224,8 +1265,8 @@ index e3b8d2388633e355a1021c031a238fee940d9aa0..426dce9f8c2f5b4b6466d0dc17239395
 +        model?: ModelRef;
          /** Committed throttled partial of the in-flight response. */
          message?: JsonRepresentation<AssistantMessage>;
-         /** Durable backoff before the next attempt. */
-@@ -158,6 +160,8 @@ export type LiveState = {
+         /**
+@@ -163,6 +165,8 @@ export type LiveState = {
          deferred?: {
              pollAt: number;
          };
@@ -1298,10 +1339,10 @@ index 35d2c0b8383b5d494a5f432e6fca9197bc36514e..da9f084feedf20a38fd10703c366f04f
      // `appendEntry()` copies the drafts' values; the items are removed only afterwards.
      let first;
 diff --git a/dist/harness/submissions.js b/dist/harness/submissions.js
-index 908492f520c857c8198355820ad9de96fc6ff713..8771e5c1a3d0c56a06fd10241a3aa72ae7b435cc 100644
+index b9de656e15e2c02caee9d1cf64b5805e8ac68426..0b0d6d2f81ff0de885a4be327c1c233c37b89600 100644
 --- a/dist/harness/submissions.js
 +++ b/dist/harness/submissions.js
-@@ -160,14 +160,18 @@ function checkInputEntry(entry) {
+@@ -163,14 +163,18 @@ function checkInputEntry(entry) {
   * queued reset it queues, so it lands after the reset instead of before it in the context the reset ends. A busy
   * conversation queues anything else in `pi.inbox`, or rejects `whenBusy: "reject"` input and any continue with
   * `ConversationBusy`; an idle one rejects `whenIdle: "reject"` input with `ConversationIdle`. An idle continue places
@@ -1324,7 +1365,7 @@ index 908492f520c857c8198355820ad9de96fc6ff713..8771e5c1a3d0c56a06fd10241a3aa72a
      if (draft.requestId !== undefined) {
          const existing = await tx.submissionByRequest(conversationId, draft.requestId);
          if (existing !== undefined) {
-@@ -212,13 +216,13 @@ export async function admitSubmission(tx, conversationId, draft, now, queueModes
+@@ -215,13 +219,13 @@ export async function admitSubmission(tx, conversationId, draft, now, queueModes
          const { id } = await tx.createSubmission({ ...fields, type: "continue", status: "placed" });
          // Items an earlier failed run left queued (`afterFailedRun: "keep"`) are placed first and join the run. Its history
          // starts with the failed run's, so `afterRun` hooks see what that run did.
@@ -1340,7 +1381,7 @@ index 908492f520c857c8198355820ad9de96fc6ff713..8771e5c1a3d0c56a06fd10241a3aa72a
          const { id } = await tx.createSubmission({
              ...fields,
              type: draft.type,
-@@ -235,9 +239,10 @@ export async function admitSubmission(tx, conversationId, draft, now, queueModes
+@@ -238,9 +242,10 @@ export async function admitSubmission(tx, conversationId, draft, now, queueModes
              const mode = draft.whenBusy === "steer" ? "steer" : "followUp";
              const content = value;
              const entry = draft.entry === undefined ? {} : { entry: pickInputEntry(draft.entry) };
@@ -2201,7 +2242,7 @@ index 02d9e3d97d9cdb1199f42605306c1a8066051184..eff6d7a83255687f4700ab016f3db2ae
   * Messages as plain text, so the summarizer reads a transcript instead of continuing it. System messages are omitted.
   * Thinking is omitted too: providers return summaries of the real reasoning, and replayed thinking is often not part of
 diff --git a/dist/harness/compaction.js b/dist/harness/compaction.js
-index c403297c5dc7f4e7738f3928225ffb7baf0a7e79..85f9820cde729b48eaea75570e370ee4cba6c94d 100644
+index a3b43dff65f73927f288e84478acc4f2d7d1fb7c..c6deacca2a4142e4186746de6feb86bb05c0d70e 100644
 --- a/dist/harness/compaction.js
 +++ b/dist/harness/compaction.js
 @@ -1,3 +1,4 @@
@@ -2227,16 +2268,16 @@ index c403297c5dc7f4e7738f3928225ffb7baf0a7e79..85f9820cde729b48eaea75570e370ee4
              const request = {
                  attempt: 1,
                  model: ref,
-@@ -141,7 +142,7 @@ export const CompactionTask = defineTask({
-                 attempt <= policy.maxRetries;
-             const until = retry ? runtime.now() + retryDelayMs(policy, attempt) : 0;
+@@ -142,7 +143,7 @@ export const CompactionTask = defineTask({
+             const from = runtime.now();
+             const until = retry ? from + retryDelayMs(policy, attempt) : 0;
              await runtime.commit(async (tx, current) => {
 -                await recordUsage(tx, runtime.conversationId, "models", `${message.provider}/${message.model}`, message.usage);
 +                await recordUsage(tx, runtime.conversationId, "models", `${model.provider}/${model.id}`, message.usage);
                  const live = await tx.doc(LiveDoc, runtime.conversationId);
                  if (summary !== undefined)
                      return placeSummary(tx, runtime, current, live, firstKept, summary);
-@@ -224,9 +225,10 @@ export function compactionPolicy(settings, model, conversation) {
+@@ -225,9 +226,10 @@ export function compactionPolicy(settings, model, conversation) {
   * Index in `view.entries` of the first entry a summary keeps, or `undefined` when there is nothing to compact
   * (spec §8.7). Walks back from the tail until `keepRecentTokens` are kept, then cuts at the first candidate at or after
   * that entry: an entry whose contribution starts with a user or assistant message, never a tool result, and never a
@@ -2249,7 +2290,7 @@ index c403297c5dc7f4e7738f3928225ffb7baf0a7e79..85f9820cde729b48eaea75570e370ee4
      const { contributions } = view;
      const start = view.head === undefined ? 0 : 1;
      const candidates = [];
-@@ -238,7 +240,7 @@ export function selectCut(view, keepRecentTokens) {
+@@ -239,7 +241,7 @@ export function selectCut(view, keepRecentTokens) {
      let cut;
      for (let index = contributions.length - 1; index >= start; index--) {
          for (const message of contributions[index])
@@ -2258,7 +2299,7 @@ index c403297c5dc7f4e7738f3928225ffb7baf0a7e79..85f9820cde729b48eaea75570e370ee4
          if (kept < keepRecentTokens)
              continue;
          cut = candidates.find((candidate) => candidate >= index) ?? candidates.at(-1);
-@@ -285,9 +287,10 @@ export function summarizedMessages(view, cut) {
+@@ -286,9 +288,10 @@ export function summarizedMessages(view, cut) {
  /**
   * Size of a request over `view` followed by `extra` (spec §8.3): the usage of the newest assistant appended after the
   * head marker, whose request included the marker, plus estimates of the messages after it; without one, estimates of
@@ -2271,7 +2312,7 @@ index c403297c5dc7f4e7738f3928225ffb7baf0a7e79..85f9820cde729b48eaea75570e370ee4
      let measured;
      const after = view.head?.id ?? Number.NEGATIVE_INFINITY;
      for (let index = view.entries.length - 1; index >= 0 && measured === undefined; index--) {
-@@ -298,9 +301,9 @@ export function estimateContext(view, extra) {
+@@ -299,9 +302,9 @@ export function estimateContext(view, extra) {
      const from = measured === undefined ? 0 : view.messages.lastIndexOf(measured) + 1;
      let tokens = measured === undefined ? 0 : calculateContextTokens(measured.usage);
      for (const message of view.messages.slice(from))
@@ -2283,7 +2324,7 @@ index c403297c5dc7f4e7738f3928225ffb7baf0a7e79..85f9820cde729b48eaea75570e370ee4
      return tokens;
  }
  /** The summary of a clean `stop` with text and no tool call; anything else is not a summary. */
-@@ -376,9 +379,9 @@ function truncate(text, maxChars) {
+@@ -377,9 +380,9 @@ function truncate(text, maxChars) {
          return text;
      return `${text.slice(0, maxChars)}\n\n[... ${text.length - maxChars} more characters truncated]`;
  }
@@ -2296,7 +2337,7 @@ index c403297c5dc7f4e7738f3928225ffb7baf0a7e79..85f9820cde729b48eaea75570e370ee4
  }
  /**
   * Place the summary entry and complete (spec §8.7). A blocking compaction, owned by its generation, appends it: the
-@@ -386,15 +389,18 @@ async function place(runtime, firstKept, summary, context) {
+@@ -387,15 +390,18 @@ async function place(runtime, firstKept, summary, context) {
   * idle, otherwise at the next boundary, or settled `stale`.
   * REMINDER: nothing else may append to a busy conversation, so every non-blocking summary goes through admission.
   */
@@ -2320,7 +2361,7 @@ index c403297c5dc7f4e7738f3928225ffb7baf0a7e79..85f9820cde729b48eaea75570e370ee4
      const result = current.owner === undefined
          ? {
 diff --git a/dist/harness/generation.d.ts b/dist/harness/generation.d.ts
-index ed1f22bfb64bbecaafed01395467919530ca54af..c8a823b8f3ec41e5f179567d36ccde863e319332 100644
+index ed1f22bfb64bbecaafed01395467919530ca54af..b0eb725956828c872d0e498b32750b8975b293e1 100644
 --- a/dist/harness/generation.d.ts
 +++ b/dist/harness/generation.d.ts
 @@ -14,6 +14,13 @@ export type GenerationCheckpoint = {
@@ -2337,7 +2378,7 @@ index ed1f22bfb64bbecaafed01395467919530ca54af..c8a823b8f3ec41e5f179567d36ccde86
  } | {
      phase: "request";
      attempt: number;
-@@ -24,11 +31,18 @@ export type GenerationCheckpoint = {
+@@ -24,11 +31,20 @@ export type GenerationCheckpoint = {
      streamOptions: ConversationStreamOptions;
      /** Newest entry included in the request. */
      cutoff: EntryId;
@@ -2345,6 +2386,8 @@ index ed1f22bfb64bbecaafed01395467919530ca54af..c8a823b8f3ec41e5f179567d36ccde86
 +    immediate?: true;
  } | {
      phase: "retry";
++    /** The host released this backoff on its writer. Retain the original deadline and retry continuations. */
++    retryNow?: true;
      attempt: number;
      compacted?: TaskId<CompactionResult>;
      until: number;
@@ -2356,7 +2399,7 @@ index ed1f22bfb64bbecaafed01395467919530ca54af..c8a823b8f3ec41e5f179567d36ccde86
      /**
       * The deferred response a poll was fetching when the host died: the next attempt polls it again instead of
       * sending another request, so the provider's job is neither lost nor paid twice. Absent otherwise.
-@@ -38,6 +52,9 @@ export type GenerationCheckpoint = {
+@@ -38,6 +54,9 @@ export type GenerationCheckpoint = {
          thinkingLevel?: ModelThinkingLevel;
          cutoff: EntryId;
          handle: DeferredHandle;
@@ -2366,7 +2409,7 @@ index ed1f22bfb64bbecaafed01395467919530ca54af..c8a823b8f3ec41e5f179567d36ccde86
      };
  } | {
      phase: "poll";
-@@ -49,6 +66,10 @@ export type GenerationCheckpoint = {
+@@ -49,6 +68,10 @@ export type GenerationCheckpoint = {
      cutoff: EntryId;
      handle: DeferredHandle;
      pollAt: number;
@@ -2702,56 +2745,6 @@ index dabe6d953bd09a2920ac3dde819759c3250e9f1f..cca2d911dc7f8ddd15a723c7b0af394f
  };
  /** What preparing changed, for the model: the format, and the size with the factor that maps coordinates back. */
  export declare function preparedNotes(image: PreparedImage): string[];
-diff --git a/dist/tool-search/index.d.ts b/dist/tool-search/index.d.ts
-index ad6acf3e2c679863be80bd4059eaf6597c03fa06..ce89d08bdd4d3e3054c1231efc56771f7e7a4418 100644
---- a/dist/tool-search/index.d.ts
-+++ b/dist/tool-search/index.d.ts
-@@ -1,2 +1,2 @@
--export { createToolSearchExtension, createToolSearchTool, DEFAULT_TOOL_SEARCH_LIMIT, TOOL_SEARCH_TOOL_NAME, type ToolSearchToolDetails, } from "./tool-search.ts";
-+export { createToolSearchExtension, createToolSearchTool, DEFAULT_TOOL_SEARCH_LIMIT, searchText, TOOL_SEARCH_TOOL_NAME, type ToolSearchToolDetails, } from "./tool-search.ts";
- //# sourceMappingURL=index.d.ts.map
-\ No newline at end of file
-diff --git a/dist/tool-search/index.js b/dist/tool-search/index.js
-index 80307813567e13fa181161101ef693d1c2657c01..b88f64a71adda412ea77f4e2ddebd3db262e3d96 100644
---- a/dist/tool-search/index.js
-+++ b/dist/tool-search/index.js
-@@ -1,2 +1,2 @@
--export { createToolSearchExtension, createToolSearchTool, DEFAULT_TOOL_SEARCH_LIMIT, TOOL_SEARCH_TOOL_NAME, } from "./tool-search.js";
-+export { createToolSearchExtension, createToolSearchTool, DEFAULT_TOOL_SEARCH_LIMIT, searchText, TOOL_SEARCH_TOOL_NAME, } from "./tool-search.js";
- //# sourceMappingURL=index.js.map
-\ No newline at end of file
-diff --git a/dist/tool-search/tool-search.d.ts b/dist/tool-search/tool-search.d.ts
-index c97e8a752e14e92907370db6e9de53b4fac6e730..69380ac895e354d79cc317502fc94b06d00c2016 100644
---- a/dist/tool-search/tool-search.d.ts
-+++ b/dist/tool-search/tool-search.d.ts
-@@ -5,6 +5,14 @@ export declare const DEFAULT_TOOL_SEARCH_LIMIT = 8;
- export type ToolSearchToolDetails = {
-     loaded: string[];
- };
-+/**
-+ * Search text of a tool, as `tool_search` gives the ranker it (`SearchDocument.text` of `@earendil-works/pi-durable/search`):
-+ * its description and its parameters' names and descriptions, following local `$ref`s; the ranker reads the name.
-+ */
-+export declare function searchText(tool: {
-+    readonly description: string;
-+    readonly parameters: object;
-+}): string;
- export declare function createToolSearchTool(): ToolRegistration<import("@earendil-works/pi-schema").Schema<{
-     query: string;
-     limit?: number | undefined;
-diff --git a/dist/tool-search/tool-search.js b/dist/tool-search/tool-search.js
-index 117f75ef28403b6c78ee31dc87a0223746c70aa5..e56994afa005929017157e54f2735abc39dfa465 100644
---- a/dist/tool-search/tool-search.js
-+++ b/dist/tool-search/tool-search.js
-@@ -50,7 +50,7 @@ function schemaText(schema, root, parts, seen) {
-     }
- }
- /** Search text of a tool: its description and its parameters' names and descriptions; the ranker reads the name. */
--function searchText(tool) {
-+export function searchText(tool) {
-     const parts = [tool.description];
-     schemaText(tool.parameters, tool.parameters, parts, new Set([tool.parameters]));
-     return parts.filter((part) => part.trim() !== "").join(" ");
 diff --git a/dist/env/node.d.ts b/dist/env/node.d.ts
 index b93f63ee6d0f7c02c3248b31dd2ba40e1e0baebd..c0006e5daf09b8d3e42c884e8c1d3bac51584a1a 100644
 --- a/dist/env/node.d.ts
@@ -2805,7 +2798,7 @@ index 82f975a763f2069281a68ab9a6039778215b5c7d..160bc082accb770efbaf0fe8f5f94827
  export { createReadTool } from "./read.js";
  export { createWriteTool } from "./write.js";
 diff --git a/dist/codemode/codemode.d.ts b/dist/codemode/codemode.d.ts
-index 05ee22665d03a4edf7f3d8aeed314cb0928f95c9..0cdce04ca62dd0dfc6c1e68f7cf0a3cc593b3f19 100644
+index 3f0a436a1a3cb9319283126ae3be2ed29a81d573..1d730a4fd49457c0f1e363a28eedda5afea964fa 100644
 --- a/dist/codemode/codemode.d.ts
 +++ b/dist/codemode/codemode.d.ts
 @@ -36,7 +36,9 @@
@@ -2819,7 +2812,7 @@ index 05ee22665d03a4edf7f3d8aeed314cb0928f95c9..0cdce04ca62dd0dfc6c1e68f7cf0a3cc
  import { type Static } from "@earendil-works/pi-schema";
  import type { Extension, ToolExecutionApi, ToolRegistration } from "../harness/types.ts";
  import type { JsonObject } from "../types.ts";
-@@ -83,8 +85,10 @@ type Start = {
+@@ -72,8 +74,10 @@ type Start = {
          name: string;
          spread: boolean;
      }[];
@@ -2832,7 +2825,7 @@ index 05ee22665d03a4edf7f3d8aeed314cb0928f95c9..0cdce04ca62dd0dfc6c1e68f7cf0a3cc
      store: Record<string, JsonValue>;
  };
  type RunState = {
-@@ -154,15 +158,73 @@ declare const codemodeSchema: import("@earendil-works/pi-schema").Schema<{
+@@ -143,15 +147,73 @@ declare const codemodeSchema: import("@earendil-works/pi-schema").Schema<{
      code: string;
  }>;
  export type CodemodeToolInput = Static<typeof codemodeSchema>;
@@ -2851,7 +2844,7 @@ index 05ee22665d03a4edf7f3d8aeed314cb0928f95c9..0cdce04ca62dd0dfc6c1e68f7cf0a3cc
 + * Every message of code mode the model may read, by its key: the script's result, a failure, a resume refused,
 + * discovery, the model catalog and the model calls. The fills each is given are documented at its use.
 + */
-+export type CodemodeWord = "header" | "text_item" | "console_block" | "script_error" | "timed_out" | "aborted" | "sandbox_failed" | "no_calls" | "calls_before" | "truncated" | "full_output" | "full_output_unsaved" | "image_saved" | "image_unsaved" | "images_not_shown" | "cannot_resume_version" | "cannot_resume_sandbox" | "deadline_passed" | "diverged" | "diverged_ended_early" | "diverged_was" | "diverged_not_tool" | "diverged_call" | "diverged_first_count" | "diverged_count" | "diverged_waits" | "diverged_other" | "sandbox_closed" | "nested_truncated" | "nested_truncated_more" | "tool_failed" | "unknown_global" | "describe_tool_expects" | "describe_namespace_expects" | "search_expects_query" | "search_bad_limit" | "search_bad_namespace" | "tool_sample" | CodemodeModelWord;
++export type CodemodeWord = "header" | "text_item" | "console_block" | "script_error" | "timed_out" | "aborted" | "sandbox_failed" | "no_calls" | "calls_before" | "truncated" | "full_output" | "full_output_unsaved" | "image_saved" | "image_unsaved" | "images_not_shown" | "cannot_resume_version" | "cannot_resume_sandbox" | "deadline_passed" | "diverged" | "diverged_ended_early" | "diverged_was" | "diverged_not_tool" | "diverged_call" | "diverged_first_count" | "diverged_count" | "diverged_waits" | "diverged_other" | "sandbox_closed" | "nested_truncated" | "nested_truncated_more" | "tool_failed" | "unknown_global" | import("@earendil-works/pi-codemode/discovery").DiscoveryWord | "tool_sample" | CodemodeModelWord;
 +/** The messages of the model catalog and the model calls (`models.ts`). */
 +export type CodemodeModelWord = "model_done" | "model_stopped" | "value" | "unknown_model_type" | "provider_not_string" | "catalog_expects" | "model_expects" | "model_expects_none" | "model_list_hint" | "model_wrong_type" | "model_unknown" | "classify_expected" | "classify_context" | "classify_state" | "classify_images" | "classify_image" | "classify_questions" | "classify_question" | "classify_instructions" | "classify_choice" | "classify_score" | "classify_bool" | "classify_type" | "images_expected" | "images_context" | "images_input" | "images_block";
 +/** The host's words of a message, given its key and fills; `undefined` leaves the English. */
@@ -2866,7 +2859,7 @@ index 05ee22665d03a4edf7f3d8aeed314cb0928f95c9..0cdce04ca62dd0dfc6c1e68f7cf0a3cc
  export type CodemodeToolOptions = {
      /** Runs the scripts: `CodemodeSandbox` on Node, `RemoteCodemodeSandbox` on Cloudflare. */
      readonly sandbox: CodemodeSandboxBase;
-     /** Estimated tokens the tool declarations in the `codemode` section may use. Default 3000. */
+     /** Estimated tokens the tool declarations in the `codemode` section may use. Default 0: namespaces and names only. */
      readonly inlineBudget?: number;
 -    /** Give scripts `models.*`: the model catalog, classifiers, and image generation. Default true. */
 -    readonly models?: boolean;
@@ -2909,27 +2902,30 @@ index 05ee22665d03a4edf7f3d8aeed314cb0928f95c9..0cdce04ca62dd0dfc6c1e68f7cf0a3cc
  /** The code mode tool. Scripts call the conversation's callable tools as `tools.<name>(args)`. */
  export declare function createCodemodeTool(options: CodemodeToolOptions): ToolRegistration<typeof codemodeSchema>;
 diff --git a/dist/codemode/codemode.js b/dist/codemode/codemode.js
-index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa86c863de 100644
+index 576da316e1ed6de603d15c8d9656fbd1369341d4..b5760d81dc95224977f26ae78eedd69068ac7504 100644
 --- a/dist/codemode/codemode.js
 +++ b/dist/codemode/codemode.js
-@@ -1,6 +1,6 @@
+@@ -1,8 +1,8 @@
  import { ownedSlice } from "@earendil-works/chord/delta";
  import { copyJson } from "@earendil-works/chord/json";
 -import { toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
-+import { renderToolSignature, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
++import { renderToolSample, renderToolSignature } from "@earendil-works/pi-codemode/declarations";
+ import { DISCOVERY_GLOBALS, discover } from "@earendil-works/pi-codemode/discovery";
+-import { pendingNamespaceOf } from "@earendil-works/pi-codemode/names";
++import { pendingNamespaceOf, toCodemodeIdentifier } from "@earendil-works/pi-codemode/names";
  import { CODEMODE_SOURCE_GRAMMAR, parseCodemodeSource } from "@earendil-works/pi-codemode/source";
  import { obj, str } from "@earendil-works/pi-schema";
  import { defineDoc } from "../documents.js";
-@@ -8,7 +8,7 @@ import { errorMessage } from "../errors.js";
+@@ -10,7 +10,7 @@ import { errorMessage } from "../errors.js";
  import { defineExtension, defineTool, section } from "../harness/define.js";
+ import { pendingNamespaces } from "../harness/namespaces.js";
  import { NestedCallDoc } from "../harness/tool.js";
- import { rankDocuments } from "../search.js";
--import { codemodeDescription, codemodeSection, DEFAULT_CODEMODE_INLINE_BUDGET, declaredNamespaces, namespacesOf, sampleOf, } from "./describe.js";
-+import { codemodeDescription, codemodeSection, DEFAULT_CODEMODE_INLINE_BUDGET, declarationOf, declaredNamespaces, namespacesOf, sampleOf, } from "./describe.js";
+-import { codemodeDescription, codemodeSection, DEFAULT_CODEMODE_INLINE_BUDGET, discoveryCatalog, sampleOf, } from "./describe.js";
++import { codemodeDescription, codemodeSection, DEFAULT_CODEMODE_INLINE_BUDGET, declarationOf, discoveryCatalog, sampleOf, } from "./describe.js";
  import { CATALOG_GLOBALS, CODEMODE_INTERNAL_PREFIX, catalogCall, createModelTools, GENERATE_IMAGES_TOOL, MAX_CONCURRENT_MODEL_CALLS, MODEL_CALLS, } from "./models.js";
  import { DEFAULT_MAX_OUTPUT_TOKENS, formatResult } from "./output.js";
  /**
-@@ -66,7 +66,7 @@ export function createCodemodeTool(options) {
+@@ -65,7 +65,7 @@ export function createCodemodeTool(options) {
          name: CODEMODE_TOOL_NAME,
          description: codemodeDescription(options.models !== false),
          parameters: codemodeSchema,
@@ -2938,16 +2934,16 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
          // Capable models write the script as raw text instead of a JSON-escaped string; pi-ai applies it only for them.
          constrainedSampling: { type: "grammar", variants: { openai_lark: CODEMODE_SOURCE_GRAMMAR } },
          callers: ["model"],
-@@ -80,7 +80,7 @@ export function createCodemodeTool(options) {
+@@ -79,7 +79,7 @@ export function createCodemodeTool(options) {
  export function createCodemodeExtension(options) {
      return defineExtension({
          name: "codemode",
 -        tools: [createCodemodeTool(options), ...(options.models === false ? [] : createModelTools())],
 +        tools: [createCodemodeTool(options), ...(options.models === false ? [] : createModelTools(options))],
          sections: [
-             section("codemode", (input) => codemodeSection(
-             // Deferred tools are found with `searchTools()`, as the coding agent leaves them out too.
-@@ -88,13 +88,17 @@ export function createCodemodeExtension(options) {
+             section("codemode", (input) => {
+                 // Deferred tools are found with `api()`, also once `tool_search` offered them, so loading one leaves the
+@@ -91,13 +91,17 @@ export function createCodemodeExtension(options) {
          ],
      });
  }
@@ -2966,7 +2962,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
      const value = structured ? result.structuredOutput : textOf(result.structuredOutput);
      if (!result.isError || (structured && value !== undefined))
          return { ok: true, value };
-@@ -105,7 +109,7 @@ function outcomeOf(name, structured, result) {
+@@ -108,7 +112,7 @@ function outcomeOf(name, structured, result) {
          .join("\n");
      return {
          ok: false,
@@ -2975,7 +2971,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
          ...(value === undefined ? {} : { properties: { structuredOutput: value } }),
      };
  }
-@@ -123,9 +127,45 @@ function isText(item) {
+@@ -126,9 +130,45 @@ function isText(item) {
  function errorResult(message) {
      return { output: [{ type: "text", text: message }], isError: true };
  }
@@ -3021,9 +3017,14 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
      api;
      context;
      controller = new AbortController();
-@@ -186,13 +226,14 @@ class CodemodeCall {
+@@ -188,14 +228,18 @@ class CodemodeCall {
+             this.openGate = resolve;
          });
      }
++    sample = (tool) => this.say("tool_sample", {
++        description: tool.description?.trim() ?? "",
++        declaration: `declare const tools: { ${renderToolSignature(tool)} };`,
++    }, renderToolSample(tool));
      async execute(source) {
 -        const { code, options: sourceOptions } = parseCodemodeSource(source);
 +        const { code, options: sourceOptions } = parseCodemodeSource(source, this.options.sourceWords);
@@ -3033,12 +3034,11 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
              name: tool.name,
              jsName: toCodemodeIdentifier(tool.name),
 -            description: sampleOf(tool),
-+            // What `describeTool()` and `searchTools()` give of it: its description and its declaration, in the host's words.
-+            description: this.say("tool_sample", { description: tool.description?.trim() ?? "", declaration: `declare const tools: { ${renderToolSignature(declarationOf(tool))} };` }, sampleOf(tool)),
-             ...(tool.structuredOutputSchema === undefined ? {} : { structured: true }),
++            description: this.options.words === undefined ? sampleOf(tool) : this.sample(declarationOf(tool)),
              ...(tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) ? { hidden: true } : {}),
          }));
-@@ -221,7 +262,8 @@ class CodemodeCall {
+         const pending = pendingNamespaces(agent.extensions);
+@@ -214,7 +258,8 @@ class CodemodeCall {
              const rerun = run.start !== undefined;
              if (run.start === undefined) {
                  const store = await tx.doc(CodemodeStoreDoc, api.conversationId);
@@ -3048,9 +3048,9 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
                  run.start = {
                      version: CODEMODE_MODULE_VERSION,
                      startedAt: now,
-@@ -230,7 +272,10 @@ class CodemodeCall {
+@@ -223,7 +268,10 @@ class CodemodeCall {
                      tools,
-                     namespaces,
+                     pendingNamespaces: pending,
                      globals,
 -                    maxOutputTokens: sourceOptions.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
 +                    // `null`: no budget, where the host gives none and the script asks for none.
@@ -3060,7 +3060,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
                      store: copyJson(store.values),
                  };
              }
-@@ -255,11 +300,11 @@ class CodemodeCall {
+@@ -248,11 +296,11 @@ class CodemodeCall {
          // A loop, not spread arguments: a journal can hold more entries than a call takes arguments.
          this.durableIssued = found.journal.reduce((max, entry) => Math.max(max, entry.issuedAfter ?? 0), found.firstIssued ?? 0);
          if (this.start.version !== CODEMODE_MODULE_VERSION) {
@@ -3074,7 +3074,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
          }
          const onAbort = () => this.controller.abort(context.abortSignal?.reason);
          context.abortSignal?.addEventListener("abort", onAbort, { once: true });
-@@ -274,6 +319,8 @@ class CodemodeCall {
+@@ -268,6 +316,8 @@ class CodemodeCall {
                  store: this.start.store,
                  signal: this.controller.signal,
                  ...(remaining === undefined ? {} : { timeoutMs: remaining }),
@@ -3083,7 +3083,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
                  onStarted: (fingerprint) => void this.checkFingerprint(fingerprint),
                  onCall: (call) => this.onCall(call),
                  onIdle: (seq, issued) => this.onIdle(seq, issued),
-@@ -295,7 +342,7 @@ class CodemodeCall {
+@@ -289,7 +339,7 @@ class CodemodeCall {
                          context.abortSignal.addEventListener("abort", () => resolve(), { once: true });
                  });
                  context.abortSignal?.throwIfAborted();
@@ -3092,7 +3092,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
              }
              // A replay that ends where the live run went on is a divergence (design §4.3).
              const during = result.during;
-@@ -308,7 +355,7 @@ class CodemodeCall {
+@@ -302,7 +352,7 @@ class CodemodeCall {
                      : this.replayed[during.seq - 1]?.issuedAfter !== undefined) ||
                      this.replayed.slice(during.seq).some((entry) => entry.id > during.issued);
                  if (continued) {
@@ -3101,7 +3101,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
                  }
              }
              return this.complete(result);
-@@ -317,6 +364,10 @@ class CodemodeCall {
+@@ -311,6 +361,10 @@ class CodemodeCall {
              context.abortSignal?.removeEventListener("abort", onAbort);
          }
      }
@@ -3112,7 +3112,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
      /** Store an outcome the call decided, and end the VM if it runs; returns the outcome. */
      async decide(decided) {
          const result = { ...decided, details: this.details() };
-@@ -330,7 +381,7 @@ class CodemodeCall {
+@@ -324,7 +378,7 @@ class CodemodeCall {
      diverge(message) {
          if (this.ended !== undefined || this.failure !== undefined)
              return;
@@ -3121,7 +3121,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
          this.ended = result;
          this.decide(result).then(() => this.controller.abort(new Error(message)), (error) => this.fail(error));
      }
-@@ -357,15 +408,18 @@ class CodemodeCall {
+@@ -351,15 +405,18 @@ class CodemodeCall {
              diagnostics.push({
                  severity: "warn",
                  code: "nested_output_truncated",
@@ -3142,7 +3142,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
          });
          const tool = {
              output: formatted.content,
-@@ -428,7 +482,7 @@ class CodemodeCall {
+@@ -422,7 +479,7 @@ class CodemodeCall {
          const recorded = this.start.fingerprint;
          if (recorded !== undefined) {
              if (recorded !== fingerprint) {
@@ -3151,7 +3151,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
                  await this.decide(this.ended).catch((error) => this.fail(error));
                  this.controller.abort(new Error("Sandbox fingerprint changed"));
                  return;
-@@ -475,7 +529,7 @@ class CodemodeCall {
+@@ -469,7 +526,7 @@ class CodemodeCall {
          const entry = this.replayed[index];
          if (entry.global !== undefined) {
              if (call.target !== "global" || call.name !== entry.global.name || !sameJson(call.args, entry.global.args)) {
@@ -3160,7 +3160,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
                  return;
              }
              this.ready.set(call.id, entry.global.outcome);
-@@ -483,7 +537,7 @@ class CodemodeCall {
+@@ -477,7 +534,7 @@ class CodemodeCall {
              return;
          }
          if (call.target !== "tool") {
@@ -3169,7 +3169,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
              return;
          }
          void this.gate
-@@ -498,7 +552,7 @@ class CodemodeCall {
+@@ -492,7 +549,7 @@ class CodemodeCall {
                  this.fail(error);
              // The key names another tool or other arguments.
              else
@@ -3178,7 +3178,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
          });
      }
      /** Replay: deliver journaled results in journal order, each once the VM has issued its call. */
-@@ -521,8 +575,8 @@ class CodemodeCall {
+@@ -515,8 +572,8 @@ class CodemodeCall {
              const recorded = seq === 0 ? this.firstIssued : this.replayed[seq - 1].issuedAfter;
              if (recorded !== undefined && recorded !== issued) {
                  this.diverge(seq === 0
@@ -3189,7 +3189,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
                  return;
              }
          }
-@@ -544,7 +598,7 @@ class CodemodeCall {
+@@ -538,7 +595,7 @@ class CodemodeCall {
          const next = this.replayed[seq];
          if (next !== undefined) {
              if (next.id > issued)
@@ -3198,7 +3198,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
              return;
          }
          // The last replayed result is acknowledged: continue live, admitting the calls the journal did not have once their
-@@ -578,7 +632,7 @@ class CodemodeCall {
+@@ -572,7 +629,7 @@ class CodemodeCall {
                  if (this.stopped)
                      return;
                  if (other !== undefined) {
@@ -3207,7 +3207,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
                      return;
                  }
              }
-@@ -640,7 +694,7 @@ class CodemodeCall {
+@@ -634,13 +691,15 @@ class CodemodeCall {
                  this.fail(error);
              // A key an earlier attempt admitted with another tool or other arguments: this attempt took another path.
              else
@@ -3216,7 +3216,15 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
          });
      }
      async callTool(call) {
-@@ -669,7 +723,7 @@ class CodemodeCall {
+         // Passed as the script gave them; validation reports arguments that are not an object.
+         const args = (call.args ?? {});
+         const model = call.name.startsWith(CODEMODE_INTERNAL_PREFIX);
++        if (model && this.options.models === false)
++            return { ok: false, message: this.say("tool_failed", { tool: call.name }, call.name) };
+         if (model) {
+             await this.modelSlot();
+             // The call may have stopped while this one waited: a finished script admits no new paid call.
+@@ -670,7 +729,7 @@ class CodemodeCall {
          // A structured tool's preview may be cut even though its value for scripts is complete.
          if (!structured && result.diagnostics.length > 0 && !this.stopped)
              this.noteTruncation(call, result.diagnostics);
@@ -3225,7 +3233,7 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
          this.finishRow(call.id, outcome, result);
          return outcome;
      }
-@@ -709,7 +763,7 @@ class CodemodeCall {
+@@ -710,7 +769,7 @@ class CodemodeCall {
              this.truncations.pop();
          }
          const spill = diagnostics.find((note) => note.code === "full_output");
@@ -3234,8 +3242,12 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
          if (spill !== undefined)
              message += `\n${cut(spill.message, MAX_TRUNCATION_MESSAGE_CHARS)}`;
          this.truncations.push({ id: call.id, message });
-@@ -727,13 +781,13 @@ class CodemodeCall {
-         const catalog = CATALOG_GLOBALS.includes(call.name);
+@@ -725,17 +784,21 @@ class CodemodeCall {
+     }
+     async callGlobal(call) {
+         const discovery = DISCOVERY_GLOBALS.includes(call.name);
+-        const catalog = CATALOG_GLOBALS.includes(call.name);
++        const catalog = this.options.models !== false && CATALOG_GLOBALS.includes(call.name);
          const global = discovery || catalog ? undefined : this.options.globals?.find((candidate) => candidate.name === call.name);
          if (!discovery && !catalog && global === undefined)
 -            return { ok: false, message: `Unknown global ${call.name}` };
@@ -3243,14 +3255,20 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
          try {
              // `undefined` stays undefined: the journal omits the value, and a replay resolves with undefined again.
              const value = discovery
-                 ? this.discover(call)
+                 ? // Answered from the tools as they are now, and journaled like every global's answer.
+-                    discover(discoveryCatalog(await this.api.agent(this.context)), call.name, Array.isArray(call.args) ? call.args : [])
++                    discover(discoveryCatalog(await this.api.agent(this.context)), call.name, Array.isArray(call.args) ? call.args : [], {
++                        searchLimit: this.start.limits?.searchLimit ?? this.options.searchLimit,
++                        sample: this.sample,
++                        words: this.options.words,
++                    })
                  : catalog
 -                    ? await catalogCall(call.name, call.args, this.api.models, this.context)
 +                    ? await catalogCall(call.name, call.args, typeof this.options.models === "object" ? this.options.models : this.api.models, this.context, this.say)
                      : await global.execute(call.args, this.api, this.context);
              return { ok: true, value };
          }
-@@ -744,7 +798,7 @@ class CodemodeCall {
+@@ -746,7 +809,7 @@ class CodemodeCall {
          }
      }
      async modelSlot() {
@@ -3259,60 +3277,25 @@ index 6fafd93d0c6a167a61768777812d714e6bf07dd5..92bb9efab3d2a7aa06bb73391fbad4fa
              await new Promise((resolve) => this.modelWaiters.push(resolve));
          }
          this.modelCalls++;
-@@ -763,13 +817,13 @@ class CodemodeCall {
-         if (call.name === "describeTool") {
-             const [name] = args;
-             if (typeof name !== "string")
--                throw new Error("describeTool() expects a tool name");
-+                throw new Error(this.say("describe_tool_expects", {}, "describeTool() expects a tool name"));
-             return tools.find((tool) => tool.name === name || tool.jsName === name)?.description;
-         }
-         if (call.name === "describeNamespace") {
-             const [name] = args;
-             if (typeof name !== "string")
--                throw new Error("describeNamespace() expects a namespace name");
-+                throw new Error(this.say("describe_namespace_expects", {}, "describeNamespace() expects a namespace name"));
-             const namespace = namespaces.find((candidate) => matchesNamespace(candidate, name));
-             if (namespace === undefined)
-                 return undefined;
-@@ -782,14 +836,14 @@ class CodemodeCall {
-         }
-         const [query, options] = args;
-         if (typeof query !== "string")
--            throw new Error("searchTools() expects a query string");
--        const limit = options?.limit ?? DEFAULT_SEARCH_LIMIT;
-+            throw new Error(this.say("search_expects_query", {}, "searchTools() expects a query string"));
-+        const limit = options?.limit ?? this.start.limits?.searchLimit ?? this.options.searchLimit ?? DEFAULT_SEARCH_LIMIT;
-         if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
--            throw new Error("searchTools() limit must be a positive integer");
-+            throw new Error(this.say("search_bad_limit", {}, "searchTools() limit must be a positive integer"));
-         }
-         const namespace = options?.namespace;
-         if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
--            throw new Error("searchTools() namespace must be a string");
-+            throw new Error(this.say("search_bad_namespace", {}, "searchTools() namespace must be a string"));
-         }
-         const documents = tools.flatMap((tool) => {
-             const own = namespaceOfTool(tool.name);
 diff --git a/dist/codemode/index.d.ts b/dist/codemode/index.d.ts
-index 8674287084a2b7bdd32a2d2e8810334aaf81e5aa..c4df11c5e5ff1526c48ca258072e25d2fae11f32 100644
+index dcd83a52281f07320539582b59fd32c7e02f5deb..c71e9a899a9ef6e6ad75afe7018862f8ae007bb2 100644
 --- a/dist/codemode/index.d.ts
 +++ b/dist/codemode/index.d.ts
 @@ -1,3 +1,5 @@
 -export { CODEMODE_MODULE_VERSION, CODEMODE_TOOL_NAME, type CodemodeGlobal, type CodemodeNestedCall, CodemodeStoreDoc, type CodemodeToolDetails, type CodemodeToolInput, type CodemodeToolOptions, createCodemodeExtension, createCodemodeTool, } from "./codemode.ts";
 +export { CODEMODE_MODULE_VERSION, CODEMODE_TOOL_NAME, type CodemodeGlobal, type CodemodeModels, type CodemodeModelWord, type CodemodeNestedCall, type CodemodeRunLimits, type CodemodeSay, CodemodeStoreDoc, type CodemodeToolDetails, type CodemodeToolInput, type CodemodeToolOptions, type CodemodeToolWords, type CodemodeWord, createCodemodeExtension, createCodemodeTool, } from "./codemode.ts";
- export { DEFAULT_CODEMODE_INLINE_BUDGET, namespacesOf } from "./describe.ts";
+ export { DEFAULT_CODEMODE_INLINE_BUDGET, discoveryCatalog, namespacesOf } from "./describe.ts";
 +export { CLASSIFY_TOOL, CODEMODE_INTERNAL_PREFIX, createModelTools, GENERATE_IMAGES_TOOL, MAX_CONCURRENT_MODEL_CALLS, } from "./models.ts";
 +export { DEFAULT_MAX_OUTPUT_TOKENS } from "./output.ts";
  //# sourceMappingURL=index.d.ts.map
 \ No newline at end of file
 diff --git a/dist/codemode/index.js b/dist/codemode/index.js
-index 46d35813d61288d7bc567881d56bc2168d9e3b84..fd02a030d5d4a0b052a230795b8cf9f90d3493b8 100644
+index 0db5b64b091da1270f17b39babb18e4a7dc889e6..80486455d7c5a64c383b43ac068a2fc785cf779b 100644
 --- a/dist/codemode/index.js
 +++ b/dist/codemode/index.js
 @@ -1,3 +1,5 @@
  export { CODEMODE_MODULE_VERSION, CODEMODE_TOOL_NAME, CodemodeStoreDoc, createCodemodeExtension, createCodemodeTool, } from "./codemode.js";
- export { DEFAULT_CODEMODE_INLINE_BUDGET, namespacesOf } from "./describe.js";
+ export { DEFAULT_CODEMODE_INLINE_BUDGET, discoveryCatalog, namespacesOf } from "./describe.js";
 +export { CLASSIFY_TOOL, CODEMODE_INTERNAL_PREFIX, createModelTools, GENERATE_IMAGES_TOOL, MAX_CONCURRENT_MODEL_CALLS, } from "./models.js";
 +export { DEFAULT_MAX_OUTPUT_TOKENS } from "./output.js";
  //# sourceMappingURL=index.js.map
@@ -3843,10 +3826,10 @@ index 4475c78ffb300f47783000bcdf93df26259eaf14..0f2b01670d2f32d5312038784cd375da
          content: [{ type: "text", text: header }, ...content],
          ...(truncated.fullOutputPath === undefined ? {} : { fullOutputPath: truncated.fullOutputPath }),
 diff --git a/dist/harness/tool.js b/dist/harness/tool.js
-index 83571ac4fc60e7675e73267a30a2c77ea23c9e91..1ba865d1414aa1199d23e2a1d1b3414deda63d32 100644
+index 9851ba7bee013b2edc3e0f6c3f8e166db36be9c7..88c33cc8539ac4c5ce1bde79c693d081d9058ad2 100644
 --- a/dist/harness/tool.js
 +++ b/dist/harness/tool.js
-@@ -333,7 +333,7 @@ async function readCall(runtime, input, context) {
+@@ -402,7 +402,7 @@ async function readCall(runtime, input, context) {
              "tool.name": input.call.name,
              "tool.call_id": input.call.id,
          });
@@ -3855,7 +3838,7 @@ index 83571ac4fc60e7675e73267a30a2c77ea23c9e91..1ba865d1414aa1199d23e2a1d1b3414d
      }
      const entry = await runtime.entry(AssistantEntry, input.assistant, context);
      const message = entry?.model?.[0];
-@@ -466,6 +466,7 @@ async function startAttempt(runtime, input, call, tool, resumed, context) {
+@@ -536,6 +536,7 @@ async function startAttempt(runtime, input, call, tool, resumed, context) {
          taskId: runtime.taskId,
          conversationId: runtime.conversationId,
          callId: call.id,
@@ -4178,7 +4161,7 @@ index a5dd5a1db98b8917be3005327971577b09b3554b..dc6b99d5b9d898a3dc38338b190a926e
                      throw new Error("Operation aborted");
                  const finalContent = bom + restoreLineEndings(newContent, originalEnding);
 diff --git a/dist/env/node-watch.js b/dist/env/node-watch.js
-index 28592e9..1336d74 100644
+index 28592e93e42d960e8a6f77f59bf933f8fbb5c65f..1336d74240781cb6c86260c14997da8128e5c6dd 100644
 --- a/dist/env/node-watch.js
 +++ b/dist/env/node-watch.js
 @@ -1,15 +1,15 @@

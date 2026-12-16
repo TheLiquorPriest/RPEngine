@@ -2,6 +2,31 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.00 "Esmeralda" (alpha), 16 Dec 2026
+
+Carries RPH 1.2.2.5.01 "Stock" on Pi 1.10.0.
+
+**Added**
+
+- Open **Live** on a phone or a desktop to see who is working, who is waiting and what each helper was asked to do. Follow the conversation at the table or inspect a window, the draft reply and the revisions of the outline.
+- You can answer a question from an agent, choose **Go on** to leave the decision to them, or ask the Assistant to answer a particular question for you. Turn on **Ask at outline** if you want the Author to check with you before playing out a plan.
+- You can retry a call or change the connection, model or effort for the next one. You can pause a lane, stop a session or send a message to a particular run.
+- Select a saved record and ask the Assistant privately what a correction might affect. The preview leaves the story alone and says where the record runs out.
+
+**Changed**
+
+- The production workflow checks which version of the outline the company agreed on. When the plan changes, the Author locks the new version before releasing the reply.
+- The status page identifies the running builds of both RPE and RPH. With your permission, a separate monitor can help you start a stopped service from Lumiverse.
+
+**Mended**
+
+- After a restart, a saved answer stays with the question that asked for it. Reopening an old question cannot answer a newer one.
+- Undo on the GM’s desk checks the saved change and its receipt together. If someone has changed the same record since, Undo leaves their work in place.
+
+**To know before you update**
+
+Remote recovery needs a one-time enrollment for each account. As the service account, run `rpe status --data <folder>` and check the running service and account ID. Then run `rpe allow --recovery --name <name> --user <account-id> --data <folder>`, using the name between `rpe-` and `.service`. Check the recovery connection in Lumiverse. See [the installation guide](docs/install.md) for the checks and how to withdraw permission.
+
 ## 3.2.2.4.13 (patch of "Drogo", alpha), 15 Dec 2026
 
 Carries RPH 1.2.2.4.21, a patch of "Michel Delving" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).

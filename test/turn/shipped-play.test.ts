@@ -10,7 +10,7 @@
 //   7b. `402: Insufficient Balance` credit error during `@clerk` owed stretch handled passively with `owed_failed` notice and zero `@author` failure-notice wake ping-pong.
 // Every name is invented.
 
-import type { PaneAttestations, PaneRange, PaneRevisions, PaneSelection, PaneWindowPage } from "../../src/shared/panes";
+import type { PaneAttestations, PaneCatalog, PaneRange, PaneRevisions, PaneSelection, PaneWindowPage } from "../../src/shared/panes";
 import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -67,11 +67,36 @@ type ReplyValue = Exclude<Answer, Function>;
 const call = (name: string, args: JsonObject, id: string): ReplyValue => ({ pieces: [{ call: name, args, id }] });
 const words = (text: string): ReplyValue => ({ pieces: [{ text }] });
 const reqText = (request: unknown): string => JSON.stringify(request).replaceAll("\\n", "\n");
-const routeAnswers = (fn: (req: Parameters<Extract<Answer, Function>>[0]) => Answer, count = 48): Answer[] =>
-  Array.from({ length: count }, (): Answer => (req, callInfo) => {
-    const out = fn(req);
-    return typeof out === "function" ? out(req, callInfo) : out;
+const routeAnswers = (fn: (req: Parameters<Extract<Answer, Function>>[0]) => Answer, count = 48): Answer[] => {
+  // The scripted Author now makes the same four contract calls for every
+  // scene or production. Other speakers proceed on their own requests.
+  const plans = new Map<string, Answer[]>();
+  return Array.from({ length: count }, (): Answer => async (req, callInfo) => {
+    const from = req.messages.findLastIndex(m => m.role === "assistant");
+    const result = req.messages.slice(from + 1).find(m => m.role === "toolResult" && plans.has(m.toolCallId));
+    const plan = result?.role === "toolResult" ? plans.get(result.toolCallId) : undefined;
+    if (plan && result?.role === "toolResult") {
+      plans.delete(result.toolCallId);
+      expect(result.isError).toBeFalse();
+      if (result.toolName === "workflow") {
+        const next = fn(req);
+        // A provider deliberately held for Stop must stay at that call.
+        if (typeof next !== "function" && next.pieces.some(p => "hold" in p)) return next;
+        plan.push(next);
+      }
+    }
+    const out = plan?.shift() ?? fn(req);
+    const answer = typeof out === "function" ? await out(req, callInfo) : out;
+    for (const piece of answer.pieces) {
+      if (!("call" in piece) || !piece.id) continue;
+      const name = piece.args?.name;
+      if (piece.call === "workflow" && (name === "scene" || name === "production"))
+        plans.set(piece.id, sceneSteps(true, name).slice(1, -1));
+      else if (plan?.length && ["bindings", "create", "lock", "bind"].includes(piece.id)) plans.set(piece.id, plan);
+    }
+    return answer;
   });
+};
 
 function toolResultsOf(request: RecordedRequest | undefined): { tool: string; error: boolean; text: string }[] {
   const messages = request?.messages ?? [];
@@ -85,7 +110,7 @@ function toolResultsOf(request: RecordedRequest | undefined): { tool: string; er
 
 // Only the request and returned tool results feed the next call. The
 // application verifies placement independently of this scripted provider.
-function sceneSteps(local = false): Answer[] {
+function sceneSteps(local = false, workflow = "scene"): Answer[] {
   let resolved: { workflow: JsonObject; definitions: { definition: JsonObject }[]; contractDigest: string };
   let created: { rev: string; digest: string; parts: JsonObject[]; definition: JsonObject };
   let pending: string;
@@ -94,7 +119,7 @@ function sceneSteps(local = false): Answer[] {
   let use: string;
   let refs: JsonObject[];
   function result(req: RecordedRequest, id: string) {
-    const msg = req.messages.find(m => m.role === "toolResult" && m.toolCallId === id);
+    const msg = req.messages.findLast(m => m.role === "toolResult" && m.toolCallId === id);
     if (msg?.role !== "toolResult" || msg.content[0]?.type !== "text") throw Error(id);
     expect(msg.toolName).toBe("tool_use");
     expect(msg.isError).toBeFalse();
@@ -109,11 +134,11 @@ function sceneSteps(local = false): Answer[] {
       refs = input.split("\n").filter(line => line.startsWith("{") && line.includes('"space":')).map(line => JSON.parse(line));
       if (!local) expect(refs.map(r => r.kind)).toEqual(["place", "session", "person"]);
       for (const ref of refs) expect(Object.keys(ref).sort()).toEqual(["digest", "id", "kind", "rev", "space"]);
-      return call("workflow", { name: "scene", phase: "plan" }, "choice");
+      return call("workflow", { name: workflow, phase: "plan" }, "choice");
     },
     (): ReplyValue => ({ pieces: [
       { call: "tool_search", args: { words: "contract_check artifact_create artifact_lock artifact_bind" }, id: "search" },
-      { call: "tool_use", args: { name: "contract_check", args: { mode: "resolve", name: "scene" } }, id: "resolve" },
+      { call: "tool_use", args: { name: "contract_check", args: { mode: "resolve", name: workflow } }, id: "resolve" },
       { call: "tool_use", args: { name: "contract_check", args: { mode: "bindings", limit: 1 } }, id: "bindings" },
     ] }),
     req => {
@@ -193,9 +218,25 @@ test("ordinary composer runs twice with board steering and a locked outline", ()
   const two = await generate();
   expect(two.error).toBeNull();
   expect(two.reply?.content).toContain("Two more bells answer.");
-  await settledTurn(b, two.generationId!);
+  const turn = await settledTurn(b, two.generationId!);
+  const selected = await b.page<PaneSelection>("GET", path + "/windows");
+  expect(selected.status).toBe(200);
+  expect(selected.body.location.turn).toBe(turn.id);
   await b.restart();
   await board();
+  expect(await b.page<PaneSelection>("GET", path + "/windows")).toEqual(selected);
+  const catalog = await b.page<PaneCatalog>("GET", path + "/panes?turn=" + turn.id);
+  expect(catalog.status).toBe(200);
+  expect(catalog.body.windows).toContain(selected.body.name);
+  const query = new URLSearchParams({ ...selected.body.location });
+  const revisions = await b.page<PaneRevisions>("GET", "/api/v1/artifacts?" + query);
+  expect(revisions.status).toBe(200);
+  expect(revisions.body.items[0]?.parts.map(p => p.part)).toEqual(["end", "b01", "b02"]);
+  query.delete("chat");
+  const window = path + "/windows/" + encodeURIComponent(selected.body.name);
+  const page = await b.page<PaneWindowPage>("GET", window + "?" + query + "&revision=" + selected.body.revision + "&section=parts");
+  expect(page.status).toBe(200);
+  expect(page.body.items[1]).toMatchObject({ name: "b01", detail: revisions.body.items[0]!.parts[1] });
   const evidence = await b.page<{ message: string }>("GET", path + "/evidence");
   expect(evidence.body.message).toBe(two.messageId!);
 }), 30_000);
@@ -2739,7 +2780,8 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
   }), 35_000);
 
   test("4.04 #13: parallel pure read host tools run concurrently with bounded multi-character cast_query reader payload, and discarded stopped-turn folders stay hidden from agents while active turn folders work", () => runWithBed(async (bed) => {
-    let turnPhase: "seed" | "stopped" | "live" = "seed";
+    const stopPrompt = "Begin an initial harbor check that will be stopped before release.";
+    const livePrompt = "Start fresh and check the harbor world, cast dossiers, and story record.";
     let seedAuthorStep = 0;
     let stoppedAuthorStep = 0;
     let liveAuthorStep = 0;
@@ -2774,12 +2816,8 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     let bRef!: TurnBed;
 
     const latestRun = () => {
-      const row = bRef.app.db
-        .query<{ session: string; turn: string }, [string, string]>(
-          "SELECT session, turn FROM turn_run WHERE user = ? AND chat = ? ORDER BY received DESC LIMIT 1",
-        )
-        .get(USER, CHAT);
-      if (row === null) throw new Error("expected an active turn_run row");
+      const [row] = bRef.turns.runs.ofChat(USER, CHAT).filter(run => run.finished === null);
+      if (!row) throw new Error("expected a generation still awaiting its reply");
       const turnRow = bRef.turns.store.user(USER).turn(row.turn);
       if (turnRow === null) throw new Error(`missing turn row for ${row.turn}`);
       return { session: row.session, turn: row.turn, folder: turnFolderName(turnRow.depth + 1, row.turn) };
@@ -2864,7 +2902,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
         if (text.includes("You are the Clerk:")) return words("Clerk reconciled the turn.");
 
         // Standing Author:
-        if (turnPhase === "seed") {
+        if (!text.includes(stopPrompt) && !text.includes(livePrompt)) {
           seedAuthorStep += 1;
           if (seedAuthorStep === 1) {
             return {
@@ -2880,7 +2918,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
           }
           return words("Seed turn closed.");
         }
-        if (turnPhase === "stopped") {
+        if (!text.includes(livePrompt)) {
           stoppedAuthorStep += 1;
           if (stoppedAuthorStep === 1) {
             const run = latestRun();
@@ -3021,8 +3059,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     });
 
     // --- Part A: Run an attempt that writes into its turn folder and stops unreleased via POST /stop ---
-    turnPhase = "stopped";
-    b.host.send(CHAT, "Begin an initial harbor check that will be stopped before release.");
+    b.host.send(CHAT, stopPrompt);
     const gStoppedPromise = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     await b.until("stopped turn attempt wrote its turn-folder file and paused before release", () => stoppedReady);
     expect(stoppedFileWriteError).toBe(false);
@@ -3035,6 +3072,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     const gStopped = await gStoppedPromise;
     expect(gStopped.reply?.content ?? "").toBe("");
     await b.until("stopped turn to leave active chat runs", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+    expect(gStopped.stopped).toBeTrue();
     expect(b.turns.store.user(USER).path(CHAT).some((e) => e.turn === stoppedTurnId)).toBe(false);
 
     // Forensic file from the discarded stopped turn still exists on disk:
@@ -3045,8 +3083,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     await expect(access(join(chatDiskDir, stoppedNotePath))).resolves.toBeNull();
 
     // --- Part B: Subsequent live turn verifies hidden stopped turn folder, active turn folder, parallel read tools & bounded multi-character cast_query ---
-    turnPhase = "live";
-    b.host.send(CHAT, "Start fresh and check the harbor world, cast dossiers, and story record.");
+    b.host.send(CHAT, livePrompt);
     const gLive = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(gLive.error).toBeNull();
     expect(gLive.reply?.content).toContain("Rowan steadies the tide gauge");
@@ -3261,7 +3298,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
         text: STEER_DIRECTIVE,
       });
       expect(steerRes.status).toBe(200);
-      expect(steerRes.body).toEqual({ done: true });
+      expect(steerRes.body).toMatchObject({ done: true, receipt: { requested: "say", state: "effective", target: activeRun!.turn } });
 
       // Turn releases on the owner's steer BEFORE @director finishes!
       const gen = await genPromise;

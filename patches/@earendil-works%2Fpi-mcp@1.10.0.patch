@@ -1,5 +1,5 @@
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 0e79db7188f2d3d6045c68318acb5bb4afaf2076..2be28622f10250ab3bd1e4ccb782be627bf943ea 100644
+index 191eada488141b92af63924052dbbbc7dacd9bf2..bd16ceb56d1715727a51541ab0fffd61081a7a50 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
 @@ -6,7 +6,7 @@ export { type McpModelContentOptions, toMcpModelContent } from "./model-content.
@@ -12,7 +12,7 @@ index 0e79db7188f2d3d6045c68318acb5bb4afaf2076..2be28622f10250ab3bd1e4ccb782be62
  export { createMcpResultSchema } from "./result-schema.ts";
  export { type McpPipe, type McpPipeHandlers, PipeTransport, type PipeTransportOptions, } from "./transports/pipe.ts";
 diff --git a/dist/index.js b/dist/index.js
-index 01db8b4e951917bbffb3f49196dbae64a09c48ce..19164016109ae9e5641e088dbfff5a142c99d398 100644
+index 03d8d5ed25429c058572b1d3f0ac8669e0fccf79..74b2377bad764e7fcce194e9281c3fdb65347bad 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -5,7 +5,7 @@ export { toMcpModelContent } from "./model-content.js";
@@ -160,17 +160,3 @@ index ae57a0e8021613ba99b86b4b0b38e69aa0ec0520..50cd5deb81bf8f1e38e0f50207327592
                  continue;
              }
              const text = line.toString("utf8").replace(/\r$/, "");
-diff --git a/dist/transports/stdio.js b/dist/transports/stdio.js
-index bd41f30c24f2935e210862b8cc482b425a104f52..22714eddf21574ea2de60284c2fde45dfc739188 100644
---- a/dist/transports/stdio.js
-+++ b/dist/transports/stdio.js
-@@ -104,6 +104,9 @@ export class StdioTransport extends TransportEvents {
-         child.stderr?.on("data", (chunk) => this.lines.readStderr(chunk));
-         child.stderr?.on("error", (error) => this.emitError(error));
-         child.on("close", () => {
-+            // A server that ended on its own leaves nothing of its group running, as close() leaves nothing.
-+            if (!this.closed)
-+                killProcessTree(child, "SIGTERM");
-             this.child = undefined;
-             this.lines.end();
-             this.emitClose();

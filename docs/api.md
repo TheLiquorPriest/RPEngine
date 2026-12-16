@@ -3899,7 +3899,7 @@ TalkStopped
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `talk` |
-| Query | `op`: `string`<br>`run`: `string`<br>`generation`: `string`<br>`rev`: `string`<br>`epoch`: `string` |
+| Query | `op` (may be left out): `string`<br>`run` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string` |
 | Body | none |
 | Reply | [`TalkStopped`](#talkstopped) |
 
@@ -6056,6 +6056,45 @@ Resolve comma-separated sequence numbers to immutable event and field references
 | Reply | [`BoardRead`](#boardread) |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `GET /api/v1/work`
+
+Lists assignments for one session.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string`<br>`cursor` (may be left out): `string`<br>`limit` (may be left out): `number`<br>`revision` (may be left out): `string` |
+| Body | none |
+| Reply | [`WorkPageView`](#workpageview) |
+
+### `GET /api/v1/work/:assignment`
+
+Reads the pieces of an assignment.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `assignment` |
+| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string`<br>`cursor` (may be left out): `string`<br>`limit` (may be left out): `number`<br>`revision` (may be left out): `string` |
+| Body | none |
+| Reply | [`WorkPageView`](#workpageview) |
+
+### `POST /api/v1/work/:assignment/commands`
+
+Addresses one work command or rejoins its receipt.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `assignment` |
+| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string` |
+| Body | [`WorkCommandPress`](#workcommandpress) |
+| Reply | [`WorkCommandDecision`](#workcommanddecision) |
+
 ### `GET /api/v1/work/:assignment/contracts`
 
 Read current or historical requirements for a specific assignment attempt.
@@ -6097,6 +6136,45 @@ Inspect a protected action without changing the work.
 | Body | none |
 | Reply | [`PaneCheck`](#panecheck) |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/work/:assignment/details`
+
+Reads a section at its assignment and item revisions.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `assignment` |
+| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string`<br>`cursor` (may be left out): `string`<br>`limit` (may be left out): `number`<br>`revision`: `string`<br>`piece` (may be left out): `string`<br>`pieceRev` (may be left out): `string`<br>`join` (may be left out): `string`<br>`joinRev` (may be left out): `string`<br>`section`: `"joins" | "subscriptions" | "ready" | "pending" | "attempts" | "waits" | "partials" | "questions" | "effects" | "deliveries"` |
+| Body | none |
+| Reply | [`WorkPageView`](#workpageview) |
+
+### `GET /api/v1/work/:assignment/events`
+
+Reads ordered events for an assignment.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `assignment` |
+| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string`<br>`cursor` (may be left out): `string`<br>`limit` (may be left out): `number`<br>`after` (may be left out): `string`<br>`check` (may be left out): `boolean` |
+| Body | none |
+| Reply | [`WorkPageView`](#workpageview) |
+
+### `GET /api/v1/work/:assignment/pieces/:piece/result`
+
+Reads a range of one immutable result.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `assignment`, `piece` |
+| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string`<br>`revision`: `string`<br>`attempt`: `string`<br>`from`: `number`<br>`to`: `number`<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | `{ revision: string; from: number; to: number; text?: string; provisional: boolean; missing: { from: number; to: number }[]; next?: number; cursor?: string }` |
 
 ## The web UI
 
@@ -16245,6 +16323,42 @@ How long a shared window lives: the turn, the scene, or the chat.
 export type WindowLife = "turn" | "scene" | "chat";
 ```
 
+### `WorkCommandDecision`
+
+The disposition of a work operation.
+
+```ts
+export interface WorkCommandDecision {
+  op: string;
+  state: "pending" | "staged" | "applied" | "committed" | "placed" | "declined" | "refused" | "conflict" | "uncertain" | "superseded" | "reversed" | "stale" | "cancelled" | "unavailable";
+  assignment?: string;
+  attempt?: string;
+  message?: string;
+  join?: string;
+  subscription?: string;
+  delivery?: "queued" | "admitted" | "sent" | "acknowledged" | "superseded" | "rejected" | "undeliverable";
+  survivors?: { assignment: string; piece?: string; attempt: string }[];
+}
+```
+
+### `WorkCommandPress`
+
+One authorized operation on an observed target.
+
+```ts
+export interface WorkCommandPress {
+  op: string;
+  action: "subscribe" | "unsubscribe" | "join" | "detach" | "transfer" | "steer" | "answer" | "cancel" | "resume" | "retry";
+  revision: string;
+  generation: string;
+  piece?: string;
+  attempt?: string;
+  submission?: string;
+  recipient?: string;
+  recipientGeneration?: string;
+}
+```
+
 ### `WorkflowView`
 
 A workflow in force for a chat (its file `<name>.md` in a level's workflows folder, the nearest of its name): its name, file and level, the farther files it replaces, when it fits (listed in the index; absent, never listed), the situations that hand it to the briefing whole, its phases in order (each a name, one line, and the skills it gives whole), and every field of its header as written, a host's own among them.
@@ -16259,6 +16373,20 @@ export interface WorkflowView {
   situations?: string[];
   phases: { name: string; line: string; skills?: string[] }[];
   header: { [key: string]: JsonValue };
+}
+```
+
+### `WorkPageView`
+
+One authorized page at its pinned revision.
+
+```ts
+export interface WorkPageView {
+  revision: string;
+  next?: string;
+  incomplete: boolean;
+  state?: string;
+  items: { id: string; revision?: string; state?: string; attempt?: string; generation?: string; submission?: string; piece?: string; slot?: number; at?: number; freshness?: string; result?: { revision: string; attempt: string; provisional: boolean }; partial?: { revision: string; attempt: string; provisional: boolean }; interrupt?: string; nextDue?: number }[];
 }
 ```
 

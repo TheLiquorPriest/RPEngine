@@ -1,8 +1,8 @@
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index acf03b944e86f2221e5d7dd14938e27d30bef3e1..6da9861a8c03f33ffea2eb90972b9351fed2424d 100644
+index 87c0c4656a1eaa03370fd5884bb9f3f0afa7f6cd..a2f32b4302069848130919ea89a6e3541fd531ef 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
-@@ -3,9 +3,9 @@ export { toCodemodeIdentifier } from "./identifier.ts";
+@@ -3,9 +3,9 @@ export { comparableName, findToolNamed, pendingNamespaceOf, toCodemodeIdentifier
  export { CodemodeSandboxBase } from "./runtime/execution.ts";
  export { CodemodeSandbox } from "./runtime/host.ts";
  export { DEFAULT_INTERRUPT_BUDGET, InlineCodemodeSandbox, type InlineCodemodeSandboxOptions, } from "./runtime/inline.ts";
@@ -17,10 +17,10 @@ index acf03b944e86f2221e5d7dd14938e27d30bef3e1..6da9861a8c03f33ffea2eb90972b9351
  //# sourceMappingURL=index.d.ts.map
 \ No newline at end of file
 diff --git a/dist/index.js b/dist/index.js
-index e2c3657b0bd084152e91007fd6c655d42bc0db6c..aac60f3286be090b143b02cdb812e8c56672869a 100644
+index f8623169d63fb9c8061c429d31a4d6f06c6c68d3..b0229c6a311f5dea895b2b6d289638af347cce94 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -3,7 +3,7 @@ export { toCodemodeIdentifier } from "./identifier.js";
+@@ -3,7 +3,7 @@ export { comparableName, findToolNamed, pendingNamespaceOf, toCodemodeIdentifier
  export { CodemodeSandboxBase } from "./runtime/execution.js";
  export { CodemodeSandbox } from "./runtime/host.js";
  export { DEFAULT_INTERRUPT_BUDGET, InlineCodemodeSandbox, } from "./runtime/inline.js";
@@ -30,11 +30,11 @@ index e2c3657b0bd084152e91007fd6c655d42bc0db6c..aac60f3286be090b143b02cdb812e8c5
  export { CODEMODE_OPTIONS_PREFIX, CODEMODE_SOURCE_GRAMMAR, CodemodeSourceError, parseCodemodeSource, } from "./source.js";
  export { loadQuickJSWasm } from "./wasm.js";
 diff --git a/dist/portable.d.ts b/dist/portable.d.ts
-index fddd38e5ce6a1de1b37defe8861a79bde9b43e4a..a800f2c2bea5799642fb0d193585ab333ebce61e 100644
+index dfacef95b93329f4b6e4eb03c7eb040acd8764c5..3b737690fbf1ef7d417557af0420e233e281e41e 100644
 --- a/dist/portable.d.ts
 +++ b/dist/portable.d.ts
 @@ -7,9 +7,9 @@
- export { toCodemodeIdentifier } from "./identifier.ts";
+ export { comparableName, findToolNamed, pendingNamespaceOf, toCodemodeIdentifier } from "./names.ts";
  export { CodemodeSandboxBase } from "./runtime/execution.ts";
  export { DEFAULT_INTERRUPT_BUDGET, InlineCodemodeSandbox, type InlineCodemodeSandboxOptions, } from "./runtime/inline.ts";
 -export { MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS, } from "./runtime/prelude-source.ts";
@@ -47,11 +47,11 @@ index fddd38e5ce6a1de1b37defe8861a79bde9b43e4a..a800f2c2bea5799642fb0d193585ab33
  //# sourceMappingURL=portable.d.ts.map
 \ No newline at end of file
 diff --git a/dist/portable.js b/dist/portable.js
-index 74fe546273540bf4c57476314318d52d82040a6c..dfe3c6bbb59d482cbb0125b26fcefb3c8b1c27fe 100644
+index de40380dbe0037307d45d5f9fbf70252b3e091b6..756ee038e89c34900d648cbae41fa81625bc689f 100644
 --- a/dist/portable.js
 +++ b/dist/portable.js
 @@ -7,6 +7,6 @@
- export { toCodemodeIdentifier } from "./identifier.js";
+ export { comparableName, findToolNamed, pendingNamespaceOf, toCodemodeIdentifier } from "./names.js";
  export { CodemodeSandboxBase } from "./runtime/execution.js";
  export { DEFAULT_INTERRUPT_BUDGET, InlineCodemodeSandbox, } from "./runtime/inline.js";
 -export { MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS, } from "./runtime/prelude-source.js";
@@ -89,11 +89,11 @@ index 283bcd150dd4f40f1b0f49446e10702d331b933e..25081d3d99703d4465aac5803bc9fc26
      private readonly running;
      private closed;
 diff --git a/dist/runtime/execution.js b/dist/runtime/execution.js
-index 2702b1475bebb89bb6e5ec7d7382dac516cbdef9..959548ea47a307ff3e542f2efb724e2b256d2dce 100644
+index 5203f0f601e8f082b996e0c2693b5f42805f2c06..c89a870f7088cab91234cb83e08cc97e823d542c 100644
 --- a/dist/runtime/execution.js
 +++ b/dist/runtime/execution.js
-@@ -139,9 +139,10 @@ class Execution {
-         this.executors = options.executors;
+@@ -141,9 +141,10 @@ class Execution {
+         this.pendingNamespaces = options.pendingNamespaces;
          this.control = options.control;
          this.signal = options.signal;
 +        this.hostWords = options.words?.host ?? {};
@@ -104,16 +104,16 @@ index 2702b1475bebb89bb6e5ec7d7382dac516cbdef9..959548ea47a307ff3e542f2efb724e2b
              }, options.timeoutMs);
          }
          if (options.signal) {
-@@ -163,6 +164,8 @@ class Execution {
-             })),
+@@ -166,6 +167,8 @@ class Execution {
              globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
+             pendingNamespaces: [...options.pendingNamespaces],
              memoryLimitBytes: options.memoryLimitBytes,
 +            ...(options.limits === undefined ? {} : { limits: options.limits }),
 +            ...(options.words?.script === undefined ? {} : { words: options.words.script }),
              store: options.store,
              ...(options.deterministic ? { deterministic: options.deterministic } : {}),
          };
-@@ -170,7 +173,7 @@ class Execution {
+@@ -173,7 +176,7 @@ class Execution {
              message: (message) => this.receive(message),
              failure: (error) => this.finish(error),
          };
@@ -122,7 +122,7 @@ index 2702b1475bebb89bb6e5ec7d7382dac516cbdef9..959548ea47a307ff3e542f2efb724e2b
              if (this.finished) {
                  void channel.stop().catch(() => undefined);
                  return;
-@@ -229,7 +232,7 @@ class Execution {
+@@ -232,7 +235,7 @@ class Execution {
      }
      onAbort = () => {
          const reason = this.signal?.reason;
@@ -131,7 +131,7 @@ index 2702b1475bebb89bb6e5ec7d7382dac516cbdef9..959548ea47a307ff3e542f2efb724e2b
      };
      post(message) {
          if (this.channel)
-@@ -246,8 +249,8 @@ class Execution {
+@@ -249,8 +252,8 @@ class Execution {
              this.finish({
                  kind: "sandbox",
                  message: error instanceof BridgeError
@@ -142,7 +142,7 @@ index 2702b1475bebb89bb6e5ec7d7382dac516cbdef9..959548ea47a307ff3e542f2efb724e2b
              });
          }
      }
-@@ -383,12 +386,16 @@ export class CodemodeSandboxBase {
+@@ -395,12 +398,16 @@ export class CodemodeSandboxBase {
      globalsByName = new Map();
      timeoutMs;
      memoryLimitBytes;
@@ -159,7 +159,7 @@ index 2702b1475bebb89bb6e5ec7d7382dac516cbdef9..959548ea47a307ff3e542f2efb724e2b
          this.launch = launch;
          for (const tool of options.tools ?? [])
              this.registerTool(tool);
-@@ -428,6 +435,8 @@ export class CodemodeSandboxBase {
+@@ -441,6 +448,8 @@ export class CodemodeSandboxBase {
              timeoutMs: options.timeoutMs ?? this.timeoutMs,
              signal: options.signal,
              memoryLimitBytes: this.memoryLimitBytes,
@@ -168,7 +168,7 @@ index 2702b1475bebb89bb6e5ec7d7382dac516cbdef9..959548ea47a307ff3e542f2efb724e2b
              store: serializeStore(options.store),
              launch: this.launch,
          });
-@@ -469,7 +478,10 @@ export class CodemodeSandboxBase {
+@@ -483,7 +492,10 @@ export class CodemodeSandboxBase {
              executors: { tools: new Map(), globals: new Map() },
              timeoutMs: options.timeoutMs ?? Number.POSITIVE_INFINITY,
              signal: options.signal,
@@ -180,7 +180,7 @@ index 2702b1475bebb89bb6e5ec7d7382dac516cbdef9..959548ea47a307ff3e542f2efb724e2b
              store: serializeStore(options.store),
              deterministic: { startedAt: options.startedAt, seed: options.seed },
              control: { onStarted: options.onStarted, onCall: options.onCall, onIdle: options.onIdle },
-@@ -488,7 +500,7 @@ export class CodemodeSandboxBase {
+@@ -502,7 +514,7 @@ export class CodemodeSandboxBase {
      /** Aborts in-flight executions (they resolve with `kind: "aborted"`) and rejects new ones. */
      async close() {
          this.closed = true;
@@ -258,7 +258,7 @@ index abc68348fd56063a8366276b772dd323b996c4ea..bc274d515539e23cbfe2a01d1dec0c49
                          return;
                      }
 diff --git a/dist/runtime/prelude-source.d.ts b/dist/runtime/prelude-source.d.ts
-index e28075b6b7a1882da5dea9a5c81776bd3e8a6065..ed6276e35746557d673bcf9f6dbe459393df0f66 100644
+index 1344be7fd5deae4637a6a5eadc17c1cc47308ee6..c4813270af85ca43df66462f9259ad1d86d2d0f3 100644
 --- a/dist/runtime/prelude-source.d.ts
 +++ b/dist/runtime/prelude-source.d.ts
 @@ -1,3 +1,4 @@
@@ -266,38 +266,47 @@ index e28075b6b7a1882da5dea9a5c81776bd3e8a6065..ed6276e35746557d673bcf9f6dbe4593
  /**
   * JavaScript evaluated inside the QuickJS VM before the script runs.
   *
-@@ -41,5 +42,9 @@ export declare const MAX_STORE_TOTAL_CHARS: number;
+@@ -16,7 +17,7 @@
+  * JSON text passed in as `storeJson`, and the keys the script wrote are reported
+  * with a successful "done".
+  *
+- * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, pendingJson) => { settle, run, stalled }`.
++ * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, pendingJson, configJson) => { settle, run, stalled }`.
+  * `settle(id, ok, payload, propertiesJson)` settles call `id`; a rejection's `Error` gets the own properties of the
+  * `propertiesJson` object, except `name`, `message`, and `stack`.
+  * `toolsJson` lists `{ name, jsName, description }`: `tools[jsName]` and `tools[name]` call the
+@@ -49,5 +50,9 @@ export declare const MAX_STORE_TOTAL_CHARS: number;
   */
  export declare const MAX_OUTPUT_CHARS: number;
  export declare const MAX_OUTPUT_ITEMS = 100000;
 +/** The most levels a value a script hands out may be nested: SQLite's JSON depth, less the levels of the record it is kept in. */
 +export declare const MAX_VALUE_DEPTH = 790;
 +/** The English of every message the prelude writes, by its key; `{name}` is a fill. */
-+export declare const DEFAULT_SCRIPT_WORDS: Readonly<Record<CodemodeScriptWord, string>>;
++export declare const DEFAULT_SCRIPT_WORDS: Readonly<Record<Exclude<CodemodeScriptWord, "namespace_called">, string>>;
  export declare const PRELUDE_SOURCE: string;
  //# sourceMappingURL=prelude-source.d.ts.map
 \ No newline at end of file
 diff --git a/dist/runtime/prelude-source.js b/dist/runtime/prelude-source.js
-index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a1822bcb9cb3 100644
+index ddcb7b2ff4c6b467223570d62f768ba5f2643e6b..02cd874a8c4ec5d15b0f819eff23c598214bfe6e 100644
 --- a/dist/runtime/prelude-source.js
 +++ b/dist/runtime/prelude-source.js
 @@ -16,7 +16,9 @@
   * JSON text passed in as `storeJson`, and the keys the script wrote are reported
   * with a successful "done".
   *
-- * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson) => { settle, run, stalled }`.
-+ * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, configJson) => { settle, run, stalled }`.
+- * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, pendingJson) => { settle, run, stalled }`.
++ * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, pendingJson, configJson) => { settle, run, stalled }`.
 + * `configJson` is `{ limits?, words? }`: the run's limits on output and store, and the templates of what the script
 + * is told, each in place of its default here (`DEFAULT_SCRIPT_WORDS`). Being data, they change no part of this source.
   * `settle(id, ok, payload, propertiesJson)` settles call `id`; a rejection's `Error` gets the own properties of the
   * `propertiesJson` object, except `name`, `message`, and `stack`.
   * `toolsJson` lists `{ name, jsName, description }`: `tools[jsName]` and `tools[name]` call the
-@@ -41,8 +43,40 @@ export const MAX_STORE_TOTAL_CHARS = 1024 * 1024;
+@@ -49,8 +51,40 @@ export const MAX_STORE_TOTAL_CHARS = 1024 * 1024;
   */
  export const MAX_OUTPUT_CHARS = 16 * 1024 * 1024;
  export const MAX_OUTPUT_ITEMS = 100_000;
 -const IMAGE_HELPER_EXPECTS = 'image expects a non-empty image URL string, an object with image_url, or an image block { type: "image", data, mimeType }';
--export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson) {
+-export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson) {
 +/**
 + * The most levels a value a script hands out (a call's arguments, a stored value, what it prints or
 + * returns) may be nested. A host keeps what a script hands out as JSON, and SQLite's JSON functions
@@ -331,11 +340,11 @@ index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a182
 +    waits_on_nothing: "The script is waiting on a promise that can never settle: no tool call is pending, and timers do not exist here.",
 +    undescribable_throw: "The script threw a value that cannot be described",
 +};
-+export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, configJson) {
++export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson, configJson) {
  	"use strict";
  
  	// Freeze every object reachable from the built-in globals, plus the intrinsics that are only
-@@ -146,14 +180,49 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+@@ -154,14 +188,49 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
  	// Thrown by exit() to unwind the script after it already reported success.
  	const EXIT = Object.freeze({});
  
@@ -386,7 +395,7 @@ index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a182
  	}
  
  	// QuickJS stacks list frames only. Prefix "Name: message" like V8 so the
-@@ -172,12 +241,13 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+@@ -190,12 +259,13 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
  		if (value instanceof ErrorCtor) return errorText(value);
  		// JSON.stringify turns NaN and Infinity into "null".
  		if (typeof value === "number") return String(value);
@@ -402,7 +411,7 @@ index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a182
  	}
  
  	// The host requires string fields. A script can set an error's name or message to anything, so
-@@ -189,7 +259,7 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+@@ -207,7 +277,7 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
  			}
  			return stringify({ message: String(format(error)) });
  		} catch {
@@ -411,32 +420,28 @@ index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a182
  		}
  	}
  
-@@ -235,11 +305,11 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
- 				const wanted = comparable(property);
- 				const exact = names.filter((name) => comparable(name) === wanted);
- 				const close = exact.length > 0 ? exact : names.filter((name) => wanted && (comparable(name).includes(wanted) || wanted.includes(comparable(name))));
+@@ -262,3 +332,3 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
 -				let message = label + "." + property + " does not exist.";
 -				if (close.length > 0) message += " Did you mean " + close.slice(0, 5).map((name) => label + "." + name).join(", ") + "?";
 -				else if (names.length <= 20) message += " Available: " + names.join(", ") + ".";
 +				let message = say("member_missing", { label, property });
 +				if (close.length > 0) message += " " + say("member_close", { names: close.slice(0, 5).map((name) => label + "." + name).join(", ") });
 +				else if (names.length <= 20) message += " " + say("member_available", { names: names.join(", ") });
- 				if (hint) message += " " + hint;
+@@ -266 +336 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
 -				message += ' Check for a member with "' + property + '" in ' + label + ".";
 +				message += " " + say("member_check", { label, property });
- 				throw new TypeErrorCtor(message);
- 			},
- 		});
-@@ -248,7 +318,7 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
- 		tools,
- 		"tools",
- 		allTools.map((tool) => tool.name),
--		"ALL_TOOLS lists every tool; searchTools(query) finds tools by topic.",
-+		say("tools_hint"),
- 	);
- 
- 	const namespaces = new Map();
-@@ -275,11 +345,10 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+@@ -275 +345 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+-		hasApi ? 'await api("' + prefix + property + '") shows the APIs it may mean.' : "ALL_TOOLS lists every tool.";
++		words.tools_hint !== undefined ? say("tools_hint", { name: prefix + property }) : hasApi ? 'await api("' + prefix + property + '") shows the APIs it may mean.' : "ALL_TOOLS lists every tool.";
+@@ -299,0 +370 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
++				words.namespace_called !== undefined ? say("namespace_called", { label, member: keys[0] }) :
+@@ -341 +412 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+-				if (found === undefined) throw new TypeErrorCtor(label + "." + property + " does not exist.");
++				if (found === undefined) throw new TypeErrorCtor(say("member_missing", { label, property }));
+@@ -346 +417 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+-				throw new TypeErrorCtor(label + " is a namespace, not a tool: call one of its tools, " + label + ".<tool>(args).");
++				throw new TypeErrorCtor(words.namespace_called !== undefined ? say("namespace_called", { label, member: "" }) : label + " is a namespace, not a tool: call one of its tools, " + label + ".<tool>(args).");
+@@ -373,11 +444,10 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
  	let storedChars = 0;
  	for (const [key, json] of stored) storedChars += key.length + json.length;
  
@@ -450,7 +455,7 @@ index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a182
  	}
  
  	function store(key, value) {
-@@ -295,23 +364,18 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+@@ -393,23 +463,18 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
  		try {
  			json = stringify(value);
  		} catch (error) {
@@ -481,7 +486,7 @@ index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a182
  		}
  		stored.set(key, json);
  		storedChars = next;
-@@ -342,11 +406,8 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+@@ -440,11 +505,8 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
  		if (finished) return;
  		outputChars += data.length;
  		outputItems++;
@@ -495,7 +500,7 @@ index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a182
  			done(false, describeError(error));
  			throw error;
  		}
-@@ -369,23 +430,24 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+@@ -467,23 +529,24 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
  		} catch (error) {
  			throw new TypeErrorCtor(error instanceof ErrorCtor ? error.message : String(error));
  		}
@@ -525,7 +530,7 @@ index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a182
  		if (value.data.toLowerCase().startsWith("data:")) return value.data;
  		return "data:;base64," + value.data;
  	}
-@@ -401,28 +463,28 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+@@ -499,28 +562,28 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
  
  	function image(value) {
  		const url = imageUrl(value);
@@ -559,7 +564,7 @@ index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a182
  		}
  		output("image", data, signature[0]);
  	}
-@@ -511,8 +573,7 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+@@ -609,8 +672,7 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
  				false,
  				stringify({
  					name: "Error",
@@ -570,7 +575,7 @@ index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a182
  			);
  			return true;
 diff --git a/dist/runtime/protocol.d.ts b/dist/runtime/protocol.d.ts
-index beb194ea11ae9b51167dab05224df674b275e755..ffd45724818a96e5f4371076c504308d0cec0814 100644
+index 62750dc3c1633ccccd9eab9679bfe4f7e3a80dc6..a9cb81d11be2276bfd02d31497b5237718137d91 100644
 --- a/dist/runtime/protocol.d.ts
 +++ b/dist/runtime/protocol.d.ts
 @@ -1,4 +1,4 @@
@@ -579,9 +584,9 @@ index beb194ea11ae9b51167dab05224df674b275e755..ffd45724818a96e5f4371076c504308d
  import type { CodemodeWasmModule } from "../wasm.ts";
  /**
   * Messages between the host (main thread) and the worker. Tool arguments,
-@@ -22,6 +22,10 @@ export interface VmStartData {
-         spread: boolean;
-     }[];
+@@ -24,6 +24,10 @@ export interface VmStartData {
+     /** Namespaces whose tools may arrive while the script runs: their undeclared members call by name. */
+     pendingNamespaces: string[];
      memoryLimitBytes: number | undefined;
 +    /** The run's limits on output and store, each defaulted by the prelude. */
 +    limits?: CodemodeLimits;
@@ -591,17 +596,17 @@ index beb194ea11ae9b51167dab05224df674b275e755..ffd45724818a96e5f4371076c504308d
      store: Record<string, string>;
      /**
 diff --git a/dist/runtime/vm.js b/dist/runtime/vm.js
-index 6d05c8bd46234ae66e1714425404f994790be52a..8fbcfdb4db03fc177568bc8a6353fb53bf50310c 100644
+index d188a26de86c641cbc5af272e94a04d55b26ba9c..86ebf6bdf6e657b1283b3680114a753ae3d01f25 100644
 --- a/dist/runtime/vm.js
 +++ b/dist/runtime/vm.js
 @@ -255,7 +255,9 @@ export async function startVm(options) {
              return vm.undefined;
          });
          // These handles live as long as the VM, which the caller disposes as a whole.
--        api = vm.withScope((scope) => scope.escape(vm.callFunction(vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"), vm.undefined, bridge, vm.newString(JSON.stringify(data.tools)), vm.newString(JSON.stringify(data.globals)), vm.newString(JSON.stringify(data.store)))));
+-        api = vm.withScope((scope) => scope.escape(vm.callFunction(vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"), vm.undefined, bridge, vm.newString(JSON.stringify(data.tools)), vm.newString(JSON.stringify(data.globals)), vm.newString(JSON.stringify(data.store)), vm.newString(JSON.stringify(data.pendingNamespaces)))));
 +        // The run's limits and words go in as data, so the prelude's source, and with it the fingerprint, stays the same.
 +        const config = JSON.stringify({ ...(data.limits === undefined ? {} : { limits: data.limits }), ...(data.words === undefined ? {} : { words: data.words }) });
-+        api = vm.withScope((scope) => scope.escape(vm.callFunction(vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"), vm.undefined, bridge, vm.newString(JSON.stringify(data.tools)), vm.newString(JSON.stringify(data.globals)), vm.newString(JSON.stringify(data.store)), vm.newString(config))));
++        api = vm.withScope((scope) => scope.escape(vm.callFunction(vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"), vm.undefined, bridge, vm.newString(JSON.stringify(data.tools)), vm.newString(JSON.stringify(data.globals)), vm.newString(JSON.stringify(data.store)), vm.newString(JSON.stringify(data.pendingNamespaces)), vm.newString(config))));
          settle = api.getProp("settle");
          const run = api.getProp("run");
          stalled = api.getProp("stalled");
@@ -748,10 +753,10 @@ index 0138f6bc3d1c08cfcd0b76195fdd25a763e782f9..215e7f7c47675249ad49fa546f4cef6c
  //# sourceMappingURL=source.js.map
 \ No newline at end of file
 diff --git a/dist/types.d.ts b/dist/types.d.ts
-index 76b5c5895fc63180193bcf7340b353a055554d82..f6e583a9e03562ba25f5a7d808c66c18d428c82c 100644
+index ce3493c67c8fe4ed0d9f8418f24fc44eed048069..bd178313e844da94f47fb5736a24ab70aaa25631 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
-@@ -124,6 +124,92 @@ export interface CodemodeSandboxBaseOptions {
+@@ -124,6 +124,94 @@ export interface CodemodeSandboxBaseOptions {
       * `InternalError: out of memory`. Default: no limit beyond wasm32's 4 GiB address space.
       */
      memoryLimitBytes?: number;
@@ -789,6 +794,8 @@ index 76b5c5895fc63180193bcf7340b353a055554d82..f6e583a9e03562ba25f5a7d808c66c18
 + | "member_check"
 +/** How tools are found, after `member_missing` for `tools`. */
 + | "tools_hint"
++/** A namespace called as a tool: {label} and the first {member}, if known. */
++ | "namespace_called"
 +/** `{name}`: `store` or `load`. */
 + | "store_key"
 +/** `{key}` (as JSON). */
@@ -844,7 +851,7 @@ index 76b5c5895fc63180193bcf7340b353a055554d82..f6e583a9e03562ba25f5a7d808c66c18
  }
  /** Options of `CodemodeSandbox`, which runs each VM in a Node or Bun worker thread. */
  export interface CodemodeSandboxOptions extends CodemodeSandboxBaseOptions {
-@@ -207,6 +293,15 @@ export interface CodemodeRunOptions {
+@@ -209,6 +297,15 @@ export interface CodemodeRunOptions {
      signal?: AbortSignal;
      /** Deadline of this run in ms. Default: none (not the sandbox's default). */
      timeoutMs?: number;
@@ -860,3 +867,219 @@ index 76b5c5895fc63180193bcf7340b353a055554d82..f6e583a9e03562ba25f5a7d808c66c18
      /** The VM's fingerprint, before the script runs and before any of its calls. */
      onStarted?(fingerprint: string): void;
      /** The script made a call. Answer it with `CodemodeRun.deliver()`, now or later. */
+diff --git a/dist/discovery.d.ts b/dist/discovery.d.ts
+index 1ea70fee544da9225911f1e9760b960bccd740ad..4e9404101009848becb68af4206e2406c86aeb18 100644
+--- a/dist/discovery.d.ts
++++ b/dist/discovery.d.ts
+@@ -9,6 +9,13 @@
+  * large to show whole is shown as an index of its tool names.
+  */
+ import type { CodemodeTool } from "./types.ts";
++export { rankDocuments, type SearchDocument } from "./ranking.ts";
++export type DiscoveryWord = "api_expects" | "api_instructions" | "api_matches" | "api_namespace_index" | "api_no_matches" | "api_no_namespace" | "api_search_instead" | "api_signatures" | "describe_namespace_expects" | "describe_tool_expects" | "search_bad_limit" | "search_bad_namespace" | "search_expects_query";
++export type DiscoveryOptions = {
++    readonly searchLimit?: number;
++    readonly sample?: (tool: DiscoveryTool) => string;
++    readonly words?: (key: DiscoveryWord, fills: Readonly<Record<string, string | number | boolean>>) => string | undefined;
++};
+ /** A tool in a {@link DiscoveryCatalog}: its declaration and the name of its namespace. */
+ export type DiscoveryTool = Pick<CodemodeTool, "name" | "description" | "inputSchema" | "outputSchema"> & {
+     readonly namespace?: string;
+@@ -35,7 +42,7 @@ export declare const DISCOVERY_GLOBALS: readonly ["api", "searchTools", "describ
+ /** One of {@link DISCOVERY_GLOBALS}. */
+ export type DiscoveryGlobal = (typeof DISCOVERY_GLOBALS)[number];
+ /** Answer a call of discovery global `global` with the script's arguments `args`. Throws for invalid arguments. */
+-export declare function discover(catalog: DiscoveryCatalog, global: DiscoveryGlobal, args: readonly unknown[]): unknown;
++export declare function discover(catalog: DiscoveryCatalog, global: DiscoveryGlobal, args: readonly unknown[], options?: DiscoveryOptions): unknown;
+ /**
+  * The code mode tool's description, the same for every conversation: the script environment and `api()`. Hosts
+  * append their extras (the `models` API, a docs path) and list the tools in the `codemode` prompt section
+diff --git a/dist/discovery.js b/dist/discovery.js
+index 8c976c0240b3d2e41574bba36e9861941ac8f937..70a9e3038d318cc2e82a598af264542f5de6bf9d 100644
+--- a/dist/discovery.js
++++ b/dist/discovery.js
+@@ -11,21 +11,22 @@
+ import { describeToolOutput, renderToolSample, resolveSchemaRef } from "./declarations.js";
+ import { toCodemodeIdentifier } from "./names.js";
+ import { rankDocuments, toolSearchText } from "./ranking.js";
++export { rankDocuments } from "./ranking.js";
+ /** The discovery globals {@link discover} answers, called with spread arguments. */
+ export const DISCOVERY_GLOBALS = ["api", "searchTools", "describeTool", "describeNamespace"];
+ /** Results of `searchTools()` unless it says `limit`. */
+ const DEFAULT_SEARCH_LIMIT = 8;
+ /** Answer a call of discovery global `global` with the script's arguments `args`. Throws for invalid arguments. */
+-export function discover(catalog, global, args) {
++export function discover(catalog, global, args, options = {}) {
+     switch (global) {
+         case "api":
+-            return answerApi(catalog, args.flat());
++            return answerApi(catalog, args.flat(), options.words);
+         case "searchTools":
+-            return searchTools(catalog, args);
++            return searchTools(catalog, args, options);
+         case "describeTool":
+-            return describeTool(catalog, args[0]);
++            return describeTool(catalog, args[0], options);
+         case "describeNamespace":
+-            return describeNamespace(catalog, args[0]);
++            return describeNamespace(catalog, args[0], options);
+     }
+ }
+ /**
+@@ -178,34 +179,34 @@ function isObject(value) {
+     return typeof value === "object" && value !== null && !Array.isArray(value);
+ }
+ /** `searchTools(query, { limit?, namespace? })`: the best matches, each with its declaration. */
+-function searchTools(catalog, args) {
++function searchTools(catalog, args, host) {
+     const [query, options] = args;
+     if (typeof query !== "string")
+-        throw new Error("searchTools() expects a query string");
+-    const limit = options?.limit ?? DEFAULT_SEARCH_LIMIT;
++        throw new Error(host.words?.("search_expects_query", {}) ?? "searchTools() expects a query string");
++    const limit = options?.limit ?? host.searchLimit ?? DEFAULT_SEARCH_LIMIT;
+     if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
+-        throw new Error("searchTools() limit must be a positive integer");
++        throw new Error(host.words?.("search_bad_limit", {}) ?? "searchTools() limit must be a positive integer");
+     }
+     const namespace = options?.namespace;
+     if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
+-        throw new Error("searchTools() namespace must be a string");
++        throw new Error(host.words?.("search_bad_namespace", {}) ?? "searchTools() namespace must be a string");
+     }
+     return searchCatalog(catalog, query, limit, namespace ? findNamespaces(catalog, namespace) : undefined).map((tool) => ({
+         name: toCodemodeIdentifier(tool.name),
+-        description: renderToolSample(tool),
++        description: (host.sample ?? renderToolSample)(tool),
+     }));
+ }
+ /** `describeTool(name)`: the tool's declaration, or undefined. */
+-function describeTool(catalog, name) {
++function describeTool(catalog, name, host) {
+     if (typeof name !== "string")
+-        throw new Error("describeTool() expects a tool name");
++        throw new Error(host.words?.("describe_tool_expects", {}) ?? "describeTool() expects a tool name");
+     const tool = catalog.tools.find((candidate) => candidate.name === name || toCodemodeIdentifier(candidate.name) === name);
+-    return tool === undefined ? undefined : renderToolSample(tool);
++    return tool === undefined ? undefined : (host.sample ?? renderToolSample)(tool);
+ }
+ /** `describeNamespace(name)`: the namespace with its instructions and the identifiers of its tools, or undefined. */
+-function describeNamespace(catalog, name) {
++function describeNamespace(catalog, name, host) {
+     if (typeof name !== "string")
+-        throw new Error("describeNamespace() expects a namespace name");
++        throw new Error(host.words?.("describe_namespace_expects", {}) ?? "describeNamespace() expects a namespace name");
+     const id = toCodemodeIdentifier(name);
+     const namespace = catalog.namespaces.find((candidate) => [candidate.name, ...(candidate.aliases ?? [])].some((alias) => alias === name || toCodemodeIdentifier(alias) === id));
+     if (namespace === undefined)
+@@ -290,8 +291,8 @@ const INSTRUCTIONS_CHARS = 400;
+  * (its whole documentation), `{ query, namespace?, limit? }` (a search), `{ namespace }` (the namespace), or a string
+  * that names nothing (a search for it). Names may be written in any spelling (see {@link looseName}).
+  */
+-function answerApi(catalog, args) {
+-    const answer = new Answer(catalog);
++function answerApi(catalog, args, words) {
++    const answer = new Answer(catalog, words);
+     for (const arg of args) {
+         if (isObject(arg)) {
+             const query = typeof arg.query === "string" ? arg.query.trim() : "";
+@@ -302,7 +303,7 @@ function answerApi(catalog, args) {
+             else if (namespace !== undefined)
+                 answer.namespace(namespace);
+             else
+-                answer.line("// api() takes tool and namespace names, { query, namespace?, limit? } and { namespace }");
++                answer.line(words?.("api_expects", {}) ?? "// api() takes tool and namespace names, { query, namespace?, limit? } and { namespace }");
+             continue;
+         }
+         const name = String(arg);
+@@ -316,7 +317,7 @@ function answerApi(catalog, args) {
+         if (tools.length > 0)
+             answer.tools(tools);
+         else {
+-            answer.line(`// no namespace or tool named "${name}"; searching instead`);
++            answer.line(words?.("api_search_instead", { name }) ?? `// no namespace or tool named "${name}"; searching instead`);
+             answer.search(name, undefined, API_SEARCH_LIMIT);
+         }
+     }
+@@ -330,8 +331,9 @@ class Answer {
+     blocks = [];
+     headers = new Set();
+     types = new TypeWriter();
+-    constructor(catalog) {
++    constructor(catalog, words) {
+         this.catalog = catalog;
++        this.words = words;
+     }
+     line(text) {
+         this.blocks.push(text);
+@@ -339,7 +341,7 @@ class Answer {
+     namespace(name) {
+         const namespaces = findNamespaces(this.catalog, name);
+         if (namespaces.length === 0)
+-            this.line(`// no namespace named "${name}"`);
++            this.line(this.words?.("api_no_namespace", { name }) ?? `// no namespace named "${name}"`);
+         for (const namespace of namespaces)
+             this.namespaceView(namespace);
+     }
+@@ -358,7 +360,12 @@ class Answer {
+         const examples = names.slice(0, 2).map((name) => JSON.stringify(name));
+         this.blocks.push([
+             header,
+-            `// ${tools.length} tools${called}. Signatures, several names at once: api(${examples.join(", ")}); ` +
++            this.words?.("api_namespace_index", {
++                count: tools.length,
++                prefix: called ? toCodemodeIdentifier(prefix) : "",
++                examples: examples.join(", "),
++                name: namespace.name,
++            }) ?? `// ${tools.length} tools${called}. Signatures, several names at once: api(${examples.join(", ")}); ` +
+                 `search: api({ query: "what you want to do", namespace: "${namespace.name}" }).`,
+             names.join(", "),
+         ]
+@@ -394,7 +401,7 @@ class Answer {
+     search(query, namespace, limit) {
+         const within = namespace === undefined ? undefined : findNamespaces(this.catalog, namespace);
+         if (within !== undefined && within.length > 0) {
+-            const answer = new Answer(this.catalog);
++            const answer = new Answer(this.catalog, this.words);
+             if (within.every((candidate) => answer.fitting(candidate, "full"))) {
+                 for (const candidate of within)
+                     this.fitting(candidate, "full");
+@@ -404,12 +411,14 @@ class Answer {
+         const where = namespace === undefined ? "" : ` in ${namespace}`;
+         const found = within?.length === 0 || query === "" ? [] : searchCatalog(this.catalog, query, limit, within);
+         if (found.length === 0) {
+-            this.line(within?.length === 0 ? `// no namespace named "${namespace}"` : `// nothing matches "${query}"${where}`);
++            this.line(within?.length === 0
++                ? this.words?.("api_no_namespace", { name: namespace }) ?? `// no namespace named "${namespace}"`
++                : this.words?.("api_no_matches", { query, namespace: namespace ?? "" }) ?? `// nothing matches "${query}"${where}`);
+             if (within?.length !== 0)
+                 this.unsearched(within);
+             return;
+         }
+-        const lines = [`// best matches for "${query}"${where}`];
++        const lines = [this.words?.("api_matches", { query, namespace: namespace ?? "" }) ?? `// best matches for "${query}"${where}`];
+         for (const [index, tool] of found.entries()) {
+             const header = index < FULL_SEARCH_HITS ? this.header(tool.namespace) : "";
+             if (header !== "")
+@@ -417,7 +426,7 @@ class Answer {
+             lines.push(index < FULL_SEARCH_HITS ? signature(tool, "hit", this.types) : brief(tool));
+         }
+         if (found.length > FULL_SEARCH_HITS)
+-            lines.push(`// full signatures: api("<name>")`);
++            lines.push(this.words?.("api_signatures", {}) ?? `// full signatures: api("<name>")`);
+         this.blocks.push(lines.join("\n"));
+         this.unsearched(within);
+     }
+@@ -443,8 +452,10 @@ class Answer {
+         const text = namespace?.instructions?.replace(/\s+/g, " ").trim();
+         if (!text)
+             return title;
+-        if (text.length > INSTRUCTIONS_CHARS)
+-            return `${title} (instructions: describeNamespace("${name}"))`;
++        if (text.length > INSTRUCTIONS_CHARS) {
++            const note = this.words?.("api_instructions", { name });
++            return note === undefined ? `${title} (instructions: describeNamespace("${name}"))` : [title, note].filter(Boolean).join("\n");
++        }
+         return `${title}\n// ${comment(text)}`;
+     }
+     text() {
