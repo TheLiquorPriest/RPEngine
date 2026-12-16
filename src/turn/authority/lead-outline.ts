@@ -12,6 +12,7 @@ export interface OutlineGrant {
   use: string;
   role: string;
   phases: [string, string];
+  before?: string[];
   rights: ("read" | "create" | "lock" | "pin" | "release" | "revise" | "amend")[];
   sources: Omit<Ref, "space">[];
   // An inventory alone permits no part writes. Pin the input set before
@@ -70,7 +71,7 @@ export class LeadOutline {
     const [use] = effective.uses;
     requireEvidence(use && effective.uses.length === 1 && use.window === grant.window && use.role === grant.role
       && use.id === grant.use && use.scope === "turn" && use.require === "locked" && use.fresh === "current"
-      && use.before.includes("reply.release") && use.when?.field === "beatCount"
+      && (!grant.before || same(use.before, grant.before)) && use.before.includes("reply.release") && use.when?.field === "beatCount"
       && use.when.op === "gt" && typeof use.when.value === "number"
       && a.registry.predicates.includes(use.when.field) && a.agent?.key, "unresolved");
     const id = use.definition.split("@")[0]!;

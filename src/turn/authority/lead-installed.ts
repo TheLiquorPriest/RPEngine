@@ -11,20 +11,23 @@ import type { RequestRecord } from "../requests";
 import type { Publisher } from "../retention-creator";
 import type { Installation, RetentionAuthority } from "../retention-install";
 import type { RetentionOwner } from "../retention-issuer";
+import { isGone } from "../../engine/scope";
+import { ownerPlaceOf } from "../../store";
+import { company } from "../scene-events";
+import type { OutlineGrant } from "./lead-outline";
 import { turnSettings } from "../settings";
 import { directSettings, issueLeads, leadChoice, type LeadApproval, type LeadOwner } from "./lead-issuer";
 import { authenticated } from "./owner";
 import type { InstalledPlay, RunnerRequest } from "./types";
 
-// Harness requires the full registration even for an empty workflow.
-// The installed turn can only prepare workflow reads. No artifact or
-// window tool gets an approval plan from this registration.
+// Register the protected window right. Only the matching effective
+// contract and its enrolled writer can prepare these calls.
 const registration = {
   rights: {
     artifact_list: "list", artifact_read: "read", artifact_history: "history", artifact_diff: "diff",
-    contract_check: "check", window: "read-draft", artifact_create: "create", artifact_revise: "revise",
-    artifact_lock: "lock", artifact_amend: "amend", artifact_sign: "sign", artifact_share: "share",
-    artifact_bind: "bind", contract_rebind: "rebind", window_write: "change-draft",
+    contract_check: "windows.outline", window: "read-draft", artifact_create: "windows.outline", artifact_revise: "revise",
+    artifact_lock: "windows.outline", artifact_amend: "amend", artifact_sign: "sign", artifact_share: "share",
+    artifact_bind: "windows.outline", contract_rebind: "rebind", window_write: "change-draft",
   },
   policy: {
     artifact_create: { lane: "records", actions: ["create"] }, artifact_revise: { lane: "records", actions: ["revise"] },
@@ -35,10 +38,51 @@ const registration = {
   },
 } satisfies ContractRegistration;
 
+// Compare the private registration on every observation. It contains
+// only immutable site policy, never a seat, actor or decision.
+for (const rule of Object.values(registration.policy)) {
+  Object.freeze(rule.actions);
+  Object.freeze(rule);
+}
+Object.freeze(registration.policy);
+Object.freeze(registration.rights);
+Object.freeze(registration);
+const registeredActions = [...Object.values(registration.policy).flatMap(rule => rule.actions), "reply.release"];
+const registeredPolicy = digest(registration);
+
+// On a new chat with no authored scene, use the same place and visible
+// company as the stage. An ambiguous cast needs a separate selection.
+// The session pointer names the standing definition in this signed scene,
+// never a guessed stretch or conversation.
+function inputs(lane: Turns, scope: TurnRequest["scope"], key: string, version: string) {
+  const { user, chat, turn, session } = scope;
+  const { store } = lane;
+  const u = store.user(user);
+  const stamp = u.stateKey(chat, turn);
+  const { state, notApplied } = u.stateAt(turn);
+  const world = store.env.worlds(state.world.revision);
+  const location = world && ownerPlaceOf(store.viewOf(state));
+  requireEvidence(world && location && !notApplied.length, "unresolved");
+  const place = location.slice("place:".length);
+  const people = company(store, state, place);
+  const [person] = people.keys();
+  requireEvidence(people.size === 1 && person && !isGone(state.world, person) && world.places[place], "unresolved");
+  const revision = digest([state.world.revision, stamp]);
+  const pointer = (kind: string, id: string, rev: string, body: unknown) =>
+    ({ ref: { kind, id, rev, digest: digest(body) }, bytes: encode(body) });
+  const records = [
+    pointer("place", location, revision, { location, name: world.places[place].name }),
+    pointer("session", key, digest([session, version]), { session, key, version }),
+    pointer("person", "entity:" + person, revision, { person, location, name: people.get(person) }),
+  ];
+  return { records, current: () => u.stateKey(chat, turn) === stamp };
+}
+
 type Selection = { request: RequestRecord; auth: CallAuth; attached(): boolean; start?: Extract<ChatChange, { kind: "generation-started" }> };
 type Seat = {
   auth: CallAuth; approval: LeadApproval; signal: AbortSignal; current(): boolean;
   actor?: { request: RunnerRequest; lead: ProducerLeadSession; current(): boolean };
+  original?: ReturnType<typeof inputs>;
   decision?: string;
   retained?: string;
 };
@@ -53,10 +97,13 @@ export function installPlay(app: App, physical: RetentionOwner, ports: Retention
   const other = live?.actor;
   requireEvidence(live && other && threads?.issued && jobRegistration, "unavailable");
   const page = (auth: CallAuth) => auth.user === app.auth.owner && authenticated(app, auth) && threads.issued?.(auth) === true;
-  function registry() {
+  function registry(outline?: OutlineGrant) {
     const base = ports.registry();
-    const actions = [...Object.values(registration.policy).flatMap(rule => rule.actions), "reply.release"];
-    return { ...base, actions, rev: digest([base, actions, registration]) };
+    const actions = [...registeredActions];
+    if (!outline) return { ...base, actions, rev: digest([base, actions, registration]) };
+    const roles = [...new Set([...base.roles, outline.role])];
+    const checks = [...new Set([...actions, ...(outline.before ?? [])])];
+    return { ...base, roles, actions: checks, rev: digest([base, roles, checks, registeredPolicy]) };
   }
   let sign: ((value: unknown) => string) | undefined;
   const key = (turn: string) => "turn.choice." + digest(turn);
@@ -89,7 +136,7 @@ export function installPlay(app: App, physical: RetentionOwner, ports: Retention
     if (a.store !== store || a.generation !== generation || a.principal !== scope.principal || a.attempt !== scope.path.attempt ||
       a.inputDigest !== inputDigest || !same(a.scope, { user, chat, session, turn }) || session !== root || lead.key !== session ||
       stretch.key !== a.standing?.key || stretch.key !== agent.key || agent.definition !== a.lead || agent.id === scope.principal ||
-      agent.job || agent.parent || !stretch.session || stretch.session === session || !stretch.incarnation ||
+      agent.plays || agent.job || agent.parent || !stretch.session || stretch.session === session || !stretch.incarnation ||
       stretch.conversation === lead.conversation || !run) return;
     const member: LiveSelection = { kind: "lead", id: agent.id, agent, scope: a.scope, tag: turn, generation, run,
       incarnation: stretch.incarnation };
@@ -107,14 +154,25 @@ export function installPlay(app: App, physical: RetentionOwner, ports: Retention
     };
   };
   const owner: LeadOwner = {
-    turns, registration: () => structuredClone(registration), registry,
+    turns, registration: () => registration, registry,
     current(at, scope, offer) {
       if (at !== db) return;
       const seat = active.get(scope.turn);
       if (!seat) {
         const prior = !offer && previous(scope.turn);
         if (prior && same(prior.approval.scope, scope)) return prior;
-      } else if (seat.current() && same(seat.approval.scope, scope)) return seat;
+      } else if (seat.current() && Bun.deepEquals(seat.approval.scope, scope, true)) return seat;
+    },
+    reference(at, scope, recipient, source) {
+      const seat = active.get(scope.turn);
+      if (at !== db || !seat?.original || !Bun.deepEquals(scope, seat.approval.scope, true)) return;
+      const actor = seat.actor?.request;
+      if (recipient !== seat.approval.principal && (!actor || actor.agent.id !== recipient
+        || actor.scope.path.space !== source.space || actor.agent.plays)) return;
+      // The issuer checks the live seat and state stamp in this same
+      // observation, after reading and verifying all three bodies.
+      const { space, ...ref } = source;
+      return seat.original.records.find(record => Bun.deepEquals(record.ref, ref, true))?.bytes;
     },
     approve(at, proposal) {
       const turn = proposal.unit.request.intent.basis.scope.turn;
@@ -123,13 +181,25 @@ export function installPlay(app: App, physical: RetentionOwner, ports: Retention
       const { approval: a, actor: { request, lead } } = seat;
       const { unit, workflow, command, candidate } = proposal;
       if (a.policy.workflow !== workflow.digest || a.workflow !== workflow.id || proposal.assignment !== digest(a)
-        || !proposal.submission || proposal.policy !== digest([a, registry(), registration, workflow])
+        || !proposal.submission || proposal.policy !== digest([a, registry(a.outline), registration, workflow])
         || proposal.writer !== request.writer || !same(proposal.session, lead) || !same(command.by, request.agent)
         || command.run !== request.run || !lead.standing || candidate.lead !== lead.standing.conversation
         || candidate.form !== a.output.form || !candidate.final || candidate.names.length || "writer" in candidate || "file" in candidate
-        || !same(unit.empty, workflow) || !same(unit.request.intent.basis.contracts, [workflow])
-        || !unit.approval.bindingRev || unit.approval.checks.length || unit.approval.release?.part.digest !== candidate.sha256
+        || !same(unit.request.intent.basis.contracts, [workflow])
+        || !unit.approval.bindingRev || unit.approval.release?.part.digest !== candidate.sha256
         || unit.request.action !== "reply.release" || proposal.policy !== unit.policy.digest || !seat.actor.current()) return;
+      if (a.outline) {
+        const lane = turns();
+        const { beats } = unit;
+        const [check] = unit.approval.checks;
+        if (!lane || !a.standing || !seat.original || !beats || unit.empty || !beats.chosen.parts.length
+          || beats.chosen.use !== a.outline.use || beats.chosen.bindingRev !== unit.approval.bindingRev
+          || beats.revision.artifact !== a.outline.artifact || beats.chosen.artifact.rev !== beats.revision.rev
+          || unit.approval.checks.length !== 1 || check?.status !== "satisfied" || check.expected[0]?.rev !== beats.revision.rev
+          || !same(inputs(lane, a.scope, a.standing.key, a.standing.version).records, seat.original.records)
+          || !same(unit.request.intent.basis.sources, a.outline.sources.map(r => ({ ...r, space: request.scope.path.space })))
+          || !seat.actor.current()) return;
+      } else if (!same(unit.empty, workflow) || unit.approval.checks.length) return;
       seat.decision = digest(proposal);
       return turn;
     },
@@ -238,6 +308,7 @@ export function installPlay(app: App, physical: RetentionOwner, ports: Retention
         && exclusive(), "forbidden");
       check();
       let plan: Omit<LeadApproval, "run" | "inputDigest"> | undefined;
+      let original: Seat["original"];
       let settingsStamp: string | undefined;
       let chosen = false;
       let captured: Seat | undefined;
@@ -271,11 +342,17 @@ export function installPlay(app: App, physical: RetentionOwner, ports: Retention
           requireEvidence(lead && live(), "forbidden");
           const choice = await leadChoice(lane, scope, { lead, session: lead, workflow }, ports.limits(), live);
           requireEvidence(settingsStamp && live() && await directSettings(lane, scope, lead, choice, live) === settingsStamp && live(), "stale");
-          plan = { scope, principal: account.principal, generation: account.generation, attempt, store, assignment: request.id,
+          let outline: OutlineGrant | undefined;
+          if (choice.outline) {
+            requireEvidence("windows." + choice.outline.window === registration.rights.artifact_create, "forbidden");
+            original = inputs(lane, scope, lead, choice.version);
+            outline = { ...choice.outline, sources: original.records.map(row => row.ref) };
+          }
+          plan = { scope, outline, principal: account.principal, generation: account.generation, attempt, store, assignment: request.id,
             adapterGeneration: generation, lead, destination, standing: { key: lead, version: choice.version },
             workflowTool: true, workflow, rights: ["read", "create", "release"], output: { form: "tags", approval: "release" },
             policy: { rev: digest([account, request, selection.start, destination, settingsStamp]), settings: settingsStamp,
-              registry: digest(registry()), registration: digest(registration), workflow: choice.source.digest } };
+              registry: digest(registry(outline)), registration: registeredPolicy, workflow: choice.source.digest } };
           return { id: session };
         },
         workflow(name) {
@@ -288,7 +365,7 @@ export function installPlay(app: App, physical: RetentionOwner, ports: Retention
             && run.generation === generation && run.turn === plan.scope.turn && !active.has(run.turn), "forbidden");
           const approval = { ...plan, inputDigest: digest([input]), run: run.id };
           const { turn, session } = plan.scope;
-          captured = { approval, auth, signal, current: () => matches(turn) && active.get(turn) === captured
+          captured = { approval, auth, signal, original, current: () => (!original || original.current()) && matches(turn) && active.get(turn) === captured
             && lane.runs.running(user, turn) === run && !!db.query(`SELECT 1 FROM session s JOIN turn t
               ON s.user=t.user AND s.chat=t.chat AND s.opened_by=t.id JOIN request_told r ON r.user=t.user AND r.turn=t.id
               JOIN turn_ledger l ON l.user=s.user AND l.chat=s.chat AND l.session=s.id AND l.turn=t.id

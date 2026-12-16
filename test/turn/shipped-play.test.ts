@@ -79,7 +79,7 @@ function toolResultsOf(request: RecordedRequest | undefined): { tool: string; er
   );
 }
 
-for (const mode of ["release", "withdraw", "sign out"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
+for (const mode of ["release", "withdraw", "sign out", "missing"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
   let reply = "";
   let ended: number | undefined;
   const b = await bed({ installed: true, allRules: true, answers: [
@@ -91,7 +91,8 @@ for (const mode of ["release", "withdraw", "sign out"]) test("installed composer
       return typeof next === "function" ? next(req, info) : next;
     },
   ] });
-  const depth = await b.page<{ request: { id: string } }>("POST", `/api/v1/chats/${CHAT}/requests`, { kind: "depth", choice: "line" });
+  const choice = mode === "missing" ? "scene" : "line";
+  const depth = await b.page<{ request: { id: string } }>("POST", `/api/v1/chats/${CHAT}/requests`, { kind: "depth", choice });
   expect(depth.status).toBe(200);
   if (mode === "withdraw") {
     const removed = await b.page("DELETE", `/api/v1/chats/${CHAT}/requests/${depth.body.request.id}`);
@@ -99,7 +100,7 @@ for (const mode of ["release", "withdraw", "sign out"]) test("installed composer
   }
   b.host.send(CHAT, "A");
   const result = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-  if (mode === "withdraw") {
+  if (mode === "withdraw" || mode === "missing") {
     expect(result.error).not.toBeNull();
     expect(b.requests).toHaveLength(0);
     expect(b.model.requests).toHaveLength(0);

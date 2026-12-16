@@ -165,6 +165,8 @@ export interface InstalledPlay {
   begin(tagged: import("../../adapter/lumiverse/provider").TaggedTurn, stop: AbortSignal): FirstLead;
 }
 export interface LeadIssuer {
+  start?(scope: import("rp-harness/contract").Scope, reader: AgentRef, moment: import("rp-harness/contract").AttachMoment):
+    Promise<import("./lead-briefing").StartField | undefined>;
   play?: InstalledPlay;
   registry?(): Admission["registry"];
   first?(user: string, chat: string, generation: string): FirstLead;
@@ -203,6 +205,7 @@ export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   draftRevision?(db: Database): string | undefined;
   releaseUnit?(db: Database, request: ReplyRequest, bindingRev: string, candidate: ReplyReleaseCandidate, check?: Check): Unit | undefined;
   admitLead?(input: ProducerTurn, signal: AbortSignal): Promise<LeadTicket | undefined>;
+  briefing?: import("./lead-briefing").LeadBriefing;
   liveActor?: ActorProof;
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.

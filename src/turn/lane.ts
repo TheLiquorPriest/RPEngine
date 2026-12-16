@@ -1201,7 +1201,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
     notePartBeats: (user, turn, part, beats) => ledger.notePartBeats(user, turn, part, beats),
     noteTellingWriter: (user, turn, agent) => ledger.noteTellingWriter(user, turn, agent),
-    turnStart: (scope, agent, moment, guidance) =>
+    turnStart: (scope, agent, moment, guidance, fromDefinition) =>
       renderTurnStart(
         {
           store,
@@ -1210,6 +1210,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           facts,
           ledger,
           starts,
+          issue: fromDefinition ? options.authority?.leadIssuer?.start : undefined,
           harness: () => harness,
           kept: (at) => trace.kept(at),
           now: () => clock.now(),

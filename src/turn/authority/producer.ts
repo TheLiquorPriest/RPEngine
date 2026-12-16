@@ -593,8 +593,16 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     record() {
       const current = local.getStore();
       if (current?.facts.deliveryProof?.child && current.current()) return structuredClone(current.facts.enrollment?.record);
-      const op = source();
-      const record = op?.facts.enrollment?.record;
+      // A nested contract or effect rechecks the original submission
+      // while the child lease is current. This supplies its observation
+      // only. Authorization still requires the record operation itself.
+      const use = current?.facts.use;
+      const nested = current?.held.briefing && (use?.kind === "artifact" || use?.kind === "effect");
+      const op = nested ? current : source();
+      if (nested && !op?.current()) return;
+      const original = op?.facts.enrollment?.record;
+      const briefing = op?.held.briefing;
+      const record = original && briefing ? { ...original, briefing: briefing.record() } : original;
       const head = op?.verifiedDraft();
       if (!head || !record) return structuredClone(record);
       if (!op?.current()) return;
@@ -608,6 +616,8 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     async authorize(call, original, proof) {
       const op = source();
       if (!op || !nonblank(call.name) || !nonblank(call.op) || !nonblank(call.invocation)) return;
+      const briefing = op.held.briefing;
+      if (briefing && !briefing.compare(proof?.briefing)) return;
       op.evidence.bounded(call);
       call = structuredClone(call);
       if (original) {
@@ -704,6 +714,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
         receipts.set(call.op, structuredClone(original));
         dispatched.set(op, receipts);
       }
+      if (briefing !== op.held.briefing || briefing && !briefing.compare(proof?.briefing)) return;
       op.pin(approved, !!original);
       return structuredClone(plan);
     },

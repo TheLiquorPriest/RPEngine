@@ -115,7 +115,7 @@ export interface EventsDeps {
   /** Notes that an agent is writing the telling (reply prose) for a turn (`4.59 (e)`). */
   noteTellingWriter?(user: string, turn: string, agent: AgentRef): void;
   /** The standing Author's start view (`turn:start`, patch 4.01 task 4.57), laid out by `guidance/.prompts/start.md`. */
-  turnStart?(scope: Scope, agent: AgentRef, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
+  turnStart?(scope: Scope, agent: AgentRef, moment: AttachMoment, guidance: Guidance, fromDefinition?: boolean): Promise<string | null>;
   /** The post-reply owed view (`turn:owed(<lane>)`, patch 4.01 task 4.58 (b)), laid out by `guidance/.prompts/turn-owed.md`. */
   turnOwed?(scope: Scope, agent: AgentRef, lane: "keeper" | "clerk" | "director", moment: AttachMoment, guidance: Guidance): Promise<string | null>;
   /** What a turn staged before its reply (`turn:staged`, patch 4.01 task 4.58 (b)), laid out by `guidance/.prompts/turn-staged.md`. */
@@ -362,6 +362,7 @@ function savedReply(deps: EventsDeps, user: string, turn: string): string | null
 
 /** What one call for an agent's views reads once, whichever views it names. */
 interface Reading {
+  startFromDefinition?: boolean;
   deps: EventsDeps;
   scope: Scope;
   guidance(): Guidance;
@@ -442,7 +443,7 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
   if (knownMatch !== null) return await r.deps.store.afar(() => castKnownView(r.deps, r.scope, knownMatch[1]));
   switch (ref) {
     case VIEWS.start:
-      return (await r.deps.turnStart?.(r.scope, agent, moment, r.guidance())) ?? null;
+      return (await r.deps.turnStart?.(r.scope, agent, moment, r.guidance(), r.startFromDefinition)) ?? null;
     case VIEWS.storyBrief: {
       const layout = await r.guidance().part(PARTS.storyBrief);
       if (layout?.format !== "template") return null;
@@ -880,11 +881,12 @@ async function loreView(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: st
  * What RPE gives by each name an agent is given, at the scope, from its own spaces in the order the header says: the text, or null for a
  * name none of them gives. A name whose view cannot be read is logged and given null.
  */
-export async function givenViews(deps: EventsDeps, scope: Scope, agent: AgentRef, refs: readonly string[], moment: AttachMoment): Promise<{ ref: string; text: string | null }[]> {
+export async function givenViews(deps: EventsDeps, scope: Scope, agent: AgentRef, refs: readonly string[], moment: AttachMoment, startFromDefinition = false): Promise<{ ref: string; text: string | null }[]> {
   let guidance: Guidance | undefined;
   const inForce = (): Guidance => (guidance ??= loadGuidance(deps.files, scope));
   const compiled = new Map<boolean, Promise<Compiled | null>>();
   const reading: Reading = {
+    startFromDefinition,
     deps,
     scope,
     guidance: inForce,
@@ -1018,7 +1020,9 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
         handedBy === undefined
           ? refs.flatMap(({ ref, own }) => (own ? [] : [ref]))
           : await deps.store.afar(() => refs.flatMap(({ ref, own, from }) => (own || (from === "delegate" && !ownTo(deps, at, { plays: handedBy }, ref)) ? [] : [ref])));
-      const given = await givenViews(deps, at, agent, asked, moment);
+      const start = refs.filter(item => item.ref === TURN_START_VIEW);
+      const fromDefinition = !moment.preview && start.length === 1 && start[0]?.from === "definition" && !start[0].own;
+      const given = await givenViews(deps, at, agent, asked, moment, fromDefinition);
       const blocks = given.flatMap(({ ref, text }) => (text === null ? [] : [blockOf(ref, text)]));
       if (canonicalDefinitionName(agent.definition) === "co-writer" && deps.coWriterObjections !== undefined) {
         const objText = await deps.coWriterObjections(at, moment.preview === true).catch(() => null);

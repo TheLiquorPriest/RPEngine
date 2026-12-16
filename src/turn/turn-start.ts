@@ -163,6 +163,7 @@ export class TurnStartStore {
 }
 
 export interface TurnStartDeps {
+  issue?: import("./authority").LeadIssuer["start"];
   store: Store;
   runs: Runs;
   files: TreeFiles;
@@ -933,7 +934,8 @@ export async function renderTurnStart(
     ...(intentPath !== undefined ? { intent_path: intentPath } : {}),
   };
 
-  const rendered = startPart.render(fields).text.trim();
+  const issue = !isPreview && snap && await deps.issue?.(scope, agent, moment);
+  const rendered = issue ? issue(outline_refs => startPart.render({ ...fields, outline_refs }).text) : startPart.render(fields).text.trim();
   if (rendered === "") return null;
   if (!isPreview && snap !== undefined) snap.delivered = true;
   return rendered;
