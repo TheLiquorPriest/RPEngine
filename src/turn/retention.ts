@@ -79,7 +79,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
   const { db, builds, writes, paths } = app;
   const { readSources: rows, readBytes: bytes } = app.config.workers;
   const abort = new AbortController();
-  const stopped = AbortSignal.any([signal, builds.stopping, abort.signal]);
+  const stopped = AbortSignal.any([signal, builds.withdrawing, abort.signal]);
   requireEvidence(!starting.has(db) && !mounts.has(db), "conflict");
   starting.add(db);
   let closing: Promise<void> | undefined;
@@ -115,7 +115,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     function inventory(account: string) {
       requireEvidence(user === account && live(), "forbidden");
       const state: InventoryState = scanned && !refreshing && !removing(db, user) && !unplaced(db, user) ? "ready" : "unresolved";
-      return { scope: structuredClone(scope), state, barred: !opened || preparing || refreshing || builds.barred };
+      return { scope: structuredClone(scope), state, barred: !opened || preparing || refreshing || builds.writerBarred };
     }
     complete(live());
     const database = await databaseIdentity(paths.database);
@@ -209,6 +209,37 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     }
     type View = Awaited<ReturnType<typeof load>>;
     let view = await load(revision);
+    let lease = Symbol();
+
+    // Harness holds the task observer for as long as the physical seat
+    // stays open. Only an authenticated append with every old binding
+    // verified below may advance that observer to the new inventory.
+    function seat(owner: Owner): RetentionWriter | undefined {
+      const found = lookup(owner);
+      if (!found) return;
+      const at = lease, address = key(owner.chat, owner.session);
+      const store = found.root.store;
+      let active = true;
+      function bound() {
+        if (!active) return;
+        // A missing sample, including one during replacement, retires
+        // this observer even if the same name appears again.
+        active = false;
+        if (at !== lease || refreshing) return;
+        const next = view.seats.get(address);
+        if (next?.root.store !== store) return;
+        const identity = next.writer.current();
+        if (!identity) return;
+        active = true;
+        return { identity, writer: next.writer };
+      }
+      return {
+        current: () => bound()?.identity,
+        check: task => bound()?.writer.check(task) ?? "unknown",
+        until: task => bound()?.writer.until?.(task),
+        interrupted: run => bound()?.writer.interrupted(run) === true,
+      };
+    }
 
     function lookup(owner: Owner) {
       if (owner.user !== user || !Object.hasOwn(owner, "chat") || !valid(owner.session) ||
@@ -300,7 +331,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       const hold = { id: randomUUID(), until: app.now() + app.config.service.drainWaitMs };
       let placing = false;
       const held = () => placing && builds.barred && !builds.maintenance && !stopped.aborted &&
-        performance.now() < deadline && app.now() < hold.until && (refreshing || preparing && builds.held(hold.id));
+        performance.now() < deadline && app.now() < hold.until && (refreshing ? builds.reserved(hold.id) : preparing && builds.held(hold.id));
       // The existing inventory stays barred and intact during exclusive
       // reservation. Resample its exact activity lease before queueing the
       // transaction. Once the write begins only the new cut can certify idle.
@@ -310,7 +341,8 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         refreshing = true;
       }
       try {
-        complete(await builds.recoveryWork(hold) === "idle" && builds.held(hold.id) && live());
+        const work = authorized ? builds.refreshWork(hold, authorized) : builds.recoveryWork(hold);
+        complete(await work === "idle" && builds.held(hold.id) && live());
         if (authorized) {
           await verify(view);
           complete(authorized() && live() && builds.held(hold.id));
@@ -339,6 +371,14 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           }
         }
         for await (const batch of walk(changed, rows, stopped)) complete(batch.length === 0);
+        // The pending walk can outlive an old observer even when its
+        // replacement still proves the same physical identity.
+        for (const [id, old] of view.roots) {
+          if (++visited % rows === 0) await new Promise<void>(resolve => setImmediate(resolve));
+          complete(heldRoot(old) && same(old.writer.current(), changed.roots.get(id)?.writer.current()));
+        }
+        complete(held() && live() && (!authorized || authorized()));
+        if (!authorized) lease = Symbol();
         issuer.refreshed?.();
         view = changed;
         refreshing = false;
@@ -454,7 +494,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     return {
       inventory, pending, provenance, close, refresh,
       store: (owner: Owner) => lookup(owner)?.root.store,
-      seat: (owner: Owner) => lookup(owner)?.writer,
+      seat,
       catalog(account: string, chat: string | undefined) {
         const session = view.catalogs.get(chat);
         if (session && lookup({ user: account, chat, session })) return session;

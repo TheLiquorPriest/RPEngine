@@ -39,7 +39,8 @@ export function piRetention(connect: (app: App, signal: AbortSignal) => Promise<
 }
 
 export async function installRetention(app: App, connect: RetentionConnect) {
-  const signal = app.builds.stopping;
+  app.builds.stopping.throwIfAborted();
+  const signal = app.builds.withdrawing;
   signal.throwIfAborted();
   const input = await connect(app, signal);
   const issuer = retentionIssuer(app, input.owner);
