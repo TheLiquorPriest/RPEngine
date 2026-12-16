@@ -22,6 +22,7 @@
 // Only the user RPE registered for is served: anyone else's page is told RPE does not belong to them.
 
 import { isRecord } from "../shared/json";
+import { TIMER_MAX_MS } from "../shared/timeouts";
 import { ARRIVED_PATH, LIVE_PATH, readFromPage, readFromRpe, readStartFacts, START_PATH, STOPPED_PATH, type CheckStopped, type MissingPermission, type PipeRequest, type ToPage, type ToRpe } from "../adapter/lumiverse/pipe-wire";
 import type { Registrations } from "./registration";
 import type { Road } from "./road";
@@ -41,6 +42,8 @@ export interface PipeDeps {
   build: string;
   /** The hash the build stated for the app file in the extension's folder (R-12), told to RPE once RPE is first registered in this worker's life; null run from source, with no app file. */
   statedHash: string | null;
+  /** Schedules one check after a refused arrival. Returns its cancellation. */
+  later?(run: () => void, ms: number): () => void;
   log(message: string): void;
   /** RPE registered for this user. */
   registered(user: string): void;
@@ -63,8 +66,18 @@ const JAVASCRIPT_PATH = /\.(?:js|mjs|cjs|es)(?:[;/\\]|$)/i;
 /** How Lumiverse's proxy says an answer was too large for it: its own words (`worker-host.ts:4676-4679`, `:784-788`), and its fetch's (`utils/safe-fetch.ts:538`), which come first for an answer that declares its length. */
 const TOO_LARGE = /CORS proxy response (too large|exceeded)|Response too large/;
 
+/** Only a complete refusal for this user's digest permits another send. RPE gives
+ * its heartbeat in whole seconds, converted to milliseconds for the timer. */
+function refusedDelay(status: number, body: unknown, user: string, hash: string): number | null {
+  if ((status !== 409 && status !== 503) || !isRecord(body) || Object.keys(body).length !== 5) return null;
+  if (body.taken !== false || body.user !== user || body.hash !== hash || typeof body.error !== "string" || !body.error.trim()) return null;
+  const ms = body.retryAfterMs;
+  return typeof ms === "number" && ms > 0 && ms <= TIMER_MAX_MS && ms % 1000 === 0 ? ms : null;
+}
+
 export function startPipe(deps: PipeDeps): Pipe {
   const { spindle } = deps;
+  let stopped = false;
   /** The pages of each user that started or followed: told of permissions, and of a page gone. */
   const pages = new Map<string, Set<string>>();
   const seen = (user: string, page: string): void => {
@@ -75,7 +88,7 @@ export function startPipe(deps: PipeDeps): Pipe {
   const toPage = (user: string, page: string, message: ToPage): void => spindle.sendToFrontend(message, user, { frontendSessionId: page });
   const toRpe = async (user: string, message: ToRpe): Promise<void> => {
     const r = await deps.registrations.of(user).catch(() => null);
-    if (r !== null) spindle.sendToFrontend(message, user, { frontendSessionId: r.relay });
+    if (!stopped && r !== null) spindle.sendToFrontend(message, user, { frontendSessionId: r.relay });
   };
 
   /** One call to RPE through Spindle's proxy, as JSON. */
@@ -178,6 +191,7 @@ export function startPipe(deps: PipeDeps): Pipe {
           // Answered to the socket it came from, whatever it is: a refusal tells RPE why, and nothing to anyone else.
           if (session === undefined) return;
           const refused = session !== fromRpe.registration.relay ? "it came from another socket than the one it names as RPE's." : await deps.registrations.keep(user, fromRpe.registration);
+          if (stopped) return;
           if (refused !== null) {
             deps.log(`a registration for user ${user} was refused: ${refused}`);
             spindle.sendToFrontend({ rpe: "refused", why: refused, missing: deps.missing() } satisfies ToRpe, user, { frontendSessionId: session });
@@ -185,15 +199,13 @@ export function startPipe(deps: PipeDeps): Pipe {
             return;
           }
           await toRpe(user, { rpe: "registered", missing: deps.missing(), build: deps.build });
+          if (stopped) return;
           deps.registered(user);
           // RPE started again (an update among the reasons): what it followed for each page went with it, so each follows again and reads afresh.
           for (const page of pages.get(user) ?? []) toPage(user, page, { rpe: "restarted" });
           const record = untold.get(user);
           if (record !== undefined) tell(user, record);
-          if (deps.statedHash !== null && !arrivedTold.has(user)) {
-            arrivedTold.add(user);
-            arrived(user, deps.statedHash);
-          }
+          announce(user);
           return;
         }
         // A live frame is RPE's when it carries the registration's key, and goes to the one page it names.
@@ -221,19 +233,44 @@ export function startPipe(deps: PipeDeps): Pipe {
     })().catch((error: unknown) => deps.log(`RPE was not told a page closed: ${words(error)}`));
   });
 
-  /** The users RPE was told, in this worker's life, which app file the extension carries. */
+  // One digest per worker, one first dispatch per confirmed user. A pending check owns
+  // that user's next dispatch, so repeated registrations and page starts cannot race it.
   const arrivedTold = new Set<string>();
+  const deferred = new Map<string, () => void>();
+  const later = deps.later ?? ((run, ms) => {
+    const handle = setTimeout(run, ms);
+    return () => clearTimeout(handle);
+  });
+  function announce(user: string) {
+    if (stopped || deps.statedHash === null || arrivedTold.has(user)) return;
+    arrivedTold.add(user);
+    arrived(user, deps.statedHash);
+  }
   /** The update's word on the extension's road (§4.3 l.288): the app file in its folder, by the hash the build stated for it; RPE answers at once and checks the build after, its stages on its Runtime page. */
   const arrived = (user: string, hash: string): void => {
     void (async () => {
       const road = await deps.registrations.road(user);
-      if (road === null) return;
+      if (stopped) return;
+      if (road === null) {
+        arrivedTold.delete(user);
+        return;
+      }
       const answer = await call(road, ARRIVED_PATH, { hash });
+      if (stopped) return;
+      const delay = refusedDelay(answer.status, answer.body, user, hash);
+      if (delay !== null) {
+        // Wait one configured heartbeat after the answer. Read the user's confirmed
+        // road afresh, keeping neither a key nor a request in the timer.
+        deferred.set(user, later(() => {
+          if (!stopped && deferred.delete(user)) arrived(user, hash);
+        }, delay));
+        return;
+      }
       const said = isRecord(answer.body) && typeof answer.body.words === "string" ? answer.body.words : `RPE answered ${answer.status}.`;
       deps.log(`RPE was told the app file this extension carries${isRecord(answer.body) && answer.body.taken === true ? ", and checks it" : ""}: ${said}`);
     })().catch((error: unknown) => {
-      arrivedTold.delete(user);
-      deps.log(`RPE was not told the app file this extension carries: ${words(error)}`);
+      // A lost reply is ambiguous. Only a definitive refusal permits another delivery.
+      if (!stopped) deps.log(`RPE was not told the app file this extension carries: ${words(error)}`);
     });
   };
 
@@ -268,6 +305,10 @@ export function startPipe(deps: PipeDeps): Pipe {
       tell(user, record);
     },
     stop() {
+      stopped = true;
+      for (const cancel of deferred.values()) cancel();
+      deferred.clear();
+      arrivedTold.clear();
       offMessage();
       offClosed();
     },

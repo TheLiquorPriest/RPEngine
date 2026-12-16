@@ -855,6 +855,79 @@ describe("the page's settings in the drawer's client", () => {
     });
   }
 
+  test("recovery reconnect discards an outstanding Update and waits for the new follow", async () => {
+    const pending = Promise.withResolvers<void>();
+    const posted = Promise.withResolvers<void>();
+    const next = Promise.withResolvers<void>();
+    const channel = new Channel(() => ({ status: 200, body: {} }));
+    const ask = channel.request.bind(channel);
+    let dispatched = 0;
+    channel.request = async (request) => {
+      if (request.method === "POST") {
+        dispatched++;
+        posted.resolve();
+        await pending.promise;
+      }
+      return ask(request);
+    };
+    const client = track(createClient(extensionConnector(channel, browser(refused).deps)));
+    const listener = follower();
+    client.follow(CHAT, listener);
+    await listener.resets(1);
+    const answer = client.call("POST /api/v1/update", {}).catch(error => error);
+    await posted.promise;
+    channel.follow = () => next.promise;
+    client.reconnect();
+    await settled(client);
+    expect(await answer).toMatchObject({ name: "AbortError" });
+    expect(client.subscriptions?.get()).toBe("pending");
+    next.resolve();
+    await listener.resets(2);
+    pending.resolve();
+    await settle();
+    expect(client.subscriptions?.get()).toBe("attached");
+    expect(dispatched).toBe(1);
+  });
+
+  test("a safe read can still fail over from direct to relay", async () => {
+    const channel = new Channel(() => ({ status: 200, body: turnListAt() }));
+    let direct = true;
+    const { deps, fetched } = browser(async (url) => {
+      if (direct && url.includes("/api/v1/status")) return rpeStatus(url);
+      direct = false;
+      return refused();
+    });
+    const client = track(createClient(extensionConnector(channel, deps)));
+    await client.call("GET /api/v1/chats/:chat/turns", { chat: CHAT });
+    expect(fetched.filter(f => f.url.includes("/turns"))).toHaveLength(1);
+    expect(channel.requests.map(r => r.method)).toEqual(["GET"]);
+    expect(client.state.get().phase).toBe("relay");
+  });
+
+  test("a lost Restart never crosses to the relay and reconnect reads the new state", async () => {
+    const channel = new Channel(() => ({ status: 200, body: turnListAt() }));
+    let up = true;
+    const { deps, fetched } = browser(async (url) => {
+      if (up && url.includes("/api/v1/status")) return rpeStatus(url);
+      up = false;
+      return refused();
+    });
+    const client = track(createClient(extensionConnector(channel, deps)));
+    await expect(client.call("POST /api/v1/service/restart", {})).rejects.toThrow();
+    client.reconnect();
+    await client.call("GET /api/v1/chats/:chat/turns", { chat: CHAT });
+    expect(fetched.filter(f => f.init.method === "POST")).toHaveLength(1);
+    expect(channel.requests.map(r => r.method)).toEqual(["GET"]);
+  });
+
+  test("a refused Undo renews credentials for later calls without sending Undo again", async () => {
+    const channel = new Channel(() => ({ status: 401, body: { error: "refused" } }));
+    const client = track(createClient(extensionConnector(channel, browser(refused).deps)));
+    await expect(client.call("POST /api/v1/chats/:chat/edits/:edit/undo", { chat: CHAT, edit: "dock" })).rejects.toMatchObject({ status: 401 });
+    expect(channel.starts).toBe(2);
+    expect(channel.requests.map(r => r.method)).toEqual(["POST"]);
+  });
+
   test("a Settings write without a view signal cannot replay after credential renewal", async () => {
     const channel = new Channel(() => ({ status: 401, body: { error: "refused" } }));
     const client = track(createClient(extensionConnector(channel, browser(refused).deps)));

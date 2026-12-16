@@ -1,0 +1,136 @@
+// Opt in only under the app's existing exclusive writer. The area precedes
+// turn so that setup failures before takeAuthority also release the owner.
+import type { App, Area } from "../app/app";
+import { bindAuthority, type Admission, type AuthorityMount, type Enrollment, type Held, type RunnerRequest } from "./authority";
+import { requireEvidence, same, type EvidenceHost } from "./evidence/scope";
+import { mountRetention } from "./retention";
+import { piPhysicalOwner, type AccountReader, type CreatorInventory } from "./retention-physical";
+import { retentionIssuer, type RetentionOwner } from "./retention-issuer";
+
+export type RetentionAuthority = Omit<AuthorityMount, "inventory" | "seat" | "store" | "catalog" | "pending" | "open" | "close">;
+export type RetentionControl = Pick<Awaited<ReturnType<typeof mountRetention>>, "refresh" | "provenance">;
+type ReceiptHook = (held: Admission | Enrollment, origin: Parameters<EvidenceHost["provenance"]>[2]) => void;
+export type RetentionConnect = (app: App, signal: AbortSignal) => Promise<{
+  owner: RetentionOwner;
+  authority: RetentionAuthority;
+  record?: ReceiptHook;
+  installed?(control: RetentionControl): void;
+}>;
+
+// Called only by the opted-in composition. Give the destination authority
+// the same authenticated owner whose enrollment the lane will observe.
+export function piRetention(connect: (app: App, signal: AbortSignal) => Promise<{
+  account: AccountReader;
+  inventory: CreatorInventory;
+  authority(owner: RetentionOwner): RetentionAuthority;
+  record?: ReceiptHook;
+  installed?(control: RetentionControl): void;
+}>): RetentionConnect {
+  return async (app, signal) => {
+    const input = await connect(app, signal);
+    const owner = await piPhysicalOwner(app, input.account, input.inventory, signal);
+    try {
+      return { owner, authority: input.authority(owner), record: input.record, installed: input.installed?.bind(input) };
+    } catch (error) {
+      await owner.close();
+      throw error;
+    }
+  };
+}
+
+export async function installRetention(app: App, connect: RetentionConnect) {
+  const signal = app.builds.stopping;
+  signal.throwIfAborted();
+  const input = await connect(app, signal);
+  const issuer = retentionIssuer(app, input.owner);
+  try {
+    const mounted = await mountRetention(app, issuer, signal, input.owner.durable);
+    try {
+      const { authority } = input;
+      const { refresh, provenance, ...inventory } = mounted;
+      // A runner has its own enrollment. Neither its selector nor a stored
+      // receipt can replace the facts held by the original issuer.
+      function guard<T extends Admission | Enrollment>(
+        held: Pick<Held, "provenance" | "release"> & { current(db: App["db"]): T | undefined },
+        stop: AbortSignal, request?: RunnerRequest,
+      ) {
+        let released = false;
+        function release() {
+          if (released) return;
+          released = true;
+          held.release();
+        }
+        try {
+          requireEvidence(!stop.aborted && !signal.aborted, "forbidden");
+          const read = held.current;
+          const prove = held.provenance;
+          const original = structuredClone<Admission | Enrollment | undefined>(read.call(held, app.db));
+          requireEvidence(original && typeof prove === "function", "unavailable");
+          const { scope, store, root } = "request" in original ? original.request : original;
+          const owner = { user: scope.user, chat: scope.chat, session: root };
+          const writer = inventory.seat(owner)?.current();
+          requireEvidence(writer && writer.store === store && (!request ||
+            "request" in original && same(request, original.request) && writer.writer === request.writer &&
+            writer.generation === scope.generation && writer.attempt === scope.path.attempt), "forbidden");
+          let withdrawn = false;
+          const active = () => !withdrawn && !released && !stop.aborted && !signal.aborted && held.current === read && held.provenance === prove;
+          function current(db: App["db"]) {
+            if (db !== app.db || !active()) return;
+            const now = read.call(held, db);
+            if (now && same(now, original) && same(inventory.seat(owner)?.current(), writer) && active()) return now;
+            withdrawn = true;
+          }
+          requireEvidence(current(app.db), "forbidden");
+          const retained = provenance((db, who, origin) => {
+            if (!same(who, scope) || !current(db)) return;
+            return prove.call(held, db, who, origin);
+          });
+          const checked: EvidenceHost["provenance"] = (db, who, origin) => {
+            const proof = retained(db, who, origin);
+            if (proof && current(db)) {
+              input.record?.(original, origin);
+              if (current(db)) return proof;
+            }
+          };
+          return { current, provenance: checked, release };
+        } catch (error) {
+          release();
+          throw error;
+        }
+      }
+      const enroll = authority.enroll;
+      const binding: AuthorityMount = {
+        ...authority, ...inventory,
+        async hold(locator, stop) {
+          const held = await authority.hold(locator, stop);
+          if (held) return { ...held, ...guard(held, stop) };
+        },
+        async enroll(request, stop) {
+          if (!enroll) return;
+          const original = structuredClone(request);
+          const held = await enroll.call(authority, request, stop);
+          if (held) return { ...held, ...guard(held, stop, original) };
+        },
+      };
+      bindAuthority(app, binding);
+      input.installed?.({ refresh, provenance });
+      signal.throwIfAborted();
+      return mounted.close;
+    } catch (error) {
+      await mounted.close();
+      throw error;
+    }
+  } catch (error) {
+    await issuer.close();
+    throw error;
+  }
+}
+
+export function retentionArea(connect: RetentionConnect): Area {
+  const close = new WeakMap<App, () => Promise<void>>();
+  return {
+    name: "retention",
+    async mount(app) { close.set(app, await installRetention(app, connect)); },
+    async stopping(app) { await close.get(app)?.(); },
+  };
+}

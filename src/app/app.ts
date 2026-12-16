@@ -3,9 +3,14 @@
 // data folder, migrating the database and mounting every area, and `start` makes it listen. An area
 // reaches the app through `App` and nothing else.
 
+import { RuntimeControl } from "./recovery/runtime";
+import { operationRoot } from "./recovery/operation";
+import { ownerOnlyFolder } from "./disk";
 import type { Database } from "bun:sqlite";
 import type { JsonValue, Log, ModelsPort } from "rp-harness/contract";
 import { Answers, answersRoute } from "./answers";
+import { runningBuild } from "./build-identity";
+import { buildSlots, changes } from "./build-identity-wire";
 import { Auth, currentKeys, NO_OWNER } from "./auth";
 import type { AppConfig, DataPaths } from "./config";
 import { CONFIG_DEFAULTS, moveLimits, prepareDataFolder } from "./config";
@@ -35,6 +40,7 @@ import { defaultThreads, Workers } from "./workers/pool";
 export const STATUS_PATH = "/api/v1/status";
 /** A page's: when RPE started, and the builds that meet at it, read again from its app file. */
 export const BUILDS_PATH = "/api/v1/status/builds";
+export const CHANGELOG_PATH = "/api/v1/status/changelog";
 /** A page's: whose its credential is, and when it ends (`ends`, epoch milliseconds; null: no end). */
 export const SESSION_PATH = "/api/v1/status/session";
 /** "Update now" (plan §4.6): RPE restarts onto its new app file once no turn or job runs, whatever `update.restart` says. */
@@ -105,6 +111,8 @@ export interface App {
   readonly now: () => number;
   /** The builds that meet at RPE (its own, its app file's on disk, the extension's), and a restart onto a new app file. */
   readonly builds: Builds;
+  readonly runtime: RuntimeControl | null;
+  readonly settled: boolean;
   /** Refusal from the installed turn-errors part, loaded before listening. */
   stoppingWords?: string;
   /** The worker threads heavy work runs on (plan §4.1): a task of the one list (`workers/tasks.ts`), its answer back. */
@@ -147,6 +155,8 @@ export interface OpenAppOptions {
   started?: { message: string; fields: Record<string, JsonValue> };
   /** This start is `rpe check`'s, on a scratch copy of the data folder: its database is itself a disposable copy, so no copy of it is taken before its migrations. */
   check?: boolean;
+  /** Already armed while waiting for the writer lock and mounting areas. */
+  signal?: AbortSignal;
 }
 
 /** A log of plain lines to `write` (standard error, in the server). Fields carry ids and counts, never a secret. */
@@ -179,6 +189,7 @@ export const buildsStatus = shape.named(
   "BuildsStatus",
   "The builds that meet at RPE, as its builds route and \"Update now\" give them.",
   shape.object({
+    identities: shape.optional(buildSlots),
     running: shape.field(T, "The build this process runs."),
     disk: shape.field(shape.nullable(T), "The build of the app file on disk; null where there is no file, or it gives none."),
     broken: shape.field(shape.nullable(T), "Why the file on disk gave no build: it is not there, does not start, or says something else."),
@@ -215,7 +226,18 @@ export function appRoutes(version: string, started: number, ui: string | null, b
       group: "service",
       does: "When RPE started, and the builds that meet at it, its app file read again.",
       reply: shape.named("BuildsReply", "When RPE started (epoch milliseconds), and the builds that meet at it.", shape.object({ name: shape.literal("rpe"), version: T, started: shape.number(), builds: buildsStatus })),
-      handle: async () => ({ name: "rpe" as const, version, started, builds: await builds.check() }),
+      handle: async () => ({ name: "rpe" as const, version, started, builds: await builds.runtime() }),
+    }),
+    route({
+      method: "GET",
+      path: CHANGELOG_PATH,
+      access: "page",
+      group: "service",
+      does: "One changelog entry for a verified Runtime build, newest first.",
+      query: { build: shape.text({ blank: false }), project: shape.optional(shape.oneOf("engine", "harness")) },
+      paged: { filtered: true, sizes: () => ({ default: 1, most: 1 }) },
+      reply: changes,
+      handle: ({ query }) => builds.changelog(query.build, query.project ?? "engine", query.after),
     }),
     route({
       method: "GET",
@@ -303,7 +325,16 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   // The model layer's documents written before they were kept by user are the install's user's, moved under him before anything reads them.
   await ownModels(paths, secrets, user, log);
   let closedDatabase: ((error: unknown) => boolean) | undefined;
-  const builds = new Builds({ version, file: options.appFile ?? null, log, now, closed: (error) => closedByStop(error, closedDatabase) });
+  let running: RunningServer | null = null;
+  const builds = new Builds({
+    version, log, now, data: paths.root, running: runningBuild,
+    decisionMs: config.commandLine.waitMs,
+    admitting: () => !!running?.presses,
+    file: options.appFile ?? null,
+    closed: (error) => closedByStop(error, closedDatabase),
+  });
+  if (options.signal?.aborted) builds.close();
+  else options.signal?.addEventListener("abort", () => builds.close(), { once: true });
   await builds.start();
   routes.add(
     "app",
@@ -314,15 +345,18 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   );
   // The server's own command line's routes, which answer on its socket alone: the app's, so every RPE has them. The files that name what runs a command or calls out are looked at before the list of it is read.
   routes.add("command", commandRoutes({ paths, secrets, db, user, webKeyMs: config.auth.webKeyDays === null ? null : config.auth.webKeyDays * 86_400_000, run: (write) => writes.run(write, "the command line's change"), now }, async () => (await builds.check()).words, () => hooks.listFiles()));
-  let running: RunningServer | null = null;
   let starting: Promise<RunningServer> | null = null;
   let closing: Promise<void> | null = null;
+  let settled = false;
+  let failed = false;
   const mounted: Area[] = [];
+  const recovery = options.check ? null : new RuntimeControl(paths.root, config, version, builds, secrets);
   /** Runs one area's `started` hook; a throw is logged, and the next goes on. */
   const hook = async (area: Area, moment: "started" | "stopping"): Promise<void> => {
     try {
       await area[moment]?.(app);
     } catch (error) {
+      failed = true;
       log.error(moment === "started" ? "an area failed once RPE was listening; RPE goes on serving" : "an area failed as RPE was stopping; RPE goes on stopping", { area: area.name, error: error instanceof Error ? error.message : String(error) });
     }
   };
@@ -346,6 +380,8 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     hooks,
     now,
     builds,
+    runtime: recovery,
+    get settled() { return settled; },
     workers,
     kept,
     index,
@@ -356,6 +392,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
       const run = (async () => {
         // A chat a route names is waited for while it is prepared (a page told how far it is), and taken on, by the one area that fills each hook, before the route answers.
         const server = startServer({
+          recovery: recovery ? request => recovery.answer(request) : undefined,
           stopping: () => builds.stopping.aborted,
           deadline: deadlineReached.signal,
           restarting: () => builds.barred,
@@ -375,6 +412,10 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
         if (builds.stopping.aborted) return server;
         // This version has started: the copies taken before migrations are kept to the setting, the oldest let go.
         await pruneCopies(paths.backups, config.database.copiesKept, log);
+        if (recovery && process.env.INVOCATION_ID && !failed) {
+          await ownerOnlyFolder(operationRoot(paths.root));
+          await recovery.start();
+        }
         return server;
       })();
       starting = run;
@@ -410,6 +451,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
         if (timeoutMs <= 0) expire();
         const wait = async (work: Promise<unknown>, phase: string, area?: string): Promise<void> => {
           const ended = work.then(() => true, (error: unknown) => {
+            failed = true;
             log.error("RPE could not finish a shutdown step", { phase, error: error instanceof Error ? error.message : String(error) });
             return true;
           });
@@ -429,6 +471,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
             await wait(server.stop(), "listeners");
             await wait(server.drained(), "requests");
           }
+          if (recovery) await wait(recovery.drained(), "runtime control");
           await wait(builds.drained(), "update");
           answers.close();
           // Even after expiry, fence both writers now. A queued write may still need the pool for a
@@ -445,6 +488,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
             }
           });
           await Promise.all([wait(database, "database and workers"), wait(index.close(), "index")]);
+          settled = !elapsed && !failed && performance.now() < deadline;
         } finally {
           clearTimeout(timer);
         }
@@ -455,10 +499,14 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   };
   try {
     for (const area of areas) {
+      if (builds.stopping.aborted) break;
       await area.mount?.(app);
       mounted.push(area);
     }
-    for (const area of areas) await area.mounted?.(app);
+    for (const area of mounted) {
+      if (builds.stopping.aborted) break;
+      await area.mounted?.(app);
+    }
   } catch (error) {
     await app.close();
     throw error;

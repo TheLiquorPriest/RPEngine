@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import type { BuildsStatus } from "../../../src/shared/api";
 import { type BuildsShown, BuildsView, NO_BUILDS, readBuilds, readSession, updateAnswer } from "../../../src/ui/pages/runtime/builds";
+import { buildWords } from "../../../src/ui/pages/runtime/build-words";
 import { RuntimeView } from "../../../src/ui/pages/runtime";
 import { when } from "../../../src/ui/words";
 import { askingClient, settle } from "../asking";
@@ -63,7 +64,50 @@ describe("the builds line", () => {
     reader.update();
     asked[2]?.fail(new Error("This needs a page token or the web UI's token."));
     await settle();
-    expect(banners(view(shown.at(-1) ?? {}).tree)[0]).toEqual({ title: "Not updated", text: "Not updatedThis needs a page token or the web UI's token." });
+    expect(asked.slice(2).map(r => r.key)).toEqual(["POST /api/v1/update", "GET /api/v1/status/builds"]);
+    expect(banners(view(shown.at(-1) ?? {}).tree)[0]).toEqual({ title: "Update unconfirmed", text: "Update unconfirmedThis needs a page token or the web UI's token." });
+  });
+
+  test("the fresh identity read keeps a confirmed refusal visible", async () => {
+    const { client, asked } = askingClient();
+    const shown: BuildsShown[] = [];
+    const unknown = { id: null, state: "unknown" } satisfies NonNullable<BuildsStatus["identities"]>["disk"];
+    const identities = { running: unknown, disk: unknown, waiting: unknown, extension: unknown };
+    const reader = readBuilds(client, s => shown.push(s));
+    asked[0].answer(reply({ ...NEWER, identities }));
+    await settle();
+    reader.update();
+    const refused: BuildsStatus = { ...AGREE, broken: "copy refused", disk: null };
+    asked[1].answer(refused);
+    await settle();
+    expect(asked[2].key).toBe("GET /api/v1/status/builds");
+    asked[2].answer(reply({ ...refused, identities }));
+    await settle();
+    expect(shown.at(-1)?.updated?.broken).toBe("copy refused");
+    expect(view(shown.at(-1) ?? {}).text).toContain(updateAnswer(refused));
+    reader.stop();
+  });
+
+  test("loss during Update reconciles with a fresh read and ignores the old connection’s late reply", async () => {
+    const { client, asked } = askingClient();
+    let reset = () => {};
+    const shown: BuildsShown[] = [];
+    const reader = readBuilds({ ...client, onReset(listen) { reset = listen; return () => {}; } }, s => shown.push(s));
+    asked[0].answer(reply(NEWER));
+    await settle();
+    reader.update();
+    reader.update();
+    reset();
+    expect(asked.map(a => a.key)).toEqual(["GET /api/v1/status/builds", "POST /api/v1/update", "GET /api/v1/status/builds"]);
+    asked[2].answer(reply(AGREE));
+    await settle();
+    asked[1].answer(NEWER);
+    await settle();
+    expect(shown.at(-1)?.reply?.builds).toEqual(AGREE);
+    expect(shown.at(-1)?.updating).toBe(false);
+    expect(shown.at(-1)?.updateProblem).toBe(buildWords.interrupted);
+    expect(asked).toHaveLength(3);
+    reader.stop();
   });
 
   test("Runtime says the session this browser holds and the web key each as what it is: the session ends and is renewed while the page is open, the web key has no end unless a setting gives it one; nothing before the route has answered; the route is read once, and its answer let go once the page left", async () => {

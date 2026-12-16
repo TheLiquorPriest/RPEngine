@@ -90,6 +90,7 @@ const memberRow = shape.named(
     id: T,
     name: T,
     chat: field(T, "The chat it was first cast in: this chat, or one this chat was branched from."),
+    obsoleteParked: shape.optional(shape.yesNo()),
     casting: field(nullable(castingRow), "Its casting at the reading; null when it has none there (in the cast, not yet cast)."),
     from: field(shape.object({ carried: shape.yesNo(), played: shape.yesNo() }), "Where its record on the path came from: writes on turns a migration's import wrote (carried), and writes on turns RPE played."),
     person: field(nullable(T), "The world's person it is, by the entity's id; null where none is known."),
@@ -124,6 +125,7 @@ const writeRow = shape.named(
 export type CastWriteShown = Infer<typeof writeRow>;
 
 const entryFields = {
+  rev: shape.optional(T),
   id: T,
   part: entryPart,
   fields: field(shape.record(shape.json()), "Every field its writes set, the latest of each: its words among them, as they were written."),
@@ -240,6 +242,10 @@ export type CastCharacter = Infer<typeof characterReply>;
 export const CHARACTER_LISTS = ["growth", "mind", "memories", "relationships", "knowledge", "history", "perceptions", "files", "notes"] as const;
 export type CharacterList = (typeof CHARACTER_LISTS)[number];
 export const characterListName = shape.named("CharacterListName", "The lists of a character's record the answer bounds.", shape.oneOf(...CHARACTER_LISTS));
+
+export const rewordBody = shape.named("CastRewordAsk", "One current mind entry or memory and its replacement text.", shape.object({ id: T, rev: T, text: T }));
+export type CastRewordAsk = Infer<typeof rewordBody>;
+export const rewordReply = shape.named("CastRewordReply", "Whether the owner changed the words.", shape.object({ changed: shape.yesNo() }));
 
 export const castingBody = shape.named(
   "CastingAsk",

@@ -1,6 +1,10 @@
 // `rpe down`: stops and removes RPE's service, leaves the data where it is, takes RPE's mark off each
 // connection the swap took, and says everything going back needs.
 
+import { localManager } from "../recovery/manager";
+import { exclusive } from "../recovery/operation";
+import { field, fragment, inspect, requireFact, unchanged } from "../recovery/unit";
+import { revoke, stillWithdrawn, withdraw } from "./recovery";
 import { resolve } from "node:path";
 import { type LumiverseCall, markConnection, TODAYS_MODEL } from "../../adapter/lumiverse/install-calls";
 import { EXTENSION_IDENTIFIER } from "../../adapter/lumiverse/pipe-wire";
@@ -48,12 +52,42 @@ export async function downCommand(argv: readonly string[], io: CliIO): Promise<n
   const paths = dataPaths(flags.data ?? defaultDataFolder(io.env, io.home));
   const config = await loadConfig(paths, io.env);
   const data = resolve(paths.root);
-  const service = await rpeServiceOf(data, io.env, io.home);
-  if (service === null) io.out(`RPE has no service for the data folder ${data}: nothing to stop.`);
-  else {
-    await removeRpeService(service, accountSystemctl(io.env, process.getuid?.() ?? null));
-    io.out(`Stopped and removed ${service.unit}. RPE's data stays where it is, in ${data}.`);
-  }
+  const consent = withdraw(paths, io);
+  const selected = await rpeServiceOf(data, io.env, io.home);
+  const before = selected && fragment(selected.file);
+  const wait = config.service.managerStopMs + config.commandLine.waitMs;
+  const manager = consent ? localManager(consent.uid, wait) : accountSystemctl(io.env, process.getuid?.() ?? null, wait);
+  const original = selected && await inspect(manager, selected);
+  await exclusive(data, "remove", async () => {
+    const service = await rpeServiceOf(data, io.env, io.home);
+    stillWithdrawn(data, consent);
+    requireFact(selected?.file === service?.file);
+    if (service === null) io.out(`RPE has no service for the data folder ${data}: nothing to stop.`);
+    else {
+      requireFact(before && original);
+      let removing = false;
+      if (consent) requireFact(consent.runtime.file === service.file && consent.bun === process.execPath);
+      await removeRpeService(service, async args => {
+        if (!removing) {
+          stillWithdrawn(data, consent);
+          unchanged(service.file, before);
+          removing = args[0] !== "show";
+        }
+        const result = await manager(args);
+        if (!removing) {
+          for (const key of ["Id", "FragmentPath", "InvocationID", "MainPID", "ActiveState", "UnitFileState"]) {
+            requireFact(field(result.out, key) === original(key));
+          }
+        }
+        return result;
+      }, data);
+      io.out(`Stopped and removed ${service.unit}. RPE's data stays where it is, in ${data}.`);
+    }
+    if (consent) {
+      try { await revoke(paths, config, io, consent); }
+      catch { throw new Error("Recovery permission withdrawn. Cleanup pending. Retry deny --recovery."); }
+    }
+  });
   const user = config.lumiverse.user;
   const branch = await previousBranch(paths.globalConfig);
   // RPE answers to today's model name once the swap took today's connection over; else the connection its config names is its own.

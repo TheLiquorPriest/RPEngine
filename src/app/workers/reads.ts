@@ -8,6 +8,14 @@ import { CONFIG_DEFAULTS } from "../config";
 import { portTexts, readConfig } from "../config-read";
 import { WorkersBusy, WorkersClosed, type Workers } from "./pool";
 
+/** Identity of a read-only book file already checked by the mounted owner. */
+export interface BookFile {
+  path: string;
+  dev: number;
+  ino: number;
+  user: string;
+}
+
 export interface ReadLimits {
   perCall: number;
   readBytes: number;
@@ -51,6 +59,34 @@ export interface ReadBrief {
   job?: string;
   remaining: number;
   limits: ReadLimits;
+}
+
+// Keep live connection guards on their owner, including through a later world projection.
+const guards = new WeakMap<ReadBrief, (() => boolean)[]>();
+const verification = new WeakMap<ReadBrief, (() => Promise<void>)[]>();
+export function guardRead(brief: ReadBrief, current: () => boolean): void {
+  const list = guards.get(brief) ?? [];
+  list.push(current);
+  guards.set(brief, list);
+}
+
+/** Remote sources must still agree after the last dependent projection. */
+export function beforeDisclosure(brief: ReadBrief, verify: () => Promise<void>): void {
+  const list = verification.get(brief) ?? [];
+  list.push(verify);
+  verification.set(brief, list);
+}
+
+export async function verifyRead(brief: ReadBrief, signal: AbortSignal): Promise<void> {
+  for (const verify of verification.get(brief) ?? []) {
+    signal.throwIfAborted();
+    await verify();
+    signal.throwIfAborted();
+  }
+}
+
+export function checkRead(brief: ReadBrief, store: Store, scope: Scope): void {
+  if (guards.get(brief)?.some((current) => !current()) || readMark(store, scope, brief) !== brief.mark) throw new ReadRefused("stale");
 }
 
 export class ReadRefused extends Error {
@@ -100,7 +136,7 @@ export function checkBytes(value: unknown, limits: Pick<ReadLimits, "readBytes">
   return limits.readBytes - left;
 }
 
-export function pack<T>(brief: ReadBrief, value: T): Packet<T> {
+export function pack<T>(brief: Pick<ReadBrief, "remaining">, value: T): Packet<T> {
   checkBytes(value, { readBytes: brief.remaining });
   const bytes = serialize(value);
   if (bytes.byteLength > brief.remaining) throw new ReadRefused("oversized");
@@ -188,10 +224,17 @@ export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortS
       const limits = config ? readLimits((s) => config.value(s)) : readLimits();
       limits.readBytes = reads.readBytes ?? limits.readBytes;
       limits.readSources = reads.readSources ?? limits.readSources;
-      const result = await work({ path: store.db.filename, settings: reads.settings ?? {}, mark, limits, remaining: limits.readBytes, ...version }, active);
+      const brief = { path: store.db.filename, settings: reads.settings ?? {}, mark, limits, remaining: limits.readBytes, ...version };
+      const result = await work(brief, active);
       active.throwIfAborted();
       authorized();
-      if (readMark(store, scope, version) !== mark) throw new ReadRefused("stale");
+      checkRead(brief, store, scope);
+      if (verification.has(brief)) {
+        await verifyRead(brief, active);
+        active.throwIfAborted();
+        authorized();
+        checkRead(brief, store, scope);
+      }
       return result;
     } catch (error) {
       signal?.throwIfAborted();

@@ -15,6 +15,7 @@ test("a job's agent reads back what its job recorded; the turn's own agent does 
       run: "run-1",
       callId: `call-${Math.random()}`,
       signal: new AbortController().signal,
+      right: "yes",
       onUpdate: () => undefined,
     };
     return t.tools.get(name)!.run(args, ctx);

@@ -61,7 +61,7 @@ async function table(): Promise<Table> {
   const call = async (name: string, args: JsonObject): Promise<ToolResult> => {
     const tool = tools.get(name);
     if (tool === undefined) throw new Error(`no tool ${name}`);
-    return tool.run(args, { scope: { user: "user-a", chat: "chat-a", session: "s-1", turn: turn.id }, agent: { id: "author-1", definition: "author" }, run: "run-1", callId: `call-${++calls}`, signal: new AbortController().signal, onUpdate: () => undefined });
+    return tool.run(args, { scope: { user: "user-a", chat: "chat-a", session: "s-1", turn: turn.id }, agent: { id: "author-1", definition: "author" }, run: "run-1", callId: `call-${++calls}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined });
   };
   return { s, turn, call, state: () => s.stateAt(turn.id).state };
 }

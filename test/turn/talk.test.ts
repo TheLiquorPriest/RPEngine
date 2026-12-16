@@ -7,7 +7,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import type { Answer, Reply } from "rp-harness/testing/rig";
-import type { ApiRoutes } from "../../src/shared/api";
+import type { CommandReceipt, Control, LiveCommand, OwnerScope, RunScope, TalkEntrySummary, TalkHead, TraceSummary, TrustedRunScope } from "rp-harness/contract";
+import { digest, EvidenceError } from "../../src/turn/evidence/scope";
+import type { LaneCalls, LaneAuthority } from "../../src/turn/authority";
+import type { Turns } from "../../src/turn/lane";
+import { steerPlan } from "../../src/turn/steer";
+import type { SteerIntent } from "../../src/turn/steer-binding";
+import type { TalkReadBinding } from "../../src/turn/talk-reads";
+import type { ApiRoutes, TraceRecord } from "../../src/shared/api";
 import { FIRST_REALITY, STORE_OPS, type ChangeInput } from "../../src/store/types";
 import { replyProblems } from "../app/call";
 import { STARTER_WORLDS } from "../../src/packs/index";
@@ -143,6 +150,30 @@ describe("the Assistant's threads", () => {
     await b.turns.harness.close();
     expect((await b.page("POST", `${path}/messages`, { message: "Sent too late." })).status).toBe(500);
   }, 60_000);
+
+  test("bounded Assistant uses only delivered unconfigured rows and refuses missing history", async () => {
+    const b = await bed();
+    b.model.add({ pieces: [{ text: "Harbor" }] });
+    const api = b.turns.harness.talks!;
+    const broad = async (): Promise<never> => { throw Error("sweep"); };
+    api.list = api.read = broad;
+    b.turns.trace.records = broad;
+    const created = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Pier" });
+    const id = created.body.talk.id;
+    await b.model.received(1);
+    const page = await answered(b, id, "Harbor");
+    expect(page).toMatchObject({ unavailable: "unknown", entries: [{ kind: "user", text: "Pier" }, { kind: "agent", text: "Harbor" }] });
+    const path = "/api/v1/talks/" + id;
+    const last = await b.page<Read>("GET", path + "?limit=1");
+    expect(last.body.before).toBeTruthy();
+    expect((await b.page<Read>("GET", path + "?before=" + last.body.before)).body.entries).toEqual([page.entries[0]!]);
+    expect((await b.page<Listed>("GET", "/api/v1/talks?chat=" + CHAT)).body.items).toMatchObject([{ id }]);
+    expect((await b.page<Talk>("POST", path + "/close")).body.talk.state).toBe("closed");
+    expect((await b.page<Read>("GET", path)).body.talk.state).toBe("closed");
+    await b.app.writes.run(db => db.run("UPDATE talk SET opened=opened+1 WHERE user=? AND id=?", [USER, id]));
+    expect((await b.page("GET", path)).status).toBe(503);
+    expect((await b.page("GET", "/api/v1/talks?chat=" + CHAT)).status).toBe(503);
+  });
 
   test("concurrent identical messages each get their own receipt, in admission order, without blocking another thread", async () => {
     const b = await bed();
@@ -382,8 +413,8 @@ test("Assistant edit pages seek a single invocation, preserving the whole unit a
   expect(page.units.get(ids[0]!)?.members).toEqual(ids);
   expect(talks.changePage(scope, [call], 50, ids[49]).pages.get(call.id)).toEqual({ ids: [ids[50]] });
   expect(talks.changePage(scope, [call], 50, ids[51]).pages.get(call.id)?.changeState).toBe("uncertain");
-  expect(talks.changePage(scope, [{ ...call, invocation: undefined, unique: true }], 50).pages.get(call.id)?.changeState).toBe("uncertain");
-  expect(talks.changePage(scope, [{ ...call, invocation: undefined, anchor: ids[51] }], 50).pages.get(call.id)?.ids).toEqual([ids[51]!]);
+  expect(talks.changePage(scope, [{ ...call, invocation: undefined }], 50).pages.get(call.id)?.changeState).toBe("uncertain");
+  expect(talks.changePage(scope, [{ ...call, invocation: "two" }], 50).pages.get(call.id)?.ids).toEqual([ids[51]!]);
   for (const other of [{ ...scope, session: "talk-fields" }, { ...scope, user: "reader" }, { ...scope, chat: "bay" }]) {
     expect((await talks.undoThread(other, ids[0]!)).changes).toEqual([]);
   }
@@ -432,7 +463,7 @@ test("Assistant edit pages seek a single invocation, preserving the whole unit a
   expect(talks.changePage(scope, [{ ...call, invocation: "large" }], 50).pages.get(call.id)).toEqual({ ids: [], changeState: "oversize" });
   expect((await talks.undoThread(scope, large)).changes).toEqual([]);
   await b.app.writes.run((db) => db.run("UPDATE talk_change SET invocation = NULL WHERE change = ?", [ids[0]!]));
-  expect(talks.changePage(scope, [{ ...call, invocation: undefined, anchor: ids[0] }], 50).pages.get(call.id)?.changeState).toBe("uncertain");
+  expect(talks.changePage(scope, [{ ...call, invocation: undefined }], 50).pages.get(call.id)?.changeState).toBe("uncertain");
   await b.app.writes.run((db) => db.run("UPDATE change SET cite = '{' WHERE id = ?", [conflicting[0]!]));
   expect(talks.changePage(scope, [{ ...call, invocation: "three" }], 50).pages.get(call.id)).toEqual({ ids: [], changeState: "malformed" });
   for (const id of conflicting) expect(await talks.undoThread(scope, id)).toMatchObject({ changes: [], left: [{ code: "not_reversible" }] });
@@ -770,47 +801,342 @@ test("storage review link metadata cannot fan out beyond the byte allowance", as
   expect(s.ownerChanges(CHAT)).toHaveLength(52);
 });
 
-test("storage review the page counts unlinked calls and receipt bytes, then continues a proven unit by display bytes", async () => {
+// Invented owner and public Stock ports on the mounted turn bed. The lane
+// authorizes only the bed page and its exact stored thread or catalog.
+function bindReaders(b: TurnBed, thread: RunScope, head: TalkHead) {
+  const turns: Pick<Turns, "harness" | "trace" | "talkRead"> & { authority?: LaneCalls & Pick<LaneAuthority, "steering"> } = b.turns;
+  const api = turns.harness.talks!;
+  const path = { space: "dock", branch: "west", epoch: "spring" };
+  const grant = { space: path.space, kind: "read", id: "ferry", rev: "posted", digest: "ring" };
+  const identity = { host: "pier", principal: USER, generation: "arrival", grant, path };
+  const scope: TrustedRunScope = thread.chat === undefined
+    ? { ...identity, user: USER, session: thread.session, chat: undefined }
+    : { ...identity, user: USER, session: thread.session, chat: thread.chat };
+  const counts = { broad: 0, heads: 0, commands: 0, trace: 0, ranges: 0, read: 0 };
+  const limits = { boardReadRows: 12, boardReadBytes: 32768 };
+  const binding: TalkReadBinding = { limits };
+  const state: { head: TalkHead | { unavailable: "unknown" }; pageOnly: boolean } = { head, pageOnly: false };
+  const grants = new WeakMap<TrustedRunScope, { kind: string; id: string; rev?: string; field?: string; parts?: string }>();
+  const originals = new Map<string, SteerIntent>();
+  turns.talkRead = binding;
+  turns.authority = {
+    steering: {
+      async choice(_, action, op) {
+        if (action.kind !== "stopTalk" || action.run !== head.stoppable?.run || action.session !== thread.session) return;
+        const choice = { user: USER, session: scope.session, witness: "approved", observed: {
+          generation: scope.generation, chat: scope.chat ?? null, rev: head.rev, run: action.run, epoch: path.epoch,
+        } };
+        if (!originals.has(op)) originals.set(op, { ...steerPlan(action, choice, { ...choice.observed, op }), witness: choice.witness });
+        return choice;
+      },
+      async original(_, op) { return originals.get(op); },
+      async mandate() { throw Error("unexpected mandate"); },
+    },
+    async read(auth, target, signal, call) {
+      if (auth.user !== USER || auth.access !== "page" || !auth.credential || target.chat !== (thread.chat ?? null) ||
+          (target.kind !== "talks" && target.session !== thread.session)) throw new Error("unexpected target");
+      signal.throwIfAborted();
+      counts.read++;
+      const held = { ...scope, session: target.kind === "talks" ? "catalog" : scope.session };
+      if (target.depth === "detail") {
+        if (state.pageOnly || target.operation !== "talk-entry" || target.kind !== "talk" || !target.entry || !target.rev ||
+            !target.field || target.id !== scope.session || target.generation !== scope.generation) throw new EvidenceError("forbidden");
+        grants.set(held, { kind: target.operation, id: target.entry, rev: target.rev, field: target.field, parts: target.session });
+      } else {
+        if (target.field || target.entry) throw new EvidenceError("forbidden");
+        grants.set(held, { kind: target.operation, id: target.id });
+      }
+      try { return await call(held); }
+      finally { grants.delete(held); }
+    },
+    async command(auth, target, control, variant, signal, call, witness) {
+      signal.throwIfAborted();
+      expect(witness).toBe("approved");
+      if (auth.user !== USER || !auth.credential || target.id !== thread.session || variant.kind !== "stopTalk" ||
+          target.generation !== scope.generation || target.rev !== head.rev || control.expectedRev !== head.rev ||
+          control.epoch !== path.epoch || variant.run !== head.stoppable?.run) throw new Error("stale");
+      return call({ ...scope, intent: { ...grant, kind: "command", id: control.op, rev: head.rev } }, () => { throw Error("unexpected adapter"); });
+    },
+  };
+  const broad = async (): Promise<never> => { counts.broad++; throw new Error("unbounded"); };
+  api.list = api.read = api.stop = api.get = broad;
+  turns.trace.records = broad;
+  const cut = { scope: path, epoch: path.epoch, generation: scope.generation, asOf: "cut",
+    oldest: null, high: null, through: null, more: false as const, gaps: [] };
+  api.head = async (at, budget) => {
+    expect(grants.get(at)).toEqual({ kind: "talk-head", id: thread.session });
+    expect(at).toEqual(scope);
+    expect(budget).toMatchObject({ scan: limits.boardReadRows, bytes: limits.boardReadBytes });
+    expect(budget?.signal).toBeInstanceOf(AbortSignal);
+    counts.heads++;
+    return state.head;
+  };
+  api.heads = async (user, where, request) => {
+    expect(user).toBe(USER);
+    expect(where.chat).toBe(thread.chat ?? null);
+    const catalog = { ...scope, session: "catalog" };
+    expect(where.scope).toEqual(catalog);
+    expect(request.signal).toBeInstanceOf(AbortSignal);
+    expect(request.limit).toBeLessThanOrEqual(limits.boardReadRows);
+    return { ...cut, items: [head] };
+  };
+  return { api, scope, counts, cut, binding, state, grants };
+}
+
+function headOf(scope: RunScope): TalkHead {
+  return {
+    view: { session: scope.session, chat: scope.chat, agent: "assistant", state: "open", opened: 1, last: 2 },
+    first: null, rev: "third", generation: "arrival", activitySeq: "3", workRev: "stamp", indexState: "ready",
+  };
+}
+
+test("bounded Assistant detail keeps a change page on its invocation beside duplicate calls and hostile receipts", async () => {
   const { b, scope, call, write } = await reviewBed("assistant:\n  changeBytes: 6500\ntalk:\n  entriesPage: 3\n");
   const ids = await write(Array.from({ length: 50 }, (_, i) => ({ ...field("C", "k" + i), cite: { tap: "pier" } })));
-  const api = b.turns.harness.talks!;
-  const get = api.get;
-  const read = api.read;
-  let limit: number | undefined;
-  const entry = { kind: "tool" as const, at: 1, agent: { id: "assistant", definition: "assistant" }, arguments: {}, tool: call.tool };
-  api.get = async () => ({ session: scope.session, chat: CHAT, agent: "assistant", opened: 1, last: 1, first: "", state: "open" });
-  api.read = async (_, page) => {
-    limit = page?.limit;
-    return { entries: [
-      { ...entry, id: "long", call: "none", answer: "海".repeat(6500) },
-      { ...entry, id: call.id, call: call.call, answer: JSON.stringify({ receipt: { changes: ids } }) },
-      { ...entry, id: "oversized", call: "海".repeat(3000), answer: "" },
-    ] };
+  const other = await write([field("west", "boat")], "two");
+  await b.app.writes.run(db => db.run(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30000)
+    INSERT INTO talk(user,id,chat,opened) SELECT ?, 'unrelated-' || i, 'inlet-' || i, i FROM n`, [USER]));
+  const { api, counts, cut, state, grants } = bindReaders(b, scope, headOf(scope));
+  const receipt = JSON.stringify({ receipt: { changes: other } });
+  const tool = (id: string, invocation: string | null, length: number): TalkEntrySummary => {
+    const detail = { space: cut.scope.space, kind: "talk", id, rev: "entry", digest: "entry" };
+    return { id, invocation, at: 1, role: "tool", agent: { id: "assistant", definition: "assistant" }, tool: call.tool, call: call.call,
+      revision: detail.rev, detail, result: { ...detail, kind: "talk-result" }, placement: "placed", state: "completed",
+      excerpt: "{}", truncated: { arguments: 2, answer: length } };
   };
-  const page = async (query: string) => {
-    const { body } = await b.page<Read>("GET", "/api/v1/talks/" + scope.session + "?limit=99999" + query);
-    const shown = body.entries[1]!;
-    if (shown.kind !== "tool") throw new Error("tool");
-    return shown;
+  const items = [tool("long", null, 9000000), tool(call.id, call.invocation, receipt.length), tool("else", "two", 0)];
+  api.page = async (at, request) => {
+    expect(grants.get(at)).toEqual({ kind: "talk-page", id: scope.session });
+    expect(request.limit).toBe(3);
+    expect(request.signal).toBeInstanceOf(AbortSignal);
+    if (request.cursor === "next") return { ...cut, items: [] };
+    if (request.cursor) return { ...cut, items: [], unavailable: "stale" };
+    return { ...cut, items, more: true, next: "next" };
+  };
+  api.entryRange = async (at, id, field, revision, from, to, budget) => {
+    counts.ranges++;
+    expect(grants.get(at)).toEqual({ kind: "talk-entry", id, rev: revision, field, parts: scope.session });
+    expect(budget?.signal).toBeInstanceOf(AbortSignal);
+    expect(field).toBe("answer");
+    expect(to).toBeLessThanOrEqual(32768);
+    const text = id === "long" ? "harbor" : receipt;
+    return { ...cut, revision, field, from, to, total: id === "long" ? 9000000 : text.length, text, missing: [] };
+  };
+  const path = "/api/v1/talks/" + scope.session;
+  const read = async (query = "") => {
+    const reply = await b.page<Read>("GET", path + "?limit=99999" + query);
+    expect(reply.status).toBe(200);
+    expect(replyProblems(b.app, "GET /api/v1/talks/:talk", reply.body)).toEqual([]);
+    expect(Buffer.byteLength(JSON.stringify(reply.body))).toBeLessThan(32768);
+    return reply.body;
+  };
+  const result = await read();
+  expect(result).toMatchObject({ before: "next", next: "next", asOf: "cut" });
+  expect(result.entries[0]).toMatchObject({ partial: true, changeState: "uncertain", changes: [], answer: "" });
+  expect(counts.ranges).toBe(1);
+  const first = result.entries[1]!;
+  if (first.kind !== "tool") throw new Error("tool");
+  expect(first.answer).toBe(receipt);
+  expect(first.worded[0]?.unitSize).toBe(50);
+  expect(first.changes.length).toBeLessThan(50);
+  expect(first.changeNext).toBe(first.changes.at(-1));
+  expect(Buffer.byteLength(JSON.stringify(first.worded))).toBeLessThan(6500);
+  const next = (await read("&changeEntry=" + call.id + "&changeAfter=" + first.changeNext)).entries[1]!;
+  if (next.kind !== "tool") throw new Error("tool");
+  expect([...first.changes, ...next.changes]).toEqual(ids);
+  expect(next.worded[0]?.unitSize).toBe(50);
+  expect((await read("&changeEntry=else")).entries[2]).toMatchObject({ changes: other });
+  expect(counts.ranges).toBe(1);
+  items[2] = { ...tool("oversized", "two", 0), role: "tool", agent: { id: "assistant", definition: "assistant" },
+    tool: call.tool, invocation: "two", call: "海".repeat(3000), result: null };
+  for (const tail of ["", "&changeAfter=" + ids[0]]) {
+    const isolated = await read("&changeEntry=oversized" + tail);
+    expect(isolated.entries[2]).toMatchObject({ changeState: "oversize", changes: [] });
+  }
+  expect((await read("&after=next")).entries).toEqual([]);
+  expect((await read("&before=next")).entries).toEqual([]);
+  expect((await b.page("GET", path + "?before=next&after=next")).status).toBe(409);
+  expect((await b.page("GET", path + "?before=long")).status).toBe(409);
+  const request = path + "/entries/long/range?generation=arrival&epoch=spring&revision=entry&field=answer&from=0&to=6";
+  state.pageOnly = true;
+  expect((await b.page("GET", request)).status).toBe(404);
+  expect((await b.page("GET", path)).status).toBe(404);
+  expect(counts.ranges).toBe(1);
+  state.pageOnly = false;
+  const range = await b.page("GET", request);
+  expect(range.body).toMatchObject({ text: "harbor", total: 9000000 });
+  expect(replyProblems(b.app, "GET /api/v1/talks/:talk/entries/:entry/range", range.body)).toEqual([]);
+  expect((await b.page("GET", path + "?changeEntry=long&changeAfter=" + other[0])).status).toBe(400);
+  expect(counts.broad).toBe(0);
+});
+
+test("bounded Assistant work and Stop select the observed chatless owner only", async () => {
+  const b = await bed();
+  const thread = { user: USER, session: "talk-light" };
+  const path = "/api/v1/talks/" + thread.session;
+  await b.app.writes.run(db => db.run("INSERT INTO talk(user,id,opened) VALUES (?,?,1)", [USER, thread.session]));
+  const head = headOf(thread);
+  const { state, counts, cut, binding, scope } = bindReaders(b, thread, head);
+  const { harness } = b.turns;
+  const list = await b.page<Listed>("GET", "/api/v1/talks?chat=none&limit=999999");
+  expect(list.body.items).toMatchObject([{ id: thread.session, chat: null }]);
+  expect(replyProblems(b.app, "GET /api/v1/talks", list.body)).toEqual([]);
+  const read = async () => {
+    const reply = await b.page("GET", path + "/work");
+    expect(reply.status).toBe(200);
+    expect(replyProblems(b.app, "GET /api/v1/talks/:talk/work", reply.body)).toEqual([]);
+    return reply.body;
+  };
+  expect(await read()).toMatchObject({ unavailable: true, run: null, ended: false });
+  head.indexState = "preparing";
+  expect(await read()).toMatchObject({ reason: "preparing" });
+  expect(counts.trace).toBe(0);
+  const run = "tide";
+  const generation = scope.generation;
+  const agent = { id: "mate", definition: "mate", parent: "lead" };
+  head.indexState = "ready";
+  head.latestRun = head.view.run = run;
+  head.stoppable = { run, generation };
+  const usage = { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const ended = { status: "no-reply" as const, released: false };
+  const rows: TraceRecord[] = [
+    { run, seq: 1, at: 1, scope: thread, event: { kind: "run_started", run: "talk", lead: "lead" } },
+    { run, seq: 2, at: 2, scope: thread, agent, parent: { run, agent: "lead", call: "view" },
+      event: { kind: "agent_ended", status: "failed", usage } },
+  ];
+  let stale = false;
+  let gap = false;
+  let wrongRevision = false;
+  const detail = (seq: number) => ({ space: scope.path.space, id: "item-" + seq, kind: "trace", rev: String(seq), digest: String(seq) });
+  harness.watches.tracePage = async (target, query) => {
+    counts.trace++;
+    expect(target).toEqual({ run, generation, scope });
+    expect(query).toMatchObject({ scan: 12, limit: 12, bytes: 32768, after: 0 });
+    expect(query.signal).toBeInstanceOf(AbortSignal);
+    const items: TraceSummary[] = [
+      { run, seq: 1, at: 1, kind: "run_started", lifecycle: { kind: "run_started", run: "talk" } },
+      { run, seq: 2, at: 2, kind: "agent_ended", agent, lifecycle: { kind: "agent_ended", status: "failed" } },
+    ];
+    if (rows.length === 3) items.push({ run, seq: 3, at: 3, kind: "run_ended", lifecycle: { kind: "run_ended", ...ended } });
+    for (const item of items) item.detail = detail(item.seq);
+    return { ...cut, run, generation: stale ? "former" : generation, oldest: 1, high: items.length, through: items.length, items,
+      gaps: gap ? [{ from: 2, to: 2, reason: "unreadable" }] : [] };
+  };
+  binding.project = async () => rows.map(row => ({ ...row, revision: wrongRevision ? "former" : detail(row.seq).rev,
+    generation, path: scope.path }));
+  expect(await read()).toMatchObject({ run, seq: 2, ended: false, agents: [{ status: "failed", parent: { call: "view" } }] });
+  gap = true;
+  expect(await read()).toMatchObject({ unavailable: true, seq: 1, agents: [], reason: "unreadable", gaps: [{ from: 2, to: 2 }] });
+  gap = false;
+  wrongRevision = true;
+  expect(await read()).toMatchObject({ unavailable: true, agents: [], seq: 0 });
+  wrongRevision = false;
+  stale = true;
+  expect((await b.page("GET", path + "/work")).status).toBe(409);
+  stale = false;
+  const press = path + "/stop?run=tide&generation=arrival&epoch=spring&rev=third&op=drop";
+  expect((await b.page("POST", path + "/stop")).status).toBe(400);
+  expect((await b.page("POST", press.replace("third", "old"))).status).toBe(409);
+  expect((await b.page("POST", press.replace("tide", "later"))).status).toBe(409);
+  expect((await b.page("POST", press.replace("arrival", "earlier"))).status).toBe(409);
+  expect(counts.commands).toBe(0);
+  const receipts = new Map<string, CommandReceipt>();
+  Object.assign(harness.live, {
+    receipt: async (owner: OwnerScope, op: string) => owner.intent.id === op ? receipts.get(op) : undefined,
+    command: async (owner: OwnerScope, control: Control, variant: LiveCommand) => {
+      expect(owner.intent.id).toBe(control.op);
+      expect(control).toEqual({ op: control.op, run, expectedRev: head.rev, epoch: cut.epoch });
+      expect(variant).toEqual({ kind: "stopTalk", session: thread.session, generation, run, rev: head.rev });
+      counts.commands++;
+      const receipt: CommandReceipt = { op: control.op, requested: variant.kind, generation, target: thread.session,
+        observed: head.rev, state: "effective", affected: [run], survivors: [], argsDigest: digest({ scope: owner, control, variant }) };
+      receipts.set(control.op, receipt);
+      return { value: true, receipt };
+    },
+  });
+  const active = await b.page("POST", press.replace("drop", "first"));
+  expect(active.body).toMatchObject({ stopped: true, op: "first", state: "effective" });
+  delete head.view.run;
+  const parked = await b.page("POST", press);
+  expect(parked.body).toMatchObject({ stopped: true, talk: { run: null } });
+  expect(replyProblems(b.app, "POST /api/v1/talks/:talk/stop", parked.body)).toEqual([]);
+  delete head.stoppable;
+  rows.push({ run, seq: 3, at: 3, scope: thread, event: { kind: "run_ended", outcome: { ...ended, usage } } });
+  expect(await read()).toMatchObject({ run, ended: true, agents: [{ status: "failed" }] });
+  expect((await b.page("POST", press)).status).toBe(409);
+  expect(counts.commands).toBe(2);
+  delete binding.project;
+  expect(await read()).toMatchObject({ run, ended: true, seq: 0, unavailable: true, reason: "unavailable" });
+  state.head = { unavailable: "unknown" };
+  expect(await read()).toMatchObject({ run: null, unavailable: true });
+  expect(counts.trace).toBe(6);
+  expect(counts.broad).toBe(0);
+});
+
+test("bounded Assistant abandons a disconnected read and rechecks deletion before returning a page", async () => {
+  const { b, scope } = await reviewBed();
+  const { api, cut, counts } = bindReaders(b, scope, headOf(scope));
+  const path = "/api/v1/talks/" + scope.session;
+  const reading = Promise.withResolvers<void>();
+  const cancelled = Promise.withResolvers<void>();
+  api.page = async (_, request) => {
+    if (request.cursor === "delete") {
+      await b.app.writes.run(db => db.run("DELETE FROM talk WHERE user = ? AND id = ?", [USER, scope.session]));
+      return { ...cut, items: [] };
+    }
+    const signal = request.signal!;
+    signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
+    reading.resolve();
+    await cancelled.promise;
+    signal.throwIfAborted();
+    throw new Error("uncancelled");
+  };
+  const request = new AbortController();
+  const { token } = await b.app.auth.mintPageToken(USER, "extension");
+  const page = fetch(b.listening.url + path, { headers: { authorization: "Bearer " + token }, signal: request.signal });
+  await reading.promise;
+  request.abort();
+  await expect(page).rejects.toThrow();
+  await cancelled.promise;
+  expect((await b.page("GET", path + "?after=delete")).status).toBe(404);
+  expect((await b.page("GET", path + "/work")).status).toBe(404);
+  expect(counts.heads).toBe(2);
+  expect(counts.broad).toBe(0);
+});
+
+test("bounded Assistant serializes only the same thread until each distinct storage receipt", async () => {
+  const b = await bed();
+  const { harness, talks } = b.turns;
+  const thread = { user: USER, session: "talk-inlet" };
+  const other = { user: USER, session: "talk-west" };
+  const sent: string[] = [];
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  const receipts: number[] = [];
+  harness.talks!.get = async scope => ({ ...headOf(scope).view, first: "chart" });
+  harness.talk = async (scope, _agent, message, _sink, _signal, options) => {
+    sent.push(scope.session + "/" + message);
+    if (sent.length === 1) {
+      started.resolve();
+      await gate.promise;
+    }
+    options!.stored!();
+    await done.promise;
   };
   try {
-    expect((await page("")).changeState).toBe("pending");
-    expect(limit).toBe(3);
-    const first = await page("&changeEntry=" + call.id);
-    expect(first.worded[0]?.unitSize).toBe(50);
-    expect(first.changes.length).toBeLessThan(50);
-    expect(first.changeNext).toBe(first.changes.at(-1));
-    expect(Buffer.byteLength(JSON.stringify(first.worded))).toBeLessThan(6500);
-    const next = await page("&changeEntry=" + call.id + "&changeAfter=" + first.changeNext);
-    expect([...first.changes, ...next.changes]).toEqual(ids);
-    expect(next.worded[0]?.unitSize).toBe(50);
-    const isolated = await b.page<Read>("GET", "/api/v1/talks/" + scope.session + "?changeEntry=oversized");
-    expect(isolated.body.entries[2]).toMatchObject({ changeState: "oversize", changes: [] });
-    const continued = await b.page<Read>("GET", "/api/v1/talks/" + scope.session + "?changeEntry=oversized&changeAfter=" + ids[0]);
-    expect(continued.body.entries[2]).toMatchObject({ changeState: "oversize", changes: [] });
+    const sends = [1, 2].map(n => talks.send(thread, "line").then(() => receipts.push(n)));
+    await started.promise;
+    await talks.send(other, "independent");
+    expect(receipts).toEqual([]);
+    expect(sent).toEqual(["talk-inlet/line", "talk-west/independent"]);
+    gate.resolve();
+    await Promise.all(sends);
+    expect(receipts).toEqual([1, 2]);
+    expect(sent.at(2)).toBe("talk-inlet/line");
   } finally {
-    api.get = get;
-    api.read = read;
+    gate.resolve();
+    done.resolve();
   }
 });
 
@@ -1015,4 +1341,60 @@ test("mounted native item Undo checks links inside the writer and keeps a linked
   expect((await b.turns.talks.undoThread(scope, ids[1]!)).changes).toHaveLength(2);
   expect([entities().pov_keys?.name, entities().pov_phone?.name]).toEqual(["Ring", "Phone"]);
   expect((await take(linked)).body.applied).toBe(false);
+});
+
+test("bounded Assistant work carries a verified invocation across pages and rejects a different result on the same call", async () => {
+  const { b, scope: thread } = await reviewBed();
+  const head = headOf(thread);
+  const { scope, cut, binding } = bindReaders(b, thread, head);
+  const { generation, path } = scope;
+  const run = "work";
+  head.latestRun = head.view.run = run;
+  head.stoppable = { run, generation };
+  const agent = { id: "one", definition: "assistant" };
+  const ref = (rev: string) => ({ kind: "trace", id: rev, space: path.space, rev, digest: rev });
+  let answer = "other";
+  let checkpoint = false;
+  const tool = { agent, run, callId: "shared" };
+  b.turns.harness.watches.tracePage = async (_, request) => {
+    expect(request.after).toBe(checkpoint ? 2 : 0);
+    expect(request.limit).toBe(2);
+    if (!checkpoint && request.cursor === undefined) return { ...cut, run, high: 3, through: 2, more: true, next: "end",
+      items: [
+        { run, seq: 1, at: 1, kind: "run_started", lifecycle: { kind: "run_started", run: "talk" }, detail: ref("start") },
+        { ...tool, seq: 2, at: 2, kind: "tool_started", invocation: "first", detail: ref("opened") },
+      ] };
+    if (!checkpoint) expect(request.cursor).toBe("end");
+    return { ...cut, run, high: 3, through: 3, items: [
+      { ...tool, seq: 3, at: 3, kind: "tool_ended", invocation: answer, result: ref("result"), detail: ref("ended") },
+    ] };
+  };
+  binding.project = async (_, page) => page.items.map(item => {
+    const event: TraceRecord["event"] = item.kind === "run_started" ? { kind: item.kind, run: "talk", lead: "assistant" }
+      : item.kind === "tool_started" ? { kind: item.kind, invocation: "first", callId: tool.callId, tool: "todo", args: {} }
+      : { kind: "tool_ended", invocation: answer, callId: tool.callId, tool: "todo", resultRef: ref("result"),
+        result: { content: [] }, clean: true, endedRun: false, ms: 1 };
+    return { event, run, agent: item.agent, at: item.at, seq: item.seq, scope: thread, path, generation, revision: item.detail!.rev };
+  });
+  const url = "/api/v1/talks/" + thread.session + "/work?limit=2";
+  const start = await b.page<{ next: string; agents: ApiRoutes["GET /api/v1/talks/:talk/work"]["reply"]["agents"] }>("GET", url);
+  expect(start.body).toMatchObject({ seq: 2, unavailable: true, agents: [{ tools: [{ call: tool.callId }] }] });
+  expect(start.body.next).toBeTruthy();
+  const next = url + "&after=" + start.body.next;
+  expect((await b.page("GET", next)).body).toMatchObject({ seq: 2, reason: "unknown", unavailable: true });
+  answer = "first";
+  expect((await b.page("GET", next)).body).toMatchObject({ seq: 3, agents: [{ tools: [] }] });
+  head.workRev = "changed";
+  expect((await b.page("GET", next)).status).toBe(409);
+  checkpoint = true;
+  const prefix = { run, agents: start.body.agents, asks: [], seq: 2, ended: false };
+  let pending = [{ stint: prefix.agents[0]!.stint, call: tool.callId, invocation: "first" }];
+  binding.checkpoint = async (target, rev) => {
+    expect(target).toEqual({ run, generation, scope });
+    expect(rev).toBe(head.workRev);
+    return { generation, path, rev, work: prefix, pending };
+  };
+  expect((await b.page("GET", url)).body).toMatchObject({ seq: 3, agents: [{ tools: [] }] });
+  pending = [];
+  expect((await b.page("GET", url)).body).toMatchObject({ unavailable: true, reason: "unknown" });
 });

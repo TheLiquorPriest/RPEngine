@@ -77,6 +77,7 @@ export interface FrameEnv {
   chat: Readable<string | null>;
   /** Shows a page of RPE in the drawer tab (whoever calls it opens the tab). */
   open(route: Route): void;
+  openRecovery?(origin: HTMLElement): void;
   settings: UiSettings;
   timers: Timers;
   /** The bridge to Lumiverse the chat's surfaces share (its float widgets, its size, its drawer), made once for the frame. */

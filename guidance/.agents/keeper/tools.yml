@@ -10,6 +10,7 @@ tools:
   perceive: "held"
   chat_read: "held"
   world_query: "held"
+  world_apply: "reach"
   job_start: "held"
   ask_author: "held"
   # Engine friction reporting stays within reach of every head and keeper.
@@ -25,21 +26,25 @@ for:
   # Keeper's table, scene-end, chapter and known helpers/jobs do not start unrelated jobs or inspect other sessions.
   table:
     tools:
+      world_apply: "off"
       job_start: "off"
     families:
       turn-reads: "out"
   scene-end:
     tools:
+      world_apply: "off"
       job_start: "off"
     families:
       turn-reads: "out"
   chapter:
     tools:
+      world_apply: "off"
       job_start: "off"
     families:
       turn-reads: "out"
   known:
     tools:
+      world_apply: "off"
       job_start: "off"
     families:
       turn-reads: "out"
