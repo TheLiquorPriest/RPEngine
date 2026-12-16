@@ -4,6 +4,7 @@
 // turn was told and keeps. A panel's tap is held by the panel's own route. An ask longer than
 // `turn.maxRequestChars` is not kept, and each refusal is said in the words of `.prompts/request-answers.md`.
 
+import { openingThread } from "../app/presses";
 import { loadGuidance } from "../app/guidance";
 import { route, RouteError } from "../app";
 import { JoinedTurnError } from "../store";
@@ -72,6 +73,7 @@ export type RequestOps = ReturnType<typeof requestOps>;
 
 export function requestRoutes(turns: Turns) {
   const ops = requestOps(turns);
+  const play = turns.playOwner;
   return [
     route({
       method: "GET",
@@ -90,7 +92,12 @@ export function requestRoutes(turns: Turns) {
       does: "Holds a composer control's ask (depth or swipe) for the next message, in place of one of its kind that waited; one longer than turn.maxRequestChars is not kept, and the answer says so.",
       body: requestAsk,
       reply: requestHeldReply,
-      handle: ({ user, params, body }) => ops.hold(user, params.chat, body),
+      ...(play && { takesChat: false }),
+      handle: call => {
+        const { user, params, body } = call;
+        const take = () => ops.hold(user, params.chat, body);
+        return play ? openingThread(call, () => play.hold(call.auth, params.chat, call.signal, take)) : take();
+      },
     }),
     route({
       method: "DELETE",

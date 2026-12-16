@@ -14,7 +14,9 @@ import type { WorldQueryInput, WorldQueryOutput } from "../../iface/world-query"
 import type { Packet, ReadResult } from "./reads";
 import { historyTexts, type HistoryTexts, installHistoryTexts } from "../../iface/history-lines";
 import { shippedTexts } from "../../iface/texts";
-import type { LoreReadInput } from "../../lore/port";
+import type { LoreBooks, LoreWorlds } from "../../lore/sources";
+import type { Store } from "../../store/store";
+import type { LoreReadInput, LoreSearchInput, SearchOutput } from "../../lore/port";
 import type { CatalogueInput } from "../../lore/lore";
 import type { WorldDoc } from "../../shared/world";
 import type { FoldDone, FoldJob, StoreBrief } from "../../store/away";
@@ -24,13 +26,33 @@ import { grepLines } from "./grep";
 
 const decoder = new TextDecoder();
 
+async function loreSnapshot<I extends LoreReadInput, T>(packet: Packet<I>,
+  project: (input: I, store: Store, castName: NonNullable<LoreWorlds["castName"]>, host?: LoreBooks) => Promise<T>): Promise<ReadResult<T>> {
+  const { unpack, ReadRefused } = await import("./reads");
+  const input = unpack(packet);
+  const [{ snapshot }, { STORE_AREAS }, { chatLine, findCharacter }] =
+    await Promise.all([import("../../iface/read-snapshot"), import("../../turn/store-areas"), import("../../cast/record")]);
+  return snapshot(STORE_AREAS, input.brief, input.scope, async (store) => {
+    const { file, scope, brief, sources } = input;
+    if (file && file.user !== scope.user) throw new ReadRefused("stale");
+    const source = file && (await import("../../adapter/lumiverse/book-snapshot")).openBookSnapshot(
+      file, { ...brief.limits, readBytes: brief.remaining }, sources.plan?.named ?? null);
+    try {
+      return await project(input, store, (user, chat, said) =>
+        findCharacter(store.db, user, chatLine(store.user(user), chat), said)?.name ?? null, source?.books);
+    } finally {
+      source?.close();
+    }
+  });
+}
+
 export const TASKS = {
-  loreRead: async (packet: Packet<LoreReadInput>): Promise<ReadResult<LoreEntry[]>> => {
-    const input = (await import("./reads")).unpack(packet);
-    const [{ snapshot }, { STORE_AREAS }, { projectLore }, { chatLine, findCharacter }] = await Promise.all([import("../../iface/read-snapshot"), import("../../turn/store-areas"), import("../../lore/port"), import("../../cast/record")]);
-    return snapshot(STORE_AREAS, input.brief, input.scope, (store) => projectLore(input, store, (user, chat, said) =>
-      findCharacter(store.db, user, chatLine(store.user(user), chat), said)?.name ?? null));
-  },
+  earlierTalk: async (input: import("../../turn/earlier-observation").Observation) =>
+    (await import("../../turn/earlier-observation")).observe(input),
+  loreRead: async (packet: Packet<LoreReadInput>): Promise<ReadResult<LoreEntry[]>> =>
+    loreSnapshot(packet, (await import("../../lore/port")).projectLore),
+  loreSearch: async (packet: Packet<LoreSearchInput>): Promise<ReadResult<SearchOutput>> =>
+    loreSnapshot(packet, (await import("../../lore/port")).projectSearch),
   worldQuery: async (packet: Packet<WorldQueryInput>): Promise<ReadResult<WorldQueryOutput>> => {
     const input = (await import("./reads")).unpack(packet);
     const [{ snapshot }, { STORE_AREAS }, { projectWorld }, { castAt }, { CastRecord, chatLine, charactersOf, findCharacter }, { holdersOf }, { ReadRefused }] =
@@ -57,6 +79,16 @@ export const TASKS = {
   },
   /** A request's body as JSON; throws a SyntaxError for one that is not. */
   parseJson: (bytes: Uint8Array): unknown => JSON.parse(decoder.decode(bytes)),
+  /** Only a measured result may return from an authenticated book page. */
+  bookPage: async ({ bytes, remaining }: { bytes: Uint8Array; remaining: number }): Promise<ReadResult<unknown>> => {
+    const { pack, ReadRefused } = await import("./reads");
+    try {
+      const data: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      return { ok: true, packet: pack({ remaining }, data) };
+    } catch (error) {
+      return { ok: false, reason: error instanceof ReadRefused ? error.reason : "unavailable" };
+    }
+  },
   /** A pattern tested on the lines of one file's text: the grep of the agents' files, which the pool may end when its time is out. */
   grepLines,
   /**

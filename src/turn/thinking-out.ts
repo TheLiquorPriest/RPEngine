@@ -53,7 +53,7 @@ export class ThinkingOut {
   }
 
   /** A piece of an agent's thinking, with the heading of its stretch where it begins one. */
-  thinking(text: string, heading: string | undefined): void {
+  thinking(text: string, heading: string | readonly string[] | undefined): void {
     if (this.#over || text === "") return;
     if (this.#spent) {
       // Held back, it is no text the chat sees: the silence goes on counting from the last that went.
@@ -61,8 +61,11 @@ export class ThinkingOut {
       if (this.#silence === null) this.#armSilence();
       return;
     }
-    if (heading !== undefined) this.#line(heading);
     const room = this.#o.chars === null ? Infinity : this.#o.chars - this.#given - this.#gathered.length;
+    // Do not orphan a heading when the preceding stretch spent the last character exactly.
+    if (room > 0 && heading !== undefined) {
+      for (const line of typeof heading === "string" ? [heading] : heading) if (line.trim()) this.#line(line);
+    }
     if (text.length <= room) {
       this.#gathered += text;
       this.#gathering ??= this.#o.clock.setTimeout(() => this.send(), this.#o.everyMs);
@@ -91,11 +94,6 @@ export class ThinkingOut {
     this.#gathered = "";
     this.#given += text.length;
     this.#to.reasoning(text);
-    this.#sent();
-  }
-
-  /** Text that is not thinking went to the chat (the reply's own): the silence is counted from it. */
-  sent(): void {
     this.#sent();
   }
 

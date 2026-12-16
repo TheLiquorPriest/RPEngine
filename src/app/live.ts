@@ -26,7 +26,7 @@
 // `liveSocket.maxChatIdChars` is refused.
 
 import type { ServerWebSocket, WebSocketHandler } from "bun";
-import type { JobRefusal, RunView, RunWait, SessionAtWork, StockTraceRecord, StreamPiece, TraceDelta, TracePort, TraceRecord, WaitOn, WaitView } from "rp-harness/contract";
+import type { JobQuestionTarget, JobRefusal, JobTarget, RunView, RunWait, SessionAtWork, StockTraceRecord, StreamPiece, TraceDelta, TracePort, TraceRecord, WaitOn, WaitView } from "rp-harness/contract";
 import { CONFIG_DEFAULTS } from "./config";
 import { isRecord, type JsonObject, type JsonValue } from "../shared/json";
 import { type AnyShape, type CallAuth, type Exactly, type Holds, type Infer, type Mutually, problemsOf, rawRoute, shape } from "./routes";
@@ -327,6 +327,11 @@ const jobStopper = shape.named(
     shape.object({ by: shape.literal("engine"), reason: shape.oneOf("limit", "off-path", "stopping", "restart") }),
   ),
 );
+const jobKeys = { job: T, generation: T, rev: T };
+const jobTarget = shape.object({ ...jobKeys, run: shape.nullable(T) });
+const jobQuestionTarget = shape.object({ ...jobKeys, run: T, question: T, questionRev: T });
+type JobTargetMirror = Holds<Exactly<Infer<typeof jobTarget>, JobTarget>>;
+type JobQuestionTargetMirror = Holds<Exactly<Infer<typeof jobQuestionTarget>, JobQuestionTarget>>;
 export const jobView = shape.named(
   "JobView",
   "A job: its agent, what it was asked, where it stands, its scope, who started it, when, what it spent, its report, the limit it ended at, who ended it, what its start named and gave, the character its agent plays, what it was not given, what it wrote, the job it repeats, where it asks, and what the owner gave it beyond its limits.",
@@ -335,6 +340,7 @@ export const jobView = shape.named(
     agent: T,
     brief: T,
     state: jobState,
+    target: opt(jobTarget),
     scope: runScope,
     startedBy: shape.union(agentRef, shape.literal("user")),
     startedIn: opt(T, "The session it was started in."),
@@ -355,7 +361,7 @@ export const jobView = shape.named(
     missing: opt(shape.list(T), "The names in attach nobody could find."),
     wrote: opt(shape.list(shape.named("JobWrite", "A write a job made: the tool, the lane it writes to where it names one, and the first line of the tool's own answer.", shape.object({ tool: T, lane: opt(T), line: T }))), "Each write it made, its sub-agents' included, in order."),
     repeats: opt(T, "For a job the owner started again: the job it repeats."),
-    asks: opt(shape.object({ at: N, tokens: N }), "For a job that asks: the ask point it reached, and the tokens it had spent when it did."),
+    asks: opt(shape.object({ at: N, tokens: N, target: opt(jobQuestionTarget) }), "For a job that asks: the ask point it reached, and the tokens it had spent when it did."),
     more: opt(jobLimits, "What the owner gave it beyond its limits by carrying it on, added up over every time he did."),
     check: opt(shape.object({ connection: T }), "For a tag check: the connection it measures, by id."),
     afterRestart: opt(shape.literal("interrupted"), "What its start said becomes of it after a restart that cuts it off: never taken up again, listed as interrupted."),
@@ -672,7 +678,7 @@ const traceEvent = shape.named(
     shape.object({ kind: shape.literal("tool_started"), invocation: opt(shape.nullable(T)), callId: T, tool: T, args: shape.json(), via: opt(shape.oneOf("tool_use", "codemode")) }),
     shape.object({ kind: shape.literal("tool_update"), invocation: opt(shape.nullable(T)), callId: T, tool: T, partial: toolResult }),
     shape.object({ kind: shape.literal("tool_ended"), invocation: opt(shape.nullable(T)), resultRef: opt(shape.nullable(ref)), callId: T, tool: T, result: toolResult, clean: shape.yesNo(), endedRun: shape.yesNo(), ms: N, permission: opt(callPermission), permissions: opt(shape.list(callPermission)), refused: opt(callRefusal) }),
-    shape.object({ kind: shape.literal("rule_fired"), firing: ruleFiring }),
+    shape.object({ kind: shape.literal("rule_fired"), firing: shape.nullable(ruleFiring) }),
     shape.object({ kind: shape.literal("rule_failed"), rule: T, path: T, why: shape.literal("time"), length: N }),
     shape.object({ kind: shape.literal("rule_failed"), rule: T, path: T, why: shape.literal("command"), detail: T }),
     shape.object({ kind: shape.literal("rule_failed"), rule: T, path: T, why: shape.literal("judge"), detail: T }),
@@ -1062,7 +1068,7 @@ function project(s: AnyShape, value: unknown, stock: boolean): JsonValue | undef
   }
 }
 
-type TraceTarget = Pick<StockTraceRecord, "scope" | "path" | "generation" | "run" | "attempt"> & { agent?: string };
+type TraceTarget = Pick<StockTraceRecord, "scope" | "path" | "generation" | "run" | "attempt"> & { agent?: string; kind?: StockTraceRecord["event"]["kind"] };
 type Authorize = (target: TraceTarget) => boolean;
 
 function positioned(piece: StreamPiece): boolean {
@@ -1072,13 +1078,18 @@ function positioned(piece: StreamPiece): boolean {
     (piece.text !== undefined || piece.thinking !== undefined) && field(piece.text, piece.textAt) && field(piece.thinking, piece.thinkingAt);
 }
 
-/** The assembler binds this predicate to the original producer, current
- * grant, path and generation. Historic callbacks continue through the
- * existing persistence and watch path. Stock items bypass the old watch. */
-export function liveTrace(hub: LiveHub, legacy: TracePort, authorize: Authorize): Required<TracePort> {
+export type TraceIntake = (item: StockTraceRecord | StreamPiece) => "accept" | "duplicate" | "gap" | "reset";
+
+/** Capture the publisher once. A completed producer may still authorize
+ * delivery of prior events, never publication of new ones. Historic callers
+ * with a single predicate must still pass it at every delivery. */
+export function liveTrace(hub: LiveHub, legacy: TracePort, publisher: Authorize | { trace: Authorize; delivery?: Authorize }, ingest?: TraceIntake): Required<TracePort> {
+  const authorize = typeof publisher === "function" ? publisher : publisher.trace.bind(publisher);
+  const deliver = typeof publisher === "function" ? publisher : publisher.delivery?.bind(publisher) ?? authorize;
   function send(item: StockTraceRecord | StreamPiece): void {
     const { run, generation, attempt, agent, scope, path } = item;
     const target: TraceTarget = {
+      ...("event" in item && { kind: item.event.kind }),
       run, generation, attempt, agent: typeof agent === "string" ? agent : agent?.id,
       scope: scope.chat === undefined ? { user: scope.user, session: scope.session } :
         { user: scope.user, session: scope.session, chat: scope.chat, turn: scope.turn },
@@ -1093,7 +1104,11 @@ export function liveTrace(hub: LiveHub, legacy: TracePort, authorize: Authorize)
         ("event" in item ? !Number.isSafeInteger(item.seq) || item.seq < 1 : !positioned(item))) {
       throw new Error("live.trace");
     }
-    hub.publishKind(chat, kind, data, { authorize, target });
+    const result = ingest?.(item);
+    if (result === "duplicate") return;
+    const fence = { authorize: deliver, target };
+    if (result === "gap" || result === "reset") hub.publishKind(chat, kind, data, fence, true);
+    if (result !== "reset") hub.publishKind(chat, kind, data, fence);
   }
   return {
     event: (record) => legacy.event(record),
@@ -1218,7 +1233,10 @@ function joined(tail: Held, next: LiveEvent) {
         b.toSeq === a.toSeq && text === "" && thinking === "") {
       return appended(tail, { ...next, data: { ...a, at: b.at } }, "");
     }
-    if (a.toSeq + 1 !== b.fromSeq || text === undefined || thinking === undefined) return "gap";
+    // The durable Talk producer stamps every piece with call_started.seq.
+    // Accept progress within that sequence when both offsets still agree.
+    const sameCall = a.toSeq === b.fromSeq && b.fromSeq === b.toSeq;
+    if ((!sameCall && a.toSeq + 1 !== b.fromSeq) || text === undefined || thinking === undefined) return "gap";
     const data = {
       ...a, ...b, fromSeq: a.fromSeq,
       ...(typeof a.text === "string" && { text: a.text + text, textAt: a.textAt }),
@@ -1272,11 +1290,17 @@ export class Following {
   }
 
   /** @internal The hub's: one event of the chat. */
-  give(event: LiveEvent, json: string, check?: Fence): void {
+  give(event: LiveEvent, json: string, check?: Fence, lost = false): void {
     if (this.stopped || this.reader.active?.() === false) return;
+    if (lost) {
+      this.tail = undefined;
+      this.loss(event.seq, event, check);
+      if (this.notify) this.notify();
+      else if (!this.full) this.ready();
+      return;
+    }
     if (!this.full && !this.notify && !this.held.size && !this.missed && this.reader.writable?.() !== false) {
-      if (check && !current(check)) return;
-      if (!this.budget.fits(Buffer.byteLength(json))) {
+      if ((check && !current(check)) || !this.budget.fits(Buffer.byteLength(json))) {
         this.loss(event.seq, event, check);
         this.ready();
         return;
@@ -1454,7 +1478,7 @@ export class LiveHub {
   }
 
   /** @internal `publish` for any declared kind: an area's own publishes through its kind's handle (`liveKind`). */
-  publishKind(chat: string, kind: string, data: JsonValue, check?: Fence): LiveEvent {
+  publishKind(chat: string, kind: string, data: JsonValue, check?: Fence, lost = false): LiveEvent {
     const declared = Object.hasOwn(this.kinds, kind) ? this.kinds[kind] : undefined;
     if (declared === undefined) throw new Error(`The live socket carries no "${kind}" events: the kinds it carries are declared in src/app/live.ts and in the areas' files (${Object.keys(this.kinds).join(", ")}).`);
     if (kind === "trace" || kind === "delta") {
@@ -1470,8 +1494,8 @@ export class LiveHub {
     const out: LiveEvent = { chat, seq, kind, ...(declared.key === undefined ? {} : { key: declared.key }), at: this.options.now(), data };
     const followers = this.followers.get(chat);
     if (followers === undefined) return out;
-    const json = JSON.stringify(out);
-    for (const following of followers) following.give(out, json, check);
+    const json = lost ? "" : JSON.stringify(out);
+    for (const following of followers) following.give(out, json, check, lost);
     return out;
   }
 

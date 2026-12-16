@@ -134,6 +134,7 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
         run: "run-1",
         callId: `call-${Math.random()}`,
         signal: new AbortController().signal,
+        right: "yes",
         onUpdate: () => undefined,
       };
       return await tool.run(args, ctx);
@@ -355,6 +356,7 @@ test("compiledSpot and WORLD_QUERY fold 12+ distinct historical fact turns (> st
         run: "run-1",
         callId: `call-${Math.random()}`,
         signal: new AbortController().signal,
+        right: "yes",
         onUpdate: () => undefined,
       };
       return await tool.run(args, ctx);

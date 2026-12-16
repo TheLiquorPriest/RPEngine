@@ -8,7 +8,14 @@ import { type Infer, route, RouteError, shape } from "../app";
 import { leftLines, playAnswers } from "../play/service";
 import { JoinedTurnError, LANES, type Report, type UserStore } from "../store";
 import { RPE_GUIDANCE } from "../tree";
-import { answerOf, type ApprovalRow } from "./approvals";
+import { relaySteer, type SteerContext } from "./steer";
+import { pressShape, receiptShape } from "./steer-routes";
+import { answerOf, jobQuestions, type ApprovalRow } from "./approvals";
+import { SERVER_SETTING_DEFS } from "../app/config";
+import { EvidenceError, requireEvidence, same } from "./evidence/scope";
+import { jobPoint } from "./job-record";
+import type { JobRoutesDeps } from "./job-routes";
+import type { SteerCall } from "./steer-binding";
 import type { Turns } from "./lane";
 import { changeWords, engineAnswers, reportWords, undoWords } from "./card-words";
 
@@ -80,9 +87,9 @@ export async function undoAnswer(undone: { changes: readonly { id: number }[]; l
   return { recorded: undone.changes.map((c) => String(c.id)), left: [...undone.left], leftWords: leftLines(await playAnswers(RPE_GUIDANCE), undone.left) };
 }
 
-const answerBody = shape.named("ApprovalAnswerBody", "His word on a question: go ahead, or not, with a reason the agent is given.", shape.object({ go: shape.yesNo(), reason: opt(T) }));
+const answerBody = shape.named("ApprovalAnswerBody", "His word on a question: go ahead, or not, with a reason the agent is given.", shape.object({ go: shape.yesNo(), reason: opt(T), press: opt(pressShape) }));
 
-const answerReply = shape.named("ApprovalAnswerReply", "Whether his word reached a question that was waiting.", shape.object({ answered: shape.yesNo(), state: shape.oneOf("answered", "settled", "unknown") }));
+const answerReply = shape.named("ApprovalAnswerReply", "Whether his word reached a question that was waiting.", shape.object({ receipt: opt(receiptShape), answered: shape.yesNo(), state: shape.oneOf("answered", "settled", "unknown") }));
 
 /** A question as the card shows it. */
 function questionOf(row: ApprovalRow): {
@@ -163,13 +170,20 @@ export function reviewOps(turns: Turns) {
       return await undoAnswer(undone);
     },
     /** The user's word on a question a lane set to Confirm is waiting on: go ahead (`go` true), or not, with a reason the agent is given. Says whether it reached a question that was waiting. */
-    async answer(user: string, approval: string, body: unknown) {
+    async answer(user: string, approval: string, body: unknown, origin?: { chat: string } | { job: string }, context?: SteerContext) {
       const word = answerOf(body);
       if (word === null) throw new RouteError(400, "Your word is go, true or false, and with false a reason.");
-      const done = await turns.approvals.answer(user, approval, word);
-      if (done.ok) return { answered: true, state: "answered" as const };
-      if (done.why === "closed") throw new RouteError(503, "RPE is stopping in order, so the question stays waiting until it starts again.");
-      return { answered: false, state: done.why };
+      if (!origin) throw new RouteError(403, "forbidden");
+      if (context && "call" in context && !context.press && context.call.user === user) {
+        const row = turns.store.db.query<{ chat: string; job: string | null; state: string }, [string, string]>(
+          "SELECT chat,job,state FROM approval WHERE user=? AND id=?",
+        ).get(user, approval);
+        if (!row || ("job" in origin ? row.job !== origin.job : row.chat !== origin.chat || row.job !== null))
+          return { answered: false, state: "unknown" as const };
+        if (row.state !== "waiting") return { answered: false, state: "settled" as const };
+      }
+      const { answered, receipt, settled } = await relaySteer(turns, user, { kind: "approval", ...origin, id: approval, answer: word }, context);
+      return { answered: answered === true, receipt, state: answered ? "answered" as const : settled ? "settled" as const : "unknown" as const };
     },
     /** The questions that wait for the user's word now, in whichever chat or talk they were asked, each with the chat and the turn it was asked in (none for work tied to no turn). */
     waiting(user: string) {
@@ -182,7 +196,62 @@ export function reviewOps(turns: Turns) {
   };
 }
 
-export function reviewRoutes(turns: Turns) {
+const approval = shape.object({ id: T, call: T, press: shape.object({
+  generation: T, epoch: T, attempt: T, rev: T, run: T, turn: opt(T), chat: nullable(T), sessionIncarnation: opt(T),
+}) });
+
+async function questionsFor(turns: Turns, shared: JobRoutesDeps["shared"] | undefined, call: SteerCall, id: string) {
+  const { authority, store } = turns;
+  const { user, auth, signal } = call;
+  try {
+    signal.throwIfAborted();
+    const owner = authority?.current();
+    requireEvidence(auth.user === user && (!authority || auth.credential && owner?.user === user), "forbidden");
+    const limits = authority?.jobReadLimits();
+    const settings = !authority ? shared?.() : undefined;
+    const rows = limits?.rows ?? settings?.value(SERVER_SETTING_DEFS.boardReadRows);
+    const bytes = limits?.bytes ?? settings?.value(SERVER_SETTING_DEFS.boardReadBytes);
+    requireEvidence(typeof rows === "number" && rows > 0 && Number.isSafeInteger(rows)
+      && typeof bytes === "number" && bytes > 0 && Number.isSafeInteger(bytes), "unavailable");
+    if (Buffer.byteLength(id) > bytes) throw new RouteError(413, "oversize");
+    const { job, current } = jobPoint(store, user, id, Math.min(bytes, limits?.documentBytes ?? bytes));
+    const { session, chat, turn } = job.scope;
+    const proof = authority && owner && await authority.read(auth, {
+      kind: "run", operation: "run-heads", depth: "summary", id, run: id, session, turn, chat: chat ?? null,
+      generation: owner.generation,
+    }, signal, async scope => {
+      requireEvidence(scope.user === user && scope.session === session && scope.chat === chat && scope.turn === turn
+        && scope.generation === owner.generation, "stale");
+      if (job.target?.generation === owner.generation && job.target.run === id && job.ended === undefined)
+        return authority.jobApproval(call, id);
+    });
+    signal.throwIfAborted();
+    requireEvidence(current() && (!authority || same(owner, authority.current())), "stale");
+    const history = jobQuestions(store.db, job.scope, id, rows, bytes);
+    // A full waiting slice must fit. After settlement prefer the bounded
+    // answers over expired history, without losing the omission marker.
+    let page = history ?? jobQuestions(store.db, job.scope, id, rows, bytes, "waiting");
+    if (!history && page?.length === 0) page = jobQuestions(store.db, job.scope, id, rows, bytes, "answered");
+    if (!page || !history && !page.length) throw new RouteError(413, "oversize");
+    let selected;
+    try { if (proof?.current(page)) selected = proof.selection; }
+    catch { signal.throwIfAborted(); }
+    const reply = { questions: page.map(questionOf), ...(selected && { approval: selected }) };
+    if (history && Buffer.byteLength(JSON.stringify(reply)) <= bytes) return reply;
+    const questions = history ? reply.questions.filter(q => q.state === "waiting") : reply.questions;
+    const pending = { ...reply, questions, historyOmitted: true };
+    if (!questions.length || Buffer.byteLength(JSON.stringify(pending)) > bytes) throw new RouteError(413, "oversize");
+    return pending;
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof RouteError) throw error;
+    if (error instanceof EvidenceError && error.code === "forbidden") throw new RouteError(403, error.code);
+    if (error instanceof EvidenceError && error.code === "stale") throw new RouteError(409, error.code);
+    throw new RouteError(503, "unavailable");
+  }
+}
+
+export function reviewRoutes(turns: Turns, shared?: JobRoutesDeps["shared"]) {
   const ops = reviewOps(turns);
 
   return [
@@ -214,7 +283,7 @@ export function reviewRoutes(turns: Turns) {
       does: "His word on a question a lane set to Confirm is waiting on: go ahead, or not with a reason the agent is given. Says whether it reached a question that was waiting.",
       body: answerBody,
       reply: answerReply,
-      handle: ({ user, params, body }) => ops.answer(user, params.approval, body),
+      handle: call => ops.answer(call.user, call.params.approval, call.body, { chat: call.params.chat }, { call, press: call.body.press }),
     }),
     route({
       method: "GET",
@@ -222,8 +291,8 @@ export function reviewRoutes(turns: Turns) {
       access: "page",
       group: "jobs",
       does: "The questions a job of his asked: each call held for his word (in a job he started himself, the Assistant's tools that destroy or stop wait for it), waiting first, then in the order asked, with his answer once given.",
-      reply: shape.object({ questions: shape.list(question) }),
-      handle: ({ user, params }) => ({ questions: ops.ofJob(user, params.job) }),
+      reply: shape.object({ questions: shape.list(question), approval: opt(approval), historyOmitted: opt(shape.yesNo()) }),
+      handle: call => questionsFor(turns, shared, call, call.params.job),
     }),
     route({
       method: "POST",
@@ -233,7 +302,7 @@ export function reviewRoutes(turns: Turns) {
       does: "His word on a question a job of his waits on: go ahead, or not with a reason the agent is given. Says whether it reached a question that was waiting.",
       body: answerBody,
       reply: answerReply,
-      handle: ({ user, params, body }) => ops.answer(user, params.question, body),
+      handle: call => ops.answer(call.user, call.params.question, call.body, { job: call.params.job }, { call, press: call.body.press }),
     }),
   ] as const;
 }

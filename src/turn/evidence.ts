@@ -5,7 +5,7 @@ import type {
   Basis, BasisCheck, Delivery, EventAck, EvidenceEdge, EvidencePort, Ref, ReleaseCut,
   SourceMaterial, TrustedScope, WorkEvent, WorkRef,
 } from "rp-harness/contract";
-import { digest, encode, EvidenceError, EvidenceScope, ReadBudget, requireEvidence, same, sequence, slot, sources, validSequence } from "./evidence/scope";
+import { digest, encode, EvidenceError, EvidenceScope, ReadBudget, type ReadWitness, requireEvidence, same, sequence, slot, sources, validSequence } from "./evidence/scope";
 import { preview, type PreviewQuery } from "./evidence/preview";
 
 export type RevisionRecord = {
@@ -89,8 +89,10 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
     return this.walk(basis, pins, new Map());
   }
 
-  private walk(basis: Basis, pins: Ref[], records: Map<string, RevisionRecord | undefined>): BasisCheck {
-    this.check("read");
+  private walk(basis: Basis, pins: Ref[], records: Map<string, RevisionRecord | undefined>, comparing = false): BasisCheck {
+    const witness: ReadWitness = {};
+    this.check("read", this.scope, undefined, witness);
+    let current = witness.refs;
     this.bounded(basis, basis.sources.length + basis.contracts.length + basis.reads.length * 3);
     if (!same(basis.scope, this.scope.path) || basis.reads.some(r => !same(r.scope, basis.scope))) {
       return { status: "forbidden", cause: "scope" };
@@ -110,12 +112,18 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
       const node = digest(ref);
       if (seen.has(node)) continue;
       seen.add(node);
-      if (!this.visible(ref)) return { status: "forbidden", cause: "access" };
+      // Only exact owner refs were established by this walk's check.
+      // Drop the observation before any delegated visibility callback.
+      const known = current?.some(item => same(item, ref)) && this.addressed(ref);
+      if (!known) {
+        current = undefined;
+        if (!this.visible(ref)) return { status: "forbidden", cause: "access" };
+      }
       pins.push(ref);
       const row = this.record(ref, budget);
       records.set(node, row);
       if (!row) {
-        const external = this.head(ref) ? "changed" : this.host.external(this.db, ref);
+        const external = this.head(ref) ? "changed" : known ? "current" : this.host.external(this.db, ref);
         if (external !== "current" && external !== "changed") return { status: "unknown", cause: "unavailable" };
         if (external === "changed") changed.add(node);
         continue;
@@ -126,6 +134,14 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
         changed.add(node);
         continue;
       }
+      // An explicitly selected Talk can compare the signed turn projection.
+      // The issuer validates the whole chain in that original scope. This
+      // does not permit importing the source into a write, pin or resolution.
+      const original = row.basis.scope;
+      if (comparing && !basis.scope.turn && original.turn && original.space === basis.scope.space
+        && original.branch === basis.scope.branch && original.epoch === basis.scope.epoch
+        && original.reality === basis.scope.reality && ref.kind === row.type && ["input", "release", "saved"].includes(row.type)
+        && same(this.host.external(this.db, ref), { played: original })) continue;
       // An external stamp may have gained a local row since append. Its absence
       // from the edge index says nothing about whether it is still current.
       const count = row.basis.sources.length + row.basis.contracts.length + 3 * row.basis.reads.length;
@@ -166,7 +182,7 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
 
   compare(basis: Basis): BasisCheck {
     try {
-      return this.prove(basis, []);
+      return this.walk(basis, [], new Map(), true);
     } catch (e) {
       if (e instanceof EvidenceError) return { status: e.code === "forbidden" ? "forbidden" : "unknown", cause: "unavailable" };
       throw e;
@@ -238,8 +254,9 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
       requireEvidence(this.record(expected), "stale");
       this.mark(db, digest(expected), digest(expected), null);
     }
-    db.run("INSERT INTO evidence_revision(user,path,slot,rev,origin,body) VALUES(?,?,?,?,?,?)",
+    const written = db.run("INSERT INTO evidence_revision(user,path,slot,rev,origin,body) VALUES(?,?,?,?,?,?)",
       [this.user, this.path, key, ref.rev, input.origin, encode(input)]);
+    this.retain(db, { table: "evidence_revision", value: input }, written.lastInsertRowid);
     db.run("INSERT INTO evidence_head VALUES(?,?,?,?) ON CONFLICT(user,path,slot) DO UPDATE SET rev=excluded.rev",
       [this.user, this.path, key, ref.rev]);
     // Predicate reads are dependencies even when the query returned no rows.
@@ -276,6 +293,7 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
     this.guard(db, [slot(edge.to)], own);
     const result = db.run("INSERT INTO evidence_edge(user,path,id,source,derived,body) VALUES(?,?,?,?,?,?)",
       [this.user, this.path, edge.id, digest(edge.from), digest(edge.to), body]);
+    this.retain(db, { table: "evidence_edge", value: edge }, result.lastInsertRowid);
     for (const reader of new Set(edge.audience)) {
       db.run("INSERT INTO evidence_audience VALUES(?,?,?,?,?,?)",
         [this.user, this.path, reader, digest(edge.from), digest(edge.to), result.lastInsertRowid]);
@@ -353,50 +371,38 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
       "SELECT rev FROM dependency WHERE user=? AND path=? AND id=? ORDER BY seq DESC LIMIT 1"
     ).get(this.user, this.path, decision.id);
     requireEvidence((old?.rev ?? null) === expected, "stale");
-    db.run("INSERT INTO dependency(user,path,id,rev,scene,body) VALUES(?,?,?,?,?,?)",
+    const written = db.run("INSERT INTO dependency(user,path,id,rev,scene,body) VALUES(?,?,?,?,?,?)",
       [this.user, this.path, decision.id, decision.decisionRev, decision.scene, encode({ decision, actor: this.scope.principal })]);
+    this.retain(db, { table: "dependency", value: decision }, written.lastInsertRowid);
   }
 
-  // Only the producer adapter may attest a particular observation. A later status
-  // never fills in an earlier one. The same id denotes one immutable request part.
+  // The producer verifies the exact observation, even on replay. An id covers
+  // one material in one request. Neither a later stage nor a retry fills a gap.
   delivery(db: Database, observation: Delivery): void {
     this.write(db);
     this.bounded(observation);
-    const { id, recipient, request, span, form, source } = observation;
-    requireEvidence(id && request && recipient && observation.conversation && Number.isSafeInteger(observation.size)
-      && observation.size >= 0 && (form !== "range" || span));
-    if (span) requireEvidence(Number.isSafeInteger(span.from) && Number.isSafeInteger(span.to)
-      && span.from >= 0 && span.to > span.from && span.digest && span.part);
-    requireEvidence(this.readable(source, recipient) && this.host.observed(db, observation) === true, "forbidden");
+    const { id, recipient, request, source } = observation;
+    requireEvidence([id, request, recipient, observation.conversation].every(named));
     const budget = new ReadBudget(this.host);
+    const record = this.visible(source, recipient) && this.record(source, budget);
+    requireEvidence(record && record.audience.includes(recipient) && this.host.observed(db, observation) === true, "forbidden");
+    const body = encode(observation);
+    // At most six stages exist for one id. Replaying an earlier exact stage
+    // after a lost answer must neither append nor regress the latest view.
     const old = db.query<{ body: string | null }, [number, string, string, string]>(
       "SELECT CASE WHEN octet_length(body)<=? THEN body END AS body FROM delivery WHERE user=? AND path=? AND id=? ORDER BY seq DESC LIMIT 1"
     ).get(budget.bytes, this.user, this.path, id);
-    const previous: Delivery | undefined = old && JSON.parse(budget.take(old.body));
-    if (same(previous, observation)) return;
-    const fields: (keyof Delivery)[] = ["offeredSeq", "placedSeq", "visibleSeq", "sentSeq", "responseSeq", "acknowledgedSeq"];
-    const order: Delivery["status"][] = ["offered", "admitted", "request-visible", "transport", "response", "acknowledged"];
-    const at = order.indexOf(observation.status);
-    requireEvidence(at >= 0 || observation.status === "unknown");
-    const before = previous ? order.indexOf(previous.status) : -1;
-    requireEvidence(!previous || (before >= 0 && (at === -1 || at > before)), "conflict");
-    if (previous) {
-      for (const [key, value] of Object.entries(previous)) {
-        if (key !== "status") requireEvidence(same(Reflect.get(observation, key), value), "conflict");
-      }
+    const prior: Delivery | undefined = old && JSON.parse(budget.take(old.body));
+    if (prior && !successors[prior.status].includes(observation.status)) {
+      requireEvidence(db.query(`SELECT 1 FROM (
+        SELECT body FROM delivery WHERE user=? AND path=? AND id=? ORDER BY seq DESC LIMIT 6
+      ) WHERE body=?`).get(this.user, this.path, id, body), "conflict");
+      return;
     }
-    let last = -1n;
-    for (const [i, field] of fields.entries()) {
-      const value = observation[field];
-      if (value === undefined) {
-        requireEvidence(i !== at && i !== 0);
-        continue;
-      }
-      requireEvidence(typeof value === "string" && validSequence(value) && BigInt(value) >= last && (at < 0 || i <= at));
-      last = BigInt(value);
-    }
-    db.run("INSERT INTO delivery(user,path,id,recipient,request,body) VALUES(?,?,?,?,?,?)",
-      [this.user, this.path, id, recipient, request, encode(observation)]);
+    validateDelivery(record.material, observation, prior);
+    const written = db.run("INSERT INTO delivery(user,path,id,recipient,request,body) VALUES(?,?,?,?,?,?)",
+      [this.user, this.path, id, recipient, request, body]);
+    this.retain(db, { table: "delivery", value: observation }, written.lastInsertRowid);
   }
 
   // Persist only a fingerprint of the Pi cut. The harness owns the session data.
@@ -431,7 +437,8 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
       "SELECT coalesce(max(seq),0) AS high FROM evidence_revision WHERE user=? AND path=?").get(this.user, this.path)!.high;
     const body = { proof, stagedOrd, saved, completion, high: prior?.high ?? high };
     this.bounded(body);
-    db.run("INSERT INTO evidence_cut VALUES(?,?,?,?,?)", [...args, state, encode(body)]);
+    const written = db.run("INSERT INTO evidence_cut VALUES(?,?,?,?,?)", [...args, state, encode(body)]);
+    this.retain(db, { table: "evidence_cut", value: cut, saved }, written.lastInsertRowid);
   }
 
   carry(cut: ReleaseCut): { stagedOrd: number; high: number; parts: Ref[]; saved?: Ref } {
@@ -468,9 +475,77 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
         return { sourceStore, generation, seq, id, status: "duplicate" };
       }
       requireEvidence(!db.query("SELECT 1 FROM event_inbox WHERE user=? AND owner=? AND store=? AND position=?").get(...args, seq), "conflict");
-      db.run("INSERT INTO event_inbox VALUES(?,?,?,?,?,?,?,?)", [...args, generation, id, seq, digest(value.work), encode(value)]);
+      const written = db.run("INSERT INTO event_inbox VALUES(?,?,?,?,?,?,?,?)", [...args, generation, id, seq, digest(value.work), encode(value)]);
+      this.retain(db, { table: "event_inbox", value }, written.lastInsertRowid);
       requireEvidence(this.host.intake(db, value) === undefined);
       return { sourceStore, generation, seq, id, status: "recorded" };
     });
   }
+}
+
+type Stage = Delivery["status"];
+const successors: Record<Stage, Stage[]> = {
+  offered: ["admitted", "unknown"], admitted: ["request-visible", "unknown"],
+  "request-visible": ["transport", "response"], unknown: ["transport", "response"],
+  transport: ["response", "acknowledged"], response: ["acknowledged"], acknowledged: [],
+};
+
+function named(value: unknown): boolean {
+  return typeof value === "string" && !!value.trim();
+}
+
+function identityOf({ source, mode, requiredBy, recoveryRef }: SourceMaterial) {
+  return { source, mode, requiredBy, recoveryRef };
+}
+
+function validateDelivery(material: SourceMaterial, row: Delivery, prior?: Delivery): void {
+  const { status, form, size, unit, entry, span, source, mode } = row;
+  requireEvidence(Number.isSafeInteger(size) && size >= 0 && (mode === "required" || mode === "reference")
+    && ["bytes", "utf16", "tokens"].includes(unit) && (entry === undefined || named(entry)));
+  requireEvidence(same(identityOf(row), identityOf(material)), "conflict");
+  requireEvidence(prior ? prior.id === row.id && prior.request === row.request && prior.recipient === row.recipient
+    && prior.conversation === row.conversation && same(identityOf(prior), identityOf(row)) : status === "offered", "conflict");
+
+  // The two unproved stages have no sequence field of their own. Only
+  // the current stage can add a mark. No older mark may appear or disappear.
+  const marks: [keyof Delivery, Stage][] = [
+    ["offeredSeq", "offered"], ["placedSeq", "admitted"], ["visibleSeq", "request-visible"],
+    ["sentSeq", "transport"], ["responseSeq", "response"], ["acknowledgedSeq", "acknowledged"],
+  ];
+  let last = 0n;
+  for (const [field, stage] of marks) {
+    const value = row[field];
+    const added = stage === status && !(status === "transport" && form === "unknown");
+    if (!added) requireEvidence(value === prior?.[field], "conflict");
+    if (!added && value === undefined) continue;
+    requireEvidence(typeof value === "string" && validSequence(value) && BigInt(value) > last, "conflict");
+    last = BigInt(value);
+  }
+
+  if (form === "unknown") {
+    requireEvidence(["offered", "unknown", "transport", "response"].includes(status)
+      && !row.sentSeq && entry === undefined && span === undefined && size === material.size && unit === material.unit, "conflict");
+    return;
+  }
+  requireEvidence(prior && ["whole", "range", "outline", "pointer"].includes(form), "conflict");
+  if (status === "admitted") {
+    requireEvidence(span === undefined && size === material.size && unit === material.unit, "conflict");
+    return;
+  }
+  requireEvidence(entry === prior.entry && form === prior.form && unit === "utf16" && span
+    && named(span.part) && named(span.digest) && Number.isSafeInteger(span.from) && Number.isSafeInteger(span.to)
+    && span.from >= 0 && size > 0 && span.to - span.from === size, "conflict");
+  if (status === "request-visible") {
+    requireEvidence((form === "whole") === (span.digest === source.digest), "conflict");
+    if (material.unit === "utf16" && form === "whole") requireEvidence(size === material.size, "conflict");
+    if (material.unit === "utf16" && form === "range") requireEvidence(size < material.size, "conflict");
+    if (material.unit === "bytes" && form === "whole") requireEvidence(size <= material.size && material.size <= 3 * size, "conflict");
+    if (material.unit === "bytes" && form === "range") requireEvidence(size < material.size, "conflict");
+    return;
+  }
+  // Only the request-to-wire transform can move the proved slice. An
+  // answer alone proves neither transport nor any mapping lost on the way.
+  requireEvidence(row.visibleSeq && row.sentSeq && prior.span && prior.size === size
+    && prior.span.part === span.part && prior.span.digest === span.digest
+    && (status === "transport" || same(span, prior.span)), "conflict");
 }

@@ -27,7 +27,7 @@
 //     the lane offers a talk of a chat and a talk of no chat, and calls a tool there by its name as RPH would; read its answer, its
 //     receipt (`details.receipt`) and what it changed (`test/assistant/chats.test.ts`).
 
-import type { AgentRef, HostTool, JsonObject, JsonSchema, JsonValue, LayerLevel, RunScope, ToolResult, ToolTier } from "rp-harness/contract";
+import type { AgentRef, HostTool, JsonObject, JsonSchema, JsonValue, LayerLevel, RunScope, ToolCtx, ToolResult, ToolTier } from "rp-harness/contract";
 import type { App, AssistantServices } from "../app";
 import { described, OBJECT, oneOf, Reply, TEXT } from "../iface/kit";
 import { type GuidanceFiles, Lines, toolText, type ToolText } from "../iface/texts";
@@ -113,7 +113,7 @@ export interface AssistantSpec {
   /** A worked call, for the operation reference and the tests. */
   example: JsonObject;
   /** Its own arguments, without `chat` and `level`. */
-  run(args: JsonObject, call: AssistantCall): Promise<Reply>;
+  run(args: JsonObject, call: AssistantCall, origin?: Pick<ToolCtx, "run" | "admission">): Promise<Reply>;
 }
 
 /** A family: what one file of `tools/` exports as `family`. */
@@ -184,7 +184,7 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
       if (chat === null && (spec.at === "chat" || level === "character" || level === "chat")) return new Reply(made.kit).line("needs_chat", { tool: spec.name }).fail().result();
       const call: AssistantCall = { scope: ctx.scope, chat, level, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, ...(ctx.right !== undefined ? { right: ctx.right } : {}), company: made.company, lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
       try {
-        return (await spec.run(spec.at === undefined ? given : own, call)).result();
+        return (await spec.run(spec.at === undefined ? given : own, call, { run: ctx.run, admission: ctx.admission })).result();
       } catch (error) {
         if (ctx.signal.aborted) throw error;
         made.deps.app.log.error("An Assistant tool failed in RPE's own code.", { tool: spec.name, error: error instanceof Error ? error.message : String(error) });

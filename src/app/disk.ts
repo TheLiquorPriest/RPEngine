@@ -35,19 +35,20 @@ export async function readText(path: string): Promise<string | null> {
 }
 
 /** Writes `data` to `path` whole, in one step, with `mode` (readable by its owner alone unless said). */
-export async function writeWhole(path: string, data: string | Uint8Array, mode: number = OWNER_ONLY_FILE): Promise<void> {
+export async function writeWhole(path: string, data: string | Uint8Array, mode: number = OWNER_ONLY_FILE,
+  publish?: (beside: string, fd: number) => void): Promise<void> {
   const beside = `${path}.${randomBytes(6).toString("hex")}.tmp`;
-  const handle = await open(beside, "wx", mode);
+  const handle = await open(beside, publish ? "wx+" : "wx", mode);
   try {
-    await handle.writeFile(data);
-    await handle.sync();
-  } catch (error) {
-    await handle.close();
-    await rm(beside, { force: true });
-    throw error;
-  }
-  await handle.close();
-  try {
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+      if (publish) {
+        // The secrets writer checks and publishes the exact file we still hold.
+        await handle.chmod(mode);
+        return publish(beside, handle.fd);
+      }
+    } finally { await handle.close(); }
     await chmod(beside, mode);
     await rename(beside, path);
   } catch (error) {

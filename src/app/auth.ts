@@ -184,6 +184,43 @@ interface TokenRow {
   expires: number | null;
 }
 
+// The observer belongs to one Auth mount and its writer. Keep a salted
+// fingerprint only for the lifetime of the corresponding page_token row.
+type PageIssues = { db: Database; salt: string; ready: boolean; verifiedOnly: boolean };
+const issues = new WeakMap<Auth, PageIssues>();
+
+function issueProof(mount: PageIssues, hash: string, user: string, by: string, made: number, expires: number) {
+  return secretHash(JSON.stringify([mount.salt, hash, user, by, made, expires]));
+}
+
+function recordIssue(mount: PageIssues, page: PageToken, by: TokenMaker, made: number) {
+  const { db } = mount;
+  if (!mount.ready) {
+    db.run(`CREATE TEMP TABLE IF NOT EXISTS page_issue (id INTEGER PRIMARY KEY, proof TEXT NOT NULL);
+      CREATE TEMP TRIGGER IF NOT EXISTS forget_page_issue AFTER DELETE ON main.page_token
+        BEGIN DELETE FROM page_issue WHERE id = OLD.rowid; END;`);
+  }
+  // Row numbers link the two deletes. Reuse alone cannot prove issuance.
+  const hash = secretHash(page.token);
+  db.run(`INSERT INTO temp.page_issue (id, proof)
+    SELECT rowid, ? FROM main.page_token WHERE hash = ?`, [issueProof(mount, hash, page.user, by, made, page.expires), hash]);
+}
+
+export function observePageIssues(auth: Auth, db: Database, verifiedOnly = false) {
+  const current: PageIssues = { db, salt: randomBytes(32).toString("hex"), ready: false, verifiedOnly };
+  issues.set(auth, current);
+  return (credential: CallCredential, now: number) => {
+    if (credential.kind !== "page" || issues.get(auth) !== current || !current.ready) return false;
+    const page = db.query<{ made_by: string; made: number; expires: number; proof: string }, [string, string]>(
+      `SELECT p.made_by, p.made, p.expires, i.proof FROM main.page_token p
+       JOIN temp.page_issue i ON i.id = p.rowid WHERE p.hash = ? AND p.user = ? AND p.kind = 'page'`
+    ).get(credential.hash, auth.owner);
+    return !!page && page.made_by === credential.madeBy && page.expires === credential.until
+      && page.made <= now && now < page.expires
+      && page.proof === issueProof(current, credential.hash, auth.owner, page.made_by, page.made, page.expires);
+  };
+}
+
 /** The server's checks. Every check reads the database, so a key the command line makes or retires counts at once. */
 export class Auth {
   constructor(private readonly deps: AuthDeps) {}
@@ -226,15 +263,39 @@ export class Auth {
     return this.deps.writes.run((db) => insertKey(db, this.deps.owner, kind, this.deps.now(), undefined, this.deps.webKeyMs), `a new ${kind} key`);
   }
 
+  private async mint(by: TokenMaker, ttl: number, label: string, verified?: PageIssues): Promise<PageToken> {
+    const mount = issues.get(this);
+    const { owner } = this.deps;
+    const { page, observed } = await this.deps.writes.run(db => {
+      const made = this.deps.now();
+      const page = insertPageToken(db, owner, by, ttl, made);
+      // Never carry a queued mint over to a replacement mount. The proof
+      // commits or rolls back with the token, including the first temp DDL.
+      const observed = db === mount?.db && db === this.deps.db && issues.get(this) === mount && owner === this.owner
+        && (!mount.verifiedOnly || mount === verified) ? mount : undefined;
+      if (observed) recordIssue(observed, page, by, made);
+      return { page, observed };
+    }, label);
+    if (observed) observed.ready = true;
+    return page;
+  }
+
   /** A page token for `user`, refused unless `user` is the one this RPE belongs to. */
   async mintPageToken(user: string, by: TokenMaker): Promise<PageToken> {
     if (user !== this.deps.owner) throw new AuthRefused(403, "Page tokens are made only for the Lumiverse user this RPE belongs to.");
-    return await this.deps.writes.run((db) => insertPageToken(db, user, by, this.deps.pageTokenMs, this.deps.now()), "a page token");
+    return this.mint(by, this.deps.pageTokenMs, "a page token");
   }
 
   /** A session for `client` (a page token of the user this RPE belongs to, held `sessionMs`), which the printed web token or a Lumiverse sign-in is traded for. It says who asked for it. */
   async mintSession(client: Client): Promise<PageToken> {
-    return await this.deps.writes.run((db) => insertPageToken(db, this.deps.owner, client, this.deps.sessionMs, this.deps.now()), "a session");
+    return this.mint(client, this.deps.sessionMs, "a session");
+  }
+
+  // Capture the observer before the remote owner check. A local exchange,
+  // renewal or a check begun on a different mount cannot issue this proof.
+  verifyingSession(client: Client) {
+    const mount = issues.get(this);
+    return () => this.mint(client, this.deps.sessionMs, "a session", mount);
   }
 
   /** Ends the session by its hash: it opens nothing from now on. */

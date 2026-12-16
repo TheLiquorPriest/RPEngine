@@ -23,6 +23,7 @@ import type { Database } from "bun:sqlite";
 import { type Fields, type Guidance, type LinesPart, loadGuidance, type TemplatePart } from "../app/guidance";
 import type { AgentRef, Clock, ContextBlock, DefinitionsApi, FilesPort, Harness, HistoryRange, JobState, JsonObject, LimitHit, Log, ModelLimits, PromptMessage, RawLayout, ReleasedPart, ReplyError, ReplySink, ResumableTurn, ResumeOptions, RunScope, Scope, SinceItem, ThinkingPiece, TraceRecord, TurnKind, TurnRequest, Usage } from "rp-harness/contract";
 import { keptLoreFile, movesOf } from "rp-harness/helpers";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { reconcile, type ChatChange, type ChatChanges, type ShownSwipe } from "../adapter/lumiverse/events";
 import type { Feedback } from "../adapter/lumiverse/feedback";
 import type { TaggedTurn, TurnPlayer } from "../adapter/lumiverse/provider";
@@ -53,7 +54,7 @@ import type { HistoryHide } from "../story/hide";
 import { firstHeld, withRpeMarks } from "../story/window";
 import { type ChatFolders, mergeTurnRecord, type Pruned, RPE_GUIDANCE, type TreeChats, type TreeFiles, type TreeNotes, turnFolderName, type TurnRecordMessage, type TurnRecordTokens } from "../tree";
 import { changeSaid } from "./card-words";
-import { type Attempt, type AttemptFeedback, type CastFolder, type FolderAsk, type FolderLore, writeAlongside } from "./folder";
+import { type Attempt, type AttemptFeedback, type CastFolder, type FolderAsk, type FolderLore, writeAlongside, writeTurnFolder } from "./folder";
 import { ACTIVATED_LORE_FILE, ACTIVATED_LORE_PART, goneSince, type HeldLore, type LeadChoice, leadChoices, loreHash, type SceneBefore, sceneFields, type SceneKept, sceneOf, sceneRead, SESSION_CACHE, standingLetGo } from "./lore-kept";
 import { jobsEndedBetween } from "./jobs";
 import { ownerEditsBefore } from "./owner-changes";
@@ -276,7 +277,7 @@ interface Ending {
   notices?: LinesPart | undefined;
   lastText: boolean;
   hold: number | null;
-  heading: ((agent: AgentRef) => string | undefined) | null;
+  heading: ((agent: AgentRef) => readonly string[]) | null;
   thinking: Omit<ThinkingOutOptions, "clock"> | null;
   resumes: boolean;
 }
@@ -301,9 +302,23 @@ export function characterName(store: Store, user: string, chat: string): (id: st
   return (id) => findCharacter(store.db, user, chatLine(store.user(user), chat), id)?.name ?? null;
 }
 
-/** The line that heads a stretch of `agent`'s thinking: the progress part's `thinking` row, filled with what a person calls it (`agentNaming`). */
-export function thinkingHeading(progress: LinesPart | undefined, agent: AgentRef, character: (id: string) => string | null): string | undefined {
-  return progress?.line("thinking", agentNaming(agent, character));
+/** One heading sequence per reply. A missing row suppresses only its own line. */
+export function thinkingHeadings(progress: Pick<LinesPart, "line"> | undefined, character: (agent: AgentRef, id: string) => string | null) {
+  let headed: { lane: string | undefined } | null = null;
+  return (agent: AgentRef): readonly string[] => {
+    const lane = agent.agentLane;
+    const rows: string[] = [];
+    if (headed === null || headed.lane !== lane) {
+      const known = lane !== undefined && ["gm", "story", "record", "reply", "cast", "world"].includes(lane);
+      const fields = lane === undefined ? { is: { other: true } } : { is: { [known ? lane : "other"]: true }, lane };
+      const band = progress?.line("lane", fields);
+      if (band) rows.push(band);
+      headed = { lane };
+    }
+    const name = progress?.line("thinking", agentNaming(agent, (id) => character(agent, id)));
+    if (name) rows.push(name);
+    return rows;
+  };
 }
 
 /**
@@ -383,6 +398,9 @@ function keptFirst(cut: TaggedTurn["cut"], steps: readonly LvStep[]): { id: stri
 const JOB_ENDS: Readonly<Partial<Record<JobState, string>>> = { done: "job_finished", failed: "job_failed", cancelled: "job_cancelled", interrupted: "job_interrupted", "off-path": "job_off_path" };
 
 export interface TurnLaneDeps {
+  leadAnswer?: import("./authority").LeadLaunch;
+  playOwner?: import("./authority").InstalledPlay;
+  firstLead?: import("./authority").LeadIssuer["first"];
   store: Store;
   writes: Writes;
   files: TreeFiles;
@@ -673,6 +691,16 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   readonly #drawnAfter = new Map<string, Record<string, string>>();
   /** The generations whose intake goes on and has no run yet. */
   readonly #taking = new Set<string>();
+  // Only the refresh that is opening this very session may account for its
+  // own queued intake and host generation. Drain and every other caller
+  // continue to see the full counts, including a successor on the same chat.
+  readonly #opening = new AsyncLocalStorage<() => boolean>();
+
+  get activity(): number {
+    const count = Number(this.generating) + this.pending;
+    return this.#opening.getStore()?.() ? count - 2 : count;
+  }
+
   /** By chat: the intakes going on, the newest last; each waits for the one before it to hold its run, or to end. */
   readonly #intakes = new Map<string, Promise<void>>();
   /** Changes being recorded, so the next intake can wait for them. */
@@ -740,6 +768,12 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       await Promise.allSettled([...this.#callbacks]);
       if (this.pending === 0 && this.#d.runs.going === 0) return;
     }
+  }
+
+  /** Host generations can remain active after our own run has ended. */
+  get generating(): boolean {
+    for (const generations of this.#generating.values()) if (generations.size) return true;
+    return false;
   }
 
   /** Pending changes and final callbacks, including those whose runs already ended. */
@@ -875,6 +909,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const preparing = AbortSignal.any([signal, stop]);
     let interruptedWords: Promise<string> | undefined;
     const interrupted = (): Promise<string> => (interruptedWords ??= turnErrorWords(this.#d.files, tag, "rpe_interrupted_intake"));
+    let firstLead: import("./authority").FirstLead | undefined;
     let attempt: string | undefined;
     let dropped: Promise<void> | undefined;
     // A fresh attempt has no run to recover until the hold lands. Settle it on stop even if
@@ -928,6 +963,11 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         if (reading !== undefined) out.progress(reading);
       });
 
+      if (this.#d.playOwner) {
+        if (resuming || tag.kind !== "new") throw new Error("forbidden");
+        preparing.throwIfAborted();
+        firstLead = this.#d.playOwner.begin(tagged, preparing);
+      }
       // The chat taken on, and its folders.
       await this.#d.place(user, chat);
       lap("chat");
@@ -949,7 +989,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       if (this.#stopping) throw await this.#refusedAsStopping(tag);
       prepared = this.#prepare();
       if (press !== undefined && this.#asks.get(chatKey) === press) this.#asks.delete(chatKey);
-      if (resuming === null) await this.#letGoChat(user, chat);
+      firstLead ??= resuming === null && tag.kind === "new" ? this.#d.firstLead?.(user, chat, tag.generation) : undefined;
+      if (firstLead) firstLead.check();
+      else if (resuming === null) await this.#letGoChat(user, chat);
       stop.throwIfAborted();
       await this.#compare(user, chat, steps, tag.kind === "new" ? tag.target.message : null, replaced, heardUpTo, resuming?.turn ?? null);
       stop.throwIfAborted();
@@ -987,14 +1029,16 @@ export class TurnLane implements TurnPlayer, ChatChanges {
 
       // The previous turn's run: waited for up to its limit, then stopped where it stands; Lumiverse stopping this request first ends the
       // wait, and the request, there, the previous run going on. The last turn's run as kept, before this one's joins it.
-      const stopped = await waited(this.#previous(user, chat, settings, lines(progress), out, preparing, resuming?.turn ?? null), this.#d.runs.ofChat(user, chat).length > 0);
+      if (firstLead?.prepare) await firstLead.prepare(base);
+      firstLead?.check();
+      const stopped = firstLead ? [] : await waited(this.#previous(user, chat, settings, lines(progress), out, preparing, resuming?.turn ?? null), this.#d.runs.ofChat(user, chat).length > 0);
       stop.throwIfAborted();
       if (stopped === null || signal.aborted) return;
       lap("previous");
       // The next-message gate (4.58 (d)): if active owed work from an earlier reply is still running, ask, wait, or stop it at next request (`turn.onNextMessage`).
       // Any wait at this gate is a wait for the previous turn's work, kept apart from intake's own steps (`plan §4.7`).
       const nextGate =
-        resuming !== null || this.#d.nextMessage === undefined
+        firstLead || resuming !== null || this.#d.nextMessage === undefined
           ? ({ choice: "none" } as const)
           : await this.#d.nextMessage.gate(user, chat, { mode: settings.onNextMessage, lead: settings.lead }, lines(notices), out, preparing);
       stop.throwIfAborted();
@@ -1022,6 +1066,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const named = tied !== null && tied.turn.chat === chat ? tied.turn : null;
       const begun = start === null ? await this.#resumedTurn(user, chat, resuming?.turn, lines(errors)) : await this.#d.writes.run(() => {
         stop.throwIfAborted();
+        firstLead?.check();
         return store.beginTurn({ chat, kind: tag.kind, generation: tag.generation, on: start.node });
       }, "beginning a turn");
       if (start !== null) {
@@ -1056,10 +1101,27 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       if (resuming !== null) session = { id: resuming.session };
       else {
         const inForce = named !== null ? this.#goingOn(user, chat, named.id) : this.#sessionAt(user, chat, begun.id, [begun.id, begun.parent, ...earlierAttempts]);
-        const opened = inForce.session ?? (await this.#d.writes.run(() => {
+        const create = () => {
           stop.throwIfAborted();
           return store.openSession({ chat, scene: inForce.scene, turn: begun.id });
-        }, "opening a session"));
+        };
+        const opening = firstLead?.open;
+        if (opening && inForce.session) throw new Error("conflict");
+        const reserve = async <T>(publish: () => Promise<T>) => {
+          let reserving = true;
+          const own = () => {
+            const here = this.#generating.get(chatKey);
+            if (!reserving || !intake.current() || preparing.aborted || !this.#taking.has(tag.generation)
+              || !here?.has(tag.generation) || here.size !== 1) return false;
+            for (const group of this.#generating.values()) if (group !== here && group.size) return false;
+            return true;
+          };
+          try { return await this.#opening.run(own, publish); }
+          finally { reserving = false; }
+        };
+        const opened = inForce.session ?? (opening
+          ? await opening(begun.id, inForce.scene, create, reserve)
+          : await this.#d.writes.run(create, "opening a session"));
         session = opened;
         const at = { user, chat, session: opened.id, turn: begun.id };
         // A session already open is told the summary it opens with as the story record now holds it (the same again writes nothing).
@@ -1313,6 +1375,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         const kept = typed !== undefined && typed.found !== "none";
         const depthAsked = asking.findLast((r) => r.kind === "depth");
         const workflowAsked = depthAsked === undefined ? null : (depthAsked.asked as ComposerAsk).choice;
+        if (workflowAsked !== null) firstLead?.workflow(workflowAsked);
+        firstLead?.capture?.(run, request);
         if (this.#d.starts !== undefined && (leadKind.standing || !leadKind.wholeFile)) {
           const carried = await this.#carriedForFirstStanding(scope, settings.lead);
           this.#d.starts.set(user, begun.id, this.#buildStartSnapshot({
@@ -1400,9 +1464,12 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // chat once its folder is written too: `#run` is given an `over` it resolves when the lead's run is over, which resolves the real
       // one only then, so the turn after this one and a stop wait for both, and the run's record keeps how the writing went.
       const ended = Promise.withResolvers<void>();
-      const folder = writeAlongside({ files: this.#d.files, live: this.#d.harness().live }, ask, ended.promise, () => {
-        run.folder = { from: this.#d.clock.now(), to: null, error: null };
-      })
+      const began = () => { run.folder = { from: this.#d.clock.now(), to: null, error: null }; };
+      // The protected writer has no ambient subscription. The end of
+      // its run is a safe boundary for writing the folder.
+      const folder = (firstLead
+        ? ended.promise.then(() => { began(); return writeTurnFolder({ files: this.#d.files }, ask); })
+        : writeAlongside({ files: this.#d.files, live: this.#d.harness().live }, ask, ended.promise, began))
         .then(
           () => null,
           (error: unknown) => words(error),
@@ -1427,12 +1494,12 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // Each stretch of an agent's thinking is headed in the progress part's words, a character by the name the cast gives it in this chat.
       const progressLines = lines(progress);
       const characterOf = characterName(this.#d.store, user, chat);
-      const heading = (agent: AgentRef): string | undefined => thinkingHeading(progressLines, agent, playsGroup(agent) ? (plays) => groupAt(this.#d.store, user, chat, run.turn, plays)?.name ?? null : characterOf);
+      const heading = thinkingHeadings(progressLines, (agent, plays) => playsGroup(agent) ? groupAt(this.#d.store, user, chat, run.turn, plays)?.name ?? null : characterOf(plays));
       const thinking = { everyMs: settings.thinkingEveryMs, chars: settings.thinkingChars, held: progressLines?.line("thinking_held", {}), still: (fields: { elapsed: string }) => progressLines?.line("still", fields), silenceMs: settings.silenceMs };
       const wholeHoldMs = tagged.whole === true ? (settings.wholeHoldSet ? settings.wholeHoldSeconds * 1000 : (tagged.hold ?? settings.wholeHoldSeconds * 1000)) : null;
       prepared();
       prepared = undefined;
-      await this.#run(run, request, out, signal, { errors: lines(errors), notices: lines(notices), lastText: settings.lastText, hold: wholeHoldMs, heading, thinking, resumes: settings.resumeTurns }, afterFolder, resuming?.options, resuming?.say);
+      await this.#run(run, request, out, signal, { errors: lines(errors), notices: lines(notices), lastText: settings.lastText, hold: wholeHoldMs, heading, thinking, resumes: settings.resumeTurns }, afterFolder, resuming?.options, resuming?.say, firstLead?.launch);
       const early = this.#early.get(tag.generation);
       if (early !== undefined) {
         this.#early.delete(tag.generation);
@@ -1451,6 +1518,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       if (!held && !(error instanceof RefusedAsStopping)) this.#d.log.warn(`A turn could not be prepared: ${words(error)}`, { chat, kind: tag.kind, generation: tag.generation });
       throw error;
     } finally {
+      firstLead?.close?.();
       stop.removeEventListener("abort", abandon);
       prepared?.();
       admitted();
@@ -1465,6 +1533,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const user = this.#d.owner();
     if (user === null) return;
     let work: Promise<unknown> | null = null;
+    this.#d.playOwner?.changed(change);
     if (change.kind === "generation-started") this.#generatingIn(user, change.chat).add(change.generation);
     else if (change.kind === "generation-ended") {
       this.#generatingIn(user, change.chat).delete(change.generation);
@@ -1554,6 +1623,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   reopened(): void {
     if (this.#stopping) return;
     this.#generating.clear();
+    this.#d.playOwner?.changed();
     // What changed while the socket was closed may have moved any chat's path: each chat played on RPE has its projection book checked.
     const user = this.#d.owner();
     if (user !== null) for (const { chat } of this.#d.runs.chats(user)) this.#project(user, chat);
@@ -1684,6 +1754,14 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     if (part.final) return;
     const key = `${user}\0${turn}`;
     this.#partCounts.set(key, (this.#partCounts.get(key) ?? 0) + 1);
+  }
+
+  // The owner writer has already stopped the pinned Harness work. Never
+  // invoke the positional Harness stop a second time for the same tag.
+  async stopAdapter(user: string, turn: string, traceRun: string) {
+    const run = this.#d.runs.running(user, turn);
+    if (!run || run.traceRun !== traceRun || run.finished !== null || run.generation === null) return false;
+    return this.#d.stopGeneration(run.generation);
   }
 
   /**
@@ -2549,7 +2627,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * The chat's turn to take a request in: `turn` resolves once the intake before it has held its run or ended, and `done` lets the
    * next one go on. `waiting` says whether another intake of the chat goes on.
    */
-  #queue(user: string, chat: string): { waiting: boolean; turn: Promise<void>; done: () => void } {
+  #queue(user: string, chat: string): { waiting: boolean; turn: Promise<void>; done: () => void; current(): boolean } {
     const key = `${user}\u0000${chat}`;
     const before = this.#intakes.get(key);
     const mine = Promise.withResolvers<void>();
@@ -2558,7 +2636,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     void tail.then(() => {
       if (this.#intakes.get(key) === tail) this.#intakes.delete(key);
     });
-    return { waiting: before !== undefined, turn: before ?? Promise.resolve(), done: () => mine.resolve() };
+    return { current: () => this.#intakes.get(key) === tail, waiting: before !== undefined, turn: before ?? Promise.resolve(), done: () => mine.resolve() };
   }
 
   /**
@@ -3546,7 +3624,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
 
   // ---------------------------------------------------------------- the run
 
-  async #run(run: Run, request: TurnRequest, out: ReplyStream, signal: AbortSignal, ending: Ending, over: PromiseWithResolvers<void>, resume?: ResumeOptions, resumeSay?: string): Promise<void> {
+  async #run(run: Run, request: TurnRequest, out: ReplyStream, signal: AbortSignal, ending: Ending, over: PromiseWithResolvers<void>, resume?: ResumeOptions, resumeSay?: string, leadAnswer = this.#d.leadAnswer): Promise<void> {
     const { live, clock } = this.#d;
     const replied = Promise.withResolvers<void>();
     // Lumiverse was given the reply's end, its finish or its line: after it, the hold has nothing left to answer.
@@ -3578,6 +3656,21 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     // The thinking that goes to the chat is gathered and sent at most every so often, and only so much of it (`thinking-out.ts`); every
     // other text sends what is gathered first, so the block reads in the order the harness gave it.
     const thoughts = heading === null || ending.thinking === null ? null : new ThinkingOut(out, { clock, ...ending.thinking });
+    // A protected final part cannot fall back to ordinary content or the
+    // held remainder. Record only the destination's positive local result.
+    const accept = (text: string, current: () => boolean) => {
+      const open = () => !answered && !heldWhole && !signal.aborted && !run.stop.signal.aborted && current();
+      if (!open() || !out.acceptContent) return;
+      thoughts?.end();
+      if (!open()) return;
+      const state = out.acceptContent(text);
+      if ((state !== "enqueued" && state !== "buffered") || !open()) return;
+      run.firstWord = clock.now();
+      released();
+      piece({ from: 0, text });
+      run.reply = text;
+      return state;
+    };
     const sink: ReplySink = {
       progress: (line) => {
         if (thoughts === null) out.progress(line);
@@ -3590,7 +3683,10 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       ...(heading === null || thoughts === null
         ? {}
         : {
-            thinking: (thought: ThinkingPiece) => thoughts.thinking(thought.text, thought.first ? heading(thought.agent) : undefined),
+            thinking: (thought: ThinkingPiece) => {
+              if (answered || run.released !== null || !thought.text) return;
+              thoughts.thinking(thought.text, thought.first ? heading(thought.agent) : undefined);
+            },
           }),
       content: (delta) => {
         if (heldWhole) {
@@ -3601,9 +3697,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         }
         if (run.firstWord === null) run.firstWord = clock.now();
         released();
-        thoughts?.send();
+        thoughts?.end();
         out.content(delta);
-        thoughts?.sent();
         piece({ from: run.reply.length, text: delta });
         run.reply += delta;
       },
@@ -3635,7 +3730,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       },
       error: (e: ReplyError) => {
         answered = true;
-        thoughts?.send();
+        thoughts?.end();
         // A Settle now run owes no reply: ending with none is how it settles, its own end and no error, and nothing goes out.
         if (run.kind === "settle" && e.code === "no-reply") {
           replied.resolve();
@@ -3721,7 +3816,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       });
     }
     // A request that goes on with its turn's stopped run is answered through the seam to RPH's resume (`resume.ts`).
-    void (resume === undefined ? this.#d.harness().answer(request, sink, run.stop.signal) : this.#d.resumes.answer(request, resume, sink, run.stop.signal))
+    void (resume !== undefined ? this.#d.resumes.answer(request, resume, sink, run.stop.signal)
+      : leadAnswer ? leadAnswer(run, request, sink, accept)
+      : this.#d.harness().answer(request, sink, run.stop.signal))
       .then(
         (outcome) => {
           run.status = outcome.status;
@@ -3731,7 +3828,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         },
         (error: unknown) => {
           run.status = "failed";
-          const failed: ReplyError = { code: "failed", detail: words(error) };
+          const failed: ReplyError = leadAnswer && !resume ? { code: "failed" } : { code: "failed", detail: words(error) };
           if (run.finished === null && run.error === null) sink.error(failed);
           run.error = failed;
         },

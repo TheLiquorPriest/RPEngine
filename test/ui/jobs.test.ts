@@ -1,5 +1,4 @@
-// The jobs on the pages, against the turn lane's own job routes in RPE's own server (in this process, on
-// a free loopback port), over a list of jobs kept in memory in place of RPH's: a chat's jobs on its Turns
+// The jobs on the pages against the mounted routes in process, over a list of jobs kept in memory in place of RPH's: a chat's jobs on its Turns
 // page and the user's of every chat on Chats, newest first, each by its row (no report: that is read with
 // the job whole, on its page on Jobs); Cancel only where a job has not ended, and what it answered shown;
 // RPE's refusal of a job that is not the user's shown in its words. Every name and number here is made up.
@@ -14,7 +13,12 @@ import { type App, dataPaths, lineLog, openApp } from "../../src/app";
 import { readConfig } from "../../src/app/config-read";
 import { configOf } from "../../src/app/config";
 import { jobRoutes } from "../../src/turn/job-routes";
-import { createClient, type RpeClient, webConnector } from "../../src/ui/client";
+import { readQuery, shape } from "../../src/app/routes";
+import { createStore } from "../../src/ui/store";
+import { createUiSettings } from "../../src/ui/ui-settings";
+import { createClient, type RpeClient } from "../../src/ui/client";
+import type { JobControls } from "../../src/ui/pages/jobs/actions";
+import type { SteerReply } from "../../src/shared/steer";
 import { type JobsShown, JobBrief, JobsView, OpenOnJobs, readJobs } from "../../src/ui/pages/jobs";
 import { briefLine } from "../../src/ui/pages/jobs/bootstrap-mark";
 import { TurnsView } from "../../src/ui/pages/turns";
@@ -66,7 +70,6 @@ function keptJobs(): JobsApi & { all: JobView[] } {
 
 let root = "";
 let app: App;
-let base = "";
 let token = "";
 let jobs: (JobsApi & { all: JobView[] }) | undefined;
 const clients: RpeClient[] = [];
@@ -88,7 +91,6 @@ beforeAll(async () => {
     areas: [{ name: "jobs", mount: (at) => at.routes.add("jobs", jobRoutes({ turns: turns as never, shared: () => readConfig([], null) })) }],
     log: lineLog(() => undefined),
   });
-  base = (await app.start()).url;
   token = (await app.auth.mintPageToken(USER, "extension")).token;
 });
 
@@ -99,20 +101,38 @@ afterAll(async () => {
 });
 
 function client(): RpeClient {
-  let held: string | null = token;
-  const made = createClient(webConnector(base, { get: () => held, set: (next) => (held = next) }, browserDeps()));
+  const routes = app.routes.fix();
+  const made = createClient({
+    timers: browserDeps().timers, missing: createStore(null), canSwitch: false, settings: createUiSettings(null), close() {},
+    async connect() {
+      return { state: { phase: "direct", address: "fixture" }, credential: { token: () => token, async renew() { return false; } },
+        road: {
+          kind: "direct", async follow() {}, async unfollow() {}, onLive: () => () => undefined, close() {},
+          async request(method, path, _, given) {
+            const auth = app.auth.answer("page", given, "tcp");
+            const url = new URL(path, "https://fixture.invalid");
+            const route = routes.get(url.pathname)?.get("GET")?.route;
+            if (!auth || method !== "GET" || !route || "raw" in route) throw Error("unavailable");
+            const query = readQuery({ ...route.query, limit: shape.whole({ least: 1 }) }, url.searchParams, path);
+            if (!query.ok) throw Error(query.why);
+            const result = await route.handle({ auth, user: auth.user, params: {}, query: query.value, body: undefined, signal: new AbortController().signal });
+            return { status: 200, text: JSON.stringify(result) };
+          },
+        } };
+    },
+  });
   clients.push(made);
   return made;
 }
 
 /** Reads the jobs through the real routes until `done` says the page shows what is waited for. */
-async function reading(chat: string | null, done: (shown: JobsShown) => boolean) {
+async function reading(chat: string | null, done: (shown: JobsShown) => boolean, controls?: JobControls) {
   let last: JobsShown | null = null;
   let heard = Promise.withResolvers<void>();
   const reader = readJobs(client(), chat, (shown) => {
     last = shown;
     if (done(shown)) heard.resolve();
-  });
+  }, { controls });
   await heard.promise;
   return {
     reader,
@@ -161,22 +181,79 @@ describe("the jobs, on RPE's own job routes", () => {
     expect(elements(page).some((e) => e.props["data-section"] === "jobs")).toBe(true);
   });
 
-  test("Cancel stops a running job and the page shows it cancelled; a job that is not the user's is refused in RPE's words, and the list stays as it was", async () => {
+  test("an inventory row alone cannot authorize Cancel or update a different job", async () => {
     jobs = keptJobs();
     const read = await reading(CHAT, (s) => s.jobs !== null);
     const { pressed, row } = view(read.shown());
     press(row("job-run"), "Cancel");
     expect(pressed).toEqual(["job-run"]);
     read.reader.cancel("job-run");
-    await read.next((s) => s.cancelling === null && s.jobs?.find((j) => j.id === "job-run")?.state === "cancelled");
-    expect(jobs.all.find((j) => j.id === "job-run")?.state).toBe("cancelled");
-    expect(buttons(view(read.shown()).row("job-run"))).toEqual(["Its page on Jobs"]);
+    await read.next(s => s.cancelled?.job === "job-run");
+    expect(read.shown().cancelled).toEqual({ job: "job-run", refused: "unavailable" });
+    expect(jobs.all.find((j) => j.id === "job-run")?.state).toBe("running");
+    expect(buttons(view(read.shown()).row("job-run"))).toEqual(["Its page on Jobs", "Cancel"]);
 
     read.reader.cancel("job-theirs");
     await read.next((s) => s.cancelled?.job === "job-theirs" && s.cancelled.refused !== null);
-    expect(read.shown().cancelled).toEqual({ job: "job-theirs", refused: "There is no job job-theirs." });
+    expect(read.shown().cancelled).toEqual({ job: "job-theirs", refused: "unavailable" });
     expect(jobs.all.find((j) => j.id === "job-theirs")?.state).toBe("running");
     read.reader.stop();
+  });
+
+  test("a pending cancellation recovers by the same operation and never sends another command", async () => {
+    jobs = keptJobs();
+    const writes: string[] = [];
+    const reads: string[] = [];
+    const receipt: SteerReply["receipt"] = { op: "", generation: "g", observed: "r", target: "job-run",
+      requested: "cancelJob", state: "pending", argsDigest: "original", affected: [], survivors: [] };
+    const read = await reading(CHAT, shown => shown.jobs !== null, {
+      observation: row => ({ job: row.id, scope: row.scope, press: { chat: CHAT, run: row.id, generation: "g", epoch: "e", rev: "r", attempt: "a" } }),
+      async change(action, id, press, signal) {
+        expect(signal.aborted).toBeFalse();
+        expect([action, id]).toEqual(["cancel", "job-run"]);
+        writes.push(press.op);
+        receipt.op = press.op;
+        return { receipt };
+      },
+      async receipt(op) {
+        reads.push(op);
+        return { receipt: { ...receipt, state: "effective" } };
+      },
+    });
+    try {
+      read.reader.cancel("job-run");
+      await read.next(s => s.cancelled?.refused === "pending");
+      read.reader.cancel("job-run");
+      await read.next(s => s.cancelled?.refused === "uncertain");
+      expect(writes).toHaveLength(1);
+      expect(reads).toEqual(writes);
+      expect(read.shown().jobs?.map(row => row.state)).toEqual(["running", "done"]);
+    } finally {
+      read.reader.stop();
+    }
+  });
+
+  test("only an applied receipt with the original job refreshes the visible inventory", async () => {
+    jobs = keptJobs();
+    const local = jobs;
+    const read = await reading(CHAT, shown => shown.jobs !== null, {
+      observation: row => ({ job: row.id, scope: row.scope, press: { chat: CHAT, run: row.id, generation: "g", epoch: "e", rev: "r", attempt: "a" } }),
+      async change(_, id, press) {
+        const cancelled = await local.cancel(USER, id);
+        if (!cancelled || "refused" in cancelled) throw Error("missing");
+        return { job: cancelled, done: true, receipt: { op: press.op, generation: "g", observed: "r", target: id,
+          requested: "cancelJob", state: "effective", argsDigest: "one", affected: [], survivors: [] } };
+      },
+      async receipt() { throw Error("unexpected lookup"); },
+    });
+    try {
+      read.reader.cancel("job-run");
+      await read.next(s => !!s.cancelled && !s.loading && s.jobs?.[0]?.state === "cancelled");
+      expect(read.shown().cancelled).toEqual({ job: "job-run", refused: null });
+      expect(buttons(view(read.shown()).row("job-run"))).toEqual(["Its page on Jobs"]);
+    } finally {
+      read.reader.stop();
+    }
   });
 
   test("the user's jobs of every chat, each saying its chat", async () => {

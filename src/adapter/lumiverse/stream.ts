@@ -32,6 +32,8 @@ export interface ToolCall {
 export interface ReplyStream {
   reasoning(text: string): void;
   content(text: string): void;
+  /** Local acceptance only. Neither the queue nor the buffer confirms remote delivery. */
+  acceptContent?(text: string): "enqueued" | "buffered" | undefined;
   /** A short line saying what the turn is doing, put in the thinking block on a line of its own. */
   progress(line: string): void;
   toolCalls(calls: readonly ToolCall[]): void;
@@ -85,13 +87,15 @@ export function streamedReply(run: ReplyRun, meta: ReplyMeta, signal: AbortSigna
   let thought = false;
   let idle: unknown = null;
 
-  const send = (text: string): void => {
+  const send = (text: string): boolean => {
     try {
-      control?.enqueue(encoder.encode(text));
+      if (!control) return false;
+      control.enqueue(encoder.encode(text));
+      return true;
     } catch {
       // The reader has gone: what is left of the reply has nowhere to go.
-    }
-    armComment();
+      return false;
+    } finally { armComment(); }
   };
   const chunk = (delta: Record<string, unknown>, finish: string | null, usage?: Usage): string =>
     `data: ${JSON.stringify({ id: meta.id, object: "chat.completion.chunk", created: meta.created, model: meta.model, choices: [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}) })}\n\n`;
@@ -130,6 +134,9 @@ export function streamedReply(run: ReplyRun, meta: ReplyMeta, signal: AbortSigna
     content(text) {
       if (ended || text === "") return;
       send(chunk({ content: text }, null));
+    },
+    acceptContent(text) {
+      if (!ended && !both.aborted && text && send(chunk({ content: text }, null))) return "enqueued";
     },
     progress(line) {
       const text = oneLine(line);
@@ -186,6 +193,11 @@ export async function wholeReply(run: ReplyRun, meta: ReplyMeta, signal: AbortSi
     },
     content(text) {
       if (!ended) content += text;
+    },
+    acceptContent(text) {
+      if (ended || signal.aborted || !text) return;
+      content += text;
+      return "buffered";
     },
     progress(line) {
       const text = oneLine(line);

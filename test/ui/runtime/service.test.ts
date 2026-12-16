@@ -98,11 +98,11 @@ describe("how RPE runs", () => {
     await next({ ...HOW });
     expect(back).toEqual([]);
     clock = 16_500;
-    await next({ ...HOW, since: HOW.since + 12_000, build: "e5f6a7b8" });
+    await next({ ...HOW, since: HOW.since + 500, build: "e5f6a7b8" });
     expect(back).toEqual([{ build: "e5f6a7b8", tookMs: 12_500 }]);
     expect(timers.fire).toEqual([]);
     const tree = expand(h(ServiceView, { how: HOW, problem: null, restart: { busy: false, problem: null, waiting: true, back: back[0], answer: { running: "e5f6a7b8", disk: null, broken: null, extension: null, agree: true, restart: "restarting", update: null, words: "RPE is restarting now; this page is back in a few seconds." } }, onRestart: () => undefined }));
-    expect(textOf(tree)).toContain("RPE is back on build e5f6a7b8; the restart took 12.5 s.");
+    expect(textOf(tree)).toContain("RPE answered on build e5f6a7b8 12.5 s after the request.");
     expect(textOf(tree)).not.toContain("this page is back in a few seconds");
     const waiting = expand(h(ServiceView, { how: HOW, problem: null, restart: { busy: false, problem: null, waiting: true, answer: { running: "a1b2c3d4", disk: null, broken: null, extension: null, agree: true, restart: "waiting", update: null, words: "RPE is restarting." } }, onRestart: () => undefined }));
     expect(textOf(waiting)).toContain("Waiting for RPE to answer again");

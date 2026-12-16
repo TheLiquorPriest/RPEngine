@@ -13,9 +13,11 @@
 import type { Database } from "bun:sqlite";
 import type { AgentRef, FilesPort, Harness, JsonObject, JsonValue, Log, ReplyError, ReplySink, RunScope, TalkView, ToolResult, Usage } from "rp-harness/contract";
 import { changeUnits, type ChangeLimits, type ChangeUnit } from "../store/change-units";
-import { isRecord } from "../shared/json";
+import type { TalkAsk } from "../shared/api";
 import { harnessSettings } from "../app/setting-list";
-import { shape } from "../app";
+import { type CallAuth, RouteError, shape } from "../app";
+import type { RecentTalks } from "./talk-recent";
+import type { CorrectionSelection, LaneAuthority, TalkRead } from "./authority";
 import { portTexts, readConfig, type ConfigRead } from "../app/config-read";
 import { LIVE_JOBS, type LiveHub, liveKind } from "../app/live";
 import { TALK_SESSION } from "../assistant";
@@ -53,6 +55,8 @@ export const TALK_KIND = liveKind("talk", {
 const CHAT_VIEWS = /^(world|story|cast|turn|index|ruleset)(:|$)/;
 
 export interface TalksDeps {
+  recent?: RecentTalks;
+  authority(): LaneAuthority | undefined;
   db: Database;
   writes: Writes;
   store: Store;
@@ -81,6 +85,13 @@ export interface TalkShown {
   first: string;
 }
 
+interface PostingPage {
+  auth: CallAuth;
+  signal: AbortSignal;
+  correction?: CorrectionSelection;
+  view?(id: string): Promise<TalkShown>;
+}
+
 /** A thread's view as the page is given it. */
 export function talkShown(view: TalkView): TalkShown {
   return { id: view.session, chat: view.chat ?? null, agent: view.agent, opened: view.opened, last: view.last, state: view.state, run: view.run ?? null, first: view.first };
@@ -96,15 +107,12 @@ function changesOf(result: ToolResult): { ids: number[]; receipted: boolean } {
   return { ids: Array.isArray(named) ? named.filter((id): id is number => typeof id === "number" && Number.isInteger(id)) : [], receipted: kit !== null };
 }
 
-/** Invocation is supplied by the durable writer when available. A legacy page can
- * disambiguate two invocations by the exact change linked in its stored receipt. */
+/** A provider call id never identifies a durable invocation on its own. */
 export interface DisplayedCall {
   id: string;
   call: string;
   tool: string;
   invocation?: string;
-  anchor?: number;
-  unique?: boolean;
 }
 
 const linkBytes = `octet_length(user) + octet_length(talk) + octet_length(tool) + octet_length(call)
@@ -125,21 +133,25 @@ export interface CallPage {
   changeState?: "uncertain" | "malformed" | "oversize" | "pending";
 }
 
+interface Opening {
+  rowid: number | bigint;
+  opened: number;
+  stored: boolean;
+}
+
 export class Talks {
   readonly #d: TalksDeps;
+  readonly #opening = new WeakMap<AbortSignal, Opening>();
   /** Per thread, only until the last message is stored, not until its answer comes. */
   readonly #sending = new Map<string, Promise<unknown>>();
-
-  // .21 has no latest-run index. Only use exact starts observed during this process.
-  readonly #latest = new Map<string, string>();
-
-  lastRun(scope: RunScope): string | undefined {
-    return this.#latest.get(JSON.stringify([scope.user, scope.chat, scope.session]));
-  }
 
   constructor(deps: TalksDeps) {
     this.#d = deps;
     deps.store.ownerUnit = (user, id, limits = defaultLimits) => this.#units({ user }, [id], limits).units.get(id);
+  }
+
+  get recent() {
+    return this.#d.authority() ? undefined : this.#d.recent;
   }
 
   /** The thread of that id of the user's, as RPH keeps it; null where he has none. */
@@ -149,22 +161,74 @@ export class Talks {
     return row.chat === null ? { user, session: id } : { user, chat: row.chat, session: id };
   }
 
+  // The lane checks its grant again before delivering the stored callback.
+  // Observe the original storage boundary even if that delivery is lost.
+  observeStorage(post: NonNullable<Harness["talk"]>): NonNullable<Harness["talk"]> {
+    return (scope, agent, message, sink, signal, options) => {
+      const opening = signal && this.#opening.get(signal);
+      if (!opening) return post(scope, agent, message, sink, signal, options);
+      return post(scope, agent, message, sink, signal, { ...options, stored() {
+        opening.stored = true;
+        options?.stored?.();
+      } });
+    };
+  }
+
   /** A new thread of the chat (null: of no chat), opened by its first message; answered once RPH has the thread. */
-  async open(user: string, chat: string | null, message: string): Promise<TalkShown> {
+  async open(user: string, chat: string | null, message: string, page?: PostingPage): Promise<TalkShown> {
+    page?.signal.throwIfAborted();
+    if (page?.correction !== undefined) throw new RouteError(404, "correction_unavailable");
+    const authority = this.#d.authority();
+    if (authority && page?.auth.user !== user) throw new RouteError(404, "forbidden");
+    if (authority?.openThread && page) {
+      // Creator publication already owns the row and its physical pins.
+      // Losing a page response must never delete this signed membership.
+      const made = await authority.openThread(page.auth, chat, page.signal);
+      page.signal.throwIfAborted();
+      const scope = this.scopeOf(user, made.session);
+      if (!scope || (scope.chat ?? null) !== chat || this.#d.authority() !== authority)
+        throw new RouteError(404, "forbidden");
+      return this.#queue(scope, message, page);
+    }
     if (chat !== null) await this.#d.place(user, chat);
     const id = `${TALK_SESSION}${crypto.randomUUID()}`;
-    await this.#d.writes.run((db) => db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, ?)", [user, id, chat, this.#d.now()]), "opening a thread of the Assistant");
+    const opened = this.#d.now();
+    const rowid = await this.#d.writes.run((db) => {
+      page?.signal.throwIfAborted();
+      return db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, ?)", [user, id, chat, opened]).lastInsertRowid;
+    }, "opening a thread of the Assistant");
     const scope: RunScope = chat === null ? { user, session: id } : { user, chat, session: id };
-    return await this.send(scope, message);
+    return this.#queue(scope, message, page, { rowid, opened, stored: false });
   }
 
   /**
    * A message to the thread: RPH runs it, or, where the agent is at work, gives it to that work as
    * `talk.whileBusy` says. Order the messages before looking up the agent, even when two are the same.
    */
-  send(scope: RunScope, message: string): Promise<TalkShown> {
-    const key = `${scope.user}\u0000${scope.session}`;
-    const sent = (this.#sending.get(key) ?? Promise.resolve()).then(() => this.#send(scope, message));
+  send(scope: RunScope, message: string, page?: PostingPage): Promise<TalkShown> {
+    return this.#queue(scope, message, page);
+  }
+
+  #queue(scope: RunScope, message: string, page?: PostingPage, opening?: Opening) {
+    const key = JSON.stringify([scope.user, scope.session]);
+    const sent = (this.#sending.get(key) ?? Promise.resolve()).then(async () => {
+      if (!opening) {
+        if (page) {
+          const own = this.scopeOf(scope.user, scope.session);
+          if (!own || own.chat !== scope.chat) throw new RouteError(404, "removed");
+        }
+        return this.#send(scope, message, page);
+      }
+      try {
+        return await this.#send(scope, message, page, opening);
+      } catch (error) {
+        if (!opening.stored) await this.#d.writes.run(db => {
+          db.run("DELETE FROM talk WHERE rowid=? AND user=? AND id=? AND chat IS ? AND opened=?",
+            [opening.rowid, scope.user, scope.session, scope.chat ?? null, opening.opened]);
+        });
+        throw error;
+      }
+    });
     const settled = sent.catch(() => undefined);
     this.#sending.set(key, settled);
     void settled.then(() => {
@@ -174,51 +238,63 @@ export class Talks {
   }
 
   /** The thread record predates storage of the message. Only RPH's receipt for this send lets the page proceed. */
-  async #send(scope: RunScope, message: string): Promise<TalkShown> {
+  async #send(scope: RunScope, message: string, page?: PostingPage, opening?: Opening): Promise<TalkShown> {
+    page?.signal.throwIfAborted();
     const { harness, log } = this.#d;
     const { talk, talks } = harness();
     if (talk === undefined || talks === undefined) throw new Error("RPH gives no talks: the Assistant needs RPH's build 3.");
-    const config = await this.#config(scope);
-    const agent = await this.agent(scope, config);
-    const threads = Number(config.value(threadPage));
+    const authority = this.#d.authority();
+    let read: TalkRead | undefined;
+    if (page?.correction !== undefined) {
+      if (!scope.chat || !authority?.correction) throw new RouteError(404, "correction_unavailable");
+      read = { kind: "correction", chat: scope.chat, selection: page.correction };
+    }
     const receipt = Promise.withResolvers<void>();
     let stored = false;
-    const key = JSON.stringify([scope.user, scope.chat, scope.session]);
-    this.#latest.delete(key);
-    const remember = (run: string) => {
-      this.#latest.set(key, run);
-      while (this.#latest.size > threads) this.#latest.delete(this.#latest.keys().next().value!);
+    const accept = () => {
+      stored = true;
+      if (opening) opening.stored = true;
+      receipt.resolve();
     };
-    const follow = this.#d.live.follow(scope.chat ?? LIVE_JOBS, {
-      own: true,
-      take: ({ events }) => {
-        for (const { kind, data } of events) {
-          if (kind !== "trace" || !isRecord(data) || !isRecord(data.scope) || !isRecord(data.event)) continue;
-          if (data.scope.user === scope.user && data.scope.chat === scope.chat && data.scope.session === scope.session &&
-              data.scope.turn === undefined && data.event.kind === "run_started" && data.event.run === "talk" && typeof data.run === "string") {
-            remember(data.run);
-            follow.stop();
-            break;
-          }
-        }
-        return true;
-      },
-    });
-    // The temporary .21 subscription must also end if admission throws before
-    // returning a promise (for example when the harness has already closed).
-    let going: ReturnType<typeof talk>;
-    try {
-      going = talk(scope, agent, message, this.#sink(scope), undefined, {
-        stored() {
-          stored = true;
-          receipt.resolve();
+    let delivery: ReturnType<RecentTalks["delivery"]> | undefined;
+    let going: Promise<void>;
+    if (authority) {
+      const current = this.scopeOf(scope.user, scope.session);
+      if (!page?.view || page.auth.user !== scope.user || !current || current.chat !== scope.chat) throw new RouteError(404, "forbidden");
+      // Cancellation applies to admission. After storage only the owner can
+      // interrupt the run. The page socket no longer owns the producer signal.
+      const admission = new AbortController();
+      if (opening) this.#opening.set(admission.signal, opening);
+      const abort = () => admission.abort(page.signal.reason);
+      page.signal.addEventListener("abort", abort, { once: true });
+      const detach = () => {
+        this.#opening.delete(admission.signal);
+        page.signal.removeEventListener("abort", abort);
+      };
+      // The paired trace and stream already publish with a delivery grant.
+      const sink: ReplySink = {
+        progress() {}, content() {}, finish() {},
+        error(error) {
+          if (error.code === "failed" || error.code === "provider")
+            log.error("A message to one of the Assistant's threads failed in RPH.", { talk: scope.session, error: error.code });
+        },
+      };
+      going = authority.post(page.auth, scope.session, message, sink, admission.signal, () => {
+        detach();
+        accept();
+      }, read).finally(detach);
+    } else {
+      const agent = await this.agent(scope, await this.#config(scope));
+      page?.signal.throwIfAborted();
+      delivery = this.recent?.delivery(scope, agent, message, this.#d.now);
+      going = talk(scope, agent, message, this.#sink(scope, delivery), undefined, {
+        stored: () => {
+          accept();
+          delivery?.stored();
         },
       });
-    } catch (error) {
-      follow.stop();
-      throw error;
     }
-    void going.finally(() => follow.stop()).then(
+    void going.then(
       () => {
         if (!stored) receipt.reject(new Error(`RPH ended the talk without storing the message for ${scope.session}.`));
       },
@@ -228,13 +304,13 @@ export class Talks {
       },
     );
     await receipt.promise;
+    if (authority && page?.view) return page.view(scope.session);
+    // The unconfigured host still uses the original single-key write receipt.
     const view = await talks.get(scope);
     if (view === undefined) throw new Error(`RPH kept no thread ${scope.session} for the message it was given.`);
-    if (view.run) {
-      remember(view.run);
-      follow.stop();
-    }
-    return talkShown(view);
+    const shown = talkShown(view);
+    delivery?.head(shown);
+    return shown;
   }
 
   /** The definition the thread's agent is (`assistant.agent`), as the thread's levels set it. */
@@ -247,21 +323,37 @@ export class Talks {
     return readConfig(await portTexts(this.#d.files, at), this.#d.log, [ASSISTANT_AGENT, ...talkSettings, ...Object.values(CHANGE_SETTINGS)]);
   }
 
+  async threadLimit(scope: RunScope) {
+    return Number((await this.#config(scope)).value(threadPage));
+  }
+
+  /** One exact waiting question. Do not decode unrelated approvals or their arguments. */
+  waiting(scope: RunScope, ask: TalkAsk, bytes: number): boolean {
+    if (!ask.question) return false;
+    const row = this.#d.db.query<{ agent: string | null }, (string | number)[]>(`SELECT
+      CASE WHEN octet_length(agent) <= ? THEN agent END AS agent FROM approval
+      WHERE user = ? AND id = ? AND chat = ? AND turn IS NULL AND job IS NULL
+        AND state = 'waiting' AND call = ? AND tool = ? AND lane = ?`)
+      .get(bytes, scope.user, ask.question, scope.chat ?? "", ask.callId, ask.tool, ask.lane);
+    if (!row?.agent) return false;
+    try { return JSON.parse(row.agent)?.id === ask.agent; } catch { return false; }
+  }
+
   async limits(scope: RunScope) {
     const config = await this.#config(scope);
     return { ...config.numbers(CHANGE_SETTINGS), entries: Number(config.value(entriesPage)) };
   }
 
   /** What the agent writes, told to the page on the live socket as it comes. */
-  #sink(scope: RunScope): ReplySink {
+  #sink(scope: RunScope, delivery?: ReturnType<RecentTalks["delivery"]>): ReplySink {
     const to = scope.chat ?? LIVE_JOBS;
     const tell = (data: { say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue }): void => void TALK_KIND.publish(this.#d.live, to, { talk: scope.session, ...data });
     return {
       progress: (line: string) => tell({ say: "progress", text: line }),
       thinking: (piece: { agent: AgentRef; text: string }) => tell({ say: "thinking", text: piece.text, agent: piece.agent.id }),
-      content: (delta: string) => tell({ say: "content", text: delta }),
-      finish: (_usage: Usage) => tell({ say: "finish" }),
-      error: (e: ReplyError) => tell({ say: "error", error: e as unknown as JsonValue }),
+      content: (delta: string) => { delivery?.content(delta); tell({ say: "content", text: delta }); },
+      finish: (_usage: Usage) => { delivery?.end(false); tell({ say: "finish" }); },
+      error: (e: ReplyError) => { delivery?.end(true); tell({ say: "error", error: e as unknown as JsonValue }); },
     };
   }
 
@@ -493,33 +585,10 @@ export class Talks {
         continue;
       }
       room -= bytes;
-      const anchor = entry.anchor === undefined ? null : this.#link(scope, entry.anchor, room);
-      room -= anchor?.bytes ?? 0;
-      let invocation = entry.invocation;
-      if (!invocation && anchor?.call === entry.call && anchor.tool === entry.tool && anchor.invocation) invocation = anchor.invocation;
-      if (!invocation && entry.anchor !== undefined) {
+      const invocation = entry.invocation;
+      if (!invocation) {
         page.changeState = "uncertain";
         continue;
-      }
-      if (!invocation) {
-        // DISTINCT LIMIT 2 still walks every link in a large one-invocation call.
-        const first = db.query<{ invocation: string | null; bytes: number }, [string, string, string, number]>(
-          `SELECT CASE WHEN octet_length(invocation) <= ?4 THEN invocation END AS invocation, coalesce(octet_length(invocation), 0) AS bytes
-           FROM talk_change WHERE user = ?1 AND talk = ?2 AND call = ?3 ORDER BY talk_change.invocation ASC LIMIT 1`,
-        ).get(scope.user, scope.session, entry.call, room);
-        if (!first) continue;
-        if (first.bytes > room) {
-          page.changeState = first.bytes > limits.bytes ? "oversize" : "pending";
-          continue;
-        }
-        room -= first.bytes;
-        if (!entry.unique || !first.invocation ||
-            !db.query(`SELECT 1 FROM (SELECT invocation FROM talk_change WHERE user = ? AND talk = ? AND call = ?
-              ORDER BY invocation DESC LIMIT 1) WHERE invocation = ?`).get(scope.user, scope.session, entry.call, first.invocation)) {
-          page.changeState = "uncertain";
-          continue;
-        }
-        invocation = first.invocation;
       }
       const cursor = after === undefined ? null : this.#link(scope, after, room);
       room -= cursor?.bytes ?? 0;

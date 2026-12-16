@@ -13,13 +13,15 @@ import { h } from "preact";
 import type { TraceRecord } from "rp-harness/contract";
 import { type LiveEvent } from "../../src/app";
 import type { ApiRoutes, TalkEntryShown } from "../../src/shared/api";
+import { turnRoutes } from "../../src/turn/routes";
+import { globalRead, SHIPPED } from "./usage-rig";
 import { TurnView } from "../../src/ui/pages/turns";
 import { LiveView } from "../../src/ui/pages/live";
 import { AssistantView } from "../../src/ui/pages/assistant/view";
 import { NO_FOLDER } from "../../src/ui/pages/turns";
 import { type AssistantShown, openDesk } from "../../src/ui/pages/assistant/desk";
 import { WaitStatusList } from "../../src/ui/wait-view";
-import { replyProblems } from "../app/call";
+import { callRoute, replyProblems } from "../app/call";
 import { askingClient, settle } from "../ui/asking";
 import { expand, textOf } from "../ui/vnodes";
 import { world } from "../iface/rig";
@@ -339,5 +341,37 @@ describe("harness.watches feeding LiveHub and pages (4.98)", () => {
     const after = await b.page<ApiRoutes["GET /api/v1/chats/:chat/turns/:turn"]["reply"]>("GET", `/api/v1/chats/${CHAT}/turns/${turn.id}`);
     expect(after.status).toBe(200);
     expect(after.body.trace).toEqual(before.body.trace);
+
+    // Mount the same routes with the fixture's independently known archive
+    // identity. Only the matching turn folder may supply this generation.
+    const path = { space: "archive", branch: "main", epoch: "one" };
+    const scope = { user: USER, chat: CHAT, session: run.session, turn: turn.id };
+    const id = before.body.trace[0]!.run;
+    const routes = turnRoutes({
+      turns: b.turns, chatName: async () => null, shared: () => globalRead(), weights: async () => SHIPPED,
+      board: {
+        limits: { boardReadRows: 2, boardReadBytes: 8192, traceShownChars: 0 },
+        authority: {
+          async read(auth, target, signal, read) {
+            signal.throwIfAborted();
+            if (auth.user !== USER || target.chat !== CHAT || target.session !== run.session || target.turn !== turn.id ||
+              target.run !== id || target.generation !== "archive" || target.operation !== "trace-page") throw new Error("archive");
+            return read({ ...scope, path, host: "archive", principal: USER, generation: "reader",
+              grant: { space: path.space, kind: "archive", id, rev: "one", digest: "archive" } });
+          },
+        },
+        snapshot: async () => ({
+          path, asOf: "archive", waitingRev: null, turn: turn.id, current: () => true, callerGeneration: async () => "reader",
+          active: async () => null, project: async () => ({ what: "turn", legacy: { generation: "archive", revision: "one" } }),
+        }),
+      },
+    });
+    const read = routes.find(route => route.path === "/api/v1/runs/:run/board");
+    if (!read) throw new Error("board");
+    const page = await callRoute(read, { user: USER, params: { run: id },
+      query: { chat: CHAT, session: run.session, turn: turn.id, generation: "archive" } });
+    expect(page.rows.map(row => row.seq)).toEqual([before.body.trace[0]!.seq]);
+    expect(page.gaps.map(g => g.reason)).toEqual(["unreadable"]);
+    expect(page.more).toBeTrue();
   });
 });
