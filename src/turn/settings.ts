@@ -324,7 +324,7 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   reserve: RESERVE.default as number,
   charsPerToken: CHARS_PER_TOKEN.default as number,
   // The first build's fixed page sizes, made settings.
-  turnsPage: { size: 50, most: 500 },
+  turnsPage: { size: 10, most: 500 },
   requestsTextMost: 2000,
   taps: TAP_DEFAULTS,
   // R-176: today's values, carried.
@@ -621,7 +621,7 @@ const DEFS = {
   },
   turnsPage: {
     key: "turns.page",
-    default: 50,
+    default: 10,
     takes: { type: "whole", least: 1 },
     levels: ["shipped", "global"],
     perConnection: false,

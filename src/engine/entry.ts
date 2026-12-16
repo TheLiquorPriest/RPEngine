@@ -57,16 +57,27 @@ export function placeOwnersOf(ctx: EntryContext, place: PlaceId): EntityId[] {
   return passMemo([ctx.state, ctx.state.entities, ctx.world], `entry.owners:${place}`, () => {
     const presumed = presumedAt(ctx, place).owners;
     if (presumed.length > 0) return presumed;
-    const up = placesUp(ctx, place);
-    const out = new Set<EntityId>();
-    for (const id of Object.keys(ctx.state.entities).sort()) {
-      const e = own(ctx.state.entities, id);
-      if (!e || isGone(ctx.state, id)) continue;
-      if (kindIs(ctx.registry, ctx.world, e.kind, "property")) {
-        if (typeof e.fields.place === "string" && up.includes(e.fields.place)) for (const o of ownersIn(e.fields)) out.add(o.party);
-      } else if (orgTypeOf(ctx, id) !== null && orgPlaces(ctx, id).some((p) => up.includes(p))) out.add(id);
-    }
-    return [...out];
+    // A GM Places pass visits every place. Invert the holdings once, preserving
+    // entity order even when an owner appears at several levels of a site.
+    const byPlace = passMemo([ctx.state, ctx.state.entities, ctx.world], "entry.holdings", () => {
+      const index = new Map<PlaceId, { party: EntityId; order: number }[]>();
+      let order = 0;
+      const add = (at: PlaceId, party: EntityId) => {
+        const rows = index.get(at) ?? [];
+        rows.push({ party, order: order++ });
+        index.set(at, rows);
+      };
+      for (const id of Object.keys(ctx.state.entities).sort()) {
+        const e = own(ctx.state.entities, id);
+        if (!e || isGone(ctx.state, id)) continue;
+        if (kindIs(ctx.registry, ctx.world, e.kind, "property")) {
+          if (typeof e.fields.place === "string") for (const o of ownersIn(e.fields)) add(e.fields.place, o.party);
+        } else if (orgTypeOf(ctx, id) !== null) for (const at of orgPlaces(ctx, id)) add(at, id);
+      }
+      return index;
+    });
+    const rows = placesUp(ctx, place).flatMap((at) => byPlace.get(at) ?? []);
+    return [...new Set(rows.sort((a, b) => a.order - b.order).map((r) => r.party))];
   });
 }
 

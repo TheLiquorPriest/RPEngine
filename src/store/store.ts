@@ -706,6 +706,12 @@ export class Store {
     return new UserStore(this, id);
   }
 
+  /** The same database and fold settings for page projections as for a cold fold. */
+  workerBrief(): StoreBrief {
+    if (!this.away) throw new StoreInputError("No worker store.");
+    return { path: this.away.path, ...this.forThreads };
+  }
+
   /** The fold pool owns the cold state and history. Never retry these projections in place. */
   async readChanges(user: string, changes: ChangeRead): Promise<ChangeResult> {
     if (this.away === null) return this.db.transaction(() => this.user(user).projectChanges(changes))();

@@ -49,6 +49,18 @@ test("each time control is listed, newest first, worded as what it did, and Undo
   expect([r.world().time.paused, r.world().time.scale]).toEqual([false, 2]);
 
   const listed = await edits(r);
+  const outline = await withHistoryLines(shippedTexts(), () => gmPart(r.store, USER, CHAT, { part: "outline", bytes: true }, null));
+  if ("same" in outline || outline.part !== "outline") throw Error("Expected an outline");
+  for (const { part, count, bytes } of outline.value) {
+    const full = await withHistoryLines(shippedTexts(), () => gmPart(r.store, USER, CHAT, { part }, null));
+    if ("same" in full) throw Error("Expected a full part");
+    const { value } = full;
+    expect({ part, count, bytes }).toEqual({
+      part,
+      count: part === "classifications" ? Object.keys(value as object).length : Array.isArray(value) ? value.length : value === null ? 0 : 1,
+      bytes: Buffer.byteLength(JSON.stringify(value)),
+    });
+  }
   expect(listed.map((e) => [e.undo, e.lines])).toEqual([
     [scaled.undo, ["Set time's scale to 2×"]],
     [resumed.undo, ["Resumed the clock"]],
@@ -59,6 +71,8 @@ test("each time control is listed, newest first, worded as what it did, and Undo
   expect(await r.undo(listed[0]?.undo ?? null)).toMatchObject({ applied: true });
   expect([r.world().time.paused, r.world().time.scale]).toEqual([false, 1]);
   expect((await edits(r)).map((e) => e.undo)).toEqual([resumed.undo, paused.undo]);
+  const after = gmPart(r.store, USER, CHAT, { part: "outline" }, outline.key);
+  expect(after).toMatchObject({ part: "outline", value: expect.arrayContaining([{ part: "edits", count: 2 }]) });
 });
 
 test("the whole public batch is checked by position before queuing a write or opening cash", async () => {

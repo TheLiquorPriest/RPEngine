@@ -274,19 +274,18 @@ interface RunRow {
 }
 
 /** A run's row with its usage beside it: every query of runs reads through this, `r` being the run and `WHERE` left to it. */
-const RUN_ROWS = "SELECT r.*, u.calls, u.input, u.cache_read, u.cache_write, u.output, u.reasoning, u.lore_searches, u.lore_reads, u.image_output, u.cost, u.estimated, u.cost_known FROM turn_run r LEFT JOIN usage u ON u.user = r.user AND u.run = r.id";
+const WITH_USAGE = ", u.calls, u.input, u.cache_read, u.cache_write, u.output, u.reasoning, u.lore_searches, u.lore_reads, u.image_output, u.cost, u.estimated, u.cost_known FROM turn_run r LEFT JOIN usage u ON u.user = r.user AND u.run = r.id";
 
-function recordOf(user: string, r: RunRow): RunRecord {
+const RUN_ROWS = "SELECT r.*" + WITH_USAGE;
+
+export type ListedRun = Pick<RunRecord, "id" | "traceRun" | "turn" | "held" | "kind" | "status" | "error" | "usage" | "usageCostKnown" |
+  "received" | "started" | "firstWord" | "released" | "finished" | "ended" | "intent" | "thinking" | "intake" | "wait">;
+
+function listedOf(r: RunRow): ListedRun {
   return {
     id: r.id,
     traceRun: r.trace_run,
-    user,
     turn: r.turn,
-    chat: r.chat,
-    session: r.session,
-    generation: r.generation,
-    target: r.target,
-    swipe: r.swipe,
     kind: r.kind as RunKind,
     status: r.status as RunState,
     received: r.received,
@@ -297,10 +296,8 @@ function recordOf(user: string, r: RunRow): RunRecord {
     ended: r.ended,
     intent: r.intent_time === null ? null : (JSON.parse(r.intent_time) as Span),
     thinking: r.thinking === null ? [] : (JSON.parse(r.thinking) as Span[]),
-    withoutIntent: r.without_intent === 1,
     intake: r.intake === null ? null : (JSON.parse(r.intake) as IntakeStep[]),
     wait: r.wait === null ? null : (JSON.parse(r.wait) as Stretch[]),
-    folder: r.folder === null ? null : (JSON.parse(r.folder) as FolderWrite),
     usage:
       r.calls === null
         ? null
@@ -315,22 +312,64 @@ function recordOf(user: string, r: RunRow): RunRecord {
             ...(r.cost !== null ? { cost: JSON.parse(r.cost) as UsageCost } : {}),
             ...(r.estimated !== null ? { estimated: JSON.parse(r.estimated) as NonNullable<Usage["estimated"]> } : {}),
           },
+    error: r.error === null ? null : (JSON.parse(r.error) as ReplyError),
+    held: r.held,
+    usageCostKnown: r.calls === null ? true : r.cost_known === 1,
+  };
+}
+
+function recordOf(user: string, r: RunRow): RunRecord {
+  return {
+    ...listedOf(r),
+    user,
+    chat: r.chat,
+    session: r.session,
+    generation: r.generation,
+    target: r.target,
+    swipe: r.swipe,
+    withoutIntent: r.without_intent === 1,
+    folder: r.folder === null ? null : (JSON.parse(r.folder) as FolderWrite),
     lookups: { searches: r.lore_searches ?? 0, reads: r.lore_reads ?? 0 },
     reply: r.reply,
     progress: JSON.parse(r.progress) as string[],
-    error: r.error === null ? null : (JSON.parse(r.error) as ReplyError),
     stoppedBy: r.stopped_by === null ? null : (JSON.parse(r.stopped_by) as StoppedBy),
     lastText: r.last_text === 1,
     notGiven: r.not_given === null ? [] : (JSON.parse(r.not_given) as NotGiven[]),
     base: r.base,
     saved: r.saved,
     settled: r.settled,
-    held: r.held,
     mark: r.mark,
     intentRecord: r.intent_record,
     lvConnection: r.lv_connection,
-    usageCostKnown: r.calls === null ? true : r.cost_known === 1,
   };
+}
+
+/** Select the newest run per retained turn. The cursor includes the tie breaker
+ * so runs received in the same millisecond can straddle the page boundary. */
+function pageOf(db: Database, user: string, chat: string, limit: number, before?: string) {
+  const from = before === undefined ? null : db.query<{ received: number; tie: number }, [string, string, string]>(
+    "SELECT received,rowid AS tie FROM turn_run WHERE user=? AND turn=? AND chat=? ORDER BY received DESC,rowid DESC LIMIT 1").get(user, before, chat);
+  const where = ` WHERE r.user=? AND r.chat=? ${from ? "AND (r.received,r.rowid)<(?,?)" : ""}
+    AND r.rowid=(SELECT n.rowid FROM turn_run n WHERE n.user=r.user AND n.turn=r.turn ORDER BY n.received DESC,n.rowid DESC LIMIT 1)
+    AND EXISTS (SELECT 1 FROM turn t WHERE t.user=r.user AND t.id=r.turn)
+    ORDER BY r.received DESC,r.rowid DESC LIMIT ?`;
+  return { where, args: [user, chat, ...(from ? [from.received, from.tie] : []), limit] };
+}
+
+/** The page needs each run once, without replies, progress, folders or requests. */
+export function listedRuns(db: Database, user: string, chat: string, limit: number, before: string | undefined, live: ListedRun[]) {
+  const { where, args } = pageOf(db, user, chat, limit + 1, before);
+  const kept = db.query<{ turn: string }, (string | number)[]>("SELECT r.turn FROM turn_run r" + where).all(...args);
+  const ids = kept.slice(0, limit).map(r => r.turn);
+  const active = new Map(live.map(r => [r.turn, r]));
+  const rows = db.query<RunRow, [string, string]>(`SELECT r.id,r.trace_run,r.turn,r.held,r.kind,r.status,r.error,
+    r.received,r.started,r.first_word,r.released,r.finished,r.ended,r.intent_time,r.thinking,r.intake,r.wait
+    ${WITH_USAGE} WHERE r.user=? AND r.turn IN (SELECT value FROM json_each(?)) ORDER BY r.received,r.rowid`).all(user, JSON.stringify(ids));
+  const runs = Map.groupBy(rows.map(r => {
+    const current = active.get(r.turn);
+    return r.status === "running" && current?.id === r.id ? current : listedOf(r);
+  }), r => r.turn);
+  return { ids, runs, more: kept.length > limit };
 }
 
 /** A turn a migration carried, as its reply went out under the old engine: what it released, and what was saved otherwise, if anything. */
@@ -630,12 +669,8 @@ export class Runs {
 
   /** A chat's turns as kept, each as its latest run, newest first: `limit` of them, older than the turn `before` when one is named. A run whose turn the store no longer holds is not one of them. */
   ofChatKept(user: string, chat: string, limit: number, before?: string): RunRecord[] {
-    const from = before === undefined ? null : this.db.query<{ received: number | null }, [string, string, string]>("SELECT max(received) AS received FROM turn_run WHERE user = ? AND chat = ? AND turn = ?").get(user, chat, before);
-    const latest = "NOT EXISTS (SELECT 1 FROM turn_run n WHERE n.user = r.user AND n.turn = r.turn AND (n.received > r.received OR (n.received = r.received AND n.rowid > r.rowid))) AND EXISTS (SELECT 1 FROM turn t WHERE t.user = r.user AND t.id = r.turn)";
-    const rows =
-      from === null || from.received === null
-        ? this.db.query<RunRow, [string, string, number]>(`${RUN_ROWS} WHERE r.user = ? AND r.chat = ? AND ${latest} ORDER BY r.received DESC, r.rowid DESC LIMIT ?`).all(user, chat, limit)
-        : this.db.query<RunRow, [string, string, number, number]>(`${RUN_ROWS} WHERE r.user = ? AND r.chat = ? AND r.received < ? AND ${latest} ORDER BY r.received DESC, r.rowid DESC LIMIT ?`).all(user, chat, from.received, limit);
+    const { where, args } = pageOf(this.db, user, chat, limit, before);
+    const rows = this.db.query<RunRow, (string | number)[]>(RUN_ROWS + where).all(...args);
     return rows.map((r) => this.running(user, r.turn) ?? recordOf(user, r));
   }
 

@@ -31,8 +31,10 @@ import { STORY_STORE_AREA } from "../../src/story";
 import { hashJson } from "../../src/shared/hash";
 import { MAP_DEFAULTS } from "../../src/shared/map-config";
 import { JoinedTurnError, migrateStore, openStore, readPart, storedWorlds, type ChangeInput, type Store, type TurnRow } from "../../src/store";
+import { STORE_OPS } from "../../src/store/types";
 import type { FoldJob, StoreBrief } from "../../src/store/away";
 import { foldAway } from "../../src/store/away-thread";
+import { keepCarriedRun } from "../../src/turn/runs";
 import { Requests } from "../../src/turn/requests";
 import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
 import { callRoute } from "../app/call";
@@ -688,7 +690,7 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
 });
 
 describe("concurrent GET /api/v1/status in an in-process openApp rig", () => {
-  test("GET /api/v1/status stays responsive while cold and over-bar /state/due and world:since fold on worker threads", async () => {
+  test("GET /api/v1/status stays responsive while cold and over-bar /state/due and world:since fold, GM parts and Turns read on workers", async () => {
     const appDir = join(rootDir, "in-process-app");
     const paths = dataPaths(join(appDir, "rpe"));
     await prepareDataFolder(paths);
@@ -783,6 +785,68 @@ describe("concurrent GET /api/v1/status in an in-process openApp rig", () => {
     // Every concurrent `/api/v1/status` stayed well under 3 s and zero main-thread over-bar warnings were logged.
     expect(statusLatenciesMs.length).toBeGreaterThan(0);
     expect(Math.max(...statusLatenciesMs)).toBeLessThan(3_000);
+
+    // One timestamp across page boundaries. No first-page read needs the reply bodies.
+    await app.writes.run((db) => {
+      for (const turn of createdTurns) keepCarriedRun(db, { user: USER, chat: CHAT, turn: turn.id, at: 100, released: "A long reply. ".repeat(2000), saved: null });
+    });
+    const get = (path: string) => fetch(`${listening.url}/api/v1/chats/${CHAT}/${path}`, { headers: { authorization: `Bearer ${pageToken}` } });
+    const read = async <T>(path: string): Promise<T> => {
+      const answer = await get(path);
+      if (!answer.ok) throw Error(`${path} ${answer.status} ${await answer.text()}`);
+      return answer.json() as Promise<T>;
+    };
+    async function during<T>(work: () => Promise<T>) {
+      const times: number[] = [];
+      let active = true;
+      const polling = (async () => {
+        while (active) {
+          const t = performance.now();
+          const status = await fetch(`${listening.url}/api/v1/status`);
+          await status.text();
+          expect(status.status).toBe(200);
+          times.push(performance.now() - t);
+          await Bun.sleep(5);
+        }
+      })();
+      try {
+        return await work();
+      } finally {
+        active = false;
+        await polling;
+        expect(times.length).toBeGreaterThan(0);
+        expect(Math.max(...times)).toBeLessThan(100);
+      }
+    }
+    type Outline = { key: string; value: { part: string; count: number; bytes?: number }[] };
+    const outline = await during(() => read<Outline>("gm/parts/outline"));
+    const world = ["roster", "kinds", "tiers", "lifeStates", "domains", "classifications", "places", "relationTypes", "encounter", "routineRoles", "edits"];
+    const parts = await during(() => Promise.all(world.map(part => read<{ key: string; part: string; value: unknown }>(`gm/parts/${part}`))));
+    type Page = { turns: { id: string; onPath: boolean }[]; more: boolean };
+    const page = await during(() => read<Page>("turns"));
+    expect(page.turns).toHaveLength(10);
+    expect(page.more).toBe(true);
+    const rest = await read<Page>(`turns?before=${page.turns.at(-1)!.id}&limit=20`);
+    expect(rest.more).toBe(false);
+    expect([...page.turns, ...rest.turns].map(t => t.id)).toEqual(createdTurns.map(t => t.id).reverse());
+    expect(page.turns.every(t => t.onPath)).toBe(true);
+    const bytes = await read<Outline>("gm/parts/outline?bytes=true");
+    for (const { key, part, value } of parts) {
+      expect(key).toBe(outline.key);
+      const count = part === "classifications" ? Object.keys(value as object).length : Array.isArray(value) ? value.length : value === null ? 0 : 1;
+      expect(outline.value).toContainEqual({ part, count });
+      expect(bytes.value).toContainEqual({ part, count, bytes: Buffer.byteLength(JSON.stringify(value)) });
+    }
+    expect(await read(`gm/parts/places?since=${encodeURIComponent(outline.key)}`)).toMatchObject({ same: true });
+    await app.writes.run(() => store.user(USER).addOwnerChanges(CHAT, [{
+      lane: "engine", op: STORE_OPS.marker, value: { kind: "time", control: "pause", scope: { all: true }, to: true },
+      cite: { tap: "pause-1" }, source: "player", by: "player",
+    }]));
+    const changed = await read<{ key: string; value: unknown }>(`gm/parts/edits?since=${encodeURIComponent(outline.key)}`);
+    expect(changed.key).not.toBe(outline.key);
+    expect(changed.value).toEqual([{ messageId: lastTurn.message, seq: 0, lines: ["Paused the clock"], undo: "pause-1" }]);
+    expect((await get("gm/parts/minds")).status).toBe(400);
+    expect((await get("gm/parts/places?reality=no-such-reality")).status).toBe(404);
     expect(guardWarnings(lines)).toEqual([]);
   });
 });
