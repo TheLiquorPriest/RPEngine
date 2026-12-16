@@ -164,6 +164,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     return threads === input.threads && live === input.live && issue === input.original && !app.builds.barred && !app.builds.stopping.aborted
       && !view.barred && view.state === "ready";
   };
+  input.leadIssuer?.connect?.(value => sign(["lead", owner, value]), ({ user, chat, session, turn }) =>
+    user === owner && available() ? resolve({ user, chat, session }, turn) : undefined);
   function currentThread(session: string) {
     const row = thread.get(owner, session);
     if (!row || !available()) return;

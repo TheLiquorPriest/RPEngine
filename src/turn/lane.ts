@@ -1685,6 +1685,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     notify: (chat, waiting) => WHOLE_FILES_KIND.publish(app.live, chat, { waiting }),
   });
   const lane = new TurnLane({
+    leadAnswer: options.authority?.leadIssuer?.launch,
     store,
     writes: app.writes,
     files,

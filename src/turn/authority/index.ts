@@ -522,7 +522,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       const { user, chat, session, turn } = req.scope;
       if (handoff) {
         const accepted = sink.accepted;
-        requireEvidence(user === app.config.lumiverse.user && !signal.aborted && typeof accepted === "function", "forbidden");
+        requireEvidence(user === app.config.lumiverse.user && !signal.aborted && (issuer?.launch || typeof accepted === "function"), "forbidden");
         return run({ kind: "turn", user, scope: structuredClone(req.scope) }, signal, async op => {
           const { use, origin, basis } = op.facts;
           requireEvidence(use.kind === "evidence" && use.action === "record" && use.target.digest === digest([req])
@@ -536,6 +536,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
               requireEvidence(sink.accepted === accepted && writer && op.current()
                 && writer.current() && writer.facts.run === part.run && writer.facts.use.kind === "effect"
                 && writer.facts.use.action === "reply.release" && same(writer.facts.binding?.approval.release?.part, part.part), "forbidden");
+              if (writer.held.placeLead) {
+                return writer.held.placeLead(() => sink.accepted === accepted && op.current() && writer.current(), part, span, delta);
+              }
+              requireEvidence(!issuer?.launch && accepted, "forbidden");
               return accepted.call(sink, part, span, delta);
             },
           }, signal);

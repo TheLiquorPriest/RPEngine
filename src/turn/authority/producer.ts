@@ -168,6 +168,11 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       if (!parent) return;
       return async run => {
         requireEvidence(parent.open && parent.retained() && connection(), "forbidden");
+        if (parent.held.inspectDraft) {
+          requireEvidence(parent.current(), "forbidden");
+          await local.run(parent, parent.held.inspectDraft);
+          requireEvidence(parent.current(), "stale");
+        }
         return local.run(parent, run);
       };
     },

@@ -6,6 +6,7 @@ import type {
   AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
+import type { Run } from "../runs";
 import type { SteerAction, SteerCall, SteerSource } from "../steer-binding";
 import type { SteerPress } from "../../shared/steer";
 import type { CallAuth } from "../../app/routes";
@@ -79,7 +80,11 @@ export interface LeadTicket {
   enroll(session: ProducerLeadSession, signal: AbortSignal): Promise<Producer | undefined>;
   release(): void;
 }
+export type LeadLaunch = (run: Run, request: TurnRequest, sink: Omit<ReplySink, "accepted" | "content">,
+  emit: (text: string) => void) => ReturnType<import("rp-harness/contract").Harness["answer"]>;
 export interface LeadIssuer {
+  launch?: LeadLaunch;
+  connect?(seal: (value: unknown) => string, address: (s: TurnRequest["scope"]) => Catalog | undefined): void;
   fresh?: true;
   registration(): ContractRegistration;
   original(scope: RunScope): Producer | undefined;
@@ -103,6 +108,9 @@ export interface LeadAccess {
 }
 export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   // Independently inspected public head of the original enrolled draft.
+  inspectDraft?(): Promise<void>;
+  placeLead?(current: () => boolean, ...part: Parameters<NonNullable<ReplySink["accepted"]>>):
+    ReturnType<NonNullable<ReplySink["accepted"]>>;
   draftRevision?(db: Database): string | undefined;
   releaseUnit?(db: Database, request: ReplyRequest, bindingRev: string): Unit | undefined;
   admitLead?(input: ProducerTurn, signal: AbortSignal): Promise<LeadTicket | undefined>;
@@ -203,7 +211,7 @@ export interface ThreadOwner {
   withdraw(call: SteerCall, op: string): Promise<boolean>;
 }
 export interface LiveInputs {
-  actor?(request: RunnerRequest): ActorProof | undefined;
+  actor?(request: RunnerRequest, lead?: ProducerLeadSession): ActorProof | undefined;
   activation: LiveAuthority["activation"];
   mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
 }

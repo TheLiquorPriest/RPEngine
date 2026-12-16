@@ -383,6 +383,7 @@ function keptFirst(cut: TaggedTurn["cut"], steps: readonly LvStep[]): { id: stri
 const JOB_ENDS: Readonly<Partial<Record<JobState, string>>> = { done: "job_finished", failed: "job_failed", cancelled: "job_cancelled", interrupted: "job_interrupted", "off-path": "job_off_path" };
 
 export interface TurnLaneDeps {
+  leadAnswer?: import("./authority").LeadLaunch;
   store: Store;
   writes: Writes;
   files: TreeFiles;
@@ -3592,6 +3593,19 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     // The thinking that goes to the chat is gathered and sent at most every so often, and only so much of it (`thinking-out.ts`); every
     // other text sends what is gathered first, so the block reads in the order the harness gave it.
     const thoughts = heading === null || ending.thinking === null ? null : new ThinkingOut(out, { clock, ...ending.thinking });
+    const emit = (delta: string) => {
+      if (heldWhole) {
+        heldRest += delta;
+      } else {
+        if (run.firstWord === null) run.firstWord = clock.now();
+        released();
+        thoughts?.send();
+        out.content(delta);
+        thoughts?.sent();
+      }
+      piece({ from: run.reply.length, text: delta });
+      run.reply += delta;
+    };
     const sink: ReplySink = {
       progress: (line) => {
         if (thoughts === null) out.progress(line);
@@ -3606,21 +3620,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         : {
             thinking: (thought: ThinkingPiece) => thoughts.thinking(thought.text, thought.first ? heading(thought.agent) : undefined),
           }),
-      content: (delta) => {
-        if (heldWhole) {
-          heldRest += delta;
-          piece({ from: run.reply.length, text: delta });
-          run.reply += delta;
-          return;
-        }
-        if (run.firstWord === null) run.firstWord = clock.now();
-        released();
-        thoughts?.send();
-        out.content(delta);
-        thoughts?.sent();
-        piece({ from: run.reply.length, text: delta });
-        run.reply += delta;
-      },
+      content: emit,
       finish: (usage) => {
         released();
         run.finished = clock.now();
@@ -3735,7 +3735,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       });
     }
     // A request that goes on with its turn's stopped run is answered through the seam to RPH's resume (`resume.ts`).
-    void (resume === undefined ? this.#d.harness().answer(request, sink, run.stop.signal) : this.#d.resumes.answer(request, resume, sink, run.stop.signal))
+    void (resume !== undefined ? this.#d.resumes.answer(request, resume, sink, run.stop.signal)
+      : this.#d.leadAnswer ? this.#d.leadAnswer(run, request, sink, emit)
+      : this.#d.harness().answer(request, sink, run.stop.signal))
       .then(
         (outcome) => {
           run.status = outcome.status;

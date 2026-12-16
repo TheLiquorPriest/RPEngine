@@ -1,0 +1,43 @@
+// §5.contracts. The host retains the approved bytes and destination
+// independently. Only a committed release on the exact cut can place them.
+import { createHash } from "node:crypto";
+import type { AcceptedPart, Ref, ReplyRequest } from "rp-harness/contract";
+import { digest, same } from "../evidence/scope";
+import type { Admission, Unit } from "./types";
+
+export function releaseUnit(a: Admission, request: ReplyRequest, bindingRev: string, revision: string, hash: string): Unit | undefined {
+  const { agent, run, origin, scope, basis, leadAccess, enrollment } = a;
+  const lead = enrollment?.record.lead;
+  const output = leadAccess?.output;
+  const head = request.expected;
+  if (!lead || !output || !leadAccess || !agent || !run || "root" in origin || !head
+    || head.space !== scope.path.space || head.kind !== "window" || head.id !== leadAccess.draft.target.id
+    || head.rev !== revision || head.part || !same(request, { action: "release", order: 0, by: agent, run, expected: head,
+      digest: digest([output.form, true, [], hash, lead.conversation, null, null]) })) return;
+  const { key, incarnation, conversation } = lead;
+  const permit = { op: output.op, sources: output.sources, release: {
+    bindingRev, windows: ["reply"], lead: key, sessions: [{ key, incarnation, conversation }],
+  } };
+  const part: Ref = { space: head.space, kind: "reply-part", id: digest([scope.path, scope.generation, head.id, 0]),
+    rev: digest([request, permit]), digest: hash };
+  const action = "reply.release";
+  const intent = { op: output.op, index: 0, actor: scope.principal, origin, basis, kind: action,
+    target: part.id, argsDigest: digest([part, 0]) };
+  const { policy } = leadAccess;
+  const { empty } = output.binding;
+  return { request: { mode: "peer", action, intent }, policy, empty,
+    approval: { checks: [], bindingRev, resources: [part.id], pinned: [policy, empty], release: { part, order: 0 } } };
+}
+
+export function matchesRelease(a: Admission, unit: Unit, accepted: AcceptedPart, text: string) {
+  const { intent, action } = unit.request;
+  const { bindingRev, release } = unit.approval;
+  const { scope, run, origin } = a;
+  if (!release || "root" in origin || !text.isWellFormed()) return false;
+  const { part } = release;
+  const fence = digest([scope, intent, action, bindingRev]);
+  return createHash("sha256").update(text).digest("hex") === part.digest &&
+    same(accepted, { scope: scope.path, generation: scope.generation, work: origin, run, part, order: 0,
+      decision: { state: "committed", fence, receipt: { state: "committed", op: intent.op, index: 0, attempt: origin.attempt,
+        seq: "1", prior: [], changes: [part], resultRefs: [part] } } });
+}
