@@ -69,19 +69,22 @@ export async function installRetention(app: App, connect: RetentionConnect) {
           requireEvidence(original && typeof prove === "function", "unavailable");
           const { scope, store, root } = "request" in original ? original.request : original;
           const owner = { user: scope.user, chat: scope.chat, session: root };
-          const writer = inventory.seat(owner)?.current();
-          requireEvidence(writer && writer.store === store && (!request ||
+          // Retain the original seat, never a fresh lease at the same address.
+          // Its bound current() revalidates the writer on every observation.
+          const seat = inventory.seat(owner);
+          const writer = seat?.current();
+          requireEvidence(seat && writer && writer.store === store && (!request ||
             "request" in original && same(request, original.request) && writer.writer === request.writer &&
             writer.generation === scope.generation && writer.attempt === scope.path.attempt), "forbidden");
           let withdrawn = false;
           const active = () => !withdrawn && !released && !stop.aborted && !signal.aborted && held.current === read && held.provenance === prove;
-          function current(db: App["db"]) {
+          const current = (db: App["db"]) => {
             if (db !== app.db || !active()) return;
             const now = read.call(held, db);
-            if (now && same(now, original) && same(inventory.seat(owner)?.current(), writer) && active()) return now;
+            if (now && Bun.deepEquals(now, original, true) && Bun.deepEquals(seat.current(), writer, true) && active()) return now;
             withdrawn = true;
-          }
-          requireEvidence(current(app.db), "forbidden");
+          };
+          requireEvidence(same(current(app.db), original) && active(), "forbidden");
           const retained = provenance((db, who, origin) => {
             if (!same(who, scope) || !current(db)) return;
             return prove.call(held, db, who, origin);

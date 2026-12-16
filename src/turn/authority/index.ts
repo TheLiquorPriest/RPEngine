@@ -191,6 +191,17 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     async resolve(scope, refs, recipient) {
       const op = bound(scope);
       requireEvidence(op.facts.use.kind !== "recover" && op.facts.recipient === recipient, "forbidden");
+      const outline = op.held.outline;
+      if (outline?.materials.length && op.facts.use.kind === "evidence" && op.facts.use.action === "record"
+        && Bun.deepEquals(refs, op.facts.basis.sources, true)) {
+        // bound() has just proved the whole enrolled cut for this recipient.
+        // Only external references come from this issuer. A local revision
+        // may carry stricter material requirements and cannot be replaced.
+        requireEvidence(op.facts.enrollment && same(outline.materials.map(m => m.source), refs)
+          && refs.every(ref => !op.evidence.readable(ref, recipient)) && op.current(), "forbidden");
+        op.evidence.bounded(outline.materials, refs.length);
+        return { status: "resolved", sources: structuredClone(outline.materials) };
+      }
       return op.evidence.resolve(scope, refs, recipient);
     },
     async publish(scope, event) {
@@ -268,6 +279,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const registration = env.authority?.producer?.contractTools?.registration;
         const stamp = digest(facts);
         const lead = facts.leadAccess && structuredClone(facts);
+        const turn = locator.kind === "turn" && held.turnWriter !== undefined && structuredClone(facts);
+        if (turn) requireEvidence(held.turnWriter === owner, "stale");
         if (lead) requireEvidence(registration && issuer && leadCurrent(lead, issuer, registration), "forbidden");
         const original = recovery ? undefined : chatStamp(store, facts.scope);
         const stampOfTurn: TurnStamp | undefined = prior ? stamps.get(prior.pending) :
@@ -283,15 +296,16 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           if (locator.kind === "turn" && (!issuer?.fresh || source.leadIssuer !== issuer || !registration
             || !Bun.deepEquals(registration, issuer.registration(), true))) return false;
           const now = held.current(app.db);
-          if (!now || !sameScope(facts.scope, now.scope) || (lead ? !Bun.deepEquals(now, lead, true)
-            || !Bun.deepEquals(facts, lead, true) : digest(now) !== stamp)
-            || !prior && (!address(resolver, now) || writer(now) !== owner)
+          const originalFacts = lead || turn;
+          if (!now || (originalFacts ? !Bun.deepEquals(now, originalFacts, true)
+            || !Bun.deepEquals(facts, originalFacts, true) : !sameScope(facts.scope, now.scope) || digest(now) !== stamp)
+            || !prior && !turn && (!address(resolver, now) || writer(now) !== owner)
             || now.catalog && writer(now.catalog) !== aggregate) return false;
           if (now.leadAccess && (!registration || !issuer || issuer !== source.leadIssuer || !lead
             || !Bun.deepEquals(now.leadAccess.registration, registration, true)
             || !Bun.deepEquals(registration, issuer.registration(), true)
-            || !same(issuer.original(now.leadAccess.member.scope), now.producer)
-            || !same(held.liveActor?.member(), now.leadAccess.member))) return false;
+            || !Bun.deepEquals(issuer.original(now.leadAccess.member.scope), now.producer, true)
+            || !Bun.deepEquals(held.liveActor?.member(), now.leadAccess.member, true))) return false;
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
             if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
@@ -313,7 +327,9 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         };
         const candidate = page && "control" in page ? press(facts, page.target, page.control, page.variant) : undefined;
         if (page && !("control" in page)) readDestination(facts, page.target);
-        const retained = () => !app.builds.stopping.aborted && peer === handle && writer(facts) === owner && address(resolver, facts)
+        const retained = () => !app.builds.stopping.aborted && peer === handle
+          && (lead ? resolver.writer({ user: facts.scope.user, chat: facts.scope.chat, session: facts.root }, facts.store) === owner
+            : writer(facts) === owner && address(resolver, facts))
           && same(installation, resolver.inventory(locator.user).scope);
         const deliver = () => !draining && allowed() && retained()
           && chatStamp(store, facts.scope) === original && held.delivery?.(app.db) === true;

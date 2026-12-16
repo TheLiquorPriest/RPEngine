@@ -8,7 +8,7 @@ import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same, sources } from "../evidence/scope";
 import { artifactCall, checkedCut } from "./lead-outline";
 import { automatic } from "./lead-release";
-import { Operation } from "./operation";
+import type { Operation } from "./operation";
 import { validate } from "./proof";
 import type { Admission, LeadIssuer } from "./types";
 
@@ -74,8 +74,7 @@ export async function bindReply(app: App, clock: Clock, local: AsyncLocalStorage
     validate(original, { kind: "producer", user: scope.user, producer: original.producer });
     const next = checkedCut(original, action === "check" && outline?.content?.chosen.bindingRev
       ? outline.content : undefined);
-    const child = new Operation(app, clock, next, parent.held,
-      peer, () => connection() === peer && parent.open && parent.current(), parent.retained);
+    const child = parent.contract(app, clock, next, peer, () => connection() === peer);
     try {
       requireEvidence(child.current(), "forbidden");
       const result = await local.run(child, run);
@@ -175,7 +174,11 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     return structuredClone(permit);
   }
 
-  function current(): ContractGrant | undefined {
+  function current() {
+    return observe()?.grant;
+  }
+
+  function observe() {
     const op = local.getStore();
     const a = op?.facts;
     const access = a?.leadAccess;
@@ -191,15 +194,16 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     const snapshot = { scope, store, root, actor, agent, run, origin, basis, use, limits, checkpoint,
       entries: entry ? [draft, entry] : [draft], role: access.role?.name };
     const grant = structuredClone(snapshot);
-    const valid = () => op.open && op.current() && Bun.deepEquals(grant, snapshot, true)
+    const matches = () => Bun.deepEquals(grant, snapshot, true)
       && Bun.deepEquals(installed, registration, true) && Bun.deepEquals(installed, issuer.registration(), true);
+    const valid = () => op.open && op.current() && matches();
     const bound = () => local.getStore() === op && valid();
     const viewing = () => {
       const child = local.getStore();
       return bound() || !!(record && op.placement && child && child.held === op.held && child.facts.use.kind === "effect"
         && same(child.facts.binding, op.placement.unit) && child.current() && valid());
     };
-    return {
+    const accessGrant: ContractGrant = {
       ...grant, current: valid,
       visible: r => viewing() && (same(r, scope.grant) || covered(a, r) || !!placing && same(r, placing.part)) && op.held.visible(app.db, scope, a.recipient, r) && valid(),
       writable: (t, right) => bound() && (entry && same(entry.target, t)
@@ -248,6 +252,7 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
         if (viewing()) return release(op, request, candidate);
       },
     };
+    return { grant: accessGrant, matches };
   }
   return {
     registration, current,
@@ -264,10 +269,11 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     },
     async enter(use, run) {
       const parent = local.getStore();
-      const grant = current();
+      const observed = observe();
+      const grant = observed?.grant;
       const peer = connection();
       const access = parent?.facts.leadAccess;
-      requireEvidence(parent && access && peer && grant && grant.current()
+      requireEvidence(parent && access && peer && observed && grant && grant.current()
         && grant.use.kind === "evidence" && grant.use.action === "record", "forbidden");
       const { scope, origin, registry } = parent.facts;
       const workflow = access.output?.binding.workflow;
@@ -286,13 +292,13 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
         && same(use.target, { space: parent.scope.path.space, kind: "window-call", id: access.draft.target.name,
           rev: parent.scope.generation, digest: digest(["head", access.draft.target.name, {}]) })
         && access.reads.some(read => same(read, use)), "forbidden");
-      const child = new Operation(app, clock, checkedCut({ ...parent.facts, use: structuredClone(use) },
-        action === "check" && outline?.content?.chosen.bindingRev ? outline.content : undefined), parent.held,
-        peer, () => peer === connection() && grant.current(), parent.retained);
+      const child = parent.contract(app, clock, checkedCut({ ...parent.facts, use: structuredClone(use) },
+        action === "check" && outline?.content?.chosen.bindingRev ? outline.content : undefined),
+        peer, () => peer === connection() && observed.matches());
       try {
         requireEvidence(child.current(), "forbidden");
         const answer = await local.run(child, run);
-        requireEvidence(child.current() && grant.current(), "stale");
+        requireEvidence(child.current(), "stale");
         if (outline && edit) {
           outline.committed(edit, answer);
           const selected = parent.leadBinding;

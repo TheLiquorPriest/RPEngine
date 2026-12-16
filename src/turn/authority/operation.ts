@@ -134,6 +134,15 @@ export class Operation {
   draft?: Ref;
   placement?: { request: ReplyRequest; candidate: ReplyReleaseCandidate; unit: Unit; bindingRev: string };
   #verified = false;
+  #contractParent?: Operation;
+
+  // The contract callbacks below re-enter this exact parent on every
+  // observation. Only the requested use changes on an ordinary child.
+  contract(app: App, clock: Clock, next: Admission, peer: ContractFences, check: () => boolean) {
+    const child = new Operation(app, clock, next, this.held, peer, () => this.open && this.current() && check(), this.retained);
+    child.#contractParent = this;
+    return child;
+  }
 
   verifiedDraft() {
     const draft = this.draft;
@@ -237,6 +246,13 @@ export class Operation {
     const { scope, basis, use, origin, binding } = this.facts;
     // compare() calls the same synchronous authority check before walking refs.
     if (use.kind === "recover") return this.valid();
+    // valid() crosses the parent's current() (including its evidence
+    // walk) synchronously. Never reuse it for a different cut or draft.
+    const parent = this.#contractParent?.facts;
+    if (parent && !this.draft && !binding && !this.facts.beats
+      && parent.scope === scope && parent.store === this.facts.store && parent.recipient === this.facts.recipient
+      && parent.limits === this.facts.limits && parent.origin === origin && parent.basis === basis
+      && parent.enrollment === this.facts.enrollment && parent.checkpoint === this.facts.checkpoint) return this.valid();
     const refs = [scope.grant, ...basis.sources];
     if (this.draft) {
       try {

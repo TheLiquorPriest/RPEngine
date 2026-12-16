@@ -108,9 +108,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       && nonblank(writer.writer) && writer.generation === inventory(owner.user).scope.generation) return writer;
   }
 
-  function resolve(owner: SeatOwner, turn?: string): Catalog {
+  function resolve(owner: SeatOwner, turn?: string, writer = address(owner)): Catalog {
     const { user, chat, session } = owner;
-    const writer = address(owner);
     requireEvidence(writer && nonblank(session), "forbidden");
     const attempt = writer.attempt;
     requireEvidence(attempt === undefined || nonblank(attempt), "stale");
@@ -242,7 +241,11 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       return live.activation(structuredClone(scope), structuredClone(selector));
     }),
     cursorKey, catalog, inventory, limits: () => input.limits(), registry: () => input.registry(),
-    writer: owner => address(owner)?.writer, store: owner => address(owner)?.store, seat: owner => input.seat(owner),
+    writer(owner, store) {
+      const now = address(owner);
+      if (now && (store === undefined || store === now.store)) return now.writer;
+    },
+    store: owner => address(owner)?.store, seat: owner => input.seat(owner),
     pending: (...args) => input.pending(...args), recover: (...args) => input.recover(...args),
     work: current => input.work(current), open: () => input.open(),
     async close() { watching = undefined; cursorKey.fill(0); key.fill(0); await input.close(); },
@@ -253,14 +256,18 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const owner = { user, chat, session };
         const writer = address(owner);
         requireEvidence(writer?.attempt, "forbidden");
-        const target = resolve(owner, turn);
+        const target = resolve(owner, turn, writer);
         const held = await input.hold({ ...locator, address: structuredClone(target), writer: writer.writer }, signal);
         if (!held) return;
         const read = held.current;
-        return { ...held, current(db) {
+        // Observe the signed turn and its writer together. The application
+        // read may re-enter, so take this sample after it on every call.
+        return { ...held, turnWriter: writer.writer, current(db) {
           const a = read.call(held, db);
-          if (a && same(a.scope, target.scope) && a.store === target.store && same(writer, address(owner))
-            && same(target, resolve(owner, turn))) return a;
+          if (!a || a.root !== session || a.store !== target.store || !Bun.deepEquals(a.scope, target.scope, true)) return;
+          const observed = address(owner);
+          if (observed && Bun.deepEquals(writer, observed, true)
+            && Bun.deepEquals(target, resolve(owner, turn, observed), true)) return a;
         } };
       }
       if (locator.kind === "recover" || locator.kind === "producer") return input.hold(locator, signal);

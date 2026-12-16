@@ -1,7 +1,7 @@
 // A single turn window, provisioned by the owner. Only the mounted writer
 // can advance the content, lock and selection observed here.
 import { randomUUID } from "node:crypto";
-import type { ArtifactReply, AuthorityUse, Check, ContractGrant, JsonValue, Ref, Resolution, WindowDirectoryEntry } from "rp-harness/contract";
+import type { ArtifactReply, AuthorityUse, Check, ContractGrant, JsonValue, Ref, Resolution, SourceMaterial, WindowDirectoryEntry } from "rp-harness/contract";
 import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import type { Admission, ApprovalPlan, BeatProof, LeadAccess, ProducerCall } from "./types";
@@ -14,6 +14,9 @@ export interface OutlineGrant {
   phases: [string, string];
   rights: ("read" | "create" | "lock" | "pin" | "release" | "revise" | "amend")[];
   sources: Omit<Ref, "space">[];
+  // An inventory alone permits no part writes. Pin the input set before
+  // launch and confirm receipt separately under the actual lead.
+  input?: true;
 }
 
 type Action = "create" | "lock" | "bind" | "amend" | "revise";
@@ -55,7 +58,9 @@ export class LeadOutline {
   private readonly heads = new Map<string, Ref>();
   private readonly changes = new Map<string, { digest: string; sources: Ref[] }>();
 
-  constructor(readonly grant: OutlineGrant, readonly a: Admission, readonly access: LeadAccess, readonly references: Ref[]) {}
+  constructor(readonly grant: OutlineGrant, readonly a: Admission, readonly access: LeadAccess, readonly materials: SourceMaterial[]) {}
+
+  get references() { return this.a.basis.sources; }
 
   resolve(result: ResolutionOf) {
     const { grant, a, access } = this;
@@ -220,7 +225,7 @@ export class LeadOutline {
     const { content, a, grant, revision, resolution } = this;
     const { op, name } = call;
     const { basis, origin: work } = a;
-    if (this.phase !== grant.phases[0] || !same(args.definition, this.entry?.definition?.ref) || args.artifact !== grant.artifact || !resolution) return;
+    if (!grant.input || this.phase !== grant.phases[0] || !same(args.definition, this.entry?.definition?.ref) || args.artifact !== grant.artifact || !resolution) return;
     if (name === "artifact_create" ? content || "expectedRev" in args : !content || args.expectedRev !== content.revision.rev) return;
     const input = { ...args, basis, op };
     if (name === "artifact_bind") {
