@@ -96,8 +96,7 @@ export interface Composition {
 }
 
 async function checkInstallation(at: App, stop: AbortSignal, request: AdapterDeps["fetch"], clock: Clock) {
-  // The door mounts after the lane. Verify the installation saved by
-  // sign-in through the same adapter before the first owner is sealed.
+  // Recheck a remote selection at the door, only when requested.
   const { url, user } = at.config.lumiverse;
   const { secrets } = at;
   if (!url || !user || at.auth.owner !== user) throw new Error("forbidden");
@@ -339,9 +338,6 @@ export function compose(options: ComposeOptions = {}): Composition {
     { name: "history-lines", mount: async () => void (await installHistoryLines(shippedTexts())), mounted: () => installLines() },
     appArea({
       opened: (at) => {
-        // Never open signed threads on the ordinary, unguarded lane.
-        if (!retention && ["retention_owner", "retention_store", "retention_alias", "retention_original", "talk_authorization"]
-          .some(table => at.db.query(`SELECT 1 FROM ${table} LIMIT 1`).get())) throw new Error("unavailable");
         opened = at;
         if (!retention && options.seat !== false) mountEarlierReader(at, async (chat, signal) => {
           const host = door.lumiverse(), lane = made(), user = at.auth.owner;
@@ -349,8 +345,7 @@ export function compose(options: ComposeOptions = {}): Composition {
           const account = await checkInstallation(at, signal, request, clock);
           if (chat !== null) {
             const selected = await host.reads.chat(chat);
-            if (!selected || selected.id !== chat || selected.user !== user ||
-                selected.metadata.branched_from || selected.metadata.branch_at_message) throw Error("forbidden");
+            if (!selected || selected.id !== chat || selected.user !== user) throw Error("forbidden");
           }
           const current = () => {
             const session = host.session.state();
@@ -484,14 +479,20 @@ export function compose(options: ComposeOptions = {}): Composition {
       },
     })),
     ...(retention ? [retentionArea((at, stop) => retention(at, stop, {
-      check: () => checkInstallation(at, stop, request, clock),
+      // Startup has no network dependency. Individual remote operations
+      // still verify the selected account and chat at the door.
+      async check() {
+        const user = at.auth.owner;
+        const current = () => !!user && at.auth.owner === user && at.config.lumiverse.user === user
+          && !stop.aborted && !at.builds.stopping.aborted && at === app();
+        return { current, unchanged: async () => current() };
+      },
       async chat(id, signal) {
         const lane = made(), host = door.lumiverse(), user = at.auth.owner;
         if (!host || !user || lane.writes !== at.writes) throw new Error("unavailable");
         const account = await checkInstallation(at, AbortSignal.any([stop, signal]), request, clock);
         const selected = await host.reads.chat(id);
-        if (!selected || selected.id !== id || selected.user !== user ||
-            selected.metadata.branched_from || selected.metadata.branch_at_message) throw new Error("forbidden");
+        if (!selected || selected.id !== id || selected.user !== user) throw new Error("forbidden");
         const current = () => {
           const session = host.session.state();
           return account.current() && session.state === "signed-in" && session.user === user &&

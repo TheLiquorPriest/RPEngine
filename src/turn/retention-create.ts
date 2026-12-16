@@ -20,7 +20,7 @@ export function placed(app: App, chat: string | null) {
   const part = (s: string) => s && s !== "." && s !== ".." && !/[\\/\0]/.test(s);
   const row = app.db.query<NonNullable<Birth["placement"]>, [string, string, number]>(`
     SELECT t.character,t.folder,c.created,c.seed FROM tree_chat t JOIN chat c ON c.user=t.user AND c.id=t.chat
-    WHERE t.user=? AND t.chat=? AND c.deleted IS NULL AND t.deleted IS NULL AND c.source_chat IS NULL
+    WHERE t.user=? AND t.chat=? AND c.deleted IS NULL AND t.deleted IS NULL
       AND octet_length(t.character)+octet_length(t.folder)+coalesce(octet_length(c.seed),0)<=?`
   ).get(app.auth.owner, chat, app.config.workers.readBytes);
   requireEvidence(chat && row && part(row.character) && part(row.folder), "unavailable");

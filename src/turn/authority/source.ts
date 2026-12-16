@@ -285,8 +285,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       const aggregate = catalogSeat(user, chat);
       if (!aggregate || !same(aggregate.at.scope, scope) || !pinned(aggregate.at.store, "session", scope.session)) return false;
       if (chat !== undefined && !app.db.query(`SELECT 1 FROM tree_chat t JOIN chat c ON c.user=t.user AND c.id=t.chat
-        WHERE t.user=? AND t.chat=? AND t.deleted IS NULL AND c.deleted IS NULL
-          AND c.source_chat IS NULL AND c.source_message IS NULL`).get(user, chat)) return false;
+        WHERE t.user=? AND t.chat=? AND t.deleted IS NULL AND c.deleted IS NULL`).get(user, chat)) return false;
       let left = Math.min(limits.bytes, boardReadBytes);
       for (const { session, job: id } of members) {
         const { at, writer } = locate({ user, chat, session });

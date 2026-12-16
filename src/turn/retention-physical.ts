@@ -7,7 +7,7 @@ import type { AgentRef, DurablePort, EffectIntent, HostUserScope, Ref, TrustedRu
 import type { App } from "../app/app";
 import { sessionDatabases } from "../tree/session-database";
 import { requireEvidence, same } from "./evidence/scope";
-import { placedMember, type Membership, type PhysicalWriter, type RetentionOwner } from "./retention-issuer";
+import { placedMember, type Location, type Membership, type PhysicalWriter, type RetentionOwner } from "./retention-issuer";
 import { openingRetention } from "./retention";
 import { placementStamp } from "./retention-placement";
 
@@ -53,7 +53,7 @@ export interface CreatorInventory {
   // The creator withdraws the whole stamp before a physical lease changes.
   // A missing or unverifiable original cannot be replaced by a file lookup.
   current(): { scope: HostUserScope; stamp: string; stores: number } | undefined;
-  enrolled(file: FileId): FileEnrollment | undefined;
+  enrolled(file: FileId, location: Location): FileEnrollment | undefined;
   signedTalk?(store: string, chat: string, session: string, opened: number): {
     member(): boolean;
     root(created: bigint): boolean;
@@ -208,7 +208,7 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
         const cancel = AbortSignal.any([stopped, stop]);
         const barred = () => !opened || builds.barred;
         requireEvidence(!builds.stopping.aborted && barred() && current() && !cancel.aborted, "unavailable");
-        const enrollment = inventory.enrolled({ ...file });
+        const enrollment = inventory.enrolled({ ...file }, location);
         requireEvidence(enrollment && Object.hasOwn(enrollment, "chat") && same(enrollment.scope, scope) &&
           enrollment.file.dev === file.dev && enrollment.file.ino === file.ino, "unavailable");
         const { chat, session, store, earlier, attempt, members } = enrollment;
@@ -261,7 +261,7 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
             lost = true;
             return;
           }
-          const grant = inventory.enrolled({ ...file });
+          const grant = inventory.enrolled({ ...file }, location);
           if (grant && grant.file.dev === file.dev && grant.file.ino === file.ino &&
               same(grant.scope, scope) && Object.hasOwn(grant, "chat") && grant.chat === chat &&
               grant.session === session && grant.store === store && grant.earlier === earlier &&
@@ -310,7 +310,7 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
               // placement writes. The writer and all its peers keep their lease.
               const next = cut();
               requireEvidence(next && pinned === before && next.stamp === before.stamp && next.stores === before.stores &&
-                next.additions === before.additions + 3 && inventory.enrolled(file)?.members === members + 1, "conflict");
+                next.additions === before.additions + 3 && inventory.enrolled(file, location)?.members === members + 1, "conflict");
               staged = next;
               extending = true;
               let alias: ReturnType<typeof attach>;
