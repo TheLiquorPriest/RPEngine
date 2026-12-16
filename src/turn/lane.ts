@@ -75,7 +75,7 @@ import { type EventsDeps, givenViews, ownTo, toldRows, turnEvents } from "./even
 import { FactsRegistry, turnFacts } from "./facts";
 import { ImprovisedStore } from "./improvise";
 import { JOB_KIND, jobRowOf } from "./jobs";
-import { kvStore, servedUser, storeUsers, type Writes } from "./kv";
+import { kvStore, servedUser, type Writes } from "./kv";
 import { TurnLedgerStore } from "./ledger";
 import { PROMPT_MAP_FILE, PROMPT_MAP_FILENAME, type TurnPrompts, turnPrompts } from "./prompt";
 import { type LeadChoice, leadChoices, sceneRead } from "./lore-kept";
@@ -229,7 +229,7 @@ export function chatTaker(d: { store: Store; writes: Writes; chats: TreeChats; r
     const reads = d.reads();
     if (reads === null) throw new RouteError(503, "RPE is not connected to Lumiverse, so it cannot look this chat up yet: try again once it is.");
     const lv = await reads.chat(chat);
-    if (lv === null) throw new RouteError(404, "Lumiverse has no such chat of yours, so RPE holds nothing of it.");
+    if (lv === null || lv.id !== chat || lv.user !== user) throw new RouteError(404, "Lumiverse has no such chat of yours, so RPE holds nothing of it.");
     const fork = await forkOf(reads, chat);
     const at = lv.metadata.branch_at_message;
     await d.writes.run(() => {
@@ -391,6 +391,7 @@ export interface TurnsOptions {
 
 /** Everything the turn lane made, for the composition and the routes. */
 export interface Turns {
+  app: App;
   playOwner?: import("./authority").InstalledPlay;
   authority?: LaneAuthority;
   panes?: import("./panes/binding").PaneBinding;
@@ -1624,7 +1625,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const codemodeWorker = assetPath(process.env.RPH_CODEMODE_WORKER);
   const authority = options.authority && mountAuthority(app, store, clock, env, options.authority,
     () => harness, scope => talks.agent(scope));
-  const talkRead = authority && { limits: app.config.live, checkpoint: options.talkCheckpoint };
+  const talkRead = { limits: app.config.live, checkpoint: options.talkCheckpoint };
   const harness = placingJobs(
     createHarness(env, {
       appName: "RPE",
@@ -1773,16 +1774,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       if (!(error instanceof WritesClosed)) app.log.warn("A chat's newest state could not be stored after its turn; a restart works it out from the stored state before it.", { error: error instanceof Error ? error.message : String(error) });
     },
   );
-  // A job a restart cut off goes on where its root session's database keeps it, listed as running again with `resumed` in its trace,
-  // when `durable.resumeJobs` is on (as shipped); else, or for a job of an earlier build, it is kept as interrupted, with Resume, and
-  // told (§13.5). Either is RPH's, on its user's first call of the jobs: each user the store holds is listed once now that the harness
-  // and the lane its end is told to are made, so his jobs go on or are shown as interrupted at once, before he calls. A list that
-  // fails is logged, and the start goes on.
-  if (options.resumeOnStart !== false && !options.authority) {
-    for (const user of storeUsers(app.db)) {
-      harness.jobs.list({ user, limit: 1 }).catch((error: unknown) => app.log.error("the jobs a restart cut off could not be listed at RPE's start", { user, error: error instanceof Error ? error.message : String(error) }));
-    }
-  }
   const secretMarks = (at: LoreScope): Promise<LinesPart | undefined> => secretMarkLines(loadGuidance(files, chatLevels(at)));
   const given = (scope: Scope, agent: AgentRef, refs: readonly string[], moment: AttachMoment) => givenViews(eventsDeps, joined(scope), agent, refs, moment);
   // How each entry of a turn's prompt stood, for the Turn page: from the list the turn kept with its request, and what its lead did to its own window, read from the trace its folder keeps.
@@ -1805,7 +1796,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { playOwner: options.authority?.leadIssuer?.play, authority: authority?.lane, talkRead, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
+  built = { app, playOwner: options.authority?.leadIssuer?.play, authority: authority?.lane, talkRead, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   built.panes = authority?.panes(built);
   return built;
 }

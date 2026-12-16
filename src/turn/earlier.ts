@@ -81,8 +81,7 @@ function reader(app: App, verify: Verify) {
       if (!active() || realpathSync.native(files) !== files ||
           db.query("SELECT 1 FROM session WHERE user=? AND id=?").get(user, session) ||
           db.query("SELECT 1 FROM job WHERE user=? AND id=?").get(user, session) ||
-          chat !== null && !db.query(`SELECT 1 FROM chat WHERE user=? AND id=? AND deleted IS NULL
-            AND source_chat IS NULL AND source_message IS NULL`).get(user, chat)) return unavailable;
+          chat !== null && !db.query(`SELECT 1 FROM chat WHERE user=? AND id=? AND deleted IS NULL`).get(user, chat)) return unavailable;
 
       const ownerKey = chat === null ? { user, session } : { user, chat };
       const path = await location(db, files).file(ownerKey);

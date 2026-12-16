@@ -1,6 +1,7 @@
 // §5.revisions. Preserve the original page press apart from the destination's
 // current view. A tool argument, an account id or a copied scope is insufficient.
-import type { Control, OwnerCandidate, OwnerCommand, TrustedScope } from "rp-harness/contract";
+import * as harness from "rp-harness";
+import type { Control, OwnerCandidate, OwnerCommand, RunScope, RunView, StandingView, TrustedRunScope, TrustedScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import type { CallAuth } from "../../app/routes";
 import type { Store } from "../../store";
@@ -11,7 +12,7 @@ import type { Admission, Destination, Press, ReadTarget } from "./types";
 
 export function authenticated(app: App, auth: CallAuth): boolean {
   const { user, credential } = auth;
-  if (auth.listener !== "tcp" || auth.access !== "page" || !credential || user !== app.config.lumiverse.user) return false;
+  if (auth.listener !== "tcp" || auth.access !== "page" || !credential || user !== app.auth.owner || user !== app.config.lumiverse.user) return false;
   const { kind, hash, madeBy, until } = credential;
   return (kind === "web" || kind === "page") && !!madeBy && madeBy !== "mcp server"
     && app.auth.holdOf(hash) === until && !!app.db.query(
@@ -132,4 +133,47 @@ export function press(facts: Admission, target: Press, control: Control, variant
   const argsDigest = digest({ scope: owner, control, variant });
   requireEvidence(facts.commandDigest === argsDigest, "forbidden");
   return { scope: owner, control, variant, argsDigest } satisfies OwnerCandidate;
+}
+
+/** The route already authenticated the caller. Recheck its lifetime at
+ * each read and immediately before handing a control to Harness. */
+export function ownerPage(app: App, auth: CallAuth, user: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  requireEvidence(user === auth.user && authenticated(app, auth), "forbidden");
+  requireEvidence(!app.builds.barred && !app.builds.stopping.aborted, "unavailable");
+}
+
+export function ownerScope({ user, session, chat, turn }: { user: string; session: string; chat?: string; turn?: string }) {
+  const { localScope } = harness as typeof harness & { localScope?(host: string, scope: RunScope): TrustedRunScope };
+  requireEvidence(localScope, "unavailable");
+  requireEvidence(chat !== undefined || turn === undefined, "forbidden");
+  return localScope("rpe", chat === undefined ? { user, session, chat } : { user, session, chat, turn });
+}
+
+export function livePress(view: RunView) {
+  const { generation, path } = ownerScope(view.scope);
+  const { chat, turn } = view.scope;
+  return { chat: chat ?? null, turn, run: view.run, generation: view.generation ?? generation,
+    epoch: path.epoch, attempt: path.attempt ?? (view.what === "job" ? view.generation ?? generation : undefined), rev: view.rev ?? digest(view) };
+}
+
+export function idlePress(user: string, chat: string, view: StandingView) {
+  const { path, generation } = ownerScope({ user, chat, session: view.session });
+  return { chat, generation, epoch: path.epoch, attempt: path.attempt, rev: digest(view),
+    sessionIncarnation: digest([view.session, view.key, view.stretches, view.last?.stretch ?? null]) };
+}
+
+export function ownerApproval(app: App, view: RunView, id: string) {
+  const wait = view.waits?.find(w => !w.ended && w.run === view.run && w.reason.on === "approval" && w.reason.id === id);
+  if (!wait?.agent || wait.reason.on !== "approval" || !same(wait.scope, view.scope)) return;
+  const { user, chat, turn } = view.scope;
+  const job = view.what === "job" ? view.run : undefined;
+  const row = app.db.query<{ tool: string; args: string; lane: string; at: number }, (string | number | null)[]>(`
+    SELECT tool,args,lane,asked AS at FROM approval WHERE user=? AND id=? AND chat=? AND turn IS ? AND job IS ?
+      AND state='waiting' AND call=? AND octet_length(agent)+octet_length(args)<=?
+      AND json_valid(agent) AND json_extract(agent,'$.id')=? AND json_valid(args)`)
+    .get(user, id, chat ?? "", turn ?? null, job ?? null, wait.reason.call, app.config.live.boardReadBytes, wait.agent.id);
+  if (!row) return;
+  return { ...row, kind: "approval" as const, id, agent: wait.agent.id, call: wait.reason.call, job,
+    text: row.tool, press: { ...livePress(view), rev: digest([view.run, id, wait.rev, row]) } };
 }

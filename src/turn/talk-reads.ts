@@ -3,7 +3,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import type {
   CommandReceipt, ReadBudget, ReadRange, ScopeRef,
-  TalkEntrySummary, TalkField, TalkHead, Target, TracePage, TrustedRunScope, Unavailable,
+  TalkEntrySummary, TalkField, TalkHead, TalkView, Target, TracePage, TrustedRunScope, Unavailable,
 } from "rp-harness/contract";
 import { type CallAuth, problemsOf, RouteError, traceRecord } from "../app";
 import type { TalkWork, TraceRecord } from "../shared/api";
@@ -11,7 +11,9 @@ import { advanceWork, emptyWork } from "../shared/talk-work";
 import type { Destination, ReadTarget } from "./authority";
 import { digest, EvidenceError, same } from "./evidence/scope";
 import type { Turns } from "./lane";
-import { steerOps } from "./steer";
+import { ownerPage, ownerScope } from "./authority/owner";
+import { NO_SESSION } from "./turns";
+import { recorded, saveControl, steerOps } from "./steer";
 import { talkShown } from "./talk";
 
 type WorkRow = TraceRecord & {
@@ -71,12 +73,20 @@ export function shown(head: TalkHead, epoch: string) {
   };
 }
 
+export function ownerThreadView(user: string, view: TalkView) {
+  const { session, chat, run, opened } = view;
+  const epoch = digest({ user, chat, session });
+  const generation = digest([epoch, opened]);
+  const rev = digest(view);
+  return { ...talkShown(view), rev, generation, epoch, stoppable: run ? { run, rev, generation, epoch } : undefined };
+}
+
 export function talkReader(turns: Turns, call: PageCall) {
   const { auth, user, signal } = call;
   signal.throwIfAborted();
   const authority = turns.authority;
   const binding = turns.talkRead;
-  if (!authority || !binding) return refuse("unavailable");
+  if (!binding) return refuse("unavailable");
   const { boardReadBytes: bytes, boardReadRows: scan } = binding.limits;
   if (![bytes, scan].every(n => Number.isSafeInteger(n) && n > 0)) refuse("overloaded");
   const budget = { bytes, scan, signal };
@@ -98,7 +108,7 @@ export function talkReader(turns: Turns, call: PageCall) {
   }
   function read<T>(target: ReadTarget, action: (scope: TrustedRunScope) => Promise<T>) {
     signal.throwIfAborted();
-    return authorized(authority!.read(auth, target, signal, async scope => {
+    const use = async (scope: TrustedRunScope) => {
       check(scope, call, target);
       const result = await action(scope);
       check(scope, call, target);
@@ -107,7 +117,17 @@ export function talkReader(turns: Turns, call: PageCall) {
         if (!own || own.chat !== scope.chat) refuse("removed");
       }
       return bounded(result);
-    }));
+    };
+    if (authority) return authorized(authority.read(auth, target, signal, use));
+    return authorized((async () => {
+      ownerPage(turns.app, auth, user, signal);
+      const chat = target.chat ?? undefined;
+      if (chat && turns.store.user(user).chat(chat)?.deleted !== null) refuse("removed");
+      if (target.session && turns.talks.scopeOf(user, target.session)?.session !== target.session) refuse("absent");
+      const result = await use(ownerScope({ user, chat, session: target.session ?? NO_SESSION }));
+      ownerPage(turns.app, auth, user, signal);
+      return result;
+    })());
   }
   function destination(id: string) {
     const owned = turns.talks.scopeOf(user, id);
@@ -255,6 +275,50 @@ export function talkReader(turns: Turns, call: PageCall) {
     });
   }
 
+  async function ownerThread(id: string, requested: "stopTalk" | "closeTalk", press?: Partial<Press>, lookup?: string) {
+    const scope = turns.talks.scopeOf(user, id);
+    const check = () => {
+      ownerPage(turns.app, auth, user, signal);
+      if (!scope || !same(scope, turns.talks.scopeOf(user, id))) refuse("removed");
+    };
+    check();
+    if (!scope || !talks || authority) return refuse("unavailable");
+    const view = async () => {
+      if (talks.head) return (await observe(id)).talk;
+      const v = await talks.get(scope);
+      check();
+      if (!v || v.session !== id || v.chat !== scope.chat) return refuse("absent");
+      return ownerThreadView(user, v);
+    };
+    const talk = await view();
+    const op = lookup ?? press?.op ?? crypto.randomUUID();
+    const argsDigest = digest([user, requested, id, press ?? null]);
+    const prior = recorded(turns, user, op);
+    if (prior) {
+      const { receipt } = prior;
+      if (receipt.target !== id || receipt.requested !== requested || !lookup && receipt.argsDigest !== argsDigest) refuse("stale");
+      return { talk, receipt, op, state: receipt.state, stopped: prior.done === true };
+    }
+    if (lookup) return refuse("absent");
+    if (press && (!press.op || !press.rev || talk.rev !== press.rev || talk.epoch !== press.epoch
+      || talk.generation !== press.generation || requested === "stopTalk" &&
+      (!press.run || press.run !== talk.stoppable?.run))) refuse("stale");
+    const receipt: CommandReceipt = { requested, target: id, op, argsDigest, observed: talk.rev,
+      generation: talk.generation, state: "uncertain", affected: [], survivors: [] };
+    await saveControl(turns, user, { receipt }, check);
+    const now = await view();
+    check();
+    if (!same(talk, now)) refuse("stale");
+    const done = requested === "stopTalk" ? await talks.stop(scope) : !!await talks.close(scope);
+    receipt.state = done ? "effective" : "refused";
+    if (done) receipt.affected.push(id);
+    await saveControl(turns, user, { receipt, done });
+    const updated = await view();
+    check();
+    turns.talks.recent?.closed(user, updated, requested === "stopTalk" && done);
+    return bounded({ talk: updated, receipt, op, state: receipt.state, stopped: requested === "stopTalk" && done });
+  }
+
   async function closeReceipt<T>(id: string, op: string, reply: (receipt: CommandReceipt) => Promise<T>,
     press?: Omit<Press, "run" | "op">) {
     if (!authority?.closeIntent || !talks?.closeReceipt || !talks.closeThread) return refuse("unavailable");
@@ -293,13 +357,14 @@ export function talkReader(turns: Turns, call: PageCall) {
   }
 
   return {
-    read, destination, head, entries, entry, authorized,
+    read, destination, head, entries, entry, authorized, ownerThread,
     async close(id: string, op: string, press: Omit<Press, "run" | "op">) {
       // Keep the command hold through the independent head read. Withdrawal
       // during that read must suppress even a previously committed receipt.
       return closeReceipt(id, op, async receipt => bounded({ talk: (await observe(id)).talk, receipt }), press);
     },
     async receipt(id: string, op: string) {
+      if (!authority) return { receipt: (await ownerThread(id, "closeTalk", undefined, op)).receipt };
       return closeReceipt(id, op, async receipt => bounded({ receipt }));
     },
     async view(id: string) {
@@ -355,6 +420,27 @@ export function talkReader(turns: Turns, call: PageCall) {
     },
     async work(id: string, after?: string, limit = scan) {
       const dest = destination(id);
+      if (!authority && !talks?.head) {
+        const recent = turns.talks.recent;
+        const scope = turns.talks.scopeOf(user, id);
+        if (!scope || !recent) return refuse("absent");
+        const active = turns.harness.live.running(user).find(v => v.what === "talk" && v.scope.user === user &&
+          v.scope.chat === scope.chat && v.scope.session === id);
+        const run = recent.latest(call, scope, active?.run);
+        if (!run || after) return missing(null, "unknown");
+        const records = await turns.trace.records(scope, run);
+        if (recent.latest(call, scope) !== run) return refuse("stale");
+        if (!records.length || records.length > Math.min(limit, scan)) return missing(run, "unknown");
+        let work = emptyWork(run);
+        for (const row of records) {
+          if (row.run !== run || row.scope.user !== user || row.scope.session !== id
+            || row.scope.chat !== scope.chat || row.seq !== work.seq + 1) return missing(run, "unknown");
+          work = advanceWork(work, row);
+        }
+        const asks = work.asks.map(ask => ({ ...ask, approval: !work.ended && ask.answer === null && ask.question
+          && turns.talks.waiting(scope, ask, bytes) ? ask.question : null }));
+        return bounded({ ...work, asks, now: Date.now() });
+      }
       return read({ ...dest, operation: "talk-head", depth: "summary" }, async scope => {
         const value = await head(scope);
         if ("unavailable" in value) return missing(null, value.unavailable);

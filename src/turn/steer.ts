@@ -3,11 +3,13 @@
 // hold reasons, wake and replay. Never retry a refusal through a positional API.
 import type { Database } from "bun:sqlite";
 import type { ApprovalTarget, CommandReceipt, CommandResult, Control, JobTarget, JobView, LiveCommand, OwnerCommand, OwnerScope, Ref, TrustedRunScope } from "rp-harness/contract";
+import { idlePress, livePress, ownerApproval, ownerPage, ownerScope } from "./authority/owner";
 import { RouteError } from "../app";
 import type { SteerPress, SteerReply } from "../shared/steer";
 import { JoinedTurnError } from "../store";
 import { digest, EvidenceError, same } from "./evidence/scope";
 import type { Turns } from "./lane";
+import { jobPoint } from "./job-record";
 import type { Destination, SteerAction, SteerCall, SteerChoice } from "./steer-binding";
 
 type Scope = TrustedRunScope & OwnerScope;
@@ -248,7 +250,8 @@ export function steerOps(turns: Turns) {
       if (!row || row.chat !== action.chat) throw new RouteError(404, "missing");
       if (row.joined !== null) throw new JoinedTurnError(action.turn, row.joined);
     }
-    check(authority && steering, "unavailable");
+    if (!authority) return ownerControl(turns, call, action, pressed, showJob);
+    check(steering, "unavailable");
     const op = pressed?.op ?? crypto.randomUUID();
     const choice = await steering.choice({ user: call.user, auth: call.auth, signal: call.signal }, action, op, pressed, mandate);
     check(choice !== "ambiguous", "ambiguous");
@@ -317,6 +320,12 @@ export function steerOps(turns: Turns) {
         return { ...reply, job };
       });
     },
+    tool(user: string, signal: AbortSignal, action: SteerAction, press?: SteerPress) {
+      return guarded(async () => {
+        check(!turns.authority, "forbidden");
+        return ownerControl(turns, { user, signal }, structuredClone(action), structuredClone(press));
+      });
+    },
     assistant(user: string, mandate: Ref, action: SteerAction, press: SteerPress) {
       return guarded(async () => {
         const steering = turns.authority?.steering;
@@ -332,7 +341,13 @@ export function steerOps(turns: Turns) {
         page(call);
         const { authority } = turns;
         const steering = authority?.steering;
-        check(steering && authority, "unavailable");
+        if (!authority) {
+          ownerPage(turns.app, call.auth, call.user, call.signal);
+          const prior = recorded(turns, call.user, op);
+          if (!prior) throw new RouteError(404, "missing");
+          return { receipt: prior.receipt };
+        }
+        check(steering, "unavailable");
         const original = await steering.original({ user: call.user, auth: call.auth, signal: call.signal }, op);
         if (!original) throw new RouteError(404, "missing");
         const { target, control, variant } = structuredClone(original);
@@ -364,4 +379,168 @@ export function relaySteer(turns: Turns, user: string, action: SteerAction, cont
   if ("mandate" in context) return service.assistant(user, context.mandate, action, context.press);
   check(context.call.user === user, "forbidden");
   return service.page(context.call, action, context.press);
+}
+
+export function recorded(turns: Turns, user: string, op: string): SteerReply | undefined {
+  const prior = turns.store.db.query<{ value: string }, [string, string]>(
+    "SELECT value FROM kv WHERE user=? AND key=?").get(user, "turn.control." + op);
+  if (prior) return JSON.parse(prior.value);
+}
+
+// Positional Harness controls have no receipt argument. Reserve the page's
+// operation before dispatch so a lost response cannot repeat an effect.
+async function ownerControl(turns: Turns, call: Pick<SteerCall, "user" | "signal"> & Partial<Pick<SteerCall, "auth">>, a: SteerAction, p?: SteerPress, showJob?: (view: JobView) => void): Promise<SteerReply> {
+  const { user, auth, signal } = call;
+  const { app, harness: { live, jobs, talks } } = turns;
+  const checkPage = () => {
+    if (auth) return ownerPage(app, auth, user, signal);
+    signal.throwIfAborted();
+    check(user === app.auth.owner && user === app.config.lumiverse.user, "forbidden");
+    check(!app.builds.barred && !app.builds.stopping.aborted, "unavailable");
+  };
+  checkPage();
+  const op = p?.op ?? crypto.randomUUID();
+  const argsDigest = digest([user, a, p ?? null]);
+  const prior = recorded(turns, user, op);
+  if (prior) {
+    check(prior.receipt.argsDigest === argsDigest, "conflict");
+    return prior;
+  }
+  const point = "job" in a && p ? jobPoint(turns.store, user, a.job, app.config.live.boardReadBytes) : undefined;
+  const job = "job" in a ? await jobs.get(user, a.job) : undefined;
+  if ("job" in a && (!job || job.id !== a.job || job.scope.user !== user)) throw new RouteError(404, "missing");
+  let to = a.kind === "tell" ? a.to : "";
+  if (to.startsWith("#")) {
+    try { to = decodeURIComponent(to.slice(1)); } catch { check(false, "invalid"); }
+  }
+  const key = "key" in a ? a.key : to.startsWith("@") ? to.slice(1) : undefined;
+  if (key !== undefined) check(key.trim() && key !== "player", "invalid");
+  const running = live.running(user).filter(v => v.scope.user === user);
+  const named = "chat" in a && key && running.find(v => v.scope.chat === a.chat && v.sessions.some(s => s.key === key));
+  const run = ("run" in a && a.run) || job?.id || p?.run || (named && named.run) ||
+    ("turn" in a && turns.runs.running(user, a.turn)?.traceRun) || undefined;
+  const view = run ? running.find(v => v.run === run) : undefined;
+  const chat = "chat" in a ? a.chat : job?.scope.chat ?? view?.scope.chat;
+  if (chat) check(turns.store.user(user).chat(chat)?.deleted === null, "forbidden");
+  if (view) check(view.scope.chat === chat && (!job || view.what === "job" && same(job.scope, view.scope)));
+  const turn = "turn" in a ? a.turn : view?.scope.turn ?? job?.scope.turn;
+  const standing = async () => chat && key ? (await turns.harness.sessions.standing(user, chat))
+    .find(s => s.key === key && (s.state === "idle" || s.state === "paused")) : undefined;
+  const idle = p && !view && !run ? await standing() : undefined;
+  const scope = p && job && !view ? ownerScope(job.scope) : undefined;
+  const press = idle && chat ? { ...idlePress(user, chat, idle), run: undefined, turn: undefined } : view && p ? livePress(view) : { generation: job?.target?.generation ?? scope?.generation ?? view?.generation ?? digest({ user, job: job?.started, started: view?.started, run }), chat: chat ?? null,
+    turn, run: job?.target?.run ?? undefined, epoch: scope?.path.epoch, rev: job?.target?.rev ?? point?.stamp ?? view?.rev ?? digest(view ?? job ?? a), attempt: scope?.path.attempt ?? job?.target?.generation ?? scope?.generation };
+  const requested = a.kind === "sayJob" || a.kind === "sayTurn" ? "say" : a.kind === "holdJob" ? "pauseJob"
+    : a.kind === "stopStretch" ? "stopSession" : a.kind;
+  const target = "id" in a ? a.id : "question" in a && a.kind === "answer" ? a.question : "job" in a ? a.job
+    : "key" in a ? a.key : "lane" in a ? a.lane : "agent" in a ? a.agent : "to" in a ? a.to
+    : "session" in a ? a.session : turn && ("turn" in a || a.kind === "stopTurn") ? turn : run;
+  check(target && op.trim() && op.length <= app.config.live.boardReadBytes, "invalid");
+  const receipt: CommandReceipt = { requested, target, op, argsDigest, observed: p?.rev ?? press.rev,
+    generation: press.generation, state: "uncertain", affected: [], survivors: [] };
+  const reply: SteerReply = { receipt };
+  const agent = "agent" in a ? view?.agents.find(v => v.id === a.agent) : undefined;
+  const ask = a.kind === "answer" && view?.asking?.find(q => q.id === a.question && q.agent.id === a.agent
+    && q.call === a.call && q.run === run && q.state === "open");
+  const approval = p && a.kind === "approval" && view ? ownerApproval(app, view, a.id) : undefined;
+  const session = view?.sessions.find(s => s.key === key);
+  const active = turn && turns.runs.running(user, turn);
+  const lead = active && active.traceRun === run ? active.lead : undefined;
+  const stopLead = a.kind === "stopTurn" || !!lead && (a.kind === "stopSession" || a.kind === "stopStretch"
+    ? key === lead : a.kind === "stopLane" && view?.agents.some(v => (v.key ?? v.definition) === lead && v.agentLane === a.lane));
+  if (view && "turn" in a) check(view.scope.turn === a.turn);
+  if ("job" in a && "run" in a && a.run !== undefined) check(job && a.run === job.id);
+  if (p) {
+    const attempt = auth && (a.kind === "retry" || a.kind === "runOn") ? digest([press, a.agent]) : press.attempt;
+    check(p.chat === press.chat && p.turn === press.turn && p.generation === press.generation && p.run === press.run
+      && p.epoch === press.epoch && p.attempt === attempt && p.rev === (ask ? ask.rev : approval?.press.rev ?? press.rev)
+      && p.sessionIncarnation === (idle && chat ? idlePress(user, chat, idle).sessionIncarnation : session?.stretch));
+    if (key) check(session || idle);
+    if ("lane" in a) check(view?.agents.some(v => v.agentLane === a.lane));
+    if ("agent" in a) check(agent && (a.kind !== "answer" || ask));
+    if (a.kind === "approval") check(approval);
+    if (a.kind === "stopStretch") check(view?.what === "stretch");
+    if (a.kind === "stopTalk") check(view?.what === "talk" && view.scope.session === a.session);
+    if (a.kind === "answerJob") check(job?.asks?.target && job.asks.target.question === a.question && job.asks.target.questionRev === a.questionRev);
+    check(view || job || idle);
+    if (a.kind === "runOn") check(Object.keys(a.on).length && Object.values(a.on).every(v => v?.trim()), "invalid");
+  }
+  if (stopLead) check(lead && turn && p?.confirmTurn === turn, "turn_confirmation");
+  else check(!p?.confirmTurn);
+  if (a.kind === "tell") check(to && to !== "@player" && a.text.trim(), "invalid");
+  const validate = () => {
+    checkPage();
+    if (view) check(same(view, live.running(user).find(v => v.run === run && v.scope.user === user)));
+    if (approval && view) check(same(approval, ownerApproval(app, view, approval.id)));
+    if (a.kind === "approval") check(app.db.query(`SELECT 1 FROM approval WHERE user=? AND id=? AND chat=? AND job IS ?
+      AND (? IS NULL OR turn=?) AND state='waiting'`).get(user, a.id, chat ?? "", job?.id ?? null, turn ?? null, turn ?? null));
+    if (point) check(point.current());
+    if (job) check(app.db.query("SELECT 1 FROM job WHERE user=? AND id=? AND started=? AND state=?").get(user, job.id, job.started, job.state));
+  };
+  if (p) await saveControl(turns, user, reply, validate);
+  if (idle) check(same(idle, await standing()) && !live.running(user).some(v =>
+    v.scope.chat === chat && v.sessions.some(s => s.key === key)));
+  validate();
+  async function apply() {
+    if (stopLead && turn) return turns.lane.stop(user, turn);
+    switch (a.kind) {
+      case "pauseTurn": case "letGoTurn": return live[a.kind](user, a.chat, a.turn);
+      case "sayTurn":
+        if (!view || view.scope.turn !== a.turn || !lead) return false;
+        if (view.what === "stretch") return !!await live.tell(user, a.chat, "@" + lead, a.text,
+          { turn: a.turn, session: view.scope.session, urgent: true, wake: true });
+        return live.say(user, view.run, a.text);
+      case "tell": {
+        const became = await live.tell(user, a.chat, to, a.text, { urgent: a.urgent, wake: a.wake,
+          ...(view && { turn: view.scope.turn, session: view.scope.session }) });
+        reply.became = became || null;
+        return !!became;
+      }
+      case "pauseSession": case "letGoSession": case "stopSession": return live[a.kind](user, a.chat, a.key);
+      case "stopStretch": return !!chat && live.stopSession(user, chat, a.key);
+      case "pauseLane": case "letGoLane": case "stopLane": return live[a.kind]?.(user, a.chat, a.lane);
+      case "pause": case "letGo": return !!view && live[a.kind](user, a.run);
+      case "answer": return !!ask && live.answer?.(user, a.run, a.agent, a.call, a.text);
+      case "retry": reply.did = await live.retry?.(user, a.run, a.agent) ?? null; return !!reply.did;
+      case "runOn": return live.runOn?.(user, a.run, a.agent, a.on);
+      case "stopTalk": return view?.what === "talk" && view.scope.session === a.session && talks?.stop(view.scope);
+      case "approval": {
+        const result = await turns.approvals.answer(user, a.id, a.answer);
+        reply.answered = result.ok;
+        reply.settled = !result.ok && result.why === "settled";
+        return result.ok;
+      }
+      case "sayJob": return view?.what === "job" && live.say(user, a.job, a.text);
+      case "pauseJob": return view?.what === "job" && live.pause(user, a.job);
+      case "letGoJob": case "holdJob": case "cancelJob": case "answerJob": {
+        if (a.kind === "letGoJob" && view) return live.letGo(user, a.job);
+        const result = a.kind === "answerJob" ? await jobs.answer(user, a.job, a.answer)
+          : await jobs[a.kind === "holdJob" ? "hold" : a.kind === "cancelJob" ? "cancel" : "letGo"](user, a.job);
+        if (!result || "refused" in result) return false;
+        showJob?.(result);
+        return true;
+      }
+    }
+  }
+  reply.done = !!await apply();
+  receipt.state = reply.done ? "effective" : "refused";
+  if (reply.done) receipt.affected.push(target);
+  if (p) await saveControl(turns, user, reply);
+  checkPage();
+  if (job && reply.done && ["pauseJob", "letGoJob", "sayJob"].includes(a.kind)) {
+    const updated = await jobs.get(user, job.id);
+    if (updated && same(updated.scope, job.scope)) showJob?.(updated);
+  }
+  return reply;
+}
+
+export async function saveControl(turns: Turns, user: string, reply: SteerReply, reserve?: () => void) {
+  const key = "turn.control." + reply.receipt.op;
+  await turns.writes.run(db => {
+    const value = JSON.stringify(reply);
+    if (reserve) {
+      reserve();
+      check(db.run("INSERT OR IGNORE INTO kv(user,key,value) VALUES(?,?,?)", [user, key, value]).changes, "conflict");
+    } else check(db.run("UPDATE kv SET value=? WHERE user=? AND key=?", [value, user, key]).changes, "conflict");
+  });
 }

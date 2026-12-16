@@ -77,9 +77,10 @@ async function generation(
         cursor.file, binding.limits.boardReadBytes, scan, filter.from, filter.agent, filter.seqs, signal);
       if (file) return { file };
     } else {
-      const trace = await reader.rows({ scope: trusted, run, generation }, key, filter, scan, cursor.trace, page, head);
+      if (pin.liveOnly) page.gaps.push({ ...key, reason: "unknown" });
+      const trace = !pin.liveOnly && await reader.rows({ scope: trusted, run, generation }, key, filter, scan, cursor.trace, page, head);
       if (live && page.runs.length) {
-        requireEvidence(view.what === projection.what && view.state === head?.state, "stale");
+        requireEvidence(view.what === projection.what && view.state === (pin.liveOnly ? "active" : head?.state), "stale");
         if (projection.choices?.length) page.choices = projection.choices;
         if (pin.waitingRev && projection.decisions?.length) page.waiting = { rev: pin.waitingRev, items: projection.decisions };
       }
@@ -129,7 +130,11 @@ async function selected(reader: BoardReader, candidate: Candidate, filter: Filte
   // An exact board for the current generation needs the same committed
   // head as discovery. Whole-event lookups only need the immutable trace.
   const requested = activeGeneration ?? candidate.generation;
-  const caller = !head && !filter.seqs ? await pin.callerGeneration(scope, run) : undefined;
+  if (pin.liveOnly) {
+    if (activeGeneration) candidate.generation = activeGeneration;
+    else if (!candidate.generation) candidate.generation = await pin.callerGeneration(scope, run);
+  }
+  const caller = !pin.liveOnly && !head && !filter.seqs ? await pin.callerGeneration(scope, run) : undefined;
   if (!head && (!candidate.generation || caller === candidate.generation)) {
     requireEvidence(caller, "forbidden");
     const part = await reader.read({ ...candidate, generation: caller }, { depth: "summary", operation: "run-heads" }, async trusted => {

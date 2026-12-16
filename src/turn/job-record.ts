@@ -4,6 +4,7 @@ import { type CallAuth, type Infer, jobView, problemsOf, RouteError, runScope, s
 import { SERVER_SETTING_DEFS } from "../app/config";
 import { isRecord } from "../shared/json";
 import { digest, EvidenceError, requireEvidence, same } from "./evidence/scope";
+import { livePress, ownerPage, ownerScope } from "./authority/owner";
 import { jobFailure } from "./job-failure";
 import type { JobRoutesDeps } from "./job-routes";
 
@@ -91,11 +92,20 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
     const input = Buffer.byteLength(JSON.stringify([id, query]));
     if (input > bytes) throw new RouteError(413, "oversize");
 
-    const { job, size, current } = jobPoint(store, user, id, Math.min(bytes, limits?.documentBytes ?? bytes));
+    const point = jobPoint(store, user, id, Math.min(bytes, limits?.documentBytes ?? bytes));
+    const { job, size, current } = point;
     const { session, chat, turn } = job.scope;
     if (!authority) {
-      checked(job, query);
-      return bounded({ job, observation: null, lastCallError: null });
+      ownerPage(turns.app, auth, user, signal);
+      const active = checked(job, query);
+      if (!active) return bounded({ job, observation: null, lastCallError: null });
+      const live = turns.harness.live.running(user).find(v => v.what === "job" && v.run === id && same(v.scope, job.scope));
+      const { path, generation } = ownerScope(job.scope);
+      const press = live ? livePress(live) : { generation: job.target?.generation ?? generation, rev: job.target?.rev ?? point.stamp,
+        chat: chat ?? null, epoch: path.epoch, turn, run: job.target?.run ?? undefined, attempt: path.attempt };
+      requireEvidence(current(), "stale");
+      return bounded({ job, observation: { job: id, scope: job.scope,
+        press: { ...press, attempt: press.attempt ?? press.generation } }, lastCallError: null });
     }
     requireEvidence(owner, "forbidden");
     const result = await authority.read(auth, {

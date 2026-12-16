@@ -55,17 +55,19 @@ const decision = shape.named("WorkCommandDecision", "The disposition of a work o
 export type WorkPageRequest = WorkQuery | ({ action: "result" } & WorkRange)
   | { action: "command"; assignment: string; press: WorkPress };
 
+type PageBridge = Pick<WorkBridge, "matches" | "command"> & { reads: Pick<WorkBridge["reads"], "page" | "result"> };
+
 export interface WorkAccess {
   inputBytes(): number;
   run<T>(auth: CallAuth, address: WorkAddress, request: WorkPageRequest, signal: AbortSignal,
-    call: (bridge: WorkBridge, signal: AbortSignal) => Promise<T>): Promise<T>;
+    call: (bridge: PageBridge, signal: AbortSignal) => Promise<T>): Promise<T>;
 }
 
 type Call = { user: string; auth: CallAuth; signal: AbortSignal; query: WorkAddress; params: object; body?: unknown };
 
 export function workRoutes(access: WorkAccess) {
   async function use<Q extends WorkPageRequest, T>(call: Call, request: () => Q,
-    handle: (bridge: WorkBridge, signal: AbortSignal, selected: Q) => Promise<T>) {
+    handle: (bridge: PageBridge, signal: AbortSignal, selected: Q) => Promise<T>) {
     const { user, auth, signal, query } = call;
     try {
       requireWork(!signal.aborted, "cancelled");

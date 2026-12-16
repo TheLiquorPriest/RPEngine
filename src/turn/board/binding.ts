@@ -65,6 +65,8 @@ export interface BoardSnapshot {
   waitingRev: string | null;
   access?: string;
   idle?: BoardChoice[];
+  /** The local live API can report an execution before its trace has an index. */
+  liveOnly?: boolean;
   /** Selected or latest visible turn, never a replacement for an explicit selection. */
   turn?: string;
   /** Independent reader generation for run-heads, never a target generation. */

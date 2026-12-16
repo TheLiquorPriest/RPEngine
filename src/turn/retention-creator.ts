@@ -1,4 +1,4 @@
-// Private placement attestations. The file id selects one signed birth.
+// Private placement attestations. The signed placement identifies a store.
 // A selector, a matching path or an unsigned database never confers ownership.
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
@@ -20,7 +20,7 @@ import { placed, provision } from "./retention-create";
 import { piRetention, type CheckInstallation, type Installation, type RetentionAuthority, type RetentionConnect, type RetentionControl } from "./retention-install";
 import { retainedJobs, reservedSeat } from "./retention-job";
 import { retainedDurable } from "./retention";
-import { locations, type RetentionOwner } from "./retention-issuer";
+import { locations, type Location, type RetentionOwner } from "./retention-issuer";
 import { approvals, type OriginalLookup } from "./retention-original";
 import type { FileEnrollment } from "./retention-physical";
 import { exclusive, stamp } from "./retention-placement";
@@ -76,7 +76,7 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
   const before = stamp(secrets.path);
   let secret = await secrets.read(part);
   if (installing) {
-    requireEvidence(!existing && before && secret === null && live(), "unavailable");
+    requireEvidence(!existing && secret === null && live(), "unavailable");
     empty(app, true);
     account = await setup();
     requireEvidence(account && live() && before === stamp(secrets.path), "stale");
@@ -128,9 +128,8 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
       row.catalog === (item.catalog ? digest(item.chat) : null), "conflict");
     const path = fileOf(app, item);
     const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-    requireEvidence(stat?.isFile() && stat.nlink === 1n && stat.dev.toString() === item.device &&
-      realpathSync(path) === join(realpathSync(app.paths.files), relative(app.paths.files, path)) &&
-      stat.ino.toString() === item.inode && stat.birthtimeNs.toString() === item.created, "stale");
+    requireEvidence(stat?.isFile() && stat.nlink === 1n &&
+      realpathSync(path) === join(realpathSync(app.paths.files), relative(app.paths.files, path)), "stale");
     return item;
   }
   const byStore = (store: string) => verify(db.query<StoreRow, [string, number, string]>(
@@ -140,20 +139,23 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
   // A catalog's exact signed body pins every birth field. The physical
   // observer checks the file and live account on the same stack.
   function signedRoot(birth: Birth) {
-    const { store, device, inode, created } = birth;
+    const { store } = birth;
     const path = fileOf(app, birth);
     const body = encode(birth);
     const seal = sign(["birth", scope, body]);
     const catalog = digest(birth.chat);
-    const root = db.query(`SELECT 1 FROM retention_store WHERE user=? AND store=? AND catalog=? AND device=? AND inode=?
+    const root = db.query(`SELECT 1 FROM retention_store WHERE user=? AND store=? AND catalog=?
       AND body=? AND seal=?`);
-    return (time: bigint) => !!current() && String(time) === created && fileOf(app, birth) === path
-      && !!root.get(user, store, catalog, device, inode, body, seal);
+    return () => !!current() && fileOf(app, birth) === path
+      && !!root.get(user, store, catalog, body, seal);
   }
-  function enrolled(file: FileEnrollment["file"]): FileEnrollment | undefined {
+  function enrolled(file: FileEnrollment["file"], location: Location): FileEnrollment | undefined {
     if (!current()) return;
-    const item = verify(db.query<StoreRow, [string, number, string, string]>(
-      "SELECT " + fields + " AND device=? AND inode=?").get(user, bytes, String(file.dev), String(file.ino)));
+    // A restored database has a new file identity. Resolve its signed
+    // placement first, then hold the current file for this writer only.
+    const item = location.chat !== undefined ? catalog(location.chat) : verify(db.query<StoreRow, [string, number, string]>(
+      "SELECT " + fields + " AND store IN (SELECT destination FROM evidence_retention WHERE user=?1 AND origin='' AND kind='session' AND item=?)"
+    ).get(user, bytes, location.session));
     if (!item) return;
     const { session, store, attempt, placement, members } = item;
     return { scope: structuredClone(scope), chat: item.chat ?? undefined, file, session, store,
@@ -264,7 +266,7 @@ export function prepareRetainedOwner(app: App, turns: Turns, credential: CallAut
   }));
 }
 
-// A new install has no page yet. Authenticate the original sign-in under
+// A new install has no page yet. Check the configured owner under
 // the serving lock, before creating any proof key or opening a Pi writer.
 async function firstOwner(app: App, stop: AbortSignal, check: CheckInstallation) {
   requireEvidence(!creating.has(app), "conflict");
@@ -322,7 +324,7 @@ async function verifyFiles(app: App, source: Creator, added: readonly Birth[], s
       requireEvidence(pending.delete(fresh) && (fresh.chat ?? undefined) === location.chat &&
         (fresh.chat === null ? fresh.session === location.session : location.session === undefined), "conflict");
     } else {
-      const known = source.enrolled(file);
+      const known = source.enrolled(file, location);
       requireEvidence(known && --remaining >= 0 && known.chat === location.chat &&
         (known.chat === undefined ? known.session === location.session : location.session === undefined), "conflict");
     }
@@ -507,7 +509,11 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
             },
             file(store) {
               const birth = source.current() && source.byStore(store);
-              if (birth) return { path: fileOf(app, birth), dev: BigInt(birth.device), ino: BigInt(birth.inode) };
+              if (birth) {
+                const path = fileOf(app, birth);
+                const { dev, ino } = lstatSync(path, { bigint: true });
+                return { path, dev, ino };
+              }
             },
           });
           const issue: Publisher = (...args) => {
