@@ -2,8 +2,8 @@
 // extension's folder, which an update of the extension replaces under it. `rpe up --systemd` copies the
 // app file and the folders it reads beside it into RPE's data folder, and records the file it ran from
 // as the one source of updates. An update replaces the copy only after the new file has passed, keeping
-// the copy it replaces as known-good; a unit's pre-start step, written here once and never replaced by
-// an update, puts the known-good copy back when a swapped-in build does not come up.
+// the copy it replaces as known-good. The unit's pre-start step is refreshed with the managed copy
+// and puts the known-good copy back when a swapped-in build does not come up.
 //
 //   <data>/app/current/      the copy the service runs: rpe.js, guidance/, guidance-harness/, ui/ (its _docs/ the build's documents), and whatever else a later build's statement names
 //   <data>/app/known-good/   the copy the last swap replaced
@@ -13,13 +13,13 @@
 //   <data>/app/fell-back.json  what the pre-start step did when it did not come up: { from, to, starts, at }
 //   <data>/app/before-start.mjs  the pre-start step
 
-import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs";
 import { cp, mkdir, readFile, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { isRecord } from "../shared/json";
 import { readStatement, statedHash, statedNames, STATEMENT_FILE, verifyBuild } from "./build-statement";
 import { ownerOnlyFolder, readText, writeWhole } from "./disk";
-import { preStart } from "./recovery/unit-prestart";
+import { preStart, PREVIOUS_START_HASH } from "./recovery/unit-prestart";
 import type { CopyUpdate } from "./update";
 
 /** The app file in a build's folder. */
@@ -86,13 +86,21 @@ if (existsSync(marker)) {
 
 export const BEFORE_START = preStart(statedHash(LEGACY_START));
 
+/** An earlier updater can still own the handoff when this build first boots. */
+export function managedStart(script: string | null | undefined): boolean {
+  return script === BEFORE_START || (typeof script === "string" && statedHash(script) === PREVIOUS_START_HASH);
+}
+
 // Validate names before verifyBuild reads anything named by the statement.
-// Links, special files and writable inputs cannot become service programs.
+// Links, special files and entries outside the service's ownership rules are refused.
 export async function checkedTree(root: string, hash?: string, source = false,
   runtime?: { assets: Map<string, string>; observe(path: string): void }) {
+  const { safeOwnership } = await import("./recovery/unit");
+  const uid = process.getuid?.() ?? -1;
+  const primary = process.getgid?.() ?? -1;
   const check = (path: string) => {
     const s = lstatSync(path);
-    if (s.uid !== 0 && s.uid !== process.getuid?.() || s.mode & 0o022 ||
+    if (!safeOwnership(s, uid, primary) ||
         !(s.isDirectory() || (s.isFile() && s.nlink === 1))) throw new Error("Unsafe build entry.");
     runtime?.observe(path);
   };
@@ -154,10 +162,17 @@ export async function copyBuild(appFile: string, into: string): Promise<void> {
   const from = dirname(appFile);
   const stated = existsSync(join(from, STATEMENT_FILE)) ? readStatement(await readFile(join(from, STATEMENT_FILE), "utf8")) : null;
   await rm(into, { recursive: true, force: true });
-  await mkdir(into, { recursive: true });
+  await mkdir(into, { recursive: true, mode: 0o755 });
   await cp(appFile, join(into, APP_FILE));
   if (existsSync(join(from, STATEMENT_FILE))) await cp(join(from, STATEMENT_FILE), join(into, STATEMENT_FILE));
   for (const name of statedNames(stated)) if (name !== APP_FILE && existsSync(join(from, name))) await cp(join(from, name), join(into, name), { recursive: true });
+  // cp can preserve group write from the source even with a restrictive umask.
+  for (const name of await readdir(into, { recursive: true })) {
+    const path = join(into, name);
+    const s = lstatSync(path);
+    if (!(s.isDirectory() || (s.isFile() && s.nlink === 1))) throw new Error("Unsafe build entry.");
+    if (s.mode & 0o022) chmodSync(path, s.mode & 0o755);
+  }
 }
 
 /** The file updates come from, as the install recorded it; null where none is recorded. */

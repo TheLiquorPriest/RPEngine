@@ -14,7 +14,7 @@ import { target, pulseFile } from "../../src/app/recovery/runtime";
 import { install, type Driver, reserveStarts, planSwap, repairInstallation, type PlannedSwap } from "../../src/app/recovery/unit-install";
 import { loadConfig, dataPaths } from "../../src/app/config";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { lstat, chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, chmod, chown, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lineLog } from "../../src/app";
@@ -22,7 +22,8 @@ import { appRoutes, BUILDS_PATH, CHANGELOG_PATH, STATUS_PATH } from "../../src/a
 import { Answers } from "../../src/app/answers";
 import { RouteTable } from "../../src/app/routes";
 import { callRoute } from "./call";
-import { appCopyPlaces, copyUpdate, copyBuild, installCopy, LEGACY_START } from "../../src/app/app-copy";
+import { appCopyPlaces, BEFORE_START, checkedTree, copyUpdate, copyBuild, installCopy, LEGACY_START } from "../../src/app/app-copy";
+import { PREVIOUS_START_HASH } from "../../src/app/recovery/unit-prestart";
 import { sha256, statedHash, STATEMENT_FILE, statementOf, statementText, verifyBuild } from "../../src/app/build-statement";
 import * as statements from "../../src/app/build-statement";
 import { effective, replaceUnit, managedSwap, micros, verifyRuntime, commandMatches } from "../../src/app/recovery/unit";
@@ -347,6 +348,37 @@ describe("RPE's own copy takes a new build", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  test("Update accepts primary-group writes under umask 0002 and removes them only from the staged copy", async () => {
+    const mask = process.umask(0o002);
+    try {
+      const hash = await build("new2");
+      const copy = copyUpdate(data, join(dist, "rpe.js"), async () => null);
+      const folder = join(dist, "guidance");
+      await chmod(folder, 0o775);
+      await chmod(join(folder, "a.md"), 0o664);
+      expect(await checkedTree(dist)).toEqual({ hash, build: "new2" });
+      expect(await copy.fetch(hash)).toEqual({ build: "new2" });
+      const { next } = appCopyPlaces(data);
+      for (const name of ["", ...await readdir(next, { recursive: true })]) {
+        const s = await lstat(join(next, name));
+        expect(s.mode & 0o777).toBe(s.isDirectory() ? 0o755 : 0o644);
+      }
+      expect((await lstat(join(folder, "a.md"))).mode & 0o777).toBe(0o664);
+      const refused = async () => {
+        await expect(checkedTree(dist)).rejects.toThrow("Unsafe build entry.");
+        expect(await copy.fetch(hash)).toMatchObject({ refused: expect.stringContaining("Unsafe build entry.") });
+      };
+      await chmod(folder, 0o777);
+      await refused();
+      const other = process.getgroups?.().find(g => g !== process.getuid!() && g !== process.getgid!());
+      if (other !== undefined) {
+        await chown(folder, process.getuid!(), other);
+        await chmod(folder, 0o775);
+        await refused();
+      }
+    } finally { process.umask(mask); }
+  });
+
   async function managed(from = "old1", candidate?: MatchedBuild) {
     const bun = process.execPath;
     const p = appCopyPlaces(data);
@@ -417,11 +449,11 @@ describe("RPE's own copy takes a new build", () => {
       '  return { exitCode: 0, stdout: Object.entries(values).map(([k,v]) => k+"="+v).join("\\n") };',
       '};',
     ].join("\n"));
-    const prestart = async (contended = false) => {
+    const prestart = async (failure?: string) => {
       const run = Bun.spawn([bun, "--preload", preload, p.beforeStart, data, "5"], { stdout: "ignore", stderr: "pipe" });
       const error = await new Response(run.stderr).text();
-      if (contended) {
-        expect(error).toContain("database is locked");
+      if (failure) {
+        expect(error).toContain(failure);
         expect(await run.exited).not.toBe(0);
       } else {
         expect(error).toBe("");
@@ -498,11 +530,27 @@ describe("RPE's own copy takes a new build", () => {
     expect(actions).toEqual([]);
   });
 
+  test("pre-start accepts primary-group writes on current and its parents but refuses world write", async () => {
+    const { p, swap, prestart } = await managed();
+    await exclusive(data, "update", () => swap());
+    await chmod(p.current, 0o775);
+    await chmod(p.root, 0o775);
+    await prestart();
+    expect(await Bun.file(p.swapped).json()).toMatchObject({ starts: 1 });
+    await chmod(p.root, 0o777);
+    await prestart("Unsafe service transition.");
+    expect(await Bun.file(p.swapped).json()).toMatchObject({ starts: 1 });
+    await chmod(p.root, 0o775);
+    await chmod(p.current, 0o777);
+    await prestart();
+    expect(await current()).toContain("old1");
+  });
+
   test("the autonomous pre-start cannot spend a start while another owner still holds the transaction", async () => {
     const { p, swap, prestart } = await managed();
     await exclusive(data, "update", async () => {
       await swap();
-      await prestart(true);
+      await prestart("database is locked");
       expect(await Bun.file(p.swapped).json()).toMatchObject({ starts: 0 });
     });
     await prestart();
@@ -997,13 +1045,50 @@ describe("RPE's own copy takes a new build", () => {
     }
   });
 
-  test("one owner confirms an Update through the actual installed copy under the return reservation", async () => {
+  // Reconstruct the shipped .00–.02 script without keeping a second copy of it.
+  const previousStart = BEFORE_START.replace("const gid = process.getgid();\n", "")
+    .replace(/    const okMode = [^]*?check\(okMode\);/, "    check((Number(s.uid) === owner || s.uid === 0n) && !(s.mode & 0o022n));")
+    .replace(` || sha(t.pre) === "${PREVIOUS_START_HASH}"`, "");
+
+  test("a service refresh replaces only the exact previous pre-start even on the same build", async () => {
+    const { p, request, d, actions, text, service } = await replacement();
+    await build("old1");
+    request.version = "old1";
+    await writeFile(service.file, text);
+    const refresh = () => exclusive(data, "update", () => install(request, d));
+    await writeFile(p.beforeStart, previousStart + " ");
+    await expect(refresh()).rejects.toThrow("Cannot verify");
+    expect(actions).toEqual([]);
+    await writeFile(p.beforeStart, previousStart);
+    await chmod(p.current, 0o775);
+    await refresh();
+    expect(await readFile(p.beforeStart, "utf8")).toBe(BEFORE_START);
+    expect(await current()).toContain("old1");
+  });
+
+  test("a failed managed Update restores the exact previous pre-start", async () => {
+    const { p, swap, prestart } = await managed();
+    await writeFile(p.beforeStart, previousStart);
+    await exclusive(data, "update", () => swap());
+    expect(await readFile(p.beforeStart, "utf8")).toBe(BEFORE_START);
+    await writeFile(join(p.current, "rpe.js"), "// damaged");
+    await prestart();
+    expect(await readFile(p.beforeStart, "utf8")).toBe(previousStart);
+    expect(await current()).toContain("old1");
+  });
+
+  test.each(["current", "previous"])("one owner confirms an Update begun by the %s build under the return reservation", async updater => {
     const { hash, copy, swap, prestart, request, d, service, config, fields, p } = await replacement();
     const prior = await Bun.file(pulseFile(data)).json();
     await exclusive(data, "update", async () => {
       await expectReturn(data, prior, "new2", hash, await copy.installed());
       await swap();
     });
+    // The outgoing updater wrote both the journal and the script on disk.
+    if (updater === "previous") {
+      await writeFile(p.beforeStart, previousStart);
+      await writeFile(journal(data), JSON.stringify({ ...transition(data), pre: previousStart, candidatePreHash: undefined }));
+    }
     await prestart();
     const pulse = { boot: "0".padStart(32, "d"), invocation: "e".repeat(32), pid: process.pid, sequence: 2, target: target(config), build: "new2" };
     fields.InvocationID = pulse.invocation;

@@ -3,7 +3,7 @@
 import { lstatSync, realpathSync, readFileSync, linkSync, renameSync, unlinkSync, writeFileSync, fsyncSync, closeSync, openSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { basename, dirname } from "node:path";
-import { appCopyPlaces, BEFORE_START, LEGACY_START, copiedFile } from "../app-copy";
+import { appCopyPlaces, LEGACY_START, copiedFile, managedStart } from "../app-copy";
 import { randomUUID } from "node:crypto";
 import { sha256 } from "../build-statement";
 import { CONFIG_DEFAULTS } from "../config";
@@ -168,7 +168,7 @@ export async function verifyRuntime(ctl: Systemctl, service: RpeService, text: s
   generated(text, service, data, bun);
   const pre = appCopyPlaces(data).beforeStart;
   const script = fragment(pre);
-  requireFact(script && (script.text === BEFORE_START || script.text === LEGACY_START && !text.includes("\nTimeoutStopSec=")));
+  requireFact(script && (managedStart(script.text) || script.text === LEGACY_START && !text.includes("\nTimeoutStopSec=")));
   const get = await effective(ctl, service, text, [
     [bun, copiedFile(data), "serve", "--data", data],
     [bun, pre, data, String(Number(field(text, "StartLimitBurst")) - 1)],

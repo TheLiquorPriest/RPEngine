@@ -1,6 +1,9 @@
 // §4.6. This script has to run even when neither installed program starts.
 // It trusts only owner-controlled paths and fixed commands. On a retry each
 // generation is identified by its statement before moving it again.
+// SHA-256 of the managed script shipped in 3.2.2.5.00 through .02.
+export const PREVIOUS_START_HASH = "1ed9a93600bb125e614495c2f7fdb606c5b4703d2ad2ad708c17ecbdc602a923";
+
 export function preStart(legacyHash: string) {
   return String.raw`import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -11,12 +14,15 @@ const [, , data, tries] = process.argv;
 const app = join(data, "app");
 const check = yes => { if (!yes) throw Error("Unsafe service transition."); };
 const uid = process.getuid();
+const gid = process.getgid();
 const stat = path => lstatSync(path, { throwIfNoEntry: false, bigint: true });
 const safe = (path, dir = false, owner = uid) => {
   check(realpathSync(path) === path);
   for (let p = path; ; p = dirname(p)) {
     const s = stat(p);
-    check((Number(s.uid) === owner || s.uid === 0n) && !(s.mode & 0o022n));
+    const okMode = !(s.mode & 0o002n) && (Number(s.uid) === owner || s.uid === 0n) &&
+      (!(s.mode & 0o020n) || (s.uid !== 0n && Number(s.uid) === owner && (Number(s.gid) === owner || Number(s.gid) === gid)));
+    check(okMode);
     if (p === path) check(dir ? s.isDirectory() : s.isFile() && s.nlink === 1n);
     if (p === dirname(p)) return;
   }
@@ -108,7 +114,7 @@ check(/^[1-9]\d*$/.test(tries) && Number.isSafeInteger(+tries));
 if (t) {
   check(t.kind === "update" || t.kind === "install" || t.kind === "migration");
   const script = read(join(app, "before-start.mjs"));
-  check(!t.previous || script === t.pre || sha(t.pre) === "${legacyHash}");
+  check(!t.previous || script === t.pre || sha(t.pre) === "${legacyHash}" || sha(t.pre) === "${PREVIOUS_START_HASH}");
   // Only the switch owner may spend a start on the uncommitted data.
   // Never start a fallback over a migration's still-published account.
   if (t.cutover && t.phase !== "returning") {

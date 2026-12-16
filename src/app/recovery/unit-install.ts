@@ -4,7 +4,7 @@ import type { Cutover } from "./cutover";
 import { lstatSync, renameSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { APP_FILE, appCopyPlaces, BEFORE_START, checkedTree, copiedFile, isInstalledCopy, LEGACY_START, recordedSource, stageCopy } from "../app-copy";
+import { APP_FILE, appCopyPlaces, BEFORE_START, checkedTree, copiedFile, isInstalledCopy, LEGACY_START, managedStart, recordedSource, stageCopy } from "../app-copy";
 import { type AppConfig, dataPaths, loadConfig } from "../config";
 import { mustRun, type RpeService, type Systemctl } from "../up";
 import { lease, deniedFile } from "./lease";
@@ -538,7 +538,7 @@ export async function install<T>(i: Install, d: Driver, migrate?: (steps: Lifecy
   safePath(file, uid);
   const candidate = await stageCopy(data, appFile, i.version, original?.hash);
   const replace = original?.hash !== candidate.hash;
-  if (running && !migrate && !replace && previous!.text === text && source === file) {
+  if (running && !migrate && !replace && previous!.text === text && source === file && fragment(p.beforeStart)?.text === BEFORE_START) {
     unchanged(service.file, previous);
     unchanged(p.source, savedSource);
     await healthy(d, data, { kind: "install", service, bun, text, previous, original, candidate, invocation: old("InvocationID"), boot }, config, false, true);
@@ -710,7 +710,7 @@ export async function checkManagedSwap(ctl: Systemctl, service: RpeService, text
   safePath(bun, uid);
   const { config, update } = await managedSettings(service, text, data, bun);
   const previous = fragment(service.file);
-  requireFact(previous && fragment(p.beforeStart)?.text === BEFORE_START);
+  requireFact(previous && managedStart(fragment(p.beforeStart)?.text));
   const old = await verifyRuntime(ctl, service, previous.text, data, bun);
   quiet(old);
   requireFact(old("ActiveState") === "active" && old("SubState") === "running");

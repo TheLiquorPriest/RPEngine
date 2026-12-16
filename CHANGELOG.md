@@ -2,6 +2,18 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.03 "Esmeralda" (alpha), 16 Dec 2026
+
+Carries RPH 1.2.2.5.02 "Stock" on Pi 1.10.0.
+
+### Mended
+
+- On Linux, Update and service startup now accept files and folders writable by the service account’s private or primary group. RPE removes group and world write access from the copy it stages and leaves the extension’s files alone.
+
+### To know before you update
+
+If the older service still reports “Unsafe build entry.” after you update the extension in Lumiverse, run `rpe up --systemd` from the updated extension as the service account. Use the same Bun, service name and data folder as before.
+
 ## 3.2.2.5.02 "Esmeralda" (alpha), 16 Dec 2026
 
 Carries RPH 1.2.2.5.02 "Stock" on Pi 1.10.0.

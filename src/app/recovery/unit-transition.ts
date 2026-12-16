@@ -4,7 +4,9 @@
 import { forget, type Cutover } from "./cutover";
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { appCopyPlaces, BEFORE_START, checkedTree, LEGACY_START } from "../app-copy";
+import { appCopyPlaces, BEFORE_START, checkedTree, LEGACY_START, managedStart } from "../app-copy";
+import { statedHash } from "../build-statement";
+import { PREVIOUS_START_HASH } from "./unit-prestart";
 import { dataPaths, loadConfig } from "../config";
 import { mkdirSync } from "node:fs";
 import { oneFileAtATime } from "../disk";
@@ -33,6 +35,7 @@ export interface Transition {
   written?: Fragment;
   restored?: Fragment;
   pre: string | null;
+  candidatePreHash?: string;
   source: string | null;
   nextSource: string;
   fallback: string | null;
@@ -100,7 +103,7 @@ export function transition(data: string): Transition | null {
   if (t.memory) requireFact(!memoryRefusal(t.memory.before) && !memoryRefusal(t.memory.next) &&
     t.text.includes("\nMemoryMax=" + t.memory.next + "\n"));
   if (t.previous) generated(t.previous.text, t.service, data, t.bun);
-  requireFact(t.pre === null || t.pre === LEGACY_START || t.pre === BEFORE_START);
+  requireFact(t.pre === null || t.pre === LEGACY_START || managedStart(t.pre));
   if (t.publishing && !t.written) {
     const current = fragment(t.service.file);
     if (current?.text === t.text && current.stamp.startsWith(t.publishing + "/")) t.written = current;
@@ -108,7 +111,7 @@ export function transition(data: string): Transition | null {
   return t;
 }
 
-export async function prepare(data: string, facts: Omit<Transition, "phase" | "copies" | "originalStamp" | "candidateStamp" | "pre" | "source" | "fallback">) {
+export async function prepare(data: string, facts: Omit<Transition, "phase" | "copies" | "originalStamp" | "candidateStamp" | "pre" | "candidatePreHash" | "source" | "fallback">) {
   const p = appCopyPlaces(data);
   const copies = readdirSync(p.root).flatMap(name => {
     const item = /^known-good(?:-([1-9]\d*))?$/.exec(name);
@@ -118,9 +121,9 @@ export async function prepare(data: string, facts: Omit<Transition, "phase" | "c
   const candidateStamp = stamp(facts.replace ? p.next : p.current);
   requireFact(candidateStamp);
   const t: Transition = { ...facts, phase: "prepared", copies, originalStamp: stamp(p.current), candidateStamp,
-    source: fragment(p.source)?.text ?? null, pre: fragment(p.beforeStart)?.text ?? null,
+    source: fragment(p.source)?.text ?? null, pre: fragment(p.beforeStart)?.text ?? null, candidatePreHash: statedHash(BEFORE_START),
     fallback: fragment(p.fellBack)?.text ?? null };
-  requireFact(t.pre === null || t.pre === BEFORE_START || t.pre === LEGACY_START);
+  requireFact(t.pre === null || managedStart(t.pre) || t.pre === LEGACY_START);
   if (t.original) await checkedTree(p.current, t.original.hash);
   else requireFact(!stamp(p.current));
   if (t.replace) await checkedTree(p.next, t.candidate.hash);
@@ -319,7 +322,11 @@ export async function restore(data: string, ctl: Systemctl, t: Transition) {
     unlinkSync(p.swapped);
   }
   restoreUnit();
-  metadata(p.beforeStart, BEFORE_START, t.pre);
+  const script = fragment(p.beforeStart)?.text ?? null;
+  if (script !== t.pre) {
+    requireFact(candidateStart(t, script));
+    metadata(p.beforeStart, script, t.pre);
+  }
   sync(p.root);
   if (t.written) await mustRun(ctl, ["daemon-reload"]);
   if (t.previous) await verifyRuntime(ctl, t.service, t.previous.text, data, t.bun);
@@ -358,6 +365,12 @@ export function installationStamps(data: string) {
     source: fragment(p.source)!.stamp, pre: fragment(p.beforeStart)!.stamp };
 }
 
+// Only the previous updater wrote a journal without a candidate script hash.
+function candidateStart(t: Transition, script: string | null | undefined) {
+  const hash = t.candidatePreHash === undefined ? PREVIOUS_START_HASH : t.candidatePreHash;
+  return script && managedStart(script) && statedHash(script) === hash;
+}
+
 export async function verifyCandidate(data: string, t: Transition) {
   const p = appCopyPlaces(data);
   requireFact(t.phase === "testing" || t.phase === "confirmed");
@@ -368,7 +381,7 @@ export async function verifyCandidate(data: string, t: Transition) {
     await checkedTree(p.knownGood, t.original.hash);
   }
   unchanged(t.service.file, t.written ?? t.previous);
-  requireFact(fragment(p.source)?.text === t.nextSource && fragment(p.beforeStart)?.text === BEFORE_START);
+  requireFact(fragment(p.source)?.text === t.nextSource && candidateStart(t, fragment(p.beforeStart)?.text));
   if (t.cutover) {
     requireFact(!t.approval || !fragment(deniedFile(data)));
     requireFact((fragment(consentFile(data))?.stamp ?? null) === t.consent);
