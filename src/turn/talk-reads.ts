@@ -1,0 +1,514 @@
+// §5.resiliency, §5.3 and §5.7. The Assistant reads one authenticated catalog,
+// thread or run at a time. Stock owns the durable cut and the opaque cursors.
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import type {
+  CommandReceipt, ReadBudget, ReadRange, ScopeRef,
+  TalkEntrySummary, TalkField, TalkHead, Target, TracePage, TrustedRunScope, Unavailable,
+} from "rp-harness/contract";
+import { type CallAuth, problemsOf, RouteError, traceRecord } from "../app";
+import type { TalkWork, TraceRecord } from "../shared/api";
+import { advanceWork, emptyWork } from "../shared/talk-work";
+import type { Destination, ReadTarget } from "./authority";
+import { digest, EvidenceError, same } from "./evidence/scope";
+import type { Turns } from "./lane";
+import { steerOps } from "./steer";
+import { talkShown } from "./talk";
+
+type WorkRow = TraceRecord & {
+  path: ScopeRef; generation: string; revision: string;
+};
+
+export interface TalkReadBinding {
+  limits: { boardReadRows: number; boardReadBytes: number };
+  // The host joins exact event revisions to their parent and approved work
+  // fields. TraceSummary alone cannot prove which helper produced an answer.
+  checkpoint?(target: Target, rev: string, budget: ReadBudget): Promise<{
+    generation: string; path: ScopeRef; rev: string; work: TalkWork;
+    pending?: { stint: string; call: string; invocation: string }[];
+  } | undefined>;
+  project?(target: Target, page: TracePage, budget: ReadBudget): Promise<WorkRow[] | undefined>;
+}
+type PageCall = { user: string; auth: CallAuth; signal: AbortSignal };
+type EntryRequest = { field: TalkField; revision: string; generation: string; epoch: string; from: number; to: number; after?: string };
+type Position = { generation: string; scope: ScopeRef; epoch: string };
+type Press = { op: string; run: string; generation: string; rev: string; epoch: string };
+const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+function refuse(reason: Unavailable): never {
+  throw new RouteError(reason === "stale" || reason === "expired" ? 409 :
+    reason === "forbidden" || reason === "removed" || reason === "absent" ? 404 : 503, reason);
+}
+
+function check(scope: TrustedRunScope, call: PageCall, target: Destination) {
+  call.signal.throwIfAborted();
+  if (call.auth.user !== call.user || scope.user !== call.user || scope.chat !== (target.chat ?? undefined) ||
+      !Object.hasOwn(scope, "chat") || scope.turn !== undefined || scope.path.turn !== undefined || !scope.session || (target.session && target.session !== scope.session) ||
+      !scope.generation || !scope.host || !scope.principal || !scope.path.space || !scope.path.branch || !scope.path.epoch ||
+      scope.grant.space !== scope.path.space || !scope.grant.id || !scope.grant.kind || !scope.grant.rev || !scope.grant.digest || !scope.grant.space) refuse("forbidden");
+}
+
+function verify(scope: TrustedRunScope, page: Position, generation = scope.generation) {
+  if (page.generation !== generation || page.epoch !== scope.path.epoch || !same(page.scope, scope.path)) refuse("stale");
+}
+
+function sameReader(a: TrustedRunScope, b: TrustedRunScope) {
+  return a.user === b.user && a.session === b.session && a.chat === b.chat && a.generation === b.generation && a.host === b.host && a.principal === b.principal &&
+    same(a.path, b.path) && same(a.grant, b.grant);
+}
+
+function consistent(head: TalkHead) {
+  const target = head.stoppable;
+  return !!target?.run && target.run === head.latestRun && target.generation === head.generation &&
+    (head.view.run === undefined || head.view.run === target.run) && !!head.rev;
+}
+
+export function shown(head: TalkHead, epoch: string) {
+  return {
+    ...talkShown({ ...head.view, first: head.first?.preview ?? "" }),
+    generation: head.generation, rev: head.rev, epoch, indexState: head.indexState,
+    ...(head.first ? { firstSize: head.first.size, firstRevision: head.first.detail.rev } : {}),
+    ...(consistent(head) ? { stoppable: { run: head.stoppable!.run, generation: head.generation, rev: head.rev, epoch } } : {}),
+  };
+}
+
+export function talkReader(turns: Turns, call: PageCall) {
+  const { auth, user, signal } = call;
+  signal.throwIfAborted();
+  const authority = turns.authority;
+  const binding = turns.talkRead;
+  if (!authority || !binding) return refuse("unavailable");
+  const { boardReadBytes: bytes, boardReadRows: scan } = binding.limits;
+  if (![bytes, scan].every(n => Number.isSafeInteger(n) && n > 0)) refuse("overloaded");
+  const budget = { bytes, scan, signal };
+  const { talks, watches } = turns.harness;
+  function bounded<T>(value: T): T {
+    signal.throwIfAborted();
+    if (size(value) > bytes) refuse("overloaded");
+    return value;
+  }
+  async function authorized<T>(request: Promise<T>) {
+    try {
+      return await request;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof RouteError) throw error;
+      if (error instanceof EvidenceError && (error.code === "forbidden" || error.code === "stale")) refuse(error.code);
+      return refuse("unavailable");
+    }
+  }
+  function read<T>(target: ReadTarget, action: (scope: TrustedRunScope) => Promise<T>) {
+    signal.throwIfAborted();
+    return authorized(authority!.read(auth, target, signal, async scope => {
+      check(scope, call, target);
+      const result = await action(scope);
+      check(scope, call, target);
+      if (target.session) {
+        const own = turns.talks.scopeOf(user, target.session);
+        if (!own || own.chat !== scope.chat) refuse("removed");
+      }
+      return bounded(result);
+    }));
+  }
+  function destination(id: string) {
+    const owned = turns.talks.scopeOf(user, id);
+    if (!owned) return refuse("absent");
+    return { kind: "talk", id, session: id, chat: owned.chat ?? null };
+  }
+  async function head(scope: TrustedRunScope) {
+    if (!talks?.head) return refuse("unavailable");
+    const value = await talks.head(scope, budget);
+    signal.throwIfAborted();
+    if ("unavailable" in value) return value;
+    if (value.view.session !== scope.session || value.view.chat !== scope.chat || !value.generation || !value.rev) refuse("stale");
+    return bounded(value);
+  }
+
+  function entry(session: string, id: string, request: EntryRequest, room = budget, parent?: TrustedRunScope): Promise<ReadRange> {
+    if (!talks?.entryRange) return refuse("unavailable");
+    const { field, revision: rev, generation, epoch, from, to, after: cursor } = request;
+    if (!id || !rev || (cursor?.length ?? 0) > bytes || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from) refuse("stale");
+    return read({ ...destination(session), operation: "talk-entry", entry: id, rev, generation, field, depth: "detail" }, async scope => {
+      if (scope.generation !== generation || scope.path.epoch !== epoch || (parent && !sameReader(parent, scope))) refuse("stale");
+      const part = await talks.entryRange!(scope, id, field, rev, from, to, { ...room, cursor });
+      signal.throwIfAborted();
+      verify(scope, part);
+      if ((part.unavailable && (part.text !== undefined || part.next !== undefined)) ||
+          part.revision !== rev || part.field !== field || part.from !== from || part.to < from || part.to > to ||
+          (part.next !== undefined && (part.next !== part.to || !part.cursor || part.next <= from)) ||
+          (!part.missing.length && (part.text?.length ?? 0) !== part.to - from)) refuse("stale");
+      return part;
+    });
+  }
+
+  async function entries(scope: TrustedRunScope, limit: number, cursor?: string, changesOnly?: string) {
+    if ((cursor?.length ?? 0) > bytes) refuse("overloaded");
+    if (!talks?.page) return refuse("unavailable");
+    const dest = { ...destination(scope.session), generation: scope.generation };
+    const page = await read({ ...dest, operation: "talk-page", depth: "summary" }, async current => {
+      if (!sameReader(scope, current)) refuse("stale");
+      return talks.page!(current, { ...budget, limit: Math.min(limit, scan), cursor });
+    });
+    verify(scope, page);
+    if (page.unavailable && (page.items.length || page.next)) refuse(page.unavailable);
+    if (!page.unavailable && !page.asOf) refuse("unknown");
+    if (page.items.length > Math.min(limit, scan) || (page.more && !page.next)) refuse("overloaded");
+    const seen = new Set<string>();
+    let remaining = bytes - size(page);
+    let reads = scan;
+    // Default pages already include excerpts. Only ask again for a missing
+    // field that can fit. Large answers and arguments use explicit ranges.
+    async function field(e: TalkEntrySummary, name: TalkField) {
+      if (changesOnly && (changesOnly !== e.id || name !== "arguments" || e.role !== "tool" || e.tool !== "tool_use")) return;
+      const length = e.truncated?.[name];
+      if (length === undefined || !Number.isSafeInteger(length) || length < 0 || length > remaining || reads <= 0) return;
+      if (length === 0) return "";
+      reads--;
+      const part = await entry(scope.session, e.id, {
+        field: name, revision: e.revision, generation: scope.generation, epoch: scope.path.epoch, from: 0, to: length,
+      }, { bytes: remaining, scan: 1, signal }, scope);
+      remaining -= size(part);
+      if (part.unavailable || part.next !== undefined || part.missing.length || part.total !== length || part.to !== length) return;
+      return part.text;
+    }
+    const items = [];
+    for (const e of page.items) {
+      signal.throwIfAborted();
+      if (!e.id || seen.has(e.id) || !e.revision || e.detail.id !== e.id || e.detail.rev !== e.revision ||
+          !e.detail.digest || e.detail.space !== scope.path.space || e.detail.kind !== "talk") refuse("stale");
+      seen.add(e.id);
+      const base = { id: e.id, at: e.at, revision: e.revision, placement: e.placement, state: e.state, sizes: e.truncated };
+      const error = e.state === "failed" || e.state === "interrupted" ? true as const : undefined;
+      if (e.role === "tool") {
+        if (e.result && (!e.result.digest || e.result.id !== e.id || e.result.rev !== e.revision || e.result.space !== scope.path.space ||
+            e.result.kind !== "talk-result")) refuse("stale");
+        const raw = e.excerpt?.length === e.truncated?.arguments ? e.excerpt : await field(e, "arguments");
+        let args: import("../shared/json").JsonValue = null;
+        let partial = raw === undefined;
+        if (raw !== undefined) {
+          try {
+            args = JSON.parse(raw);
+            // Reject deeply nested input that cannot be safely encoded again.
+            JSON.stringify(args);
+          } catch { args = null; partial = true; }
+        }
+        const answer = e.result ? await field(e, "answer") : undefined;
+        items.push({ ...base, kind: e.role, agent: e.agent, call: e.call, tool: e.tool, arguments: args, answer: answer ?? "",
+          error, partial: partial || (answer === undefined && (e.result !== null || e.state !== "pending")), invocation: e.invocation });
+      } else {
+        const text = e.excerpt ?? "";
+        const partial = text.length !== e.truncated?.text;
+        if (e.role === "user") items.push({ ...base, kind: e.role, text, partial,
+          steer: e.placement === "steer" ? true as const : undefined,
+          followUp: e.placement === "followUp" ? true as const : undefined,
+          unanswered: e.placement === "unanswered" ? true as const : undefined });
+        else {
+          const thinking = await field(e, "thinking");
+          items.push({ ...base, kind: e.role, text, agent: e.agent, thinking, error,
+            partial: partial || (e.truncated?.thinking !== undefined && thinking === undefined) });
+        }
+      }
+    }
+    return { items, next: page.next, gaps: page.gaps, unavailable: page.unavailable, asOf: page.asOf };
+  }
+
+  async function project({ scope, run, generation }: Target, page: TracePage) {
+    const { evidence } = turns.harness;
+    if (!evidence) return;
+    let remaining = bytes - size(page);
+    const rows: WorkRow[] = [];
+    for (const item of page.items) {
+      signal.throwIfAborted();
+      const ref = item.detail;
+      const field = item.truncated?.find(part => part.field === "event");
+      // Stock has no helper parent edge in a summary. Require the full
+      // projection for helpers instead of assigning them to the lead.
+      if (item.agent?.parent || !ref || ref.part !== undefined || ref.digest !== ref.rev ||
+          !field || !same(field.ref, ref) || !Number.isSafeInteger(field.size) ||
+          field.size <= 0 || field.size > remaining) return;
+      const part = await read({ kind: "run", id: run, session: scope.session, chat: scope.chat ?? null,
+        run, generation, operation: "trace-detail", depth: "detail", field: "event", parts: ref }, async current => {
+        if (!sameReader(scope, current)) refuse("stale");
+        return evidence.range(current, ref, "event", { from: 0, to: field.size, bytes: remaining, scan, signal });
+      });
+      verify(scope, part, generation);
+      if (part.unavailable || part.missing.length || part.next !== undefined || part.field !== "event" ||
+          part.revision !== ref.rev || part.from !== 0 || part.to !== field.size || part.total !== field.size ||
+          part.text?.length !== field.size) return;
+      remaining -= size(part);
+      if (remaining < 0) return;
+      let event: unknown;
+      try { event = JSON.parse(part.text); } catch { return; }
+      const row: unknown = { run, generation, path: scope.path, revision: ref.rev, seq: item.seq, at: item.at,
+        scope: { user: scope.user, session: scope.session, chat: scope.chat }, agent: item.agent, attempt: item.attempt, event };
+      if (!verifiedRow(row)) return;
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  async function observe(id: string) {
+    const dest = destination(id);
+    return read({ ...dest, operation: "talk-head", depth: "summary" }, async scope => {
+      const value = await head(scope);
+      if ("unavailable" in value) return refuse(value.unavailable);
+      return { scope, talk: shown(value, scope.path.epoch) };
+    });
+  }
+
+  async function closeReceipt<T>(id: string, op: string, reply: (receipt: CommandReceipt) => Promise<T>,
+    press?: Omit<Press, "run" | "op">) {
+    if (!authority?.closeIntent || !talks?.closeReceipt || !talks.closeThread) return refuse("unavailable");
+    if (size([id, op, press]) > bytes) return refuse("overloaded");
+    if (!op?.trim()) return refuse("stale");
+    const { talk, scope } = await observe(id);
+    const { generation, path: { epoch, attempt } } = scope;
+    if (press && (press.epoch !== epoch || press.generation !== generation || !press.rev?.trim())) return refuse("stale");
+    const fresh = press && press.rev === talk.rev && talk.generation === generation;
+    // A later head can only reconcile an existing receipt. The issuer gets
+    // no new selection on lookup or when the observed cut has changed.
+    const selected = fresh ? { session: id, chat: talk.chat, generation, epoch, rev: press.rev, attempt } : undefined;
+    const original = await authorized(authority.closeIntent(call, op, selected));
+    signal.throwIfAborted();
+    if (!original) return refuse(press ? "stale" : "absent");
+    const { target, control, variant } = original;
+    if (variant.kind !== "closeTalk" || !original.close || !sameReader(scope, original.close.scope)
+      || target.id !== id || control.op !== op || press && press.rev !== control.expectedRev) return refuse("stale");
+    return authorized(authority.command(auth, target, control, variant, signal, async owner => {
+      check(owner, call, target);
+      if (!sameReader(owner, scope)) return refuse("stale");
+      const verify = (receipt: CommandReceipt) => {
+        if (receipt.requested !== "closeTalk" || receipt.op !== op || receipt.target !== id ||
+          receipt.generation !== generation || receipt.observed !== control.expectedRev ||
+          receipt.argsDigest !== digest({ scope: owner, control, variant })) return refuse("stale");
+        return bounded(receipt);
+      };
+      const prior = await talks.closeReceipt!(owner, op);
+      signal.throwIfAborted();
+      if (prior) {
+        verify(prior);
+        if (!press || prior.state !== "pending") return reply(prior);
+      } else if (!fresh) return refuse(press ? "stale" : "absent");
+      return reply(verify(await talks.closeThread!(owner, control, variant.target)));
+    }, digest(original)));
+  }
+
+  return {
+    read, destination, head, entries, entry, authorized,
+    async close(id: string, op: string, press: Omit<Press, "run" | "op">) {
+      // Keep the command hold through the independent head read. Withdrawal
+      // during that read must suppress even a previously committed receipt.
+      return closeReceipt(id, op, async receipt => bounded({ talk: (await observe(id)).talk, receipt }), press);
+    },
+    async receipt(id: string, op: string) {
+      return closeReceipt(id, op, async receipt => bounded({ receipt }));
+    },
+    async view(id: string) {
+      return (await observe(id)).talk;
+    },
+    async list(chat: string | null, after?: string, limit?: number) {
+      return read({ kind: "talks", id: chat ?? user, chat, operation: "talk-heads", depth: "summary" }, async scope => {
+        if (!talks?.heads) return refuse("unavailable");
+        const cap = await turns.talks.threadLimit(scope);
+        const count = Math.min(limit ?? cap, cap, scan);
+        signal.throwIfAborted();
+        const page = bounded(await talks.heads(user, { chat, scope }, { ...budget, cursor: after, limit: count }));
+        verify(scope, page);
+        if (page.unavailable || page.gaps.length) return refuse(page.unavailable ?? page.gaps[0]!.reason);
+        if (page.items.length > count || (page.more && !page.next)) refuse("overloaded");
+        const items = page.items.map(value => {
+          const own = turns.talks.scopeOf(user, value.view.session);
+          if (!own || own.chat !== scope.chat || value.view.chat !== scope.chat) refuse("removed");
+          return shown(value, scope.path.epoch);
+        });
+        return { items, next: page.next ?? null };
+      });
+    },
+    async stop(id: string, press: Press) {
+      if (size([id, press]) > bytes) return refuse("overloaded");
+      const { talk, scope } = await observe(id);
+      const { run, generation, rev, epoch, op } = press;
+      if (!talk.stoppable || !same(talk.stoppable, { run, generation, rev, epoch }) || scope.generation !== generation)
+        return refuse("stale");
+      signal.throwIfAborted();
+      const steering = steerOps(turns);
+      const { receipt, done } = await authorized(steering.page(call, { kind: "stopTalk", session: id, run },
+        { op, chat: talk.chat, generation, rev, epoch, run, attempt: scope.path.attempt }));
+      const stopped = receipt.state === "effective" && done === true;
+      const updated = await observe(id);
+      if (!sameReader(scope, updated.scope)) return refuse("stale");
+      // The page command has released its hold. Reauthorize a retained
+      // result after the independent read. Refusals need not be stored.
+      if (receipt.state !== "refused" && !same(receipt, (await authorized(steering.receipt(call, op))).receipt))
+        return refuse("stale");
+      return bounded({ stopped, talk: updated.talk, op, state: receipt.state, receipt });
+    },
+    async work(id: string, after?: string, limit = scan) {
+      const dest = destination(id);
+      return read({ ...dest, operation: "talk-head", depth: "summary" }, async scope => {
+        const value = await head(scope);
+        if ("unavailable" in value) return missing(null, value.unavailable);
+        const run = value.latestRun;
+        if (!run || (value.view.run && value.view.run !== run)) return missing(null, value.indexState === "preparing" ? "preparing" : "unknown");
+        if (!watches.tracePage) return missing(run, "unavailable");
+        const target = { run, generation: value.generation };
+        return read({ ...dest, ...target, id: run, kind: "run", operation: "trace-page", depth: "summary" }, async current => {
+          if (!sameReader(scope, current)) return refuse("stale");
+          return workAt(turns, { ...binding, project: binding.project ?? project }, { scope: current, ...target },
+            value, budget, auth, after, Math.min(limit, scan));
+        });
+      });
+    },
+  };
+}
+
+function verifiedRow(row: unknown): row is WorkRow {
+  return problemsOf(traceRecord, row).length === 0;
+}
+
+// Work pages must carry the folded prefix and unresolved invocations with
+// Stock's pinned cursor. No page may submit its own projection or approvals.
+interface Prefix {
+  work: TalkWork;
+  open: [string, string][];
+  after: number;
+  cursor: string;
+  asOf: string;
+  high: number;
+}
+
+const secret = randomBytes(32);
+
+function seal(query: Buffer, prefix: Prefix) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", secret, nonce);
+  cipher.setAAD(query);
+  return Buffer.concat([nonce, cipher.update(JSON.stringify(prefix)), cipher.final(), cipher.getAuthTag()]).toString("base64url");
+}
+
+function resume(query: Buffer, token: string): Prefix {
+  try {
+    const data = Buffer.from(token, "base64url");
+    if (data.toString("base64url") !== token) return refuse("stale");
+    const cipher = createDecipheriv("aes-256-gcm", secret, data.subarray(0, 12));
+    cipher.setAAD(query);
+    cipher.setAuthTag(data.subarray(-16));
+    return JSON.parse(Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()]).toString());
+  } catch { return refuse("stale"); }
+}
+
+function missing(run: string | null, reason: string) {
+  return { ...emptyWork(run), unavailable: true as const, reason, now: Date.now() };
+}
+
+// A checkpoint includes any verified restart prefix. Never join two exchanges
+// on the basis of TalkHead.previousRun, agent handles or provider call IDs.
+async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, head: TalkHead,
+  budget: { bytes: number; scan: number; signal: AbortSignal }, auth: CallAuth, token: string | undefined, limit: number) {
+  const { scope, generation, run } = target;
+  const { signal, bytes, scan } = budget;
+  const { watches } = turns.harness;
+  if ((token?.length ?? 0) > bytes) refuse("overloaded");
+  const query = Buffer.from(digest([auth, target, head.workRev, bytes, scan, limit]));
+  const saved = token === undefined ? undefined : resume(query, token);
+  const base = saved ? undefined : await binding.checkpoint?.(target, head.workRev, budget);
+  signal.throwIfAborted();
+  if (base && (base.work.unavailable || base.work.run !== run || base.generation !== generation || base.rev !== head.workRev ||
+      !same(base.path, scope.path) || !Number.isSafeInteger(base.work.seq) || base.work.seq < 1 ||
+      base.work.agents.length + base.work.asks.length > scan || size(base) > bytes)) return missing(run, "stale");
+  let work = saved?.work ?? base?.work ?? emptyWork(run);
+  const open = new Map(saved?.open);
+  if (base) {
+    const pending = base.pending ?? [];
+    if (pending.length > scan || pending.length !== work.agents.reduce((n, a) => n + a.tools.length, 0)) return missing(run, "unknown");
+    for (const edge of pending) {
+      const agent = work.agents.find(a => a.stint === edge.stint);
+      if (!edge.invocation || !agent?.tools.some(tool => tool.run === run && tool.call === edge.call)) return missing(run, "unknown");
+      const key = JSON.stringify([agent.id, agent.parent?.run, agent.parent?.agent, agent.parent?.call, edge.call]);
+      if (open.has(key)) return missing(run, "unknown");
+      open.set(key, edge.invocation);
+    }
+  }
+  const after = saved?.after ?? work.seq;
+  const page = await watches.tracePage!(target, { ...budget, limit, after, cursor: saved?.cursor, fields: "summary" });
+  signal.throwIfAborted();
+  verify(scope, page, generation);
+  if (page.run !== run || page.items.length > limit || size(page) > bytes) return missing(run, "stale");
+  if (page.unavailable === "stale" || page.unavailable === "expired") refuse(page.unavailable);
+  if (page.unavailable) return missing(run, page.unavailable);
+  if (saved && (saved.asOf !== page.asOf || saved.high !== page.high)) refuse("stale");
+  if (page.high === null || page.high < work.seq || !page.asOf) return missing(run, "unknown");
+  const first = page.items[0]?.lifecycle;
+  if (!saved && !base && (first?.kind !== "run_started" || first.run !== "talk" || page.items[0]?.kind !== first.kind)) return missing(run, "unknown");
+  if (page.items.some(item => item.run !== run || !item.detail?.rev || !item.detail.digest || item.detail.kind !== "trace" ||
+      item.detail.space !== scope.path.space)) return missing(run, "unknown");
+  const rows = page.items.length ? await binding.project?.(target, page, budget) : [];
+  signal.throwIfAborted();
+  let reason = page.gaps[0]?.reason;
+  if (!rows) {
+    // Only a complete, contiguous lifecycle proves that the work ended.
+    // Leave seq on the last folded event so missing details remain recoverable.
+    const terminal = page.items.at(-1);
+    const complete = !page.more && !page.gaps.length && page.through === page.high && terminal?.seq === page.high &&
+      page.items.every((item, i) => item.run === run && item.seq === work.seq + i + 1);
+    if (complete && terminal?.kind === "run_ended" && terminal.lifecycle?.kind === "run_ended") work = { ...work, ended: true };
+    reason ??= "unavailable";
+  } else if (rows.length !== page.items.length || size(rows) > bytes) reason ??= "unavailable";
+  else {
+    const gapStart = page.gaps.reduce((first, gap) => Math.min(first, gap.from), Infinity);
+    for (const [index, row] of rows.entries()) {
+      signal.throwIfAborted();
+      const item = page.items[index]!;
+      const event = row.event;
+      if (item.seq >= gapStart) break;
+      if (item.seq !== work.seq + 1 || item.run !== run || item.seq > page.high || row.seq !== item.seq || row.run !== run ||
+          row.revision !== item.detail?.rev || row.generation !== generation || !same(row.path, scope.path) || row.attempt !== item.attempt ||
+          row.at !== item.at || row.scope.user !== scope.user || row.scope.chat !== scope.chat || row.scope.session !== scope.session ||
+          row.scope.turn !== undefined || !same(row.agent ?? null, item.agent ?? null) || event.kind !== item.kind || work.ended ||
+          (event.kind === "run_started" && (event.run !== "talk" || work.seq !== 0)) ||
+          (event.kind === "resumed" && "run" in event && (event.run !== "talk" || event.previousRun !== undefined)) ||
+          (event.kind === "agent_ended" && (item.lifecycle?.kind !== event.kind || item.lifecycle.status !== event.status)) ||
+          (event.kind === "run_ended" && (item.lifecycle?.kind !== event.kind ||
+            item.lifecycle.status !== event.outcome.status || item.lifecycle.released !== event.outcome.released))) {
+        reason = "unknown";
+        break;
+      }
+      if (event.kind === "tool_started" || event.kind === "tool_update" || event.kind === "tool_ended") {
+        if ((item.kind !== "tool_started" && item.kind !== "tool_update" && item.kind !== "tool_ended") ||
+            !row.agent || event.callId !== item.callId ||
+            !item.invocation || item.invocation !== event.invocation ||
+            (event.kind === "tool_ended" && (item.kind !== event.kind || !item.result || !item.result.id ||
+              !item.result.digest || !item.result.rev || item.result.space !== scope.path.space || !same(item.result, event.resultRef ?? null)))) {
+          reason = "unknown";
+          break;
+        }
+        const key = JSON.stringify([row.agent?.id, row.parent?.run, row.parent?.agent, row.parent?.call, item.callId]);
+        if (item.kind === "tool_started" ? open.has(key) : open.get(key) !== item.invocation) {
+          reason = "unknown";
+          break;
+        }
+        if (item.kind === "tool_started") open.set(key, item.invocation);
+        else if (item.kind === "tool_ended") open.delete(key);
+      }
+      if ((event.kind === "approval_answered" || event.kind === "approval_asked") && event.question) {
+        const prior = work.asks.find(a => a.question === event.question);
+        if (prior ? prior.agent !== row.agent?.id || prior.callId !== event.callId || prior.tool !== event.tool ||
+            prior.lane !== event.lane || prior.answer !== null : event.kind === "approval_answered") {
+          reason = "unknown";
+          break;
+        }
+      }
+      work = advanceWork(work, row);
+    }
+  }
+  if (work.ended && open.size) reason ??= "unknown";
+  const next = !reason && page.more && page.next && work.seq === page.through && !work.ended && work.seq < page.high
+    ? seal(query, { work, open: [...open], after, cursor: page.next, asOf: page.asOf, high: page.high }) : undefined;
+  if (page.more || work.seq !== page.high || (page.through !== null && page.through !== work.seq)) reason ??= "indexing";
+  if (!work.ended && !consistent(head)) reason ??= "unknown";
+  if (work.ended && consistent(head)) reason ??= "stale";
+  const active = !reason && !work.ended && head.view.run === run && consistent(head);
+  const asks = work.asks.map(ask => ({ ...ask, approval:
+    active && ask.answer === null && ask.question && turns.talks.waiting(scope, ask, bytes) ? ask.question : null }));
+  return { ...work, asks, generation, next, asOf: page.asOf, now: Date.now(), high: page.high, gaps: page.gaps,
+    ...(reason ? { unavailable: true as const, reason } : {}) };
+}

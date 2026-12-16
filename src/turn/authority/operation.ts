@@ -10,7 +10,7 @@ import { EvidenceService } from "../evidence";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import { type press, sameScope } from "./owner";
 import { beatProof } from "./proof";
-import type { Admission, ApprovalPlan, Catalog, Held, ProducerPort, TraceTarget } from "./types";
+import type { Admission, ApprovalPlan, CancelAdapter, Catalog, Held, ProducerPort, TraceTarget } from "./types";
 
 function selection(a: Admission) {
   if (!a.beats) return [];
@@ -122,10 +122,12 @@ export class Operation {
   readonly scope;
   // The public port re-enters the writer after awaiting its seat. Recheck
   // every approval made during this lease, including concurrent dispatches.
-  readonly #plans = new Map<string, { approved: ApprovalPlan; step: number }>();
+  readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean }>();
   #step = 0;
   #live = true;
   #admitted = false;
+  #stop?: CancelAdapter;
+  #effect = false;
   #closed = false;
   #completed = false;
   get open() { return !this.#closed; }
@@ -231,7 +233,28 @@ export class Operation {
     if (!this.candidate || !sameScope(candidate.scope, this.scope) || !same(this.candidate, candidate)
       || !this.current()) return false;
     if (phase === "admission") this.#admitted = true;
-    return this.#admitted && (phase === "admission" || phase === "effect");
+    if (phase === "effect") {
+      if (!this.#admitted || this.facts.live && !same(this.held.head?.(), this.facts.live.head)) return false;
+      this.#effect = true;
+      return this.current();
+    }
+    return phase === "admission";
+  }
+
+  bindStop(cancel: CancelAdapter) {
+    const kind = this.candidate?.variant.kind;
+    requireEvidence((kind === "stopTurn" || kind === "stopLane") && !this.#stop && !this.#effect
+      && this.facts.live?.confirmTurn && this.current(), "forbidden");
+    this.#stop = cancel;
+  }
+
+  // Only the inserting writer has an effect check and a bound adapter.
+  // Consume the callback before crossing the host boundary, even on loss.
+  takeStop(candidate: OwnerCandidate) {
+    if (!this.#effect || !this.#stop || !same(this.candidate, candidate) || !this.current()) return;
+    const cancel = this.#stop;
+    this.#stop = undefined;
+    return cancel;
   }
 
   match(scope: TrustedScope, op: string, index: number) {
@@ -244,10 +267,15 @@ export class Operation {
     return this.#plans.get(op)?.approved;
   }
 
-  pin(approved: ApprovalPlan) {
+  dispatched(id: string) {
+    const entry = this.#plans.get(id);
+    if (entry?.dispatched && this.approvalsSince(entry.step - 1)) return entry.approved;
+  }
+
+  pin(approved: ApprovalPlan, dispatched: boolean) {
     const id = approved.call.op;
     requireEvidence(this.open && (this.#plans.has(id) || this.#plans.size < this.facts.limits.scan), "unavailable");
-    this.#plans.set(id, { approved, step: ++this.#step });
+    this.#plans.set(id, { approved, step: ++this.#step, dispatched });
   }
 
   private approvalsSince(start: number) {
@@ -264,7 +292,14 @@ export class Operation {
   lease(key: Uint8Array): AuthorityLease & { catalog?: Catalog } {
     const { root, store, actor, run, agent, origin, checkpoint, basis, use, limits, catalog, binding } = this.facts;
     const start = this.#step;
-    const snapshot = { scope: this.scope, root, store, actor, run, agent, origin, checkpoint, basis, use, limits, catalog };
+    // Authentication remains the principal's. Only the addressed runner
+    // is exposed as an actor on the Harness command lease.
+    const v = this.candidate?.variant;
+    const custody = this.facts.live?.custody;
+    const id = this.facts.live && v && "agent" in v ? v.agent : custody?.actor;
+    const selected = id && run ? this.facts.live?.head.members.find(m => m.run === run && m.agent.id === id) : undefined;
+    const snapshot = { scope: this.scope, root, store, actor: id ?? actor, run, agent: selected?.agent ?? agent,
+      origin: custody?.origin ?? origin, checkpoint: custody?.checkpoint ?? checkpoint, basis, use, limits, catalog };
     const data = structuredClone(snapshot);
     const cursorKey = Uint8Array.from(key);
     let live = true;

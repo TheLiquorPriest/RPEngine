@@ -14,7 +14,11 @@
 // nothing, its fact is answered in words for the page, with a status by what kind of fact it is. A
 // job's change of state reaches every page that follows his jobs through `JOB_KIND` (`jobs.ts`).
 
-import type { JobLimits, JobRefusal, JobResumeOptions, JobState, JobView, JsonObject, ResumePoint, RunScope, Scope, Usage, UserScope } from "rp-harness/contract";
+import { steerOps } from "./steer";
+import type { SteerAction, SteerCall } from "./steer-binding";
+import type { SteerPress } from "../shared/steer";
+import { jobPressQuery, pressShape, queryPress, receiptShape } from "./steer-routes";
+import type { JobAnswer, JobLimits, JobRefusal, JobResumeOptions, JobState, JobView, JsonObject, Ref, ResumePoint, RunScope, Scope, Usage, UserScope } from "rp-harness/contract";
 import { loadGuidance } from "../app/guidance";
 import { agentOperation, agentRef, effort, type Exactly, type Holds, type Infer, jobRow, jobView, liveWatchSummaryShape, route, RouteError, runWaitShape, shape, taskGraphNodeShape, traceRecord, usage, waitViewShape } from "../app";
 import { addCharacter, CAST_ANSWERS, CAST_PLAYER_MIND, CAST_UNDERSTUDY, type Character, findCharacter, isGoing, isUserCharacter, type JobRead, playedByIn, understudyOf, worldAt, writeCast } from "../cast";
@@ -147,6 +151,8 @@ const takeInReply = shape.named(
   "The jobs started, one for each character, each as it stands after the call; and the characters no job was started for, each with why.",
   shape.object({ jobs: shape.list(shape.object({ character: T, job: jobView })), refused: shape.list(shape.object({ character: T, why: T })) }),
 );
+const jobControlReply = shape.object({ job: opt(jobView), receipt: receiptShape, done: opt(shape.yesNo()) });
+const pins = { press: opt(pressShape), question: opt(T), questionRev: opt(T) };
 export const jobReply = shape.named("JobReply", "A job as it stands after the call.", shape.object({ job: jobView }));
 
 const castWeighAsk = shape.named(
@@ -441,12 +447,25 @@ export function jobOps(deps: JobRoutesDeps) {
   /** A control of RPH's jobs on one of his jobs: its answer, or its refusal as the route's. */
   const control = async (answer: Promise<JobView | JobRefusal>): Promise<{ job: JobView }> => ({ job: viewOrThrow(await answer, "Nothing was done") });
 
-  /** A control of the live view on a job's run (its run is the job's own id): the job as it stands after, or why nothing was done. */
-  const onRun = async (user: string, id: string, done: (run: string) => boolean | Promise<boolean>, why: string): Promise<{ job: JobView }> => {
-    const job = await jobOf(user, id);
-    if (!(await done(job.id))) throw new RouteError(409, `Nothing was done: job ${job.id} ${why}`);
-    return { job: await jobOf(user, id) };
-  };
+  // Return a .13 job view only when the same generation is still visible
+  // at the command boundary. An uncertain outcome still has its receipt.
+  const owner = steerOps(turns);
+  async function steer(call: SteerCall, action: Extract<SteerAction, { job: string }>, press?: SteerPress) {
+    const { job, ...reply } = await owner.job(call, action, press);
+    if (!job) return reply;
+    const { target, work, memberIds, asks, ...view } = wholeOf(job);
+    return { ...reply, job: { ...view, ...(asks && { asks: { at: asks.at, tokens: asks.tokens } }) } };
+  }
+
+  // Kept for the existing tool signatures. An id alone carries no mandate.
+  async function tool(user: string, action: Extract<SteerAction, { job: string }>, mandate?: Ref, press?: SteerPress) {
+    if (!mandate || !press) throw new RouteError(403, "forbidden");
+    const reply = await owner.assistant(user, mandate, action, press);
+    if (!reply.done) throw new RouteError(409, reply.receipt.state);
+    const job = await jobOf(user, action.job);
+    if (job.target?.generation !== reply.receipt.generation) throw new RouteError(409, "stale");
+    return { job, ...reply };
+  }
 
   /** The switches, with each limit in force for jobs (for the chat's levels, or the shared ones) and its use: the jobs in a day as the harness counts them, with its window and its limit. */
   const switches = async (user: string, chat: string | undefined) => {
@@ -488,10 +507,8 @@ export function jobOps(deps: JobRoutesDeps) {
       return { items: page.jobs.map((job) => jobRowOf(job, shared)), next: page.next ?? null };
     },
     /** Cancels a job; one that has ended already is given as it ended. */
-    async cancel(user: string, id: string): Promise<{ job: JobView }> {
-      const job = await jobOf(user, id);
-      return { job: wholeOf((await jobs.cancel(user, job.id)) ?? job) };
-    },
+    steer,
+    cancel: (user: string, job: string, mandate?: Ref, press?: SteerPress) => tool(user, { kind: "cancelJob", job }, mandate, press),
     /** Starts again a job that was interrupted by a restart, failed or was cancelled: a new job of his with the same agent, brief, attachments and limits, tied to no turn. */
     again: async (user: string, id: string) => {
       // Started again, it is a job of his.
@@ -504,7 +521,8 @@ export function jobOps(deps: JobRoutesDeps) {
       }
     },
     /** Answers a job that asks whether to go on: it goes on in its own session, to the point it asks at next (none: it asks no more), or ends with what it has. */
-    answer: (user: string, id: string, word: { go: "on"; askAt?: number | undefined } | { go: "end" }) => control(jobs.answer(user, id, word)),
+    answer: (user: string, job: string, answer: JobAnswer, mandate?: Ref, press?: SteerPress, question?: string, questionRev?: string) =>
+      tool(user, { kind: "answerJob", job, answer, question, questionRev }, mandate, press),
     /** He starts jobs of the chat, one for each character he names: in each, the agent that plays the character takes in what it has perceived and not yet taken in; a character whose job was not started is answered with why. */
     takeIn: (user: string, chat: string, named: readonly string[]) => ownJobs(user, chat, TAKE_IN_PURPOSE, named, false),
     /**
@@ -746,17 +764,10 @@ export function jobOps(deps: JobRoutesDeps) {
       return answer;
     },
     /** Holds a job that waits for a place: it keeps its place and does not start until let go. */
-    hold: (user: string, id: string) => control(jobs.hold(user, id)),
-    /** Lets go a job he held while it waited, or one he paused while it ran. */
-    async release(user: string, id: string): Promise<{ job: JobView }> {
-      const job = await jobOf(user, id);
-      if (job.state === "held") return control(jobs.letGo(user, job.id));
-      return onRun(user, job.id, (run) => turns.harness.live.letGo(user, run), "is neither held nor paused.");
-    },
-    /** Pauses a running job: every agent of its run waits at its next call until he lets it go. */
-    pause: (user: string, id: string) => onRun(user, id, (run) => turns.harness.live.pause(user, run), "is not running, or is paused already."),
-    /** Says a word to a running job's lead, which hears it at its next call as his. */
-    word: (user: string, id: string, text: string) => onRun(user, id, (run) => turns.harness.live.say(user, run, text), "is not running."),
+    hold: (user: string, job: string, mandate?: Ref, press?: SteerPress) => tool(user, { kind: "holdJob", job }, mandate, press),
+    release: (user: string, job: string, mandate?: Ref, press?: SteerPress) => tool(user, { kind: "letGoJob", job }, mandate, press),
+    pause: (user: string, job: string, mandate?: Ref, press?: SteerPress) => tool(user, { kind: "pauseJob", job }, mandate, press),
+    word: (user: string, job: string, text: string, mandate?: Ref, press?: SteerPress) => tool(user, { kind: "sayJob", job, text }, mandate, press),
     /** His switches over all his jobs, and the limits in force for jobs (for the chat's levels, or the shared ones) with the use each is held against over the last 24 hours. */
     switches,
     /** Switches all his jobs off or on, holds them or lets them go, and answers the switches with the limits in force. */
@@ -971,8 +982,9 @@ export function jobRoutes(deps: JobRoutesDeps) {
       access: "page",
       group: "jobs",
       does: "Cancels a job; one that has ended already is given as it ended.",
-      reply: jobReply,
-      handle: ({ user, params }) => ops.cancel(user, params.job),
+      query: jobPressQuery,
+      reply: jobControlReply,
+      handle: call => ops.steer(call, { kind: "cancelJob", job: call.params.job }, queryPress(call.query)),
     }),
     route({
       method: "POST",
@@ -1024,8 +1036,9 @@ export function jobRoutes(deps: JobRoutesDeps) {
       access: "page",
       group: "jobs",
       does: "Holds a job that waits for a place: it keeps its place and does not start until let go.",
-      reply: jobReply,
-      handle: ({ user, params }) => ops.hold(user, params.job),
+      query: jobPressQuery,
+      reply: jobControlReply,
+      handle: call => ops.steer(call, { kind: "holdJob", job: call.params.job }, queryPress(call.query)),
     }),
     route({
       method: "POST",
@@ -1033,8 +1046,9 @@ export function jobRoutes(deps: JobRoutesDeps) {
       access: "page",
       group: "jobs",
       does: "Lets go a job he held while it waited, or one he paused while it ran.",
-      reply: jobReply,
-      handle: ({ user, params }) => ops.release(user, params.job),
+      query: jobPressQuery,
+      reply: jobControlReply,
+      handle: call => ops.steer(call, { kind: "letGoJob", job: call.params.job }, queryPress(call.query)),
     }),
     route({
       method: "POST",
@@ -1042,8 +1056,9 @@ export function jobRoutes(deps: JobRoutesDeps) {
       access: "page",
       group: "jobs",
       does: "Pauses a running job: every agent of its run waits at its next call until he lets it go.",
-      reply: jobReply,
-      handle: ({ user, params }) => ops.pause(user, params.job),
+      query: jobPressQuery,
+      reply: jobControlReply,
+      handle: call => ops.steer(call, { kind: "pauseJob", job: call.params.job }, queryPress(call.query)),
     }),
     route({
       method: "POST",
@@ -1051,9 +1066,9 @@ export function jobRoutes(deps: JobRoutesDeps) {
       access: "page",
       group: "jobs",
       does: "Says a word to a running job's lead, which hears it at its next call as his.",
-      body: shape.object({ text: shape.text({ blank: false }) }),
-      reply: jobReply,
-      handle: ({ user, params, body }) => ops.word(user, params.job, body.text),
+      body: shape.object({ text: shape.text({ blank: false }), press: opt(pressShape) }),
+      reply: jobControlReply,
+      handle: call => ops.steer(call, { kind: "sayJob", job: call.params.job, text: call.body.text }, call.body.press),
     }),
     route({
       method: "POST",
@@ -1061,9 +1076,12 @@ export function jobRoutes(deps: JobRoutesDeps) {
       access: "page",
       group: "jobs",
       does: "Answers a job that asks whether to go on: it goes on in its own session, to the point it asks at next (none: it asks no more), or ends with what it has.",
-      body: shape.union(shape.object({ go: shape.literal("on"), askAt: opt(WHOLE) }), shape.object({ go: shape.literal("end") })),
-      reply: jobReply,
-      handle: ({ user, params, body }) => ops.answer(user, params.job, body),
+      body: shape.union(shape.object({ ...pins, go: shape.literal("on"), askAt: opt(WHOLE) }), shape.object({ ...pins, go: shape.literal("end") })),
+      reply: jobControlReply,
+      handle: call => {
+        const { press, question, questionRev, ...answer } = call.body;
+        return ops.steer(call, { kind: "answerJob", job: call.params.job, answer, question, questionRev }, press);
+      },
     }),
     ...ownerJobRoutes(turns),
   ] as const;
